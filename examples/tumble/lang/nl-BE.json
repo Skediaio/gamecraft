@@ -1,0 +1,28 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "nl-BE",
+  "messages": {
+    "tumble.title": "Tumble",
+    "tumble.rules1": "Werp met drie zware ballen elke kist van de sokkel.",
+    "tumble.rules2": "Loop naar een bal en druk op E om hem op te rapen.",
+    "tumble.rules3": "Houd de linkermuisknop ingedrukt om te spannen.",
+    "tumble.rules4": "Laat los om te werpen. Mik hoog voor de bovenste rij.",
+    "tumble.rules5": "Je verliest als de laatste bal op is en er nog een kist staat.",
+    "tumble.keys1": "W A S D: rondlopen.  Muis: kijken.  E: oppakken, neerzetten.",
+    "tumble.keys2": "Esc: pauze.",
+    "tumble.again": "Opnieuw spelen",
+    "tumble.won": "Elke kist ligt van de sokkel",
+    "tumble.won_score": "{off} lichamen zijn eraf gekomen.",
+    "tumble.lost": "Ballen op",
+    "tumble.lost_crates": "Kisten op de sokkel: {left}.",
+    "tumble.hud_balls": "Ballen over: {value}",
+    "tumble.hud_crates": "Kisten op de sokkel: {value}",
+    "tumble.hud_off": "Lichamen eraf: {value}",
+    "tumble.hud_held": "{value} in de handen: houd de linkermuisknop ingedrukt om te spannen",
+    "tumble.msg_welcome": "Drie ballen: werp elke kist van de sokkel.",
+    "tumble.msg_two": "Nog twee ballen.",
+    "tumble.msg_one": "Nog één bal.",
+    "tumble.msg_won": "Elke kist is van de sokkel!",
+    "tumble.msg_lost": "Ballen op, en er staan nog kisten."
+  }
+}

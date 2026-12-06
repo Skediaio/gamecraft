@@ -303,6 +303,9 @@ impl Happening {
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
             | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
+            | (Happening::Sim(EventKind::PickedUp { .. }), When::PickedUp { .. })
+            | (Happening::Sim(EventKind::PutDown { .. }), When::PutDown { .. })
+            | (Happening::Sim(EventKind::Thrown { .. }), When::Thrown { .. })
             | (Happening::Sim(EventKind::Wounded { .. }), When::Wounded { .. })
             | (Happening::Sim(EventKind::Bleeding { .. }), When::Bleeding { .. })
             | (Happening::Sim(EventKind::Treated { .. }), When::Treated { .. })
@@ -873,6 +876,9 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
         | When::Vault { who, target }
+        | When::PickedUp { who, target }
+        | When::PutDown { who, target }
+        | When::Thrown { who, target }
         | When::DoorOpened { who, target }
         | When::DoorClosed { who, target }
         | When::DoorUnlocked { who, target }

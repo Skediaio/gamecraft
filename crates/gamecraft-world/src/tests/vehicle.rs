@@ -3,11 +3,13 @@
 //! entity that is not a body cannot be a vehicle.
 
 use crate::limits::{
-    MAX_TEXT_CHARS, SEAT_ROLE_MAX_CHARS, VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX,
-    WHEEL_RADIUS_DEFAULT_M,
+    MAX_TEXT_CHARS, SEAT_ROLE_MAX_CHARS, TYRE_DAMPING_DEFAULT_N_S_PER_M, TYRE_PRESSURE_DEFAULT_KPA,
+    TYRE_SIDEWALL_DEFAULT_M, TYRE_WIDTH_DEFAULT_M, VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX,
+    WHEEL_BUMP_STOP_DEFAULT_M, WHEEL_MASS_DEFAULT_KG, WHEEL_RADIUS_DEFAULT_M,
 };
 use crate::{
-    Body, Component, EntityDraft, EntityId, Seat, Shape, Vehicle, Wheel, World, WorldCamera,
+    AntiRollBar, Body, Component, EntityDraft, EntityId, Seat, Shape, Vehicle, Wheel, World,
+    WorldCamera,
 };
 
 fn shape() -> Component {
@@ -84,6 +86,7 @@ fn a_vehicle_is_read_and_written_like_every_component() {
                 drive: true,
                 steer: true,
                 position: [-0.8, 0.0, -1.2],
+                ..Wheel::default()
             },
             Wheel::at([0.8, 0.0, 1.2]),
         ],
@@ -180,7 +183,7 @@ fn a_vehicle_without_a_body_is_refused_and_its_fields_are_checked_by_name() {
         (|wheel| wheel.radius_m = 51.0, "radius_m"),
         (|wheel| wheel.suspension_m = 0.0, "suspension_m"),
         (|wheel| wheel.stiffness = 0.0, "stiffness"),
-        (|wheel| wheel.stiffness = 3000.0, "stiffness"),
+        (|wheel| wheel.stiffness = 10_001.0, "stiffness"),
         (|wheel| wheel.damping = -1.0, "damping"),
         (|wheel| wheel.friction_slip = 0.0, "friction_slip"),
         (|wheel| wheel.friction_slip = 101.0, "friction_slip"),
@@ -219,8 +222,8 @@ fn a_vehicle_without_a_body_is_refused_and_its_fields_are_checked_by_name() {
     for wheel in &mut limits.wheels {
         wheel.radius_m = 50.0;
         wheel.suspension_m = 50.0;
-        wheel.stiffness = 2000.0;
-        wheel.damping = 100.0;
+        wheel.stiffness = 10_000.0;
+        wheel.damping = 500.0;
         wheel.friction_slip = 100.0;
     }
     let mut w = w;
@@ -471,5 +474,296 @@ fn a_seat_with_an_unknown_field_or_a_wrong_type_is_refused() {
                 || e.to_string().contains("camera"),
             "{bad}: {e}"
         );
+    }
+}
+
+/// A wheel with a tyre: every field of step 1 given.
+fn tyred() -> Wheel {
+    Wheel {
+        spring_n_per_m: Some(36_000.0),
+        bump_n_s_per_m: Some(2_000.0),
+        rebound_n_s_per_m: Some(4_000.0),
+        travel_m: Some(0.1),
+        bump_stop_m: Some(0.04),
+        wheel_mass_kg: Some(35.0),
+        tyre_pressure_kpa: Some(220.0),
+        tyre_width_m: Some(0.205),
+        tyre_sidewall_m: Some(0.123),
+        tyre_damping_n_s_per_m: Some(200.0),
+        ..Wheel::at([0.8, 0.0, -1.3])
+    }
+}
+
+#[test]
+fn the_suspension_and_tyre_fields_are_written_only_when_given() {
+    // A wheel of an old file: none of the fields of step 1, so the text is as it was.
+    let json = serde_json::to_string(&Component::Vehicle(car())).unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"vehicle","wheels":[{"position":[-0.8,0.0,-1.3],"steer":true},{"position":[0.8,0.0,-1.3],"steer":true},{"position":[-0.8,0.0,1.3],"drive":true},{"position":[0.8,0.0,1.3],"drive":true}]}"#
+    );
+    assert!(!json.contains("wheel_substeps") && !json.contains("anti_roll"));
+    assert_eq!(Vehicle::default().wheel_substeps, 8);
+    assert!(tyred().has_tyre());
+    assert!(!Wheel::at([0.0; 3]).has_tyre());
+    // Each field given: written in a stable order; read back the same.
+    let component = Component::Vehicle(Vehicle {
+        wheels: vec![tyred()],
+        wheel_substeps: 4,
+        anti_roll: vec![AntiRollBar {
+            wheels: [0, 1],
+            n_per_m: 15_000.0,
+        }],
+        ..Vehicle::default()
+    });
+    let text = r#"{"type":"vehicle","wheels":[{"position":[0.8,0.0,-1.3],"spring_n_per_m":36000.0,"bump_n_s_per_m":2000.0,"rebound_n_s_per_m":4000.0,"travel_m":0.1,"bump_stop_m":0.04,"wheel_mass_kg":35.0,"tyre_pressure_kpa":220.0,"tyre_width_m":0.205,"tyre_sidewall_m":0.123,"tyre_damping_n_s_per_m":200.0}],"wheel_substeps":4,"anti_roll":[{"wheels":[0,1],"n_per_m":15000.0}]}"#;
+    assert_eq!(serde_json::to_string(&component).unwrap(), text);
+    assert_eq!(serde_json::from_str::<Component>(text).unwrap(), component);
+    // Any tyre field gives the wheel a tyre; the rest take their defaults.
+    let one = serde_json::from_str::<Component>(
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,1.2],"wheel_mass_kg":40}]}"#,
+    )
+    .unwrap();
+    let Component::Vehicle(one) = one else {
+        panic!()
+    };
+    assert!(one.wheels[0].has_tyre());
+    assert_eq!(one.wheels[0].wheel_mass_kg, Some(40.0));
+    assert_eq!(one.wheels[0].tyre_pressure_kpa, None);
+    assert_eq!(
+        (
+            WHEEL_MASS_DEFAULT_KG,
+            TYRE_PRESSURE_DEFAULT_KPA,
+            TYRE_WIDTH_DEFAULT_M,
+            TYRE_SIDEWALL_DEFAULT_M,
+            TYRE_DAMPING_DEFAULT_N_S_PER_M,
+            WHEEL_BUMP_STOP_DEFAULT_M
+        ),
+        (35.0, 220.0, 0.205, 0.123, 200.0, 0.05)
+    );
+}
+
+#[test]
+fn the_suspension_and_tyre_fields_are_checked_by_name_with_the_nearest_valid_value() {
+    let (w, car_id, _) = world_with_car();
+    let changes: [(WheelChange, &str, &str); 19] = [
+        (
+            |wheel| wheel.spring_n_per_m = Some(0.0),
+            "spring_n_per_m",
+            "at least 1",
+        ),
+        (
+            |wheel| wheel.spring_n_per_m = Some(-5.0),
+            "spring_n_per_m",
+            "from 0 to",
+        ),
+        (
+            |wheel| wheel.spring_n_per_m = Some(2.0e8),
+            "spring_n_per_m",
+            "100000000",
+        ),
+        (
+            |wheel| wheel.bump_n_s_per_m = Some(-1.0),
+            "bump_n_s_per_m",
+            "from 0 to",
+        ),
+        (
+            |wheel| wheel.rebound_n_s_per_m = Some(f64::NAN),
+            "rebound_n_s_per_m",
+            "finite",
+        ),
+        (|wheel| wheel.travel_m = Some(0.0), "travel_m", "above 0"),
+        (
+            |wheel| wheel.bump_stop_m = Some(0.0),
+            "bump_stop_m",
+            "above 0",
+        ),
+        (
+            |wheel| wheel.wheel_mass_kg = Some(0.5),
+            "wheel_mass_kg",
+            "at least 1",
+        ),
+        (
+            |wheel| wheel.tyre_pressure_kpa = Some(-1.0),
+            "tyre_pressure_kpa",
+            "from 0 to 1500",
+        ),
+        (
+            |wheel| wheel.tyre_pressure_kpa = Some(1600.0),
+            "tyre_pressure_kpa",
+            "1500",
+        ),
+        (
+            |wheel| wheel.tyre_width_m = Some(0.01),
+            "tyre_width_m",
+            "from 0.05 to",
+        ),
+        (
+            |wheel| wheel.tyre_sidewall_m = Some(0.5),
+            "tyre_sidewall_m",
+            "below the wheel's radius_m",
+        ),
+        (
+            |wheel| wheel.tyre_damping_n_s_per_m = Some(-1.0),
+            "tyre_damping_n_s_per_m",
+            "from 0 to",
+        ),
+        (
+            |wheel| {
+                wheel.travel_m = Some(0.06);
+                wheel.bump_stop_m = Some(0.06);
+            },
+            "bump_stop_m",
+            "within the wheel's travel_m",
+        ),
+        (|wheel| wheel.stiffness = 10_001.0, "stiffness", "10000"),
+        (|wheel| wheel.damping = 501.0, "damping", "500"),
+        (
+            |wheel| wheel.tyre_sidewall_m = Some(0.35),
+            "tyre_sidewall_m",
+            "below the wheel's radius_m",
+        ),
+        (
+            |wheel| wheel.spring_n_per_m = Some(f64::INFINITY),
+            "spring_n_per_m",
+            "finite",
+        ),
+        (
+            |wheel| wheel.wheel_mass_kg = Some(3000.0),
+            "wheel_mass_kg",
+            "2000",
+        ),
+    ];
+    for (change, needle, expected) in changes {
+        let mut vehicle = car();
+        change(&mut vehicle.wheels[1]);
+        let mut w = w.clone();
+        w.entity_mut(car_id)
+            .unwrap()
+            .set_component(Component::Vehicle(vehicle));
+        let e = w.validate().unwrap_err().to_string();
+        assert!(
+            e.contains(&format!("vehicle.wheels[1].{needle}")) && e.contains(expected),
+            "{needle}: {e}"
+        );
+    }
+    // The stop within the travel the wheel does not name: the rest length.
+    let e = refused(&w, car_id, |v| v.wheels[0].bump_stop_m = Some(0.31));
+    assert!(
+        e.contains("vehicle.wheels[0].bump_stop_m") && e.contains("travel_m"),
+        "{e}"
+    );
+    // The vehicle's own: the substeps and the bars.
+    let changes: [(VehicleChange, &str, &str); 6] = [
+        (
+            |v| v.wheel_substeps = 0,
+            "vehicle.wheel_substeps",
+            "from 1 to 32",
+        ),
+        (|v| v.wheel_substeps = 33, "vehicle.wheel_substeps", "32"),
+        (
+            |v| {
+                v.anti_roll = vec![AntiRollBar {
+                    wheels: [0, 4],
+                    n_per_m: 1.0,
+                }]
+            },
+            "vehicle.anti_roll[0].wheels[1]",
+            "below the vehicle's 4 wheels",
+        ),
+        (
+            |v| {
+                v.anti_roll = vec![AntiRollBar {
+                    wheels: [1, 1],
+                    n_per_m: 1.0,
+                }]
+            },
+            "vehicle.anti_roll[0].wheels",
+            "must be different",
+        ),
+        (
+            |v| {
+                v.anti_roll = vec![
+                    AntiRollBar {
+                        wheels: [0, 1],
+                        n_per_m: 1.0,
+                    },
+                    AntiRollBar {
+                        wheels: [1, 2],
+                        n_per_m: 1.0,
+                    },
+                ];
+            },
+            "vehicle.anti_roll[1].wheels[0]",
+            "already",
+        ),
+        (
+            |v| {
+                v.anti_roll = vec![AntiRollBar {
+                    wheels: [0, 1],
+                    n_per_m: -1.0,
+                }]
+            },
+            "vehicle.anti_roll[0].n_per_m",
+            "from 0 to",
+        ),
+    ];
+    for (change, needle, expected) in changes {
+        let e = refused(&w, car_id, change);
+        assert!(e.contains(needle) && e.contains(expected), "{needle}: {e}");
+    }
+    // Everything at its limit is fine, and so is a tyred car.
+    let mut limits = car();
+    limits.wheel_substeps = 32;
+    limits.anti_roll = vec![
+        AntiRollBar {
+            wheels: [0, 1],
+            n_per_m: 1.0e8,
+        },
+        AntiRollBar {
+            wheels: [2, 3],
+            n_per_m: 0.0,
+        },
+    ];
+    for wheel in &mut limits.wheels {
+        wheel.stiffness = 10_000.0;
+        wheel.damping = 500.0;
+        wheel.spring_n_per_m = Some(1.0e8);
+        wheel.bump_n_s_per_m = Some(0.0);
+        wheel.rebound_n_s_per_m = Some(1.0e6);
+        wheel.travel_m = Some(50.0);
+        wheel.bump_stop_m = Some(49.0);
+        wheel.tyre_pressure_kpa = Some(0.0);
+        wheel.tyre_width_m = Some(2.0);
+        wheel.tyre_sidewall_m = Some(0.34);
+        wheel.tyre_damping_n_s_per_m = Some(5000.0);
+        wheel.wheel_mass_kg = Some(2000.0);
+    }
+    let mut w = w;
+    w.entity_mut(car_id)
+        .unwrap()
+        .set_component(Component::Vehicle(limits));
+    w.validate().unwrap();
+    let mut w2 = w.clone();
+    w2.entity_mut(car_id)
+        .unwrap()
+        .set_component(Component::Vehicle(Vehicle {
+            wheels: vec![tyred()],
+            ..Vehicle::default()
+        }));
+    w2.validate().unwrap();
+}
+
+#[test]
+fn a_bar_with_an_unknown_field_or_a_wrong_shape_is_refused() {
+    for bad in [
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]},{"position":[0.8,0,1.3]}],"anti_roll":[{"wheels":[0,1],"stiff":1}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]},{"position":[0.8,0,1.3]}],"anti_roll":[{"wheels":[0],"n_per_m":1}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]},{"position":[0.8,0,1.3]}],"anti_roll":[{"wheels":[0,1],"n_per_m":"soft"}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"wheel_substeps":"eight"}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3],"spring_per_m":3}]}"#,
+    ] {
+        let e = serde_json::from_str::<Component>(bad).unwrap_err();
+        assert!(!e.to_string().is_empty(), "{bad}");
     }
 }

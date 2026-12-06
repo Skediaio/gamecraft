@@ -1,10 +1,12 @@
 # Vehicle dynamics: suspension, tyres, drivetrain and soft ground
 
-Status: target design (2026-12-05). Nothing here is built yet beyond M4 step 8 (`physics.md`,
-*Vehicles*): a vehicle today rides Rapier's ray-cast controller, a tyre is a spring along the
-axle without a slip curve, the suspension is capped at a stiffness of 2000 and a damping of 100
-because the impulse scheme rings above them, and the engine is one force. This document is the
-plan to make a vehicle drive like the real thing: springs and dampers with real numbers, tyres
+Status: **step 1 is built (2026-12-04)**; steps 2 to 5 are target design (2026-12-05). A vehicle
+rides our own wheel model since step 1 (*Step 1*, *As built*): springs and dampers with real
+numbers stepped 8 times in a tick, tyres that hold air, a body that holds still at rest. A tyre
+is still a spring along the axle without a slip curve, and the engine is one force, until steps 2
+and 3. Before step 1 a vehicle rode Rapier's ray-cast controller with the suspension capped at a
+stiffness of 2000 and a damping of 100 because the impulse scheme rang above them. This document
+is the plan to make a vehicle drive like the real thing: springs and dampers with real numbers, tyres
 that hold air and take a landing, grip that comes from slip, a drivetrain with gears and
 differentials, and ground that gives way under a heavy wheel. It is one level: the body stays
 rigid. A body that deforms (a mesh of masses and beams) is a later, separate question
@@ -21,7 +23,9 @@ our own measurements, never from another engine's code, files or numbers.
   adapter (`physics.md`). The wheels, the suspension, the tyres and the drivetrain become our own
   code in `gamecraft-sim` (a `vehicle_dynamics` module), which hands Rapier one force and one
   torque per tick at the chassis' centre of mass, or a force at each contact point. Rapier's
-  ray-cast vehicle controller is retired once the new model passes every old oracle.
+  ray-cast vehicle controller, its `WheelTuning`, the gravity kick of the old adapter and the
+  caps of 2000 and 100 were retired with step 1 (2026-12-04), once the new model passed every
+  old oracle.
 - **A faster step for the wheels, with the chassis inside it.** The wheels run their own fixed
   substep inside the tick: `wheel_substeps` per tick, data of the vehicle with a named default
   (8, so 480 Hz at the engine's 60 Hz; a rate must divide the tick) and a range (1 to 32). A
@@ -54,12 +58,13 @@ our own measurements, never from another engine's code, files or numbers.
 - **A wheel is a cylinder, not a ray.** The contact is found with a shape cast of the wheel's
   cylinder (or a few rays across its width) along the strut's axis, so a wheel rides over a
   kerb, a log or a rock edge instead of dropping into a crack.
-- **The spring and the damper.** Per wheel: `spring_n_per_m`, `rest_length_m`,
-  `travel_m` (compression and extension limits), `bump_n_s_per_m` and `rebound_n_s_per_m`
-  (separate damping each way, as real dampers have), and a bump stop: a stiff progressive
-  spring over the last `bump_stop_m` of travel, so a hard landing ends on rubber, not in a
-  numerical explosion. An anti-roll bar per axle (`anti_roll_n_per_m`) couples the two wheels'
-  travel.
+- **The spring and the damper.** Per wheel: `spring_n_per_m`, the rest length (today's
+  `suspension_m`) and `travel_m` (the compression and the extension limit; the rest length when
+  left out), `bump_n_s_per_m` and `rebound_n_s_per_m` (separate damping each way, as real dampers
+  have), and a bump stop: a stiff progressive spring over the last `bump_stop_m` of travel, so a
+  hard landing ends on rubber, not in a numerical explosion. An anti-roll bar couples two wheels'
+  travel: on the vehicle, `anti_roll: [{wheels: [i, j], n_per_m}]`, newtons per metre of
+  difference between the two springs' compression.
 - **The tyre is a second spring, of air.** Per wheel: `tyre_pressure_kpa` (data, and a command
   can change it while playing: a puncture, a driver who lets air out for sand) and the tyre's
   section (`tyre_width_m`, `tyre_sidewall_m`). The tyre's radial stiffness follows from its
@@ -95,6 +100,68 @@ our own measurements, never from another engine's code, files or numbers.
   spring and the two damping rates (`vehicle-dynamics-research.md`, *Today's fields*).
   - A single bump at speed: the body's peak acceleration is lower with soft tyres than with
     hard ones.
+
+**As built (2026-12-04).** What step 1 is in the engine:
+
+- **The module.** `gamecraft-sim`'s `vehicle_dynamics`: no library type in it. It resolves a
+  vehicle's data with the body's mass (`VehicleModel::resolve`), checks that its springs and
+  dampers can be stepped at the tick over `wheel_substeps` (`check`), and steps the wheels with a
+  copy of the chassis `wheel_substeps` times over the tick (`step`), dampers, stops and rims
+  linearly implicit, the springs symplectic. It hands back the mean force and torque, what each
+  wheel did, and where the copy ended. The adapter (`physics.rs`) casts each wheel once a tick
+  after the library steps the body: the hit is a plane for the whole tick. Without tyre fields a
+  wheel is a ray of its rest length and its radius, as before, and its sag is read from the
+  ground each tick; with them it is a cylinder of the tyre's width, and its contact is the
+  cast's normal and witness point.
+- **Today's fields, mapped.** A spring left out is `stiffness x` the body's mass (today's 30 per
+  kilogram: 36 000 N/m for 1200 kg), a damper left out is `damping x` the body's mass each way
+  (today's 5: 6000 N·s/m), the travel is the rest length, the bump stop 5 cm, a wheel 35 kg, a
+  tyre 220 kPa, 0.205 m wide, a 0.123 m sidewall, 200 N·s/m of its own damping. The caps of 2000
+  and 100 are 10 000 and 500, and the strut's own numbers go to 1e8 N/m and 1e6 N·s/m: what
+  bounds them is the fence below, not a cap. The tyre's stiffness is `2.75 p sqrt(W D) + 33.8
+  kN/m` with the tread `W = (1.03 - 0.004 AR) x` the section width and the diameter `D`: 237.8
+  kN/m for the default tyre, 135.7 kN/m at half its pressure (a ratio of 1.75), 84.8 kN/m at a
+  quarter (2.80). The rim's stop is twenty times the tyre's stiffness beyond the sidewall.
+- **The fence.** A wheel whose spring, its bar, its bump stop or its tyre is too stiff for its
+  own mass, or for the body's corner behind it, at the vehicle's `wheel_substeps`, is refused by
+  name: "wheels[0].spring_n_per_m: the spring is 12000000 newtons per metre, and it would ring on
+  a corner of 300 kg at 8 substeps: give at most 2742.9 for each kilogram of the body, or
+  wheel_substeps 16 or more". The advice is the least substeps that satisfies every bound of the
+  wheel, or the least mass. While playing the refusal is a problem sentence in `problems` and
+  the body goes on without its wheels until the vehicle is set right, never a crash.
+- **The landing.** The library's body and the copy are stepped under the same mean force; where
+  they part (bounded: 1 cm and 0.01 rad) the difference is lent to the body as an impulse for
+  that one step and taken off after, so a landing ends where the wheels say and nothing else sees
+  it.
+- **A change while playing.** Any edit while playing makes the body again at rest where it
+  stands. How far each wheel's spring has compressed, how fast, its rim strikes and how far it
+  rolled wait for the vehicle made on the new body when it has as many wheels, so a tyre's
+  `tyre_pressure_kpa` changes while the car is driven without a jolt (the default car's spring
+  keeps its 82 mm within two; a reset travel would slam it 60 mm at 1.6 m/s).
+- **At rest, still.** What the wheels give never cancels gravity to the last bit, so a body
+  stepped forever crept at under a nanometre a second and its state never held still. A vehicle
+  that stands on all its wheels and is still before the step, after it and after what the step
+  gave it (under a micrometre a second, 1e-5 rad/s: `REST_SPEED_MPS`) is put back where the step
+  found it, to the bit, awake as ever. A push, a touch, the engine and the brakes are thousands
+  of times over those bounds and pass untouched.
+- **The oracles, measured** (`gamecraft-sim`'s `suspension` tests, the engine's `vehicles`
+  tests, the `vehicle-suspension-drop` scene of `gamecraft-wasmcheck`): the sag 81.75 mm, a
+  millimetre from `m g / k`, and the tyre's 13.8 mm from `(m_s + m_u) g / k_t`; the body's bounce
+  at 1.62 Hz and the wheel hop at 14.1 Hz, the quarter car's two frequencies within 2 %; the
+  bounce with no damping keeps its swing over a thousand periods, and with the default dampers
+  shrinks by 3.7e-4 a period (the quartic's slowest root: the default quarter car is
+  overdamped, and the one-mass estimate of the research is six times off, see the correction
+  there); the squash 1.78 times at half the pressure (the model says 1.75) and 2.8 times at a
+  quarter; a metre's drop finite, at rest within two seconds, onto the rim at a quarter of the
+  pressure and not at the default; a strip 5 cm high at 8 m/s shakes the body at 12.6 m/s^2 on
+  tyres at 220 kPa and 16.7 at 440; the physics' state of a settled car bit-identical 600 ticks
+  on; a bar softens one wheel's step and hardens the other's; the hashes of 45 scenarios equal
+  natively and in wasm.
+- **Known, for step 2.** Today's side forces are sized at the contact point and applied 90 %
+  towards the centre of mass with a roll influence of 0.1, as the library did. That feeds the
+  body's roll: a vehicle without damping rolls up (1.6 to 20 degrees in 120 periods on the
+  default car); with the default dampers it settles in ten. Step 2 sizes and applies the side
+  impulse at one point.
 
 ## Step 2: tyre forces from slip
 

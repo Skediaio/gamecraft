@@ -216,6 +216,7 @@ pub(super) fn with_notice(
         image: None,
         strength: None,
         key: None,
+        points: Vec::new(),
         lines: Vec::new(),
         drawn: true,
     });

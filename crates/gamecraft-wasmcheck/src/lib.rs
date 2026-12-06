@@ -131,6 +131,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::tumble,
     },
     Scenario {
+        name: "tumble-person",
+        run: scenarios::tumble_person,
+    },
+    Scenario {
         name: "stackfall-playthrough",
         run: scenarios::stackfall,
     },
@@ -209,6 +213,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "vehicles-straight-turn-stop",
         run: scenarios::vehicles,
+    },
+    Scenario {
+        name: "vehicle-suspension-drop",
+        run: scenarios::suspension,
     },
     Scenario {
         name: "vehicle-seats",

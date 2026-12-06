@@ -135,6 +135,7 @@ pub mod swim;
 pub mod team;
 mod terrain;
 pub mod text;
+pub mod throw;
 pub mod tiles;
 mod transfer;
 pub mod treatment;
@@ -250,6 +251,7 @@ pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
+pub use throw::Throw;
 pub use tiles::CachedBuild;
 pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
@@ -259,7 +261,7 @@ pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
-pub use vehicle::{SEAT_ROLES, Seat, Vehicle, Wheel};
+pub use vehicle::{AntiRollBar, SEAT_ROLES, Seat, Vehicle, Wheel};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};

@@ -38,18 +38,8 @@
   [
     "camera.set",
     {
-      "mode": "fixed",
-      "position": [
-        9.0,
-        6.0,
-        12.0
-      ],
-      "look_at": [
-        0,
-        1.8,
-        3.0
-      ],
-      "fov_deg": 50
+      "mode": "third_person",
+      "fov_deg": 70.0
     }
   ],
   [
@@ -678,7 +668,7 @@
       "position": [
         0.0,
         0.0,
-        12.0
+        16.0
       ],
       "components": [
         {
@@ -706,7 +696,7 @@
       "position": [
         -10.0,
         0.0,
-        2.0
+        4.0
       ],
       "components": [
         {
@@ -715,7 +705,7 @@
           "size": [
             0.25,
             4.6,
-            20.25
+            24.25
           ],
           "color": [
             0.4,
@@ -734,7 +724,7 @@
       "position": [
         10.0,
         0.0,
-        2.0
+        4.0
       ],
       "components": [
         {
@@ -743,7 +733,7 @@
           "size": [
             0.25,
             4.6,
-            20.25
+            24.25
           ],
           "color": [
             0.4,
@@ -889,12 +879,13 @@
     {
       "name": "Thrower",
       "at": [
-        -1.9,
-        6.6
+        0.0,
+        7.2
       ],
       "components": [
         {
-          "type": "character"
+          "type": "character",
+          "throw": {}
         },
         {
           "type": "tags",
@@ -903,6 +894,19 @@
           ]
         }
       ]
+    }
+  ],
+  [
+    "sound.set",
+    {
+      "enabled": true
+    }
+  ],
+  [
+    "var.set",
+    {
+      "name": "phase",
+      "value": 0
     }
   ],
   [
@@ -955,7 +959,7 @@
         "event": "tick",
         "period_ticks": 6
       },
-      "source": "// Tumble's judge, every sixth tick. A crate is on the plinth while its base is within\n// half a crate of the top (2.0 m) or above it; a plank or the beam is off once its\n// base is below the top; a ball is thrown once it has left its rest spot.\nlet line = 1.75;\nlet on = 0.0;\nfor n in [\"Crate 1\", \"Crate 2\", \"Crate 3\", \"Crate 4\", \"Crate 5\", \"Crate 6\", \"Crate 7\", \"Crate 8\", \"Crate 9\", \"Crate 10\", \"Crate 11\"] {\n    if position(n)[1] >= line { on += 1.0; }\n}\nlet off = 11.0 - on;\nfor n in [\"Plank 1\", \"Plank 2\"] {\n    if position(n)[1] < 1.95 { off += 1.0; }\n}\nif position(\"Beam\")[1] < 1.9 { off += 1.0; }\nlet rests = [[-0.6, 6.0, \"Ball 1\"], [0.0, 6.0, \"Ball 2\"], [0.6, 6.0, \"Ball 3\"]];\nlet used = 0.0;\nfor i in 0..3 {\n    let b = position(rests[i][2]);\n    if abs(b[0] - rests[i][0]) > 0.3 || abs(b[2] - rests[i][1]) > 0.3 { used += 1.0; }\n}\nif off != variable(\"off\") { emit(\"var.set\", #{name: \"off\", value: off}); }\nif on != variable(\"crates_on\") { emit(\"var.set\", #{name: \"crates_on\", value: on}); }\nif used != variable(\"balls_used\") {\n    emit(\"var.set\", #{name: \"balls_left\", value: 3.0 - used});\n    emit(\"var.set\", #{name: \"balls_used\", value: used});\n}"
+      "source": "// Tumble's judge, every sixth tick. A crate is on the plinth while its base is within\n// a quarter of a crate of the top (above 1.75 m); a plank or the beam is off once its\n// base is below the top; a ball is used once it has left its rest spot and is in nobody's hands.\nlet line = 1.75;\nlet on = 0.0;\nfor n in [\"Crate 1\", \"Crate 2\", \"Crate 3\", \"Crate 4\", \"Crate 5\", \"Crate 6\", \"Crate 7\", \"Crate 8\", \"Crate 9\", \"Crate 10\", \"Crate 11\"] {\n    if position(n)[1] >= line { on += 1.0; }\n}\nlet off = 11.0 - on;\nfor n in [\"Plank 1\", \"Plank 2\"] {\n    if position(n)[1] < 1.95 { off += 1.0; }\n}\nif position(\"Beam\")[1] < 1.9 { off += 1.0; }\nlet rests = [[-0.6, 6.0, \"Ball 1\"], [0.0, 6.0, \"Ball 2\"], [0.6, 6.0, \"Ball 3\"]];\nlet used = 0.0;\nfor i in 0..3 {\n    let b = position(rests[i][2]);\n    // A ball in the thrower's hands is not used yet, wherever it is carried.\n    let carried = held(\"Thrower\") == id(rests[i][2]);\n    if !carried && (abs(b[0] - rests[i][0]) > 0.3 || abs(b[2] - rests[i][1]) > 0.3) { used += 1.0; }\n}\nif off != variable(\"off\") { emit(\"var.set\", #{name: \"off\", value: off}); }\nif on != variable(\"crates_on\") { emit(\"var.set\", #{name: \"crates_on\", value: on}); }\nif used != variable(\"balls_used\") {\n    emit(\"var.set\", #{name: \"balls_left\", value: 3.0 - used});\n    emit(\"var.set\", #{name: \"balls_used\", value: used});\n}"
     }
   ],
   [
@@ -969,7 +973,9 @@
         {
           "command": "message.show",
           "params": {
-            "text": "Three balls: knock every crate off the plinth.",
+            "text": {
+              "key": "tumble.msg_welcome"
+            },
             "seconds": 6
           }
         }
@@ -993,7 +999,9 @@
         {
           "command": "message.show",
           "params": {
-            "text": "Two balls left.",
+            "text": {
+              "key": "tumble.msg_two"
+            },
             "seconds": 3
           }
         }
@@ -1017,7 +1025,9 @@
         {
           "command": "message.show",
           "params": {
-            "text": "One ball left.",
+            "text": {
+              "key": "tumble.msg_one"
+            },
             "seconds": 3
           }
         }
@@ -1056,8 +1066,25 @@
         {
           "command": "message.show",
           "params": {
-            "text": "Every crate is off: {var:off} bodies down.",
+            "text": {
+              "key": "tumble.msg_won"
+            },
             "seconds": 12
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Plinth",
+            "level_db": 100.0,
+            "event": "tumble.won"
           }
         }
       ]
@@ -1089,6 +1116,48 @@
   [
     "trigger.add",
     {
+      "id": "throw-sound",
+      "when": {
+        "event": "thrown",
+        "who": "tag:player"
+      },
+      "do": [
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "$who",
+            "level_db": 88.0,
+            "event": "tumble.throw"
+          }
+        }
+      ],
+      "once": false
+    }
+  ],
+  [
+    "trigger.add",
+    {
+      "id": "off-sound",
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "off"
+      },
+      "do": [
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Plinth",
+            "level_db": 94.0,
+            "event": "tumble.crate"
+          }
+        }
+      ]
+    }
+  ],
+  [
+    "trigger.add",
+    {
       "id": "lost",
       "when": {
         "event": "timer",
@@ -1109,8 +1178,25 @@
         {
           "command": "message.show",
           "params": {
-            "text": "Out of balls. Crates left on the plinth: {var:crates_on}.",
+            "text": {
+              "key": "tumble.msg_lost"
+            },
             "seconds": 12
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 2
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Plinth",
+            "level_db": 96.0,
+            "event": "tumble.lost"
           }
         }
       ]

@@ -45,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.96 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them (2026-12-05) | vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05); a character picks up, charges and throws a body (2026-12-05) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 2: tyre forces from slip, the drivetrain, soft ground with ruts; the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
@@ -69,7 +69,10 @@ found these gaps, now part of the milestones named:
   CC-BY-4.0 or OFL-1.1 (`decisions.md`, *A game's own assets*; `design/assets.md`).
 - **2D** (*Versatile engine*): cameras as data are done (2026-12-04), including orthographic,
   fixed side and top-down follow views ([world cameras](design/camera.md)). Sprites in the
-  world and tile maps still need VisionCraft support.
+  world and tile maps still need VisionCraft support. Open (asked for 2026-12-06): a camera
+  that the world places (`fixed`, `follow`, `top_down`) is not turned by the mouse or a stick's
+  look; the camera says whether look input turns it, so a pack no longer has to unbind
+  `look_x`, `look_y` and `free_look` to keep a fixed view still.
 - **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
@@ -83,8 +86,8 @@ found these gaps, now part of the milestones named:
   engine's own graph, a file beside the simulation's code written to the bit as the code always
   decided (888 hashes unchanged), or a pack's that the behaviour's `graph` names; `ai.set
   {graph}`, `ai.inspect` and `graph.state {graph: "behaviour"}` say what it runs
-  (`design/state-machines.md`, *A behaviour's graph*). Open: a window answering `graph.state`
-  from its own frames.
+  (`design/state-machines.md`, *A behaviour's graph*). A window answers `graph.state` from its
+  own latest frame (done 2026-12-05).
 - **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
   five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
   session plays and crossfades music on its own clock (`music.play`, `music.stop`,
@@ -108,6 +111,12 @@ found these gaps, now part of the milestones named:
   angle with grip per surface; an engine, a clutch, gears, differentials that lock and four-wheel
   drive; soft ground in which a wheel sinks, leaves ruts and gets stuck. Five steps, the last an
   example game: `design/vehicle-dynamics.md`. Bodies that deform are a later question there.
+  **Step 1, suspension and tyres that hold air, is done (2026-12-04)**: our own wheel model stepped eight times in a tick, springs and dampers
+  with real numbers behind a fence that refuses by name, bump stops, anti-roll bars, the wheel's
+  mass, tyres as springs of air that squash by their pressure and strike the rim when soft, a
+  body that holds still at rest to the bit, the library's ray-cast controller retired, and the
+  oracles of `design/vehicle-dynamics.md` (*As built*) in tests, in the engine's commands and in
+  the `vehicle-suspension-drop` scene, equal natively and in wasm. Steps 2 to 5 are open.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -833,6 +842,21 @@ do. `docs/design/physics.md`, *Joints*. The `joints-hinge-rope-chain` scenario (
 hinge pushed open at its limit, a pendulum on a rope, a chain of three boxes, a `joint.set`
 while it plays) is pinned natively and compared in wasm; no earlier pinned hash moved. A
 motor-driven hinge matches its closed form to a tenth of a degree. Next are vehicles.
+
+A character takes a body in its hands and throws it, done (2026-12-05), for Tumble, whose
+balls nobody could throw by hand. A `throw` block on a `character` (the heaviest body it takes,
+20 kg by default; 5 to 18 m/s over a second of charge and 10 degrees up over where it looks)
+lets it take the light dynamic body it reaches and faces: a press of `interact` or
+`body.pick_up`, carried in front of it, out of every collision group and brought to its hands
+after every tick; a press of `interact` with something in its hands puts it down; the primary
+action held charges and lets go to throw, as `body.throw` does for a script. What it
+holds and how far the charge is are in the state hash only while it holds something, so no
+world that takes nothing up moves; the events `picked_up`, `put_down` and `thrown` reach the
+triggers, `held(e)` and `id(e)` its conditions. The HUD gains an `arc` widget over
+`throw.arc`: the dotted path of the throw, from the simulation's own maths, drawn depth-tested
+where the body would go (`design/physics.md`, *Pick up and throw*; `design/hud.md`). Oracles: a
+throw leaves at the speed of its charge and lands where ballistics says within a few
+centimetres; `tumble-person` is pinned natively and compared in wasm.
 
 Step 8, vehicles: **the vehicle itself is done (2026-12-05).** A vehicle is a component on an
 entity with a `body`: its wheels are data (a position in the entity's own frame, a radius, a
@@ -1676,10 +1700,10 @@ condition.
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
    **Done 2026-12-05** (`examples/stackfall`).
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
-   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). Built 2026-12-05
-   (`examples/tumble`), but not done: a person cannot throw in the window (only `body.impulse`
-   throws), and it has no menus. In progress: picking up and throwing a body as an engine
-   capability, with aim and power, and Tumble's menus.
+   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
+   (`examples/tumble`). Playable by a person the same day: the thrower takes a ball and throws
+   it by hand (M4, *takes a body in its hands*), an aim arc, start, won and lost menus in `en`
+   and `nl-BE`, sounds, and `playthrough-person.json` wins with `sim.input` only.
 3. **Courier**, a top-down game: carry parcels across a small town past patrols that
    search for you. Tests a top-down camera, navigation and behaviours (M7), triggers, the HUD.
    **Done 2026-12-05** (`examples/courier`); the end of a shift is a menu since the same day

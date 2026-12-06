@@ -299,7 +299,7 @@ graph is in the state hash (under its own mark), a picture never is.
 | `graph.list` | engine | the graphs there are: the packs' in load order and the engine's own `locomotion` and `behaviour`, with their pack, a summary, counts, and `behaviour`: whether a behaviour's `graph` may name it |
 | `graph.get {id = "locomotion"}` | engine | a graph as its document, in a stable order: what a pack writes; `behaviour` is there to be copied |
 | `graph.check {id? = "locomotion", machine?}` | engine | a document checked: `errors` as sentences (a document that cannot be read, or every problem of a machine that is not valid), `warnings` for one that is valid. `machine` checks one of one's own before it is written. For a behaviour's graph what is only a warning here (a state nothing reaches, a cycle without conditions, a parameter nothing compares) is refused when a behaviour names it: a behaviour would be stuck, or spin |
-| `graph.state {entity, graph?}` | host | what the pictures play for a character at their last picture or frame: the machine, the states still playing with their shares and clocks (the last is the one now), the parameters it was fed, the rate, the crossfade and the step's problems. Needs pictures that pose the character by a graph; the command line's renderer has them, a window's own frames do not answer yet. With `graph: "behaviour"` the simulation answers instead, without pictures: the machine a behaviour decides with (the engine's own or the one it names; `refused` says why not), the one state it is in, what it was fed and what it found odd |
+| `graph.state {entity, graph?}` | host | what the pictures play for a character at their last picture or frame: the machine, the states still playing with their shares and clocks (the last is the one now), the parameters it was fed, the rate, the crossfade and the step's problems. Needs pictures that pose the character by a graph, or a window's own frames: the command line's renderer has them, and a window answers from its latest frame, asked first where a host has both. With `graph: "behaviour"` the simulation answers instead, without pictures: the machine a behaviour decides with (the engine's own or the one it names; `refused` says why not), the one state it is in, what it was fed and what it found odd |
 | `ai.set {graph}` | engine | names the graph a behaviour decides with (`behaviour`: the engine's own) |
 | `ai.inspect {entity}` | engine | `graph`: the graph the behaviour names, the one it runs or would run, and while playing its state, what it was fed and what it found odd |
 
@@ -351,7 +351,11 @@ that was not handed over or is not valid.
 - `gamecraft-automation`: a pack's graph is read, listed with its pack, given, checked and
   handed to the pictures once; a broken one refuses the open naming the file and the field;
   `graph.state` says what the pictures play, or what a window's latest frame played, and why
-  it cannot. The window's own tests pose the mannequin for a frame and ask over its control
-  channel (`apps/gamecraft/tests/offscreen.rs`).
+  it cannot; a host with both asks its frame first. The window's own tests pose the mannequin
+  and ask over its control channel (`apps/gamecraft/tests/offscreen.rs`): before a frame it
+  says why it cannot, walking it names the walk with a share and a clock that advances from
+  one line to the next, the same as what pictures pose for the same world and time (within the
+  graph tests' tolerance), and where the window drew on and the pictures did not, the frame's
+  word stands.
 
 [`Machine`]: ../../crates/gamecraft-world/src/statemachine.rs

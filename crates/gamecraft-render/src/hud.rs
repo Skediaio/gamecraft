@@ -9,12 +9,17 @@
 //! widget stacks the notices the engine shows for the character, the newest first, each in
 //! its role's colour, fading over the last `fade_s` seconds before it goes.
 //!
+//! An `arc` widget is not painted over the frame but drawn in the world ([`arc_segments`]): a
+//! dotted line through its points, hidden behind whatever stands between it and the eye, as
+//! the body it predicts would be.
+//!
 //! The screen effects stay full-frame passes of the renderer ([`effect_quads`], sprite quads of
 //! the engine's white pixel drawn under the widgets). Two are approximations of what a
 //! filtering pass would do: `desaturate` is a grey veil (it lowers contrast and colour, it does
 //! not convert to luminance) and `blur` is a haze with a soft edge (the frame is not
 //! filtered). `vignette`, `veil` and `flash` are drawn as they say.
 
+use crate::effects::Segment;
 use crate::held_view::Quad;
 use crate::inventory::{MAX_SENTENCE_CHARS, cut_capped, galley_capped};
 use crate::sprites::WHITE;
@@ -27,6 +32,61 @@ use gamecraft_project::hud::{Effect, Kind, Profile, Shown, Widget};
 #[cfg(test)]
 use gamecraft_project::palette::{Chrome, Role};
 use std::sync::Arc;
+
+/// The share of the way from one point of an arc to the next that a dot covers.
+const ARC_DOT_SHARE: f64 = 0.45;
+/// How much of its alpha an arc keeps at its far end (it starts at the widget colour's).
+const ARC_FAR_ALPHA: f64 = 0.65;
+/// An arc's thickness in pixels, at least and at most, whatever the frame's height.
+const ARC_PX: (f32, f32) = (2.5, 12.0);
+
+/// The dotted lines of the `arc` widgets `frame` draws, in the world: one short dash per step
+/// between its points, in the widget's colour (a colour that names a role takes the
+/// palette's), thinning its alpha toward the far end of the arc. A picture `height_px` pixels
+/// tall sizes them, as [`paint`] sizes the widgets. Nothing for a frame without a drawn arc.
+pub fn arc_segments(frame: &HudFrame, theme: &Theme, height_px: u32) -> Vec<Segment> {
+    let mut out = Vec::new();
+    for shown in frame.shown.iter().filter(|s| s.drawn) {
+        let Some(widget) = frame.profile.widgets.get(shown.index) else {
+            continue;
+        };
+        let Kind::Arc { color, role } = &widget.kind else {
+            continue;
+        };
+        let [r, g, b, a] = theme.color(*role, *color);
+        let width_px =
+            (theme.scale(widget.size as f32) * height_px as f32).clamp(ARC_PX.0, ARC_PX.1);
+        let last = shown.points.len().saturating_sub(2);
+        for (i, step) in shown.points.windows(2).enumerate() {
+            let [from, to] = step else {
+                continue;
+            };
+            // The far end of the arc keeps `ARC_FAR_ALPHA` of the colour's alpha.
+            let along = if last > 0 {
+                i as f64 / last as f64
+            } else {
+                0.0
+            };
+            let fade = 1.0 - (1.0 - ARC_FAR_ALPHA) * along;
+            out.push(Segment {
+                from: *from,
+                to: [
+                    from[0] + (to[0] - from[0]) * ARC_DOT_SHARE,
+                    from[1] + (to[1] - from[1]) * ARC_DOT_SHARE,
+                    from[2] + (to[2] - from[2]) * ARC_DOT_SHARE,
+                ],
+                rgba: [
+                    (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (a.clamp(0.0, 1.0) * fade * 255.0).round() as u8,
+                ],
+                width_px,
+            });
+        }
+    }
+    out
+}
 
 /// Finds a pack image: its egui texture and pixel size, `None` for one the host did not load.
 pub type ImageLookup<'a> = dyn FnMut(&str) -> Option<(TextureId, [f32; 2])> + 'a;
@@ -150,7 +210,7 @@ pub fn has_widgets(frame: &HudFrame) -> bool {
     frame.shown.iter().filter(|s| s.drawn).any(|s| {
         !matches!(
             frame.profile.widgets.get(s.index).map(|w| &w.kind),
-            Some(Kind::ScreenEffect { .. }) | None
+            Some(Kind::ScreenEffect { .. }) | Some(Kind::Arc { .. }) | None
         )
     })
 }
@@ -388,7 +448,7 @@ pub fn paint(
                     &mut problems,
                 );
             }
-            Kind::ScreenEffect { .. } => {}
+            Kind::Arc { .. } | Kind::ScreenEffect { .. } => {}
             Kind::Notices {
                 fade_s,
                 color,
@@ -1062,5 +1122,42 @@ mod tests {
             .collect();
         assert!(words.contains(&"N".to_string()), "{words:?}");
         assert!(words.contains(&"30".to_string()) && words.contains(&"330".to_string()));
+    }
+
+    #[test]
+    fn an_arc_is_drawn_as_dashes_in_the_world_fading_toward_its_end() {
+        let frame = frame_of(
+            json!([{"kind": "arc", "bind": "throw.arc", "size": 0.005,
+                    "color": [1.0, 0.8, 0.2, 0.8]}]),
+            &[(
+                "throw.arc",
+                json!([[0.0, 1.25, -1.0], [0.0, 1.5, -1.5], [0.0, 1.45, -2.0]]),
+            )],
+        );
+        // Nothing is painted over the frame, and a frame with only an arc has no widgets.
+        let (painted, problems) = shapes(&frame, [1280.0, 720.0], &[]);
+        assert!(painted.is_empty() && problems.is_empty(), "{painted:?}");
+        assert!(!has_widgets(&frame));
+        let lines = arc_segments(&frame, &Theme::default(), 720);
+        assert_eq!(lines.len(), 2, "one dash per step");
+        assert_eq!(lines[0].from, [0.0, 1.25, -1.0]);
+        assert_eq!(
+            lines[0].to,
+            [0.0, 1.25 + 0.25 * ARC_DOT_SHARE, -1.0 - 0.5 * ARC_DOT_SHARE]
+        );
+        assert_eq!(lines[1].from, [0.0, 1.5, -1.5]);
+        // 0.005 of 720 pixels thick; the colour's bytes, the alpha falling to 0.65 times.
+        assert_eq!(lines[0].width_px, 3.6);
+        assert_eq!(lines[0].rgba, [255, 204, 51, 204]);
+        assert_eq!(lines[1].rgba, [255, 204, 51, 133]);
+        // Clamped to a readable thickness on a small picture.
+        let thin = arc_segments(&frame, &Theme::default(), 100);
+        assert_eq!(thin[0].width_px, ARC_PX.0);
+        // Nothing while the binding reads null, and nothing from another kind of widget.
+        let empty = frame_of(
+            json!([{"kind": "arc", "bind": "throw.arc"}, {"kind": "text", "bind": "stance"}]),
+            &[("stance", json!("stand"))],
+        );
+        assert!(arc_segments(&empty, &Theme::default(), 720).is_empty());
     }
 }

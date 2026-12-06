@@ -87,6 +87,9 @@ pub enum BindKind {
     /// (`var.<name>`). Every kind of widget takes it; one that wants a number is not drawn
     /// while the variable holds another kind.
     Any,
+    /// A list of points in the world, each `[x, y, z]` in metres: where something would go.
+    /// Only an `arc` widget reads one.
+    Points,
 }
 
 impl BindKind {
@@ -97,6 +100,7 @@ impl BindKind {
             BindKind::Number => "a number",
             BindKind::Bool => "true or false",
             BindKind::Any => "a number, true or false, or text",
+            BindKind::Points => "a list of points",
         }
     }
 }
@@ -135,6 +139,12 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("death.s", BindKind::Number),
     ("held.item", BindKind::Text),
     ("held.view", BindKind::Text),
+    // What the character holds in its hands, as a rigid body (`docs/design/physics.md`, *Pick
+    // up and throw*): the body's name, how far a throw is charged, and where the body would go
+    // if it left now. `null` while it holds nothing.
+    ("held.body", BindKind::Text),
+    ("throw.charge", BindKind::Number),
+    ("throw.arc", BindKind::Points),
 ];
 
 /// The prefix of a binding that reads a variable of the world: `var.<name>`, the variable
@@ -681,6 +691,16 @@ pub enum Kind {
         /// The colour's role ([`Role`]).
         role: Option<Role>,
     },
+    /// A dotted line in the world along a list of points (the binding `throw.arc`: where the
+    /// body in the character's hands would go if it left now), hidden behind whatever stands
+    /// between it and the eye, as the body would be. Its `size` (0.006) is the thickness of a
+    /// dot.
+    Arc {
+        /// The colour of the dots.
+        color: Color,
+        /// The colour's role ([`Role`]).
+        role: Option<Role>,
+    },
     /// A filled bar.
     Bar {
         /// The values at its empty and full ends.
@@ -769,6 +789,7 @@ impl Kind {
             | Kind::CompassTape { color, role, .. }
             | Kind::Prompt { color, role, .. }
             | Kind::Marker { color, role, .. }
+            | Kind::Arc { color, role }
             | Kind::ScreenEffect { color, role, .. }
             | Kind::Notices { color, role, .. } => (*color, *role),
         })
@@ -783,6 +804,7 @@ impl Kind {
             Kind::CompassTape { .. } => "compass_tape",
             Kind::Prompt { .. } => "prompt",
             Kind::Marker { .. } => "marker",
+            Kind::Arc { .. } => "arc",
             Kind::ScreenEffect { .. } => "screen_effect",
             Kind::Notices { .. } => "notices",
         }
@@ -790,13 +812,14 @@ impl Kind {
 }
 
 /// The names of the widget kinds, as an error lists them.
-pub const KIND_NAMES: [&str; 8] = [
+pub const KIND_NAMES: [&str; 9] = [
     "text",
     "icon",
     "bar",
     "compass_tape",
     "prompt",
     "marker",
+    "arc",
     "screen_effect",
     "notices",
 ];
@@ -1274,6 +1297,7 @@ fn own_fields(kind: &str) -> &'static [&'static str] {
         "compass_tape" => &["span_deg", "length", "labels", "color", "role"],
         "prompt" => &["key_action", "image", "color", "role"],
         "marker" => &["image", "fade_s", "color", "role"],
+        "arc" => &["color", "role"],
         "screen_effect" => &["effect", "color", "role", "curve"],
         "notices" => &["lines", "fade_s", "color", "role", "backing"],
         _ => &[],
@@ -1358,6 +1382,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
         "icon" => 0.05,
         "bar" => 0.015,
         "marker" => 0.04,
+        "arc" => 0.006,
         "compass_tape" => 0.03,
         _ => 0.025,
     };
@@ -1511,6 +1536,18 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                     "a text widget needs a `bind` or a `format` with the words to show",
                 ));
             }
+            // A text shows a number, a boolean or words, not a list of points.
+            if bind.as_deref().and_then(binding_kind) == Some(BindKind::Points) {
+                let name = bind.clone().unwrap_or_default();
+                return Err(at.fail(
+                    &format!("{here}.bind"),
+                    format!(
+                        "{name:?} is a list of points, which only an arc widget reads; a text \
+                         widget reads {}",
+                        binding_names(Some(&[BindKind::Text, BindKind::Number, BindKind::Bool]))
+                    ),
+                ));
+            }
             let backing = field("backing")
                 .map(|v| color(at, &format!("{here}.backing"), v))
                 .transpose()?;
@@ -1563,6 +1600,13 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                 images,
                 image,
                 color: own_color("color", [1.0, 1.0, 1.0, 1.0])?,
+                role,
+            }
+        }
+        "arc" => {
+            needs(&[BindKind::Points], "a list of points")?;
+            Kind::Arc {
+                color: own_color("color", [1.0, 1.0, 1.0, 0.9])?,
                 role,
             }
         }
@@ -1995,6 +2039,9 @@ pub struct Shown {
     pub strength: Option<f64>,
     /// The name of the key a prompt draws.
     pub key: Option<String>,
+    /// The world points an `arc` widget reads, `[x, y, z]` in metres, whether or not there
+    /// are enough to draw (empty for every other kind, and for a binding that reads null).
+    pub points: Vec<[f64; 3]>,
     /// The lines a `notices` widget draws, the newest first (empty for every other kind).
     pub lines: Vec<Notice>,
     /// Whether it is drawn.
@@ -2128,6 +2175,7 @@ fn show(
         image: None,
         strength: None,
         key: None,
+        points: Vec::new(),
         lines: Vec::new(),
         drawn: false,
     };
@@ -2204,6 +2252,23 @@ fn show(
                 shown.image = image.clone();
                 shown.drawn = allowed && left > 0.0;
             }
+        }
+        Kind::Arc { .. } => {
+            // The points of its binding; nothing to draw with fewer than two.
+            if let Some(list) = value.as_array() {
+                shown.points = list
+                    .iter()
+                    .filter_map(|point| {
+                        let xyz = point.as_array()?;
+                        Some([
+                            xyz.first()?.as_f64()?,
+                            xyz.get(1)?.as_f64()?,
+                            xyz.get(2)?.as_f64()?,
+                        ])
+                    })
+                    .collect();
+            }
+            shown.drawn = allowed && bound && shown.points.len() >= 2;
         }
         Kind::ScreenEffect { curve, .. } => {
             if let Some(strength) = curve_strength(curve, &value) {
@@ -2657,6 +2722,8 @@ mod tests {
             {"kind": "prompt", "anchor": "center", "bind": "interact.prompt",
              "key_action": "interact"},
             {"kind": "marker", "anchor": "center", "bind": "hit.marker_s", "fade_s": 0.2},
+            {"kind": "arc", "bind": "throw.arc", "size": 0.006, "color": [1, 0.8, 0.2, 0.9],
+             "role": "warning"},
             {"kind": "screen_effect", "effect": "blur", "bind": "health.bleeding",
              "curve": [[0, 0], [1, 0.6]]},
             {"kind": "notices", "anchor": "top", "offset": [0, 0.1], "size": 0.026, "lines": 2,
@@ -2673,12 +2740,18 @@ mod tests {
         assert_eq!(p.widgets[0].anchor, Anchor::BottomRight);
         assert_eq!(p.widgets[0].views, vec![ViewKind::First]);
         assert_eq!(p.images(), vec!["ui/hud/stand.png"]);
+        // The arc: its colour and role, as any kind's.
         assert_eq!(
-            p.widgets[7].kind.color_role(),
+            p.widgets[6].kind.color_role(),
+            Some(([1.0, 0.8, 0.2, 0.9], Some(Role::Warning)))
+        );
+        assert_eq!(p.widgets[6].size, 0.006);
+        assert_eq!(
+            p.widgets[8].kind.color_role(),
             Some(([1.0, 1.0, 1.0, 0.9], Some(Role::Warning)))
         );
         assert!(matches!(
-            &p.widgets[7].kind,
+            &p.widgets[8].kind,
             Kind::Notices {
                 lines: 2,
                 fade_s: 1.0,
@@ -2695,9 +2768,85 @@ mod tests {
                 "hit.marker_s",
                 "interact.prompt",
                 "stance",
+                "throw.arc",
                 "weapon.mode"
             ]
         );
+    }
+
+    #[test]
+    fn an_arc_widget_reads_the_points_of_its_binding_and_nothing_else_does() {
+        let p = parse(&profile(json!([
+            {"kind": "arc", "bind": "throw.arc"}
+        ])))
+        .unwrap();
+        assert_eq!(p.widgets[0].size, 0.006, "a dot's thickness by default");
+        assert_eq!(
+            p.widgets[0].kind.color_role(),
+            Some(([1.0, 1.0, 1.0, 0.9], None))
+        );
+        // The points of its binding, as they are; fewer than two draws nothing.
+        let shown = |points: Value| {
+            evaluate(
+                &p,
+                ViewKind::Third,
+                &values([("throw.arc", points)]),
+                &|_| None,
+                &Show,
+                &[],
+            )
+            .remove(0)
+        };
+        let arc = shown(json!([
+            [0.0, 1.25, -1.0],
+            [0.0, 1.5, -1.5],
+            [0.0, 1.45, -2.0]
+        ]));
+        assert!(arc.drawn);
+        assert_eq!(
+            arc.points,
+            [[0.0, 1.25, -1.0], [0.0, 1.5, -1.5], [0.0, 1.45, -2.0]]
+        );
+        assert_eq!(
+            arc.value,
+            json!([[0.0, 1.25, -1.0], [0.0, 1.5, -1.5], [0.0, 1.45, -2.0]])
+        );
+        // One point is reported, though it draws nothing.
+        let one = shown(json!([[0.0, 1.25, -1.0]]));
+        assert!(!one.drawn);
+        assert_eq!(one.points, [[0.0, 1.25, -1.0]]);
+        let none = shown(Value::Null);
+        assert!(!none.drawn && none.points.is_empty());
+        // A malformed point is left out, not a panic.
+        let ragged = shown(json!([
+            [0.0, 1.25],
+            ["x", 1, 2, 3],
+            [0.0, 1.25, -1.0],
+            [0.0, 1.5, -1.5]
+        ]));
+        assert_eq!(ragged.points, [[0.0, 1.25, -1.0], [0.0, 1.5, -1.5]]);
+        assert!(ragged.drawn);
+        // Only a list of points feeds it, and only it reads one.
+        let bad = |widgets: Value| parse(&profile(widgets)).unwrap_err().to_string();
+        let e = bad(json!([{"kind": "arc", "bind": "throw.charge"}]));
+        assert!(
+            e.contains("\"throw.charge\" is not a list of points; a arc widget reads"),
+            "{e}"
+        );
+        let e = bad(json!([{"kind": "bar", "bind": "throw.arc", "range": [0, 1], "length": 0.2}]));
+        assert!(
+            e.contains("\"throw.arc\" is not a number; a bar widget reads"),
+            "{e}"
+        );
+        let e = bad(json!([{"kind": "text", "bind": "throw.arc"}]));
+        assert!(
+            e.contains("is a list of points, which only an arc widget reads"),
+            "{e}"
+        );
+        let e = bad(json!([{"kind": "arc", "color": [1, 0, 0, 1]}]));
+        assert!(e.contains("a arc widget needs a `bind`"), "{e}");
+        let e = bad(json!([{"kind": "arc", "bind": "throw.arc", "fade_s": 1}]));
+        assert!(e.contains("fade_s: is not a field of a arc widget"), "{e}");
     }
 
     fn values<const N: usize>(pairs: [(&str, Value); N]) -> impl Fn(&str) -> Value {

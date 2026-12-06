@@ -53,8 +53,13 @@ const COURIER_END_S: u64 = 280;
 
 /// The Tumble example, as committed.
 const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraft");
-/// The playthrough that wins Tumble: three balls thrown at the stack.
+/// The playthrough that wins Tumble: three balls thrown at the stack by the agent's
+/// `body.impulse`.
 const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
+/// The playthrough that wins Tumble as a person plays it: two balls taken with `interact` and
+/// thrown with the primary action, `sim.input` only.
+const TUMBLE_PERSON_PLAYTHROUGH: &str =
+    include_str!("../../../examples/tumble/playthrough-person.json");
 /// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
 const TUMBLE_END_S: u64 = 30;
 /// The Stackfall example, as committed.
@@ -300,6 +305,19 @@ pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
         hashes,
         TUMBLE_WORLD,
         TUMBLE_PLAYTHROUGH,
+        TUMBLE_END_S,
+        "clear",
+    )
+}
+
+/// Tumble won as a person plays it: a body carried in a character's hands (out of the
+/// collision groups, teleported to them after every step), charged and thrown; the state
+/// hash covers the held body, natively and as wasm alike.
+pub fn tumble_person(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        TUMBLE_WORLD,
+        TUMBLE_PERSON_PLAYTHROUGH,
         TUMBLE_END_S,
         "clear",
     )
@@ -6108,6 +6126,299 @@ pub fn vehicles(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the suspension scene.
+const SUSPENSION_SEED: u64 = 0x5a31_7c0d_9e2f_4b66;
+/// Ticks of the suspension scene: fourteen seconds.
+const SUSPENSION_TICKS: u64 = 840;
+
+/// The suspension scene (`docs/design/vehicle-dynamics.md`, *Step 1*): the car of the vehicles
+/// scene on tyres, 220 kPa and a wheel of 35 kg at each corner, started a metre above its
+/// rest, ten metres before a strip 5 cm high and 20 cm long across its way. It lands and
+/// settles (three seconds); `vehicle.set` gives its tyres a quarter of their pressure while
+/// it stands, and the softer tyres take up the load (one second); `body.teleport` lifts it a
+/// metre and it drops onto its rims at that pressure (three seconds); `vehicle.set` gives the
+/// pressure back (one second); it drives straight at full throttle for three and takes the
+/// strip at speed, turns left at half lock for one and brakes for two. The state hash is
+/// recorded every 60 ticks and after each command; the springs and tyres are read with
+/// `vehicle.inspect` at every stop and the body's speed over the strip tick by tick, and all
+/// recorded in thousandths at the end, with the problems.
+///
+/// This is the oracle that the wheel model gives the same bits on every target: the cylinder
+/// casts, the springs, the dampers, the stops and the pneumatic springs are stepped in a
+/// fixed order at the vehicle's substeps. `cargo xtask wasm-hash` and CI compare these hashes
+/// natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("suspension-drop", SUSPENSION_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        wheel_mass_kg: Some(35.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    // The strip across the way, ten metres on: its base on the ground.
+    world
+        .add_entity(EntityDraft {
+            name: "Strip".into(),
+            position: [0.0, 0.0, 90.0],
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [2.4, 0.05, 0.2],
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the strip is not a valid entity: {e}"))?;
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 1.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the suspension scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let read =
+        |play: &mut Play<'_>, command: &str, params: &Value, field: &str| -> Result<f64, String> {
+            let answer = run(&mut play.session, command, params)?;
+            // A flag is read as 1 or 0.
+            let number = |value: &Value| value.as_f64().or_else(|| value.as_bool().map(f64::from));
+            let value = answer
+                .get("wheels")
+                .and_then(Value::as_array)
+                .and_then(|wheels| wheels.first())
+                .and_then(|wheel| wheel.get(field))
+                .and_then(number)
+                .or_else(|| answer.get(field).and_then(number));
+            value.ok_or_else(|| format!("`{command}` does not say `{field}`: {answer}"))
+        };
+    let wheels_at = |kpa: f64| {
+        json!([
+            {"position": [-0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0},
+            {"position": [0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0},
+            {"position": [-0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0},
+            {"position": [0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0}
+        ])
+    };
+    let inspect = json!({"entity": car});
+    play.step(180)?;
+    let settled_compression_m = read(&mut play, "vehicle.inspect", &inspect, "compression_m")?;
+    let settled_deflection_m = read(&mut play, "vehicle.inspect", &inspect, "tyre_deflection_m")?;
+    run(
+        &mut play.session,
+        "vehicle.set",
+        &json!({"entity": car, "wheels": wheels_at(55.0)}),
+    )?;
+    play.mark("quarter pressure")?;
+    play.step(60)?;
+    let soft_deflection_m = read(&mut play, "vehicle.inspect", &inspect, "tyre_deflection_m")?;
+    let strikes_standing = read(&mut play, "vehicle.inspect", &inspect, "rim_strikes")?;
+    let lifted = {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let body = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+            })
+            .ok_or_else(|| format!("the car is not a body of the state: {state}"))?;
+        let height = body
+            .get("position")
+            .and_then(|position| position.get(1))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the car has no height: {body}"))?;
+        json!({"entity": car, "position": [0.0, height + 1.0, 100.0]})
+    };
+    run(&mut play.session, "body.teleport", &lifted)?;
+    play.mark("lifted")?;
+    play.step(180)?;
+    let strikes_dropped = read(&mut play, "vehicle.inspect", &inspect, "rim_strikes")?;
+    let on_rim = read(&mut play, "vehicle.inspect", &inspect, "on_rim")?;
+    run(
+        &mut play.session,
+        "vehicle.set",
+        &json!({"entity": car, "wheels": wheels_at(220.0)}),
+    )?;
+    play.mark("pressure back")?;
+    play.step(60)?;
+    let back_compression_m = read(&mut play, "vehicle.inspect", &inspect, "compression_m")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 1.0}),
+    )?;
+    play.mark("full throttle")?;
+    // The strip is taken in the second and third seconds: the body's speed up and down is
+    // read every tick of them.
+    play.step(60)?;
+    let (mut most_up, mut most_down) = (0.0f64, 0.0f64);
+    for _ in 0..120 {
+        play.step(1)?;
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let up = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+            })
+            .and_then(|body| body.get("velocity_mps"))
+            .and_then(|velocity| velocity.get(1))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the car has no upward speed: {state}"))?;
+        most_up = most_up.max(up);
+        most_down = most_down.min(up);
+    }
+    let straight_mps = read(&mut play, "vehicle.inspect", &inspect, "speed_mps")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.3, "steer": 0.5}),
+    )?;
+    play.mark("steering")?;
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+    )?;
+    play.mark("braking")?;
+    play.play_to(SUSPENSION_TICKS)?;
+    let stopped_mps = read(&mut play, "vehicle.inspect", &inspect, "speed_mps")?;
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    hashes.push((
+        "first spring's compression at rest, thousandths of a metre".to_owned(),
+        thousandths(settled_compression_m),
+    ));
+    hashes.push((
+        "first tyre's squash at rest at 220 kPa, thousandths of a metre".to_owned(),
+        thousandths(settled_deflection_m),
+    ));
+    hashes.push((
+        "first tyre's squash at rest at 55 kPa, thousandths of a metre".to_owned(),
+        thousandths(soft_deflection_m),
+    ));
+    hashes.push((
+        "rim strikes of the first wheel after the softer tyres took the load at rest".to_owned(),
+        format!("{:.0}", strikes_standing),
+    ));
+    hashes.push((
+        "rim strikes of the first wheel after a metre's drop at 55 kPa".to_owned(),
+        format!("{:.0}", strikes_dropped),
+    ));
+    hashes.push((
+        "first wheel on its rim after that drop (1) or not (0)".to_owned(),
+        format!("{:.0}", on_rim),
+    ));
+    hashes.push((
+        "first spring's compression a second after the pressure came back, thousandths of a metre"
+            .to_owned(),
+        thousandths(back_compression_m),
+    ));
+    hashes.push((
+        "speed after three seconds, thousandths of a metre per second".to_owned(),
+        thousandths(straight_mps),
+    ));
+    hashes.push((
+        "greatest upward speed of the body over the strip, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(most_up),
+    ));
+    hashes.push((
+        "least upward speed of the body over the strip, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(most_down),
+    ));
+    hashes.push((
+        "speed at the end of the braking, thousandths of a metre per second".to_owned(),
+        thousandths(stopped_mps),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: the springs carry the body and the
+    // tyres their load; a quarter of the pressure squashes the tyre further, by more than
+    // twice as much but without a rim strike as it stands; a metre's drop at that pressure
+    // strikes the rim and the wheel is off it again at rest; the pressure coming back leaves
+    // the springs where they were, near enough; the car takes the strip without harm, drives,
+    // turns and stops.
+    if !(0.06..=0.10).contains(&settled_compression_m) {
+        return Err(format!(
+            "the spring does not carry its share of the car: {settled_compression_m}"
+        ));
+    }
+    if soft_deflection_m < 2.0 * settled_deflection_m
+        || soft_deflection_m > 4.0 * settled_deflection_m
+    {
+        return Err(format!(
+            "the softer tyre did not squash as its pressure says: {settled_deflection_m} to {soft_deflection_m}"
+        ));
+    }
+    if strikes_standing != 0.0 || on_rim != 0.0 {
+        return Err(format!(
+            "the softer tyres struck the rim standing ({strikes_standing}) or are on it at rest ({on_rim})"
+        ));
+    }
+    if strikes_dropped < 1.0 {
+        return Err(format!(
+            "a metre's drop at a quarter of the pressure did not strike the rim: {strikes_dropped}"
+        ));
+    }
+    if (back_compression_m - settled_compression_m).abs() > 0.005 {
+        return Err(format!(
+            "the spring's travel did not survive the pressure coming back: {settled_compression_m} to {back_compression_m}"
+        ));
+    }
+    if !(6.5..=8.0).contains(&straight_mps) {
+        return Err(format!(
+            "the car did not reach the speed its forces predict: {straight_mps}"
+        ));
+    }
+    if !(0.05..=1.5).contains(&most_up) || !(-1.0..=0.0).contains(&most_down) {
+        return Err(format!(
+            "the strip did not shake the body as a strip does: up {most_up}, down {most_down}"
+        ));
+    }
+    if stopped_mps.abs() > 0.05 {
+        return Err(format!("the car did not stop: {stopped_mps}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the suspension scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
 /// The seed of the seats scene.
 const SEATS_SEED: u64 = 0x3a7f_2c51_9e4b_6d08;
 /// The ticks the seats scene runs on after the order arrived: two seconds.
@@ -6544,7 +6855,8 @@ pub fn behaviour_graph(hashes: &mut Hashes) -> Result<(), String> {
 /// The seed of the slope scenes.
 const SLOPE_SEED: u64 = 0x5be0_cd19_1f37_a6c4;
 /// The angle the car climbs, degrees: the closed-form limit of the vehicles scene's car is
-/// 18.96 degrees ([`slope_limit_deg`]), so this is 7 degrees under it.
+/// 18.95 degrees ([`slope_limit_deg`]), so this is 7 degrees under it, and the car reaches
+/// the plateau at the top within its twelve seconds.
 const SLOPE_CLIMB_DEG: f64 = 12.0;
 /// The angle it does not climb, degrees: 6 degrees over the limit.
 const SLOPE_FAIL_DEG: f64 = 25.0;
@@ -6576,34 +6888,45 @@ const SLOPE_COM_HEIGHT_M: f64 = 0.3
     + gamecraft_world::limits::WHEEL_RADIUS_DEFAULT_M
     + gamecraft_sim::GRAVITY_MPS2 / (4.0 * gamecraft_world::limits::WHEEL_STIFFNESS_DEFAULT);
 /// The ticks the car is held on its brakes to settle, then the ticks it drives (twelve
-/// seconds: the car on the 12-degree ramp reaches the plateau at about nine).
+/// seconds: the car on the 12-degree ramp reaches the plateau at ten; with the wheel model
+/// of step 1 it gets there within twelve up to 14 degrees).
 const SLOPE_SETTLE_TICKS: u64 = 60;
 const SLOPE_DRIVE_TICKS: u64 = 720;
 
 /// The steepest ramp the oracle car climbs from a standing start, in closed form, degrees.
 ///
 /// Along the ramp, at a standing start, what pushes the car up is its engine force `F`, cut
-/// to what the tyres of its two driven wheels hold. The library compares a wheel's forward
-/// impulse, halved (`fwd_factor` 0.5), with its friction circle of `mu` (`friction_slip`)
-/// times its suspension impulse, so one driven wheel holds `2 mu N` newtons, `N` the load
-/// on it. On a ramp of `theta` the load of the rear axle is `m g (cos theta / 2 + sin theta
-/// h / L)`, the centre of mass `h` over the contact points and `L` the axle base, so the
-/// two hold `2 mu m g (cos theta / 2 + sin theta h / L)` together. What holds the car back
-/// is the share of its weight along the ramp, `m g sin theta`, and the rolling resistance,
-/// `c m g` (the weight, not the load on the slope, in this model); the drag is nothing at a
-/// standing start. It climbs while
+/// to what the tyres of its two driven wheels hold. The wheel model of step 1
+/// (`gamecraft_sim::vehicle_dynamics`) keeps the grip of the library's ray-cast controller
+/// as it was, until the second step gives the tyre its own forces: it weighs half of a
+/// wheel's forward impulse (`FORWARD_SHARE`, 0.5) when it compares it with the friction
+/// circle of `mu` (`friction_slip`) times the wheel's load over the tick, and applies the
+/// whole impulse, so one driven wheel holds `2 mu N` newtons, `N` its load. Where the
+/// controller took its suspension force for the load, the model takes the wheel's mean
+/// normal force of the tick (`WheelState::force_n`: its spring's, stop's, bar's and damper's
+/// share), the static load at a standing start. On a ramp of `theta` the load of the rear
+/// axle is `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the contact
+/// points and `L` the axle base, so the two hold `2 mu m g (cos theta / 2 + sin theta h / L)`
+/// together. What holds the car back is the share of its weight along the ramp, `m g sin
+/// theta`, and the rolling resistance, `c m g` (the weight, not the load on the slope, in
+/// this model); the drag is nothing at a standing start. It climbs while
 ///
 /// ```text
 ///     min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
 /// ```
 ///
 /// Two closed forms come out, and the limit is the smaller. The engine's force meets the
-/// weight and the rolling resistance where `sin theta = F / (m g) - c`. The grip meets them
+/// weight and the rolling resistance where `sin theta = F / (m g) - c`: with 4000 N, 1200 kg,
+/// g 9.81 and `c` 0.015 that is `sin theta` 0.32479, 18.95 degrees. The grip meets them
 /// where `mu cos theta + (2 mu h / L - 1) sin theta = c`: a cosine of amplitude
 /// `r = sqrt(mu^2 + (2 mu h / L - 1)^2)` and phase `phi = atan2(2 mu h / L - 1, mu)` equals
-/// `c`, whose upper root is `theta = acos(c / r) - phi`. With the default grip of 10.5 that
-/// root lies past the vertical (over 100 degrees: the tyres hold over 100 kN against the
-/// engine's 4 kN), so the engine's force is the limit: 18.96 degrees.
+/// `c`, whose upper root is `theta = acos(c / r) + phi`. With the default grip of 10.5,
+/// `h` 0.73 m and `L` 2.6 m that root lies past the vertical (115 degrees: the tyres hold
+/// over 100 kN against the engine's 4 kN), so the engine's force is the limit, as it was
+/// for the controller: the halved forward impulse is kept, and would not matter if it were
+/// not. A probe of the scene with the wheel model (2026-12-05) agrees to the half degree:
+/// on 18.5 degrees the car moves 4.6 m up the ramp in its twelve seconds, on 19.0 it stands
+/// where the brakes left it.
 pub fn slope_limit_deg() -> f64 {
     let m = SLOPE_MASS_KG;
     let g = gamecraft_sim::GRAVITY_MPS2;
@@ -6668,7 +6991,7 @@ fn slope(name: &str, deg: f64, hashes: &mut Hashes) -> Result<SlopeReadings, Str
     play.step(SLOPE_SETTLE_TICKS)?;
     let standing = speed(&mut play)?;
     // Held on its brakes it creeps a few centimetres while the springs settle (the design's
-    // *What the controller does to a car*): a standing start all the same.
+    // *What today's tyre forces do to a car*): a standing start all the same.
     if standing.abs() > 0.1 {
         return Err(format!(
             "the car did not stand on the {deg}-degree ramp under its brakes: {standing} m/s"
@@ -6827,7 +7150,7 @@ fn slope_world(deg: f64) -> Result<(World, EntityId), String> {
 /// up the ramp, its place, height and speed at the end, and the problems are recorded in
 /// thousandths at the end of each.
 ///
-/// This is the oracle that a vehicle's climb is the same bits on every target: the rays
+/// This is the oracle that a vehicle's climb is the same bits on every target: the casts
 /// meet the ramp at the same places and the impulses are the same sums. `cargo xtask
 /// wasm-hash` and CI compare these hashes natively and in wasm; the native ones are pinned
 /// by the test of this crate.

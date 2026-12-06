@@ -529,6 +529,35 @@ pub enum EventKind {
         /// How far the obstacle's top is above the feet where the move started, metres.
         height_m: f64,
     },
+    /// The character `who` took the rigid body `target` in its hands
+    /// (`crate::throw` docs): by a press of `interact` or by `body.pick_up`. The body meets
+    /// nothing until it leaves them.
+    PickedUp {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The body (`$target`).
+        target: EntityId,
+    },
+    /// The body `target` left the hands of the character `who` without a throw: put down by
+    /// a press of `interact` or `body.put_down`, or let go because the character went down,
+    /// took a seat, swam, or the body was changed by a command.
+    PutDown {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The body (`$target`).
+        target: EntityId,
+    },
+    /// The character `who` threw the rigid body `target` along its look (`crate::throw`
+    /// docs): the primary action let go, or `body.throw`. It left at `speed_mps`, the
+    /// thrower's own motion included.
+    Thrown {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The body (`$target`).
+        target: EntityId,
+        /// How fast it left the hands, metres per second.
+        speed_mps: f64,
+    },
     /// A projectile broke the bone of `target`'s `limb` in the zone `zone` of its body, where
     /// it met the bone (`point`): the limb's function is gone at once, and a broken leg puts
     /// the character on the ground ([`crate::zones`]). Listed before the round's final `hit`,
@@ -756,6 +785,9 @@ impl EventKind {
             EventKind::Ricochet { .. } => "ricochet",
             EventKind::Fragment { .. } => "fragment",
             EventKind::Vault { .. } => "vault",
+            EventKind::PickedUp { .. } => "picked_up",
+            EventKind::PutDown { .. } => "put_down",
+            EventKind::Thrown { .. } => "thrown",
             EventKind::Fracture { .. } => "fracture",
             EventKind::Action { .. } => "action",
             EventKind::Lamp { .. } => "lamp",
@@ -789,6 +821,9 @@ impl EventKind {
             | EventKind::TreatmentInterrupted { who, .. }
             | EventKind::Fall { who, .. }
             | EventKind::Vault { who, .. }
+            | EventKind::PickedUp { who, .. }
+            | EventKind::PutDown { who, .. }
+            | EventKind::Thrown { who, .. }
             | EventKind::Action { who, .. }
             | EventKind::Lamp { who, .. }
             | EventKind::WeaponSwitched { who, .. }
@@ -835,6 +870,9 @@ impl EventKind {
             | EventKind::TreatmentInterrupted { target, .. }
             | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. }
+            | EventKind::PickedUp { target, .. }
+            | EventKind::PutDown { target, .. }
+            | EventKind::Thrown { target, .. }
             | EventKind::Fragment { target, .. }
             | EventKind::Fracture { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } | EventKind::PlateFailed { target, .. } => {

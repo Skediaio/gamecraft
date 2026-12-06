@@ -12,5 +12,77 @@
       "hud/tumble.json"
     ],
     "default": "tumble"
+  },
+  "sounds": {
+    "events": {
+      "tumble.throw": {
+        "loudness_db": 88.0,
+        "layers": [
+          {
+            "name": "throw",
+            "files": [
+              "assets/audio/throw.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "tumble.crate": {
+        "loudness_db": 94.0,
+        "layers": [
+          {
+            "name": "crate",
+            "files": [
+              "assets/audio/crate.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "tumble.won": {
+        "loudness_db": 100.0,
+        "layers": [
+          {
+            "name": "won",
+            "files": [
+              "assets/audio/won.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "tumble.lost": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "lost",
+            "files": [
+              "assets/audio/lost.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      }
+    }
   }
 }

@@ -27,16 +27,23 @@ use gamecraft::game::Game;
 use gamecraft::input::Key;
 use gamecraft::rig::ViewMode;
 use gamecraft::view::GameView;
+use gamecraft_automation::{Pictures, RenderRequest, Rendered};
 use gamecraft_engine::controls::Input;
 use gamecraft_engine::example_world;
 use gamecraft_render::locomotion::LocomotionReport;
-use gamecraft_render::{Quality, encode_png, headless_gpu};
+use gamecraft_render::rig::BodyMotion;
+use gamecraft_render::{
+    Camera, CameraView, PictureRequest, Quality, WorldRenderer, encode_png, headless_gpu,
+};
 use gamecraft_sim::DT;
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Light, Model, Terrain, TerrainSource, World,
+    Character, Component, EntityDraft, EntityId, HeightField, Light, Model, Terrain, TerrainSource,
+    World,
 };
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -763,9 +770,229 @@ impl Window for Played<'_> {
     }
 }
 
+/// The pictures as the command line poses them (`apps/gamecraft-cli/src/gpu.rs`), with only
+/// what a body's locomotion reads: the scene, the bodies of the request with how fast each
+/// facing turned since the picture before, the pose pass and the picture at the request's
+/// clock. Not the ground under the feet: it moves a foot, never a clock. One renderer, which
+/// the host it is attached to draws with and which the test asks what it played.
+#[derive(Clone)]
+struct SharedPictures(Rc<RefCell<Pictured>>);
+
+struct Pictured {
+    renderer: WorldRenderer,
+    /// The `view_revision` the scene was last synced to.
+    synced: Option<u64>,
+    /// The facing of every character at the picture before, and that picture's clock.
+    facings: BTreeMap<EntityId, (f64, f64)>,
+}
+
+/// Over how long a time between two pictures a character's facing is taken to have turned, as
+/// the command line's pictures take it.
+const TURN_WINDOW_S: f64 = 1.0;
+
+/// The side of the pictures the stand-in takes; a picture is 16 pixels at the least.
+const PICTURE_PX: u32 = 64;
+
+impl SharedPictures {
+    fn new(device: wgpu::Device, queue: wgpu::Queue, asset: &str, bytes: &[u8]) -> SharedPictures {
+        let mut renderer = WorldRenderer::new(device, queue);
+        renderer.set_quality(Quality::Low);
+        renderer.provide_asset(asset, bytes.to_vec());
+        SharedPictures(Rc::new(RefCell::new(Pictured {
+            renderer,
+            synced: None,
+            facings: BTreeMap::new(),
+        })))
+    }
+
+    /// What the pictures played for a character: `graph.state`'s JSON, as a host without a
+    /// window answers it from them (`Pictures::locomotion_state`).
+    fn locomotion_state(&self, entity: EntityId) -> Value {
+        self.0
+            .borrow()
+            .renderer
+            .locomotion_of(entity)
+            .map(|report| report.to_json(entity))
+            .expect("the pictures posed the character")
+    }
+}
+
+impl Pictures for SharedPictures {
+    fn render(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        view_revision: u64,
+        request: &RenderRequest,
+    ) -> Result<Rendered, String> {
+        // The camera of a `view.render` that gives none in this world: the whole world framed.
+        if !matches!(request.camera, gamecraft_automation::CameraRequest::Framing) {
+            return Err("the stand-in pictures frame the whole world only".to_string());
+        }
+        let aspect = f64::from(request.width) / f64::from(request.height);
+        let camera = Camera::framing(world, heights, aspect);
+        let view = CameraView::from(camera);
+        let mut p = self.0.borrow_mut();
+        let mut facings = BTreeMap::new();
+        let motions: BTreeMap<EntityId, BodyMotion> = request
+            .bodies
+            .iter()
+            .filter_map(|(id, state)| {
+                let e = world.entity(*id)?;
+                let turn_rate_deg = match p.facings.get(id) {
+                    Some(&(yaw, at)) => {
+                        let dt = request.time_s - at;
+                        if dt > 0.0
+                            && dt <= TURN_WINDOW_S
+                            && yaw.is_finite()
+                            && e.rotation_y_deg.is_finite()
+                        {
+                            ((e.rotation_y_deg - yaw + 180.0).rem_euclid(360.0) - 180.0) / dt
+                        } else {
+                            0.0
+                        }
+                    }
+                    None => 0.0,
+                };
+                facings.insert(*id, (e.rotation_y_deg, request.time_s));
+                Some((
+                    *id,
+                    BodyMotion {
+                        upright: state.upright as f32,
+                        lean: state.lean as f32,
+                        head_yaw_deg: state.head_yaw_deg as f32,
+                        head_pitch_deg: state.head_pitch_deg as f32,
+                        reach_m: state.reach_m as f32,
+                        velocity: state.velocity_mps,
+                        turn_rate_deg: turn_rate_deg as f32,
+                        grounded: state.grounded,
+                        run: state.run,
+                        aiming: state.aiming,
+                    },
+                ))
+            })
+            .collect();
+        p.facings = facings;
+        p.renderer.set_bodies(motions);
+        if p.synced != Some(view_revision) {
+            p.renderer.sync(world, heights);
+            p.synced = Some(view_revision);
+        }
+        let picture_request = PictureRequest {
+            width: request.width,
+            height: request.height,
+            camera,
+            time_s: request.time_s,
+            shadow_filter: None,
+            exposure: None,
+        };
+        // The bodies posed once without drawing, then the picture at the same instant, as
+        // the command line's pictures do.
+        p.renderer
+            .pose_picture(&picture_request, &view)
+            .map_err(|e| e.to_string())?;
+        let picture = p
+            .renderer
+            .render_view(&picture_request, &view)
+            .map_err(|e| e.to_string())?;
+        Ok(Rendered {
+            png: encode_png(&picture.rgba, picture.width, picture.height)
+                .map_err(|e| e.to_string())?,
+            info: json!({"renderer": "stand-in"}),
+        })
+    }
+
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        self.0
+            .borrow()
+            .renderer
+            .locomotion_of(entity)
+            .map(|report| report.to_json(entity))
+    }
+}
+
+/// The state playing now: the last layer of a `graph.state` answer.
+fn now_playing(state: &Value) -> &Value {
+    state["layers"].as_array().unwrap().last().unwrap()
+}
+
+/// The tolerance of the graph tests (`crates/gamecraft-render/tests/graphs.rs`).
+fn near(a: &Value, b: &Value, what: &str) {
+    let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+    assert!((a - b).abs() < 1e-5, "{what}: {a} against {b}");
+}
+
+/// What the window's frame played and what the pictures played agree: the machine, the layers
+/// in order with their ids, names, clips, shares and clocks, the parameters, the rate, the
+/// fading and the problems.
+fn agree(frame: &Value, pictures: &Value) {
+    assert_eq!(
+        frame["machine"], pictures["machine"],
+        "{frame:#?}\n{pictures:#?}"
+    );
+    let (a, b) = (
+        frame["layers"].as_array().unwrap(),
+        pictures["layers"].as_array().unwrap(),
+    );
+    assert_eq!(a.len(), b.len(), "{frame:#?}\n{pictures:#?}");
+    for (a, b) in a.iter().zip(b) {
+        assert_eq!(a["id"], b["id"], "{frame:#?}\n{pictures:#?}");
+        assert_eq!(a["name"], b["name"], "{frame:#?}\n{pictures:#?}");
+        assert_eq!(a["clip"], b["clip"], "{frame:#?}\n{pictures:#?}");
+        near(&a["share"], &b["share"], "share");
+        near(&a["time_s"], &b["time_s"], "time_s");
+        near(&a["since_s"], &b["since_s"], "since_s");
+    }
+    let (pa, pb) = (
+        frame["parameters"].as_object().unwrap(),
+        pictures["parameters"].as_object().unwrap(),
+    );
+    assert_eq!(pa.len(), pb.len(), "{frame:#?}\n{pictures:#?}");
+    for (name, a) in pa {
+        match (a.as_f64(), pb[name].as_f64()) {
+            (Some(_), Some(_)) => near(a, &pb[name], name),
+            _ => assert_eq!(a, &pb[name], "`{name}`: {frame:#?}\n{pictures:#?}"),
+        }
+    }
+    near(&frame["rate"], &pictures["rate"], "rate");
+    match (frame["fading"].as_f64(), pictures["fading"].as_f64()) {
+        (Some(_), Some(_)) => near(&frame["fading"], &pictures["fading"], "fading"),
+        _ => assert_eq!(
+            frame["fading"], pictures["fading"],
+            "{frame:#?}\n{pictures:#?}"
+        ),
+    }
+    assert_eq!(
+        frame["problems"], pictures["problems"],
+        "{frame:#?}\n{pictures:#?}"
+    );
+}
+
+/// A picture by the host's pictures at the window's clock, as `view.render` takes one without
+/// a camera; the reply says it went well.
+fn picture(game: &mut Game, id: u64) -> Value {
+    let time_s = game.time_s();
+    let reply = game
+        .control(
+            &json!({
+                "id": id, "method": "engine.execute",
+                "params": {"command": "view.render",
+                           "params": {"width": PICTURE_PX, "height": PICTURE_PX, "time_s": time_s}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply
+}
+
 /// `graph.state` is answered from the window's own frames: a character in the mannequin walks,
 /// the frame path poses it, and a control line that runs the command gets what the latest frame
-/// played, as the renderer has it. Before a frame it says why it cannot.
+/// played, as the renderer has it. Before a frame it says why it cannot. Walking on, the state
+/// is the walk with a share and a clock that advances, and it is what the host's pictures
+/// answer for the same world and time (`Pictures::locomotion_state`); where the window drew on
+/// and the pictures did not, the frame says and the pictures' stale answer does not.
 #[test]
 fn graph_state_is_answered_from_the_window_s_own_frame() {
     let Some((_one_at_a_time, device, queue)) = gpu() else {
@@ -803,6 +1030,9 @@ fn graph_state_is_answered_from_the_window_s_own_frame() {
     view.provide_assets(game.take_assets());
     let frame = LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
+    // The host draws pictures too, as a host with both would: the frame is asked first.
+    let pictures = SharedPictures::new(device.clone(), queue.clone(), BODY_ASSET, BODY);
+    game.host_mut().set_pictures(Box::new(pictures.clone()));
     let (send, lines) = channel::<Result<String, String>>();
     let mut control = Control::new(frame).with_stdin(lines);
 
@@ -829,13 +1059,18 @@ fn graph_state_is_answered_from_the_window_s_own_frame() {
         serde_json::from_str(reply).unwrap()
     }
 
-    let draw = |game: &mut Game, view: &mut GameView, frames: u32| {
-        for _ in 0..frames {
+    // Frames of the window, each a tick's time on; with `a_picture`, a picture of the host at
+    // the same clock after each, as the pictures pose the same world and time.
+    let frames = |game: &mut Game, view: &mut GameView, count: u32, a_picture: bool| {
+        for _ in 0..count {
             game.frame(DT);
             let mut encoder = device.create_command_encoder(&Default::default());
             let problems = view.draw(game, &surface, &mut encoder).unwrap();
             assert!(problems.is_empty(), "{problems:?}");
             queue.submit([encoder.finish()]);
+            if a_picture {
+                picture(game, 0);
+            }
         }
     };
 
@@ -851,18 +1086,14 @@ fn graph_state_is_answered_from_the_window_s_own_frame() {
     );
 
     game.key(Key::Forward, true);
-    draw(&mut game, &mut view, 30);
+    frames(&mut game, &mut view, 30, true);
     let walking = ask(&mut control, &mut game, &mut Played(&view), &send, 2);
     assert_eq!(walking["ok"], true, "{walking}");
     let state = &walking["result"];
     assert_eq!(state["entity"], walker.0, "{state}");
     assert_eq!(state["machine"], "locomotion", "{state}");
-    let layers = state["layers"].as_array().unwrap();
-    let now = layers.last().unwrap();
-    assert!(
-        now["id"] == "walk" || now["id"] == "run",
-        "walking after a second of W held: {state:#?}"
-    );
+    let now = now_playing(state);
+    assert_eq!(now["id"], "walk", "walking with W held: {state:#?}");
     assert_eq!(
         now["name"],
         format!("stand {}", now["id"].as_str().unwrap()),
@@ -870,19 +1101,63 @@ fn graph_state_is_answered_from_the_window_s_own_frame() {
     );
     assert!(now["clip"].is_string(), "{now}");
     assert!(
+        now["share"].as_f64().unwrap() > 0.0,
+        "the walk has a share of the picture: {state:#?}"
+    );
+    assert!(
         state["parameters"]["speed_mps"].as_f64().unwrap() > 0.5,
         "{state}"
     );
     println!("walking: {state}");
 
-    // Still again: the idle, and nothing else playing.
+    // Five frames on: the walk still, its clip's clock further.
+    frames(&mut game, &mut view, 5, true);
+    let further = ask(&mut control, &mut game, &mut Played(&view), &send, 3);
+    assert_eq!(further["ok"], true, "{further}");
+    let gone = &further["result"];
+    let gone_now = now_playing(gone);
+    assert_eq!(gone_now["id"], "walk", "{gone:#?}");
+    assert!(
+        gone_now["time_s"].as_f64().unwrap() > now["time_s"].as_f64().unwrap(),
+        "the walk's clock runs on: {gone_now:#?}"
+    );
+    // Twenty-five frames on: the walk still, and its clock since it was entered advanced by
+    // the thirty frames; the clip's own clock loops with the clip (the mannequin's walk is
+    // under a second), so it is back near its start.
+    frames(&mut game, &mut view, 25, true);
+    let further = ask(&mut control, &mut game, &mut Played(&view), &send, 4);
+    assert_eq!(further["ok"], true, "{further}");
+    let gone = &further["result"];
+    let gone_now = now_playing(gone);
+    assert_eq!(gone_now["id"], "walk", "{gone:#?}");
+    let by = gone_now["since_s"].as_f64().unwrap() - now["since_s"].as_f64().unwrap();
+    assert!(
+        (by - f64::from(30) * DT).abs() < 1e-6,
+        "the walk's clock advanced by thirty frames: {by}"
+    );
+    assert!(
+        gone_now["time_s"].as_f64().unwrap() < gone_now["since_s"].as_f64().unwrap(),
+        "the clip loops: {gone_now:#?}"
+    );
+    // What the pictures answer for the same world and time: the same, within the graph tests'
+    // tolerance.
+    let said = pictures.locomotion_state(walker);
+    println!("pictures: {said}");
+    agree(gone, &said);
+
+    // The window draws on and the pictures do not: the frame says the idle, the pictures'
+    // last picture still the walk. The host answers from the frame.
     game.key(Key::Forward, false);
-    draw(&mut game, &mut view, 150);
-    let standing = ask(&mut control, &mut game, &mut Played(&view), &send, 3);
+    frames(&mut game, &mut view, 150, false);
+    let standing = ask(&mut control, &mut game, &mut Played(&view), &send, 5);
     assert_eq!(standing["ok"], true, "{standing}");
     let state = &standing["result"];
-    let layers = state["layers"].as_array().unwrap();
-    assert_eq!(layers.last().unwrap()["id"], "idle", "{state:#?}");
+    assert_eq!(now_playing(state)["id"], "idle", "{state:#?}");
+    assert_eq!(
+        now_playing(&pictures.locomotion_state(walker))["id"],
+        "walk",
+        "no picture was taken since the walk"
+    );
     println!("standing: {state}");
     drop(send);
     assert_eq!(

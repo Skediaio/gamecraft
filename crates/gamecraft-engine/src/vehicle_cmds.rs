@@ -14,7 +14,7 @@ use crate::seat_cmds::{seats_json, seats_of, seats_param_doc};
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
 use gamecraft_world::limits::{VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M};
-use gamecraft_world::{Component, EntityId, Vehicle, Wheel};
+use gamecraft_world::{AntiRollBar, Component, EntityId, Vehicle, Wheel};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -39,10 +39,11 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// The notation of a wheel in the parameters' documentation.
 const WHEEL_DOC: &str = "{position, radius_m, suspension_m, stiffness, damping, friction_slip, \
-     drive, steer}";
+     drive, steer, spring_n_per_m, bump_n_s_per_m, rebound_n_s_per_m, travel_m, bump_stop_m, \
+     wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, tyre_damping_n_s_per_m}";
 
 /// The fields of a wheel, as its object in `wheels` may name them.
-const WHEEL_FIELDS: [&str; 8] = [
+const WHEEL_FIELDS: [&str; 18] = [
     "position",
     "radius_m",
     "suspension_m",
@@ -51,16 +52,36 @@ const WHEEL_FIELDS: [&str; 8] = [
     "friction_slip",
     "drive",
     "steer",
+    "spring_n_per_m",
+    "bump_n_s_per_m",
+    "rebound_n_s_per_m",
+    "travel_m",
+    "bump_stop_m",
+    "wheel_mass_kg",
+    "tyre_pressure_kpa",
+    "tyre_width_m",
+    "tyre_sidewall_m",
+    "tyre_damping_n_s_per_m",
 ];
 
 const WHEELS_PARAM_DOC: &str = "The wheels: an array of {position, radius_m, suspension_m, \
      stiffness, damping, friction_slip, drive, steer}. Only `position` is required; the rest \
      take their defaults (0.35 m, 0.3 m, 30, 5, 10.5, false, false), and `wheels` replaces the \
-     whole list, so to change one wheel give them all.";
+     whole list, so to change one wheel give them all. A wheel is a ray and a spring, as \
+     before, until it is given a tyre: any of `wheel_mass_kg` (left out, 35 kg) and the \
+     `tyre_...` fields (`tyre_pressure_kpa` 0 to 1500, 220; `tyre_width_m` 0.05 to 2 m, 0.205; \
+     `tyre_sidewall_m` 0.02 to 1 m and below the radius, 0.123; `tyre_damping_n_s_per_m` 0 to \
+     5000, 200) makes it a cylinder on a pneumatic spring with a mass of its own. Its strut \
+     then takes its own numbers: `spring_n_per_m` above 0 to 1e8 (the `stiffness` for each \
+     kilogram of the body), `bump_n_s_per_m` and `rebound_n_s_per_m` 0 to 1e6 (the `damping` \
+     for each kilogram), `travel_m` above 0 to 50 m (the rest length) and `bump_stop_m` above \
+     0 and below the travel, 0.05 m: over that distance before full compression the spring \
+     stiffens up to twenty times.";
 
-/// A wheel as the answers show it: every field.
+/// A wheel as the answers show it: every field; the strut's own numbers and the tyre's when
+/// they are given.
 fn wheel_json(wheel: &Wheel) -> Value {
-    json!({
+    let mut shown = json!({
         "position": wheel.position,
         "radius_m": wheel.radius_m,
         "suspension_m": wheel.suspension_m,
@@ -69,7 +90,28 @@ fn wheel_json(wheel: &Wheel) -> Value {
         "friction_slip": wheel.friction_slip,
         "drive": wheel.drive,
         "steer": wheel.steer,
-    })
+    });
+    // The strut's own numbers and the tyre: shown when given.
+    let Some(object) = shown.as_object_mut() else {
+        return shown;
+    };
+    for (name, given) in [
+        ("spring_n_per_m", wheel.spring_n_per_m),
+        ("bump_n_s_per_m", wheel.bump_n_s_per_m),
+        ("rebound_n_s_per_m", wheel.rebound_n_s_per_m),
+        ("travel_m", wheel.travel_m),
+        ("bump_stop_m", wheel.bump_stop_m),
+        ("wheel_mass_kg", wheel.wheel_mass_kg),
+        ("tyre_pressure_kpa", wheel.tyre_pressure_kpa),
+        ("tyre_width_m", wheel.tyre_width_m),
+        ("tyre_sidewall_m", wheel.tyre_sidewall_m),
+        ("tyre_damping_n_s_per_m", wheel.tyre_damping_n_s_per_m),
+    ] {
+        if let Some(given) = given {
+            object.insert(name.to_string(), json!(given));
+        }
+    }
+    shown
 }
 
 /// A vehicle as the answers show it: every field, its wheels and its seats in their order.
@@ -84,6 +126,12 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
         "drag": vehicle.drag,
         "enter_reach_m": vehicle.enter_reach_m,
         "enter_prompt": vehicle.enter_prompt,
+        "wheel_substeps": vehicle.wheel_substeps,
+        "anti_roll": vehicle
+            .anti_roll
+            .iter()
+            .map(|bar| json!({"wheels": bar.wheels, "n_per_m": bar.n_per_m}))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -91,7 +139,7 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
      friction_slip, drive, steer}], seats: [{id, role, position, exit, yaw_deg, camera}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
-     enter_prompt}";
+     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}]}";
 
 /// The parameters every vehicle command takes besides the wheels, with their docs.
 fn seat_params() -> Vec<crate::spec::ParamSpec> {
@@ -226,8 +274,34 @@ fn wheel_of(value: &Value, index: usize) -> Result<Wheel, CommandError> {
             }
         },
     };
+    let given = |field: &str| -> Result<Option<f64>, CommandError> {
+        match object.get(field) {
+            None => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(Some)
+                .ok_or_else(|| {
+                    bad(format!(
+                        "`{}` must be a finite number, got {}",
+                        at(field),
+                        kind(v)
+                    ))
+                }),
+        }
+    };
     Ok(Wheel {
         position,
+        spring_n_per_m: given("spring_n_per_m")?,
+        bump_n_s_per_m: given("bump_n_s_per_m")?,
+        rebound_n_s_per_m: given("rebound_n_s_per_m")?,
+        travel_m: given("travel_m")?,
+        bump_stop_m: given("bump_stop_m")?,
+        wheel_mass_kg: given("wheel_mass_kg")?,
+        tyre_pressure_kpa: given("tyre_pressure_kpa")?,
+        tyre_width_m: given("tyre_width_m")?,
+        tyre_sidewall_m: given("tyre_sidewall_m")?,
+        tyre_damping_n_s_per_m: given("tyre_damping_n_s_per_m")?,
         radius_m: number("radius_m", Wheel::default().radius_m)?,
         suspension_m: number("suspension_m", Wheel::default().suspension_m)?,
         stiffness: number("stiffness", Wheel::default().stiffness)?,
@@ -269,7 +343,89 @@ fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandE
     if let Some(v) = p.str("enter_prompt")? {
         vehicle.enter_prompt = v.to_string();
     }
+    if let Some(v) = p.u32("wheel_substeps")? {
+        vehicle.wheel_substeps = v;
+    }
+    if let Some(bars) = bars_of(p)? {
+        vehicle.anti_roll = bars;
+    }
     Ok(vehicle)
+}
+
+/// The anti-roll bars of the `anti_roll` parameter, when given: an array of `{wheels, n_per_m}`.
+/// A value of the wrong shape is refused naming `anti_roll`, the bar and the field; a wheel
+/// that is not there, or on two bars, and a number out of its range are left to the document's
+/// check, which names them the same way.
+fn bars_of(p: &Params<'_>) -> Result<Option<Vec<AntiRollBar>>, CommandError> {
+    let Some(given) = p.value("anti_roll") else {
+        return Ok(None);
+    };
+    let Some(list) = given.as_array() else {
+        return Err(bad(format!(
+            "`anti_roll` must be an array of bars {{wheels, n_per_m}}, got {}",
+            kind(given)
+        )));
+    };
+    let mut bars = Vec::with_capacity(list.len());
+    for (index, value) in list.iter().enumerate() {
+        let at = |field: &str| format!("anti_roll[{index}].{field}");
+        let Some(object) = value.as_object() else {
+            return Err(bad(format!(
+                "`anti_roll[{index}]` must be a bar {{wheels, n_per_m}}, got {}",
+                kind(value)
+            )));
+        };
+        for key in object.keys() {
+            if !key.as_str().eq("wheels") && !key.as_str().eq("n_per_m") {
+                return Err(bad(format!(
+                    "`{}` is not a field of an anti-roll bar; a bar has wheels, n_per_m",
+                    at(key)
+                )));
+            }
+        }
+        let wheels = match object.get("wheels").and_then(Value::as_array) {
+            Some(pair) if pair.len() == 2 => {
+                let mut pair_of = [0usize; 2];
+                for (slot, part) in pair_of.iter_mut().zip(pair.iter()) {
+                    *slot = part
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| {
+                            bad(format!(
+                                "`anti_roll[{index}].wheels` must be [i, j], the places of the \
+                                 two wheels in `wheels`, got {}",
+                                kind(part)
+                            ))
+                        })?;
+                }
+                pair_of
+            }
+            _ => {
+                return Err(bad(format!(
+                    "`anti_roll[{index}].wheels` must be [i, j], the places of the two wheels \
+                     in `wheels`"
+                )));
+            }
+        };
+        let n_per_m = match object.get("n_per_m") {
+            None => {
+                return Err(bad(format!(
+                    "missing `{}`: the force the bar adds to each of its two wheels, in \
+                     newtons per metre their springs are compressed differently",
+                    at("n_per_m")
+                )));
+            }
+            Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+                bad(format!(
+                    "`{}` must be a finite number, got {}",
+                    at("n_per_m"),
+                    kind(v)
+                ))
+            })?,
+        };
+        bars.push(AntiRollBar { wheels, n_per_m });
+    }
+    Ok(Some(bars))
 }
 
 fn add_spec() -> CommandSpec {
@@ -277,12 +433,19 @@ fn add_spec() -> CommandSpec {
         "vehicle.add",
         "Add Vehicle",
         "Gives the entity a `vehicle` component: from the next tick, or from the start of the \
-         simulation, the physics carries its `body` on wheels that are data. Each wheel is a \
-         ray from its `position` in the entity's own frame, straight down (the entity's -y), \
-         of its rest length plus its radius: a wheel on the ground pushes the body with its \
-         spring (`stiffness`, newtons per kilogram of body per metre of compression: a \
-         vehicle sags `g / (wheels x stiffness)`, 8 cm with the default 30) and its damper. \
-         Driving is input (sim.input for the vehicle's entity: `throttle`, `steer`, `brake`), \
+         simulation, the physics carries its `body` on wheels that are data. Each wheel hangs \
+         from its `position` in the entity's own frame and looks for the ground straight down \
+         (the entity's -y). A wheel without a tyre is a ray of its rest length plus its \
+         radius: on the ground it pushes the body with its spring (`stiffness`, newtons per \
+         kilogram of body per metre of compression: a vehicle sags `g / (wheels x stiffness)`, \
+         8 cm with the default 30) and its damper. Given `wheel_mass_kg` or a `tyre_...` \
+         field, the wheel has a tyre: it is cast as a cylinder, it has a mass of its own \
+         between its spring and a pneumatic tyre (stiff from the pressure, the width and the \
+         sidewall; it squashes under its load, up to its rim at the sidewall's height, which \
+         is counted), its strut takes `spring_n_per_m`, `bump_n_s_per_m`, `rebound_n_s_per_m`, \
+         `travel_m` and `bump_stop_m`, and the wheels are stepped `wheel_substeps` times in \
+         each tick. `anti_roll` joins the two wheels of an axle. Driving is input (sim.input \
+         for the vehicle's entity: `throttle`, `steer`, `brake`), \
          divided over the `drive` wheels as the engine's force and over all wheels as the \
          brakes' force; the `steer` wheels turn by `steer` times `max_steer_deg`. The \
          rolling resistance and the drag hold it back; nothing else does, so give the engine \
@@ -330,6 +493,22 @@ fn add_spec() -> CommandSpec {
                  force less the rolling resistance, over the drag. Left out, 0.5.",
             )
             .unit("N/(m/s)^2"),
+            param(
+                "wheel_substeps",
+                T::Integer,
+                "How many steps the wheels take in each tick of the simulation, 1 to 32: the \
+                 springs, the dampers and the tyres are stepped this many times between two \
+                 steps of the body, so a stiffer spring or a heavier wheel can be stable. Left \
+                 out, 8.",
+            ),
+            param(
+                "anti_roll",
+                T::Array,
+                "The anti-roll bars: an array of {wheels, n_per_m}, each joining two wheels of \
+                 an axle by their places in `wheels` (a wheel is on at most one bar). \
+                 `n_per_m`, 0 to 1e8: the force the bar adds to each of its two wheels, in \
+                 newtons per metre their springs are compressed differently. Left out, none.",
+            ),
         ]
         .into_iter()
         .chain(seat_params())
@@ -363,12 +542,14 @@ fn set_spec() -> CommandSpec {
     spec(
         "vehicle.set",
         "Set Vehicle",
-        "Changes the vehicle of the entity: a field left out keeps its value. `wheels` and \
-         `seats` replace the whole list (a seat changed or gone under whoever sits in it stands \
-         that character where it was). While playing, the vehicle is made again on its body where \
-         it stands, its wheels' travel forgotten, and goes on with its input; the springs \
-         start at rest, so a change of `stiffness` or of the wheels shows from the next sag. \
-         Refused for an entity without a vehicle (vehicle.add gives one).",
+        "Changes the vehicle of the entity: a field left out keeps its value. `wheels`, \
+         `anti_roll` and `seats` replace the whole list (a seat changed or gone under whoever \
+         sits in it stands that character where it was). While playing, the vehicle is made \
+         again on its body where it stands and goes on with its input; how far its wheels have \
+         compressed and rolled is kept while the wheels are the same in number, so a tyre's \
+         `tyre_pressure_kpa` changes while it is driven, without a jolt, and a spring's or a \
+         damper's new number acts from the next tick. Refused for an entity without a vehicle \
+         (vehicle.add gives one).",
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param("wheels", T::Array, WHEELS_PARAM_DOC),
@@ -401,6 +582,16 @@ fn set_spec() -> CommandSpec {
                 "What holds it back over its speed squared.",
             )
             .unit("N/(m/s)^2"),
+            param(
+                "wheel_substeps",
+                T::Integer,
+                "How many steps the wheels take in each tick of the simulation, 1 to 32.",
+            ),
+            param(
+                "anti_roll",
+                T::Array,
+                "The anti-roll bars: an array of {wheels, n_per_m}; none for an empty array.",
+            ),
         ]
         .into_iter()
         .chain(seat_params())
@@ -460,17 +651,27 @@ fn inspect_spec() -> CommandSpec {
          whether the body sleeps (a vehicle on its wheels does not), the input it was last \
          given (`input`, null without one), and each wheel: whether it is on the ground \
          (`contact`), and on which entity (`on`, null for the terrain), where (`point`), the \
-         ground's `normal`, how far the spring is compressed (`suspension_m`, its rest \
-         length less the sag), how far it steers (`steer_deg`), the force it pushes with, how \
-         fast it slips sideways along its axle (`slip_mps`), how far it has spun \
-         (`spin_deg`), and the impulses it gave along its rolling direction and along its \
-         axle in the last step; and its `seats` with whoever sits in each (`occupant`, null \
-         when free). Before the first step the wheels are not on the ground.",
+         ground's `normal`, how far the spring is compressed (`compression_m`; `suspension_m` \
+         is its rest length less that) and how fast (`rate_mps`), what it pushes with: the \
+         whole (`force_n`), and the spring's, the bump stop's, the anti-roll bar's and the \
+         damper's share (`spring_force_n`, `stop_force_n`, `bar_force_n`, `damper_force_n`); \
+         how far it steers (`steer_deg`), how fast it slips sideways along its axle \
+         (`slip_mps`), how far it has spun (`spin_deg`), the impulses it gave along its \
+         rolling direction and along its axle in the last step, and `skid`, the share of its \
+         grip it kept (1: it held). A wheel with a tyre is cast as a cylinder (`cast`): how \
+         far the tyre is squashed (`tyre_deflection_m`), its `tyre_pressure_kpa` and \
+         `tyre_stiffness_n_per_m`, how often its rim has met the ground (`rim_strikes`) and \
+         whether it is on it now (`on_rim`). The vehicle's `substeps`, and `problem`: null, \
+         or why its wheels were not stepped in a tick. And its `seats` with whoever sits in \
+         each (`occupant`, null when free). Before the first step the wheels are not on the \
+         ground.",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
-        "{entity, speed_mps, yaw_rate_dps, sleeping, input, wheels: [{index, position, contact, \
-         on, point, normal, suspension_m, steer_deg, force_n, slip_mps, spin_deg, \
-         forward_impulse_ns, side_impulse_ns}], seats: [{id, role, occupant}], enter_reach_m, \
-         enter_prompt}",
+        "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, wheels: [{index, \
+         position, cast, contact, on, point, normal, suspension_m, compression_m, rate_mps, \
+         steer_deg, force_n, spring_force_n, stop_force_n, bar_force_n, damper_force_n, \
+         slip_mps, spin_deg, forward_impulse_ns, side_impulse_ns, skid, tyre_deflection_m, \
+         tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim}], seats: [{id, role, \
+         occupant}], enter_reach_m, enter_prompt}",
         json!({"entity": "Crate"}),
     )
     .play()
@@ -508,13 +709,26 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                 "on": wheel.on.map(|id| id.0),
                 "point": wheel.point,
                 "normal": wheel.normal,
+                "cast": wheel.cast,
                 "suspension_m": wheel.suspension_m,
+                "compression_m": wheel.compression_m,
+                "rate_mps": wheel.rate_mps,
                 "steer_deg": wheel.steer_deg,
                 "force_n": wheel.force_n,
+                "spring_force_n": wheel.spring_force_n,
+                "stop_force_n": wheel.stop_force_n,
+                "bar_force_n": wheel.bar_force_n,
+                "damper_force_n": wheel.damper_force_n,
                 "slip_mps": wheel.slip_mps,
                 "spin_deg": wheel.spin_deg,
                 "forward_impulse_ns": wheel.forward_impulse_ns,
                 "side_impulse_ns": wheel.side_impulse_ns,
+                "skid": wheel.skid,
+                "tyre_deflection_m": wheel.tyre_deflection_m,
+                "tyre_pressure_kpa": wheel.tyre_pressure_kpa,
+                "tyre_stiffness_n_per_m": wheel.tyre_stiffness_n_per_m,
+                "rim_strikes": wheel.rim_strikes,
+                "on_rim": wheel.on_rim,
             })
         })
         .collect();
@@ -540,6 +754,9 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "speed_mps": state.speed_mps,
         "yaw_rate_dps": state.yaw_rate_dps,
         "sleeping": state.sleeping,
+        "substeps": state.substeps,
+        "casts": state.casts,
+        "problem": state.problem,
         "input": input,
         "wheels": wheels,
         "seats": seats,

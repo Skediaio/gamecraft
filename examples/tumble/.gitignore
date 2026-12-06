@@ -1,0 +1,7 @@
+# The stills of tools/shots.py and the scratch of tools/make_project.sh.
+shots/
+shots-bundle/
+.tmp-project/
+
+# The cache of the Python tools.
+__pycache__/

@@ -59,7 +59,7 @@ pub const CHECKPOINT_TICKS: u64 = 600;
 /// The play commands a journal records, besides every world command: those that change the
 /// simulation's state (an input, a shot, a body moved, a seat taken or left, an order to
 /// drive, a step).
-pub const RECORDED_PLAY_COMMANDS: [&str; 19] = [
+pub const RECORDED_PLAY_COMMANDS: [&str; 22] = [
     "sim.input",
     "sim.fire",
     "sim.release",
@@ -73,6 +73,9 @@ pub const RECORDED_PLAY_COMMANDS: [&str; 19] = [
     "body.set_velocity",
     "body.impulse",
     "body.teleport",
+    "body.pick_up",
+    "body.put_down",
+    "body.throw",
     "plate.set_wear",
     "plate.replace",
     "sim.step",

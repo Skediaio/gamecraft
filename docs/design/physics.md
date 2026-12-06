@@ -647,78 +647,120 @@ measures and carries. Angles in degrees at the commands, radians in the adapter.
   zero where the bodies then stand. A document-level reference pose (or writing the derived
   frames into the document at `sim.stop {keep}`) is a decision for the orchestrator.
 
-### Vehicles (2026-12-05)
+### Vehicles (2026-12-05; the wheel model of step 1, 2026-12-04)
 
 A vehicle is a component on an entity with a `body`, document data like the joint:
 `{"type": "vehicle", "wheels": [...]}`; the entity's shape or model is its chassis. A wheel is
 data: its `position` in the entity's own frame, `radius_m`, `suspension_m` (the spring's rest
 length), `stiffness` (newtons per kilogram of body per metre of compression), `damping` (per
-metre per second), `friction_slip`, `drive` and `steer`. The vehicle has `max_steer_deg`,
-`engine_force_n`, `brake_force_n`, `rolling_resistance` and `drag`. `vehicle.add`, `vehicle.set`
-and `vehicle.remove` edit the document (and the running world, from the next tick);
-`vehicle.inspect` reads what the last step left; `sim.state` lists the `vehicles`. Driving is
-input: `sim.input {entity, throttle, steer, brake}` names the vehicle itself.
+metre per second), `friction_slip`, `drive` and `steer` and, since step 1 of
+`design/vehicle-dynamics.md`, the strut's own numbers (`spring_n_per_m`, `bump_n_s_per_m`,
+`rebound_n_s_per_m`, `travel_m`, `bump_stop_m`) and the tyre (`wheel_mass_kg`, `tyre_pressure_kpa`,
+`tyre_width_m`, `tyre_sidewall_m`, `tyre_damping_n_s_per_m`), each left out as today's. The
+vehicle has `max_steer_deg`, `engine_force_n`, `brake_force_n`, `rolling_resistance`, `drag`,
+`wheel_substeps` (1 to 32, 8) and `anti_roll` (bars, each two wheels and `n_per_m`).
+`vehicle.add`, `vehicle.set` and `vehicle.remove` edit the document (and the running world, from
+the next tick); `vehicle.inspect` reads what the last step left; `sim.state` lists the
+`vehicles`. Driving is input: `sim.input {entity, throttle, steer, brake}` names the vehicle
+itself.
 
-- **The controller.** The library's ray-cast vehicle controller, one per vehicle, made by the
-  adapter at the first take-over and again when the body or the component changes. A wheel is a
-  ray from its position along the entity's -y, of the rest length plus the radius; a wheel on
-  the ground pushes the body at the contact point with its spring (`stiffness x compression`,
-  per kilogram of the body: every vehicle sags `g / (wheels x stiffness)`) and its damper, as an
-  impulse each tick. The axle is the entity's +x, so a wheel rolls towards the facing (-z) and a
-  positive steer turns left, as a positive yaw. The rays leave the chassis's own collider out.
-  Each driven wheel gets `throttle x engine_force_n / driven`; each wheel's brake is a cap of
-  `brake x brake_force_n / wheels x dt` on the impulse it may give (the library's brake is an
-  impulse, the document's a force); the side friction stiffness is 1, the travel the rest length
-  each way, the most a spring may push 1e4 N per kilogram of body.
-- **The order of a tick.** After the library's step of the tick the controller is fed, reads its
-  rays and applies its impulses; they move the body in the next step. Vehicles step in id order,
-  f64, on no thread: the same bits natively and in wasm.
-- **The gravity kick.** The controller reads the chassis's velocity at the end of the step,
-  which carries the whole tick's gravity, while the body moved with the mean of the step (the
-  library adds gravity before each of its four substeps moves the body). The adapter hands the
-  controller, and the resistance below, that mean (the velocity less `(S - 1) / 2S` of the
-  tick's gravity, S the substeps) and takes it off again after. Without it a resting vehicle
-  sagged 12 % past the closed form (its damper saw gravity, not motion) and was pushed down by
-  its own rolling resistance; with it a resting vehicle sags by exactly `g / (wheels x
-  stiffness)`: 8.2 cm with the default 30 and four wheels.
-- **What the controller has not.** The rolling resistance (`rolling_resistance x m g` along the
-  facing, while a wheel is on the ground) and the drag (`drag x speed^2` against the motion),
-  as one impulse each tick at the centre of mass, never more than what stops that motion. The
-  steady speed is `sqrt((F - c m g) / drag)`: 9.78 m/s for 4000 N, 0.015, 1200 kg and 40.
-- **Awake.** A body on its springs is held up by an impulse every tick; asleep, the impulses
-  would pile up in its velocity until something woke it, and it would jump. A vehicle is kept
-  awake while a wheel touches anything or its input asks something.
+- **The wheel model.** Our own, in `gamecraft-sim`'s `vehicle_dynamics` module: no library type
+  in it, the body still the library's. One per vehicle, made by the adapter at the first
+  take-over and again when the body or the component changes. A wheel is cast from its position
+  along the entity's -y: without tyre fields a ray of the rest length plus the radius, today's
+  wheel, whose sag is read from the ground each tick; with them a cylinder of the tyre's width,
+  which rides a kerb's edge instead of dropping into a crack. The hit is a plane for the whole
+  tick. Per wheel a spring (`stiffness x compression`, per kilogram of the body unless the
+  spring's own number is given: every vehicle sags `g / (wheels x stiffness)`), a damper with a
+  rate each way, travel limits, a progressive bump stop over the last 5 cm, the anti-roll bar's
+  share, the wheel's own mass and, with a tyre, the tyre as a spring of air in series (its
+  stiffness from the pressure and its patch, the rim a stiff stop, a counter of rim strikes).
+  The wheels are stepped `wheel_substeps` times in the tick together with a copy of the chassis,
+  dampers, stops and rims linearly implicit, the springs symplectic; the mean force and torque
+  are held on the library's body over its next step. The library's ray-cast vehicle controller,
+  its `WheelTuning`, the gravity kick of the old adapter and the caps of 2000 and 100 were
+  retired with it. The axle is the entity's +x, so a wheel rolls towards the facing (-z) and a
+  positive steer turns left, as a positive yaw. The casts leave the chassis's own collider out.
+- **The order of a tick.** The library's step of the tick first; then the wheels of every
+  vehicle, in id order: each cast meets the world as the step left it, the model steps, and
+  what it gives moves the body in the next step. f64, on no thread: the same bits natively and
+  in wasm.
+- **The landing.** The library's body and the copy are stepped under the same mean force. Where
+  they part (bounded: 1 cm and 0.01 rad) the difference is lent to the body as an impulse for
+  that one step and taken off after it, so a landing ends where the wheels say and nothing else
+  sees it.
+- **The tyre forces of today, carried.** No slip curve until step 2: each driven wheel gets
+  `throttle x engine_force_n / driven`; each wheel's brake is a cap of `brake x brake_force_n /
+  wheels x dt` on the impulse it may give (the document's brake is a force); the side friction
+  stiffness is 1. They are sized at the contact point, applied 90 per cent towards the centre
+  of mass with a roll influence of 0.1, and read through the new wheel, so that step 2 replaces
+  one function (`vehicle-dynamics.md`, *Step 1*, *Known*).
+- **Rolling resistance and drag.** `rolling_resistance x m g` along the facing while a wheel is
+  on the ground, and `drag x speed^2` against the motion, as one impulse each tick at the centre
+  of mass, never more than what stops that motion. The steady speed is `sqrt((F - c m g) / drag)`:
+  9.78 m/s for 4000 N, 0.015, 1200 kg and 40.
+- **Awake, and still at rest.** A body on its springs is held up by a force every tick; asleep,
+  it would not be stepped until something touched it, so a vehicle is kept awake while a wheel
+  touches anything or its input asks something. What the wheels give never cancels gravity to
+  the last bit, so a body stepped forever crept at under a nanometre a second and its state
+  never held still. A vehicle that stands on all its wheels and is still before the step, after
+  it and after what the step gave it (under a micrometre a second, 1e-5 rad/s) is put back where
+  the step found it, to the bit: the physics' state of a settled car is bit-identical 600 ticks
+  on. A push, a touch, the engine and the brakes are thousands of times over those bounds.
+- **A change while playing.** Any edit while playing makes the body again at rest where it
+  stands. How far each wheel's spring has compressed, how fast, its rim strikes and how far it
+  rolled wait for the vehicle made on the new body when it has as many wheels, so a tyre's
+  `tyre_pressure_kpa` changes while the car is driven without a jolt. A spring, a damper or a
+  wheel mass too strong for what it acts on at the vehicle's `wheel_substeps` is refused by
+  name with the way out, the least mass or the least substeps; while playing that is a problem
+  sentence in `problems`, and the body goes on without wheels until the vehicle is set right.
 - **The hash.** A vehicle is text of the document and moves through its body's pose; its input is
-  hashed under a mark of its own, only while a vehicle has one, so a world without vehicles
-  hashes as before: every pinned hash stayed. The scene `vehicles-straight-turn-stop` of
-  `gamecraft-wasmcheck` (a car settling, driving straight, turning at half lock, its lock
-  narrowed with `vehicle.set` while it plays, braking to a standstill, its vehicle taken off)
-  is the oracle that vehicles give the same bits natively and in wasm.
+  hashed under a mark of its own, only while a vehicle has one, and what its wheels keep (the
+  substeps, each spring's compression and rate, the rim strikes) under the body's, so a world
+  without vehicles hashes as before: every pinned hash stayed when the vehicles came, and when
+  step 1 came only the two vehicle scenes moved, re-pinned in the same change (`decisions.md`).
+  The scenes `vehicles-straight-turn-stop` and `vehicle-suspension-drop` of `gamecraft-wasmcheck`
+  (a car settling, driving straight, turning at half lock, its lock narrowed with `vehicle.set`
+  while it plays, braking to a standstill, its vehicle taken off; and a car on tyres landing,
+  taking a quarter of the pressure while it stands, dropping onto its rims, getting the pressure
+  back, taking a strip at speed, turning and braking) are the oracle that vehicles give the same
+  bits natively and in wasm.
 - **What is read back.** `vehicle.inspect` and `sim.state`: `speed_mps` along the facing
-  (negative in reverse), `yaw_rate_dps`, `sleeping`, `input`, and each wheel's `contact`, `on`
-  (the entity it stands on, null for the terrain), `point`, `normal`, `suspension_m` (the rest
-  length less the sag), `steer_deg`, `force_n`, `slip_mps` (sideways along the axle), `spin_deg`,
-  and the impulses of the last step along the rolling direction and along the axle.
+  (negative in reverse), `yaw_rate_dps`, `sleeping`, `substeps`, `problem` (why the wheels were
+  not stepped in a tick, null), `input`, and each wheel's `cast` (`ray` or `cylinder`),
+  `contact`, `on` (the entity it stands on, null for the terrain), `point`, `normal`,
+  `suspension_m` (the rest length less the compression), `compression_m`, `rate_mps`,
+  `steer_deg`, `force_n` with the spring's, the stop's, the bar's and the damper's share of it,
+  `slip_mps` (sideways along the axle), `spin_deg`, `skid` (the share of its grip it kept), the
+  impulses of the last step along the rolling direction and along the axle, and for a tyre its
+  `tyre_deflection_m`, `tyre_pressure_kpa`, `tyre_stiffness_n_per_m`, `rim_strikes` and `on_rim`.
 - **Closed forms, as tests.** The sag; the speed after a second (`v_inf tanh(drag v_inf t / m)`,
   within 10 %) and the steady speed (within 5 %); `a = F / m` without resistance; the bicycle
   radius `L / tan(steer)` at 5 m/s and 20 degrees (within 12 %); the braking distance `m v^2 /
   (2 F)` within a tick's travel; a change while playing equal to the whole take-over, to the bit;
-  two runs equal.
-- **What the controller does to a car.** Its tyre is a spring along the axle, not a slip curve:
-  at full lock and speed the wheels' rolling direction is so far from the body's motion that
-  the side impulses stop the car within a second (a real car would turn over first: at 10 m/s
-  a half-track of 0.8 m and a centre of mass 0.57 m up give way above about 10 m/s^2). A car
-  held on its brakes creeps a few centimetres while the nose dive of the stop recovers: the
-  braked wheels pin their contact points, and the body pitching about its centre of mass drags
-  them. Give a lock and a speed that go together, as the scenario does (half of 45 degrees at
-  7 m/s).
+  two runs equal; and the oracles of `vehicle-dynamics.md`, *Step 1*: the quarter car's two
+  frequencies, its decay, the pressure model, a drop bounded and at rest in two seconds, the
+  rim at a quarter of the pressure, a bump softer on soft tyres, a state at rest that holds
+  still.
+- **What today's tyre forces do to a car.** Its tyre is a spring along the axle, not a slip
+  curve: at full lock and speed the wheels' rolling direction is so far from the body's motion
+  that the side impulses stop the car within a second (a real car would turn over first: at
+  10 m/s a half-track of 0.8 m and a centre of mass 0.57 m up give way above about 10 m/s^2),
+  and a vehicle without damping rolls up under them. A car held on its brakes creeps a few
+  centimetres while the nose dive of the stop recovers: the braked wheels pin their contact
+  points, and the body pitching about its centre of mass drags them. Give a lock and a speed
+  that go together, as the scenario does (half of 45 degrees at 7 m/s). Step 2 replaces them.
 - **Validation.** The entity needs a `body`; 1 to 32 wheels; `radius_m` and `suspension_m` 0.01
-  to 50; `stiffness` above 0 to 2000; `damping` 0 to 100; `friction_slip` above 0.1 to 100;
-  `max_steer_deg` 0 to 90; the forces 0 to 1e8 N; `rolling_resistance` 0 to 1; `drag` 0 to
-  1e4. Each refused by name (a wheel's as `vehicle.wheels[i].field`) with the nearest valid
-  value; the adapter checks the same at its fence. The stiffness and the damping were capped
-  at 2000 and 100: above, the impulse scheme rings. A body lost takes its vehicle and its input
-  along; an entity that goes takes its vehicle along.
+  to 50; `stiffness` above 0 to 10000; `damping` 0 to 500; `friction_slip` above 0.1 to 100;
+  `max_steer_deg` 0 to 90; the forces 0 to 1e8 N; `rolling_resistance` 0 to 1; `drag` 0 to 1e4;
+  `wheel_substeps` 1 to 32; a spring above 0 and at most 1e8 N/m, the dampers 0 to 1e6 N·s/m,
+  the travel above 0 and at most 50 m, the bump stop above 0 and within the travel, a wheel 1 to 2000 kg, a tyre 0 to 1500 kPa, 0.05 to 2 m wide, a sidewall of 0.02 to
+  1 m below the radius, 0 to 5000 N·s/m; a bar joins two different wheels that are on no other
+  bar, 0 to 1e8 N/m. Each refused by name (a wheel's as `vehicle.wheels[i].field`, a bar's as
+  `vehicle.anti_roll[i].field`) with the nearest valid value; the adapter checks the same at its
+  fence. The stiffness and the damping were capped at 2000 and 100, where the impulse scheme
+  rang: the substep of the wheel model is what holds now. A body lost takes its vehicle and its
+  input along; an entity that goes takes its vehicle along.
 - **Decision: the input by the vehicle's id.** `sim.input` names the vehicle itself. It is the
   simplest that keeps driving data (rule 5) and needs no seat; a character given `throttle`,
   `steer` or `brake`, or a vehicle given a character's field, is refused saying which is whose.
@@ -726,13 +768,16 @@ input: `sim.input {entity, throttle, steer, brake}` names the vehicle itself.
   its own fields, and the vehicle's own input stays as it was.
 - **A slope (2026-12-05).** The closed form of what the oracle car climbs, from a standing
   start at full throttle on a ramp of `theta`. Along the ramp the engine's force `F` pushes,
-  cut to what the tyres of the driven wheels hold: the library halves a wheel's forward
-  impulse before it compares it with its friction circle of `mu` (`friction_slip`) times the
-  suspension impulse, so a driven wheel holds `2 mu N`, `N` its load; on the ramp the rear
-  axle carries `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the
-  contact points and `L` the axle base. What holds the car is the share of its weight along
-  the ramp, `m g sin theta`, and the rolling resistance `c m g` (the weight, in this model,
-  not the load on the slope); the drag is nothing at a standing start. So it climbs while
+  cut to what the tyres of the driven wheels hold: the grip the wheel model keeps from the
+  library's controller weighs half of a wheel's forward impulse (`FORWARD_SHARE`) before it
+  compares it with the friction circle of `mu` (`friction_slip`) times the wheel's load over
+  the tick, and applies the whole, so a driven wheel holds `2 mu N`, `N` its load, now the
+  wheel model's mean normal force of the tick (`force_n`: the static load at a standing
+  start, where the controller took its suspension force); on the ramp the rear axle carries
+  `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the contact points
+  and `L` the axle base. What holds the car is the share of its weight along the ramp,
+  `m g sin theta`, and the rolling resistance `c m g` (the weight, in this model, not the
+  load on the slope); the drag is nothing at a standing start. So it climbs while
 
   ```text
       min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
@@ -741,15 +786,19 @@ input: `sim.input {entity, throttle, steer, brake}` names the vehicle itself.
   Two roots come out and the limit is the smaller: the engine's force gives `sin theta = F /
   (m g) - c`, the grip gives `acos(c / r) + phi` with `r = sqrt(mu^2 + (2 mu h / L - 1)^2)`
   and `phi = atan2(2 mu h / L - 1, mu)`, which with the default grip of 10.5 lies past the
-  vertical (the tyres hold over 100 kN against the engine's 4 kN). The limit of the oracle
-  car is 18.96 degrees; a probe of the scene agrees to the half degree (it climbs 18.5 and
-  stands at 19). The scenario `vehicle-slope` of `gamecraft-wasmcheck` plays the car twice on
-  a terrain ramp cut on a 2 m grid, facing up it, held on its brakes for a second (under the
+  vertical (115 degrees: the tyres hold over 100 kN against the engine's 4 kN). The limit of
+  the oracle car is 18.95 degrees (`sin theta` = 4000 / (1200 x 9.81) - 0.015 = 0.32479);
+  a probe of the scene on the wheel model of step 1 agrees to the half degree (it moves
+  4.6 m up an 18.5-degree ramp in twelve seconds and stands on one of 19.0), as the
+  controller's did: the halved forward impulse is kept, and would not move the limit if it
+  were not. The scenario `vehicle-slope` of `gamecraft-wasmcheck` plays the car twice on a
+  terrain ramp cut on a 2 m grid, facing up it, held on its brakes for a second (under the
   brakes it creeps a few centimetres while the springs settle) and then at full throttle for
   twelve: on 12 degrees it reaches the plateau at the top (its base 4 m past the edge at
-  tick 600) and rests on it; on 25 degrees it never comes within 4 m of the edge and slides
-  back to the foot. Each reading is asserted, each checkpoint pinned natively and compared
-  in wasm.
+  tick 600; on the wheel model within the twelve seconds up to 14 degrees) and rests on it;
+  on 25 degrees it never comes within 4 m of the edge and slides back to the foot. Each
+  reading is asserted, each checkpoint pinned natively and compared in wasm; the pins moved
+  once, when the scene came onto the wheel model (`decisions.md`).
 - **The model of a vehicle (2026-12-05).** The vehicle models are the game's; what the engine
   asks of the file, whatever tool made it, is a few names, as M6 asks a skeleton's:
   - **Wheels.** Wheel `i` of the component's `wheels` (from 0, in the document's order) is
@@ -806,8 +855,9 @@ input: `sim.input {entity, throttle, steer, brake}` names the vehicle itself.
   of one, sunk under the ground, restored; a model's nodes at rest and steered), with the
   pictures in `out/render-wheels*.png`.
 - **Open.** No handbrake turns (no slip curve). Two vehicles on one
-  another's wheels are untested (the rays see the other chassis, a dynamic body, and the
+  another's wheels are untested (the casts see the other chassis, a dynamic body, and the
   library resolves against it). A vehicle on a character's capsule pushes it as a body does.
+  No nav mesh for vehicles (`decisions.md`, *Seats*).
 
 ### Seats (2026-12-05)
 
@@ -862,6 +912,69 @@ what the window says beside it (`enter_prompt`).
   format has none). A seated character still fires what it holds. No seat belts, no refusing to
   get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the
   take-over makes the controller again: so it was for part 1).
+
+### Pick up and throw (2026-12-05)
+
+A character with a `throw` block on its `character` component takes a light rigid body in its
+hands and throws it: the mechanism of a crate pushed onto a plate, a ball thrown through a
+ring, a barrel lobbed over a wall. The block is data:
+
+```json
+{"type": "character", "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18,
+                                 "charge_s": 1.0, "up_bias_deg": 10}}
+```
+
+`max_mass_kg` (0.1 to 100, 20) is the heaviest dynamic body it lifts; `min_speed_mps` to
+`max_speed_mps` (0.1 to 60, 5 to 18) is the speed a throw leaves at, for a tap and after the
+whole `charge_s` (0.05 to 10, 1 s) of holding; `up_bias_deg` (0 to 89, 10) raises the throw
+over the look, so a level aim lobs the body a little and a player does not throw into the
+ground at their feet. `{}` takes every default. A character without the block takes nothing, as
+every character did before.
+
+**The same three actions as the controls use**: a press of `interact` (the key or the pad's
+west button) with nothing to act on in reach takes the nearest body it reaches and faces; with a
+body in its hands the same press puts it down where it is. The primary action (`fire`), held
+with a body in the hands, charges a throw; letting it go throws the body along the look raised
+by `up_bias_deg`, at `min_speed_mps` to `max_speed_mps` over `charge_s`, with the thrower's own
+velocity added (a running throw goes further). While it holds a body its launcher fires
+nothing, as while it vaults. The commands are the same three: `body.pick_up {entity, by}`,
+`body.put_down {entity}` and `body.throw {entity, charge?}`, recorded in the journal, refused
+with a sentence for every case (too heavy: the mass and the limit; too far: the distance and
+the reach; in another's hands; held by a joint; a vehicle; a character seated, swimming, down or
+without the block).
+
+**What can be taken**: a dynamic body of the rigid-body world (`sync_rigids`), within the
+character's `reach_m` (2 m) from the eye to the body's centre less its bounding radius, within
+45 degrees of its facing, not jointed, not a vehicle, light enough for the block. The nearest
+such body is the one a press takes.
+
+**A held body stays a dynamic body** whose collision groups are set to none (`Groups::NONE`: it
+meets nothing while held) and which is teleported to the hand point every tick, after the
+physics step, with zero velocity: along the look yaw, ahead by the capsule radius, 0.25 m and
+the body's bounding radius, 0.4 m under the eye and never below 0.15 m over the feet; the
+entity's pose is written from it. Keeping it a dynamic body keeps every bookkeeping whole
+(`is_dynamic`, `write_state`, `sync_rigids`): a kinematic or removed body would have needed a
+second notion of "has a rigid body".
+
+**A throw** sets the body's velocity to the thrower's velocity plus the speed times
+`direction(yaw, pitch + up_bias clamped to ±89°)`, restores its groups and lets it meet the
+world again from the next tick. The charge is the ticks held over `round(charge_s * 60)`, at
+most 600; at least one, so a tap gives `min_speed_mps` plus a sixtieth of the range.
+
+**State and hash**: what is held is simulation state, hashed only while any character holds a
+body (`HASH_MARK_HOLDING`: who, the body, the ticks, whether it charges): a world in which
+nobody picks anything up hashes as it did. `sim.state` lists a character's `held` (`{body,
+ticks, charge, speed_mps, direction}`) only while it holds one. Events `picked_up`, `put_down`
+and `thrown` fire triggers and play sounds; `held(who)` in an expression gives the body's id, 0
+for empty hands. A command that touches the entity of a held body (a world command that
+rebuilds it, `body.impulse`, `body.teleport`, `body.set_velocity`) is refused until it is let
+go, or, for an edit, lets it go (a `put_down` event).
+
+**The aim arc** is a HUD widget (`arc`, bound to `throw.arc`: `design/hud.md`, *Bindings*): the
+same pure function the simulation uses, `gamecraft_sim::throw::arc`, integrated with the
+physics' own step (four substeps of semi-implicit Euler a tick, gravity as the world's), sampled
+every 0.3 m up to 128 points and 5 s, ended where the body's centre comes to the ground. It
+lands within 2 cm of the closed form and of where a thrown body lands in the simulation.
 
 ### Never crash
 

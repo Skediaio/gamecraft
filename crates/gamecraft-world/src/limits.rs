@@ -437,6 +437,38 @@ pub const JUMP_GRAVITY_MAX_MPS2: f64 = 200.0;
 /// Smallest gravity of a character's jump, metres per second squared: a moon's (1.6) is
 /// above it, and nothing hangs forever.
 pub const JUMP_GRAVITY_MIN_MPS2: f64 = 0.1;
+/// Heaviest body a character takes in its hands when its `throw` block gives none
+/// (`character.throw.max_mass_kg`), kilograms: a crate, a beam, a sandbag.
+pub const THROW_MAX_MASS_DEFAULT_KG: f64 = 20.0;
+/// Largest `character.throw.max_mass_kg`, kilograms: what a character can push and no more,
+/// so a body in its hands is never one of the heavy ones.
+pub const THROW_MAX_MASS_MAX_KG: f64 = 100.0;
+/// Smallest `character.throw.max_mass_kg`, kilograms.
+pub const THROW_MAX_MASS_MIN_KG: f64 = 0.1;
+/// How fast a tap of the primary action throws when the block gives none
+/// (`character.throw.min_speed_mps`), metres per second: a light underhand toss.
+pub const THROW_MIN_SPEED_DEFAULT_MPS: f64 = 5.0;
+/// How fast a full charge throws when the block gives none (`character.throw.max_speed_mps`),
+/// metres per second.
+pub const THROW_MAX_SPEED_DEFAULT_MPS: f64 = 18.0;
+/// Largest speed a character throws at (`character.throw.min_speed_mps` and
+/// `max_speed_mps`), metres per second: a good throw by hand, and a little over.
+pub const THROW_SPEED_MAX_MPS: f64 = 60.0;
+/// Smallest speed a character throws at, metres per second.
+pub const THROW_SPEED_MIN_MPS: f64 = 0.1;
+/// How long the primary action is held for a full charge when the block gives none
+/// (`character.throw.charge_s`), seconds.
+pub const THROW_CHARGE_DEFAULT_S: f64 = 1.0;
+/// Longest `character.throw.charge_s`, seconds.
+pub const THROW_CHARGE_MAX_S: f64 = 10.0;
+/// Shortest `character.throw.charge_s`, seconds: three ticks, so a charge always has a tick.
+pub const THROW_CHARGE_MIN_S: f64 = 0.05;
+/// How far a throw looks up over the look when the block gives none
+/// (`character.throw.up_bias_deg`), degrees.
+pub const THROW_UP_BIAS_DEFAULT_DEG: f64 = 10.0;
+/// Largest `character.throw.up_bias_deg`, degrees: a throw is never straight up, so it always
+/// leaves the thrower.
+pub const THROW_UP_BIAS_MAX_DEG: f64 = 89.0;
 /// The time a door takes to swing when its component gives none, seconds.
 pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
 /// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes
@@ -499,8 +531,8 @@ pub const JOINT_MOTOR_SPEED_MAX_DPS: f64 = 2700.0;
 /// Most torque a joint's motor applies, newton-metres.
 pub const JOINT_MOTOR_TORQUE_MAX_NM: f64 = 1.0e9;
 
-/// Most wheels a vehicle has (`docs/design/physics.md`, *Vehicles*): each is a ray the
-/// physics casts every tick.
+/// Most wheels a vehicle has (`docs/design/physics.md`, *Vehicles*): each is a shape cast
+/// the physics makes every tick.
 pub const VEHICLE_WHEELS_MAX: usize = 32;
 /// The radius of a wheel whose component gives none, metres (a car's wheel).
 pub const WHEEL_RADIUS_DEFAULT_M: f64 = 0.35;
@@ -518,14 +550,65 @@ pub const WHEEL_SUSPENSION_MAX_M: f64 = 50.0;
 /// The stiffness of a spring whose component gives none: the force per metre of compression
 /// for each kilogram of the body (a car of four wheels then sags 8 cm).
 pub const WHEEL_STIFFNESS_DEFAULT: f64 = 30.0;
-/// Largest stiffness of a spring, the same units: the spring is given as one impulse a
-/// tick, and above this its oscillation would grow instead of dying out.
-pub const WHEEL_STIFFNESS_MAX: f64 = 2000.0;
+/// Largest stiffness of a spring, the same units: on four wheels a ride frequency of about
+/// 20 Hz, a kart without suspension. The spring is stepped in the wheel's substeps
+/// (`docs/design/vehicle-dynamics.md`, *Principles*), so a stiff spring no longer rings; the
+/// physics refuses one too stiff for its wheel's mass or its corner's share of the body at
+/// the vehicle's `wheel_substeps`, by name (`gamecraft-sim`).
+pub const WHEEL_STIFFNESS_MAX: f64 = 10_000.0;
 /// The damping of a spring whose component gives none: the force per metre per second for
 /// each kilogram of the body (about half of critical for the default spring).
 pub const WHEEL_DAMPING_DEFAULT: f64 = 5.0;
-/// Largest damping of a spring, the same units, for the same reason.
-pub const WHEEL_DAMPING_MAX: f64 = 100.0;
+/// Largest damping of a spring, the same units: over twice critical for the stiffest spring
+/// on four wheels, a vehicle that does not bounce at all. As with the stiffness, the physics
+/// refuses a damper too strong for the mass it acts on.
+pub const WHEEL_DAMPING_MAX: f64 = 500.0;
+/// The spring's stiffness in newtons per metre when a wheel gives `spring_n_per_m`, above 0
+/// and at most this (`design/vehicle-dynamics.md`, *Step 1*).
+pub const WHEEL_SPRING_MAX_N_PER_M: f64 = 1.0e8;
+/// Largest damping of a strut, in bump or in rebound, newtons per metre per second.
+pub const WHEEL_DAMPER_MAX_N_S_PER_M: f64 = 1.0e6;
+/// How far the last of a strut's compression travel is taken by its bump stop, metres, when
+/// a wheel gives `bump_stop_m`: a progressive spring over the last 5 cm.
+pub const WHEEL_BUMP_STOP_DEFAULT_M: f64 = 0.05;
+/// The mass of a wheel and its tyre, kilograms, when a wheel has a tyre and gives no
+/// `wheel_mass_kg`: a car's wheel with its tyre.
+pub const WHEEL_MASS_DEFAULT_KG: f64 = 35.0;
+/// Least mass of a wheel with a tyre, kilograms: the physics refuses a lighter one whose
+/// springs would ring at the vehicle's substeps.
+pub const WHEEL_MASS_MIN_KG: f64 = 1.0;
+/// Largest mass of a wheel, kilograms.
+pub const WHEEL_MASS_MAX_KG: f64 = 2000.0;
+/// The tyre's inflation pressure, kilopascals, when a wheel has a tyre and gives none: a
+/// car tyre on the road. Zero is flat: the carcass still carries something.
+pub const TYRE_PRESSURE_DEFAULT_KPA: f64 = 220.0;
+/// Largest tyre pressure, kilopascals.
+pub const TYRE_PRESSURE_MAX_KPA: f64 = 1500.0;
+/// The tyre's section width, metres, when a wheel has a tyre and gives none (a 205 tyre).
+pub const TYRE_WIDTH_DEFAULT_M: f64 = 0.205;
+/// Least section width of a tyre, metres.
+pub const TYRE_WIDTH_MIN_M: f64 = 0.05;
+/// Largest section width of a tyre, metres.
+pub const TYRE_WIDTH_MAX_M: f64 = 2.0;
+/// The tyre's sidewall height, metres, when a wheel has a tyre and gives none (the 60 of a
+/// 205/60 tyre).
+pub const TYRE_SIDEWALL_DEFAULT_M: f64 = 0.123;
+/// Least sidewall height of a tyre, metres.
+pub const TYRE_SIDEWALL_MIN_M: f64 = 0.02;
+/// Largest sidewall height of a tyre, metres (and always below the wheel's radius).
+pub const TYRE_SIDEWALL_MAX_M: f64 = 1.0;
+/// The tyre's own damping, newtons per metre per second, when a wheel has a tyre and gives
+/// none: small, as a tyre's is.
+pub const TYRE_DAMPING_DEFAULT_N_S_PER_M: f64 = 200.0;
+/// Largest damping of a tyre, newtons per metre per second.
+pub const TYRE_DAMPING_MAX_N_S_PER_M: f64 = 5000.0;
+/// The wheel substeps a vehicle runs in a tick when its component gives none: 480 Hz at
+/// the engine's 60 Hz.
+pub const VEHICLE_WHEEL_SUBSTEPS_DEFAULT: u32 = 8;
+/// Most wheel substeps a vehicle runs in a tick.
+pub const VEHICLE_WHEEL_SUBSTEPS_MAX: u32 = 32;
+/// Largest rate of an anti-roll bar, newtons per metre of travel difference.
+pub const ANTI_ROLL_MAX_N_PER_M: f64 = 1.0e8;
 /// The grip of a tyre whose component gives none: the most friction impulse for each unit of
 /// suspension impulse (the library's own default, a road tyre that hardly slides).
 pub const WHEEL_FRICTION_SLIP_DEFAULT: f64 = 10.5;

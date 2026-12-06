@@ -205,6 +205,69 @@ the game does not have). The example games' lines are written to fit one line at
 16:9 or a 16:10 window, and a test lays out every menu of the three games at 100 % and 150 %
 in both languages.
 
+### 2026-12-05: Tumble as a game a person plays: the camera is the third-person rig, the menus open by a variable, the sounds play on the events, and a person's winning playthrough was searched
+
+The same item, the example (`examples/tumble`, its README). Decisions:
+
+- **The camera is the engine's third-person rig**, behind the thrower and above it, turning
+  with it: the stack is in view when it aims. The rig's boom is longer than the room the old
+  yard left behind the thrower (its south wall stood where the camera ends), so the wall moved
+  4 m south rather than the rig shrinking; the thrower stands 1.2 m behind the balls, so every
+  ball is within its reach from the start.
+- **The won and lost menus open by a variable** (`phase`: 0 the start menu, 1 playing, 2 lost,
+  3 won), as Stackfall's do. Play again is the engine's `restart`: the world is rebuilt and the
+  start menu opens again. The pause menu is the engine's own; Tumble ships no second one.
+- **The counts are in the menus and on the HUD, not in the messages.** A message shown by its
+  key takes plain values for its arguments (it is resolved in each player's language), and a
+  trigger's parameters take an expression only at the top level, so the won and lost messages
+  are sentences; the menus' lines bind `var.off` and `var.crates_on`.
+- **The sounds are played by triggers on the events**: `thrown` by the tag `player`, a change
+  of `off`, and inside the `won` and `lost` triggers. The WAVs are made by a script (CC0).
+- **A person's playthrough was searched, not hand-made**: `tools/person.py` plays candidate
+  throws through the game itself (a beam search over aim, pitch and charge) and writes
+  `playthrough-person.json`; two throws win, the first takes nine crates off. It is pinned
+  natively and in wasm as the scenario `tumble-person`, with `sim.input` records only.
+- **The arc was made legible after looking at the stills**: from the thrower's own camera the
+  arc runs away along the line of sight, so its dots were made thicker (0.006 of the frame's
+  height by default, 0.008 in Tumble), redder (the pack's colour) and slower to fade (0.65 of
+  its alpha at the far end).
+- **A rule of a pack's menu is one line.** A `text` item of a menu is cut at its column, not
+  wrapped, so each line of the start menu is short enough in both languages.
+
+### 2026-12-05: A held body stays a dynamic body that meets nothing; the throw reuses `interact` and the primary action; the aim arc is a HUD widget
+
+Roadmap item t114, the engine's *pick up and throw* (`design/physics.md`, *Pick up and throw*):
+a `throw` block on the `character` component, `body.pick_up`, `body.put_down` and `body.throw`,
+the `picked_up`, `put_down` and `thrown` events, `held(who)` in an expression and the HUD's
+`held.body`, `throw.charge` and `throw.arc`. Decisions:
+
+- **A held body stays a dynamic body** of the rigid-body world, with collision groups that
+  meet nothing, teleported to the hand point after each physics step with zero velocity. Chosen
+  over a kinematic body or taking it out of the world for a tick: both need a second notion of
+  "has a rigid body" in `is_dynamic`, `write_state` and `sync_rigids`, and an entity rebuilt
+  while held would have come back as the wrong kind. The cost is a teleport a tick per held
+  body, which is bounded by the number of characters.
+- **No new control actions.** A press of `interact` takes the nearest light body in reach when
+  nothing else is there to act on, and puts a held body down; the primary action, held, charges
+  a throw and lets go of it, and the launcher fires nothing meanwhile (as while it vaults).
+  Chosen over `interact` plus a second button: the brief allows "interact", and every extra
+  action is a key and a pad button that a pack's bindings must find room for.
+- **The throw's numbers are the block's**: mass limit, slowest and fastest speed, charge time
+  and an upward bias of the look (10 degrees by default), so a level aim lobs a little instead
+  of driving the body into the ground at the thrower's feet.
+- **Hashed only while somebody holds something**, under a mark of its own, as seats and actions
+  are: a world in which nobody picks anything up hashes as it did, and every pinned hash
+  outside the Tumble example stayed.
+- **The aim arc is a HUD widget** (`arc`, bound to `throw.arc`), drawn by the renderer among
+  its depth-tested world lines from the points the engine works out, off until a pack's profile
+  has it. Chosen over a field of the `view` settings: it is an aid a pack or a player chooses,
+  it follows the HUD's rules (a profile, a palette, a language, `hud.state`), and a picture
+  from `view.render` has it too. Its maths is the simulation's own `gamecraft_sim::throw::arc`,
+  the same four substeps of semi-implicit Euler a tick, so it lands where the body lands.
+- **Triggers do not run the three commands**: they act on the simulation between two ticks, as
+  `body.impulse` does, and stay with the agent and the journal. A pack plays a sound on the
+  events instead.
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
@@ -456,6 +519,63 @@ Decisions:
   try, not for the command's success (`Edit::raise_even_when_failed`).
 
 
+### 2026-12-04: The wheels are our own model stepped inside the tick, and the library's vehicle controller is retired
+
+Roadmap M4, vehicle dynamics step 1 (`design/vehicle-dynamics.md`, *Step 1* and *As built*;
+`design/physics.md`, *Vehicles*; `design/vehicle-dynamics-research.md`, *For step 1*): the
+wheel model, the tyre fields, the substeps, the anti-roll bars, the fence and the rest. Decisions:
+
+- **Our own wheel model, the body still the library's.** A module of `gamecraft-sim`
+  (`vehicle_dynamics`) resolves, checks and steps the wheels with a copy of the chassis
+  `wheel_substeps` times a tick (8, so 480 Hz) and hands the adapter one mean force and torque.
+  Chosen over tuning the library's ray-cast controller: its impulse scheme rang above a
+  stiffness of 2000 and a damping of 100, it has no wheel mass, no stop and no tyre, and step 2
+  (slip) needs the wheel's own state. The library's controller, its `WheelTuning`, the gravity
+  kick of the old adapter and the caps of 2000 and 100 are retired; the caps are 10 000 and
+  500, and what bounds a spring is the fence.
+- **An old file drives as it did.** A spring left out is `stiffness x` the body's mass, a damper
+  `damping x` the body's mass each way. A wheel without tyre fields is a ray, without tyre
+  spring and without wheel mass, its sag read from the ground each tick: today's closed forms
+  hold and no file's text changes. Any of the tyre fields gives the wheel a tyre.
+- **One cast per wheel per tick, a plane over the tick**, over a cast per substep: four casts
+  for a car instead of 32, counted and reported (`casts`). An edge met mid-tick is seen up to a
+  tick late; the cylinder and the tyre soften it. A second cast at the predicted end of the tick
+  is the way out if a bump oracle ever depends on where in the tick the bump falls.
+- **The landing.** The library's body and the copy are stepped under the same force; where
+  they part, bounded to 1 cm and 0.01 rad, the difference is lent for that one step and taken
+  off after. Chosen over applying the copy's pose: a collision or a command is never corrected
+  away, and nothing else sees the lent velocity.
+- **The tyre forces of today are carried through one function**, sized at the contact and
+  applied towards the centre of mass with the library's roll influence, so the old oracles pass
+  and step 2 replaces one function. Known and written down: they feed the roll of a vehicle
+  without damping.
+- **A change while playing keeps the wheels' state.** Any edit while playing makes the body
+  again at rest where it stands; the springs' travel, their rates, the rim strikes and the roll
+  wait for the vehicle made on the new body when it has as many wheels. Chosen over starting
+  the springs at rest, which slammed a driven car 60 mm at 1.6 m/s when a tyre's pressure
+  changed.
+- **Still at rest.** What the wheels give never cancels gravity to the last bit, so a body
+  stepped forever crept at under a nanometre a second and its state never held still. A vehicle
+  on all its wheels, still before the step, after it and after what the step gave it, is put
+  back where the step found it, to the bit. Chosen over letting the body sleep (asleep it takes
+  nothing from its wheels: it would stand in the air when the ground under a wheel went) and
+  over hashing rounded numbers (a limit cycle under the rounding would hide). A push, a touch,
+  the engine and the brakes are thousands of times over the bounds; the first version of the
+  hold put the engine's own impulse back to zero, which the engine's drive test caught.
+- **A spring too strong for its steps is refused by name**, with the least mass or the least
+  substeps that would do, at the command and at the adapter's fence. While playing it is a
+  problem sentence and the body goes on without its wheels until it is set right: never a
+  crash, never a ring.
+- **Hashes.** The 18 checkpoints of `vehicles-straight-turn-stop` and the 19 of `vehicle-seats`
+  moved on purpose: their cars are stepped by the wheel model and hold still at rest. Re-pinned
+  natively and equal in wasm (45 scenarios, 1284 hashes). The new scene `vehicle-suspension-drop`
+  pins 21. No hash of a world without a vehicle moved. On 2026-12-05 the branch came onto
+  `integration/s57` with the slope oracle of `vehicle-rest`: the 30 checkpoints of
+  `vehicle-slope` moved for the same reason (its car is the wheel model's now) and were
+  re-pinned; its closed form is unchanged at 18.95 degrees, since the model keeps the
+  controller's grip and the engine's force is the limit (`design/physics.md`, *A slope*).
+
+### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
 
 Roadmap M8, step 5 (`design/sound.md`, *The flyby*, *What sounds*, *Who hears*, *Ambience*).
 Decisions:
@@ -5721,7 +5841,11 @@ whole.
   line that runs the command, as it takes a frame for `view.screenshot`; one method
   (`LocomotionReport::to_json`) makes the JSON, so a picture and a frame cannot drift apart.
   The report is a snapshot of the frame before the line, not a pose per command: a window
-  draws for itself, and `graph.state` never makes it draw.
+  draws for itself, and `graph.state` never makes it draw. **A host in a window asks its frame
+  first** (2026-12-05), over pictures it may also have: the frame is what the person saw, and
+  a picture's renderer poses apart, so its answer could be of another frame; a frame that
+  knows nothing is not answered over by the pictures. The window's test proves it with
+  pictures that stayed behind while the window drew on.
 
 ### 2026-12-04: A behaviour's transitions are its graph: the engine's own, written to the bit, or a pack's the behaviour names
 

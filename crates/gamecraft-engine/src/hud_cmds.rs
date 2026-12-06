@@ -496,6 +496,26 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
         // The prompt of what `interact` would act on now: an `interactable`'s, or the implicit
         // one of a lootable body or of an item on the ground (the simulation's one rule).
         set("interact.prompt", json!(sim.reached_prompt(who)));
+        // The rigid body in its hands, how far a throw is charged, and where the body would
+        // go if it left now (`docs/design/physics.md`, *Pick up and throw*); null with empty
+        // hands, so a widget bound to one is not drawn.
+        if let Some(held) = sim.holding(who) {
+            let name = world.entity(held.body).map_or_else(
+                || format!("entity {}", held.body.0),
+                |body| {
+                    if body.name.trim().is_empty() {
+                        format!("entity {}", body.id.0)
+                    } else {
+                        body.name.clone()
+                    }
+                },
+            );
+            set("held.body", json!(name));
+            set("throw.charge", json!(held.charge));
+            if let Some(points) = sim.throw_arc(who) {
+                set("throw.arc", json!(points));
+            }
+        }
     }
     if let Some(now) = now {
         if let Some(then) = memory.landed.get(&who) {
@@ -625,8 +645,11 @@ fn state_spec() -> CommandSpec {
          docs/design/locale.md), each by its key where the profile names one. `notices` lists \
          the messages showing for the character (message.show from a script, a trigger or a \
          game master), with the time each has left; a `notices` widget draws them, the newest \
-         first, as its `lines`. A world that is not played reads the document: a full \
-         magazine, no memory of shots or hits, no interactable, no notices.",
+         first, as its `lines`. An `arc` widget lists the world `points` it draws (the \
+         binding `throw.arc`: where the body in the character's hands would go, \
+         docs/design/physics.md, Pick up and throw). A world that is not played reads the \
+         document: a full magazine, no memory of shots or hits, no interactable, no notices, \
+         nothing held.",
         vec![
             param(
                 "for",
@@ -650,7 +673,8 @@ fn state_spec() -> CommandSpec {
         ],
         "{profile, name, lang, missing (keys the language lacked), for (entity id | null), \
          view, widgets: [{index, kind, bind, value, text?, text_key? (the key of the language \
-         files the words came from), image?, strength?, key?, lines? ([{text, text_key?, role, \
+         files the words came from), image?, strength?, key?, points? (an arc widget), lines? \
+         ([{text, text_key?, role, \
          left_s}] for a notices widget), drawn}], notices: [{text, key?, args?, to, role?, \
          recipients, shown_at_s, until_s, left_s}]}",
         json!({"for": "Scout"}),
@@ -702,6 +726,9 @@ pub fn shown_json(session: &Session, shown: &HudShown, view: ViewKind) -> Value 
             }
             if let Some(key) = &s.key {
                 w.insert("key".into(), json!(key));
+            }
+            if !s.points.is_empty() {
+                w.insert("points".into(), json!(s.points));
             }
             if !s.lines.is_empty() {
                 w.insert(
