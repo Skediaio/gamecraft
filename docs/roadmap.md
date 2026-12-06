@@ -68,11 +68,12 @@ found these gaps, now part of the milestones named:
   licence under `other`. This repository's own records are checked by a test to be CC0-1.0,
   CC-BY-4.0 or OFL-1.1 (`decisions.md`, *A game's own assets*; `design/assets.md`).
 - **2D** (*Versatile engine*): cameras as data are done (2026-12-04), including orthographic,
-  fixed side and top-down follow views ([world cameras](design/camera.md)). Sprites in the
-  world and tile maps still need VisionCraft support. Open (asked for 2026-12-06): a camera
-  that the world places (`fixed`, `follow`, `top_down`) is not turned by the mouse or a stick's
-  look; the camera says whether look input turns it, so a pack no longer has to unbind
-  `look_x`, `look_y` and `free_look` to keep a fixed view still.
+  fixed side and top-down follow views ([world cameras](design/camera.md)). A camera that the
+  world places (`fixed`, `follow`, `top_down`) is not turned by the mouse or by a stick's look
+  (**done 2026-12-06**): the camera's block says how much look it takes (`look`: `none`, `yaw`
+  or `free`, `none` for a placed camera by default; `decisions.md`, 2026-12-06), so a pack no
+  longer unbinds `look_x`, `look_y` and `free_look` to keep a fixed view still. Sprites in the
+  world and tile maps still need VisionCraft support.
 - **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
