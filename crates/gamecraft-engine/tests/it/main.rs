@@ -51,6 +51,7 @@ mod journal;
 mod lantern;
 mod layers;
 mod lower;
+mod marking_cmds;
 mod menus;
 mod models;
 mod music;

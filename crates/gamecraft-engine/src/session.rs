@@ -222,6 +222,7 @@ const MODULES: &[&[Registration]] = &[
     crate::team_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
+    crate::marking_cmds::SPECS,
     crate::water_cmds::SPECS,
     crate::attachment_cmds::SPECS,
     crate::terrain_bake_cmds::SPECS,
@@ -1347,6 +1348,23 @@ impl Session {
         if let Some(sim) = self.live.as_mut() {
             let mut running = sim.world().clone();
             running.set_ammo_catalog(catalog);
+            let _ = sim.replace_world(running);
+        }
+    }
+
+    /// Hands over the kinds of road marking the roads' `markings` name (a project's
+    /// `markings.json` files, merged by id; [`gamecraft_world::World::set_marking_catalog`]):
+    /// they replace the document's, those of every world in the history and of the running
+    /// world, and stand over the engine's own kinds of the same id. Data of the packs, not of
+    /// the document: neither revision changes and nothing is undone by it.
+    pub fn set_marking_catalog(&mut self, catalog: Vec<gamecraft_world::MarkingKind>) {
+        self.document.set_marking_catalog(catalog.clone());
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            world.set_marking_catalog(catalog.clone());
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.set_marking_catalog(catalog);
             let _ = sim.replace_world(running);
         }
     }

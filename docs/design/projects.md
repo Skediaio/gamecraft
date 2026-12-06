@@ -12,6 +12,7 @@ games*; *One JSON file is M0's format*; *Text files are the source*).
 skirmish/                      a pack (a game is a pack too)
   pack.json                    the manifest
   ammo.json                    optional ammunition catalog and named loadouts
+  markings.json                optional kinds of road marking
   worlds/
     village/
       world.json               terrain recipe, environment, view, sound settings, scenario (vars, objectives, triggers, timers), materials
@@ -56,6 +57,22 @@ both may leave the card out. Every optional field takes `null` as absent. The si
 the round the launcher's magazine names from the catalog the host hands the world: opening a
 project merges the catalogs of its packs in load order, a round of a later pack standing in
 for one of an earlier pack with the same id.
+
+### Road markings
+
+An optional `markings.json` holds `{"markings": [...]}`: kinds of road marking, each with an
+`id` (1–64 ASCII letters, digits, `-` and `_`), and what the paint looks like and where it runs
+by default (`pattern` `{dash_m, gap_m}` for a dashed line, `width_m`, `color` in linear RGB,
+`image` a path inside `assets/` shown tinted by the colour, `length_m` how long the image is
+along an unbroken line, `wear` `{strength, scale_m}`, `offset_m` and `offset_from`
+(`"centre"`, `"left"` or `"right"`), `stop_m` how far before a road lying on top it stops).
+The engine's own kinds are `centre`, `centre-dashed`, `lane-dashed`, `edge-left` and
+`edge-right`; a pack's kind of the same id replaces one, another adds one. At most 256 kinds. A
+road's `markings` name kinds by id (`road.add`, `road.set`); `marking.list` shows the kinds
+there are. The paint is derived on the road and never stored
+(`decisions.md`, *Road markings are data of the road, the paint is derived*, 2026-12-06).
+Opening a project merges the packs' catalogs in load order, a later pack's kind standing in for
+an earlier one's with the same id.
 
 ### A large world is stored in cells
 

@@ -19,6 +19,7 @@ mod lod;
 mod lod_twins;
 mod manifest;
 mod map;
+mod marking;
 mod menus;
 mod nodes;
 mod project;

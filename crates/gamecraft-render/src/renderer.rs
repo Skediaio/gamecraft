@@ -71,6 +71,8 @@ const LIVE_MAX_SIDE: u32 = 8192;
 const SHAPE_ROUGHNESS: f32 = 0.6;
 /// Roughness of road surfaces (worn asphalt and packed earth).
 const ROAD_ROUGHNESS: f32 = 0.85;
+/// The roughness of road paint: matte, a little smoother than the asphalt under it.
+const MARKING_ROUGHNESS: f32 = 0.7;
 /// A character's body: safety orange, linear RGB, clear against grass, rock and sky.
 const CHARACTER_COLOR: [f32; 3] = [0.85, 0.30, 0.03];
 /// A character's visor: near black.
@@ -226,6 +228,8 @@ struct Built {
     /// The decal items, whose instances are placed again for every view: they carry the
     /// lift, which depends on where the camera is ([`WorldRenderer::place_decals`]).
     decals: Vec<DecalItem>,
+    /// How many items draw road markings ([`Scene::roads`]): a count for tests.
+    marking_items: usize,
     /// The glow items ([`crate::glow`]), whose instances are placed again at every sync for
     /// the glows of entities that walk ([`WorldRenderer::move_glows`]).
     glows: Vec<GlowItem>,
@@ -6686,6 +6690,12 @@ impl WorldRenderer {
         self.built.decals.len()
     }
 
+    /// How many items draw road markings after the last build (one per terrain chunk and
+    /// look): a count for tests.
+    pub fn marking_items(&self) -> usize {
+        self.built.marking_items
+    }
+
     /// How many decals the last build placed, over all its items: a count for tests.
     pub fn decal_instances(&self) -> usize {
         self.built.decals.iter().map(|g| g.placed.len()).sum()
@@ -7288,7 +7298,7 @@ impl WorldRenderer {
             cascades: self.cascades,
             cache: &mut self.far_cache,
         };
-        scene.roads(world, field.as_deref(), &self.surfaces);
+        scene.roads(world, field.as_deref(), &self.surfaces, &self.decal_images);
         match field.as_deref() {
             Some(h) => {
                 let plane = border_mean(h);
@@ -7972,8 +7982,8 @@ fn upload_surfaces(
     }
 }
 
-/// Uploads every image the world's decals show that is not resident yet (one upload per
-/// image, and again after its file changes).
+/// Uploads every image the world's decals and road markings show that is not resident yet
+/// (one upload per image, and again after its file changes).
 fn upload_decals(
     r: &mut vc::Renderer,
     world: &World,
@@ -7985,6 +7995,10 @@ fn upload_decals(
         if let Some(d) = e.decal() {
             wanted.insert(d.image.as_str());
         }
+    }
+    let markings: Vec<String> = crate::roads::marking_images(world).into_iter().collect();
+    for image in &markings {
+        wanted.insert(image.as_str());
     }
     for image in wanted {
         if images.contains_key(image) {
@@ -8019,6 +8033,29 @@ fn upload_image(
         })
         .map_err(|e| format!("the image could not be uploaded: {e}"))?;
     Ok(ResidentImage { texture })
+}
+
+/// The renderer material of a marking look: the paint's colour, or its image tinted by it,
+/// blended, matte, one side. Blended with alpha 1, not opaque: the transparent pass tests the
+/// depth with greater-or-equal over the reversed-Z buffer, so paint a lift above its road wins
+/// every tie with it, where opaque paint would speckle from some 60 m (the buffer tells
+/// surfaces apart by 2^-24 of their distance; `docs/decisions.md`, 2026-12-06). A blended
+/// material casts no shadow, which paint this thin should not.
+fn marking_material(
+    look: &crate::roads::MarkingLook,
+    texture: Option<vc::TextureId>,
+) -> vc::Material {
+    vc::Material {
+        base_color: look.factor(),
+        base_color_map: texture,
+        metallic: 0.0,
+        roughness: MARKING_ROUGHNESS,
+        projection: vc::Projection::Uv,
+        alpha_mode: vc::AlphaMode::Blend,
+        double_sided: false,
+        puddles: false,
+        ..Default::default()
+    }
 }
 
 /// The renderer material of a decal item: the image times the tint, the opacity as alpha,
@@ -8587,6 +8624,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
     // a red dot once more (its dot drawn as many times, `tests/slots.rs`).
     built.reticles.clear();
     built.decals.clear();
+    built.marking_items = 0;
     built.glows.clear();
     for id in built.items.drain(..) {
         r.remove_item(id);
@@ -9529,12 +9567,16 @@ impl Scene<'_> {
 
     /// Roads: one item per terrain chunk and look ([`crate::roads::road_meshes`]). A flat
     /// road is drawn as it always was; one with a material through its uploaded surface, or
-    /// in its flat colour with a problem line while a file of it is missing.
+    /// in its flat colour with a problem line while a file of it is missing. Then the
+    /// markings ([`crate::roads::marking_meshes`]): one item per chunk and look, blended
+    /// ([`marking_material`]), an image through its upload or in its colour with a problem
+    /// line.
     fn roads(
         &mut self,
         world: &World,
         field: Option<&HeightField>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
     ) {
         let built = crate::roads::road_meshes(world, field);
         self.problems.extend(built.problems);
@@ -9553,6 +9595,59 @@ impl Scene<'_> {
                 }
             };
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+        }
+        self.markings(built.markings, images);
+    }
+
+    /// The marking chunks of [`Scene::roads`]: one item each, a material per look.
+    fn markings(
+        &mut self,
+        chunks: Vec<crate::roads::MarkingChunk>,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    ) {
+        let mut materials: BTreeMap<crate::roads::MarkingLook, vc::MaterialId> = BTreeMap::new();
+        let mut said: BTreeSet<String> = BTreeSet::new();
+        for chunk in chunks {
+            let what = format!("the road markings of chunk {:?}", chunk.chunk);
+            let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
+                continue;
+            };
+            let material = match materials.get(&chunk.look) {
+                Some(&m) => m,
+                None => {
+                    let texture = match chunk.look.file() {
+                        None => None,
+                        Some(file) => match images.get(file) {
+                            Some(Ok(image)) => Some(image.texture),
+                            Some(Err(why)) => {
+                                if said.insert(file.to_string()) {
+                                    self.problems.push(format!(
+                                        "Marking image `{file}` cannot be drawn, so the markings \
+                                         that show it are drawn in their colour: {why}."
+                                    ));
+                                }
+                                None
+                            }
+                            None => {
+                                if said.insert(file.to_string()) {
+                                    self.problems.push(format!(
+                                        "Marking image `{file}` was not handed to the renderer, so \
+                                         the markings that show it are drawn in their colour; the host \
+                                         reads it from the open project's packs (asset.list shows what \
+                                         they hold)."
+                                    ));
+                                }
+                                None
+                            }
+                        },
+                    };
+                    let m = self.add_material(&marking_material(&chunk.look, texture));
+                    materials.insert(chunk.look.clone(), m);
+                    m
+                }
+            };
+            self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+            self.built.marking_items += 1;
         }
     }
 

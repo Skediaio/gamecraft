@@ -30,7 +30,8 @@
 //! Commands live in one module per area, each with its own `SPECS` list of
 //! `Registration { spec, handler }`: `world_cmds.rs`, `entity_cmds.rs`, `play_cmds.rs`,
 //! `inspect_cmds.rs`, `scenario_cmds.rs`, `timer_cmds.rs`, `aim_cmds.rs`, `gm_cmds.rs`,
-//! `terrain_cmds.rs`, `view_cmds.rs`, `road_cmds.rs`, `water_cmds.rs`, `attachment_cmds.rs`,
+//! `terrain_cmds.rs`, `view_cmds.rs`, `road_cmds.rs`, `marking_cmds.rs`, `water_cmds.rs`,
+//! `attachment_cmds.rs`,
 //! `nav_cmds.rs`, `body_cmds.rs`, `expr_cmds.rs`, .... A handler is a `fn` of its scope: a World handler
 //! edits a copy of the world (`fn(&mut Edit, Params)`), a Query handler reads the session
 //! (`fn(&Session, Params)`),
@@ -70,6 +71,7 @@ mod joint_cmds;
 pub mod journal;
 mod journal_cmds;
 mod locale_cmds;
+pub mod marking_cmds;
 mod marks;
 pub mod menu;
 pub mod menu_cmds;

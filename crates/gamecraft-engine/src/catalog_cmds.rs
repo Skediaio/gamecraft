@@ -688,6 +688,18 @@ const ROAD_FIELDS: &[Field] = &[
          of the width from each edge get; nothing at the edges), scale_m the size of its \
          patches, 0.05 to 1000. The same on every run; repeats with the image's tile.",
     ),
+    field(
+        "markings",
+        "[{kind, offset_m?, from_m?, to_m?}, ...]",
+        None,
+        "Road markings, at most 16, drawn in this order. kind: the id of a kind of road marking \
+         (marking.list: the engine's centre, centre-dashed, lane-dashed, edge-left and \
+         edge-right, or a pack's markings.json); offset_m: metres across the road from where \
+         the kind measures it (its offset_from, the centre line by default), -200 to 200; \
+         from_m, to_m: where along the road it runs, metres from the first point, 0 to the \
+         road's length. The paint is derived on the road (on its surface, a lift above it, cut \
+         where a road of a higher tier lies on top) and never stored.",
+    ),
 ];
 
 const DECAL_FIELDS: &[Field] = &[
@@ -1964,7 +1976,7 @@ const KINDS: &[Kind] = &[
                   higher tier is on top. Characters walk on the terrain beneath it.",
         fields: ROAD_FIELDS,
         minimal: || json!({"type": "road", "points": [[0, 0], [20, 0]]}),
-        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.03, "tier": 0, "ends": "round", "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg", "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]}, "wear": {"strength": 0.3, "scale_m": 2}}),
+        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.03, "tier": 0, "ends": "round", "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg", "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]}, "wear": {"strength": 0.3, "scale_m": 2}, "markings": [{"kind": "centre-dashed"}, {"kind": "edge-left"}, {"kind": "edge-right"}]}),
     },
     Kind {
         kind: "water",
