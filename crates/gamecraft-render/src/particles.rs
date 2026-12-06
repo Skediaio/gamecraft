@@ -27,8 +27,9 @@ struct Known {
     start_s: f64,
     /// VisionCraft's id of the run.
     vc: u64,
-    /// How many of the engine's origins were given to VisionCraft, in order.
-    origins_applied: usize,
+    /// When the last origin given to VisionCraft stood there: the engine forgets its oldest
+    /// origins, so the ones after that time are the ones not given yet.
+    last_origin_s: Option<f64>,
     /// Whether its stop was given.
     stopped: bool,
 }
@@ -167,7 +168,11 @@ impl Stepper {
         if !time_s.is_finite() {
             return;
         }
-        if time_s < self.at_s {
+        if time_s < self.at_s || self.cannot_replay(runs, time_s) {
+            // The clock went back, or something lies behind the clock that was never stepped:
+            // a stop not given, or a trail of a run first listed now (the window skipped the
+            // frames in between). Nothing can be replayed behind the clock, so every run
+            // starts over from what the engine kept of it, which is what a cold picture does.
             *self = Self::new();
         }
         let mut events = Vec::new();
@@ -216,7 +221,7 @@ impl Stepper {
                     emitter: run.emitter.clone(),
                     start_s: run.start_s,
                     vc,
-                    origins_applied: first + 1,
+                    last_origin_s: run.origins.get(first).map(|o| o.at_s),
                     stopped: false,
                 };
                 known.push(k);
@@ -225,36 +230,36 @@ impl Stepper {
             let Some(k) = found else {
                 continue;
             };
-            for (index, o) in run.origins.iter().enumerate().skip(k.origins_applied) {
+            for o in &run.origins {
                 if o.at_s > time_s {
                     break;
+                }
+                if k.last_origin_s.is_some_and(|t| o.at_s <= t) {
+                    continue;
                 }
                 events.push(Event {
                     at_s: o.at_s,
                     vc: k.vc,
                     what: What::Origin(origin_matrix(o)),
                 });
-                k.origins_applied = index + 1;
+                k.last_origin_s = Some(o.at_s);
             }
-            if let Some(stop) = run.stop_s
+            // A burst ends by itself (VisionCraft lets its count out in its first step and no
+            // more); a rate is stopped at its `stop_s`, when the clock comes there.
+            if matches!(run.emitter.emission, Emission::Rate { .. })
+                && let Some(stop) = run.stop_s
                 && !k.stopped
                 && stop <= time_s
             {
-                // A stop before the clock the particles are at cannot be replayed: it is given
-                // now, and nothing it let out before lives (or the host skipped it).
-                if stop <= *at_s
-                    || stop
-                        <= run
-                            .start_s
-                            .max(time_s - run.emitter.lifetime_max() - ORIGINS_KEEP_S)
-                {
-                    particles.stop(k.vc, stop);
-                } else {
+                if stop > run.start_s {
                     events.push(Event {
                         at_s: stop,
                         vc: k.vc,
                         what: What::Stop,
                     });
+                } else {
+                    // Stopped as it started: it never let anything out.
+                    particles.stop(k.vc, stop);
                 }
                 k.stopped = true;
             }
@@ -277,6 +282,37 @@ impl Stepper {
         }
         particles.advance(time_s, wind);
         self.at_s = time_s;
+    }
+
+    /// Whether something the clock has passed was never stepped, so no order of calls can
+    /// replay it: a rate run's stop lies behind the clock without having been given, or a run
+    /// first listed now moved before the clock (two origins or more stand behind it: its
+    /// trail would all come out where it stands).
+    fn cannot_replay(&self, runs: &[EffectRun], time_s: f64) -> bool {
+        for run in runs {
+            let known = self.known.iter().find(|k| k.is(run));
+            if matches!(run.emitter.emission, Emission::Rate { .. })
+                && let Some(stop) = run.stop_s
+                && stop > run.start_s
+                && stop < self.at_s
+                && stop <= time_s
+                && !known.is_some_and(|k| k.stopped)
+            {
+                return true;
+            }
+            if known.is_none() {
+                let behind = run
+                    .origins
+                    .iter()
+                    .take_while(|o| o.at_s <= time_s)
+                    .filter(|o| o.at_s < self.at_s)
+                    .count();
+                if behind > 1 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Why VisionCraft changed an emitter since the last call (a burst over its cap, a field
@@ -413,6 +449,121 @@ mod tests {
             warm.set(&[run(1, &smoke, 0.0, &up_to)], t, [0.0; 3]);
         }
         assert_eq!(sprites(&warm), sprites(&s), "warm is cold");
+    }
+
+    fn burst(id: u64, emitter: &Emitter, start_s: f64) -> EffectRun {
+        EffectRun {
+            id,
+            emitter: emitter.clone(),
+            start_s,
+            stop_s: Some(start_s),
+            origins: vec![origin(start_s, 0.0)],
+            capped: None,
+        }
+    }
+
+    #[test]
+    fn a_burst_is_drawn_cold_and_warm() {
+        // The engine lists a burst with its start for its stop (it lets nothing more out).
+        let sparks = gamecraft_world::preset("sparks").unwrap();
+        let run = burst(1, &sparks, 1.0);
+        let cold = Stepper::set_returning(std::slice::from_ref(&run), 1.25);
+        let want = gamecraft_world::Emission::count(sparks.emission) as usize;
+        assert_eq!(
+            cold.count(),
+            want,
+            "a cold picture a quarter of a second later"
+        );
+        // The window's way: the frame the burst starts, then the next.
+        let mut warm = Stepper::new();
+        warm.set(std::slice::from_ref(&run), 1.0 - 1.0 / 144.0, [0.0; 3]);
+        // VisionCraft steps whole steps of 1/60 s from a run's start: the burst comes out in
+        // the first, so a frame less than that after the start has nothing yet.
+        warm.set(std::slice::from_ref(&run), 1.0 + 1.0 / 144.0, [0.0; 3]);
+        assert_eq!(warm.count(), 0, "under its first step");
+        warm.set(std::slice::from_ref(&run), 1.0 + 0.02, [0.0; 3]);
+        assert_eq!(warm.count(), want, "the frame after its first step");
+        warm.set(&[run], 1.25, [0.0; 3]);
+        assert_eq!(sprites(&warm), sprites(&cold), "warm is cold");
+        // And when it is over nothing is left.
+        let late = Stepper::set_returning(&[burst(1, &sparks, 1.0)], 1.0 + 60.0);
+        assert_eq!(late.count(), 0);
+    }
+
+    #[test]
+    fn a_trail_first_listed_behind_the_clock_is_a_cold_picture() {
+        let smoke = gamecraft_world::preset("smoke").unwrap();
+        // The window drew at 1 s with nothing; its next frame is 3 s and lists a cart's fire
+        // that started at 0 and has moved since: its first steps lie behind the clock.
+        let origins: Vec<EffectOrigin> = (0..=180)
+            .map(|tick| origin(tick as f64 / 60.0, tick as f64 / 30.0))
+            .collect();
+        let cart = run(1, &smoke, 0.0, &origins);
+        let mut warm = Stepper::new();
+        warm.set(&[], 1.0, [0.0; 3]);
+        warm.set(std::slice::from_ref(&cart), 3.0, [0.0; 3]);
+        let cold = Stepper::set_returning(&[cart], 3.0);
+        assert_eq!(sprites(&warm), sprites(&cold), "warm is cold");
+        // Without the start-over every particle would come out where the cart stands (x = 6).
+        let xs: Vec<f32> = sprites(&cold).iter().map(|(p, _)| p[0]).collect();
+        assert!(
+            xs.iter().any(|x| *x < 1.0) && xs.iter().any(|x| *x > 4.0),
+            "over the road: {xs:?}"
+        );
+    }
+
+    #[test]
+    fn a_rate_stopped_behind_the_clock_is_a_cold_picture() {
+        let smoke = gamecraft_world::preset("smoke").unwrap();
+        let dust = gamecraft_world::Effect::new("dust")
+            .with(&gamecraft_world::Effect {
+                per_s: Some(30.0),
+                ..gamecraft_world::Effect::default()
+            })
+            .resolve()
+            .ok()
+            .flatten()
+            .unwrap();
+        let fire = run(1, &smoke, 0.0, &[origin(0.0, 0.0)]);
+        // The window drew at 2 s with the fire alone; its next frame is 4 s and lists a dust
+        // emitter that started at 0.5 s and was stopped at 1.5 s (a host that showed the
+        // document's emitters, now the simulation's): its stop lies behind the clock.
+        let mut warm = Stepper::new();
+        warm.set(std::slice::from_ref(&fire), 2.0, [0.0; 3]);
+        let mut stopped = run(2, &dust, 0.5, &[origin(0.5, 3.0)]);
+        stopped.stop_s = Some(1.5);
+        warm.set(&[fire.clone(), stopped.clone()], 4.0, [0.0; 3]);
+        let mut cold = Stepper::new();
+        cold.set(&[fire, stopped], 4.0, [0.0; 3]);
+        assert_eq!(sprites(&warm), sprites(&cold), "warm is cold");
+        assert!(cold.count() > 20);
+    }
+
+    #[test]
+    fn a_cart_that_stopped_leaves_its_smoke_behind_it() {
+        let smoke = gamecraft_world::preset("smoke").unwrap();
+        // The picture test's cart: from x = -6 to 0 between -4 s and 0, then still; drawn at 4 s.
+        let origins: Vec<EffectOrigin> = (0..=16)
+            .map(|k| {
+                let t = -4.0 + 0.25 * f64::from(k);
+                origin(t, -6.0 + 1.5 * (t + 4.0))
+            })
+            .collect();
+        let cart = run(3, &smoke, -4.0, &origins);
+        let xs = |s: &Stepper| -> (f32, f32) {
+            let xs: Vec<f32> = sprites(s).iter().map(|(p, _)| p[0]).collect();
+            xs.iter()
+                .copied()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+        };
+        let cold = Stepper::set_returning(std::slice::from_ref(&cart), 4.0);
+        println!("cold: {} particles, x {:?}", cold.count(), xs(&cold));
+        // After a picture of a still fire at the same clock.
+        let mut warm = Stepper::new();
+        warm.set(&[run(1, &smoke, -4.0, &[origin(-4.0, 0.0)])], 4.0, [0.0; 3]);
+        warm.set(std::slice::from_ref(&cart), 4.0, [0.0; 3]);
+        println!("warm: {} particles, x {:?}", warm.count(), xs(&warm));
+        assert_eq!(sprites(&warm), sprites(&cold), "warm is cold");
     }
 
     #[test]

@@ -3780,6 +3780,11 @@ impl WorldRenderer {
         self.particles.count()
     }
 
+    /// Where the particles of the last [`Self::set_particles`] are drawn, for tests.
+    pub fn particle_positions(&self) -> Vec<[f32; 3]> {
+        self.particle_scratch.iter().map(|p| p.position).collect()
+    }
+
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
     /// streaks (overlay lines, hidden behind terrain and shapes, as the reticles' dots are)
     /// and impacts small glowing puffs that swell and shrink away. Replaces the last effects;
