@@ -50,7 +50,11 @@ fn species_spec() -> CommandSpec {
          is where the leaves begin above the base of a mature plant (the top of its trunk; 0 \
          for a bush or grass) and `leaf_density_per_m` how thick they are against a line of \
          sight: the visibility left after `d` metres in the leaves is exp(-leaf_density_per_m \
-         * d), what a character's sight is scaled by (design/ballistics.md, Perception).",
+         * d), what a character's sight is scaled by (design/ballistics.md, Perception), unless \
+         a plant says a density of its own (the plant component's leaf_density_per_m). \
+         `deciduous` says the species drops its leaves in winter (`evergreen` that it keeps \
+         them; a grass is neither: it keeps its blades, and is not thinned): the world's leaf \
+         fraction (environment.set) then thins what its crown hides.",
         vec![
             param(
                 "filter",
@@ -61,7 +65,7 @@ fn species_spec() -> CommandSpec {
             param("limit", T::Integer, "Most species listed, 1 to 1000.").default(json!(100)),
         ],
         "{total, species: [{id, common_name, botanical_name, category, mature_height_m, \
-         mature_width_m, evergreen, crown_base_m, leaf_density_per_m}]}",
+         mature_width_m, evergreen, deciduous, crown_base_m, leaf_density_per_m}]}",
         json!({"filter": "oak", "category": "tree"}),
     )
     .query()
@@ -101,6 +105,7 @@ fn species(_session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "mature_height_m": s.mature_height_m,
                 "mature_width_m": s.mature_width_m,
                 "evergreen": s.evergreen,
+                "deciduous": s.deciduous,
                 "crown_base_m": s.crown_base_m,
                 "leaf_density_per_m": s.leaf_density_per_m,
             })
@@ -195,6 +200,15 @@ const PLANT_FIELDS: &[Field] = &[
         "number",
         None,
         "Growth stage above 0 and at most 1; 1 is mature.",
+    ),
+    field(
+        "leaf_density_per_m",
+        "number",
+        Some("1/m"),
+        "How thick the leaves of this one plant are against a line of sight, 0 to 100, in \
+         place of its species' density (species.list; a hedge clipped thin, a see-through \
+         bush): the visibility left after d metres in its crown is exp(-leaf_density_per_m * \
+         d); 0 hides nothing. Default null (written only when set): the species' own.",
     ),
 ];
 
