@@ -25,6 +25,7 @@ mod debug_draw;
 mod decals;
 mod doors;
 mod down_after;
+mod drivetrain;
 mod entity_cmds;
 mod entity_cost;
 mod examples;

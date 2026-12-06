@@ -52,6 +52,7 @@ mod combat_cmds;
 pub mod controls;
 mod debug_cmds;
 mod door_cmds;
+mod drivetrain_params;
 mod entity_cmds;
 mod error;
 mod example;
