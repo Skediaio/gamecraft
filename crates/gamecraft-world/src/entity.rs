@@ -6,9 +6,10 @@ use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::treatment::Treatment;
 use crate::{
-    AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Glow,
-    Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink, Plant,
-    Plates, Road, Scale, Shape, ShapeCollider, Team, Vehicle, Water, Weapons, WorldError, Zone,
+    AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Effect,
+    Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink,
+    Plant, Plates, Road, Scale, Shape, ShapeCollider, Team, Vehicle, Water, Weapons, WorldError,
+    Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -545,6 +546,22 @@ impl Entity {
     pub fn glow_mut(&mut self) -> Option<&mut Glow> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Glow(g) => Some(g),
+            _ => None,
+        })
+    }
+
+    /// The effect component, if any: the standing emitter of particles.
+    pub fn effect(&self) -> Option<&Effect> {
+        self.components.iter().find_map(|c| match c {
+            Component::Effect(e) => Some(e),
+            _ => None,
+        })
+    }
+
+    /// The effect component, if any, to change.
+    pub fn effect_mut(&mut self) -> Option<&mut Effect> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Effect(e) => Some(e),
             _ => None,
         })
     }

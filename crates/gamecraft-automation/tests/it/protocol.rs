@@ -667,6 +667,7 @@ fn every_listed_example_runs() {
             world.materials.insert(
                 "ceramic".into(),
                 gamecraft_world::Material {
+                    effect: None,
                     resistance_mpa: 5000.0,
                     hard: true,
                     ricochet_deg: 0.0,

@@ -792,6 +792,7 @@ fn component_list_describes_every_component_and_its_examples_parse() {
                 world.materials.insert(
                     name.to_string(),
                     gamecraft_world::Material {
+                        effect: None,
                         resistance_mpa: 5400.0,
                         hard: true,
                         ricochet_deg: 20.0,

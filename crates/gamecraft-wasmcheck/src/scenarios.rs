@@ -1159,6 +1159,7 @@ pub fn penetration(hashes: &mut Hashes) -> Result<(), String> {
     world.environment.wind_speed_mps = 0.0;
     let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
         gamecraft_world::Material {
+            effect: None,
             resistance_mpa,
             hard,
             ricochet_deg,
@@ -1318,6 +1319,7 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
     world.environment.wind_speed_mps = 0.0;
     let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
         gamecraft_world::Material {
+            effect: None,
             resistance_mpa,
             hard,
             ricochet_deg,
@@ -4167,6 +4169,7 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
     world.materials.insert(
         "ceramic".to_string(),
         gamecraft_world::Material {
+            effect: None,
             resistance_mpa: 5000.0,
             hard: true,
             ricochet_deg: 0.0,

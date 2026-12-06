@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 fn drywall() -> Material {
     Material {
+        effect: None,
         resistance_mpa: 270.0,
         hard: false,
         ricochet_deg: 0.0,
@@ -22,6 +23,7 @@ fn drywall() -> Material {
 
 fn steel() -> Material {
     Material {
+        effect: None,
         resistance_mpa: 5400.0,
         hard: true,
         ricochet_deg: 20.0,
@@ -113,6 +115,7 @@ fn a_material_reads_with_its_defaults() {
     assert_eq!(
         m,
         Material {
+            effect: None,
             resistance_mpa: 100.0,
             hard: false,
             ricochet_deg: 0.0,
@@ -378,6 +381,7 @@ fn the_parts_carry_what_they_are_made_of() {
 
 fn ceramic() -> Material {
     Material {
+        effect: None,
         resistance_mpa: 5000.0,
         hard: true,
         ricochet_deg: 25.0,

@@ -25,6 +25,7 @@ fn m(
     wear: Option<Wear>,
 ) -> Material {
     Material {
+        effect: None,
         resistance_mpa,
         hard: true,
         ricochet_deg,
