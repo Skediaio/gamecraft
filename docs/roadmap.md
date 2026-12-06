@@ -48,7 +48,7 @@ What is left, per milestone (the details are in each section):
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 4: soft ground with ruts, and the self-aligning moment of step 2; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) built | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`), a planted foot pinned by the leg, the commands that play a clip by name; the weapon frame that follows the stance (the opens named in its items) |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done | |
@@ -1374,7 +1374,8 @@ knowledge, the step of the bounds) with `team.add`, `team.set`, `team.remove` an
 `team.inspect`; out of contact the members keep a file behind their leader, over the mesh
 when their behaviour walks it; what a member knows of an enemy is told to the others after
 the delay (`ai.inspect` says who told); in contact the team takes cover, then bounds: one
-half from cover to cover while the other holds and fires, swapping every `bound_s`. A removed
+half from cover to cover while the other holds its cover and fires from its peeks
+(since 2026-12-06, when cover began to hide the eyes too), swapping every `bound_s`. A removed
 or down leader is replaced by the next member by id; a world without teams hashes as it did;
 the `ai-teams` scenario pins it natively and in wasm. Open: formations of other shapes, a
 leader that waits for a follower left behind, reporting contact as an event.
@@ -1391,6 +1392,17 @@ search there and returns. Seven optional numbers with defaults that keep every h
 `ai.set`, `ai.inspect` (`patrol`, `cover.concealment`) and `query.cover` (`concealment`,
 `source: "plant"`); the `ai-vegetation` scenario. Open: cover that knows a hedge as a wall or
 a fallen trunk, reporting contact, a stance from alertness.
+
+Five fixes from a game built on the engine are done (2026-12-06, `decisions.md` of that
+date): a peek lasts what the step out, the spotting, the reaction and the fire take
+(`ai::peek_s`), so a soldier in cover fires (before, a fixed 2.5 s gave too little sight to
+spot and react); `query.cover` counts a threat as seeing a place when it sees its eyes or its
+chest, as the simulation does, so a post that hides the chest only is no cover, and a lattice
+of bars is the same to the queries as to sight and to rounds (tested); a follower that is a
+guard keeps its post when the team forms up; `team.add` and `team.set` give no behaviour to
+the leader given, to a character tagged `player` or to one an agent drives, and it still
+leads; a `once` trigger a run disabled is enabled again by a `sim.stop` with `keep`, as a new
+start from the document arms it (a resumed save keeps it spent).
 
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an

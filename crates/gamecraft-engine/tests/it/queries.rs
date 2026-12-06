@@ -571,6 +571,251 @@ fn line_of_sight_clear_and_blocked() {
     );
 }
 
+/// A truss of bars across the range at z = -5, between a shooter `S` at `[x, 0, 0]` facing
+/// north and a target `T` at `[x, 0, -10]` (the same x): four verticals 0.12 m square and
+/// 2.6 m tall at x = 0, 1, 2 and 3, a bottom chord from 0 to 0.2 m up and a top chord from
+/// 2.4 to 2.6 m up, and one diagonal 0.5 m thick from the bottom of x = 2 up to the top of
+/// x = 3 (a box rolled about its own Z, standing on its lower end). Returns the ids of S, T,
+/// the verticals and the diagonal.
+fn truss(x: f64) -> (Session, u64, u64, [u64; 4], u64) {
+    let mut s = flat();
+    s.run(
+        "environment.set",
+        &json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    )
+    .unwrap();
+    let bar = |s: &mut Session, name: &str, at: [f64; 3], size: [f64; 3]| {
+        s.run(
+            "entity.add",
+            &json!({"name": name, "position": at, "components": [
+                {"type": "shape", "kind": "box", "size": size, "solid": true}]}),
+        )
+        .unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let mut bars = [0; 4];
+    for (i, at) in bars.iter_mut().enumerate() {
+        *at = bar(
+            &mut s,
+            &format!("Bar {i}"),
+            [i as f64, 0.0, -5.0],
+            [0.12, 2.6, 0.12],
+        );
+    }
+    let _ = bar(&mut s, "Bottom chord", [1.5, 0.0, -5.0], [4.12, 0.2, 0.12]);
+    let _ = bar(&mut s, "Top chord", [1.5, 2.4, -5.0], [4.12, 0.2, 0.12]);
+    // From (2, 0.2) to (3, 2.4): 2.4166 m long, tipped 24.44 degrees off the vertical, its
+    // top towards +X (a negative roll tips it towards the entity's right).
+    let diagonal = bar(&mut s, "Diagonal", [2.0, 0.2, -5.0], [0.5, 2.416_609, 0.06]);
+    s.run(
+        "entity.set",
+        &json!({"id": diagonal, "roll_deg": -24.443_954}),
+    )
+    .unwrap();
+    let shooter = s
+        .run(
+            "entity.add",
+            &json!({"name": "S", "at": [x, 0], "components": [
+                {"type": "character"},
+                {"type": "launcher", "dispersion_mrad": 0, "damage_per_joule": 0.03},
+                {"type": "behaviour", "mode": "guard", "team": "blue", "view_range_m": 100},
+                {"type": "tags", "tags": ["team:blue"]}]}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let target = s
+        .run(
+            "entity.add",
+            &json!({"name": "T", "at": [x, -10], "components": [
+                {"type": "character"}, {"type": "health"},
+                {"type": "tags", "tags": ["team:red"]}]}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    (s, shooter, target, bars, diagonal)
+}
+
+/// A point `up` metres above the entity `id`'s position.
+fn above(s: &mut Session, id: u64, up: f64) -> Value {
+    let v = s.run("entity.get", &json!({"id": id})).unwrap();
+    let p = v["position"].as_array().unwrap();
+    json!([num(&p[0]), num(&p[1]) + up, num(&p[2])])
+}
+
+/// `query.line_of_sight` from `from` to `to`: the entity that blocks, `None` when clear.
+fn blocked_by(s: &mut Session, from: Value, to: Value) -> Option<u64> {
+    let r = s
+        .run("query.line_of_sight", &json!({"from": from, "to": to}))
+        .unwrap();
+    (r["clear"] == json!(false)).then(|| {
+        r["blocked_by"]["entity"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{r}"))
+    })
+}
+
+/// What the three say of the line from S's eye to T's chest in `s`: `query.line_of_sight`
+/// (and who blocks), whether S's behaviour notices T after a tick, where the round S fires
+/// along its facing lands, and the protection `query.cover` gives T where it stands.
+fn judged(s: &mut Session, shooter: u64, target: u64) -> (Option<u64>, bool, Vec<u64>, f64) {
+    // Both lines a character's sight takes: to the eyes and to the chest (0.65 of its
+    // height). Blocked when both are, by the same bar.
+    let mut blockers = Vec::new();
+    for up in [1.65, 1.8 * 0.65] {
+        let from = above(s, shooter, 1.65);
+        let to = above(s, target, up);
+        blockers.push(blocked_by(s, from, to));
+    }
+    let blocker = match (blockers[0], blockers[1]) {
+        (Some(a), Some(b)) => {
+            assert_eq!(a, b, "both lines meet the same bar");
+            Some(a)
+        }
+        _ => None,
+    };
+    let cover = s
+        .run("query.cover", &json!({"entity": target, "threat": shooter}))
+        .unwrap();
+    let here = cover["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["source"] == "here")
+        .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    let seen = s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    let _ = seen;
+    // Whether the behaviour noticed T: its brain is on T (alert on it, with a spot time of 0
+    // it knows nothing more of it, so its state says it, not its knowledge).
+    let v = s.run("ai.inspect", &json!({"entity": shooter})).unwrap();
+    let seen = v["state"]["target"] == json!(target)
+        && matches!(
+            v["state"]["state"].as_str(),
+            Some("alert" | "engage" | "search")
+        );
+    s.run(
+        "sim.fire",
+        &json!({"entity": shooter, "yaw_deg": 0, "pitch_deg": 0}),
+    )
+    .unwrap();
+    let r = s.run("sim.step", &json!({"ticks": 30})).unwrap();
+    let hit: Vec<u64> = r["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "hit")
+        .map(|e| e["target"].as_u64().unwrap())
+        .collect();
+    (blocker, seen, hit, num(&here["protection"]))
+}
+
+/// A lattice is the same to the queries as to the simulation (2026-12-06): a line through a
+/// gap of the truss is clear to `query.line_of_sight`, seen by the shooter's behaviour and
+/// taken by its round, and gives no cover; a line into a bar, upright or diagonal, is blocked
+/// for all three and is cover. Each judges the bars themselves, never the box around them.
+#[test]
+fn a_line_through_a_truss_is_the_same_to_the_queries_and_the_simulation() {
+    // Between the verticals at x = 0 and x = 1: a gap.
+    let (mut s, shooter, target, _, _) = truss(0.5);
+    let (blocker, seen, hit, protection) = judged(&mut s, shooter, target);
+    assert_eq!(
+        (blocker, seen, hit.as_slice(), protection),
+        (None, true, [target].as_slice(), 0.0)
+    );
+    // Straight into the vertical at x = 1.
+    let (mut s, shooter, target, bars, _) = truss(1.0);
+    let (blocker, seen, hit, protection) = judged(&mut s, shooter, target);
+    assert_eq!(
+        (blocker, seen, hit.as_slice(), protection),
+        (Some(bars[1]), false, [bars[1]].as_slice(), 1.0)
+    );
+    // Into the diagonal: where its middle is 1.45 m up, x = 2 + 1.25 / 2.2.
+    let (mut s, shooter, target, _, diagonal) = truss(2.0 + 1.25 / 2.2);
+    let (blocker, seen, hit, protection) = judged(&mut s, shooter, target);
+    assert_eq!(
+        (blocker, seen, hit.as_slice(), protection),
+        (Some(diagonal), false, [diagonal].as_slice(), 1.0)
+    );
+}
+
+/// A wall to the neck is no cover (2026-12-06): a wall 1.5 m tall between the shooter and the
+/// target hides the target's chest and not its eyes, so the shooter's behaviour sees it and
+/// fires. `query.cover` judges as the simulation does: a threat sees a place by its eyes or
+/// by its chest, from where the threat's own eyes are. Until 2026-12-06 it cast one line,
+/// from the threat's chest to the point's chest, and called this protection 1.0.
+#[test]
+fn a_wall_to_the_neck_is_no_cover() {
+    let mut s = flat();
+    s.run(
+        "environment.set",
+        &json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    )
+    .unwrap();
+    let id = |s: &mut Session, p: Value| s.run("entity.add", &p).unwrap()["id"].as_u64().unwrap();
+    let shooter = id(
+        &mut s,
+        json!({"name": "S", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "launcher", "dispersion_mrad": 0, "damage_per_joule": 0.03},
+            {"type": "behaviour", "mode": "guard", "team": "blue", "view_range_m": 100},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    );
+    let target = id(
+        &mut s,
+        json!({"name": "T", "at": [0, -10], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    );
+    let wall = id(
+        &mut s,
+        json!({"name": "Wall", "position": [0, 0, -5], "components": [
+            {"type": "shape", "kind": "box", "size": [4, 1.5, 0.1], "solid": true}]}),
+    );
+    // Half way, the line to the chest is at 1.41 m up (under the wall's top) and the line
+    // to the eyes at 1.65 m (over it).
+    let (eye, chest, their_eyes) = (
+        above(&mut s, shooter, 1.65),
+        above(&mut s, target, 1.8 * 0.65),
+        above(&mut s, target, 1.65),
+    );
+    assert_eq!(blocked_by(&mut s, eye.clone(), chest), Some(wall));
+    assert_eq!(blocked_by(&mut s, eye, their_eyes), None);
+    let cover = s
+        .run("query.cover", &json!({"entity": target, "threat": shooter}))
+        .unwrap();
+    let here = cover["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["source"] == "here")
+        .unwrap();
+    assert_eq!(here["protection"], 0.0, "seen by the eyes: {here}");
+    assert_eq!(cover["threats"][0]["point"][1].as_f64().unwrap(), 1.65);
+    // The simulation agrees: S notices T, and a round aimed level over the wall reaches it.
+    s.run("sim.start", &json!({})).unwrap();
+    let _ = s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    let v = s.run("ai.inspect", &json!({"entity": shooter})).unwrap();
+    assert_eq!(v["state"]["target"], json!(target), "{v}");
+    let _ = s
+        .run(
+            "sim.fire",
+            &json!({"entity": shooter, "yaw_deg": 0, "pitch_deg": -0.5}),
+        )
+        .unwrap();
+    let r = s.run("sim.step", &json!({"ticks": 30})).unwrap();
+    let hit: Vec<u64> = r["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "hit")
+        .map(|e| e["target"].as_u64().unwrap())
+        .collect();
+    assert_eq!(hit, [target], "{r}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // query.ground_height
 

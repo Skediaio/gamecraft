@@ -629,7 +629,9 @@ fn stop_spec() -> CommandSpec {
         "sim.stop",
         "Stop",
         "Stops the simulation and throws the running world away, or with `keep` makes it the \
-         document, as one undo step. Its journal stays readable until the next sim.start.",
+         document, as one undo step; a `once` trigger the run disabled is enabled again in \
+         that document (it had run in that run; a world that starts again from the document is \
+         a new run). Its journal stays readable until the next sim.start.",
         vec![
             param(
                 "keep",
@@ -650,7 +652,7 @@ fn stop(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let sim = session.take_live().ok_or_else(not_playing)?;
     let tick = sim.tick();
     if keep {
-        let world = sim.into_world();
+        let world = session.rearm_once_triggers(sim.into_world());
         if world != *session.document() {
             session.set_document(world, None);
         }

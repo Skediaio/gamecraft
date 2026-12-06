@@ -184,6 +184,172 @@ fn team_add_makes_a_squad_and_team_inspect_lists_it() {
     );
 }
 
+/// A leader that is the player's own character gets no behaviour from `team.add` or
+/// `team.set` (2026-12-06): the leader the command names, one tagged `player`, or one an
+/// agent drives while playing (an input stored by `sim.input`). It still leads: the file
+/// forms up behind where its input takes it, and `team.inspect` names it as the leader. A
+/// leader without a side is not held to one; a follower still is.
+#[test]
+fn a_player_leads_its_team_without_getting_a_behaviour() {
+    let mut s = field(json!(100));
+    let blue = |name: &str, at: Value| {
+        json!({"name": name, "at": at, "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["blue", "team:blue"]}]})
+    };
+    ok(&mut s, "entity.add", blue("Blue 1", json!([2, 24])));
+    ok(&mut s, "entity.add", blue("Blue 2", json!([-2, 26])));
+    fn id_of(s: &mut Session, name: &str) -> u64 {
+        ok(s, "entity.get", json!({"id": name}))["id"]
+            .as_u64()
+            .unwrap()
+    }
+    fn has_behaviour(s: &mut Session, id: u64) -> bool {
+        ok(s, "entity.get", json!({"id": id}))["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["type"] == "behaviour")
+    }
+    let blue1 = id_of(&mut s, "Blue 1");
+    let blue2 = id_of(&mut s, "Blue 2");
+    // The first member leads (left out), and is tagged `player`: it gets none.
+    let answer = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Blue", "members": ["Player", "Blue 1", "Blue 2"], "spacing_m": 3}),
+    );
+    assert_eq!(
+        answer["team"]["behaviours_given"], 2,
+        "not the player's: {answer}"
+    );
+    assert_eq!(answer["team"]["leader"], PLAYER);
+    assert!(
+        !has_behaviour(&mut s, PLAYER),
+        "the player has no behaviour"
+    );
+    assert!(has_behaviour(&mut s, blue1) && has_behaviour(&mut s, blue2));
+    // On the document the player leads, and the others rank behind it.
+    let t = &ok(&mut s, "team.inspect", json!({"team": "Blue"}))["teams"][0];
+    assert_eq!(t["leading"], PLAYER);
+    assert_eq!(t["members"][0]["role"], "leader");
+    assert_eq!(t["members"][0]["rank"], 0);
+    assert_eq!(t["members"][1]["rank"], 1);
+    assert_eq!(t["members"][2]["rank"], 2);
+    // Playing, without the reds (they would put the team in contact): the player walks north
+    // on its own input and the file forms up behind it, led by a character without a
+    // behaviour.
+    s.run("sim.start", &Value::Null).unwrap();
+    for name in ["Guard", "Patrol", "Reserve"] {
+        ok(&mut s, "entity.remove", json!({"id": name}));
+    }
+    ok(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Player", "forward": 1, "yaw_deg": 0}),
+    );
+    ok(&mut s, "sim.step", json!({"ticks": 600}));
+    let t = &ok(&mut s, "team.inspect", json!({"team": "Blue"}))["teams"][0];
+    assert_eq!(t["leading"], PLAYER, "it still leads: {t}");
+    assert_eq!(t["contact"], false, "{t}");
+    assert!(!has_behaviour(&mut s, PLAYER), "still no behaviour");
+    let player = ok(&mut s, "entity.get", json!({"id": PLAYER}))["position"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect::<Vec<_>>();
+    assert!(player[2] < 10.0, "it walked north on its input: {player:?}");
+    for (id, rank) in [(blue1, 1.0), (blue2, 2.0)] {
+        let at = ok(&mut s, "entity.get", json!({"id": id}))["position"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect::<Vec<_>>();
+        let (dx, dz) = (at[0] - player[0], at[2] - player[2]);
+        let d = (dx * dx + dz * dz).sqrt();
+        assert!(
+            (d - rank * 3.0).abs() <= 2.0,
+            "member {id} is {d:.2} m behind"
+        );
+        assert!(
+            at[2] > player[2],
+            "member {id} is behind the player: {at:?}"
+        );
+    }
+    // A member an agent drives gets none either: Blue 3 has a stored input.
+    ok(&mut s, "entity.add", blue("Blue 3", json!([0, 30])));
+    ok(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Blue 3", "forward": 0, "yaw_deg": 0}),
+    );
+    let answer = ok(
+        &mut s,
+        "team.set",
+        json!({"team": "Blue", "members": ["Player", "Blue 1", "Blue 2", "Blue 3"]}),
+    );
+    assert!(answer["team"].get("behaviours_given").is_none(), "{answer}");
+    let blue3 = id_of(&mut s, "Blue 3");
+    assert!(!has_behaviour(&mut s, blue3));
+    // A leader without a side is not held to one; a follower still is.
+    s.run("sim.stop", &json!({})).unwrap();
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Lonely", "at": [0, 30], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["player"]}]}),
+    );
+    let lonely = id_of(&mut s, "Lonely");
+    let answer = ok(
+        &mut s,
+        "team.add",
+        json!({"members": ["Lonely", "Reserve"]}),
+    );
+    assert_eq!(answer["team"]["behaviours_given"], 1);
+    assert_eq!(answer["team"]["leader"], lonely);
+    refuse(
+        &mut s,
+        "team.add",
+        json!({"members": ["Guard", "Patrol", "Lonely"]}),
+        &["`members`", "side"],
+    );
+    // A leader the data names gets none when it has none, player or not; left out, the first
+    // member is the leader and gets one as any member does. team.set never gives the leader
+    // one.
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Chief", "at": [0, 40], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    );
+    let chief = id_of(&mut s, "Chief");
+    let answer = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Staff", "members": ["Chief", "Guard", "Patrol"], "leader": "Chief"}),
+    );
+    assert!(answer["team"].get("behaviours_given").is_none(), "{answer}");
+    assert!(!has_behaviour(&mut s, chief));
+    let t = &ok(&mut s, "team.inspect", json!({"team": "Staff"}))["teams"][0];
+    assert_eq!(t["leading"], chief, "{t}");
+    assert_eq!(t["members"][0]["role"], "leader");
+    let answer = ok(&mut s, "team.set", json!({"team": "Staff", "spacing_m": 5}));
+    assert!(answer["team"].get("behaviours_given").is_none(), "{answer}");
+    assert!(!has_behaviour(&mut s, chief));
+    ok(&mut s, "team.remove", json!({"team": "Staff"}));
+    let answer = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Staff", "members": ["Chief", "Guard", "Patrol"]}),
+    );
+    assert_eq!(answer["team"]["behaviours_given"], 1, "{answer}");
+    assert!(has_behaviour(&mut s, chief));
+}
+
 #[test]
 fn team_set_changes_only_what_is_given() {
     let mut s = field(json!(100));

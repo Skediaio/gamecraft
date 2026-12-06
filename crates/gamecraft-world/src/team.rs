@@ -127,20 +127,25 @@ impl Team {
     }
 
     /// The members that are there and can act: characters with a behaviour that are not down,
-    /// by id. Every other member (removed, not a character, down) is left out, so nothing
-    /// goes through an id that is not.
+    /// by id, and the leader named while it is a character that is not down, with a
+    /// behaviour or without (a player leads by its own input; 2026-12-06). Every other
+    /// member (removed, not a character, down) is left out, so nothing goes through an id
+    /// that is not.
     pub fn live(&self, world: &World) -> Vec<EntityId> {
         self.sorted()
             .into_iter()
-            .filter(|&id| Self::acting(world, id))
+            .filter(|&id| self.acting(world, id))
             .collect()
     }
 
-    /// Whether `id` is a character with a behaviour that is not down.
-    pub fn acting(world: &World, id: EntityId) -> bool {
-        world
-            .entity(id)
-            .is_some_and(|e| e.character().is_some() && e.behaviour().is_some() && !e.is_down())
+    /// Whether `id` can act for this team: a character that is not down, with a behaviour,
+    /// or the leader named without one.
+    pub fn acting(&self, world: &World, id: EntityId) -> bool {
+        world.entity(id).is_some_and(|e| {
+            e.character().is_some()
+                && !e.is_down()
+                && (e.behaviour().is_some() || self.leader == Some(id))
+        })
     }
 
     /// Who leads among `live` (the members that can act, by id): the leader named while it

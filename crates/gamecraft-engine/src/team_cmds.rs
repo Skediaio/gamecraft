@@ -40,6 +40,30 @@ pub(crate) const SPECS: &[Registration] = &[
 /// The tag prefix that names every character with a tag, as `ai.set` and `gm.order` take it.
 const TAG_PREFIX: &str = "tag:";
 
+/// The tag that marks the player's own character in the data (`docs/agent.md`): no team
+/// command gives it a behaviour.
+const PLAYER_TAG: &str = "player";
+
+/// The members of `team` that get no behaviour from a team command (2026-12-06): the leader
+/// the command names or keeps (`leader`), which leads by its own input with a behaviour or
+/// without (given a default one, its behaviour would decide over its player's input from the
+/// next tick: a player made the leader of its fire team turned and fired without any input),
+/// and a character a person or an agent drives: one tagged `player`, or while playing one an
+/// input is stored for (`sim.input`) or that is taken over.
+fn gets_no_behaviour(edit: &Edit<'_>, team: &Team, leader: Option<EntityId>) -> Vec<EntityId> {
+    team.members
+        .iter()
+        .copied()
+        .filter(|&m| {
+            leader == Some(m)
+                || edit.world.entity(m).is_some_and(|e| e.has_tag(PLAYER_TAG))
+                || edit
+                    .simulation()
+                    .is_some_and(|sim| sim.input(m).is_some() || sim.is_taken_over(m))
+        })
+        .collect()
+}
+
 fn add_spec() -> CommandSpec {
     spec(
         "team.add",
@@ -51,9 +75,14 @@ fn add_spec() -> CommandSpec {
          knew it, less `share_loss`; in contact the squad bounds: one half moves from cover to \
          cover while the other holds and fires, swapping every `bound_s`. Every member is a \
          character of one side (its behaviour's `team` or a `team:<tag>`), in no other team; a \
-         member without a behaviour gets one with the defaults. `leader` leads while it is \
-         there and standing (left out: the first member); else the next member by id does. \
-         Works on the running world as on the document.",
+         member without a behaviour gets one with the defaults, except the leader given \
+         (`leader`: it leads by its own input, with a behaviour or without, and its side may \
+         be left out) and a character a person or an agent drives: one tagged `player`, or \
+         one an agent drives while playing (an input stored by sim.input, or taken over). \
+         `leader` leads while it is there and standing (left out: the first member, which \
+         gets a behaviour as any member); else the next member by id does. A member that is a \
+         guard keeps its post when the team forms up. In team.set the leader is never given \
+         one. Works on the running world as on the document.",
         vec![
             param(
                 "name",
@@ -70,7 +99,9 @@ fn add_spec() -> CommandSpec {
             param(
                 "leader",
                 T::Entity,
-                "Who leads: one of `members`. Default the first.",
+                "Who leads: one of `members`. Given, it gets no behaviour when it has none (it \
+                 leads by its own input, a player's). Default the first, which gets one as any \
+                 member.",
             ),
             param(
                 "spacing_m",
@@ -126,7 +157,11 @@ fn set_spec() -> CommandSpec {
                 T::Array,
                 "The members, as `team.add` takes them: the whole list again.",
             ),
-            param("leader", T::Entity, "Who leads: one of its members."),
+            param(
+                "leader",
+                T::Entity,
+                "Who leads: one of its members, or null for the first (left out: as it is).",
+            ),
             param(
                 "spacing_m",
                 T::Number,
@@ -324,8 +359,14 @@ fn check_members(
             )));
         }
     }
-    let side = world.entity(leader).and_then(team_of);
-    if let Some(wrong) = members.iter().find_map(|&id| {
+    // One side for the team: the leader's, else (a leader without one: a player, driven by
+    // its own input) the first member's that has one. The leader itself is not held to it.
+    let side = world.entity(leader).and_then(team_of).or_else(|| {
+        members
+            .iter()
+            .find_map(|&id| world.entity(id).and_then(team_of))
+    });
+    if let Some(wrong) = members.iter().filter(|&&id| id != leader).find_map(|&id| {
         world
             .entity(id)
             .filter(|e| team_of(e) != side)
@@ -445,7 +486,8 @@ fn team_entity(world: &World, p: &Params<'_>, field: &str) -> Result<(Entity, Te
 
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let members = members_param(&edit.world, &p)?;
-    let leader = match p.entity_named("leader", &edit.world)? {
+    let named = p.entity_named("leader", &edit.world)?;
+    let leader = match named {
         Some(id) => {
             if !members.contains(&id) {
                 return Err(bad(format!(
@@ -477,8 +519,14 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             ..EntityDraft::default()
         })
         .map_err(|e| bad(e.to_string()))?;
+    // A leader the data names gets none when it has none; left out, the first member leads
+    // and gets one as any member does.
+    let driven = gets_no_behaviour(edit, &team, named);
     let mut given = 0;
     for &m in &team.members {
+        if driven.contains(&m) {
+            continue;
+        }
         if let Some(entity) = edit.world.entity_mut(m)
             && give_behaviour(entity)
         {
@@ -529,8 +577,13 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         entity.name = name.to_string();
     }
     entity.set_component(Component::Team(team.clone()));
+    // The leader is never given one here: one that has none was left without on purpose.
+    let driven = gets_no_behaviour(edit, &team, team.leader);
     let mut given = 0;
     for &m in &team.members {
+        if driven.contains(&m) {
+            continue;
+        }
         if let Some(member) = edit.world.entity_mut(m)
             && give_behaviour(member)
         {

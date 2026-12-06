@@ -18,7 +18,7 @@ use crate::common;
 
 use common::add_shape;
 use gamecraft_sim::behaviour::{ARRIVE_M, FOLLOW_RUN_M};
-use gamecraft_sim::{BrainState, DT, Overwatch, Sim};
+use gamecraft_sim::{BrainState, DT, Input, Overwatch, Sim};
 use gamecraft_world::limits::{
     TEAM_SHARE_DELAY_DEFAULT_S, TEAM_SHARE_LOSS_DEFAULT, TEAM_SPACING_DEFAULT_M,
 };
@@ -245,6 +245,189 @@ fn a_follower_on_the_mesh_asks_for_a_way_to_its_place_and_gives_way() {
             "follower {i} is {d:.2} m from the leader"
         );
     }
+}
+
+/// A follower that was set to watch from its post keeps it when the team forms up
+/// (2026-12-06): a guard's place is its post, not the file. A leader patrols north with two
+/// followers: a guard on a post 8 m east of its route and an idle one farther out. The idle
+/// one falls in behind the leader as any follower does; the guard stays where it was put, is
+/// still a member that acts (rank 1, behind the leader) and still fights an enemy it sees.
+/// Ordered otherwise, its mode set to idle, it joins the file like the other.
+#[test]
+fn a_follower_with_a_post_keeps_it_when_the_team_forms_up() {
+    let mut w = range();
+    let leader = soldier(
+        &mut w,
+        "leader",
+        [0.0, 0.0, 0.0],
+        0.0,
+        vec![
+            side("red"),
+            Component::Behaviour(Behaviour {
+                mode: BehaviourMode::Patrol,
+                route: vec![[0.0, 0.0], [0.0, -400.0]],
+                ..Behaviour::default()
+            }),
+        ],
+    );
+    let post = [8.0, 0.0, 4.0];
+    let watcher = soldier(
+        &mut w,
+        "watcher",
+        post,
+        0.0,
+        vec![
+            side("red"),
+            Component::Behaviour(Behaviour {
+                mode: BehaviourMode::Guard,
+                ..Behaviour::default()
+            }),
+        ],
+    );
+    let idle = soldier(
+        &mut w,
+        "idle",
+        [12.0, 0.0, 6.0],
+        0.0,
+        vec![
+            side("red"),
+            Component::Behaviour(Behaviour {
+                mode: BehaviourMode::Idle,
+                ..Behaviour::default()
+            }),
+        ],
+    );
+    let team = squad(&mut w, "posts", vec![leader, watcher, idle], |t| t);
+    let mut sim = Sim::new(w).unwrap();
+    sim.step(600);
+    let at_post = |sim: &Sim| {
+        let at = sim.world().entity(watcher).unwrap().position;
+        let (dx, dz) = (at[0] - post[0], at[2] - post[2]);
+        (dx * dx + dz * dz).sqrt()
+    };
+    assert!(
+        at_post(&sim) <= ARRIVE_M,
+        "the guard keeps its post: {:.2} m from it",
+        at_post(&sim)
+    );
+    assert_eq!(sim.overwatch(team), Some(Overwatch::None));
+    let (acted, leading) = sim.team_members(team).unwrap();
+    assert_eq!(leading, leader);
+    assert_eq!(acted, vec![leader, watcher, idle], "it still acts");
+    assert_eq!(
+        sim.world()
+            .entity(team)
+            .unwrap()
+            .team()
+            .unwrap()
+            .rank(&acted, watcher),
+        Some(1),
+        "rank 1 behind the leader, wherever it stands"
+    );
+    // The idle one fell in: within reach of its place, 6 m behind the leader (rank 2).
+    let d = between(sim.world(), idle, leader);
+    assert!(
+        (d - 2.0 * TEAM_SPACING_DEFAULT_M).abs() <= FOLLOW_RUN_M + ARRIVE_M,
+        "the idle follower is {d:.2} m from the leader"
+    );
+    // The leader orders otherwise: the watcher's mode set to idle, it joins the file.
+    let mut moved = sim.world().clone();
+    let mut b = moved.entity(watcher).unwrap().behaviour().unwrap().clone();
+    b.mode = BehaviourMode::Idle;
+    moved
+        .entity_mut(watcher)
+        .unwrap()
+        .set_component(Component::Behaviour(b));
+    sim.replace_world(moved).unwrap();
+    sim.step(600);
+    let d = between(sim.world(), watcher, leader);
+    assert!(
+        (d - TEAM_SPACING_DEFAULT_M).abs() <= FOLLOW_RUN_M + ARRIVE_M,
+        "ordered off its post, the watcher keeps a metre less than the spacing: {d:.2} m"
+    );
+    assert!(at_post(&sim) > 5.0, "it left its post");
+    // It still fights: a blue character in view of the file puts the team in contact.
+    let mut moved = sim.world().clone();
+    let front = moved.entity(leader).unwrap().position;
+    moved
+        .add_entity(EntityDraft {
+            name: "blue".into(),
+            position: [front[0], front[1], front[2] - 30.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Health(Health::default()),
+                side("blue"),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    sim.replace_world(moved).unwrap();
+    sim.step(30);
+    assert_ne!(sim.overwatch(team), Some(Overwatch::None), "in contact");
+    assert!(
+        matches!(
+            sim.brain(watcher).unwrap().state,
+            BrainState::Alert { .. } | BrainState::Engage { .. }
+        ),
+        "{:?}",
+        sim.brain(watcher).unwrap().state
+    );
+}
+
+/// A leader without a behaviour leads (2026-12-06): a player's character, driven by a stored
+/// input, is still the leader of the file; the followers keep their places behind where its
+/// input takes it, and it is still the one who leads when the data names it.
+#[test]
+fn a_leader_without_a_behaviour_leads_the_file_on_its_input() {
+    let mut w = range();
+    let leader = soldier(&mut w, "leader", [0.0, 0.0, 0.0], 0.0, vec![side("red")]);
+    let mut followers = [EntityId(0); 2];
+    for (i, at) in [[0.0, 0.0, 3.0], [0.0, 0.0, 6.0]].into_iter().enumerate() {
+        followers[i] = soldier(
+            &mut w,
+            &format!("follower {i}"),
+            at,
+            0.0,
+            vec![
+                side("red"),
+                Component::Behaviour(Behaviour {
+                    mode: BehaviourMode::Idle,
+                    ..Behaviour::default()
+                }),
+            ],
+        );
+    }
+    let mut members = vec![leader];
+    members.extend(followers);
+    let team = squad(&mut w, "file", members, |t| t);
+    let mut sim = Sim::new(w).unwrap();
+    sim.set_input(
+        leader,
+        Input {
+            forward: 1.0,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(600);
+    let (acted, leading) = sim.team_members(team).unwrap();
+    assert_eq!(leading, leader, "the one the data names leads");
+    assert_eq!(acted, vec![leader, followers[0], followers[1]]);
+    assert!(
+        sim.world().entity(leader).unwrap().position[2] < -8.0,
+        "it walked north on its input"
+    );
+    for (i, &f) in followers.iter().enumerate() {
+        let d = between(sim.world(), f, leader);
+        assert!(
+            (d - (i + 1) as f64 * TEAM_SPACING_DEFAULT_M).abs() <= FOLLOW_RUN_M + ARRIVE_M,
+            "follower {i} is {d:.2} m from the leader"
+        );
+    }
+    assert!(
+        !sim.is_taken_over(leader),
+        "nothing to take over: it has no behaviour"
+    );
 }
 
 /// A red pair in a team: `a` at the origin facing north sees a blue character 40 m to the
@@ -527,6 +710,9 @@ fn firefight(tune: impl FnOnce(Team) -> Team) -> (World, EntityId, [EntityId; 4]
     .into_iter()
     .enumerate()
     {
+        // Nobody goes down, on either side: a holder firing from its peek does not hold
+        // fire for a friend that bounds across its line (not built), and who is a member
+        // stays the same for the test.
         red[i] = soldier(
             &mut w,
             &format!("red {i}"),
@@ -534,15 +720,24 @@ fn firefight(tune: impl FnOnce(Team) -> Team) -> (World, EntityId, [EntityId; 4]
             0.0,
             vec![
                 Component::Launcher(rifle(1.0)),
+                Component::Health(Health {
+                    max: 1e6,
+                    current: 1e6,
+                    ..Health::default()
+                }),
                 Component::Behaviour(behaviour.clone()),
             ],
         );
-        // A low wall 2 m north of it, 3 m wide.
+        // A wall 2 m north of it and 2 m east, 3 m wide and 2.2 m high: cover for a soldier
+        // that stands, since a place is cover only where the threats see neither its eyes
+        // nor its chest (2026-12-06: a wall of 1.5 m straight ahead was called cover while
+        // the enemy saw the soldier over the top). The soldier starts in the open, west of
+        // it, seen by the enemy.
         add_shape(
             &mut w,
             ShapeKind::Box,
-            [3.0, 1.5, 1.0],
-            [at[0], 0.0, -2.0],
+            [3.0, 2.2, 1.0],
+            [at[0] + 2.0, 0.0, -2.0],
             0.0,
             true,
         );
@@ -597,30 +792,41 @@ fn in_contact_the_team_takes_cover_then_bounds_one_half_at_a_time_and_both_halve
                 fired[half(shots.entity)] = true;
             }
         }
+        // Who moved this tick, by half, and who left its cover: a holder steps out to the
+        // peek of its cover and back (as out of a team, 2026-12-06), which is holding;
+        // farther than its peek lies from its cover, it is on its way to another.
         let mut moved = [false; 2];
+        let mut left = [false; 2];
         for (i, &r) in red.iter().enumerate() {
             let at = sim.world().entity(r).unwrap().position;
             let (dx, dz) = (at[0] - last[i][0], at[2] - last[i][2]);
             let d = (dx * dx + dz * dz).sqrt();
-            if d > 1e-3 {
-                moved[i % 2] = true;
-            }
+            moved[i % 2] |= d > 1e-3;
+            let away = sim
+                .brain(r)
+                .and_then(|b| b.ai.as_ref())
+                .and_then(|a| a.cover.as_ref())
+                .is_none_or(|c| {
+                    let peek = c.at.peek.unwrap_or(c.at.point);
+                    let (px, pz) = (at[0] - c.at.point[0], at[2] - c.at.point[2]);
+                    let (qx, qz) = (peek[0] - c.at.point[0], peek[2] - c.at.point[2]);
+                    (px * px + pz * pz).sqrt() > (qx * qx + qz * qz).sqrt() + 1.0
+                });
+            left[i % 2] |= d > 1e-3 && away;
             last[i] = at;
         }
         if overwatch.in_contact() && !matches!(overwatch, Overwatch::TakeCover { .. }) {
-            for h in 0..2 {
-                if moved[h] {
-                    moving_ticks[h] += 1;
-                }
-            }
-            if moved[0] && moved[1] && both_moved_at.is_none() {
-                both_moved_at = Some(tick);
-            }
             let moving_half = overwatch.moving_half().unwrap();
             let moving_half_idx = usize::from(moving_half);
+            if moved[moving_half_idx] {
+                moving_ticks[moving_half_idx] += 1;
+            }
+            if moved[moving_half_idx] && left[1 - moving_half_idx] && both_moved_at.is_none() {
+                both_moved_at = Some(tick);
+            }
             assert!(
-                !moved[1 - moving_half_idx],
-                "tick {tick}: the holding half moves while half {moving_half} bounds ({overwatch:?})"
+                !left[1 - moving_half_idx],
+                "tick {tick}: the holding half leaves its cover while half {moving_half} bounds ({overwatch:?})"
             );
         }
     }

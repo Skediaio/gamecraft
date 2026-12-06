@@ -152,14 +152,16 @@ cone around the firing solution, as it always was.
 
 With `cover_search_m` above 0, a behaviour in a fight (alert, engaging or searching with a
 threat known) fights from cover: it asks the simulation where to stand so that the threats it
-knows of cannot see its chest, runs there, stays down, steps out to fire and goes back down.
+knows of cannot see it, neither its eyes nor its chest, runs there, stays down, steps out to
+fire long enough to spot, react and shoot, and goes back down.
 Where no such cover is in reach, the leaves of the plants are the next best thing
 (*Concealment*).
 
 ### The query
 
 `query.cover` is the same query, for a character or a point and threats of the caller's choice
-(`control-protocol.md`). It is a position picker, deterministic and on a budget; the caps are
+(`control-protocol.md`; an entity as a threat is judged from its eyes, where the simulation's
+sight starts, a point as given; a behaviour gives where it last knew each enemy). It is a position picker, deterministic and on a budget; the caps are
 named constants of `cover.rs`:
 
 1. **Candidates** (at most 64), in this order: where the character stands; eight points 0.3 m
@@ -172,9 +174,16 @@ named constants of `cover.rs`:
    terrain. A point counts when it lies within the radius, its circle overlaps no solid, and
    it stands on the terrain. A trunk hides nobody; the leaves hide (*Concealment*, the
    decision of 2026-12-04, which replaces that of 2026-11-28).
-2. **Protection**: the share of the threats (the four it knows best) whose line of sight to
-   the point's chest is blocked by the terrain or by any shape or model, through the spatial
-   index. **Concealment**: the mean over the threats of `1 - visibility` of the better of the
+2. **Protection**: the share of the threats (the four it knows best) that cannot see the
+   point, as a character is seen ([`ballistics.md`](ballistics.md), *Perception*): the lines
+   of sight from the threat to the point's eyes **and** to its chest are both blocked, by the
+   terrain or by any shape or model, through the spatial index. The rays are the same ones
+   the simulation's sight and its rounds take (`ray.rs`: every shape by its own geometry, a
+   box turned any way by its corners), so a lattice of bars is as open to the query as it is
+   to a round: a line through a gap is clear for all three, a line into a bar is blocked for
+   all three. A place that hides the chest only (a post, a wall to the neck, a gap at eye
+   height) is no cover: the threat sees the character there and fires (2026-12-06).
+   **Concealment**: the mean over the threats of `1 - visibility` of the better of the
    lines from the threat's point to the point's eyes and to its chest, through the leaves as
    a character's sight counts them ([`ballistics.md`](ballistics.md), *Perception*); 0 with
    no table of species, and reported whatever the weight.
@@ -214,7 +223,25 @@ together, for ever). Then:
 |---|---|---|
 | **move** | Runs to the point, round the corners of the solid in the way; on the mesh when its behaviour walks the mesh | Gives the cover up after 15 s without arriving |
 | **hide** | Stands down at the point, facing the threat; steps back to it sideways when it drifted within 3 m | 2 s, × the time factor |
-| **peek** | Steps sideways to the peek point, eyes on the threat, and fires from there | 2.5 s; cut short, back to hiding, from a stress of 0.6 |
+| **peek** | Steps sideways to the peek point, eyes on the threat, and fires from there | What it takes to spot, react and fire (`peek_s`, below); cut short, back to hiding, from a stress of 0.6 |
+
+How long a peek lasts is data with names (`gamecraft-sim/src/ai.rs`, 2026-12-06): the step
+out to the peek point at its walking speed (else 1 m/s, `PEEK_STEP_SPEED_MPS`), plus the time
+to know the enemy fully from what it knows of it already (what it was told counts) where the
+peek point looks at it, by the perception numbers (the spot time at that range and light:
+`(1 - knowledge) * spot_time_s * time factor / spot gain`), plus its reaction time unless it
+has waited it, plus `PEEK_FIRE_S` (2 s) of fire. The sighting (spotting and reaction) is at
+most `PEEK_SIGHT_MAX_S` (6 s): an enemy it cannot spot in that time it ducks back from. An
+enemy beyond its view range from the peek point is one it cannot see at all: the peek is the
+step out and its reaction, nothing to fire at. A soldier that spots its enemy at the peek
+fires there for `PEEK_FIRE_S` before it ducks, whatever is left of the peek. Until 2026-12-06 a peek was a fixed 2.5 s, of which the step
+out took a second: with the regular's numbers (known in 2 s at half the range, reaction
+1 s) that was too little to spot and react, so a soldier in cover never fired.
+
+A place is cover only where the threats see neither its eyes nor its chest (2026-12-06): a
+soldier that stands behind a wall of 1.5 m is seen over it, so that is no cover, and a
+behaviour that finds none in reach holds and fires where it is. Crouching behind a low wall
+is not built (*What is not here yet*).
 
 From a stress of 0.6 it does not peek at all: it stays down while the rounds keep coming, and
 comes up when they stop and its stress has fallen back below (at 0.1 a second: a few seconds
@@ -276,8 +303,9 @@ A **team is data**: a `team` component on an entity of its own (made by `team.ad
 its members by entity id, names a leader and gives a spacing, with what a told knowledge is
 worth and the step of the bounds. It names no thing in a game world: a squad, a section or a
 pack is what a pack calls it. The members are characters of one side (a behaviour's `team` or
-a `team:<tag>`), none in two teams; a member without a behaviour gets one with the defaults.
-The rules of rule 7 hold: a member removed, down or no character any more is left out of
+a `team:<tag>`), none in two teams; a member without a behaviour gets one with the defaults,
+except the player's own character and a leader the data names (below). The rules of rule 7
+hold: a member removed, down or no character any more is left out of
 everything, and nothing goes through an id that is not there.
 
 | Field | Default | Range | Meaning |
@@ -290,10 +318,19 @@ everything, and nothing goes through an id that is not there.
 | `bound_s` | 20 | 1 to 3600 | Seconds one half moves in the bounding overwatch before they swap |
 
 **Who leads is derived, never stored twice.** The members that can act (there, a character
-with a behaviour, not down) are ranked by id. The leader named leads while it is among them;
-when it is removed, goes down or is taken out of the team, the next member by id leads, round
-the file, and with no leader named the first member by id does. A member an agent took over
-(`sim.input`) still counts: a squad follows a player who leads it.
+with a behaviour, not down) are ranked by id, and the leader named counts with a behaviour or
+without: a player leads by its own input (2026-12-06). The leader named leads while it is
+among them; when it is removed, goes down or is taken out of the team, the next member by id
+leads, round the file, and with no leader named the first member by id does. A member an
+agent took over (`sim.input`) still counts: a squad follows a player who leads it.
+
+**A leader without a behaviour.** `team.add` and `team.set` give no behaviour to the leader
+the command names, to a character tagged `player`, or to one an agent drives while playing
+(an input stored by `sim.input`, or taken over): given a default one, its behaviour would
+decide over its player's input from the next tick (a player made the leader of its fire team
+turned and fired without any input). Such a leader's side may be left out: a player with no
+`team` of its own leads a team of one side. Left out, the first member leads and gets a
+behaviour as any member does; `team.set` never gives the leader one.
 
 **The file.** Out of contact every follower keeps its place `rank * spacing_m` behind the
 leader, the way the leader faces (rank 1 is the first follower by id), and walks to it, in a
@@ -301,6 +338,12 @@ straight line or over the navigation mesh as its own behaviour asks (`path`), gi
 the others as it walks. Within 2 m of its place it walks, from farther it runs. The leader
 acts on its own behaviour: a patrol leads the file along its route, a guard stands with the
 file behind it. A member without a behaviour that decides holds still.
+
+**A follower with a post keeps it** (2026-12-06). A member whose behaviour is `guard` was
+set to watch from where it stands (a roof, a gate): when the team forms up it does not fall in
+behind the leader, but keeps its post and its facing until the team is in contact and bounds.
+A leader who wants it along changes its mode (`ai.set {mode}`), as it changes any other
+order.
 
 **Shared knowledge.** What a member with the skill numbers knows of an enemy is told to every
 other member that decides, once it has known that enemy for `share_delay_s`: at
@@ -317,14 +360,21 @@ reacts to an enemy (alert, engaging, or searching for one it lost) or knows one 
 to react to it (knowledge 0.25, seen or told). Then, before the behaviours decide:
 
 1. **Taking cover** (at most 15 s, the cover cycle's own limit): every member with
-   `cover_search_m` goes to a cover as above; the half that will hold first goes to one it
-   can fire from. A member still reacting has not settled: the bounds wait for it to engage.
+   `cover_search_m` goes to a cover as above, kept or changed as out of a team. A member
+   still reacting has not settled: the bounds wait for it to engage.
 2. **Bounding**: the members by id alternate between two halves (even and odd rank). Each step
    of `bound_s` one half moves from cover to cover towards the threat (a cover that protects
-   from at least half the threats it knows and lies at least a metre on; hiding 2 s at each;
-   without such a cover it takes the best protecting cover it can reach, and holds where it
-   is when there is none), while the other half holds where it is and fires at what it sees.
-   Then they swap. A member without the cover numbers holds where it is and fires.
+   from at least half the threats it knows and lies at least a metre on; at each it hides
+   2 s, then peeks as out of a team: steps out, spots, fires, ducks, and goes on when the peek
+   is over; without such a cover it takes the best protecting cover it can reach, and holds
+   where it is when there is none), while the other half holds its cover and peeks from it,
+   firing at what it sees (a holder does not walk on to a cover: it keeps the way for its
+   turn; on its way it keeps a cover while it still protects). Then they swap. A member
+   without the cover numbers holds where it is and fires.
+
+A cover is a place no threat sees, neither its eyes nor its chest, so nobody fires from
+behind one without stepping out: in a team too, the fire comes from the peeks (2026-12-06;
+before, a chest behind a low wall counted as cover, and the members fired over it).
 
 Everything is in id order, `f64` and without a random number. The entities with a team are
 found when the world is taken over, so a tick never walks the world for them.
@@ -338,7 +388,8 @@ found when the world is taken over, so a tick never walks the world for them.
   who leads now, every member with whether it is there, down or taken over, its place in the
   file and its half, and, while playing, whether the team is in contact and its overwatch.
   All four work on the running world as on the document (rule 6); every refusal names the
-  parameter.
+  parameter. The `leader` given gets no behaviour when it has none: it leads by its own
+  input (above).
 - **`ai.set`** sets the numbers, on the document and on the running world (rule 6): a
   character by id or name, `tag:<tag>` or a list of those (a squad in one command), and a
   character without a behaviour gets one with the defaults. The rest of the behaviour (team,
@@ -438,7 +489,14 @@ already says, so every world on it hashes as it did.
   peek; the cycle of moving, hiding, peeking and going back down; a cover kept while the
   enemy is however little known, and given up for one a new threat cannot see; two friends on
   one point, the higher one moving; suppression keeping it down; hashes that change only for a
-  behaviour with the numbers.
+  behaviour with the numbers; a soldier in cover fires from its **first** peek within 14 s
+  against an exposed enemy 150 m away, at the same tick every run (2026-12-06).
+- `gamecraft-sim/src/ai.rs` (`peek_s`): the step out, the spotting at range and light, the
+  reaction and the fire, with the cap on the sighting.
+- `gamecraft-engine/tests/it/queries.rs`: a truss of upright and rolled bars is the same to
+  `query.line_of_sight`, to the shooter's behaviour and to its round (a line through a gap is
+  clear for all three, a line into a bar is blocked for all three and is cover); a wall to the
+  neck is no cover: seen by the eyes, fired at, `query.cover` says 0 (2026-12-06).
 - `gamecraft-sim/src/ai.rs` (`keep_or_switch`): the best reachable candidate that protects,
   a cover kept against a better one under the margin, a move over the margin and a move from a
   point seen into, a cover missing from the list judged by what it was chosen with; cover
@@ -467,13 +525,22 @@ already says, so every world on it hashes as it did.
   not before, with the loss and with who told; a delay of 0 tells at once and a loss of 1
   nothing; a member that is down tells no more; a leader removed is replaced by the next
   member by id, and a team removed is kept nowhere; a team in contact takes cover, then bounds
-  one half at a time with both halves firing; a team without the cover numbers holds.
+  one half at a time, each from the peeks of its cover; a team without the cover numbers
+  holds; a
+  follower that is a guard keeps its post when the team forms up, and ordered off it joins the
+  file; a leader without a behaviour leads the file on its input (2026-12-06).
 - `gamecraft-engine/tests/it/teams.rs`: the four commands on the document and on the running
   world, every refusal naming its parameter, `ai.inspect` with who told, a squad following
-  its leader round a wall over the navigation mesh, and the overwatch through `team.inspect`.
-- The wasmcheck scenario `ai-teams`: two teams of four on a small map, hashed every 30 ticks
-  for 50 s; it stops unless every follower is in the file at tick 150 with nobody in contact,
-  both teams are in contact with an overwatch at tick 840, and each team hit the other.
+  its leader round a wall over the navigation mesh, and the overwatch through `team.inspect`;
+  the player, tagged `player` or named `leader`, gets no behaviour and still leads while
+  playing (2026-12-06). `gamecraft-engine/tests/it/triggers.rs`: a `once` trigger is armed
+  again by a second `sim.start` and by a `sim.stop` with `keep`, and stays spent over a
+  resumed save.
+- The wasmcheck scenario `ai-teams`: two teams of four on a small map with walls of 2.2 m and
+  a gap in the middle (2026-12-06; before, low walls that hid the chest only), hashed every
+  30 ticks for 50 s; it stops unless every follower is in the file at tick 150 with nobody in
+  contact, both teams are in contact with an overwatch at tick 840, and each team hit the
+  other.
 
 ## What is not here yet
 
@@ -487,8 +554,13 @@ already says, so every world on it hashes as it did.
   (`ai.inspect` shows who told; no event yet).
 - **Alertness that changes behaviour** beyond the patrol: reporting contact, a stance from
   alertness.
+- **Crouching in cover**: a behaviour that ducks behind a low wall and stands up to fire, so
+  that a wall of 1.5 m is cover (now a place is cover only where nothing sees a standing
+  soldier's eyes); and a candidate of `query.cover` that says which shape protects.
 - **Cover that knows more of vegetation** (a hedge as a wall, a fallen trunk) and **peeking
   by a lean** ([`stance.md`](stance.md)) instead of a sidestep.
-- **Moving on under fire**: from cover to cover, a grenade thrown back, smoke.
+- **Moving on under fire**: a grenade thrown back, smoke, and holding the fire while a
+  friend bounds across the line (a holder fires at what it sees whatever stands between;
+  `gamecraft-sim/tests/it/teams.rs` gives both sides a health nothing brings down).
 - **The numbers of a pack**: a scenario or a game's data that gives a family of soldiers
   their numbers at once (a layer over the world; [`projects.md`](projects.md)).

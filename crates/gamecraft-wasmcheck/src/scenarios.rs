@@ -5315,10 +5315,15 @@ pub fn ai_skill(hashes: &mut Hashes) -> Result<(), String> {
 
 /// Two teams of four on a small flat map (`docs/design/ai.md`, *Teams*): each has a leader
 /// that patrols towards the other side and three followers that keep a file 3 m apart behind
-/// it, and three low walls across its way, a metre and a half ahead of where the leader
-/// stops: cover the team bounds between. The leaders see each other from 30 m on (a walking
-/// character is seen half farther than its 20 m); from there each team takes cover and
-/// bounds, one half at a time, and what a member knows is told to the others after a second.
+/// it, and four walls across its way, 2.2 m high and half a metre ahead of where the leader
+/// stops, with a gap in the middle: cover the team bounds between, hiding a standing
+/// soldier's eyes and chest both (2026-12-06: before, three walls of 1.5 m, which hid the
+/// chest only and let the members fire over them; a cover now is a place no threat sees, and
+/// the fire comes from the peeks). The leaders see each other from 30 m on while they walk (a
+/// walking character is seen half farther than its 20 m), and standing 13 m apart at the end
+/// of their routes, within view: before, 19 m apart behind walls that were no cover. From
+/// there each team takes cover and bounds, one half at a time, and what a member knows is
+/// told to the others after a second.
 /// The hash every 30 ticks for 50 s; at tick 150 every follower's distance to its leader (no
 /// team in contact yet, or the scenario stops); the tick each team came in contact; at tick
 /// 840 each team's overwatch and how many of its members know an enemy they were told of; at
@@ -5364,7 +5369,7 @@ pub fn ai_teams(hashes: &mut Hashes) -> Result<(), String> {
                     // The leader walks towards the other side, up to the walls.
                     fields.insert(
                         "route".into(),
-                        json!([[0.0, sign * 34.0], [0.0, sign * 9.5]]),
+                        json!([[0.0, sign * 34.0], [0.0, sign * 6.5]]),
                     );
                 }
             }
@@ -5386,13 +5391,14 @@ pub fn ai_teams(hashes: &mut Hashes) -> Result<(), String> {
                     .ok_or_else(|| format!("no entity named {name}"))?,
             );
         }
-        // Three low walls 25 m on, across the leader's way: cover to bound between.
-        for x in [-6.0, 0.0, 6.0] {
+        // Four walls 27.5 m on, across the leader's way, with a gap in the middle where the
+        // leaders see each other: cover to bound between.
+        for x in [-7.5, -2.5, 2.5, 7.5] {
             run(
                 &mut session,
                 "entity.add",
-                &json!({"name": format!("{side} wall {x}"), "at": [x, sign * 9.0], "components": [
-                    {"type": "shape", "kind": "box", "size": [3, 1.5, 1], "solid": true}]}),
+                &json!({"name": format!("{side} wall {x}"), "at": [x, sign * 6.0], "components": [
+                    {"type": "shape", "kind": "box", "size": [3, 2.2, 1], "solid": true}]}),
             )?;
         }
         run(

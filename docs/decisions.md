@@ -7036,6 +7036,84 @@ pack, outside the document, the state hash and the journal, like the ammunition 
 - **A road without markings is the file and the mesh it always was**; no pinned state hash or
   mesh digest moved (`tests/roads.rs`), and the journal and the simulation do not see markings.
 
+### 2026-12-06: A peek lasts what spotting takes, cover hides the eyes too, a guard keeps its post, a player leads without a behaviour, and a spent `once` trigger belongs to the run
+
+Five problems a game built on the engine reported (requests 74 to 78), each fixed in the
+engine's general form (rule 16). Not named here: the game, its world and its files.
+
+- **76, fire from cover: the peek is as long as the spotting, the reaction and the fire.** A
+  peek was a fixed 2.5 s (`PEEK_S`), of which the step out took about a second; with the
+  regular's numbers (known in 2 s at half the range, reaction 1 s) a soldier needed 3.4 s of
+  sight, so it ducked back before it could shoot and never fired: a soldier with cover in
+  reach was no threat beyond about 40 m. Now `ai::peek_s` gives the length of a peek from the
+  engine's own numbers: the step out at the walking speed (`PEEK_STEP_SPEED_MPS` without one),
+  the time to know the enemy fully from what it knows already (told knowledge counts) at that
+  range and light (`spot_time_s`, the time factor, the spot gain of a still enemy), the
+  reaction time unless it has waited it, and `PEEK_FIRE_S` (2 s) of fire; the sighting is at
+  most `PEEK_SIGHT_MAX_S` (6 s). A soldier that spots its enemy at the peek fires there for
+  `PEEK_FIRE_S` before it ducks. Named constants, as `HIDE_S` is, not fields of the behaviour:
+  nothing a pack sets, the perception numbers are. Oracle: `gamecraft-sim/tests/it/cover.rs`,
+  a soldier in cover and an exposed enemy at 150 m (spot time 2 s, reaction 0.6 s, skill 0.5:
+  3 s of sight and 0.9 s of reaction) fires from its **first** peek within 14 s, at the same
+  tick every run. The hashes that moved are those of scenes where a soldier fights from cover.
+  An enemy beyond the view range from the peek point gives a peek of the step and the reaction
+  only: nothing to spot, nothing to fire at (measured on the old `ai-teams` map: 6 s of cap
+  and 2 s of fire spent looking at an enemy 30 m away with a view of 20 m).
+- **78, a lattice is the same to the queries as to the simulation; cover hides the eyes too.**
+  Measured in the engine (`queries.rs`, a truss of upright and rolled bars): a line through a
+  gap is clear to `query.line_of_sight`, seen by the shooter's behaviour and taken by its
+  round; a line into a bar is blocked for all three. The queries and the simulation already
+  shared the rays (`ray.rs`: a shape by its own geometry); what made a place "false cover"
+  was that `query.cover` judged one line, the threat's to the chest, while a character is seen
+  by its eyes **or** its chest (*Perception*): a post, a wall to the neck or a gap at eye
+  height hid the chest and was called protection 1.0 while the threat saw the character there
+  and hit it. Protection now counts a threat as seeing the point when either line is clear, as
+  the simulation does, from where the threat's eyes are (`query.cover` takes a character as a
+  threat by its eyes; before, its chest, half a metre lower). Two rays per threat instead of
+  one, well within the query's budget. So a wall of 1.5 m is no cover for a soldier that
+  stands (it was called one while the enemy saw it over the top): a behaviour that finds no
+  cover in reach holds and fires where it is. Crouching behind a low wall is not built (a
+  stance from alertness is open in the roadmap). A behaviour judges from where the enemy
+  sees too (`ai::eye_rise`: its eyes above the chest where it last knew it). In a team this
+  ended the "firing position" behind a low wall: a cover is a place no threat sees, so nobody
+  fires from behind one without stepping out. The bounding overwatch peeks as out of a team
+  (hide, step out, spot, fire, duck: at each cover of a bound, and again and again for a
+  holder); it takes cover as the cycle does, keeps a cover while it still protects instead of
+  choosing a new one every second on the way, and `settled` counts a member at its peek. The
+  team tests' walls are 2.2 m, and so are those of the `ai-teams` scenario: four per side with
+  a gap in the middle, the leaders' routes ending 13 m apart, within view. Its walls of
+  1.5 m "hid" the chest and let both teams fire over them from "cover"; with real cover the
+  teams lost sight of each other standing 29 m apart (a view of 20 m) and the scenario stopped
+  on "the red team never hit". The map moves; what the scenario claims stays: the file, the
+  overwatch, the telling, and each team hitting the other. Not built: a candidate saying
+  which shape protects (asked by the game; nothing needs it yet).
+- **75, a follower that is a guard keeps its post.** A team is a file: out of contact every
+  follower walked to its place behind the leader, so watchers set on roofs and gates were led
+  off them. A member whose mode is `guard` was set to watch from where it stands: it keeps its
+  post and its facing when the team forms up (`behaviour::follows_the_file`), shares what it
+  knows and goes to cover with the team in contact. A leader who wants it along changes its
+  mode (`ai.set {mode}`), as any other order. No field of `team` for it: the mode is the
+  order, and one more switch saying the same thing would be stored twice.
+- **74, a leader without a behaviour.** `team.add` gave every member without a behaviour a
+  default one, the player included: made the leader of its fire team, the player turned and
+  fired without any input, because a behaviour decides over a character from the next tick and
+  the window stores no `sim.input` until the controls change. Now `team.add` and `team.set`
+  give none to the `leader` given, to a character tagged `player`, and to one an agent drives
+  while playing (an input stored, or taken over). Such a leader still leads: the leader named
+  counts among the members that can act with a behaviour or without (`Team::acting`), the file
+  forms up behind where its input takes it, and its side may be left out (a player with no
+  team of its own leads a team of one side; a follower is still held to the side). Left out,
+  the first member leads and gets a behaviour as any member does (as before); `team.set` never
+  gives the leader one.
+- **77, a `once` trigger that has run belongs to the run.** The document is untouched while a
+  run lasts, so a second `sim.start` after a plain `sim.stop` already armed the trigger again
+  (tested: two starts in a row). What kept it spent was `sim.stop {keep}`: the running world,
+  trigger disabled, became the document. `keep` is a document to start again from, and a new
+  start is a new run: `keep` now enables again every `once` trigger the run disabled (a
+  trigger the document had disabled from the start stays so), as it keeps nothing of the
+  timers' running state. A save resumed is the same run going on: there the trigger stays
+  spent. Test: `triggers.rs`, two starts in a row, a kept world, a resumed checkpoint.
+
 ### Retargeted mocap: which capture replaces the default walk and run (open since 2026-12-06)
 
 The retargeting is built (`design/mocap.md`) and proved on a synthetic walk; the default
