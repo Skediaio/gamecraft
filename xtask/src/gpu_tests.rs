@@ -136,6 +136,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "reticle", 69),
     gpu("gamecraft-render", "rig_check", 12),
     gpu("gamecraft-render", "shadow_in_the_air", 44),
+    // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
+    // two tests at a time (2026-12-06).
+    gpu("gamecraft-render", "ssao", 364),
     gpu("gamecraft-render", "skinned_poses", 586),
     gpu("gamecraft-render", "skinned_gear", 204),
     gpu("gamecraft-render", "skinned_clips", 5001),

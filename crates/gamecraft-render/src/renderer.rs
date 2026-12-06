@@ -2436,6 +2436,10 @@ pub struct WorldRenderer {
     quality: Quality,
     /// The live frames' shadow filter over the preset's; `None` the preset's own.
     shadow_filter: Option<ShadowFilter>,
+    /// The world's word on ambient occlusion (`Environment::ambient_occlusion`) at the last
+    /// sync, over the live quality's own; `None` the quality's. A picture without the
+    /// occlusion is the only still VisionCraft draws with a quality of its own (`still`).
+    ambient_occlusion: Option<bool>,
     /// The counts of the last live frame, kept here: the renderer's own statistics are also
     /// written by a picture, which is drawn through the same frame path.
     live_stats: Option<FrameStats>,
@@ -2926,6 +2930,7 @@ impl WorldRenderer {
             rebuilds: 0,
             quality: Quality::Low,
             shadow_filter: None,
+            ambient_occlusion: None,
             units,
             wheel_meshes,
             wheels: BTreeMap::new(),
@@ -4277,7 +4282,7 @@ impl WorldRenderer {
 
     /// Hands the renderer its live quality: the preset with the shadow filter over it.
     fn apply_quality(&mut self) {
-        let quality = live_quality(self.quality, self.shadow_filter);
+        let quality = live_quality(self.quality, self.shadow_filter, self.ambient_occlusion);
         self.lod_scale = quality_lod_scale(&quality);
         self.renderer.set_quality(quality);
     }
@@ -4319,7 +4324,8 @@ impl WorldRenderer {
         }
         let format = Blit::check_target(&self.device, target)?;
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
-        let cascades = live_quality(self.quality, self.shadow_filter).cascades;
+        let cascades =
+            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
         // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
         let field = Self::view_field_scale(camera_view);
         self.renderer.set_view_distance(field);
@@ -6774,8 +6780,9 @@ impl WorldRenderer {
         })
     }
 
-    /// The still of the synced scene from `view`, the preset's or with a shadow `filter` of its
-    /// own, waited for: the pixels, RGBA8 (native only).
+    /// The still of the synced scene from `view`: the preset's (at the highest quality, its
+    /// ambient occlusion included), or with a shadow `filter` of its own or without the
+    /// occlusion when the world's word says so; waited for: the pixels, RGBA8 (native only).
     #[cfg(not(target_arch = "wasm32"))]
     fn still(
         &mut self,
@@ -6787,17 +6794,20 @@ impl WorldRenderer {
         filter: Option<ShadowFilter>,
     ) -> Result<Vec<u8>, RenderError> {
         let r = &mut self.renderer;
-        match filter {
+        // The world's word; `None` and `Some(true)` are the preset's picture, which draws it.
+        let word = self.ambient_occlusion;
+        match (filter, word) {
             // The preset's picture: VisionCraft draws a still at its highest quality.
-            None => r
+            (None, None | Some(true)) => r
                 .render_still(width, height, view, proj, eye)
                 .and_then(vc::Still::wait)
                 .map_err(RenderError::Failed),
-            // A filter of its own: the only still VisionCraft draws with a quality of its own
-            // is a photo's, so one sample through a pinhole at an instant (no depth of field,
-            // no motion blur). It keeps the finest levels of plants twice as far.
-            Some(filter) => {
-                let quality = still_quality(filter);
+            // A filter of its own, or no occlusion: the only still VisionCraft draws with a
+            // quality of its own is a photo's, so one sample through a pinhole at an instant
+            // (no depth of field, no motion blur). It keeps the finest levels of plants twice
+            // as far.
+            (filter, word) => {
+                let quality = still_quality(filter, word);
                 let mut photo = r
                     .photo_begin(width, height, quality, (view, proj, eye), vc::Lens::SHARP)
                     .map_err(RenderError::Failed)?;
@@ -7028,6 +7038,13 @@ impl WorldRenderer {
         self.renderer.stats().pass_calls
     }
 
+    /// The GPU time in milliseconds per pass label of the last live frames, when the device was
+    /// created with timestamp queries (else empty): the renderer's own statistics. For
+    /// measurements.
+    pub fn frame_gpu_passes(&self) -> Vec<(&'static str, f32)> {
+        self.renderer.stats().gpu_passes
+    }
+
     /// How many materials of plain colours the scene holds, for tests: one per colour that
     /// a shape shows, near or far (or a character's body, or the stand-in of a model that
     /// cannot be drawn).
@@ -7045,6 +7062,12 @@ impl WorldRenderer {
     /// `lamps` when lights shine (the exposure keeps dusk and night darker so their pools read).
     fn apply_environment(&mut self, env: &Environment, lamps: bool) {
         self.environment = Some((env.clone(), lamps));
+        // The corners' occlusion follows the quality and the world's word on it: the live
+        // quality is set again when the word changes ([`live_quality`]).
+        if self.ambient_occlusion != env.ambient_occlusion {
+            self.ambient_occlusion = env.ambient_occlusion;
+            self.apply_quality();
+        }
         let r = &mut self.renderer;
         let sun = env.sun();
         r.set_sun(&vc::Sun::from_angles(
@@ -8385,12 +8408,16 @@ fn forward_triangles(stats: &vc::RenderStats) -> u64 {
 /// What the renderer divides the distances of the levels by at a quality: its
 /// `lod_distance_percent` over 100 (40 low, 50 medium, 100 high, 200 ultra), as its own
 /// The renderer's quality for live frames of `quality` with `filter` over the preset's shadow
-/// filter. The presets' fast-shading shaders leave holes in surfaces on Intel's Mesa Vulkan
-/// driver (seen 2026-11-18 on Iris Xe, Mesa 26.2: the sky shows through a box), and compile the
-/// 9- and 16-tap filters as 4 taps, so live frames use the full shaders at every quality. High
-/// filters with 16 taps over 3 cm (where it filtered softly with 9 before); low and medium with
-/// 4, as they did.
-pub(crate) fn live_quality(quality: Quality, filter: Option<ShadowFilter>) -> vc::Quality {
+/// filter and the world's `word` on ambient occlusion. The presets' fast-shading shaders leave
+/// holes in surfaces on Intel's Mesa Vulkan driver (seen 2026-11-18 on Iris Xe, Mesa 26.2: the
+/// sky shows through a box), and compile the 9- and 16-tap filters as 4 taps, so live frames
+/// use the full shaders at every quality. High filters with 16 taps over 3 cm (where it
+/// filtered softly with 9 before); low and medium with 4, as they did.
+pub(crate) fn live_quality(
+    quality: Quality,
+    filter: Option<ShadowFilter>,
+    word: Option<bool>,
+) -> vc::Quality {
     let preset = match quality {
         Quality::Low => vc::Quality::LOW,
         Quality::Medium => vc::Quality::MEDIUM,
@@ -8402,23 +8429,53 @@ pub(crate) fn live_quality(quality: Quality, filter: Option<ShadowFilter>) -> vc
             ..vc::Quality::HIGH
         },
     };
-    vc::Quality {
+    let preset = vc::Quality {
         fast_shading: false,
         shadow_filter: filter.map_or(preset.shadow_filter, ShadowFilter::vc),
         ..preset
-    }
+    };
+    with_ambient_occlusion(preset, quality, word)
 }
 
-/// The renderer's quality for a picture with `filter` of its own: the highest quality's, with
-/// the full shaders (the 9- and 16-tap filters and PCSS are compiled only there). Unused in
-/// the browser, where no picture is drawn; kept there so it is checked.
+/// `quality` with the ambient occlusion of frames at GameCraft's `at` under the world's
+/// `word` (`Environment::ambient_occlusion`; docs/decisions.md, *Ambient occlusion follows
+/// the quality*): none at low, and above it what the renderer's own presets draw, 8 taps at
+/// half the resolution at medium and 16 with the sun's contact shadows at high. The world's
+/// word wins both ways: `Some(true)` draws the medium preset's at low too, `Some(false)`
+/// none anywhere. The radius and the strength stay the renderer's.
+pub(crate) fn with_ambient_occlusion(
+    mut quality: vc::Quality,
+    at: Quality,
+    word: Option<bool>,
+) -> vc::Quality {
+    let (samples, contact_shadows) = if word.unwrap_or(at != Quality::Low) {
+        let preset = if at == Quality::High {
+            &vc::Quality::HIGH
+        } else {
+            &vc::Quality::MEDIUM
+        };
+        (preset.ao_samples, preset.contact_shadows)
+    } else {
+        (0, false)
+    };
+    quality.ao_samples = samples;
+    quality.contact_shadows = contact_shadows;
+    quality
+}
+
+/// The renderer's quality for a picture of its own (a shadow `filter` of its own, or no
+/// ambient occlusion under the world's `word`): the highest quality's, with the full shaders
+/// (the 9- and 16-tap filters and PCSS are compiled only there), the highest preset's shadow
+/// filter unless the request names one, and the occlusion the word says at the highest quality.
+/// Unused in the browser, where no picture is drawn; kept there so it is checked.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn still_quality(filter: ShadowFilter) -> vc::Quality {
-    vc::Quality {
+pub(crate) fn still_quality(filter: Option<ShadowFilter>, word: Option<bool>) -> vc::Quality {
+    let preset = vc::Quality {
         fast_shading: false,
-        shadow_filter: filter.vc(),
+        shadow_filter: filter.map_or(vc::Quality::HIGH.shadow_filter, ShadowFilter::vc),
         ..vc::Quality::HIGH
-    }
+    };
+    with_ambient_occlusion(preset, Quality::High, word)
 }
 
 /// `lod_scale` figures it; the view distance (a multiple of every distance, as the quality's

@@ -1876,11 +1876,11 @@ fn shadow_filters_are_named_parsed_and_given_a_radius() {
         _ => u32::MAX,
     };
     for quality in [Quality::Low, Quality::Medium] {
-        let live = crate::renderer::live_quality(quality, None);
+        let live = crate::renderer::live_quality(quality, None, None);
         assert_eq!(taps(&live), 4, "{quality:?}");
         assert!(!live.fast_shading);
     }
-    let high = crate::renderer::live_quality(Quality::High, None);
+    let high = crate::renderer::live_quality(Quality::High, None, None);
     assert_eq!(
         high.shadow_filter,
         vc::ShadowFilter::Pcf {
@@ -1890,7 +1890,7 @@ fn shadow_filters_are_named_parsed_and_given_a_radius() {
     );
     assert!(!high.fast_shading);
     let pcss = ShadowFilter::parse("pcss", Some(0.2)).unwrap();
-    let live = crate::renderer::live_quality(Quality::Low, Some(pcss));
+    let live = crate::renderer::live_quality(Quality::Low, Some(pcss), None);
     assert_eq!(
         live.shadow_filter,
         vc::ShadowFilter::Pcss { max_radius_m: 0.2 }
@@ -1901,9 +1901,77 @@ fn shadow_filters_are_named_parsed_and_given_a_radius() {
     );
     assert!(!live.fast_shading, "the full shaders compile PCSS");
     // A picture with a filter of its own is drawn at the highest quality with that filter.
-    let still = crate::renderer::still_quality(ShadowFilter::parse("pcf9", None).unwrap());
+    let still =
+        crate::renderer::still_quality(Some(ShadowFilter::parse("pcf9", None).unwrap()), None);
     assert_eq!(taps(&still), 9);
     assert_eq!(still.render_scale, vc::Quality::HIGH.render_scale);
+}
+
+#[test]
+fn ambient_occlusion_follows_the_quality_and_the_world_s_word() {
+    use crate::renderer::{live_quality, still_quality};
+    use crate::shadows::ShadowFilter;
+    let ao = |q: &vc::Quality| (q.ao_samples, q.contact_shadows);
+    let taps = |q: &vc::Quality| match q.shadow_filter {
+        vc::ShadowFilter::Pcf { taps, .. } => taps,
+        // The enum is not exhaustive: anything else is none of the 9 taps looked for.
+        _ => u32::MAX,
+    };
+    // None at low; above it what the renderer's own presets draw.
+    assert_eq!(ao(&live_quality(Quality::Low, None, None)), (0, false));
+    let medium = live_quality(Quality::Medium, None, None);
+    assert_eq!(ao(&medium), ao(&vc::Quality::MEDIUM));
+    assert!(
+        medium.ao_samples > 0,
+        "the medium preset draws the occlusion"
+    );
+    let high = live_quality(Quality::High, None, None);
+    assert_eq!(ao(&high), ao(&vc::Quality::HIGH));
+    assert!(
+        high.contact_shadows,
+        "the high preset draws contact shadows"
+    );
+    assert!(high.ao_samples > medium.ao_samples);
+    // The world's word wins both ways.
+    assert_eq!(
+        ao(&live_quality(Quality::Low, None, Some(true))),
+        ao(&medium)
+    );
+    assert_eq!(
+        ao(&live_quality(Quality::High, None, Some(true))),
+        ao(&high)
+    );
+    for quality in Quality::ALL {
+        assert_eq!(
+            ao(&live_quality(quality, None, Some(false))),
+            (0, false),
+            "{quality:?}"
+        );
+    }
+    // The word leaves the rest of the quality alone.
+    let off = live_quality(Quality::Medium, None, Some(false));
+    assert_eq!(off.render_scale, medium.render_scale);
+    assert_eq!(off.shadow_filter, medium.shadow_filter);
+    assert_eq!(off.cascades, medium.cascades);
+    // A picture: the highest quality's with the highest preset's shadow filter, unless the
+    // word says none; a filter of its own leaves the occlusion.
+    let still = still_quality(None, None);
+    assert_eq!(ao(&still), ao(&high));
+    assert_eq!(still.shadow_filter, vc::Quality::HIGH.shadow_filter);
+    assert_eq!(still.render_scale, vc::Quality::HIGH.render_scale);
+    let pcf9 = ShadowFilter::parse("pcf9", None).unwrap();
+    let filtered = still_quality(Some(pcf9), None);
+    assert_eq!(ao(&filtered), ao(&high));
+    assert_eq!(taps(&filtered), 9);
+    for filter in [None, Some(pcf9)] {
+        let plain = still_quality(filter, Some(false));
+        assert_eq!(ao(&plain), (0, false));
+        assert_eq!(
+            plain.shadow_filter,
+            still_quality(filter, None).shadow_filter
+        );
+    }
+    assert_eq!(ao(&still_quality(None, Some(true))), ao(&high));
 }
 
 // ---- water surfaces as meshes ----

@@ -109,6 +109,16 @@ pub struct Environment {
     /// show it yet (every plant is drawn in full leaf).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leaf_fraction: Option<f64>,
+    /// Whether the sky's light is darkened where a surface meets another: screen-space ambient
+    /// occlusion, so the ground darkens where it meets a wall, a car or a gate, and a wall
+    /// where it meets the ground. `None` (the default, written only when set): the quality
+    /// decides, off at `low` and on above it. `Some(true)` draws it at every quality, `Some(false)`
+    /// at none, for a flat look. The renderer's own radius and strength apply (0.6 m and 1.5
+    /// at VisionCraft v0.2.6): not data yet, see `decisions.md`, *Ambient occlusion follows the
+    /// quality*. Pictures only: no tick of the simulation writes it, and a running world's
+    /// hash does not move with it from tick to tick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambient_occlusion: Option<bool>,
 }
 
 /// The clearest air `turbidity` takes.
@@ -163,6 +173,7 @@ impl Default for Environment {
             ground_albedo: None,
             turbidity: None,
             leaf_fraction: None,
+            ambient_occlusion: None,
         }
     }
 }

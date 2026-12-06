@@ -180,12 +180,16 @@ pub const PICTURE_MAX_WIDTH: u32 = 3840;
 pub const PICTURE_MAX_HEIGHT: u32 = 2160;
 
 /// The effects of live frames ([`WorldRenderer::set_quality`]): the renderer's presets of
-/// shadows, ambient occlusion, anti-aliasing and render scale. Pictures are always drawn at the
-/// highest, with a shadow filter of their own when the request names one
+/// shadows, ambient occlusion, anti-aliasing and render scale. Ambient occlusion follows the
+/// quality: none at [`Quality::Low`], 8 taps at half the resolution at [`Quality::Medium`] and
+/// 16 with contact shadows at [`Quality::High`], unless the world's
+/// [`gamecraft_world::Environment::ambient_occlusion`] says otherwise. Pictures are always drawn
+/// at the highest, with a shadow filter of their own when the request names one
 /// ([`PictureRequest::shadow_filter`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Quality {
-    /// For slow or integrated GPUs: fewer effects, a lower render scale, 4-tap sun shadows.
+    /// For slow or integrated GPUs: fewer effects, no ambient occlusion, a lower render scale,
+    /// 4-tap sun shadows.
     Low,
     /// The default: ambient occlusion, bloom, three quarters of the size upscaled, 4-tap sun
     /// shadows.

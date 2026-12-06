@@ -1,5 +1,6 @@
 //! Unit tests of the crate, one file per area.
 
+mod ambient_occlusion;
 mod attachments;
 mod audio;
 mod bake;
