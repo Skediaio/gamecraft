@@ -6827,6 +6827,149 @@ fn the_quick_save_keys_restore_the_saved_tick_and_hash() {
     );
 }
 
+/// With quick saves kept, as the app keeps them, F5 writes `quick-save.json` in the save root
+/// and F9 reads it from there: the file `sim.saves` lists and `sim.load` with a path loads,
+/// so the command line and an agent find the person's quick save. Without one the window says
+/// so in its own words.
+#[test]
+fn a_kept_quick_save_is_a_file_in_the_save_root() {
+    let data =
+        std::env::temp_dir().join(format!("gamecraft-window-kept-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let mut game = Game::new(example_world());
+    game.persist_quick_saves();
+    game.host_mut().set_data_dir(data.clone());
+    game.input(Input::KeyW, true);
+    for _ in 0..4 {
+        assert_eq!(game.frame(DT), 1);
+    }
+
+    // Nothing kept yet: F9 changes nothing and the notice says why.
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    assert_eq!(game.session().live().unwrap().tick(), 4);
+    let notice = |game: &mut Game, text: &str| {
+        game.hud_frame().is_some_and(|frame| {
+            frame
+                .shown
+                .iter()
+                .any(|widget| widget.drawn && widget.text.as_deref() == Some(text))
+        })
+    };
+    game.frame(DT);
+    assert!(
+        notice(&mut game, "Quick load failed"),
+        "no quick save yet: the notice says it"
+    );
+
+    let saved = game.session().live().unwrap().state_hash();
+    let saved_tick = game.session().live().unwrap().tick();
+    game.input(Input::F5, true);
+    game.input(Input::F5, false);
+    let root = game.host().save_root().unwrap();
+    assert_eq!(
+        root,
+        gamecraft_automation::saves::user_root(&data, &game.host().save_key())
+    );
+    assert!(root.join("quick-save.json").is_file(), "{}", root.display());
+    game.input(Input::KeyW, false);
+    for _ in 0..3 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    assert_eq!(
+        game.session().live().unwrap().tick(),
+        saved_tick + 3,
+        "play went on past the save"
+    );
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    let sim = game.session().live().unwrap();
+    assert_eq!(sim.tick(), saved_tick);
+    assert_eq!(sim.state_hash(), saved);
+
+    // The same file to the host: listed, and loaded by its path.
+    let listed = game.host_mut().execute("sim.saves", &json!({})).unwrap();
+    assert_eq!(listed["saves"][0]["path"], "quick-save.json", "{listed}");
+    for _ in 0..2 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    let loaded = game
+        .host_mut()
+        .execute("sim.load", &json!({"path": "quick-save.json"}))
+        .unwrap();
+    assert_eq!(loaded["tick"], saved_tick);
+    assert_eq!(game.session().live().unwrap().state_hash(), saved);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A game from a bundle keeps its saves under the user's data folder by its root pack's id
+/// (a project) or by the game's name and its world file (a file), never in the bundle: an
+/// AppImage is mounted read-only, at another path at every start.
+#[test]
+fn a_bundled_game_saves_under_the_user_s_data_folder() {
+    let project = cell_project("bundle-saves", false);
+    let tmp = project.parent().unwrap().to_path_buf();
+    let marker = tmp.join(crate::bundled::MARKER);
+    std::fs::write(
+        &marker,
+        r#"{"gamecraft_game": 1, "name": "Town", "project": "town"}"#,
+    )
+    .unwrap();
+    let game_doc = crate::bundled::Game::parse(
+        &std::fs::read_to_string(&marker).unwrap(),
+        "game.gamecraft.json",
+    )
+    .unwrap();
+    let game = Game::from_bundle(&marker, &game_doc, &play()).unwrap();
+    assert!(game.session().is_playing());
+    let root = game.host().save_root().unwrap();
+    assert!(
+        root.ends_with("gamecraft/saves/games/town/main"),
+        "{}",
+        root.display()
+    );
+    assert!(
+        !root.starts_with(&tmp),
+        "not in the bundle: {}",
+        root.display()
+    );
+
+    // A world file's bundle: by the game's name and the file's.
+    let mut writer = gamecraft_automation::Host::new(
+        gamecraft_engine::example_world(),
+        gamecraft_automation::Access {
+            write_root: Some(tmp.clone()),
+            ..Default::default()
+        },
+    );
+    writer
+        .execute("file.save", &json!({"path": "town.gamecraft"}))
+        .unwrap();
+    assert!(tmp.join("town.gamecraft").is_file());
+    let marker = tmp.join("file.gamecraft.json");
+    std::fs::write(
+        &marker,
+        r#"{"gamecraft_game": 1, "name": "Town", "file": "town.gamecraft"}"#,
+    )
+    .unwrap();
+    let game_doc = crate::bundled::Game::parse(
+        &std::fs::read_to_string(&marker).unwrap(),
+        "file.gamecraft.json",
+    )
+    .unwrap();
+    let game = Game::from_bundle(&marker, &game_doc, &play()).unwrap();
+    let root = game.host().save_root().unwrap();
+    assert!(
+        root.ends_with(format!(
+            "gamecraft/saves/games/{}/town",
+            gamecraft_automation::save_key(&["game", "Town"])
+        )),
+        "{}",
+        root.display()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn a_control_load_rebuilds_the_windows_presentation() {
     let mut game = Game::new(example_world());

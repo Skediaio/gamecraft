@@ -98,7 +98,7 @@ storage. The default map:
 | `toggle_view` | F1, select | first or third person (nothing where the world forbids the third person) |
 | `interact` | E, west button | interact (`sim.input`'s `interact`) |
 | `pause` | P, start | pause |
-| `quick_save` | F5 | save the running game for the open world |
+| `quick_save` | F5 | save the running game for the open world to `quick-save.json` in its save root (the project's `saves/<world>/`, else the user's data folder; `sim.saves` lists it) |
 | `quick_load` | F9 | load the running game from that save |
 | `restart` | F6 | restart the simulation from the document, in the starting view again |
 | `release` | Esc | release the pointer |

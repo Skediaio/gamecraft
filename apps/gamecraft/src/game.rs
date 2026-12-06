@@ -748,8 +748,9 @@ impl Game {
 
     /// The game a bundle names ([`crate::bundled::Game`]), read from the marker at `marker`:
     /// its project opened with the world it names, or its world file opened as `file.open`
-    /// does; the window is titled with the game's name. Natively, as an export's AppImage or
-    /// zip starts it (`docs/releasing.md`, *Exporting a game*).
+    /// does; the window is titled with the game's name, and its saves lie under the user's data
+    /// folder, not in the bundle ([`Self::exported_save_root`]). Natively, as an export's
+    /// AppImage or zip starts it (`docs/releasing.md`, *Exporting a game*).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_bundle(
         marker: &std::path::Path,
@@ -783,7 +784,38 @@ impl Game {
                 ));
             }
         };
-        opened.map(|opened| opened.titled(game.name.clone()))
+        opened.map(|mut opened| {
+            if let Some(root) = Self::exported_save_root(opened.host(), game) {
+                opened.host_mut().set_save_root(Some(root));
+            }
+            opened.titled(game.name.clone())
+        })
+    }
+
+    /// The save root of an exported game: under the user's data folder, never in its bundle
+    /// (an AppImage is mounted read-only, and at another path at every start, so the bundle's
+    /// own path is no identity): a project's by its root pack's id and its world, a world
+    /// file's by the game's name and the file's. `None` without a known data folder: then the
+    /// rule of what is open holds.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn exported_save_root(
+        host: &gamecraft_automation::Host,
+        game: &crate::bundled::Game,
+    ) -> Option<std::path::PathBuf> {
+        use gamecraft_automation::saves::{game_root, key};
+        let data = gamecraft_automation::data_dir()?;
+        if let Some((project, _)) = host.project() {
+            return Some(game_root(&data, project.root(), project.world()));
+        }
+        let world = game
+            .file
+            .as_deref()
+            .and_then(|file| std::path::Path::new(file).file_stem())
+            .map_or_else(
+                || "world".to_owned(),
+                |stem| stem.to_string_lossy().into_owned(),
+            );
+        Some(game_root(&data, &key(&["game", &game.name]), &world))
     }
 
     /// Gives the game its sound: the samples of the pack in `dir` (its `pack.json`, when it

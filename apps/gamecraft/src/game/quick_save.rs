@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 const NOTICE_SECONDS: f64 = 3.0;
 
-/// The saved checkpoint and the line the window shows about the last operation.
+/// The quick save and the line the window shows about the last operation.
 #[derive(Default)]
 pub(super) struct QuickSave {
     persistent: bool,
@@ -19,14 +19,41 @@ struct Notice {
     first_frame_s: Option<f64>,
 }
 
+/// Where a quick save lies: a file `quick-save.json` in the save root (kept when the window
+/// closes: the root of every `sim.save` with a path, so the command line and an agent find
+/// the person's quick save too; in the browser local storage, which has no files), or a slot
+/// of this session only (a game made headless for a test).
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Kept,
+    Session,
+}
+
+/// The tick a save's answer names.
+fn tick_of(answer: Value) -> Result<u64, String> {
+    answer
+        .get("tick")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "the save does not say its tick".to_owned())
+}
+
 impl Game {
     /// Keep quick saves when the window closes. Headless games use a session-local slot.
     pub(crate) fn persist_quick_saves(&mut self) {
         self.quick_save.persistent = true;
     }
 
+    fn slot(&self) -> Slot {
+        if self.quick_save.persistent {
+            Slot::Kept
+        } else {
+            Slot::Session
+        }
+    }
+
     /// The project id and world id when known, the source path/URL for a loose world, or
-    /// the document's name and seed in a session without a source.
+    /// the document's name and seed in a session without a source: the browser's key for
+    /// its local storage, and the session slot's.
     fn save_key(&self) -> String {
         let mut key = StateHasher::new();
         if let Some((project, _)) = self.host.project() {
@@ -51,40 +78,87 @@ impl Game {
     }
 
     pub(super) fn quick_save(&mut self) {
-        let result = self.host.execute("sim.save", &json!({})).and_then(|save| {
-            let tick = self.session().live().map_or(0, gamecraft_sim::Sim::tick);
-            let key = self.save_key();
-            if self.quick_save.persistent {
-                store(&key, &save)?;
-            } else {
+        let result = match self.slot() {
+            Slot::Kept => self.keep_quick_save(),
+            Slot::Session => self.host.execute("sim.save", &json!({})).map(|save| {
+                let tick = self.session().live().map_or(0, gamecraft_sim::Sim::tick);
+                let key = self.save_key();
                 self.quick_save.memory = Some((key, save));
-            }
-            Ok(tick)
-        });
+                tick
+            }),
+        };
         self.quick_notice(result, "Saved", "Quick save failed");
     }
 
+    /// `sim.save` into the quick save's file, or the browser's storage.
+    fn keep_quick_save(&mut self) -> Result<u64, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.host
+                .execute(
+                    "sim.save",
+                    &json!({"path": gamecraft_automation::QUICK_SAVE, "overwrite": true}),
+                )
+                .and_then(tick_of)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.host.execute("sim.save", &json!({})).and_then(|save| {
+                store(&self.save_key(), &save)?;
+                tick_of(save)
+            })
+        }
+    }
+
     pub(super) fn quick_load(&mut self) {
-        let key = self.save_key();
-        let save = if self.quick_save.persistent {
-            read(&key)
-        } else {
-            self.quick_save
+        let result = match self.slot() {
+            Slot::Kept => self.load_quick_save(),
+            Slot::Session => self
+                .quick_save
                 .memory
                 .as_ref()
-                .filter(|(id, _)| id == &key)
+                .filter(|(id, _)| id == &self.save_key())
                 .map(|(_, save)| save.clone())
-                .ok_or_else(|| "No quick save for this world".into())
+                .ok_or_else(|| "No quick save for this world".to_owned())
+                .and_then(|save| self.load_checkpoint(json!({"save": save}))),
         };
-        let result = save.and_then(|save| {
-            self.host.execute("sim.load", &json!({"save": save}))?;
-            self.present_loaded_game();
-            // Keep the saved input visible at the loaded tick. The next frame synchronizes
-            // physical controls so movement or a held button from the old run cannot stick.
-            self.sent = None;
-            Ok(self.session().live().map_or(0, gamecraft_sim::Sim::tick))
-        });
         self.quick_notice(result, "Loaded", "Quick load failed");
+    }
+
+    /// `sim.load` of the quick save's file, or of the browser's storage.
+    fn load_quick_save(&mut self) -> Result<u64, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Whether there is one, as an agent asks (`sim.saves`), for the window's own words.
+            let saves = self.host.execute("sim.saves", &json!({}))?;
+            let kept = saves
+                .get("saves")
+                .and_then(Value::as_array)
+                .is_some_and(|saves| {
+                    saves.iter().any(|save| {
+                        save.get("path").and_then(Value::as_str)
+                            == Some(gamecraft_automation::QUICK_SAVE)
+                    })
+                });
+            if !kept {
+                return Err("No quick save for this world".to_owned());
+            }
+            self.load_checkpoint(json!({"path": gamecraft_automation::QUICK_SAVE}))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            read(&self.save_key()).and_then(|save| self.load_checkpoint(json!({"save": save})))
+        }
+    }
+
+    /// `sim.load` of a checkpoint, then the window's presentation of the loaded game.
+    fn load_checkpoint(&mut self, params: Value) -> Result<u64, String> {
+        let tick = self.host.execute("sim.load", &params).and_then(tick_of)?;
+        self.present_loaded_game();
+        // Keep the saved input visible at the loaded tick. The next frame synchronizes
+        // physical controls so movement or a held button from the old run cannot stick.
+        self.sent = None;
+        Ok(tick)
     }
 
     pub(super) fn present_loaded_game(&mut self) {
@@ -126,34 +200,6 @@ impl Game {
         let first = *notice.first_frame_s.get_or_insert(self.clock_s);
         (self.clock_s - first < NOTICE_SECONDS).then_some(notice.line.as_str())
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn save_file(key: &str) -> Result<std::path::PathBuf, String> {
-    let dir = gamecraft_automation::config_dir().ok_or("no user configuration directory")?;
-    Ok(dir
-        .join("gamecraft")
-        .join("saves")
-        .join(format!("{key}.json")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn store(key: &str, save: &Value) -> Result<(), String> {
-    let path = save_file(key)?;
-    let dir = path
-        .parent()
-        .ok_or("the save path has no parent directory")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create the save directory: {e}"))?;
-    gamecraft_automation::write_save_json(&path, save, true)?;
-    Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn read(key: &str) -> Result<Value, String> {
-    gamecraft_automation::read_save_json(
-        &save_file(key)?,
-        gamecraft_automation::DEFAULT_MAX_WORLD_BYTES,
-    )
 }
 
 #[cfg(target_arch = "wasm32")]
