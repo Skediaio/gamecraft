@@ -299,7 +299,6 @@ fn rooms_behind_two_of_three_windows_are_plain_glows_until_the_renderer_draws_th
 }
 
 #[test]
-#[ignore = "BLOCKED 2026-12-05: the pinned VisionCraft (v0.2.6) offers no room behind a surface, so a glow with an `interior` is drawn as the plain glow (docs/decisions.md, A room behind a `glow`). Take the ignore off when the renderer draws the room: this is the picture's gate."]
 fn an_interior_window_shifts_with_the_view_and_a_plain_one_does_not() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
