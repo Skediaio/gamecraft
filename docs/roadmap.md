@@ -1841,7 +1841,11 @@ Later examples, each for what the first five do not test (the order follows the 
    see-saw island, and whoever tips it into the sea loses. Tests rollback over the engine's
    determinism, with physics.
 10. **Burrow Keeper**, a small colony sim: dig tunnels, give workers their jobs, last the
-    seasons. Tests many agents at once, long sessions, and saving and resuming.
+    seasons. Tests many agents at once, long sessions, and saving and resuming. **Done
+    2026-12-06** (`examples/burrow-keeper`): seen from above (an orthographic top-down camera);
+    the engine's `task` and `worker` components (`design/tasks.md`) carry the jobs and the
+    navigation follows the digging; 240 workers step 242 ticks a second in a debug build, and
+    20 000 ticks with a save and a load in between end on the same hash.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). What the examples
 still need beyond the milestones: 2D sprites and tile maps (drawn by VisionCraft),

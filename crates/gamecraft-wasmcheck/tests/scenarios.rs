@@ -71,6 +71,8 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "tumble-person",
             "stackfall-playthrough",
             "skyllop-playthrough",
+            "burrow-keeper-playthrough",
+            "burrow-keeper-lost",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -913,6 +915,39 @@ fn the_skyllop_playthrough_is_won() {
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective run");
     assert_eq!(won, "done");
+}
+
+/// The state hashes after the two Burrow Keeper plays, as the CLI test of the example pins
+/// them (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world.
+const BURROW_KEEPER_END_HASH: &str = "b5b98cfdeabbf066";
+const BURROW_KEEPER_LOST_HASH: &str = "30b32beefffbc56d";
+
+#[test]
+fn the_burrow_keeper_playthrough_is_won() {
+    let o = outcome("burrow-keeper-playthrough");
+    assert_eq!(o.hashes.len(), 160 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[160].0, "tick 9600");
+    assert_eq!(
+        o.hashes[160].1, BURROW_KEEPER_END_HASH,
+        "golden hash changed"
+    );
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective year");
+    assert_eq!(won, "done");
+}
+
+#[test]
+fn the_burrow_keeper_colony_left_alone_is_lost() {
+    let o = outcome("burrow-keeper-lost");
+    assert_eq!(o.hashes.len(), 165 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[165].0, "tick 9900");
+    assert_eq!(
+        o.hashes[165].1, BURROW_KEEPER_LOST_HASH,
+        "golden hash changed"
+    );
+    let (label, lost) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective year");
+    assert_eq!(lost, "failed");
 }
 
 #[test]

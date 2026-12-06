@@ -1,0 +1,105 @@
+{
+  "gamecraft_pack": 1,
+  "id": "burrow-keeper",
+  "name": "Burrow Keeper",
+  "version": "0.1.0",
+  "worlds": [
+    "hill"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/burrow-keeper.json"
+    ],
+    "default": "burrow-keeper"
+  },
+  "sounds": {
+    "events": {
+      "burrow.dug": {
+        "loudness_db": 88.0,
+        "layers": [
+          {
+            "name": "crunch",
+            "files": [
+              "assets/audio/dug.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              40,
+              60
+            ]
+          }
+        ]
+      },
+      "burrow.stored": {
+        "loudness_db": 78.0,
+        "layers": [
+          {
+            "name": "pop",
+            "files": [
+              "assets/audio/stored.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              40,
+              60
+            ]
+          }
+        ]
+      },
+      "burrow.starved": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "sink",
+            "files": [
+              "assets/audio/starved.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              40,
+              60
+            ]
+          }
+        ]
+      },
+      "burrow.won": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "jingle",
+            "files": [
+              "assets/audio/won.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              40,
+              60
+            ]
+          }
+        ]
+      },
+      "burrow.lost": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "womp",
+            "files": [
+              "assets/audio/lost.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              40,
+              60
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

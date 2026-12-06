@@ -55,15 +55,19 @@ STORE = (3, 4)
 WORKER_AT = [(-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7), (0.0, -1.4), (0.0, 1.4)]
 
 # The year and the work, as the README tells them: a day is 12 s, a season three days, the
-# year four; a worker eats a third of a root a day, tires after six works and rests 8 s.
+# year four; a root feeds two workers a day and every root the store lacks at a meal costs
+# a worker; a worker tires after six works and rests 8 s. The chamber alone (nine cells) grows
+# too little for six workers: a colony that does not digs starves; the ring round it dug, it
+# lives.
 DAY_TICKS = 720
 DAYS_PER_SEASON = 3
 SEASONS = 4
 TOTAL_DAYS = DAYS_PER_SEASON * SEASONS
-FOOD_START = 8
+FOOD_START = 4
+FED_BY_A_ROOT = 2
 WORKERS_LEAST = 4
 TIRED_MAX = 6
-SPROUT_PCT = 25
+SPROUT_PCT = 20
 SPROUT_TILLED_PCT = 50
 DIG_S = 4.0
 HAUL_S = 1.0
@@ -293,6 +297,7 @@ let cell = "s" + text(i) + "_" + text(j);
 if k == "dig" {
   emit("entity.remove", #{id: event.target});
   emit("var.set", #{name: cell, value: 1});
+  emit("sound.emit", #{entity: who, level_db: 88.0, event: "burrow.dug"});
 }
 if k == "farm" {
   emit("entity.set", #{id: event.target, visible: true});
@@ -310,6 +315,7 @@ if aj == 3 { jn = "farm"; }
 if aj == 4 { jn = "rest"; }
 if k == "deliver" {
   emit("var.set", #{name: "food", add: 1});
+  emit("sound.emit", #{entity: who, level_db: 78.0, event: "burrow.stored"});
   if whole(variable(wt)) >= $tired {
     emit("worker.set", #{entity: who, jobs: ["rest"]});
   } else {
@@ -327,48 +333,53 @@ if (k == "dig" || k == "farm") && whole(variable(wt)) + 1 >= $tired {
 
 
 def script_day():
-    """Every day: the colony eats (a root feeds three workers a day). A store that comes
-    short costs a worker, and the last one ends the game. The day after the last of the
-    winter is the year's end: won with four workers or more."""
+    """Every day: the colony eats (a root feeds two workers a day). Every root the store
+    lacks at the meal costs a worker; with the last one, or with fewer than four left, the
+    burrow is lost. The day after the last of the winter is the year's end: won."""
     return Rhai("""if variable("phase") == 1 {
   let day = whole(variable("day")) + 1;
   emit("var.set", #{name: "day", value: day});
   emit("var.set", #{name: "season", value: (day - 1) / $dps});
   let alive = whole(variable("alive"));
-  let food = whole(variable("food")) - (alive + 2) / 3;
+  let food = whole(variable("food")) - (alive + $fed - 1) / $fed;
   if food < 0 {
-    food = 0;
-    let killed = 0;
+    let short = -food;
+    let lost = 0;
     for k in 1..$workers1 {
-      if killed == 0 && variable("alive_" + text(k)) == 1 {
-        killed = k;
+      if short > 0 && variable("alive_" + text(k)) == 1 {
         emit("entity.remove", #{id: "Worker " + text(k)});
         emit("var.set", #{name: "alive_" + text(k), value: 0});
+        short = short - 1;
+        lost = lost + 1;
       }
     }
-    alive = alive - 1;
-    emit("message.show", #{text: #{key: "burrow.msg_starved"}, seconds: 4, role: "warning"});
+    food = 0;
+    alive = alive - lost;
+    if lost == 1 { emit("message.show", #{text: #{key: "burrow.msg_starved"}, seconds: 4, role: "warning"}); }
+    if lost > 1 { emit("message.show", #{text: #{key: "burrow.msg_starved_many"}, seconds: 4, role: "warning"}); }
+    emit("sound.emit", #{entity: "Store", level_db: 96.0, event: "burrow.starved"});
   }
   emit("var.set", #{name: "food", value: food});
   emit("var.set", #{name: "alive", value: alive});
   if alive <= 0 {
     emit("var.set", #{name: "over_reason", value: 1});
     emit("var.set", #{name: "phase", value: 2});
+  } else if alive < $least {
+    emit("var.set", #{name: "over_reason", value: 2});
+    emit("var.set", #{name: "phase", value: 2});
   } else if day >= $days {
-    if alive >= $least {
-      emit("var.set", #{name: "phase", value: 3});
-    } else {
-      emit("var.set", #{name: "over_reason", value: 2});
-      emit("var.set", #{name: "phase", value: 2});
-    }
+    emit("var.set", #{name: "phase", value: 3});
   }
-}""").substitute(dps=DAYS_PER_SEASON, workers1=WORKERS + 1, days=TOTAL_DAYS, least=WORKERS_LEAST)
+}""").substitute(dps=DAYS_PER_SEASON, workers1=WORKERS + 1, days=TOTAL_DAYS, least=WORKERS_LEAST,
+                 fed=FED_BY_A_ROOT)
 
 
 def script_sprout():
     """Every day: in spring, summer and autumn a root sprouts on open ground by a seeded
     cast of the day and the cell, twice as often on tilled ground; the first morning of the
-    winter the roots still standing wither."""
+    winter the roots still standing wither. The cast mixes the day, the cell and the seed
+    three times over (a prime modulus): one round kept the days too much alike, and the same
+    three cells of the chamber sprouted every day."""
     return Rhai("""if variable("phase") == 1 {
   let day = whole(variable("day"));
   let season = (day - 1) / $dps;
@@ -384,6 +395,8 @@ def script_sprout():
       if season < 3 && (s == 1 || s == 3) {
         let h = (day * 7919 + i * 131 + j * 389 + $seed) % 2147483647;
         h = (h * 48271) % 2147483647;
+        h = ((h ^ (h >> 15)) * 69621) % 2147483647;
+        h = ((h ^ (h >> 13)) * 48271) % 2147483647;
         let chance = $sprout;
         if s == 3 { chance = $tilled; }
         if h % 100 < chance {
@@ -431,8 +444,14 @@ def script_phase():
     return Rhai("""if variable("phase") == 1 {
   emit("message.show", #{text: #{key: "burrow.msg_go"}, seconds: 4, role: "objective"});
 }
-if variable("phase") == 2 { emit("objective.set", #{id: "year", status: "failed"}); }
-if variable("phase") == 3 { emit("objective.set", #{id: "year", status: "done"}); }""").substitute()
+if variable("phase") == 2 {
+  emit("objective.set", #{id: "year", status: "failed"});
+  emit("sound.emit", #{entity: "Store", level_db: 96.0, event: "burrow.lost"});
+}
+if variable("phase") == 3 {
+  emit("objective.set", #{id: "year", status: "done"});
+  emit("sound.emit", #{entity: "Store", level_db: 96.0, event: "burrow.won"});
+}""").substitute()
 
 
 def scripts():
@@ -476,6 +495,7 @@ def world_commands():
     out.append(step("terrain.set", kind="flat", size_m=64, cell_m=2))
     out.append(step("environment.set", time_of_day_h=12.5, day_of_year=172, cloud_cover=0.25,
                     wind_speed_mps=1.0))
+    out.append(step("sound.set", enabled=True))
     # From above, the whole hill and the meadow round it.
     out.append(step("entity.add", name="Hill", position=[0.0, 0.0, 0.0]))
     out.append(step("camera.set", mode="top_down", target="Hill", projection="orthographic",
@@ -661,6 +681,12 @@ def var_eq(name, value):
     return {"var": name, "op": "==", "value": value}
 
 
+def sound_event(loudness_db, name, file):
+    """A sound the pack's scripts start at a thing (`sound.emit`), heard over the hill."""
+    return {"loudness_db": loudness_db,
+            "layers": [{"name": name, "files": [file], "distance_m": [0, 0, 40, 60]}]}
+
+
 def project_files():
     files = {}
     files["pack.json"] = {
@@ -671,6 +697,15 @@ def project_files():
         "worlds": ["hill"],
         "license": "MIT",
         "hud": {"profiles": [f"hud/{ID}.json"], "default": ID},
+        # What is heard (`tools/make_sounds.py` writes the files): a block dug out, a root
+        # brought in, a meal the store came up short of, the year won, the burrow lost.
+        "sounds": {"events": {
+            "burrow.dug": sound_event(88.0, "crunch", "assets/audio/dug.wav"),
+            "burrow.stored": sound_event(78.0, "pop", "assets/audio/stored.wav"),
+            "burrow.starved": sound_event(96.0, "sink", "assets/audio/starved.wav"),
+            "burrow.won": sound_event(96.0, "jingle", "assets/audio/won.wav"),
+            "burrow.lost": sound_event(96.0, "womp", "assets/audio/lost.wav"),
+        }},
     }
     # The keys: the pack's own actions over the grid, and the engine's own actions unbound
     # (a keeper walks nowhere): the pause menu lists the pack's (`bound_only`).
@@ -857,14 +892,14 @@ def project_files():
         "burrow.rules2": "Roots sprout on dug ground in spring, summer and autumn; haulers bring them to the store.",
         "burrow.rules3": "Mark earth next to your tunnels to dig it out: more ground, more roots.",
         "burrow.rules4": "Mark open ground to till it: twice the roots there.",
-        "burrow.rules5": "A root feeds three workers a day. An empty store costs a worker.",
-        "burrow.rules6": "Last four seasons with four workers or more. Nothing grows in winter.",
+        "burrow.rules5": "A root feeds two workers a day. Each root the store lacks at a meal costs a worker.",
+        "burrow.rules6": "Last four seasons. Below four workers the burrow is lost. Nothing grows in winter.",
         "burrow.again": "Play again",
         "burrow.won": "The year is over",
         "burrow.won_score": "The colony lasted: {workers} workers and {food} roots left",
         "burrow.over": "The burrow is lost",
         "burrow.over_starved": "The last worker starved",
-        "burrow.over_few": "The year ended with fewer than four workers",
+        "burrow.over_few": "Fewer than four workers were left: the burrow is lost",
         "burrow.hud_day": "Day {value} of 12",
         "burrow.season0": "Spring",
         "burrow.season1": "Summer",
@@ -878,10 +913,11 @@ def project_files():
         "burrow.job3": "tills ground",
         "burrow.job4": "rests",
         "burrow.hud_tired": "tired {value} of 6",
-        "burrow.hud_hint": "Arrows: cursor · Space: dig or till · 1–4: job · Tab: next worker",
+        "burrow.hud_hint": "WASD: cursor · Space: dig or till · 1–4: job · Tab: next worker",
         "burrow.msg_go": "Mark earth next to the chamber. Your workers gather roots by themselves.",
         "burrow.msg_closed": "Dig next to an open cell",
-        "burrow.msg_starved": "The store is empty: a worker starved",
+        "burrow.msg_starved": "The store came up short: a worker starved",
+        "burrow.msg_starved_many": "The store came up short: workers starved",
     }
     nl = {
         "_lang": "nl-BE",
@@ -890,14 +926,14 @@ def project_files():
         "burrow.rules2": "Wortels groeien op uitgegraven grond in lente, zomer en herfst; halers brengen ze naar het depot.",
         "burrow.rules3": "Markeer aarde naast je gangen om uit te graven: meer grond, meer wortels.",
         "burrow.rules4": "Markeer open grond om om te spitten: daar tweemaal zoveel wortels.",
-        "burrow.rules5": "Een wortel voedt drie werkers per dag. Een leeg depot kost een werker.",
-        "burrow.rules6": "Overleef vier seizoenen met vier werkers of meer. In de winter groeit niets.",
+        "burrow.rules5": "Een wortel voedt twee werkers per dag. Elke wortel die het depot tekortkomt bij een maaltijd kost een werker.",
+        "burrow.rules6": "Overleef vier seizoenen. Minder dan vier werkers: de burcht is verloren. In de winter groeit niets.",
         "burrow.again": "Opnieuw spelen",
         "burrow.won": "Het jaar is om",
         "burrow.won_score": "De kolonie heeft het gered: {workers} werkers en {food} wortels over",
         "burrow.over": "De burcht is verloren",
         "burrow.over_starved": "De laatste werker is verhongerd",
-        "burrow.over_few": "Het jaar eindigde met minder dan vier werkers",
+        "burrow.over_few": "Minder dan vier werkers over: de burcht is verloren",
         "burrow.hud_day": "Dag {value} van 12",
         "burrow.season0": "Lente",
         "burrow.season1": "Zomer",
@@ -911,10 +947,11 @@ def project_files():
         "burrow.job3": "spit grond om",
         "burrow.job4": "rust",
         "burrow.hud_tired": "moe {value} van 6",
-        "burrow.hud_hint": "Pijltjes: cursor · Spatie: graven of spitten · 1–4: job · Tab: volgende werker",
+        "burrow.hud_hint": "WASD: cursor · Spatie: graven of spitten · 1–4: job · Tab: volgende werker",
         "burrow.msg_go": "Markeer aarde naast de kamer. Je werkers halen wortels vanzelf.",
         "burrow.msg_closed": "Graaf naast een open cel",
-        "burrow.msg_starved": "Het depot is leeg: een werker is verhongerd",
+        "burrow.msg_starved": "Het depot kwam tekort: een werker is verhongerd",
+        "burrow.msg_starved_many": "Het depot kwam tekort: werkers zijn verhongerd",
     }
     files["lang/en.json"] = {"gamecraft_lang": 1, "lang": en.pop("_lang"), "messages": en}
     files["lang/nl-BE.json"] = {"gamecraft_lang": 1, "lang": nl.pop("_lang"), "messages": nl}

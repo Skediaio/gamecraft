@@ -76,6 +76,16 @@ const SKYLLOP_WORLD: &str = include_str!("../../../examples/skyllop/world.gamecr
 const SKYLLOP_PLAYTHROUGH: &str = include_str!("../../../examples/skyllop/playthrough.json");
 /// Skyllop is played to 35 s, as its CLI test does (its playthrough wins at 34.4 s).
 const SKYLLOP_END_S: u64 = 35;
+/// The Burrow Keeper example, as committed, and its two plays: the keeper's keys dig out the
+/// ring round the chamber while the workers gather and a farmer tills (won at the end of the
+/// winter), and a colony left alone (lost: fewer than four workers left at five days).
+const BURROW_KEEPER_WORLD: &str = include_str!("../../../examples/burrow-keeper/world.gamecraft");
+const BURROW_KEEPER_PLAYTHROUGH: &str =
+    include_str!("../../../examples/burrow-keeper/playthrough.json");
+const BURROW_KEEPER_LOST: &str = include_str!("../../../examples/burrow-keeper/lose.json");
+/// Both are played on to 160 s and 165 s, as the CLI test of the example does.
+const BURROW_KEEPER_END_S: u64 = 160;
+const BURROW_KEEPER_LOST_END_S: u64 = 165;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -343,6 +353,28 @@ pub fn skyllop(hashes: &mut Hashes) -> Result<(), String> {
         SKYLLOP_PLAYTHROUGH,
         SKYLLOP_END_S,
         "run",
+    )
+}
+
+/// Burrow Keeper won with the keys: two diggers, three haulers, a farmer, a year.
+pub fn burrow_keeper(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        BURROW_KEEPER_WORLD,
+        BURROW_KEEPER_PLAYTHROUGH,
+        BURROW_KEEPER_END_S,
+        "year",
+    )
+}
+
+/// Burrow Keeper lost: the colony left alone starves down to three workers.
+pub fn burrow_keeper_lost(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        BURROW_KEEPER_WORLD,
+        BURROW_KEEPER_LOST,
+        BURROW_KEEPER_LOST_END_S,
+        "year",
     )
 }
 
