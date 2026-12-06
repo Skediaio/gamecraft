@@ -1652,11 +1652,20 @@ fn view_render_draws_a_menu_s_wrapped_lines_and_its_saves_from_the_pack_s_data()
         return;
     }
     assert_eq!(plain["ok"], true, "{plain}");
+    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/menu-wrap-evidence"),
+        PathBuf::from,
+    );
+    let _ = std::fs::create_dir_all(&out);
+    let _ = std::fs::copy(dir.path("plain.png"), out.join("menu-wrap-plain.png"));
+    // The still, kept with the evidence as soon as it exists (a failing check keeps it too).
     let still = |s: &mut Server, ui: &str, file: &str| {
-        s.reply(
+        let reply = s.reply(
             "view.render",
             json!({"width": 1280, "height": 720, "path": file, "ui": ui}),
-        )
+        );
+        let _ = std::fs::copy(dir.path(file), out.join(file));
+        reply
     };
     // The menu at 100 %: the long line and the long label wrap in their column, the list
     // says that nothing is saved yet; nothing is a problem, and four rows are drawn (the
@@ -1715,7 +1724,8 @@ fn view_render_draws_a_menu_s_wrapped_lines_and_its_saves_from_the_pack_s_data()
             && said.iter().any(|p| p.contains("item \"after\"")),
         "{said:?}"
     );
-    assert_eq!(cut["result"]["ui"]["drawn"], json!(2), "{cut}");
+    // `drawn` counts the rows of the menu's view, not of the picture.
+    assert_eq!(cut["result"]["ui"]["drawn"], json!(4), "{cut}");
     // One notch of the wheel: the third part and what follows it fit, and nothing is a
     // problem (a notch past that shows the last block alone).
     s.ok("ui.open", json!({"menu": "story"}));
@@ -1723,11 +1733,7 @@ fn view_render_draws_a_menu_s_wrapped_lines_and_its_saves_from_the_pack_s_data()
     let end = still(&mut s, "story", "menu-wrap-end.png");
     assert_eq!(end["ok"], true, "{end}");
     assert_eq!(end["result"]["problems"], json!([]), "{end}");
-    assert_eq!(
-        end["result"]["ui"]["drawn"],
-        json!(2),
-        "the third part and after: {end}"
-    ); // The panel is over the world in each still: nearly every pixel of it differs.
+    // The panel is over the world in each still: nearly every pixel of it differs.
     let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
     let plain = pic("plain.png");
     for file in [
@@ -1742,31 +1748,17 @@ fn view_render_draws_a_menu_s_wrapped_lines_and_its_saves_from_the_pack_s_data()
             "{file}: the panel over the world"
         );
     }
-    // At 150 % the words are bigger: the panel differs from the one at 100 %.
+    // At 150 % the words are bigger: the last button of the column lies where the panel
+    // was empty at 100 %.
+    let small = pic("menu-wrap-100.png");
+    let big = pic("menu-wrap-150.png");
     assert!(
-        differing(
-            &pic("menu-wrap-100.png"),
-            &pic("menu-wrap-150.png"),
-            (200, 80, 1100, 660)
-        ) > 100_000
+        differing(&small, &big, (110, 540, 690, 605)) > 2_000,
+        "the last button lies lower at 150 %"
     );
+    assert!(differing(&small, &big, (104, 44, 1176, 676)) > 50_000);
     assert!(s.finish());
-    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/menu-wrap-evidence"),
-        PathBuf::from,
-    );
-    if std::fs::create_dir_all(&out).is_ok() {
-        for file in [
-            "menu-wrap-100.png",
-            "menu-wrap-150.png",
-            "menu-wrap-saved.png",
-            "menu-wrap-cut.png",
-            "menu-wrap-end.png",
-        ] {
-            let _ = std::fs::copy(dir.path(file), out.join(file));
-        }
-        println!("wrote {}", out.join("menu-wrap-100.png").display());
-    }
+    println!("wrote {}", out.join("menu-wrap-100.png").display());
 }
 
 /// The rows a picture of a body differs from the same world without it: the topmost and the

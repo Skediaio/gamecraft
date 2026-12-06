@@ -1193,24 +1193,33 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         }
         // What a text item says when it does not fit the room it was reached with: the lines
         // it takes, what was left, and what to do (scroll when the scroll reaches what is
-        // below, shorten or widen when it does not).
-        let mut unfits = |it: &ItemBox, left: f32, reached: bool| {
+        // below, shorten or widen when it does not). Reached with nothing left, it is not
+        // drawn: said so.
+        let mut unfits = |it: &ItemBox, left: Option<f32>, reached: bool| {
             let lines = it.texts.first().map_or(1, |t| t.label_lines);
-            problems.push(format!(
-                "menu {}, screen {}, item {:?}: its {lines} wrapped lines take {:.0} px and \
-                 {:.0} px were left above the foot at text size {percent} %; the picture ends \
-                 the line with how many more there are; {}",
-                view.menu,
-                view.screen,
-                it.e.id,
-                it.fixed,
-                left.max(0.0),
-                if reached {
-                    "scroll for what is below, or shorten the line, or widen the column"
-                } else {
-                    "shorten the line, or widen the column"
-                }
-            ));
+            let advice = if reached {
+                "scroll for what is below, or shorten the line, or widen the column"
+            } else {
+                "shorten the line, or widen the column"
+            };
+            problems.push(match left {
+                Some(left) => format!(
+                    "menu {}, screen {}, item {:?}: its {lines} wrapped lines take {:.0} px and \
+                     {:.0} px were left above the foot at text size {percent} %; the picture \
+                     ends the line with how many more there are; {advice}",
+                    view.menu,
+                    view.screen,
+                    it.e.id,
+                    it.fixed,
+                    left.max(0.0),
+                ),
+                None => format!(
+                    "menu {}, screen {}, item {:?}: its {lines} wrapped lines take {:.0} px and \
+                     nothing was left above the foot at text size {percent} %; it is not \
+                     drawn; {advice}",
+                    view.menu, view.screen, it.e.id, it.fixed,
+                ),
+            });
         };
         // The item as it is drawn: its heading and its rows (a list's: those it keeps), or
         // nothing when it gave way.
@@ -1328,7 +1337,14 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                             if let Some(l) = left_of.get_mut(it.index) {
                                 *l = Some(foot_top - y);
                             }
-                            elements.extend(text_as_far_as_the_foot(it, &mut y));
+                            let as_far = text_as_far_as_the_foot(it, &mut y);
+                            if as_far.is_none() {
+                                // Not even its first line: nothing was left.
+                                if let Some(l) = left_of.get_mut(it.index) {
+                                    *l = None;
+                                }
+                            }
+                            elements.extend(as_far);
                         }
                         cut_at = Some(b);
                         break;
@@ -1355,21 +1371,17 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 }
             }
         }
-        // The text items not drawn, though their block is one the scroll reached: what was
-        // left above the foot when they were reached (what the scroll left out is no
-        // problem: not drawn, and nothing left to say).
-        let left = foot_top - y;
+        // The text items not drawn whole: the one cut at the foot, with what was left above
+        // it, and those after it in blocks the scroll reaches (up to the last block from
+        // which all the rest fit), not drawn at all. What the scroll leaves out above is no
+        // problem.
         for it in &items {
+            let block = block_of.get(it.index).copied().unwrap_or(0);
             if it.e.kind == ElementKind::Text
                 && !drawn.get(it.index).copied().unwrap_or(false)
-                && block_of.get(it.index).copied().unwrap_or(0) >= first
+                && block >= first
             {
-                let block = block_of.get(it.index).copied().unwrap_or(0);
-                unfits(
-                    it,
-                    left_of.get(it.index).copied().flatten().unwrap_or(left),
-                    cut_at.is_none() || block < end,
-                );
+                unfits(it, left_of.get(it.index).copied().flatten(), block <= end);
             }
         }
         // The block the one-by-one pass cut is taller than the room it was drawn in. What
@@ -1404,7 +1416,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 .iter()
                 .filter(says)
                 .collect();
-            let after: Vec<&ItemBox> = if cut == end {
+            let after: Vec<&ItemBox> = if cut >= end {
                 items
                     .get(starts.get(cut + 1).copied().unwrap_or(items.len())..)
                     .unwrap_or(&[])
@@ -3973,6 +3985,72 @@ mod tests {
         view.scroll = 99;
         let end = ids(&view);
         assert_eq!(end.last().unwrap(), "b39", "{end:?}");
+    }
+
+    #[test]
+    fn a_story_in_four_parts_is_cut_at_its_foot_and_what_is_below_is_named() {
+        // The picture test's story: two parts of eighteen lines, a third under a heading
+        // and a line after it, in one column at 1280 x 720 and 100 %. The first part is
+        // whole, the second is cut at the foot and says how many lines are left, and the
+        // two under their headings wait for the scroll, each named.
+        let part = "The night the beacon went dark, the whole valley changed: the river found \
+                   another bed, the road lost its stones, and the checkpoint at the old bridge \
+                   kept its light on for the ones still coming. ";
+        let text = |id: &str, heading: Option<&str>, words: String| Element {
+            heading: heading.map(str::to_string),
+            ..item(id, ElementKind::Text, &words)
+        };
+        let view = view_of(vec![vec![
+            text("part_one", None, part.repeat(9)),
+            text("part_two", None, part.repeat(9)),
+            text("part_three", Some("Part three"), part.repeat(3)),
+            text("after", Some("After"), "That was the story.".to_string()),
+        ]]);
+        let theme = Theme::new(Palette::Default, 1.0);
+        let placed = place(&view, [1280.0, 720.0], &theme, &measure());
+        let shown: Vec<(String, usize, String)> = placed
+            .elements
+            .iter()
+            .filter(|e| e.column.is_some())
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    e.rows.len(),
+                    e.rows.first().map_or_default(|r| r.text.label.clone()),
+                )
+            })
+            .collect();
+        let said: Vec<&String> = placed.problems.iter().collect();
+        assert_eq!(
+            said.iter()
+                .filter(|p| p.contains("item \"part_two\""))
+                .count(),
+            1,
+            "{shown:#?} {said:#?}"
+        );
+        assert!(
+            said.iter().any(|p| p.contains("item \"part_three\""))
+                && said.iter().any(|p| p.contains("item \"after\"")),
+            "{shown:#?} {said:#?}"
+        );
+        assert_eq!(shown.len(), 2, "{shown:#?}");
+        // The cut is made where the words are painted: the row is whole here, as high as
+        // what was left above the foot (the picture test reads its "+N more lines").
+        assert!(
+            shown[1].1 == 1 && placed.foot_top > 0.0,
+            "{shown:#?} {said:#?}"
+        );
+        // The two under their headings are reached by the scroll (the second block is the
+        // last from which all the rest fit), and said so.
+        assert!(
+            said.iter().any(|p| {
+                p.contains("item \"part_three\"")
+                    && p.contains("it is not drawn")
+                    && p.contains("scroll for what is below")
+            }),
+            "{said:#?}"
+        );
+        assert_eq!(placed.scroll_max, 2, "{said:#?}");
     }
 
     #[test]
