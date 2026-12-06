@@ -274,7 +274,9 @@ fn markings_are_drawn_on_their_roads_along_their_length_without_leaving_them() {
     // that the sky and the far terrain at the top of the picture are as they were.
     let top = |p: &Picture| {
         p.rgba
-            .chunks_exact((W * 4) as usize)
+            .as_chunks::<{ (W * 4) as usize }>()
+            .0
+            .iter()
             .take(H as usize / 4)
             .flatten()
             .copied()
