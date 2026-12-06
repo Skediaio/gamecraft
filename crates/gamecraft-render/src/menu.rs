@@ -1060,7 +1060,11 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         let first = if !over || view.scroll == 0 {
             0
         } else {
-            (view.scroll as usize).min(end)
+            let from = (view.scroll as usize).min(total.saturating_sub(1));
+            (from..total)
+                .chain((0..from).rev())
+                .find(|&b| fits_from(&items, b))
+                .unwrap_or(total.saturating_sub(1))
         };
         // How many blocks fit from the top: past that the scroll moves the column (its
         // last block is reached with one notch, whatever the scroll then is).
@@ -1368,17 +1372,38 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 );
             }
         }
-        // The block the one-by-one pass cut is taller than the column from where it was
-        // drawn: what it left below the foot no scroll reaches (a scroll on brings the next
-        // block to the top, and this one is gone whole), and when it is the last block the
-        // scroll reaches, nothing after it either. Said here for what has no sentence of its
-        // own (a text item has its lines').
+        // The block the one-by-one pass cut is taller than the room it was drawn in. What
+        // it shows when it is at the top of the column is all that is ever seen of it (a
+        // scroll on brings the next block to the top, and this one is gone whole), and when
+        // it is the last block the scroll reaches, nothing after it either. Said here for
+        // what has no sentence of its own (a text item has its lines').
         if let Some(cut) = cut_at {
             let is_drawn = |it: &ItemBox| drawn.get(it.index).copied().unwrap_or(false);
             let says =
                 |it: &&ItemBox| !it.dropped && !is_drawn(it) && it.e.kind != ElementKind::Text;
-            let in_block: Vec<&ItemBox> =
-                members(&items, &starts, cut).iter().filter(says).collect();
+            // The items of the block that fit when it is at the top, one by one.
+            let mut y = lists_top;
+            let mut seen = 0usize;
+            for (j, it) in members(&items, &starts, cut).iter().enumerate() {
+                if it.dropped {
+                    seen += 1;
+                    continue;
+                }
+                y += if j == 0 { 0.0 } else { it.gap };
+                let h = height_drawn(it);
+                if y + h <= foot_top + 0.01 {
+                    y += h;
+                    seen += 1;
+                } else {
+                    break;
+                }
+            }
+            let in_block: Vec<&ItemBox> = members(&items, &starts, cut)
+                .get(seen..)
+                .unwrap_or(&[])
+                .iter()
+                .filter(says)
+                .collect();
             let after: Vec<&ItemBox> = if cut == end {
                 items
                     .get(starts.get(cut + 1).copied().unwrap_or(items.len())..)
@@ -1401,9 +1426,9 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                     .take(8)
                     .collect();
                 problems.push(format!(
-                    "menu {}, screen {}, column {}: the block under {heading:?} is taller than the \
-                     column at text size {percent} %: {} item(s) of it are below the foot and \
-                     no scroll reaches them{} ({}); give the items below a heading each (a \
+                    "menu {}, screen {}, column {}: the block under {heading:?} is taller than \
+                     the column at text size {percent} %: {} item(s) of it are below the foot \
+                     and no scroll reaches them{} ({}); give the items below a heading each (a \
                      heading starts a block the wheel brings into view), or shorten what is \
                      above",
                     view.menu,
@@ -3406,7 +3431,18 @@ mod tests {
             ) && sentence.contains("shorten the word, or widen the column"),
             "{sentence}"
         );
-        assert_eq!(placed.problems.len(), 2, "{:?}", placed.problems);
+        // The button under the long line is never reached: said too, naming it (2026-12-06).
+        assert_eq!(placed.problems.len(), 3, "{:?}", placed.problems);
+        let sentence = placed
+            .problems
+            .iter()
+            .find(|p| p.contains("\"play\""))
+            .unwrap_or_else(|| panic!("{:?}", placed.problems));
+        assert!(
+            sentence.contains("no scroll reaches them")
+                && sentence.contains("give the items below a heading each"),
+            "{sentence}"
+        );
         // What is painted of the long line is its first lines, whole words, and no ellipsis.
         let texts = painted(&view, size, &theme);
         let shown = texts
@@ -3928,6 +3964,7 @@ mod tests {
                 .map(|e| e.id.clone())
                 .collect()
         };
+        view.scroll = 0;
         let top = ids(&view);
         assert_eq!(top.first().unwrap(), "b0");
         view.scroll = 3;

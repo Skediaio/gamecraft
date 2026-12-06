@@ -1798,6 +1798,11 @@ fn spec_keys(spec: &CommandSpec) -> Vec<&str> {
 }
 
 /// A [`Fields`] error without the `owner: ` in front (the caller puts the command id there).
+/// The engine's error without its owner ("sim.save: start playing before saving" becomes
+/// "start playing before saving"): for an engine error the command adds its own name in
+/// front again, and for a parameter's, whose owner is "parameter". Never for a sentence of
+/// the host's own that may hold a colon ("`slot` is \"../x\"; it is a slot's name: ..."): the
+/// part before the first ": " would be lost.
 pub(crate) fn strip_owner(message: String) -> String {
     match message.split_once(": ") {
         Some((_, rest)) => rest.to_string(),

@@ -3063,7 +3063,7 @@ mod tests {
         );
         // The engine's words, without the pack's: the slot, when it was written, or its tick.
         let text = json!({"id": "load", "screens": [{
-            "title": "Load", "columns": [{"items": [{"kind": "saves"}]}]
+            "title": "Load", "columns": [{"items": [{"kind": "saves", "id": "saves"}]}]
         }]});
         let menu = parse(text).unwrap();
         let view = menu.view(menu.screen(None).unwrap(), &v, None, &Words_);
@@ -3078,7 +3078,7 @@ mod tests {
             "id": "load",
             "screens": [{
                 "title": "Load",
-                "columns": [{"items": [{"kind": "saves", "max_rows": 1}]}]
+                "columns": [{"items": [{"kind": "saves", "id": "saves", "max_rows": 1}]}]
             }]
         }))
         .unwrap();
