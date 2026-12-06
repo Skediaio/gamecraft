@@ -103,9 +103,8 @@ fn launch(sim: &mut Sim, car: EntityId, speed_mps: f64) {
 /// The input of a car that neither accelerates nor brakes, steered by `steer`.
 fn coasting(steer: f64) -> VehicleInput {
     VehicleInput {
-        throttle: 0.0,
         steer,
-        brake: 0.0,
+        ..VehicleInput::ZERO
     }
 }
 

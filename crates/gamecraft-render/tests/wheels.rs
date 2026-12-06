@@ -754,7 +754,7 @@ fn a_car_on_tyres_is_drawn_where_the_wheel_model_has_its_wheels() {
         gamecraft_sim::VehicleInput {
             throttle: 0.4,
             steer: 0.5,
-            brake: 0.0,
+            ..gamecraft_sim::VehicleInput::ZERO
         },
     )
     .unwrap();

@@ -259,6 +259,7 @@ pub mod combat;
 pub mod cover;
 mod doors;
 pub mod drive;
+pub mod drivetrain;
 mod events;
 pub mod falls;
 mod incapacity;
@@ -315,9 +316,9 @@ pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    AntiRollSpec, Cast, Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link,
-    Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity,
-    WheelSpec, WheelState, meet, on_layers,
+    AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse, JointSpec,
+    JointState, Kind, Link, Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec,
+    VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
@@ -541,6 +542,8 @@ const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
 /// Marks the inputs of the vehicles in the state hash, written only where a vehicle was
 /// given one, so every other world hashes as it did.
 const HASH_MARK_VEHICLES: u64 = 0xFE11_1C1E_FE11_1C1E;
+/// The mark of the pedals and the buttons a vehicle's input gained with step 3.
+const HASH_MARK_VEHICLE_PEDALS: u64 = 0xFE11_1C1E_0000_0003;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 
@@ -720,6 +723,22 @@ pub struct Input {
     /// Of a seated driver: the share of the brakes' force, 0 to 1.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub brake: f64,
+    /// Of a seated driver: the handbrake, 0 to 1, as the vehicle's own input
+    /// ([`physics::VehicleInput`]) has it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub handbrake: f64,
+    /// Of a seated driver: the clutch pedal, 0 to 1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clutch: f64,
+    /// Of a seated driver: the gear up button; it shifts once, when it turns true.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub gear_up: bool,
+    /// Of a seated driver: the gear down button, to neutral and to reverse.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub gear_down: bool,
+    /// Of a seated driver: the differential lock button, a toggle on the press.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub diff_lock: bool,
 }
 
 /// Whether a number is 0: only another is written.
@@ -790,6 +809,11 @@ impl Default for Input {
             throttle: 0.0,
             steer: 0.0,
             brake: 0.0,
+            handbrake: 0.0,
+            clutch: 0.0,
+            gear_up: false,
+            gear_down: false,
+            diff_lock: false,
         }
     }
 }
@@ -6223,6 +6247,11 @@ impl Sim {
                 throttle: own.throttle + ask.throttle,
                 steer: own.steer + ask.steer,
                 brake: own.brake + ask.brake,
+                handbrake: (own.handbrake + ask.handbrake).clamp(0.0, 1.0),
+                clutch: (own.clutch + ask.clutch).clamp(0.0, 1.0),
+                gear_up: own.gear_up || ask.gear_up,
+                gear_down: own.gear_down || ask.gear_down,
+                diff_lock: own.diff_lock || ask.diff_lock,
             }
             .clamped();
         }
@@ -7030,6 +7059,21 @@ impl Sim {
                 hasher.write_f64(input.throttle);
                 hasher.write_f64(input.steer);
                 hasher.write_f64(input.brake);
+                // The rest only while any is asked, so an input of the first three hashes as
+                // before step 3.
+                if input.handbrake != 0.0
+                    || input.clutch != 0.0
+                    || input.gear_up
+                    || input.gear_down
+                    || input.diff_lock
+                {
+                    hasher.write_u64(HASH_MARK_VEHICLE_PEDALS);
+                    hasher.write_f64(input.handbrake);
+                    hasher.write_f64(input.clutch);
+                    hasher.write_bool(input.gear_up);
+                    hasher.write_bool(input.gear_down);
+                    hasher.write_bool(input.diff_lock);
+                }
             }
         }
         // Written only while anybody sits in a seat, so a world where nobody does hashes as
@@ -8373,6 +8417,14 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
         brake_force_n: vehicle.brake_force_n,
         rolling_resistance: vehicle.rolling_resistance,
         drag: vehicle.drag,
+        drivetrain: vehicle.drivetrain.as_ref().map(|given| DrivetrainSpec {
+            // The axles as resolved over the wheels: the block's own, or its driven wheels
+            // grouped by their place along the vehicle. The document was validated, so the
+            // grouping cannot fail here; an empty list is refused by the model's fence.
+            axles: given.axles_over(&vehicle.wheels).unwrap_or_default(),
+            given: given.clone(),
+        }),
+        brakes: vehicle.brakes.clone(),
     }
 }
 

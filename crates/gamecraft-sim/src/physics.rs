@@ -105,12 +105,16 @@ use rapier::pipeline::{PhysicsWorld, QueryFilter};
 use rapier3d_f64 as rapier;
 use serde::{Deserialize, Serialize};
 
+use crate::drivetrain::DrivetrainTick;
 use crate::vehicle_dynamics::{
     Chassis, ContactPlane, Dynamics, Landing, ModelError, TyreAsk, VehicleModel, WheelDynamic,
     WheelFrame, WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
 };
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
+
+/// The mark of what a vehicle's drivetrain keeps, in the state hash.
+const HASH_MARK_DRIVETRAIN: u64 = 0xD81E_7A11_D0A1_FF01;
 
 /// Solver substeps a tick: the library's default (four solver iterations, each integrating the
 /// positions once), as the physics spike ran them (`docs/design/physics.md`).
@@ -803,6 +807,24 @@ pub struct VehicleSpec {
     pub rolling_resistance: f64,
     /// The drag of the air, newtons per (m/s)^2 of speed.
     pub drag: f64,
+    /// The drivetrain behind the wheels with `drive` ([`crate::drivetrain`]), when the
+    /// component has a `drivetrain` block; then `engine_force_n` is not read. `None` as
+    /// before step 3: the engine is `engine_force_n`, a force at the driven wheels' contacts.
+    pub drivetrain: Option<DrivetrainSpec>,
+    /// The brakes as a torque on each wheel, when the component has a `brakes` block; then
+    /// `brake_force_n` is not read. `None`: the brake is `brake_force_n`, a force split
+    /// evenly over the wheels, as before.
+    pub brakes: Option<gamecraft_world::Brakes>,
+}
+
+/// The drivetrain as the simulation hands it over ([`VehicleSpec::drivetrain`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrivetrainSpec {
+    /// The component's block.
+    pub given: gamecraft_world::Drivetrain,
+    /// Its axles as resolved over the wheels: the block's own, or the driven wheels grouped
+    /// by their place along the vehicle.
+    pub axles: Vec<gamecraft_world::Axle>,
 }
 
 /// What a driver asks of a vehicle, until the record is replaced ([`crate::Sim`]'s
@@ -817,6 +839,37 @@ pub struct VehicleInput {
     pub steer: f64,
     /// 0 to 1: the share of the brakes' force.
     pub brake: f64,
+    /// 0 to 1: the handbrake, on the wheels the `brakes` block names; on a vehicle without
+    /// the block, on the wheels furthest back, by the force of the brakes. Default 0;
+    /// written only when on.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub handbrake: f64,
+    /// 0 to 1: the clutch pedal; 1 holds the clutch open. A vehicle without a `drivetrain`
+    /// block makes nothing of it. Default 0; written only when pressed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clutch: f64,
+    /// The gear up button of a manual gearbox (an automatic shifts by itself): it shifts
+    /// once, when it turns true. Default false.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub gear_up: bool,
+    /// The gear down button of a manual gearbox, to neutral and to reverse: once when it
+    /// turns true. Default false.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub gear_down: bool,
+    /// The differential lock button: it locks and unlocks every differential the `drivetrain`
+    /// block marks lockable, once when it turns true. Default false.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub diff_lock: bool,
+}
+
+/// Whether a number is 0: only another is written.
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// Whether a flag is off: only an on flag is written.
+fn is_off(flag: &bool) -> bool {
+    !*flag
 }
 
 impl VehicleInput {
@@ -825,6 +878,11 @@ impl VehicleInput {
         throttle: 0.0,
         steer: 0.0,
         brake: 0.0,
+        handbrake: 0.0,
+        clutch: 0.0,
+        gear_up: false,
+        gear_down: false,
+        diff_lock: false,
     };
 
     /// Whether anything is asked: a throttle or a brake (a steering angle alone moves
@@ -837,9 +895,34 @@ impl VehicleInput {
     /// is handed, even though the simulation refused the rest).
     pub fn clamped(self) -> VehicleInput {
         VehicleInput {
-            throttle: self.throttle.clamp(-1.0, 1.0),
-            steer: self.steer.clamp(-1.0, 1.0),
-            brake: self.brake.clamp(0.0, 1.0),
+            throttle: if self.throttle.is_finite() {
+                self.throttle.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            steer: if self.steer.is_finite() {
+                self.steer.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            brake: if self.brake.is_finite() {
+                self.brake.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            handbrake: if self.handbrake.is_finite() {
+                self.handbrake.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            clutch: if self.clutch.is_finite() {
+                self.clutch.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            gear_up: self.gear_up,
+            gear_down: self.gear_down,
+            diff_lock: self.diff_lock,
         }
     }
 }
@@ -939,6 +1022,41 @@ pub struct WheelState {
     /// The share of what the tyre asked in the last step that it kept: 1 when it holds,
     /// less when it slides.
     pub skid: f64,
+    /// The torque the drivetrain put on the wheel about its axle in the last step,
+    /// newton-metres, the mean over it; 0 for a wheel it does not drive and for a vehicle
+    /// without a `drivetrain` block.
+    pub drive_torque_nm: f64,
+    /// The torque the brakes put on the wheel about its axle in the last step when the
+    /// component has a `brakes` block, newton-metres: the service brake's share of `brake`
+    /// with the handbrake's; 0 without the block, as the brake is a force at the contact then.
+    pub brake_torque_nm: f64,
+}
+
+/// The drivetrain of a vehicle as the last step left it ([`VehicleState::drivetrain`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrivetrainStateRead {
+    /// How fast the engine turns, revolutions per minute, the mean over the last step.
+    pub engine_rpm: f64,
+    /// The torque it gave, newton-metres, the mean over the last step: the throttle's share
+    /// of its curve, less its braking at a closed throttle.
+    pub engine_torque_nm: f64,
+    /// The torque the clutch carried, newton-metres, the mean over the last step.
+    pub clutch_torque_nm: f64,
+    /// How far the clutch was engaged in the last step, 0 to 1.
+    pub clutch: f64,
+    /// Whether the clutch slipped in the last step.
+    pub clutch_slipping: bool,
+    /// The gear: -1 reverse, 0 neutral, 1 and up the forward gears.
+    pub gear: i8,
+    /// How many forward gears the gearbox has.
+    pub gears: u8,
+    /// Whether the gearbox shifts by itself.
+    pub automatic: bool,
+    /// The gear a shift under way goes to, and the ticks it still takes; `None` when none is.
+    pub shifting: Option<(i8, u32)>,
+    /// Whether each differential turns its two sides together now, the axles' in their order
+    /// and then the transfer case's: locked by its kind or by the driver.
+    pub locked: Vec<bool>,
 }
 
 /// A vehicle as the last step left it ([`Physics::vehicle`]).
@@ -965,6 +1083,9 @@ pub struct VehicleState {
     pub problem: Option<String>,
     /// Its wheels, in the order the document lists them.
     pub wheels: Vec<WheelState>,
+    /// Its drivetrain, when the component has a `drivetrain` block: the engine, the clutch
+    /// and the gear as the last step left them.
+    pub drivetrain: Option<DrivetrainStateRead>,
 }
 
 /// A vehicle of the physics world: the wheel model over the entity's body, with what it
@@ -1006,37 +1127,81 @@ struct Vehicle {
     previous: Option<[f64; 3]>,
     /// Why the wheels were not stepped in the last step.
     problem: Option<String>,
+    /// What the drivetrain did in the last step, when the vehicle has one.
+    drivetrain: Option<DrivetrainTick>,
 }
 
 impl Vehicle {
     /// Hands an input to the wheels: each steering wheel its share of the lock, each driven
-    /// wheel its share of the engine's force, each wheel its share of the brakes' force. The
-    /// tyre turns both into torques about the axle with its moment arm.
+    /// wheel its share of the engine's force and each wheel its share of the brakes' force,
+    /// as before step 3. With a `drivetrain` block the engine is no force at the contact any
+    /// more: the drivetrain gives each driven wheel its torque in the step. With a `brakes`
+    /// block the brake is a torque on each wheel, front to rear by the bias, and the
+    /// handbrake a torque on its wheels; without it the handbrake holds the wheels furthest
+    /// back with the force of the brakes. The tyre turns a force into a torque about the
+    /// axle with its moment arm.
     fn feed(&mut self, input: &VehicleInput) {
         let wheels = self.spec.wheels.len();
         let driven = self.spec.wheels.iter().filter(|wheel| wheel.drive).count();
         let share = |force: f64, over: usize| {
             if over == 0 { 0.0 } else { force / over as f64 }
         };
+        // Without a `brakes` block: the wheels furthest back, where a handbrake acts.
+        let back =
+            self.spec
+                .wheels
+                .iter()
+                .map(|wheel| wheel.position[2])
+                .fold(None::<f64>, |most, z| {
+                    Some(match most {
+                        Some(most) if most > z => most,
+                        _ => z,
+                    })
+                });
+        let rearmost = self
+            .spec
+            .wheels
+            .iter()
+            .filter(|wheel| back.is_some_and(|most| wheel.position[2] == most))
+            .count();
         let zipped = self
             .spec
             .wheels
             .iter()
+            .enumerate()
             .zip(self.steer.iter_mut())
             .zip(self.asked.iter_mut());
-        for ((spec, steer), asked) in zipped {
+        for (((index, spec), steer), asked) in zipped {
             *steer = if spec.steer {
                 input.steer * self.spec.max_steer
             } else {
                 0.0
             };
             asked.steer = *steer;
-            asked.drive_force_n = if spec.drive {
+            asked.drive_force_n = if spec.drive && self.spec.drivetrain.is_none() {
                 input.throttle * share(self.spec.engine_force_n, driven)
             } else {
                 0.0
             };
-            asked.brake_force_n = input.brake * share(self.spec.brake_force_n, wheels);
+            let handbrake = back.is_some_and(|most| spec.position[2] == most);
+            match &self.spec.brakes {
+                Some(brakes) => {
+                    asked.brake_force_n = 0.0;
+                    asked.brake_torque_nm = input.brake * brakes.torque_at(index, wheels);
+                    if brakes.handbrake_wheels.contains(&index) {
+                        asked.brake_torque_nm +=
+                            input.handbrake * brakes.handbrake_torque_nm_or_default();
+                    }
+                }
+                None => {
+                    asked.brake_torque_nm = 0.0;
+                    asked.brake_force_n = input.brake * share(self.spec.brake_force_n, wheels);
+                    if handbrake && rearmost > 0 {
+                        asked.brake_force_n +=
+                            input.handbrake * share(self.spec.brake_force_n, rearmost);
+                    }
+                }
+            }
         }
     }
 }
@@ -2381,11 +2546,19 @@ impl Physics {
                         .map(|(name, under)| (name.clone(), under.friction));
                 }
             }
-            let tick = match vehicle.model.step(
+            let drive = crate::drivetrain::Drive {
+                throttle: input.throttle,
+                clutch: input.clutch,
+                gear_up: input.gear_up,
+                gear_down: input.gear_down,
+                diff_lock: input.diff_lock,
+            };
+            let tick = match vehicle.model.step_driven(
                 &mut vehicle.state,
                 &stood,
                 &ground,
                 &vehicle.asked,
+                &drive,
                 gravity_xyz,
                 dt,
             ) {
@@ -2398,10 +2571,12 @@ impl Physics {
                     vehicle.frames = frames;
                     vehicle.planes = planes;
                     vehicle.ends = ends;
+                    vehicle.drivetrain = None;
                     continue;
                 }
             };
             vehicle.problem = None;
+            vehicle.drivetrain = tick.drivetrain.clone();
             // How far each wheel rolled: by its own spin, the mean over the tick.
             for i in 0..count {
                 let (Some(spin), Some(step), Some(wheel)) = (
@@ -3185,6 +3360,23 @@ impl Physics {
                     hasher.write_f64(wheel.slip_longitudinal);
                     hasher.write_f64(wheel.slip_lateral);
                 }
+                // What its drivetrain keeps, under a mark of its own, only while it has one:
+                // two runs that agree on the wheels must agree on the engine, the gear and
+                // the locks too, or they part at the next shift. A world without a drivetrain
+                // hashes as before.
+                if let Some(drivetrain) = &vehicle.state.drivetrain {
+                    hasher.write_u64(HASH_MARK_DRIVETRAIN);
+                    hasher.write_f64(drivetrain.engine_rad_s);
+                    hasher.write_u64(drivetrain.gear as u64);
+                    hasher.write_u32(drivetrain.shift_left);
+                    hasher.write_u64(drivetrain.shift_to as u64);
+                    for held in drivetrain.held {
+                        hasher.write_bool(held);
+                    }
+                    for lock in &drivetrain.locks {
+                        hasher.write_bool(*lock);
+                    }
+                }
             }
         }
     }
@@ -3467,7 +3659,10 @@ impl Physics {
                 chassis,
                 spec,
                 model,
-                state: Dynamics { wheels: Vec::new() },
+                state: Dynamics {
+                    wheels: Vec::new(),
+                    drivetrain: None,
+                },
                 ticks: vec![WheelTick::quiet(); count],
                 frames,
                 planes: vec![None; count],
@@ -3480,6 +3675,7 @@ impl Physics {
                 landing: Landing::NONE,
                 previous: None,
                 problem: None,
+                drivetrain: None,
             },
         );
         let Some(vehicle) = self.vehicles.get_mut(&id) else {
@@ -3487,7 +3683,16 @@ impl Physics {
         };
         vehicle.state = vehicle.model.new_state();
         if let Some((state, spin)) = kept {
+            // The drivetrain's state goes with the wheels' when the vehicle keeps its
+            // drivetrain; one that gained or lost the block starts over.
+            let drivetrain = match (&vehicle.state.drivetrain, &state.drivetrain) {
+                (Some(fresh), Some(kept)) if fresh.locks.len() == kept.locks.len() => {
+                    Some(kept.clone())
+                }
+                _ => vehicle.state.drivetrain.clone(),
+            };
             vehicle.state = state;
+            vehicle.state.drivetrain = drivetrain;
             vehicle.spin = spin;
         }
         Ok(true)
@@ -3626,9 +3831,32 @@ impl Physics {
                     rim_strikes: tick.rim_strikes,
                     on_rim: tick.on_rim,
                     skid: tick.skid,
+                    drive_torque_nm: tick.drive_torque_nm,
+                    brake_torque_nm: tick.brake_torque_nm,
                 }
             })
             .collect();
+        // The drivetrain: the engine, the clutch and the gear as the last step left them,
+        // with every differential's lock; nothing read before the first step but the state.
+        let drivetrain = vehicle.state.drivetrain.as_ref().map(|kept| {
+            let fresh = vehicle.drivetrain.as_ref();
+            let state = vehicle.model.drivetrain.as_ref();
+            let gear = kept.gear;
+            let forward = state.map_or(0, |model| model.forward_gears());
+            DrivetrainStateRead {
+                engine_rpm: fresh.map_or(kept.engine_rad_s, |read| read.engine_rad_s) * 60.0
+                    / core::f64::consts::TAU,
+                engine_torque_nm: fresh.map_or(0.0, |read| read.engine_torque_nm),
+                clutch_torque_nm: fresh.map_or(0.0, |read| read.clutch_torque_nm),
+                clutch: fresh.map_or(0.0, |read| read.engagement),
+                clutch_slipping: fresh.is_some_and(|read| read.slipping),
+                gear,
+                gears: u8::try_from(forward).unwrap_or(u8::MAX),
+                automatic: state.is_some_and(|model| model.is_automatic()),
+                shifting: (kept.shift_left > 0).then_some((kept.shift_to, kept.shift_left)),
+                locked: state.map_or_else(Vec::new, |model| model.locked_now(kept)),
+            }
+        });
         let state = VehicleState {
             id,
             speed_mps: speed,
@@ -3638,9 +3866,20 @@ impl Physics {
             casts: u32::try_from(vehicle.ticks.len()).unwrap_or(u32::MAX),
             problem: vehicle.problem.clone(),
             wheels,
+            drivetrain,
         };
         let finite = state.speed_mps.is_finite()
             && state.yaw_rate_dps.is_finite()
+            && state.drivetrain.as_ref().is_none_or(|drivetrain| {
+                [
+                    drivetrain.engine_rpm,
+                    drivetrain.engine_torque_nm,
+                    drivetrain.clutch_torque_nm,
+                    drivetrain.clutch,
+                ]
+                .into_iter()
+                .all(|v| v.is_finite())
+            })
             && state.wheels.iter().all(|wheel| {
                 [
                     wheel.suspension_m,
@@ -3666,6 +3905,8 @@ impl Physics {
                     wheel.tyre_pressure_kpa,
                     wheel.tyre_stiffness_n_per_m,
                     wheel.skid,
+                    wheel.drive_torque_nm,
+                    wheel.brake_torque_nm,
                 ]
                 .into_iter()
                 .chain(wheel.point)
@@ -4556,6 +4797,79 @@ fn check_vehicle(id: EntityId, spec: &VehicleSpec) -> Result<(), SimError> {
         VEHICLE_DRAG_MAX,
         "newtons per (m/s)^2",
     )?;
+    if let Some(brakes) = &spec.brakes {
+        check_brakes(id, brakes, spec.wheels.len())?;
+    }
+    Ok(())
+}
+
+/// The brakes of a vehicle as the simulation hands them over, checked again whatever the
+/// document says: a torque, a bias and wheels that are there.
+fn check_brakes(
+    id: EntityId,
+    brakes: &gamecraft_world::Brakes,
+    wheels: usize,
+) -> Result<(), SimError> {
+    use gamecraft_world::limits::{
+        BRAKE_BIAS_MAX, BRAKE_BIAS_MIN, BRAKE_TORQUE_MAX_NM, BRAKE_TORQUE_MIN_NM,
+    };
+    check_between(
+        id,
+        "brake torque of the vehicle of",
+        brakes.torque_nm_or_default(),
+        BRAKE_TORQUE_MIN_NM,
+        BRAKE_TORQUE_MAX_NM,
+        "newton-metres",
+    )?;
+    check_between(
+        id,
+        "brake bias of the vehicle of",
+        brakes.bias_or_default(),
+        BRAKE_BIAS_MIN,
+        BRAKE_BIAS_MAX,
+        "a share",
+    )?;
+    check_between(
+        id,
+        "handbrake torque of the vehicle of",
+        brakes.handbrake_torque_nm_or_default(),
+        0.0,
+        BRAKE_TORQUE_MAX_NM,
+        "newton-metres",
+    )?;
+    let front = brakes.front_wheels.len();
+    if front >= wheels {
+        return Err(SimError::BadInput(format!(
+            "the vehicle of entity {id} names {front} front wheels in its brakes and has \
+             {wheels} wheels"
+        )));
+    }
+    if front == 0 && (brakes.bias_or_default() - 0.5).abs() > 1.0e-9 {
+        return Err(SimError::BadInput(format!(
+            "the brakes of the vehicle of entity {id} split their torque {} to the front and \
+             name no front wheels: give front_wheels, or a bias of 0.5",
+            brakes.bias_or_default()
+        )));
+    }
+    for (named, wheels_at) in [
+        ("front", brakes.front_wheels.as_slice()),
+        ("handbrake", brakes.handbrake_wheels.as_slice()),
+    ] {
+        for (n, &wheel) in wheels_at.iter().enumerate() {
+            if wheel >= wheels {
+                return Err(SimError::BadInput(format!(
+                    "the {named} wheels of the brakes of the vehicle of entity {id} name wheel \
+                     {n} at place {wheel}, and the vehicle has {wheels} wheels"
+                )));
+            }
+            if wheels_at.iter().take(n).any(|other| *other == wheel) {
+                return Err(SimError::BadInput(format!(
+                    "the {named} wheels of the brakes of the vehicle of entity {id} name \
+                         wheel {wheel} twice"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -4601,6 +4915,8 @@ pub(crate) fn check_vehicle_input(
         ),
         ("steer", input.steer, -1.0, 1.0, "-1 (right) to 1 (left)"),
         ("brake", input.brake, 0.0, 1.0, "0 to 1"),
+        ("handbrake", input.handbrake, 0.0, 1.0, "0 to 1"),
+        ("clutch", input.clutch, 0.0, 1.0, "0 to 1"),
     ] {
         if !(value.is_finite() && value >= low && value <= high) {
             return Err(SimError::BadInput(format!(

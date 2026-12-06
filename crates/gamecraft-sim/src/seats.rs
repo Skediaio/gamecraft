@@ -26,6 +26,8 @@ const EXIT_SEARCH_STEP_M: f64 = 0.5;
 
 /// The seats in use in the state hash: written only while anybody sits in one.
 pub const HASH_MARK_SEATS: u64 = 0x5EA7_5EA7_0000_0001;
+/// The mark of the pedals and the buttons a seated driver's input gained with step 3.
+const HASH_MARK_SEATS_PEDALS: u64 = 0x5EA7_5EA7_0000_0003;
 
 /// A point of the vehicle's own frame, in the world at the entity's pose.
 pub(crate) fn in_world(entity: &Entity, local: [f64; 3]) -> [f64; 3] {
@@ -154,6 +156,11 @@ pub(crate) fn asked(input: &Input) -> VehicleInput {
         throttle: input.throttle,
         steer: input.steer,
         brake: input.brake,
+        handbrake: input.handbrake,
+        clutch: input.clutch,
+        gear_up: input.gear_up,
+        gear_down: input.gear_down,
+        diff_lock: input.diff_lock,
     }
 }
 
@@ -472,6 +479,11 @@ impl Sim {
             input.throttle = 0.0;
             input.steer = 0.0;
             input.brake = 0.0;
+            input.handbrake = 0.0;
+            input.clutch = 0.0;
+            input.gear_up = false;
+            input.gear_down = false;
+            input.diff_lock = false;
         }
         self.drives.remove(&who);
     }
@@ -577,8 +589,8 @@ impl Sim {
             .collect()
     }
 
-    /// What the drivers ask of their vehicles: each seated driver's `throttle`, `steer` and
-    /// `brake`, summed over the drivers of a vehicle and clamped, per vehicle in id order.
+    /// What the drivers ask of their vehicles: each seated driver's `throttle`, `steer`,
+    /// `brake`, the handbrake and the clutch pedal, and its buttons, summed over the drivers of a vehicle and clamped, per vehicle in id order.
     /// A driver that asks nothing is not in it.
     pub(crate) fn driver_inputs(&self) -> BTreeMap<EntityId, VehicleInput> {
         let mut out = BTreeMap::new();
@@ -602,6 +614,11 @@ impl Sim {
                         throttle: sum.throttle + ask.throttle,
                         steer: sum.steer + ask.steer,
                         brake: sum.brake + ask.brake,
+                        handbrake: (sum.handbrake + ask.handbrake).clamp(0.0, 1.0),
+                        clutch: (sum.clutch + ask.clutch).clamp(0.0, 1.0),
+                        gear_up: sum.gear_up || ask.gear_up,
+                        gear_down: sum.gear_down || ask.gear_down,
+                        diff_lock: sum.diff_lock || ask.diff_lock,
                     };
                 }
             }
@@ -615,7 +632,15 @@ impl Sim {
     /// Whether the input may carry `throttle`, `steer` and `brake`: only a character seated
     /// in a driver's seat may, each finite and within its range.
     pub(crate) fn check_seat_input(&self, id: EntityId, input: &Input) -> Result<(), SimError> {
-        if input.throttle == 0.0 && input.steer == 0.0 && input.brake == 0.0 {
+        if input.throttle == 0.0
+            && input.steer == 0.0
+            && input.brake == 0.0
+            && input.handbrake == 0.0
+            && input.clutch == 0.0
+            && !input.gear_up
+            && !input.gear_down
+            && !input.diff_lock
+        {
             return Ok(());
         }
         let seated = self.bodies.get(&id).and_then(|b| b.seated);
@@ -635,13 +660,17 @@ impl Sim {
                 None => "it sits in no seat".to_string(),
             };
             return Err(SimError::BadInput(format!(
-                "`throttle`, `steer` and `brake` drive a vehicle from a driver's seat; entity {id} takes none in its input: {where_}"
+                "the driving fields of the input (`throttle`, `steer`, `brake`, `handbrake`, \
+                 `clutch`, `gear_up`, `gear_down`, `diff_lock`) drive a vehicle from a driver's \
+                 seat; entity {id} takes none in its input: {where_}"
             )));
         }
         for (field, value, min, max) in [
             ("throttle", input.throttle, -1.0, 1.0),
             ("steer", input.steer, -1.0, 1.0),
             ("brake", input.brake, 0.0, 1.0),
+            ("handbrake", input.handbrake, 0.0, 1.0),
+            ("clutch", input.clutch, 0.0, 1.0),
         ] {
             if !value.is_finite() || value < min || value > max {
                 return Err(SimError::BadInput(format!(
@@ -674,6 +703,21 @@ impl Sim {
                     hasher.write_f64(input.throttle);
                     hasher.write_f64(input.steer);
                     hasher.write_f64(input.brake);
+                    // The rest only while any is asked, so a driver of the first three
+                    // hashes as before step 3.
+                    if input.handbrake != 0.0
+                        || input.clutch != 0.0
+                        || input.gear_up
+                        || input.gear_down
+                        || input.diff_lock
+                    {
+                        hasher.write_u64(HASH_MARK_SEATS_PEDALS);
+                        hasher.write_f64(input.handbrake);
+                        hasher.write_f64(input.clutch);
+                        hasher.write_bool(input.gear_up);
+                        hasher.write_bool(input.gear_down);
+                        hasher.write_bool(input.diff_lock);
+                    }
                 }
                 None => hasher.write_bool(false),
             }

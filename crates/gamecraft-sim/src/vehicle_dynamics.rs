@@ -37,6 +37,8 @@
 
 use std::fmt;
 
+use crate::drivetrain::Held as ClutchHeld;
+use crate::drivetrain::{Drive, DrivetrainModel, DrivetrainState, DrivetrainTick, WheelLoad};
 use crate::physics::{VehicleSpec, WheelSpec};
 use gamecraft_math::Portable;
 use gamecraft_world::limits::{
@@ -193,6 +195,9 @@ pub struct VehicleModel {
     pub wheels: Vec<WheelModel>,
     /// How many steps of the wheels run in each tick.
     pub substeps: u32,
+    /// Its drivetrain, resolved, when the component has a `drivetrain` block
+    /// ([`crate::drivetrain`]); `None` while the engine is a force at the driven wheels.
+    pub drivetrain: Option<DrivetrainModel>,
 }
 
 /// A plane a wheel's cast met: any point of it, and its normal, of length 1, out of the
@@ -246,6 +251,8 @@ pub struct WheelDynamic {
 pub struct Dynamics {
     /// Per wheel, in the order of the model.
     pub wheels: Vec<WheelDynamic>,
+    /// What the drivetrain keeps, when the vehicle has one ([`crate::drivetrain`]).
+    pub drivetrain: Option<DrivetrainState>,
 }
 
 /// What one wheel did in a tick. The forces are means over the tick; the places are the end
@@ -304,6 +311,13 @@ pub struct WheelTick {
     pub skid: f64,
     /// The most of the friction ellipse the tyre asked for in the tick: 1 on it.
     pub asked: f64,
+    /// The torque the drivetrain put on the wheel about its axle, newton-metres, the mean
+    /// over the tick; 0 for a wheel it does not drive, and for a vehicle without one.
+    pub drive_torque_nm: f64,
+    /// The torque the brakes put on the wheel about its axle when the component has a
+    /// `brakes` block, newton-metres: the service brake's share of `brake`, with the
+    /// handbrake's; 0 without the block, as the brake is a force at the contact then.
+    pub brake_torque_nm: f64,
 }
 
 impl WheelTick {
@@ -331,6 +345,8 @@ impl WheelTick {
             lateral_force_n: 0.0,
             skid: 1.0,
             asked: 0.0,
+            drive_torque_nm: 0.0,
+            brake_torque_nm: 0.0,
         }
     }
 }
@@ -355,6 +371,8 @@ pub struct VehicleTick {
     pub copy_velocity: V3,
     /// How fast the copy turned at the end of the tick, radians per second in the world.
     pub copy_angular: V3,
+    /// What the drivetrain did, when the vehicle has one ([`crate::drivetrain`]).
+    pub drivetrain: Option<DrivetrainTick>,
 }
 
 /// The velocities to lend the library's body for the length of one tick so that it lands
@@ -1008,6 +1026,9 @@ pub struct TyreAsk {
     pub drive_force_n: f64,
     /// The most the brake holds the wheel back with, newtons at its contact; 0 without.
     pub brake_force_n: f64,
+    /// The torque the brakes put on the wheel about its axle, newton-metres, when the
+    /// component has a `brakes` block; 0 without, as the brake is `brake_force_n` then.
+    pub brake_torque_nm: f64,
     /// The body the wheel stands on, when it moves: the grip is relative to it.
     pub on: Option<Chassis>,
     /// The share of its grip the surface under the wheel leaves the tyre, rain included: 1
@@ -1022,6 +1043,7 @@ impl TyreAsk {
         steer: 0.0,
         drive_force_n: 0.0,
         brake_force_n: 0.0,
+        brake_torque_nm: 0.0,
         on: None,
         grip_friction: 1.0,
     };
@@ -1428,9 +1450,14 @@ impl VehicleModel {
                 damper_given,
             });
         }
+        let drivetrain = match &spec.drivetrain {
+            Some(drivetrain) => Some(DrivetrainModel::resolve(drivetrain, wheels.len())?),
+            None => None,
+        };
         Ok(VehicleModel {
             wheels,
             substeps: spec.substeps,
+            drivetrain,
         })
     }
 
@@ -1450,6 +1477,7 @@ impl VehicleModel {
                     slip_lateral: 0.0,
                 })
                 .collect(),
+            drivetrain: self.drivetrain.as_ref().map(DrivetrainModel::new_state),
         }
     }
 
@@ -1636,6 +1664,9 @@ impl VehicleModel {
                 });
             }
         }
+        if let Some(drivetrain) = &self.drivetrain {
+            drivetrain.check(h)?;
+        }
         Ok(())
     }
 }
@@ -1684,6 +1715,8 @@ struct WheelSums {
     side: f64,
     kept: f64,
     asked: f64,
+    drive: f64,
+    brake: f64,
 }
 
 impl VehicleModel {
@@ -1703,12 +1736,32 @@ impl VehicleModel {
         gravity: V3,
         dt: f64,
     ) -> Result<VehicleTick, DynamicsError> {
+        self.step_driven(state, chassis, ground, asks, &Drive::COAST, gravity, dt)
+    }
+
+    /// As [`VehicleModel::step`], with what the driver asks of the drivetrain over the tick
+    /// (`drive`): the throttle's way and the clutch pedal, and the buttons. A vehicle without
+    /// a `drivetrain` block makes nothing of it, and steps as `step` does, to the bit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_driven(
+        &self,
+        state: &mut Dynamics,
+        chassis: &Chassis,
+        ground: &[Option<ContactPlane>],
+        asks: &[TyreAsk],
+        drive: &Drive,
+        gravity: V3,
+        dt: f64,
+    ) -> Result<VehicleTick, DynamicsError> {
         let count = self.wheels.len();
         if ground.len() != count || state.wheels.len() != count || asks.len() != count {
             return Err(DynamicsError::Mismatch);
         }
+        if self.drivetrain.is_some() != state.drivetrain.is_some() {
+            return Err(DynamicsError::Mismatch);
+        }
         let saved = state.clone();
-        match self.step_inner(state, chassis, ground, asks, gravity, dt) {
+        match self.step_inner(state, chassis, ground, asks, drive, gravity, dt) {
             Ok(tick) => Ok(tick),
             Err(error) => {
                 *state = saved;
@@ -1717,12 +1770,14 @@ impl VehicleModel {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step_inner(
         &self,
         state: &mut Dynamics,
         chassis: &Chassis,
         ground: &[Option<ContactPlane>],
         asks: &[TyreAsk],
+        drive: &Drive,
         gravity: V3,
         dt: f64,
     ) -> Result<VehicleTick, DynamicsError> {
@@ -1748,6 +1803,7 @@ impl VehicleModel {
                 ask.steer.is_finite()
                     && ask.drive_force_n.is_finite()
                     && ask.brake_force_n.is_finite()
+                    && ask.brake_torque_nm.is_finite()
                     && ask.on.is_none_or(|on| {
                         finite(on.position) && finite(on.velocity) && finite(on.angular)
                     })
@@ -1764,6 +1820,29 @@ impl VehicleModel {
         let mut force_sum = V3::default();
         let mut torque_sum = V3::default();
         let mut sums: Vec<WheelSums> = (0..count).map(|_| WheelSums::default()).collect();
+        // The drivetrain: what this tick holds for the clutch, decided once, by the gear,
+        // the buttons and the throttle; the substeps solve the rest.
+        let mut clutch = ClutchHeld {
+            engagement: 0.0,
+            share: 0.0,
+        };
+        let mut drivetrain_sums = crate::drivetrain::Sums::new(count);
+        if let (Some(model), Some(drivetrain)) =
+            (self.drivetrain.as_ref(), state.drivetrain.as_mut())
+        {
+            let (mut case, mut road, mut seen) = (0.0, 0.0, 0usize);
+            for &wheel in model.driven() {
+                if let (Some(dynamic), Some(wheel_model)) =
+                    (state.wheels.get(wheel), self.wheels.get(wheel))
+                {
+                    case += dynamic.spin_rad_s;
+                    road += (dynamic.spin_rad_s * wheel_model.radius_m).abs();
+                    seen += 1;
+                }
+            }
+            let over = seen.max(1) as f64;
+            clutch = model.before_tick(drivetrain, drive, case / over, road / over, dt);
+        }
         for _ in 0..substeps {
             let axis = rotate(q, DOWN);
             // Where each wheel stands, and how far its spring is compressed.
@@ -2008,15 +2087,17 @@ impl VehicleModel {
                     None => return Err(DynamicsError::Mismatch),
                 }
             }
-            // The grip: what each tyre gives from its slip at its contact, the engine's and
-            // the brake's torque on the wheel's spin, and the slip the tyre stores. A wheel
-            // in the air keeps its spin, braked or driven, and stores nothing.
+            // The grip: what each tyre gives from its slip at its contact; the engine's and
+            // the brake's torque on the wheel's spin and the slip the tyre store wait for
+            // every tyre, a substep further down, so the drivetrain can decide with all of
+            // them. A wheel in the air keeps its spin, braked or driven, and stores nothing.
+            let mut grips: Vec<Option<(bool, f64, ContactSlip, TyreForce)>> = vec![None; count];
             for (i, wheel) in self.wheels.iter().enumerate() {
                 let (Some(at), Some(sums_i), Some(ask), Some(dynamic)) = (
                     placing.get(i).copied(),
                     sums.get_mut(i),
                     asks.get(i),
-                    state.wheels.get_mut(i),
+                    state.wheels.get(i),
                 ) else {
                     return Err(DynamicsError::Mismatch);
                 };
@@ -2091,20 +2172,98 @@ impl VehicleModel {
                     ),
                 };
                 let arm = frame.map_or(wheel.radius_m, |(_, _, arm, _, _)| arm);
-                let spin = spin_after(
-                    dynamic.spin_rad_s,
-                    h,
-                    grip.inertia_kg_m2,
-                    &Turning {
-                        drive_torque_nm: ask.drive_force_n * arm,
-                        force_n: gave.longitudinal_n,
+                // What the tyre gives is kept for the spin, which waits for the drivetrain
+                // once every tyre has spoken: a differential decides with all of them.
+                let Some(slot) = grips.get_mut(i) else {
+                    return Err(DynamicsError::Mismatch);
+                };
+                *slot = Some((frame.is_some(), arm, slip, gave));
+                sums_i.along += gave.longitudinal_n * h;
+                sums_i.across += gave.lateral_n * h;
+                sums_i.ratio += gave.slip_ratio * h;
+                sums_i.tangent += gave.slip_tangent * h;
+                sums_i.side -= slip.side_mps * h;
+                sums_i.kept += gave.kept * h;
+                sums_i.asked = sums_i.asked.max(gave.asked);
+            }
+            // The engine's and the brakes' torque on each wheel's spin. Without a drivetrain
+            // the engine's force at the contact is the torque it makes with the tyre's arm;
+            // with one, the drivetrain says what each driven wheel gets, against what every
+            // tyre holds now, and the engine takes the difference through the clutch. A
+            // wheel a lock fixes outright has its spin from the drivetrain, its brake applied.
+            let mut drive_nm: Vec<f64> = Vec::with_capacity(count);
+            let mut final_spin: Vec<Option<f64>> = vec![None; count];
+            for (i, (ask, grip)) in asks.iter().zip(grips.iter()).enumerate() {
+                let drive = match grip {
+                    Some((_, arm, _, _)) => ask.drive_force_n * arm,
+                    None => 0.0,
+                };
+                if let Some(sums_i) = sums.get_mut(i) {
+                    sums_i.drive += drive * h;
+                }
+                drive_nm.push(drive);
+            }
+            let mut follow = false;
+            if let (Some(model), Some(drivetrain)) =
+                (self.drivetrain.as_ref(), state.drivetrain.as_mut())
+            {
+                let mut loads: Vec<WheelLoad> = Vec::with_capacity(count);
+                for (i, wheel) in self.wheels.iter().enumerate() {
+                    let (Some(dynamic), Some(ask)) = (state.wheels.get(i), asks.get(i)) else {
+                        return Err(DynamicsError::Mismatch);
+                    };
+                    let grip = grips.get(i).copied().flatten();
+                    let arm = grip.map_or(wheel.radius_m, |(_, arm, _, _)| arm);
+                    loads.push(WheelLoad {
+                        inertia_kg_m2: wheel.grip.inertia_kg_m2,
                         arm_m: arm,
-                        brake_torque_nm: ask.brake_force_n * arm,
-                        spin_damping: gave.spin_damping,
-                    },
-                );
+                        spin_rad_s: dynamic.spin_rad_s,
+                        force_n: grip.map_or(0.0, |(_, _, _, gave)| gave.longitudinal_n),
+                        brake_torque_nm: ask.brake_force_n * arm + ask.brake_torque_nm,
+                        spin_damping: grip.map_or(0.0, |(_, _, _, gave)| gave.spin_damping),
+                    });
+                }
+                follow = model.solve(
+                    drivetrain,
+                    clutch,
+                    &loads,
+                    h,
+                    &mut drive_nm,
+                    &mut final_spin,
+                    &mut drivetrain_sums,
+                )?;
+            }
+            for (i, wheel) in self.wheels.iter().enumerate() {
+                let (Some(dynamic), Some(ask), Some(sums_i)) =
+                    (state.wheels.get_mut(i), asks.get(i), sums.get_mut(i))
+                else {
+                    return Err(DynamicsError::Mismatch);
+                };
+                let Some((on_ground, arm, slip, gave)) = grips.get(i).copied().flatten() else {
+                    continue;
+                };
+                let grip = wheel.grip.on_surface(ask.grip_friction);
+                let inertia = grip.inertia_kg_m2;
+                let drive = drive_nm.get(i).copied().unwrap_or(0.0);
+                let brake = ask.brake_force_n * arm + ask.brake_torque_nm;
+                sums_i.brake += brake * h;
+                let spin = final_spin.get(i).copied().flatten().unwrap_or_else(|| {
+                    spin_after(
+                        dynamic.spin_rad_s,
+                        h,
+                        inertia,
+                        &Turning {
+                            drive_torque_nm: drive,
+                            force_n: gave.longitudinal_n,
+                            arm_m: arm,
+                            brake_torque_nm: brake,
+                            spin_damping: gave.spin_damping,
+                        },
+                    )
+                });
                 dynamic.spin_rad_s = spin;
-                if frame.is_some() {
+                sums_i.spin += spin * h;
+                if on_ground {
                     let s_x = spin * arm - slip.forward_mps;
                     dynamic.slip_longitudinal = stored_slip(
                         dynamic.slip_longitudinal,
@@ -2126,14 +2285,13 @@ impl VehicleModel {
                     dynamic.slip_longitudinal = 0.0;
                     dynamic.slip_lateral = 0.0;
                 }
-                sums_i.along += gave.longitudinal_n * h;
-                sums_i.across += gave.lateral_n * h;
-                sums_i.spin += spin * h;
-                sums_i.ratio += gave.slip_ratio * h;
-                sums_i.tangent += gave.slip_tangent * h;
-                sums_i.side -= slip.side_mps * h;
-                sums_i.kept += gave.kept * h;
-                sums_i.asked = sums_i.asked.max(gave.asked);
+            }
+            if follow
+                && let (Some(model), Some(drivetrain)) =
+                    (self.drivetrain.as_ref(), state.drivetrain.as_mut())
+            {
+                let spins: Vec<f64> = state.wheels.iter().map(|d| d.spin_rad_s).collect();
+                model.settle(drivetrain, &spins, h, &mut drivetrain_sums);
             }
             // The copy's step: what the wheels gave it and its weight.
             let total = add(force, scale(gravity, chassis.mass));
@@ -2177,6 +2335,8 @@ impl VehicleModel {
                 lateral_force_n: s.across / dt,
                 skid: s.kept / dt,
                 asked: s.asked,
+                drive_torque_nm: s.drive / dt,
+                brake_torque_nm: s.brake / dt,
             });
         }
         let tick = VehicleTick {
@@ -2187,6 +2347,10 @@ impl VehicleModel {
             copy_rotation: q,
             copy_velocity: v,
             copy_angular: w,
+            drivetrain: self
+                .drivetrain
+                .as_ref()
+                .map(|_| drivetrain_sums.read(dt, clutch.engagement)),
         };
         let finite = |v: V3| v.iter().all(|c| c.is_finite());
         if !finite(tick.force)
@@ -2215,9 +2379,22 @@ impl VehicleModel {
                     wheel.lateral_force_n,
                     wheel.skid,
                     wheel.asked,
+                    wheel.drive_torque_nm,
+                    wheel.brake_torque_nm,
                 ]
                 .into_iter()
                 .all(|c| c.is_finite())
+            })
+            || tick.drivetrain.as_ref().is_some_and(|drivetrain| {
+                ![
+                    drivetrain.engine_rad_s,
+                    drivetrain.engine_torque_nm,
+                    drivetrain.clutch_torque_nm,
+                    drivetrain.engagement,
+                ]
+                .into_iter()
+                .all(|c| c.is_finite())
+                    || !drivetrain.drive_torque_nm.iter().all(|c| c.is_finite())
             })
         {
             return Err(DynamicsError::NotFinite);
@@ -2471,6 +2648,8 @@ mod tests {
             brake_force_n: 10_000.0,
             rolling_resistance: 0.015,
             drag: 0.5,
+            drivetrain: None,
+            brakes: None,
         }
     }
 
@@ -3585,6 +3764,8 @@ mod grip_tests {
             brake_force_n: 10_000.0,
             rolling_resistance: 0.015,
             drag: 0.5,
+            drivetrain: None,
+            brakes: None,
         }
     }
 
