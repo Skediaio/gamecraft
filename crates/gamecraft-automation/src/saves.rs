@@ -12,7 +12,10 @@ use gamecraft_project::is_plain_name;
 use gamecraft_project::menu::SaveRow;
 use serde_json::Value;
 use std::cell::RefCell;
+// The folder and the clock of a native host; the page keeps its saves through the window.
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The name of the folder of a host's slots under its write root.

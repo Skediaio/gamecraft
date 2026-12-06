@@ -279,10 +279,11 @@ fn a_host_s_folder_of_saves_lists_the_saved_games_newest_first_and_leaves_the_re
         e.contains("slot `notes`") && e.contains("broken"),
         "a file that is no checkpoint: {e}"
     );
-    // A host that keeps no saves by slot says so, and what to give.
+    // A host that keeps no saves by slot has none to show, and a save by slot says so
+    // there, and what to give.
     let mut bare = host();
-    let e = err(&mut bare, "sim.saves", json!({}));
-    assert!(e.starts_with("sim.saves:") && e.contains("`path`"), "{e}");
+    let listed = ok(&mut bare, "sim.saves", json!({}));
+    assert_eq!(listed, json!({"saves": []}), "{listed}");
     ok(&mut bare, "sim.start", json!({}));
     let e = err(&mut bare, "sim.save", json!({"slot": "1"}));
     assert!(e.starts_with("sim.save:") && e.contains("`path`"), "{e}");

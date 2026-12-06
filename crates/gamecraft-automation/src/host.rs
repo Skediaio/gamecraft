@@ -813,7 +813,33 @@ impl Host {
         )
     }
 
-    /// The saved games of the host's slots, newest first, as `sim.saves` answers them.
+    /// Whether anything keeps a game's saves by slot here: a store the host was given, else
+    /// (a native host) its write root's `saves/`.
+    pub fn keeps_saves(&self) -> bool {
+        if self.saves.is_some() {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.access.write_root.is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// The saved games of the host's slots, newest first, as `sim.saves` answers them and
+    /// the menus' `saves` items show them. A host that keeps none (no store, no write root)
+    /// has none to show: an empty list, so that a menu opened there draws its "no saves"
+    /// words and the command's example runs anywhere. [`Host::saves`] keeps the error that
+    /// says what to give.
+    pub fn listed(&self) -> Result<Vec<gamecraft_project::menu::SaveRow>, String> {
+        if !self.keeps_saves() {
+            return Ok(Vec::new());
+        }
+        self.saves()
+    }
+
+    /// The saved games of the host's slots, newest first: the error says when the host keeps
+    /// none.
     pub fn saves(&self) -> Result<Vec<gamecraft_project::menu::SaveRow>, String> {
         self.slots()?.list()
     }
@@ -828,7 +854,7 @@ impl Host {
             self.session.set_menu_saves(listed.clone());
             return;
         }
-        match self.saves() {
+        match self.listed() {
             Ok(listed) => {
                 self.session.set_menu_saves(listed.clone());
                 self.saves_listed = Some(listed);

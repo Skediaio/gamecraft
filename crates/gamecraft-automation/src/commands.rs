@@ -783,7 +783,7 @@ impl Host {
     fn run_host(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
         match command {
             "edit.undo" | "edit.redo" => self.history(command),
-            "sim.saves" => self.saves().map(|saves| json!({"saves": saves})),
+            "sim.saves" => self.listed().map(|saves| json!({"saves": saves})),
             "input.actions" | "input.bind" | "input.unbind" | "input.reset" | "input.conflicts" => {
                 crate::controls::run(self, command, p)
             }

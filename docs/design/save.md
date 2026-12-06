@@ -24,7 +24,7 @@ Where a host keeps them is behind `gamecraft_automation::saves::SaveSlots`
 |---|---|
 | The window | The user's saves folder of the game, a folder of the world's key (`FolderSlots` under `<config dir>/gamecraft/saves/<world key>/`) on a desktop, the page's local storage in the browser (`apps/gamecraft/src/game/quick_save.rs`). The quick save is the slot `quick` of the same store, so the Load list shows it. A window that keeps no files yet (a test's, an example world) keeps them in memory for the session (`MemorySlots`). |
 | `gamecraft-cli serve`, the MCP server, an embedder's host | A store handed over with `Host::with_saves`; else, with a write root, `saves/<slot>.json` under it (`FolderSlots`). |
-| A host with neither | Refuses `slot` and `sim.saves`, saying so, and takes `path`. |
+| A host with neither | Answers `sim.saves` with none, refuses `slot`, saying so, and takes `path`. |
 
 A file of a slot that is no checkpoint is left out of the list; loaded by its slot it is
 refused as broken. Menus reach the slots as data (`ui.md`, *Menus as data*): a button whose
