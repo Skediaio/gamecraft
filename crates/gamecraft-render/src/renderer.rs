@@ -2424,6 +2424,9 @@ pub struct WorldRenderer {
     /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
     /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
     decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// The atlases of the rooms behind glows ([`crate::interior`]): one per room, uploaded the
+    /// first time a build draws it and kept for the renderer's life.
+    room_atlases: RoomAtlases,
     /// The sun's shadow cascades of the last frame drawn or picture made, live frames and
     /// pictures alike: a far level made since is told at once from which cascade it casts, and
     /// when they change every far item is told again ([`WorldRenderer::aim`]).
@@ -2956,6 +2959,7 @@ impl WorldRenderer {
             water_problems: Vec::new(),
             cable_problems: Vec::new(),
             decal_images: BTreeMap::new(),
+            room_atlases: RoomAtlases::default(),
             cascades: None,
             playback: Playback::default(),
             posed: Vec::new(),
@@ -6625,6 +6629,11 @@ impl WorldRenderer {
         self.built.glows.iter().map(|g| g.placed.len()).sum()
     }
 
+    /// How many room atlases were uploaded so far: one per room ever drawn, a count for tests.
+    pub fn room_uploads(&self) -> u64 {
+        self.room_atlases.uploads
+    }
+
     /// Draws the synced scene and waits for the pixels (native only). A picture with an
     /// exposure of its own is drawn with it in place of the world's. Its exposure is the one
     /// its scene asks for at its own eye, at once; the live view's is back on the renderer
@@ -7168,7 +7177,7 @@ impl WorldRenderer {
         scene.characters(world);
         scene.plants(world);
         scene.decals(world, &self.decal_images);
-        scene.glows(world);
+        scene.glows(world, &mut self.room_atlases);
         let mut built = 0_usize;
         scene.far_levels(
             &plan.cells,
@@ -10623,33 +10632,34 @@ impl Scene<'_> {
 }
 
 impl Scene<'_> {
-    /// Glows ([`crate::glow`]): one item per colour, strength and sides, an instance per glow,
-    /// drawn until [`FAR_M`] (the far plane ends the view before) and casting no shadow: a lit
-    /// pane is no wall. The instances are set here; a glow of an entity that walks is placed
-    /// again at every sync ([`WorldRenderer::move_glows`]). A glow that cannot be placed is a
-    /// problem line. A glow with a room behind it ([`Glow::interior`]) is drawn as the plain
-    /// glow of its colour and strength, at every distance, and the rooms this build cannot draw
-    /// are one problem line ([`glow::room_not_drawn`]).
-    fn glows(&mut self, world: &World) {
-        let mut groups: BTreeMap<glow::Key, (Glow, Vec<(PlacedGlow, Mat4)>)> = BTreeMap::new();
-        let mut rooms: Vec<String> = Vec::new();
+    /// Glows ([`crate::glow`]): one item per colour, strength, sides and room, an instance per
+    /// glow, drawn until [`FAR_M`] (the far plane ends the view before) and casting no shadow:
+    /// a lit pane is no wall. The instances are set here; a glow of an entity that walks is
+    /// placed again at every sync ([`WorldRenderer::move_glows`]). A glow that cannot be placed
+    /// is a problem line. A glow with a room behind it ([`Glow::interior`]) is drawn with
+    /// VisionCraft's interior surface over the atlas of its room ([`crate::interior`]), which
+    /// is uploaded once per room ([`RoomAtlases`]); a room whose atlas could not be uploaded is
+    /// drawn as the plain glow, and one problem line says so.
+    fn glows(&mut self, world: &World, rooms: &mut RoomAtlases) {
+        let mut groups: BTreeMap<glow::Key, GlowGroup> = BTreeMap::new();
         for e in world.entities() {
             let Some(g) = e.glow() else { continue };
-            if g.interior.is_some() {
-                rooms.push(format!("{} (\"{}\")", e.id, e.name));
-            }
             match glow::matrix(e, g) {
-                Some(at) => groups
-                    .entry(glow::Key::of(g))
-                    .or_insert_with(|| (g.clone(), Vec::new()))
-                    .1
-                    .push((
+                Some(at) => {
+                    let group = groups.entry(glow::Key::of(g)).or_insert_with(|| GlowGroup {
+                        glow: g.clone(),
+                        names: Vec::new(),
+                        placed: Vec::new(),
+                    });
+                    group.names.push(format!("{} (\"{}\")", e.id, e.name));
+                    group.placed.push((
                         PlacedGlow {
                             id: e.id,
                             walks: walks(e),
                         },
                         at,
-                    )),
+                    ));
+                }
                 None => self.problems.push(format!(
                     "Entity {} \"{}\" has a glow that cannot be placed (a number of it is not \
                      finite), so it is not drawn.",
@@ -10657,18 +10667,26 @@ impl Scene<'_> {
                 )),
             }
         }
-        if !rooms.is_empty() {
-            self.problems.push(glow::room_not_drawn(&rooms));
-        }
         if groups.is_empty() {
             return;
         }
         let Some(quad) = self.add_mesh(&mesh::glow_quad(), "the glows") else {
             return;
         };
-        for (_, (glow, placed)) in groups {
-            let material = self.add_material(&crate::glow::material(&glow));
-            let instances: Vec<Mat4> = placed.iter().map(|(_, at)| *at).collect();
+        for (_, group) in groups {
+            let atlas = match group.glow.interior {
+                Some(room) => match rooms.take(self.r, room.seed) {
+                    Ok(atlas) => Some(atlas),
+                    Err(e) => {
+                        self.problems
+                            .push(glow::atlas_not_uploaded(&group.names, &e));
+                        None
+                    }
+                },
+                None => None,
+            };
+            let material = self.add_material(&crate::glow::material(&group.glow, atlas));
+            let instances: Vec<Mat4> = group.placed.iter().map(|(_, at)| *at).collect();
             let item = self
                 .r
                 .add_lod_item(&[(quad, material, FAR_M as f32)], &instances);
@@ -10677,10 +10695,58 @@ impl Scene<'_> {
             self.built.items.push(item);
             self.built.glows.push(GlowItem {
                 item,
-                placed: placed.into_iter().map(|(p, _)| p).collect(),
+                placed: group.placed.into_iter().map(|(p, _)| p).collect(),
                 instances,
             });
         }
+    }
+}
+
+/// The glows of one key while a build collects them.
+struct GlowGroup {
+    glow: Glow,
+    /// The entities' ids and names, in instance order: what a problem line names.
+    names: Vec<String>,
+    placed: Vec<(PlacedGlow, Mat4)>,
+}
+
+/// The atlases of the rooms behind glows ([`crate::interior`]): at most [`interior::ROOMS`], one
+/// uploaded the first time a build draws a room and kept for the renderer's life, so that a
+/// rebuild, or a world that changes a window's room back and forth, uploads nothing again.
+#[derive(Default)]
+struct RoomAtlases {
+    /// By [`interior::slot`]: the room's atlas, once uploaded.
+    uploaded: Vec<Option<vc::TextureId>>,
+    /// Uploads so far: one per room ever drawn.
+    uploads: u64,
+}
+
+impl RoomAtlases {
+    /// The atlas of the room `seed` names, uploaded when it is not yet; the error is the
+    /// renderer's, saying why it could not be.
+    fn take(&mut self, r: &mut vc::Renderer, seed: u64) -> Result<vc::TextureId, String> {
+        let slot = crate::interior::slot(seed);
+        if self.uploaded.len() <= slot {
+            self.uploaded.resize(slot + 1, None);
+        }
+        if let Some(Some(id)) = self.uploaded.get(slot) {
+            return Ok(*id);
+        }
+        let atlas = crate::interior::atlas(seed);
+        // The atlas is sRGB (the renderer decodes a texel and multiplies it by the glow's
+        // light) and does not repeat: one cell is one room.
+        let id = r.add_texture(&vc::TextureDesc {
+            width: atlas.width,
+            height: atlas.height,
+            rgba8: &atlas.rgba,
+            color_space: vc::ColorSpace::Srgb,
+            repeat: false,
+        })?;
+        if let Some(place) = self.uploaded.get_mut(slot) {
+            *place = Some(id);
+        }
+        self.uploads += 1;
+        Ok(id)
     }
 }
 
