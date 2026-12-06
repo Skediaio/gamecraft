@@ -98,7 +98,7 @@ impl SoundCatalog {
             seen.extend(own.iter().cloned());
             searched.push(pack.id);
             for (path, field) in pack.sounds.references() {
-                let inside = path.strip_prefix(crate::assets::ASSETS_DIR).unwrap_or(path);
+                let inside = inside(path);
                 if !seen.contains(inside) {
                     return Err(ProjectError::in_file(
                         &pack.file(),
@@ -180,7 +180,7 @@ impl SoundCatalog {
     /// The pack the file `path` (under `assets/`) is read from: the last in load order that
     /// has it. The error names the file and the packs.
     pub fn source(&self, path: &str) -> Result<&SoundPack, String> {
-        let inside = path.strip_prefix(crate::assets::ASSETS_DIR).unwrap_or(path);
+        let inside = inside(path);
         self.files
             .get(inside)
             .and_then(|&index| self.packs.get(index))
@@ -232,6 +232,12 @@ impl SoundCatalog {
             "packs": self.packs.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
         })
     }
+}
+
+/// A path a manifest names (`assets/s/x.wav`) without the folder every asset is under: the
+/// key of the asset catalog.
+fn inside(path: &str) -> &str {
+    path.strip_prefix("assets/").unwrap_or(path)
 }
 
 /// One pack's sounds as [`SoundCatalog::layer`] takes them: its id, where it is and its
@@ -298,7 +304,7 @@ mod tests {
                 "blast": [{"near": "assets/s/shot_near.wav", "middle": "assets/s/shot_mid.wav",
                            "far": "assets/s/shot_far.wav"}],
                 "events": {"rifle.shot": {"loudness_db": 162, "layers": [
-                    {"name": "body", "files": [{"file": "assets/s/ak_body.wav", "gain_db": 2}]}]}},
+                    {"name": "body", "files": [{"file": "assets/s/ak_body.wav", "gain_db": 2}]}]},
                            "bell.ring": {"loudness_db": 95, "layers": [
                     {"name": "ring", "files": ["assets/s/bell.wav"]}]}},
                 "ambience": [{"name": "wind", "files": ["assets/s/amb_wind_city.wav"],

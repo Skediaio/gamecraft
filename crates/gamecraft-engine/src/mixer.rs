@@ -97,6 +97,12 @@ impl Ambience {
 /// fader; the cutoff in octaves, so the filter sweeps as it is heard. No low-pass is the top
 /// of the band ([`AMBIENCE_LOWPASS_MAX_HZ`]), and comes back as none there.
 fn sound_between(from: AmbienceSound, to: AmbienceSound, u: f64) -> AmbienceSound {
+    if u <= 0.0 {
+        return from;
+    }
+    if u >= 1.0 {
+        return to;
+    }
     let hz = |lowpass: Option<f64>| {
         lowpass
             .filter(|hz| hz.is_finite() && *hz > 0.0)
