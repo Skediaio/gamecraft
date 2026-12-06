@@ -373,6 +373,24 @@ metre inside a shrub at 41 m (`exp(-2)` of the range); a metre inside at 5.5 m; 
 of 120 m: 180 m and 240 m). A simulation that was not handed the species (a `Sim` on its own)
 sees through every plant.
 
+**A plant's own density, and the season** (2026-12-06). A `plant` component's
+`leaf_density_per_m` (0 to 100 per metre, written only when set; null is its kind's own) takes
+the place of the table's for that one plant: a hedge clipped thin, a see-through bush. The
+environment's `leaf_fraction` (`environment.set`, 0 to 1; null, the default: in full leaf) is
+the share of its leaves a plant that drops them carries (`species.list` says `deciduous`: the
+library's own word, so a grass, which keeps its blades, is not thinned, and an evergreen is
+not either). A crown out of leaf keeps a tenth of its density (`BARE_CROWN_SHARE`: its
+branches and twigs), a tenth more of the rest for every tenth of leaves, and all of it at 1,
+where the numbers are those of the table again, to the bit. A plant's own density is thinned
+the same way. So in winter a character half a metre inside a shrub is seen at 246 m
+(`exp(-0.2)` of 300 m) instead of 41 m, and what a character sees follows the share at once,
+on a running world too. `query.raycast` with `leaves: true` lists the crowns along its way up
+to its hit (or `max_m`): where the ray enters each, the length inside it that is counted, the
+density it was taken at and the visibility left after it, and `visibility`, what is left at
+the end, the number `query.line_of_sight` gives over the same way. The share is a field of the
+document, in its text and its static hash as the time of day is; what it does to a line of
+sight is hashed by nothing of its own.
+
 **The leaves are cover where there is no wall** (2026-12-04, replacing the decision of
 2026-11-28 that vegetation was no cover; [`ai.md`](ai.md), *Concealment*). `query.cover` and a
 behaviour with `cover_search_m` take the place in a plant whose crown covers a standing chest,
@@ -384,9 +402,13 @@ cover first, the leaves only where none is in reach. Hidden in the leaves, a cha
 its fire beyond `concealed_fire_range_m` (20 m) because a shot shows its shooter (above), and
 is not drawn out by a shot it hears or by an enemy it still knows but cannot see.
 
-Not yet: a density of a single plant (a sparse hedge) other than its kind's; the season (a
-deciduous crown out of leaf); what the wind does to the leaves; `query.raycast`, which reports
-a hit, not the leaves along its way.
+Not yet: what the wind does to the leaves; and the picture, which draws every plant in full
+leaf whatever `leaf_fraction` says, so a crown that hides a tenth in the simulation is drawn
+with all its leaves. VisionCraft's flora grows a plant for a calendar month, not for a share
+of leaves (`generate_in_season`: bare from December to March, 0.55 in April, 0.3 in November,
+with autumn tints and flowers in bloom), so only 0 and 1 have a month, and a month brings
+colours the share does not mean; what the renderer passes, and when, is an open decision
+(`decisions.md`, 2026-12-06).
 
 ## Materials
 

@@ -366,9 +366,14 @@ tier, length_m}`:
   through plants.
 - Leaves are not a wall but they hide: `query.line_of_sight` also answers `visibility`, 0 to 1,
   the share of a character's sight range the plants along the line leave (exp(-leaf density x
-  length inside their crowns); `species.list` gives each species' `leaf_density_per_m`). A
-  character in a bush sees out almost unhindered (the first metre inside its own bush is
-  free) and is seen only within that share of the enemy's range.
+  length inside their crowns); `species.list` gives each species' `leaf_density_per_m`, and a
+  plant's own `leaf_density_per_m` takes its place). A character in a bush sees out almost
+  unhindered (the first metre inside its own bush is free) and is seen only within that share
+  of the enemy's range. In winter (`environment.set` with `leaf_fraction: 0`; 1 is full leaf)
+  a bush that drops its leaves hides a tenth of what it did, so the character in it is seen
+  from far away; an evergreen hides as before. `query.raycast` with `leaves: true` lists the
+  crowns a ray passes through, with the visibility left after each: the way to see why a
+  line is or is not hidden.
 - A road is one flat colour (`color`) until it has a `material`: `{base: "roads/asphalt.png",
   normal: "roads/asphalt_n.jpg", repeat_m: [4, 7], tint: [0.9, 0.9, 0.8]}`. `base` is a colour
   image and `normal` a normal map, each a file of the pack's `assets/` folder with its licence
