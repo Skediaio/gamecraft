@@ -523,7 +523,9 @@ fn the_journal_replays_a_walk_to_the_same_hash() {
 fn a_patrol_resumed_from_a_save_replans_its_walk_at_the_next_edit() {
     let mut s = flat(128.0);
     soldier(&mut s, "Scout", [-10.0, 0.0]);
-    wall(&mut s, "Crate", 0.0, 20.0, [1.0, 1.0, 1.0]);
+    // A crate off the route, in the tile the rest of the way crosses (z = -0.125 lies in the
+    // tile row -1): gone, it marks that tile stale.
+    wall(&mut s, "Crate", 5.0, -6.0, [1.0, 1.0, 1.0]);
     s.run("sim.start", &json!({})).unwrap();
     s.run(
         "gm.order",
@@ -540,8 +542,8 @@ fn a_patrol_resumed_from_a_save_replans_its_walk_at_the_next_edit() {
     resumed
         .run("entity.remove", &json!({"id": "Crate"}))
         .unwrap();
-    // An entity gone marks every tile stale, and a walk over stale tiles is planned again
-    // from where the character stands.
+    // An entity gone marks the tiles where it stood stale, and a walk over a stale tile of
+    // the rest of its way is planned again from where the character stands.
     assert_ne!(walk_of(&s, "Scout"), planned);
     assert_eq!(walk_of(&resumed, "Scout"), walk_of(&s, "Scout"));
     for _ in 0..120 {

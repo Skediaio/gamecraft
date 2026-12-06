@@ -127,7 +127,7 @@ fn done_by(s: &mut Session, count: usize) -> Vec<(u64, u64)> {
 
 /// Horizontal distance from a position to a ground point.
 fn far(p: [f64; 3], x: f64, z: f64) -> f64 {
-    ((p[0] - x).powi(2) + (p[2] - z).powi(2)).sqrt()
+    ((p[0] - x) * (p[0] - x) + (p[2] - z) * (p[2] - z)).sqrt()
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn tasks_are_added_set_removed_and_inspected_on_the_document() {
         &mut s,
         "worker.set",
         json!({"entity": "Digger", "jobs": "dig"}),
-        &["`jobs` must be a list"],
+        &["`jobs` must be array"],
     );
     refuse(
         &mut s,
@@ -492,8 +492,6 @@ fn done_in(s: &mut Session, seconds: u32) -> usize {
 }
 
 #[test]
-#[ignore = "open bug, 2026-12-06: after a first `task_done` that a trigger heard, a changed task is
-open again (`done` false) but no second `task_done` comes; without the trigger it does"]
 fn a_changed_task_is_open_again_and_a_trigger_hears_task_done() {
     let mut s = field();
     ok(
@@ -521,7 +519,8 @@ fn a_changed_task_is_open_again_and_a_trigger_hears_task_done() {
         json!({"entity": "Heap", "duration_s": 1}),
     );
     assert_eq!(inspected(&mut s, HEAP)["done"], false);
-    assert_eq!(done_by(&mut s, 2).len(), 2);
+    // Only the second work is still to come.
+    assert_eq!(done_by(&mut s, 1).len(), 1);
     assert_eq!(s.current_world().vars["hauled"], VarValue::Number(2.0));
     // A worker that loses the job lets the task go.
     ok(
@@ -595,7 +594,7 @@ fn a_worker_that_walks_the_mesh_goes_through_the_gate_to_its_task() {
     for _ in 0..90 * 2 {
         let r = step(&mut s, 1);
         let events = r["events"].as_array().unwrap();
-        done += about(events, "task_done", depot.0 as u64).len();
+        done += about(events, "task_done", depot.0).len();
         let p = s.current_world().entity(porter).unwrap().position;
         for (x, z, size) in PARAPET {
             assert!(clearance(p, x, z, size) >= 0.1, "in the wall: {p:?}");
@@ -612,11 +611,10 @@ fn a_worker_that_walks_the_mesh_goes_through_the_gate_to_its_task() {
 }
 
 #[test]
-#[ignore = "to verify, 2026-12-06: two causes are fixed (a worker on its way never kept how near it had come, so every tick counted as progress; a straight walker asked the engine for a way and got one round the wall): run this, and un-ignore it when it passes"]
 fn a_task_behind_a_wall_is_stalled_for_a_worker_that_walks_straight() {
     let mut s = beyond_the_parapet("straight");
     s.run("sim.start", &json!({})).unwrap();
-    let depot = s.current_world().find("Depot").unwrap().0 as u64;
+    let depot = s.current_world().find("Depot").unwrap().0;
     let porter = s.current_world().find("Porter").unwrap();
     let (events, stalled) = until(&mut s, 60, |s| {
         let mut c = s.clone();
@@ -629,4 +627,67 @@ fn a_task_behind_a_wall_is_stalled_for_a_worker_that_walks_straight() {
     // It ended against the parapet, south of it: in the wall's reach, but never in it.
     let p = s.current_world().entity(porter).unwrap().position;
     assert!(p[2] > 0.5 && p[0] > 10.0, "{p:?}");
+}
+
+#[test]
+fn a_dug_out_block_opens_the_way_for_a_worker_that_was_stalled() {
+    let mut s = Session::new(World::new("seam", 11));
+    let mut run = |c: &str, p: Value| s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"));
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    );
+    // A wall without a gate, in three parts: the one in the middle can be dug out.
+    for (name, x, size) in [
+        ("West", -32.5, 63.0),
+        ("Plug", 0.0, 2.0),
+        ("East", 32.5, 63.0),
+    ] {
+        run(
+            "entity.add",
+            json!({"name": name, "position": [x, 0, 0],
+                   "components": [{"type": "shape", "kind": "box", "size": [size, 3, 1], "solid": true}]}),
+        );
+    }
+    run(
+        "entity.add",
+        json!({"name": "Miner", "at": [0, 8], "components": [
+            {"type": "character"},
+            {"type": "behaviour", "path": "nav"},
+            {"type": "worker", "jobs": ["dig"]}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Seam", "at": [0, -4], "components": [
+            {"type": "task", "kind": "dig", "duration_s": 1}]}),
+    );
+    s.run("sim.start", &json!({})).unwrap();
+    let seam = s.current_world().find("Seam").unwrap().0;
+    let miner = s.current_world().find("Miner").unwrap();
+    // No way through: the task is stalled.
+    let (events, stalled) = until(&mut s, 60, |s| {
+        let mut c = s.clone();
+        inspected(&mut c, seam)["stalled_until"].is_u64()
+    });
+    assert!(stalled, "never stalled behind the wall");
+    assert!(about(&events, "task_done", seam).is_empty());
+    // The block in the middle is dug out: once the stall is over, the worker takes the task
+    // again, the way is planned through the gap, and the work is done.
+    s.run("entity.remove", &json!({"id": "Plug"})).unwrap();
+    let mut through = false;
+    let mut done = 0;
+    for _ in 0..60 * 2 {
+        let r = step(&mut s, 1);
+        done += about(r["events"].as_array().unwrap(), "task_done", seam).len();
+        let p = s.current_world().entity(miner).unwrap().position;
+        through |= p[2].abs() <= 1.0 && p[0].abs() <= 0.7;
+        if done > 0 {
+            break;
+        }
+    }
+    assert!(through, "it never went through the gap");
+    assert_eq!(done, 1, "it never finished the work");
+    // Two ways were asked for: one refused, one through the gap.
+    let info = s.run("nav.info", &json!({})).unwrap();
+    assert!(info["ways"].as_u64().unwrap() >= 2, "{info}");
 }

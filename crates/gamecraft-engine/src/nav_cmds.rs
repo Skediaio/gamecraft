@@ -236,15 +236,16 @@ fn info_spec() -> CommandSpec {
             "Says what the session keeps of the navigation mesh for an agent: how many tiles, \
              polygons and walkable columns, how many off-mesh links of each kind (drops, \
              ladders, vaults), how many `nav_link` components could not be placed, how many \
-             tiles an edit left dirty, how long they took to build, and per tile its counts, \
-             its links, its time and its hash (the same tile gives the same hash on every \
-             platform). {}",
+             tiles an edit left dirty, how long they took to build, how many tile meshes and \
+             ways were made since the session's mesh was made (the work done, counted), and \
+             per tile its counts, its links, its time and its hash (the same tile gives the \
+             same hash on every platform). {}",
             AGENT_DOC
         ),
         vec![agent_param()],
         "{tile_m, agent: {...}, tiles, dirty, polygons, vertices, cells, links: {drop, ladder, \
-         vault}, rejected, built_ms, list: [{tile, dirty, polygons, cells, regions, links: \
-         {drop, ladder, vault}, ms, hash}]}",
+         vault}, rejected, built_ms, built_tiles, ways, list: [{tile, dirty, polygons, cells, \
+         regions, links: {drop, ladder, vault}, ms, hash}]}",
         json!({}),
     )
     .query()
@@ -288,6 +289,9 @@ pub(crate) struct NavSlot {
     pub steer_tick: Option<u64>,
     /// How many ways towards what moves were planned in [`NavSlot::steer_tick`].
     pub steer_plans: u32,
+    /// How many ways were planned over the mesh since the slot was made: by `nav.path`, by
+    /// the routes of walkers and by the ways towards what moves. The work done, counted.
+    pub ways: u64,
 }
 
 impl NavSlot {
@@ -307,6 +311,7 @@ impl NavSlot {
             steer_planned: BTreeMap::new(),
             steer_tick: None,
             steer_plans: 0,
+            ways: 0,
         }
     }
 }
@@ -394,12 +399,15 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
     }
     let base = std::mem::replace(&mut slot.base, current.clone());
     let mut marked = false;
-    match current.changed_entities_since(&base) {
-        Some(changed) => {
-            // The entities with a `nav_link`: those that stopped having one leave the list,
-            // those that got one join it (in id order).
+    match current.changes_since(&base) {
+        Some(changes) => {
+            let touched = changes.touched();
+            let changed = changes.changed;
+            let removed = changes.removed;
+            // The entities with a `nav_link`: those that stopped having one, or went, leave
+            // the list, those that got one join it (in id order).
             let mut links = std::mem::take(&mut slot.link_ids);
-            links.retain(|id| !changed.contains(id));
+            links.retain(|id| !changed.contains(id) && !removed.contains(id));
             links.extend(
                 changed
                     .iter()
@@ -410,7 +418,7 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
             slot.link_ids = links;
             // The entities with a `door`, the same way.
             let mut doors = std::mem::take(&mut slot.door_ids);
-            doors.retain(|id| !changed.contains(id));
+            doors.retain(|id| !changed.contains(id) && !removed.contains(id));
             doors.extend(
                 changed
                     .iter()
@@ -419,63 +427,68 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
             doors.sort_unstable();
             doors.dedup();
             slot.door_ids = doors;
-            // A road that started or stopped flattening the ground, or whose zone moved: the
-            // tiles under its zone, before and after. It is what the ground computes again
-            // for that road (`World::rebuild_ground`), asked of the same change; a road has
-            // no solid and is no edit of the terrain, so nothing else marks these, and a way
-            // over them was planned over the bed as it was.
-            for (lo, hi) in current.flattening_zones_changed(&base, &changed) {
+            // A road that started or stopped flattening the ground, went, or whose zone
+            // moved: the tiles under its zone, before and after. It is what the ground
+            // computes again for that road (`World::rebuild_ground`), asked of the same
+            // change; a road has no solid and is no edit of the terrain, so nothing else
+            // marks these, and a way over them was planned over the bed as it was.
+            for (lo, hi) in current.flattening_zones_changed(&base, &touched) {
                 slot.cache.mark_dirty(lo, hi);
                 marked = true;
             }
-            // New or changed entities: the tiles their solids lie in, before and after (the
-            // erosion of any agent reaches 5 m beyond a solid).
-            for id in changed {
-                let before = base.entity(id);
-                let now = current.entity(id);
-                if before.is_some_and(|e| e.water().is_some())
-                    || now.is_some_and(|e| e.water().is_some())
-                {
+            // What an entity is to the mesh, where it is (or was): the tiles its solids lie
+            // in, its link's two tiles, the tiles either side of its door's panel; water makes
+            // the water stale.
+            let mut mark = |slot: &mut NavSlot, world: &World, entity: Option<&Entity>| {
+                let Some(entity) = entity else {
+                    return;
+                };
+                if entity.water().is_some() {
                     slot.water_stale = true;
                 }
-                for (world, entity) in [(&base, before), (current, now)] {
-                    let Some(entity) = entity else {
-                        continue;
-                    };
-                    let mut solids: Vec<Solid> = Vec::new();
-                    solids_of(world, entity, &mut solids);
-                    for solid in &solids {
-                        let (lo, hi) = solid_bounds(solid);
-                        slot.cache.mark_dirty(lo, hi);
-                        marked = true;
-                    }
-                    // A `nav_link` is placed on the tile of its start and lands on the tile
-                    // of its end: both are stale after it moved, before and after.
-                    if let Some(link) = entity.nav_link()
-                        && let Some(placed) = link.placed(entity)
-                    {
-                        for at in [placed.from, placed.to] {
-                            slot.cache.mark_dirty([at[0], at[2]], [at[0], at[2]]);
-                        }
-                        marked = true;
-                    }
-                    // The way through a door lies on the tiles of the ground on both sides
-                    // of its panel: stale after the panel moved, turned or was made.
-                    if let Some(door) = entity.door()
-                        && let Some(sides) = door.sides(entity, DOOR_SIDE_REACH_M)
-                    {
-                        for at in sides {
-                            slot.cache.mark_dirty([at[0], at[2]], [at[0], at[2]]);
-                        }
-                        marked = true;
-                    }
+                let mut solids: Vec<Solid> = Vec::new();
+                solids_of(world, entity, &mut solids);
+                for solid in &solids {
+                    let (lo, hi) = solid_bounds(solid);
+                    slot.cache.mark_dirty(lo, hi);
+                    marked = true;
                 }
+                // A `nav_link` is placed on the tile of its start and lands on the tile of
+                // its end: both are stale after it moved, before and after.
+                if let Some(link) = entity.nav_link()
+                    && let Some(placed) = link.placed(entity)
+                {
+                    for at in [placed.from, placed.to] {
+                        slot.cache.mark_dirty([at[0], at[2]], [at[0], at[2]]);
+                    }
+                    marked = true;
+                }
+                // The way through a door lies on the tiles of the ground on both sides of
+                // its panel: stale after the panel moved, turned or was made, or went.
+                if let Some(door) = entity.door()
+                    && let Some(sides) = door.sides(entity, DOOR_SIDE_REACH_M)
+                {
+                    for at in sides {
+                        slot.cache.mark_dirty([at[0], at[2]], [at[0], at[2]]);
+                    }
+                    marked = true;
+                }
+            };
+            // New or changed entities: the tiles their solids lie in, before and after (the
+            // erosion of any agent reaches 5 m beyond a solid).
+            for id in &changed {
+                mark(slot, &base, base.entity(*id));
+                mark(slot, current, current.entity(*id));
+            }
+            // Removed ones: where they were.
+            for id in &removed {
+                mark(slot, &base, base.entity(*id));
             }
         }
         None => {
-            // Not followable entity by entity (something was removed, a prefab changed, the
-            // ids went back): every tile is stale, rebuilt when it is asked for, and the
-            // links are read again.
+            // Not followable entity by entity (the prefabs differ, an entity got another
+            // parent, the ids went back): every tile is stale, rebuilt when it is asked for,
+            // and the links are read again.
             slot.cache.mark_all_dirty();
             slot.water_stale = true;
             slot.links_stale = true;
@@ -1152,6 +1165,7 @@ fn path(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     s.with_nav(|src| {
         src.key = Some(key);
         let world = src.world;
+        src.slot.ways = src.slot.ways.wrapping_add(1);
         let result =
             path::find_path_opening(src, key, from, to, snap_m, &|door| opens(world, None, door));
         let ms = Session::elapsed_ms(src.clock, src.started);
@@ -1327,6 +1341,8 @@ fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "links": kinds(links),
             "rejected": rejected,
             "built_ms": (micros > 0).then(|| (micros as f64 / 10.0).round() / 100.0),
+            "built_tiles": cache.builds(),
+            "ways": src.slot.ways,
             "list": list,
         }))
     })

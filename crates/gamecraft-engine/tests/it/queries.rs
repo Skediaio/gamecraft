@@ -929,6 +929,17 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             let id = s.current_world().find("Brass key").unwrap().0;
             example["key"] = json!(id);
         }
+        if example["type"] == "worker" {
+            // A worker is a character that does tasks.
+            let mut with = gamecraft_engine::Session::new(gamecraft_engine::example_world());
+            let components = vec![json!({"type": "character"}), example];
+            with.run(
+                "entity.add",
+                &json!({"position": [0, 0, 0], "components": components}),
+            )
+            .unwrap_or_else(|e| panic!("{c}: {e}"));
+            continue;
+        }
         if matches!(
             example["type"].as_str(),
             Some("material" | "plates" | "hit_zones")

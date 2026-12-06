@@ -687,6 +687,8 @@ pub struct NavCache {
     dirty: BTreeSet<[i64; 2]>,
     /// The meshes, by tile then by agent.
     tiles: BTreeMap<[i64; 2], BTreeMap<AgentKey, tile::TileMesh>>,
+    /// How many tile meshes were built since the cache was made: the work done, counted.
+    builds: u64,
 }
 
 impl NavCache {
@@ -755,6 +757,11 @@ impl NavCache {
             .values()
             .filter(|m| m.contains_key(&agent))
             .count()
+    }
+
+    /// How many tile meshes were built since the cache was made (any agent).
+    pub fn builds(&self) -> u64 {
+        self.builds
     }
 
     /// How many tiles an edit marked dirty and that were not built again since.
@@ -828,6 +835,7 @@ impl NavCache {
             };
             mesh.epoch = self.epoch;
             self.dirty.remove(&tile);
+            self.builds = self.builds.wrapping_add(1);
             self.tiles.entry(tile).or_default().insert(agent, mesh);
         }
         self.tiles.get(&tile).and_then(|m| m.get(&agent))

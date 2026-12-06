@@ -243,6 +243,7 @@ fn stretch(
         );
     };
     let world = src.world;
+    src.slot.ways = src.slot.ways.wrapping_add(1);
     match path::find_path_opening(src, key, from, to_place, DEFAULT_SNAP_M, &|door| {
         crate::nav_cmds::opens(world, Some(who), door)
     }) {
