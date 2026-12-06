@@ -61,9 +61,18 @@ pub fn query(name: &str) -> Option<String> {
 }
 
 // The world file of the game an export bundled into the page's folder (`bundled_world`, kept
-// by `load_world`); `?world=` comes first.
+// by `load_world`); `?world=` comes first. Its interface's fonts, as its marker names them
+// (paths inside `assets/`, `fonts/round.ttf`; `docs/design/ui.md`, *Fonts*), fetched beside
+// its models and handed to the window the same way.
 thread_local! {
     static WORLD_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static BUNDLE_FONTS: std::cell::RefCell<Option<(String, Option<String>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The fonts of the bundled game's interface, as its marker names them ([`load_world`]).
+pub fn bundle_fonts() -> Option<(String, Option<String>)> {
+    BUNDLE_FONTS.with_borrow(Clone::clone)
 }
 
 /// The world the page shows, as a URL: `?world=<url>`, else the world file of the game an
@@ -397,6 +406,7 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
         return match bundled_world().await? {
             Some(bundled) => {
                 WORLD_URL.with_borrow_mut(|kept| *kept = Some(bundled.file.clone()));
+                BUNDLE_FONTS.with_borrow_mut(|kept| *kept = bundled.game.fonts());
                 BUNDLE_FONTS.with_borrow_mut(|kept| *kept = bundled.game.fonts());
                 let text = fetch_text(&bundled.file).await?;
                 let world = World::from_json(&text)

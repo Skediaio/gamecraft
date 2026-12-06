@@ -1050,7 +1050,14 @@ impl Game {
     /// ([`gamecraft_render::WorldRenderer::set_fonts`]) with their files
     /// ([`Game::take_assets`]).
     pub fn font_paths(&self) -> Option<(String, Option<String>)> {
-        self.bundle_fonts.clone().or_else(|| self.host.font_paths())
+        if let Some(fonts) = &self.bundle_fonts {
+            return Some(fonts.clone());
+        }
+        // A project's fonts are the host's to name; natively only (the browser opens no project).
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.host.font_paths();
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     /// The fonts of a bundled game's interface, as its marker names them: paths beside its
