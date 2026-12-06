@@ -27,9 +27,12 @@ courtyard, and the least rectangle around it filled the corner again. Decisions:
   within ±10000 m; no edge crosses or touches another of its own ring, a hole lies inside the
   outline and touches neither it nor another hole. A fault names its field
   (`shape.outline[3]`, `shape.holes[1][2]`, `shape.holes`), the value and the nearest valid
-  thing, as every refusal does. A ring written the other way round is read reversed, not
-  refused: OpenStreetMap has both. A prism stands upright (a pitch or a roll is refused) and
-  is never a `body`.
+  thing, as every refusal does. A ring written the other way round is not refused
+  (OpenStreetMap has both): it is validated as given, so that an error names the point as
+  written, and then stored the one way round (the outline counter-clockwise as the algebra
+  counts it in (x, z), every hole clockwise), so the document of a prism is the same however
+  it was drawn and diffs and merges; `entity.add` says in `notes` when it reversed a ring. A
+  prism stands upright (a pitch or a roll is refused) and is never a `body`.
 - **It is a fixed triangle mesh in the physics, never a convex decomposition.** Rapier's
   `trimesh` collider takes the surface (walls, roof, floor) as the renderer draws it; a body
   rests on the roof, a projectile and a swept shape meet the walls. Chosen over convex
