@@ -2250,7 +2250,17 @@ const KINDS: &[Kind] = &[
         ], "seats": [
             {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
             {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
-        ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck"})
+        ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck", "drivetrain": {
+            "engine": {"torque_curve": [
+                {"rpm": 700, "torque_nm": 260.0}, {"rpm": 1400, "torque_nm": 480.0},
+                {"rpm": 2200, "torque_nm": 520.0}, {"rpm": 3200, "torque_nm": 400.0}],
+                "inertia_kg_m2": 0.6, "braking_nm": 90.0},
+            "clutch": {"torque_nm": 650.0},
+            "gearbox": {"ratios": [4.2, 2.4, 1.5, 1.0, 0.72], "reverse": 3.8, "final_drive": 4.1,
+                "mode": "manual", "shift_time_s": 0.35},
+            "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
+        }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
+            "handbrake_torque_nm": 2500.0}})
         },
     },
     Kind {
