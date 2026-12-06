@@ -1,5 +1,6 @@
-//! Roads as the renderer builds them (no GPU needed): a road without a `material` and `wear`
-//! is the mesh it always was, byte for byte.
+//! Roads as the renderer builds them (no GPU needed): a road without a `material`, `wear`
+//! and `ruts` is the mesh it always was, byte for byte; a road with `ruts` sinks its wheel
+//! tracks in meshes of their own and leaves the rest where it was.
 
 #![allow(
     clippy::unwrap_used,
@@ -9,7 +10,7 @@
 )]
 
 use gamecraft_math::StateHasher;
-use gamecraft_render::roads::{RoadChunk, RoadLook, RoadMeshes, road_meshes};
+use gamecraft_render::roads::{RoadChunk, RoadLook, RoadMeshes, RutLook, road_meshes};
 use gamecraft_world::{Component, EntityDraft, HeightField, Road, Terrain, TerrainSource, World};
 
 /// A slope of 1 in 12 rising to the north with a cross slope, 256 m at 2 m cells.
@@ -154,4 +155,96 @@ fn a_road_without_a_material_is_the_mesh_it_always_was() {
     assert_eq!(d, 0x10f3_131a_cb7b_35ca, "a flat road's mesh moved");
     // The same world, the same bits.
     assert_eq!(digest(&road_meshes(&world, Some(&field))), d);
+}
+
+/// A flat world of 200 m at 1 m cells with one lane along x, 4 m wide, lifted 0.1 m, its
+/// ends flat, `ruts` or none.
+fn lane(ruts: Option<(f64, f64)>) -> (World, HeightField) {
+    let terrain = Terrain::new(200.0, 1.0, TerrainSource::Flat { height_m: 0.0 });
+    let field = terrain.build().unwrap();
+    let mut world = World::new("lane", 1);
+    world.terrain = Some(terrain);
+    let mut road = Road::new(vec![[-30.0, 0.0], [30.0, 0.0]]);
+    road.width_m = 4.0;
+    road.lift_m = 0.1;
+    road.ends = gamecraft_world::RoadEnds::Flat;
+    road.ruts = ruts.map(|(depth_m, width_m)| gamecraft_world::RoadRuts { depth_m, width_m });
+    world
+        .add_entity(EntityDraft {
+            components: vec![Component::Road(road)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, field)
+}
+
+#[test]
+fn ruts_sink_the_tracks_in_meshes_of_their_own_and_leave_the_rest() {
+    let (plain, field) = lane(None);
+    let (rutted, _) = lane(Some((0.08, 0.6)));
+    let a = road_meshes(&plain, Some(&field));
+    let b = road_meshes(&rutted, Some(&field));
+    assert!(a.problems.is_empty() && b.problems.is_empty());
+    assert_eq!((a.roads, b.roads), (1, 1));
+    // Without ruts every vertex of the lane is the lift above the flat ground.
+    assert!(!a.chunks.is_empty());
+    for c in &a.chunks {
+        assert!(c.ruts.is_none());
+        for p in &c.mesh.positions {
+            assert!((f64::from(p[1]) - 0.1).abs() < 1e-6, "{p:?}");
+        }
+    }
+    // With ruts the polygons of the two tracks (0.6 m wide, centred 1 m from each edge, so
+    // 0.7 to 1.3 m from the middle of the lane) are in meshes of their own, sunk to the
+    // depth at the centre of a track and back at the lift at its edges; everything else is
+    // where it was.
+    let tracks: Vec<&RoadChunk> = b.chunks.iter().filter(|c| c.ruts.is_some()).collect();
+    assert!(tracks.len() >= 2, "{} chunks of tracks", tracks.len());
+    let (mut north, mut south, mut lowest, mut highest) = (false, false, f32::MAX, f32::MIN);
+    for c in &b.chunks {
+        for p in &c.mesh.positions {
+            if c.ruts.is_some() {
+                let across = f64::from(p[2]).abs();
+                assert!(
+                    across > 0.7 - 1e-5 && across < 1.3 + 1e-5,
+                    "a vertex of a track, {p:?}"
+                );
+                assert!(p[1] <= 0.1 + 1e-6 && p[1] >= 0.1 - 0.08 - 1e-5, "{p:?}");
+                north |= p[2] < 0.0;
+                south |= p[2] > 0.0;
+                lowest = lowest.min(p[1]);
+                highest = highest.max(p[1]);
+            } else {
+                assert!((f64::from(p[1]) - 0.1).abs() < 1e-6, "{p:?}");
+            }
+        }
+    }
+    assert!(north && south, "both tracks are drawn");
+    assert!(
+        (f64::from(lowest) - 0.02).abs() < 1e-4,
+        "the centre of a track is sunk to the depth: {lowest}"
+    );
+    assert!(
+        (f64::from(highest) - 0.1).abs() < 1e-4,
+        "the edges of a track are at the lift: {highest}"
+    );
+    // More polygons than without: each track is cut out of the lane's surface.
+    let polygons = |m: &RoadMeshes| {
+        m.chunks
+            .iter()
+            .map(|c| c.mesh.positions.len())
+            .sum::<usize>()
+    };
+    assert!(polygons(&b) > polygons(&a) + tracks.len() * 8);
+    // The tracks are darkened as the world says of the depth (1 - 0.45 x depth / 0.10 m).
+    let road = rutted.entities().next().unwrap().road().unwrap();
+    let shade = RutLook::of(road).unwrap().shade();
+    assert!((f64::from(shade) - 0.64).abs() < 1e-6, "{shade}");
+    assert!(
+        tracks
+            .iter()
+            .all(|c| c.ruts.as_ref().is_some_and(|r| r.shade() == shade))
+    );
+    // The same world, the same bits.
+    assert_eq!(digest(&b), digest(&road_meshes(&rutted, Some(&field))));
 }
