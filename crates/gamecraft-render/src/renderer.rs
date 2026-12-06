@@ -2311,6 +2311,12 @@ pub struct WorldRenderer {
     /// The effects last handed over ([`Self::set_effects`]): the streaks of the view's own
     /// projectiles are drawn from them once the frame has placed the weapon.
     effects: Effects,
+    /// The particles of the effects' runs ([`crate::particles`]), stepped to the clock of the
+    /// last [`Self::set_particles`].
+    particles: crate::particles::Stepper,
+    particle_scratch: Vec<vc::Particle>,
+    /// What VisionCraft changed of the emitters of the last [`Self::set_particles`].
+    particle_problems: Vec<String>,
     /// The dots of the reticles in view, as last placed for a frame or a picture.
     reticle_lines: Vec<vc::LineVertex>,
     /// The overlay lines tested against the scene (the tracers' and the reticles'), as last
@@ -2950,6 +2956,9 @@ impl WorldRenderer {
             dust_instances: vec![Vec::new(); marks::SURFACES * marks::FADE_STEPS],
             tracer_lines: Vec::new(),
             effects: Effects::default(),
+            particles: crate::particles::Stepper::new(),
+            particle_scratch: Vec::new(),
+            particle_problems: Vec::new(),
             reticle_lines: Vec::new(),
             tested_lines: Vec::new(),
             top_lines: Vec::new(),
@@ -3182,6 +3191,7 @@ impl WorldRenderer {
         problems.extend(self.far_cache.notes());
         problems.extend(self.font_problems.iter().cloned());
         problems.extend(self.font_notes.iter().cloned());
+        problems.extend(self.particle_problems.iter().cloned());
         problems
     }
 
@@ -3792,6 +3802,40 @@ impl WorldRenderer {
     /// there. `None` until one was placed, or when its muzzle is not known.
     pub fn held_muzzle(&self) -> Option<[f64; 3]> {
         self.held_muzzle
+    }
+
+    /// Steps the particles of the effects to `time_s` on the simulation's clock with the runs
+    /// the engine lists ([`gamecraft_engine::Session::effect_runs`], or
+    /// [`gamecraft_engine::effects::document_effects`] for a document that is not played),
+    /// and hands the ones alive to VisionCraft's renderer, which draws them in the next frame
+    /// or picture. The same runs at the same clock give the same particles, so a window and an
+    /// offscreen picture agree. `wind` is the air's velocity
+    /// ([`crate::particles::wind_vector`]). Replaces the last particles; no runs clears them.
+    pub fn set_particles(
+        &mut self,
+        runs: &[gamecraft_engine::effects::EffectRun],
+        time_s: f64,
+        wind: [f32; 3],
+    ) {
+        self.particles.set(runs, time_s, wind);
+        self.particle_problems = self
+            .particles
+            .take_notes()
+            .into_iter()
+            .map(|note| format!("An effect's emitter was changed to be drawn: {note}."))
+            .collect();
+        self.particles.particles(&mut self.particle_scratch);
+        self.renderer.set_particles(&self.particle_scratch);
+    }
+
+    /// How many particles are alive after the last [`Self::set_particles`]: a count for tests.
+    pub fn particles_alive(&self) -> usize {
+        self.particles.count()
+    }
+
+    /// Where the particles of the last [`Self::set_particles`] are drawn, for tests.
+    pub fn particle_positions(&self) -> Vec<[f32; 3]> {
+        self.particle_scratch.iter().map(|p| p.position).collect()
     }
 
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
@@ -8588,6 +8632,8 @@ fn mesh_of<'a>(
     } else {
         None
     };
+    // glTF `TANGENT` is not passed on yet: the frame of a normal map comes from the
+    // picture's derivatives, as it did before VisionCraft took tangents.
     Ok(vc::Mesh {
         positions: &prim.positions,
         normals: &prim.normals,

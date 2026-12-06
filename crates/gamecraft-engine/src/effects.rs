@@ -1,0 +1,869 @@
+//! Effects while playing (`docs/design/effects.md`): the runs of emitters the running world
+//! shows, outside the world document and outside the state hash.
+//!
+//! A run is one emitter let out from one place from one tick on: a burst (a hit, a command's
+//! `effect.burst`) or a rate that lasts until it is stopped (an entity's standing `effect`
+//! component, a command's `effect.emit`, the dust of a wheel). The engine never steps a
+//! particle: that is the host's, with VisionCraft's particles, when a picture is taken. What
+//! the engine keeps is where each run is at every tick it moved (its origin, from the tick it
+//! started), so that a picture of tick 400 shows the particles of a run started at tick 300
+//! where its entity stood at each tick since: a camp fire on a cart follows the cart, and a
+//! picture of an earlier tick shows it where it was.
+//!
+//! Every number here is a cap or a default with a name. The caps are VisionCraft's
+//! (4096 particles in a run, 16384 over every run, 64 runs); a run that asks for more than
+//! there is room for is cut to the room, and the cut is said in the run's `capped` note, so a
+//! picture shows fewer particles but never none.
+
+use std::collections::BTreeMap;
+
+use gamecraft_math::{DQuat, DVec3};
+use gamecraft_sim::{DT, Event, EventKind, Sim};
+use gamecraft_world::{Effect, Emission, Emitter, EntityId, World};
+
+use crate::session::Session;
+
+/// The most particles alive in one run (VisionCraft's cap).
+pub const PARTICLES_PER_RUN: usize = 4096;
+/// The most particles alive over every run (VisionCraft's cap).
+pub const PARTICLES_TOTAL: usize = 16_384;
+/// The most runs at once (VisionCraft's cap).
+pub const RUNS_MAX: usize = 64;
+/// How long the origin of a run is kept after nothing it let out lives: a picture may be
+/// taken of a tick up to this long ago.
+pub const ORIGINS_KEEP_S: f64 = 2.0;
+
+/// Particles in a burst asked of a preset that is a rate (smoke), or with neither `count`
+/// nor `per_s`: a hand's worth.
+pub const EFFECT_DEFAULT_BURST: u32 = 64;
+/// Particles in the burst a hit raises where the material names none.
+pub const IMPACT_DUST_COUNT: u32 = 36;
+/// Particles in the burst a hit on a hard material raises where the material names none.
+pub const IMPACT_SPARKS_COUNT: u32 = 24;
+/// Particles a second a rolling wheel raises on soft ground, where the ground's material
+/// names none.
+pub const WHEEL_DUST_PER_S: f64 = 14.0;
+/// A wheel raises dust once the vehicle drives this fast (metres a second).
+pub const WHEEL_DUST_START_MPS: f64 = 1.5;
+/// Below this speed a rolling wheel raises nothing new.
+pub const WHEEL_DUST_STOP_MPS: f64 = 0.5;
+/// How long a wheel that stopped rolling keeps its run before it is stopped, in ticks.
+pub const WHEEL_DUST_STOP_TICKS: u64 = 6;
+/// The least ticks between two runs of one wheel (a wheel that raises dust in bursts as the
+/// vehicle sways does not make a run a tick).
+pub const WHEEL_DUST_RESTART_TICKS: u64 = 15;
+
+/// How an emitter is placed: where it stands and how it is turned, a unit quaternion
+/// `[x, y, z, w]`. The emitter's own direction is in this frame (+Y is up unless the
+/// emitter says otherwise).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Anchor {
+    /// A place given once, in world metres: a hit, a command's `at`.
+    Free {
+        position: [f64; 3],
+        rotation: [f64; 4],
+    },
+    /// A point of an entity, `offset_m` from its origin in its own frame: the emitter goes
+    /// where the entity goes and turns as it turns.
+    Entity {
+        entity: EntityId,
+        offset_m: [f64; 3],
+    },
+    /// The contact point of a wheel of a vehicle, each tick it touches the ground; its up is
+    /// the ground's normal.
+    Wheel { vehicle: EntityId, wheel: usize },
+}
+
+/// What started a run.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// `effect.emit` or `effect.burst`.
+    Command,
+    /// The standing `effect` component of an entity.
+    Standing(EntityId),
+    /// A projectile's hit.
+    Impact,
+    /// The wheel `wheel` of `vehicle` rolling on the ground.
+    Wheels(EntityId, usize),
+}
+
+impl Source {
+    /// Its name in an answer.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Standing(_) => "standing",
+            Self::Impact => "impact",
+            Self::Wheels(..) => "wheels",
+        }
+    }
+}
+
+/// Where a run was at a tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    pub tick: u64,
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+/// One emitter let out, from `start_tick` on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub id: u64,
+    pub emitter: Emitter,
+    pub anchor: Anchor,
+    pub source: Source,
+    pub start_tick: u64,
+    /// The tick it stopped letting particles out (`None` while it lets them out, or for a
+    /// burst, which stops the tick it starts).
+    pub stop_tick: Option<u64>,
+    /// Why the emitter is not the one asked for, when a cap cut it.
+    pub capped: Option<String>,
+    /// Where it stood, in tick order, at least from its start.
+    pub origins: Vec<Origin>,
+}
+
+impl Run {
+    /// The ticks a particle of this run lives at most.
+    fn life_ticks(&self) -> u64 {
+        (self.emitter.lifetime_max() * gamecraft_sim::TICK_HZ as f64).ceil() as u64
+    }
+
+    /// The tick from which it lets nothing more out: a burst's start, a rate's stop or the
+    /// end of its duration.
+    pub fn end_tick(&self) -> Option<u64> {
+        match self.emitter.emission {
+            Emission::Burst { .. } => Some(self.start_tick),
+            Emission::Rate { .. } => self.stop_tick.or_else(|| {
+                self.emitter
+                    .duration_s
+                    .map(|d| self.start_tick + (d * gamecraft_sim::TICK_HZ as f64).ceil() as u64)
+            }),
+        }
+    }
+
+    /// Whether it still lets particles out at `tick`.
+    pub fn emitting_at(&self, tick: u64) -> bool {
+        self.end_tick().is_none_or(|end| tick < end)
+    }
+
+    /// Whether nothing it let out lives at `tick`.
+    pub fn over_at(&self, tick: u64) -> bool {
+        self.end_tick()
+            .is_some_and(|end| tick.saturating_sub(end) > self.life_ticks())
+    }
+
+    /// The most particles it has alive at once: what it asks of the total.
+    pub fn demand(&self) -> usize {
+        match self.emitter.emission {
+            Emission::Burst { count } => count as usize,
+            Emission::Rate { per_s } => (per_s * self.emitter.lifetime_max()).ceil() as usize,
+        }
+    }
+
+    /// Cuts its emission to `room` particles, with the note that says so.
+    fn cut_to(&mut self, room: usize) {
+        let room = room.clamp(1, PARTICLES_PER_RUN);
+        let note = match self.emitter.emission {
+            Emission::Burst { count } => {
+                let cut = count.min(room as u32);
+                self.emitter.emission = Emission::Burst { count: cut };
+                format!("`count` {count} cut to {cut}: at most {room} particles have room")
+            }
+            Emission::Rate { per_s } => {
+                let cut = (room as f64 - 0.5) / self.emitter.lifetime_max();
+                self.emitter.emission = Emission::Rate { per_s: cut };
+                format!(
+                    "`per_s` {per_s} cut to {cut:.1}: at most {room} particles of it have room at \
+                     once"
+                )
+            }
+        };
+        self.capped = Some(note);
+    }
+
+    /// Where it is at `tick`: its last origin not after it.
+    pub fn origin_at(&self, tick: u64) -> Option<&Origin> {
+        self.origins
+            .iter()
+            .rev()
+            .find(|o| o.tick <= tick)
+            .or(self.origins.first())
+    }
+}
+
+/// A wheel's dust: the run it has and until when it rolled.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct WheelDust {
+    run: Option<u64>,
+    rolling_until: u64,
+    next_start: u64,
+}
+
+/// The runs playing, and the caps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectRing {
+    runs: Vec<Run>,
+    wheels: BTreeMap<(EntityId, usize), WheelDust>,
+    next_id: u64,
+    /// The runs a cap refused (nothing could be cut).
+    dropped: u64,
+}
+
+impl Default for EffectRing {
+    fn default() -> Self {
+        Self {
+            runs: Vec::new(),
+            wheels: BTreeMap::new(),
+            // Ids start at 1, as entity ids do.
+            next_id: 1,
+            dropped: 0,
+        }
+    }
+}
+
+impl EffectRing {
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Run> {
+        self.runs.iter().find(|r| r.id == id)
+    }
+
+    /// The run of an entity's standing `effect` component, while it lets particles out.
+    pub fn standing_of(&self, entity: EntityId) -> Option<&Run> {
+        self.runs.iter().find(|r| {
+            matches!(r.source, Source::Standing(e) if e == entity) && r.emitting_at(u64::MAX)
+        })
+    }
+
+    /// What the runs ask of the total, in particles.
+    pub fn demand(&self) -> usize {
+        self.runs.iter().map(Run::demand).sum()
+    }
+
+    /// The runs a cap refused since the simulation started.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Admits `run` at tick `now`, cut to the room there is; refused when nothing fits.
+    /// Returns the notes of what was cut or dropped, for the answer.
+    pub fn push(&mut self, mut run: Run, now: u64) -> Result<Vec<String>, String> {
+        self.prune(now);
+        // It starts now, wherever it stands.
+        run.start_tick = now;
+        for origin in run.origins.iter_mut() {
+            origin.tick = now;
+        }
+        let mut notes = Vec::new();
+        // The room there is: under the total, and never more than one run may hold.
+        let room = PARTICLES_TOTAL
+            .saturating_sub(self.demand())
+            .min(PARTICLES_PER_RUN);
+        if room == 0 {
+            self.dropped = self.dropped.saturating_add(1);
+            return Err(format!(
+                "no room for another effect: the {} runs playing ask for all {PARTICLES_TOTAL} \\
+                 particles; effect.stop ends one, effect.clear forgets them, or wait until they \\
+                 are over",
+                self.runs.len()
+            ));
+        }
+        if run.demand() > room {
+            run.cut_to(room);
+            notes.extend(run.capped.clone());
+        }
+        if self.runs.len() >= RUNS_MAX {
+            // The run that is over goes first, else the oldest.
+            let gone = self.runs.iter().position(|r| r.over_at(now)).unwrap_or(0);
+            if let Some(old) = self.runs.get(gone) {
+                notes.push(format!(
+                    "run {} was dropped: at most {RUNS_MAX} effects play at once",
+                    old.id
+                ));
+            }
+            self.runs.remove(gone);
+        }
+        run.id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        self.runs.push(run);
+        Ok(notes)
+    }
+
+    /// Stops letting particles out the run with id `id`, or with no id every run a command
+    /// started; those that already stopped are left as they are. Returns the ids stopped.
+    pub fn stop(&mut self, id: Option<u64>, now: u64) -> Vec<u64> {
+        let mut stopped = Vec::new();
+        for run in self.runs.iter_mut().filter(|r| match id {
+            // Without an id only what a command started: the world's own emitters (a fire
+            // that is a component, the dust of wheels) are the world's to keep.
+            None => matches!(r.source, Source::Command),
+            Some(id) => r.id == id,
+        }) {
+            // One that lets nothing more out already (stopped, or its duration over) is left.
+            if run.stop_tick.is_none()
+                && matches!(run.emitter.emission, Emission::Rate { .. })
+                && run.emitting_at(now)
+            {
+                run.stop_tick = Some(now);
+                stopped.push(run.id);
+            }
+        }
+        stopped
+    }
+
+    /// Forgets the runs with id `id`, or every one. Returns how many.
+    pub fn clear(&mut self, id: Option<u64>) -> usize {
+        let before = self.runs.len();
+        self.runs.retain(|r| !id.is_none_or(|id| r.id == id));
+        let kept: Vec<u64> = self.runs.iter().map(|r| r.id).collect();
+        self.wheels
+            .retain(|_, w| w.run.is_some_and(|id| kept.contains(&id)));
+        before - self.runs.len()
+    }
+
+    /// Forgets what is over at `now`, and the origins nothing alive can need.
+    pub fn prune(&mut self, now: u64) {
+        self.runs.retain(|r| !r.over_at(now));
+        let kept: Vec<u64> = self.runs.iter().map(|r| r.id).collect();
+        self.wheels
+            .retain(|_, w| w.rolling_until >= now || w.run.is_some_and(|id| kept.contains(&id)));
+        let keep = (ORIGINS_KEEP_S * gamecraft_sim::TICK_HZ as f64) as u64;
+        for run in self.runs.iter_mut() {
+            let until = now.saturating_sub(run.life_ticks() + keep);
+            let gone = run.origins.iter().take_while(|o| o.tick < until).count();
+            run.origins
+                .drain(..gone.min(run.origins.len().saturating_sub(1)));
+        }
+    }
+
+    /// The wheels that roll, for one tick ([`tick`]): each rolling wheel keeps or starts a
+    /// run where it touches the ground; a wheel not in the list stops its run after a grace.
+    fn update_wheels(&mut self, now: u64, rolling: &[Rolling], dust: Option<&Emitter>) {
+        for r in rolling {
+            let key = (r.vehicle, r.wheel);
+            let mut entry = self.wheels.get(&key).cloned().unwrap_or_default();
+            'wheel: {
+                if r.speed >= WHEEL_DUST_START_MPS {
+                    entry.rolling_until = now.saturating_add(WHEEL_DUST_STOP_TICKS);
+                }
+                if entry.rolling_until < now {
+                    break 'wheel;
+                }
+                let Some(dust) = dust else {
+                    break 'wheel;
+                };
+                // A run that still lets particles out: keep it where the wheel is.
+                let live = entry
+                    .run
+                    .and_then(|id| self.runs.iter_mut().find(|run| run.id == id))
+                    .filter(|run| run.emitting_at(now) && !run.over_at(now));
+                if let Some(run) = live {
+                    push_origin(run, now, r.point, frame_up(r.normal));
+                    break 'wheel;
+                }
+                if now < entry.next_start {
+                    break 'wheel;
+                }
+                let rotation = frame_up(r.normal);
+                let run = Run {
+                    id: 0,
+                    emitter: dust.clone(),
+                    anchor: Anchor::Wheel {
+                        vehicle: r.vehicle,
+                        wheel: r.wheel,
+                    },
+                    source: Source::Wheels(r.vehicle, r.wheel),
+                    start_tick: now,
+                    stop_tick: None,
+                    capped: None,
+                    origins: vec![Origin {
+                        tick: now,
+                        position: r.point,
+                        rotation,
+                    }],
+                };
+                entry.next_start = now.saturating_add(WHEEL_DUST_RESTART_TICKS);
+                if self.push(run, now).is_ok() {
+                    entry.run = self.runs.last().map(|run| run.id);
+                }
+            }
+            self.wheels.insert(key, entry);
+        }
+        // Wheels that stopped rolling, lost their vehicle, or whose ground turned hard: their
+        // run stops once the grace is over.
+        let ended: Vec<(EntityId, usize)> = self
+            .wheels
+            .iter()
+            .filter(|(_, w)| w.rolling_until < now)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in ended {
+            let id = self.wheels.get_mut(&key).and_then(|entry| entry.run.take());
+            if let Some(id) = id {
+                self.stop(Some(id), now);
+            }
+        }
+    }
+}
+
+/// A wheel that rolls on the ground this tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rolling {
+    vehicle: EntityId,
+    wheel: usize,
+    point: [f64; 3],
+    normal: [f64; 3],
+    speed: f64,
+}
+
+/// A point of the ground, turned so that +Y is its normal.
+fn frame_up(normal: [f64; 3]) -> [f64; 4] {
+    let n = DVec3::from_array(normal);
+    let up = DVec3::Y;
+    let rotation = if normal.iter().all(|c| c.is_finite()) && (n - up).length() < 1e-9 {
+        DQuat::IDENTITY
+    } else if normal.iter().all(|c| c.is_finite()) && n.length() > 1e-6 {
+        DQuat::from_rotation_arc(up, n.normalize())
+    } else {
+        DQuat::IDENTITY
+    };
+    rotation.to_array()
+}
+
+/// Notes where a run is at `now`, when it moved.
+fn push_origin(run: &mut Run, now: u64, position: [f64; 3], rotation: [f64; 4]) {
+    let moved = run
+        .origins
+        .last()
+        .is_none_or(|o| o.position != position || o.rotation != rotation);
+    if moved {
+        run.origins.push(Origin {
+            tick: now,
+            position,
+            rotation,
+        });
+    }
+}
+
+/// What a hit, and a wheel, raise on a material: what its `effect` says, else the defaults
+/// of its hardness (`docs/design/effects.md`, *Defaults*).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Raised {
+    /// The burst of a hit (`None`: nothing).
+    pub hit: Option<Emitter>,
+    /// The rate of a rolling wheel on it (`None`: nothing, as for anything hard).
+    pub wheels: Option<Emitter>,
+}
+
+impl Raised {
+    /// Of the material named `material` in `world` (`None`: the ground, or no table).
+    pub fn of(world: &World, material: Option<&str>) -> Raised {
+        let entry = material.and_then(|m| world.materials.get(m));
+        let hard = entry.is_some_and(|m| m.hard);
+        let Some(effect) = entry.and_then(|m| m.effect.as_ref()) else {
+            return if hard {
+                Raised {
+                    hit: Some(impact_sparks()),
+                    wheels: None,
+                }
+            } else {
+                Raised {
+                    hit: Some(impact_dust()),
+                    wheels: Some(wheel_dust()),
+                }
+            };
+        };
+        let Some(emitter) = effect.resolve().ok().flatten() else {
+            return Raised::default();
+        };
+        let hit = match emitter.emission {
+            Emission::Burst { count } if count > 0 => Some(Emitter {
+                emission: Emission::Burst { count },
+                duration_s: None,
+                ..emitter.clone()
+            }),
+            _ => Some(Emitter {
+                emission: Emission::Burst {
+                    count: IMPACT_DUST_COUNT,
+                },
+                duration_s: None,
+                ..emitter.clone()
+            }),
+        };
+        let wheels = if hard {
+            None
+        } else {
+            Some(Emitter {
+                emission: Emission::Rate {
+                    per_s: match emitter.emission {
+                        Emission::Rate { per_s } => per_s,
+                        Emission::Burst { count } => count as f64,
+                    },
+                },
+                ..emitter
+            })
+        };
+        Raised { hit, wheels }
+    }
+}
+
+/// The burst a hit raises where the material names none and is not hard: a low cloud of dust.
+pub fn impact_dust() -> Emitter {
+    resolved(&Effect::new("dust").with(&Effect {
+        count: Some(IMPACT_DUST_COUNT),
+        lifetime_s: Some([0.5, 1.1]),
+        speed_mps: Some([1.0, 3.0]),
+        size_m: Some([0.08, 0.4]),
+        ..Effect::default()
+    }))
+}
+
+/// The burst a hit raises where the material names none and is hard: a shower of sparks.
+pub fn impact_sparks() -> Emitter {
+    resolved(&Effect::new("sparks").with(&Effect {
+        count: Some(IMPACT_SPARKS_COUNT),
+        speed_mps: Some([2.0, 6.0]),
+        ..Effect::default()
+    }))
+}
+
+/// The rate a rolling wheel raises on soft ground where the material names none.
+pub fn wheel_dust() -> Emitter {
+    resolved(&Effect::new("dust").with(&Effect {
+        per_s: Some(WHEEL_DUST_PER_S),
+        lifetime_s: Some([0.8, 1.8]),
+        speed_mps: Some([0.5, 1.5]),
+        size_m: Some([0.15, 0.8]),
+        ..Effect::default()
+    }))
+}
+
+/// The emitter of an effect that is known to resolve (a preset with fields in range).
+fn resolved(effect: &Effect) -> Emitter {
+    effect.resolve().ok().flatten().unwrap_or_else(|| {
+        Effect::new("dust")
+            .resolve()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    })
+}
+
+fn world_terrain_material(world: &World) -> Option<&str> {
+    world.terrain.as_ref().and_then(|t| t.material.as_deref())
+}
+
+/// One run for a host to step, on the simulation's clock in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectRun {
+    pub id: u64,
+    pub emitter: Emitter,
+    /// The second it started letting particles out.
+    pub start_s: f64,
+    /// The second it lets out no more: of a burst its start, of a rate its stop or the end of
+    /// its duration (known from the start when it has one); `None` while nothing ends it. A
+    /// host steps it as long as it is listed.
+    pub stop_s: Option<f64>,
+    /// Where it stood, in time order; a host uses the last one not after the second it draws.
+    pub origins: Vec<EffectOrigin>,
+    /// Why it was cut, if a cap did.
+    pub capped: Option<String>,
+}
+
+/// Where a run stood at a second.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectOrigin {
+    pub at_s: f64,
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+fn seconds(tick: u64) -> f64 {
+    tick as f64 * DT
+}
+
+impl EffectRing {
+    /// The runs for a host to step ([`Session::effect_runs`]).
+    pub fn view(&self) -> Vec<EffectRun> {
+        self.runs
+            .iter()
+            .map(|r| EffectRun {
+                id: r.id,
+                emitter: r.emitter.clone(),
+                start_s: seconds(r.start_tick),
+                stop_s: r.end_tick().map(seconds),
+                origins: r
+                    .origins
+                    .iter()
+                    .map(|o| EffectOrigin {
+                        at_s: seconds(o.tick),
+                        position: o.position,
+                        rotation: o.rotation,
+                    })
+                    .collect(),
+                capped: r.capped.clone(),
+            })
+            .collect()
+    }
+}
+
+/// The standing emitters of a document that is not played, as a host steps them from its own
+/// clock: each has been going for longer than anything it lets out lives, so a picture of
+/// the document at once shows a steady camp fire.
+pub fn document_effects(world: &World, time_s: f64) -> Vec<EffectRun> {
+    const WARM_S: f64 = 8.0;
+    world
+        .entities()
+        .filter_map(|e| {
+            let effect = e.effect()?;
+            let emitter = effect.resolve().ok().flatten()?;
+            let rotation = e.orientation().quaternion();
+            let at = DVec3::from_array(e.position) + rotation * DVec3::from_array(emitter.offset_m);
+            Some(EffectRun {
+                // An id above every run of a simulation, so a host never takes it for one.
+                id: e.id.0 | (1_u64 << 63),
+                emitter,
+                start_s: time_s - WARM_S,
+                stop_s: None,
+                origins: vec![EffectOrigin {
+                    at_s: time_s - WARM_S,
+                    position: at.to_array(),
+                    rotation: rotation.to_array(),
+                }],
+                capped: None,
+            })
+        })
+        .collect()
+}
+
+/// A frame turned so that its +Y is `direction` (unit or not, anything finite and non-zero;
+/// anything else is up), then yawed by `yaw_deg` about that axis.
+pub fn frame(direction: [f64; 3], yaw_deg: f64) -> [f64; 4] {
+    let d = DVec3::from_array(direction);
+    let length = d.length();
+    let up = if direction.iter().all(|c| c.is_finite()) && length > 1e-6 {
+        d / length
+    } else {
+        DVec3::Y
+    };
+    let turn = if (up - DVec3::Y).length() < 1e-9 {
+        DQuat::from_rotation_y(gamecraft_math::deg_to_rad(yaw_deg))
+    } else {
+        let q = DQuat::from_rotation_arc(DVec3::Y, up);
+        q * DQuat::from_rotation_y(gamecraft_math::deg_to_rad(yaw_deg))
+    };
+    turn.to_array()
+}
+
+/// Where an anchor is at a tick: `None` for a place given once (it never moves).
+fn pose(world: &World, sim: Option<&Sim>, anchor: &Anchor) -> Option<([f64; 3], [f64; 4])> {
+    match anchor {
+        Anchor::Free { .. } => None,
+        Anchor::Entity { entity, offset_m } => {
+            let e = world.entity(*entity)?;
+            let rotation = e.orientation().quaternion();
+            let position = DVec3::from_array(e.position) + rotation * DVec3::from_array(*offset_m);
+            Some((position.to_array(), rotation.to_array()))
+        }
+        Anchor::Wheel { vehicle, wheel } => {
+            let sim = sim?;
+            let state = sim.vehicle(*vehicle).ok()?;
+            let w = state.wheels.get(*wheel)?;
+            Some((w.point, frame_up(w.normal)))
+        }
+    }
+}
+
+/// Starts the runs of the entities' standing `effect` components the world gained, and stops
+/// those of the components it lost or changed. Runs when the running world changed by a
+/// command, never for nothing.
+pub(crate) fn sync_standing(session: &mut Session, tick: u64) {
+    if !std::mem::take(&mut session.play_mut().standing_dirty) {
+        return;
+    }
+    let wanted: Vec<(EntityId, Emitter)> = session
+        .current_world()
+        .entities()
+        .filter_map(|e| {
+            let effect = e.effect()?;
+            let emitter = effect.resolve().ok().flatten()?;
+            Some((e.id, emitter))
+        })
+        .collect();
+    let ring = &mut session.play_mut().effects;
+    for run in ring.runs.iter_mut() {
+        if let Source::Standing(entity) = run.source
+            && run.stop_tick.is_none()
+            && !wanted
+                .iter()
+                .any(|(id, emitter)| *id == entity && *emitter == run.emitter)
+        {
+            run.stop_tick = Some(tick);
+        }
+    }
+    for (entity, emitter) in wanted {
+        let going = ring.runs.iter().any(|r| {
+            matches!(r.source, Source::Standing(e) if e == entity)
+                && r.stop_tick.is_none()
+                && r.emitter == emitter
+        });
+        if going {
+            continue;
+        }
+        let _ = ring.push(
+            Run {
+                id: 0,
+                emitter: emitter.clone(),
+                anchor: Anchor::Entity {
+                    entity,
+                    offset_m: emitter.offset_m,
+                },
+                source: Source::Standing(entity),
+                start_tick: tick,
+                stop_tick: None,
+                capped: None,
+                origins: Vec::new(),
+            },
+            tick,
+        );
+    }
+}
+
+/// What the hits of a tick raise ([`crate::effects::note`]): a burst where each projectile
+/// struck something that is not a body, of what the material says or its hardness does; a
+/// round that went through a wall raises one where it went in and one where it came out.
+fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
+    let Some(world) = session.live().map(Sim::world) else {
+        return;
+    };
+    let mut bursts: Vec<(Emitter, [f64; 3], [f64; 4])> = Vec::new();
+    let is_body = |target: EntityId| {
+        world
+            .entity(target)
+            .is_some_and(|e| e.character().is_some())
+    };
+    let mut raise = |material: &Option<String>, point: [f64; 3], normal: [f64; 3]| {
+        if let Some(emitter) = Raised::of(world, material.as_deref()).hit {
+            bursts.push((emitter, point, frame_up(normal)));
+        }
+    };
+    for event in events {
+        match &event.kind {
+            // A round that stopped in something: where it struck.
+            EventKind::Hit {
+                target,
+                point,
+                normal,
+                material,
+                zone,
+                ..
+            } => {
+                if zone.is_some() || target.is_some_and(is_body) {
+                    continue;
+                }
+                raise(material, *point, *normal);
+            }
+            // A round that went through: where it went in, and where it came out with the
+            // far side facing away.
+            EventKind::Penetrate {
+                target,
+                point,
+                exit,
+                normal,
+                material,
+                zone,
+                ..
+            } => {
+                if zone.is_some() || is_body(*target) {
+                    continue;
+                }
+                raise(material, *point, *normal);
+                raise(material, *exit, [-normal[0], -normal[1], -normal[2]]);
+            }
+            _ => continue,
+        }
+    }
+    let ring = &mut session.play_mut().effects;
+    for (emitter, position, rotation) in bursts {
+        let _ = ring.push(
+            Run {
+                id: 0,
+                emitter,
+                anchor: Anchor::Free { position, rotation },
+                source: Source::Impact,
+                start_tick: tick,
+                stop_tick: None,
+                origins: vec![Origin {
+                    tick,
+                    position,
+                    rotation,
+                }],
+                capped: None,
+            },
+            tick,
+        );
+    }
+}
+
+/// One tick of play: the wheels that roll, where every run stands, and what is over.
+pub(crate) fn tick(session: &mut Session, tick: u64) {
+    sync_standing(session, tick);
+    let Some(sim) = session.live() else {
+        return;
+    };
+    let world = sim.world();
+    let dust = Raised::of(world, world_terrain_material(world)).wheels;
+    let mut rolling = Vec::new();
+    for vehicle in sim.vehicles() {
+        let Ok(state) = sim.vehicle(vehicle) else {
+            continue;
+        };
+        let speed = state.speed_mps.abs();
+        for (index, wheel) in state.wheels.iter().enumerate() {
+            if !wheel.contact || wheel.on.is_some() || speed < WHEEL_DUST_STOP_MPS {
+                continue;
+            }
+            rolling.push(Rolling {
+                vehicle,
+                wheel: index,
+                point: wheel.point,
+                normal: wheel.normal,
+                speed,
+            });
+        }
+    }
+    // Where the runs that follow something stand now (read before the ring is changed).
+    let anchors: Vec<(u64, Anchor)> = session
+        .play()
+        .effects
+        .runs
+        .iter()
+        .map(|r| (r.id, r.anchor.clone()))
+        .collect();
+    let mut poses = Vec::new();
+    for (id, anchor) in anchors {
+        if let Some(found) = pose(world, Some(sim), &anchor) {
+            poses.push((id, found));
+        }
+    }
+    let ring = &mut session.play_mut().effects;
+    ring.update_wheels(tick, &rolling, dust.as_ref());
+    for (id, (position, rotation)) in poses {
+        if let Some(run) = ring.runs.iter_mut().find(|r| r.id == id) {
+            push_origin(run, tick, position, rotation);
+        }
+    }
+    ring.prune(tick);
+}
+
+/// The hits of the tick that just stepped.
+pub(crate) fn note(session: &mut Session, events: &[Event]) {
+    let Some(tick) = events.first().map(|e| e.tick) else {
+        return;
+    };
+    impacts(session, tick, events);
+}

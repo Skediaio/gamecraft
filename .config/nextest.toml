@@ -47,6 +47,7 @@ binary_id(=gamecraft-render::models) |
 binary_id(=gamecraft-render::night) |
 binary_id(=gamecraft-render::orientation) |
 binary_id(=gamecraft-render::parts) |
+binary_id(=gamecraft-render::particles) |
 binary_id(=gamecraft-render::weapon_pose) |
 binary_id(=gamecraft-render::weapon_pose_switch) |
 binary_id(=gamecraft-render::picture_state_hash) |

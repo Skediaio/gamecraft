@@ -598,6 +598,8 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let report = triggers::take_report(session);
     // The behaviours that walk the navigation mesh get their routes before the first tick.
     crate::walk::sync_walks(session);
+    // The standing emitters of the world start at tick 0.
+    crate::effects::tick(session, 0);
     session.mark_journal_start();
     let sim = running(session)?;
     let mut result = Map::new();
@@ -771,6 +773,8 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         session.debug.get_mut().step();
         session.mixer_mut().tick();
         note_marks(session, &events, &calibres);
+        crate::effects::note(session, &events);
+        crate::effects::tick(session, tick);
         crate::hud_cmds::note(session, &events, &fired);
         crate::ui_cmds::note(session, &events);
         shots.extend(fired);

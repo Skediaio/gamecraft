@@ -202,19 +202,19 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 ## The VisionCraft dependency
 
-`visioncraft-render` and `visioncraft-flora` are git dependencies pinned to one commit of
-VisionCraft in the root `Cargo.toml`: a release tag (`tag = "v0.2.7"`) once a release has what
-the engine needs, and until then a commit of its main (`rev`; 2026-11-18 to 2026-11-29, and
-again since 2026-12-06 while the emissive map, the tangents and the interior surface wait for
-their tag). Only the crates named in rule 13 of `AGENTS.md` depend on them, and `cargo xtask
-layers` checks that.
+`visioncraft-render`, `visioncraft-flora` and `visioncraft-core` are git dependencies pinned to one
+release of VisionCraft in the root `Cargo.toml` (`tag = "v0.2.7"` since 2026-12-06: the particles of
+the effects, the emissive map, the file's tangents and the interior surface). Between releases a
+branch may pin a commit of VisionCraft's main by `rev`, and moves back to a tag with the release
+that has it. Only the crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers`
+checks that, and `cargo xtask release-check` refuses three entries that do not pin the same revision.
 
 ### Updating VisionCraft
 
-1. Change the `tag` of both entries in the root `Cargo.toml` to the new release tag, and run
-   `cargo update -p visioncraft-render -p visioncraft-flora`. `Cargo.lock` then names the commit
-   the tag points at, so a `--locked` build stays on it even if the tag were moved; list what
-   else the lock changed, if anything.
+1. Change the `tag` (or `rev`) of the three entries in the root `Cargo.toml` together, and run
+   `cargo update -p visioncraft-render -p visioncraft-flora -p visioncraft-core`. `Cargo.lock`
+   then names the commit, so a `--locked` build stays on it even if the tag were moved; list
+   what else the lock changed, if anything.
 2. Run `cargo xtask ci`. What breaks is in `gamecraft-render` or in the engine's `plants`
    module, by construction.
 3. Render the worked example of `docs/agent.md` and look at the picture: a renderer change can
@@ -243,6 +243,7 @@ touching the manifest. Put this in `.cargo/config.local.toml` (ignored by git):
 [patch."https://github.com/Skediaio/visioncraft"]
 visioncraft-render = { path = "../visioncraft/crates/visioncraft-render" }
 visioncraft-flora = { path = "../visioncraft/crates/visioncraft-flora" }
+visioncraft-core = { path = "../visioncraft/crates/visioncraft-core" }
 ```
 
 and pass it to the commands that should use it:

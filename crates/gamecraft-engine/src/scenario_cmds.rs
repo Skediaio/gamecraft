@@ -488,7 +488,8 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
         if scope != Scope::World && !crate::triggers::runs_in_a_trigger(command) {
             return Err(bad(format!(
                 "{at}: a {} command cannot run in a trigger; a trigger runs world commands, \
-                 {MESSAGE_COMMAND}, the timer commands, music.play, music.stop or sound.emit",
+                 {MESSAGE_COMMAND}, the timer commands, music.play, music.stop, sound.emit, \
+                 effect.emit, effect.burst, effect.stop or effect.clear",
                 scope.name()
             )));
         }

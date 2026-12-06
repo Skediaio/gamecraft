@@ -402,6 +402,7 @@ fn facade() -> (World, gamecraft_world::HeightField) {
         size: [16.0, 7.0, 0.5],
         color: [0.5, 0.5, 0.5],
         solid: true,
+        ..Shape::default()
     });
     world
         .add_entity(EntityDraft {

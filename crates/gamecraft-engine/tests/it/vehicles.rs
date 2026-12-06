@@ -1276,6 +1276,7 @@ fn a_tyre_reads_the_surface_under_it_and_the_rain() {
             deflect_mrad_per_m: 0.0,
             density_kg_m3: None,
             wear: None,
+            effect: None,
         },
     );
     world

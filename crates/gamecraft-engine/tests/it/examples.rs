@@ -235,6 +235,7 @@ fn session_with_plate(playing: bool) -> Session {
     world.materials.insert(
         "ceramic".into(),
         Material {
+            effect: None,
             resistance_mpa: 5000.0,
             hard: true,
             ricochet_deg: 0.0,

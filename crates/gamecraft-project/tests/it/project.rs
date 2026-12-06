@@ -864,6 +864,7 @@ fn materials_are_a_field_of_world_json_merged_by_name_across_packs() {
     world.materials.insert(
         "wood".into(),
         gamecraft_world::Material {
+            effect: None,
             resistance_mpa: 60.0,
             hard: false,
             ricochet_deg: 5.0,

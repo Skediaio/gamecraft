@@ -208,6 +208,7 @@ const MODULES: &[&[Registration]] = &[
     crate::scenario_cmds::SPECS,
     crate::script_cmds::SPECS,
     crate::sound_cmds::SPECS,
+    crate::effect_cmds::SPECS,
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,
     crate::ambience_cmds::SPECS,
@@ -425,7 +426,7 @@ impl Session {
             resume_revision: 0,
             in_transaction: false,
             cleared_in_transaction: false,
-            play: PlayLog::default(),
+            play: PlayLog::new(),
             journal: None,
             journal_hashes: true,
             journal_stash: None,
@@ -815,6 +816,8 @@ impl Session {
                     sim.replace_world(world).map_err(failed)?;
                     self.view_revision += 1;
                     self.play.pending_vars.extend(changed);
+                    // An effect may have been added, changed or taken off.
+                    self.play.standing_dirty = true;
                 }
             }
             None => {
@@ -914,7 +917,7 @@ impl Session {
     /// document it started from.
     pub(crate) fn start_live(&mut self, sim: Sim, world: World) {
         self.live = Some(sim);
-        self.play = PlayLog::default();
+        self.play = PlayLog::new();
         self.view_revision += 1;
         let journal = Some(Journal::new(world));
         let old = std::mem::replace(&mut self.journal, journal);
@@ -967,7 +970,7 @@ impl Session {
                 journal.end = end;
             }
         }
-        self.play = PlayLog::default();
+        self.play = PlayLog::new();
         sim
     }
 
@@ -1075,6 +1078,19 @@ impl Session {
     /// `crate::marks`): empty when nothing plays.
     pub fn impact_marks(&self) -> &crate::marks::MarkRing {
         &self.play.marks
+    }
+
+    /// The effects playing ([`crate::effects`]): the runs, what they ask of the caps. Empty
+    /// while nothing plays.
+    pub fn effects(&self) -> &crate::effects::EffectRing {
+        &self.play.effects
+    }
+
+    /// The effect runs for a host that steps particles with VisionCraft
+    /// ([`crate::effects::EffectRun`]), in seconds on the simulation's clock: what the
+    /// running world shows at this tick. Empty while nothing plays.
+    pub fn effect_runs(&self) -> Vec<crate::effects::EffectRun> {
+        self.play.effects.view()
     }
 
     pub(crate) fn play(&self) -> &PlayLog {
@@ -1361,7 +1377,7 @@ impl Session {
     pub fn replace_document(&mut self, world: World) {
         let ground_changed = !self.document.same_ground(&world);
         self.live = None;
-        self.play = PlayLog::default();
+        self.play = PlayLog::new();
         // Another world: nothing of the one before plays.
         self.mixer.get_mut().reset();
         self.document = world;

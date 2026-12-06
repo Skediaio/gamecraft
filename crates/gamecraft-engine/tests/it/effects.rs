@@ -1,0 +1,750 @@
+//! Effects through a session (`docs/design/effects.md`): a standing `effect` component starts
+//! with the simulation and follows its entity; commands emit and burst, and the caps cut or
+//! refuse; a hit raises what its material says, a wheel rolling on soft ground dust; nothing
+//! of it is in the state hash, and a journal replays the commands.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use gamecraft_engine::{Session, effects::document_effects};
+use gamecraft_world::{Component, Effect, Material, Terrain, TerrainSource, World};
+use serde_json::{Value, json};
+
+fn material(effect: Option<Effect>, hard: bool) -> Material {
+    Material {
+        effect,
+        resistance_mpa: 270.0,
+        hard,
+        ricochet_deg: 0.0,
+        deflect_mrad_per_m: 300.0,
+        density_kg_m3: None,
+        wear: None,
+    }
+}
+
+fn range() -> World {
+    let mut w = World::new("Range", 11);
+    w.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    w.environment.wind_speed_mps = 0.0;
+    w.materials.insert("drywall".into(), material(None, false));
+    w.materials.insert("steel".into(), material(None, true));
+    w.materials.insert(
+        "tinder".into(),
+        material(
+            Some(Effect::new("sparks").with(&Effect {
+                count: Some(60),
+                ..Effect::default()
+            })),
+            false,
+        ),
+    );
+    w
+}
+
+fn run(s: &mut Session, command: &str, params: Value) -> Value {
+    s.run(command, &params)
+        .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
+}
+
+fn refused(s: &mut Session, command: &str, params: Value, part: &str) -> String {
+    let e = s
+        .run(command, &params)
+        .err()
+        .unwrap_or_else(|| panic!("{command} {params} was accepted"))
+        .to_string();
+    assert!(e.starts_with(&format!("{command}: ")), "{e}");
+    assert!(e.contains(part), "{command}: {e}");
+    e
+}
+
+fn run_query(s: &mut Session, params: Value) -> Value {
+    s.run("query.particles", &params)
+        .unwrap_or_else(|e| panic!("query.particles {params}: {e}"))
+}
+
+fn fire(s: &mut Session) -> u64 {
+    run(
+        s,
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [{"type": "character"}, {"type": "launcher",
+            "muzzle_velocity_mps": 922, "mass_kg": 0.00402, "ballistic_coefficient": 135,
+            "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30, "damage_per_joule": 0.05,
+            "diameter_mm": 5.7, "penetrator": 0.6}]}),
+    )["id"]
+    .as_u64()
+    .unwrap()
+}
+
+#[test]
+fn a_standing_effect_starts_with_the_simulation_and_follows_its_entity() {
+    let mut w = range();
+    w.add_entity(gamecraft_world::EntityDraft {
+        name: "Fire".into(),
+        position: [1.0, 0.0, 2.0],
+        components: vec![Component::Effect(Effect::new("smoke").with(&Effect {
+            per_s: Some(6.0),
+            ..Effect::default()
+        }))],
+        ..gamecraft_world::EntityDraft::default()
+    })
+    .unwrap();
+    let mut s = Session::new(w.clone());
+    // Not playing: the document has its emitter for a host, warm, under an id of its own.
+    let runs = document_effects(&w, 100.0);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].start_s, 92.0);
+    assert_eq!(runs[0].origins[0].at_s, 92.0);
+    assert_eq!(runs[0].origins[0].position, [1.0, 0.0, 2.0]);
+    assert_ne!(
+        runs[0].id & (1 << 63),
+        0,
+        "a document run's id is above every run's"
+    );
+    assert!(s.effect_runs().is_empty(), "nothing plays");
+
+    run(&mut s, "sim.start", json!({}));
+    let runs = s.effect_runs();
+    assert_eq!(runs.len(), 1, "the fire starts at tick 0");
+    assert_eq!(runs[0].start_s, 0.0);
+    assert_eq!(runs[0].origins.len(), 1);
+    let q = runs_of(&mut s);
+    assert_eq!(q[0]["source"], "standing");
+    assert_eq!(q[0]["entity"], 1);
+    assert_eq!(q[0]["emitting"], true);
+    assert_eq!(
+        q[0]["emitter"]["emission"],
+        json!({"kind": "rate", "params": {"per_s": 6.0}})
+    );
+
+    // Standing still: one origin. The cart the fire stands on moves: the run follows it, and
+    // keeps where it was.
+    run(&mut s, "sim.step", json!({"ticks": 10}));
+    assert_eq!(s.effect_runs()[0].origins.len(), 1);
+    run(
+        &mut s,
+        "entity.set",
+        json!({"id": "Fire", "position": [5.0, 0.0, 2.0]}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 10}));
+    let runs = s.effect_runs();
+    assert_eq!(runs[0].origins.len(), 2, "{runs:?}");
+    assert_eq!(
+        runs[0].origins[0],
+        gamecraft_engine::effects::EffectOrigin {
+            at_s: 0.0,
+            position: [1.0, 0.0, 2.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    );
+    assert_eq!(runs[0].origins[1].at_s, 11.0 / 60.0);
+    assert_eq!(runs[0].origins[1].position, [5.0, 0.0, 2.0]);
+
+    // A stop of the commands' runs leaves it; taking the component off stops it.
+    let stopped = run(&mut s, "effect.stop", json!({}));
+    assert_eq!(stopped["stopped"], 0);
+    assert_eq!(runs_of(&mut s)[0]["emitting"], true);
+    run(
+        &mut s,
+        "entity.remove_component",
+        json!({"id": "Fire", "type": "effect"}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let q = runs_of(&mut s);
+    assert_eq!(q[0]["emitting"], false);
+    assert_eq!(q[0]["stop_s"], json!(21.0 / 60.0));
+    // Its smoke lives out its lifetime, then the run is gone.
+    run(&mut s, "sim.step", json!({"seconds": 7}));
+    assert!(runs_of(&mut s).is_empty());
+    // Stopping the simulation forgets everything.
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire2", "position": [0, 0, 0], "components": [
+            {"type": "effect", "preset": "smoke"}]}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    assert_eq!(runs_of(&mut s).len(), 1);
+    run(&mut s, "sim.stop", json!({}));
+    assert!(s.effect_runs().is_empty());
+}
+
+fn runs_of(s: &mut Session) -> Vec<Value> {
+    let v = run_query(s, json!({}));
+    v["runs"].as_array().unwrap().clone()
+}
+
+#[test]
+fn commands_emit_and_burst_and_the_caps_cut_or_refuse() {
+    let mut s = Session::new(range());
+    refused(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke"}, "at": [0, 0, 0]}),
+        "no simulation is running",
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Lamp", "position": [2, 0, 0], "components": [{"type": "shape", "kind": "box", "size": [0.3, 1, 0.3]}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    let burst = run(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "sparks", "count": 24}, "at": [1, 1, 1]}),
+    );
+    assert_eq!(burst["id"], 1);
+    assert_eq!(burst["emission"], json!({"count": 24}));
+    assert_eq!(burst["particles"], 24);
+    assert_eq!(burst["start_s"], 0.0);
+    let emit = run(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke", "per_s": 6, "offset_m": [0, 1, 0]},
+               "entity": "Lamp", "duration_s": 2}),
+    );
+    assert_eq!(emit["id"], 2);
+    assert_eq!(emit["emission"], json!({"per_s": 6.0}));
+    assert_eq!(
+        emit["particles"], 36,
+        "6 a second for the longest life of 6 s"
+    );
+    let one = run_query(&mut s, json!({"id": 2}));
+    assert_eq!(one["run"]["id"], 2);
+    assert_eq!(one["run"]["emitting"], true);
+    assert_eq!(one["run"]["stop_s"], json!(2.0), "known from its duration");
+    assert_eq!(run_query(&mut s, json!({"id": 99}))["run"], Value::Null);
+    // After the duration it stopped letting out; the burst is over.
+    run(&mut s, "sim.step", json!({"seconds": 2.5}));
+    let one = run_query(&mut s, json!({"id": 2}));
+    assert_eq!(one["run"]["emitting"], false);
+    assert_eq!(
+        one["run"].get("stop_s"),
+        Some(&json!(2.0)),
+        "known from its duration"
+    );
+    assert_eq!(one["run"]["over"], false, "its smoke lives on until 8 s");
+    assert_eq!(one["run"]["source"], "command");
+    let all = run_query(&mut s, json!({}));
+    assert_eq!(all["runs"].as_array().unwrap().len(), 1, "{all}");
+    assert_eq!(
+        all["capacity"],
+        json!({"per_run": 4096, "total": 16384, "runs": 64})
+    );
+    assert_eq!(all["playing"], true);
+    // Stopping a burst is nothing; stopping by id, and clearing.
+    assert_eq!(
+        run(&mut s, "effect.stop", json!({"id": 1}))["stopped"],
+        json!([])
+    );
+    assert_eq!(
+        run(&mut s, "effect.stop", json!({}))["stopped"],
+        0,
+        "run 2 already stopped"
+    );
+    assert_eq!(run(&mut s, "effect.clear", json!({"id": 2}))["cleared"], 1);
+    assert_eq!(run_query(&mut s, json!({}))["particles"], 0);
+
+    // The caps: 16384 particles over all, 4096 in a run.
+    for i in 0..4 {
+        let v = run(
+            &mut s,
+            "effect.burst",
+            json!({"emitter": {"preset": "dust", "count": 4000}, "at": [i, 0, 0]}),
+        );
+        assert_eq!(v["particles"], 4000);
+    }
+    let cut = run(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "dust", "count": 1000}, "at": [9, 0, 0]}),
+    );
+    assert_eq!(cut["particles"], 384);
+    assert!(
+        cut["capped"]
+            .as_str()
+            .unwrap()
+            .contains("`count` 1000 cut to 384"),
+        "{cut}"
+    );
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "dust", "count": 20}, "at": [9, 0, 0]}),
+        "no room for another effect",
+    );
+    let rate = run(&mut s, "effect.clear", json!({}));
+    assert_eq!(rate["cleared"], 5);
+    let rate = run(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke", "per_s": 1000}, "at": [0, 0, 0]}),
+    );
+    assert_eq!(rate["particles"], 4096, "cut to what a run may hold");
+    assert!(
+        rate["capped"]
+            .as_str()
+            .unwrap()
+            .contains("`per_s` 1000 cut to 682.6"),
+        "{rate}"
+    );
+    assert_eq!(
+        run_query(&mut s, json!({}))["dropped"],
+        1,
+        "the burst that had no room was refused"
+    );
+
+    // Bad parameters name what is wrong.
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "fire"}, "at": [0, 0, 0]}),
+        "`emitter.preset` is \"fire\"",
+    );
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "none"}, "at": [0, 0, 0]}),
+        "`emitter.preset` is \"none\"; an emitter is needed",
+    );
+    refused(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "dust"}, "at": [0, 0, 0]}),
+        "give `per_s`",
+    );
+    refused(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke", "per_s": 6}}),
+        "missing `entity`",
+    );
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "smoke", "count": 5, "per_s": 3}, "at": [0, 0, 0]}),
+        "not both",
+    );
+    refused(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke", "per_s": 6}, "at": [0, 0, 0], "entity": 1}),
+        "not both",
+    );
+    refused(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke", "per_s": 6}, "at": [0, 0, 0], "duration_s": 0}),
+        "`duration_s` is 0",
+    );
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "sparks", "count": 0}, "at": [0, 0, 0]}),
+        "emitter.count",
+    );
+    refused(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke", "per_s": 6}, "entity": "Nobody"}),
+        "`entity`: no entity",
+    );
+    // A burst of a rate preset is a burst of the default count; a burst asked with a rate is
+    // refused.
+    let v = run(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "smoke"}, "at": [0, 0, 0]}),
+    );
+    assert_eq!(v["emission"], json!({"count": 64}));
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "smoke", "per_s": 6}, "at": [0, 0, 0]}),
+        "a burst takes `count`",
+    );
+    // A preset as a picture draws it.
+    let p = run_query(&mut s, json!({"preset": "dust"}));
+    assert_eq!(p["preset"], "dust");
+    assert_eq!(
+        p["emitter"]["emission"],
+        json!({"kind": "burst", "params": {"count": 320}})
+    );
+}
+
+#[test]
+fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
+    let mut s = Session::new(range());
+    let gun = fire(&mut s);
+    for (name, x, mat) in [
+        ("Dry", -3.0, "drywall"),
+        ("Steel", 3.0, "steel"),
+        ("Tinder", 9.0, "tinder"),
+    ] {
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": name, "position": [x, 0, -10.006], "components": [
+                {"type": "shape", "kind": "box", "size": [4.0, 3.0, 0.012]},
+                {"type": "material", "material": mat}]}),
+        );
+    }
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Target", "position": [0, 0, -20], "components": [
+            {"type": "character"}, {"type": "health"}, {"type": "hit_zones"}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    assert!(runs_of(&mut s).is_empty());
+    let count = |r: &Value| {
+        r["emitter"]["emission"]["params"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let impacts_of = |s: &mut Session| -> Vec<Value> {
+        runs_of(s)
+            .into_iter()
+            .filter(|r| r["source"] == "impact")
+            .collect()
+    };
+    // A round that goes through a wall raises a burst where it goes in and one where it comes
+    // out, of what the wall's material says: dust where it is not hard, sparks where it is,
+    // and what a material's `effect` says over that.
+    for (x, expected) in [(-3.0, 36), (3.0, 24), (9.0, 60)] {
+        run(
+            &mut s,
+            "entity.set",
+            json!({"id": gun, "position": [x, 0, 0]}),
+        );
+        run(&mut s, "sim.step", json!({"ticks": 2}));
+        run(&mut s, "sim.fire", json!({"entity": gun}));
+        run(&mut s, "sim.step", json!({"ticks": 45}));
+        let impacts = impacts_of(&mut s);
+        let counts: Vec<u64> = impacts.iter().map(count).collect();
+        assert_eq!(
+            counts,
+            vec![expected, expected],
+            "in and out of the wall at {x}"
+        );
+        assert!(
+            impacts.iter().all(|r| r.get("entity").is_none()),
+            "a hit is at a place, not an entity"
+        );
+        let (entry, exit) = (&impacts[0], &impacts[1]);
+        assert!(
+            (entry["start_s"].as_f64().unwrap() - exit["start_s"].as_f64().unwrap()).abs() < 1e-9
+        );
+        assert!(entry["start_s"].as_f64().unwrap() > 0.0);
+        let e = &entry["emitter"];
+        if expected == 36 {
+            // The dust of a hit is a low cloud, lit.
+            assert_eq!(e["lit"], true);
+            assert!(e["speed_mps"][1].as_f64().unwrap() < 3.5, "{e}");
+        } else {
+            // Sparks are shown as they are, and fly.
+            assert_eq!(e["blend"], "additive");
+            assert!(e["speed_mps"][1].as_f64().unwrap() >= 6.0, "{e}");
+        }
+    }
+    // Where the rounds went in and came out: the frames' up is the surface's normal there
+    // (the near side faces the gun, +Z; the far side -Z), through the view a host steps.
+    let runs = s.effect_runs();
+    let rotations: Vec<[f64; 4]> = runs.iter().map(|r| r.origins[0].rotation).collect();
+    let up_of = |q: [f64; 4]| {
+        use gamecraft_math::{DQuat, DVec3};
+        (DQuat::from_array(q) * DVec3::Y).to_array()
+    };
+    let near = |a: [f64; 4], b: [f64; 3]| {
+        let up = up_of(a);
+        up.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    };
+    assert!(near(rotations[0], [0.0, 0.0, 1.0]), "{:?}", rotations[0]);
+    assert!(near(rotations[1], [0.0, 0.0, -1.0]), "{:?}", rotations[1]);
+
+    // A hit on a character raises nothing.
+    run(
+        &mut s,
+        "entity.set",
+        json!({"id": gun, "position": [0, 0, 0]}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 2}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    let answer = run(&mut s, "sim.step", json!({"ticks": 60}));
+    assert!(
+        answer["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"] == "hit" && e["zone"].is_string()),
+        "the character was hit: {answer}"
+    );
+    // (The bursts of the walls lived out by now; what remains is nothing new.)
+    assert!(impacts_of(&mut s).is_empty(), "no burst for a body");
+    // A hit on the ground: dust of the default, with the ground facing up.
+    run(
+        &mut s,
+        "entity.set",
+        json!({"id": gun, "position": [0, 1, 0]}),
+    );
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": gun, "pitch_deg": -45}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 2}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.step", json!({"seconds": 1}));
+    let after = impacts_of(&mut s);
+    assert_eq!(after.len(), 1, "one more burst: {after:?}");
+    assert_eq!(count(&after[0]), 36);
+    let runs = s.effect_runs();
+    assert!(near(runs[0].origins[0].rotation, [0.0, 1.0, 0.0]));
+}
+
+#[test]
+fn a_trigger_may_start_an_effect_and_the_journal_replays_the_commands() {
+    let mut s = Session::new(range());
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "bang", "once": false, "when": {"event": "timer", "timer": "t"},
+                "do": [{"command": "effect.burst", "params": {
+                    "emitter": {"preset": "sparks", "count": 5}, "at": [0, 1, 0]}}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "timer.add", json!({"id": "t", "duration_s": 0.5}));
+    run(&mut s, "timer.start", json!({"id": "t"}));
+    run(&mut s, "sim.step", json!({"seconds": 1}));
+    let runs = runs_of(&mut s);
+    assert!(runs.iter().any(|r| r["source"] == "command"), "{runs:?}");
+    let journal = run(&mut s, "journal.get", json!({}));
+    let commands: Vec<&str> = journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["command"].as_str().unwrap())
+        .collect();
+    assert!(
+        !commands.contains(&"effect.burst"),
+        "a trigger's commands are not recorded"
+    );
+    run(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "smoke", "per_s": 3}, "at": [0, 0, 0]}),
+    );
+    run(&mut s, "effect.stop", json!({"id": 2}));
+    run(&mut s, "effect.clear", json!({"id": 2}));
+    let journal = run(&mut s, "journal.get", json!({}));
+    let commands: Vec<&str> = journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["command"].as_str().unwrap())
+        .collect();
+    assert!(
+        commands.contains(&"effect.emit")
+            && commands.contains(&"effect.stop")
+            && commands.contains(&"effect.clear"),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn the_state_hash_is_the_same_with_and_without_effects() {
+    let hash_of = |with: bool| {
+        let mut w = range();
+        w.add_entity(gamecraft_world::EntityDraft {
+            name: "Fire".into(),
+            position: [1.0, 0.0, 2.0],
+            components: vec![Component::Effect(Effect::new("smoke").with(&Effect {
+                per_s: Some(6.0),
+                ..Effect::default()
+            }))],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+        let mut s = Session::new(w);
+        let gun = fire(&mut s);
+        run(&mut s, "sim.start", json!({}));
+        if with {
+            run(
+                &mut s,
+                "effect.burst",
+                json!({"emitter": {"preset": "sparks", "count": 24}, "at": [1, 1, 1]}),
+            );
+        }
+        run(&mut s, "sim.fire", json!({"entity": gun}));
+        let a = run(&mut s, "sim.step", json!({"seconds": 1}));
+        if with {
+            run_query(&mut s, json!({}));
+            let _ = s.effect_runs();
+            run(
+                &mut s,
+                "effect.emit",
+                json!({"emitter": {"preset": "dust", "per_s": 9}, "entity": gun}),
+            );
+        }
+        let b = run(&mut s, "sim.step", json!({"seconds": 1}));
+        (a["hash"].clone(), b["hash"].clone())
+    };
+    assert_eq!(hash_of(false), hash_of(true));
+}
+
+#[test]
+fn a_wheel_rolling_on_soft_ground_raises_dust_and_stops_when_it_stops() {
+    let car = |w: &mut World, x: f64| {
+        w.add_entity(gamecraft_world::EntityDraft {
+            name: "Car".into(),
+            position: [x, 0.6, 0.0],
+            components: vec![
+                Component::Shape(gamecraft_world::Shape {
+                    kind: gamecraft_world::ShapeKind::Box,
+                    size: [1.8, 0.8, 3.0],
+                    ..gamecraft_world::Shape::default()
+                }),
+                Component::Body(gamecraft_world::Body::default()),
+                Component::Vehicle(gamecraft_world::Vehicle::on(vec![
+                    gamecraft_world::Wheel {
+                        drive: true,
+                        ..gamecraft_world::Wheel::at([-0.8, 0.0, 1.3])
+                    },
+                    gamecraft_world::Wheel {
+                        steer: true,
+                        ..gamecraft_world::Wheel::at([-0.8, 0.0, -1.3])
+                    },
+                    gamecraft_world::Wheel {
+                        drive: true,
+                        ..gamecraft_world::Wheel::at([0.8, 0.0, 1.3])
+                    },
+                    gamecraft_world::Wheel {
+                        steer: true,
+                        ..gamecraft_world::Wheel::at([0.8, 0.0, -1.3])
+                    },
+                ])),
+            ],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap()
+    };
+    let mut w = range();
+    car(&mut w, 0.0);
+    let mut s = Session::new(w);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"seconds": 1}));
+    assert!(runs_of(&mut s).is_empty(), "standing still: nothing");
+    run(&mut s, "sim.input", json!({"entity": "Car", "throttle": 1}));
+    run(&mut s, "sim.step", json!({"seconds": 2}));
+    let runs = runs_of(&mut s);
+    let wheels: Vec<&Value> = runs.iter().filter(|r| r["source"] == "wheels").collect();
+    assert!(
+        !wheels.is_empty(),
+        "the rolling wheels raise dust: {runs:?}"
+    );
+    assert!(
+        wheels.iter().all(|r| r["entity"] == 1) && wheels.iter().any(|r| r["emitting"] == true),
+        "{wheels:?}"
+    );
+    assert_eq!(
+        wheels[0]["emitter"]["emission"],
+        json!({"kind": "rate", "params": {"per_s": 14.0}})
+    );
+    assert!(
+        wheels.iter().all(|r| r["particles"] == 26),
+        "14 a second for 1.8 s: {wheels:?}"
+    );
+    // Each wheel's run is where the wheel touches the ground, and moves with it.
+    let positions: Vec<[f64; 3]> = s
+        .effect_runs()
+        .iter()
+        .filter(|r| r.origins.len() > 1)
+        .map(|r| r.origins[0].position)
+        .collect();
+    assert!(
+        positions.len() >= 2,
+        "the wheels' runs moved with the car: {positions:?}"
+    );
+    run(&mut s, "sim.step", json!({"seconds": 1}));
+    let after: Vec<[f64; 3]> = s
+        .effect_runs()
+        .iter()
+        .filter(|r| r.origins.len() > 1)
+        .map(|r| r.origins.last().unwrap().position)
+        .collect();
+    assert!(
+        after
+            .iter()
+            .zip(&positions)
+            .any(|(a, b)| (a[2] - b[2]).abs() > 0.5),
+        "the dust follows the car: {positions:?} -> {after:?}"
+    );
+    assert!(
+        s.effect_runs().len() <= 8,
+        "a rolling wheel keeps one run, it does not start one a tick: {:?}",
+        s.effect_runs().len()
+    );
+    // Brake: once stopped, the dust ends.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Car", "throttle": 0, "brake": 1}),
+    );
+    run(&mut s, "sim.step", json!({"seconds": 3}));
+    let runs = runs_of(&mut s);
+    assert!(
+        runs.iter()
+            .all(|r| r["source"] != "wheels" || r["emitting"] == false),
+        "no wheel still raising dust: {runs:?}"
+    );
+    // A stop of the commands' runs leaves the wheels' alone.
+    assert_eq!(run(&mut s, "effect.stop", json!({}))["stopped"], 0);
+
+    // Hard ground: no wheel dust at all.
+    let mut w = range();
+    if let Some(t) = w.terrain.as_mut() {
+        t.material = Some("steel".into());
+    }
+    car(&mut w, 0.0);
+    let mut s = Session::new(w);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.input", json!({"entity": "Car", "throttle": 1}));
+    run(&mut s, "sim.step", json!({"seconds": 2}));
+    assert!(runs_of(&mut s).is_empty(), "hard ground raises nothing");
+    // A material's effect says what the wheels raise instead.
+    let mut w = range();
+    if let Some(t) = w.terrain.as_mut() {
+        t.material = Some("mud".into());
+    }
+    w.materials.insert(
+        "mud".into(),
+        material(
+            Some(Effect::new("splash").with(&Effect {
+                per_s: Some(30.0),
+                ..Effect::default()
+            })),
+            false,
+        ),
+    );
+    car(&mut w, 0.0);
+    let mut s = Session::new(w);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.input", json!({"entity": "Car", "throttle": 1}));
+    run(&mut s, "sim.step", json!({"seconds": 2}));
+    let runs = runs_of(&mut s);
+    let wheels: Vec<&Value> = runs.iter().filter(|r| r["source"] == "wheels").collect();
+    assert!(!wheels.is_empty(), "{runs:?}");
+    assert_eq!(
+        wheels[0]["emitter"]["emission"],
+        json!({"kind": "rate", "params": {"per_s": 30.0}})
+    );
+}

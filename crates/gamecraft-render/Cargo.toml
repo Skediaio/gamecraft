@@ -19,6 +19,8 @@ gltf = { workspace = true }
 image = { workspace = true }
 visioncraft-render = { workspace = true }
 visioncraft-flora = { workspace = true }
+# The particles of the effects (`particles.rs`): stepped here, drawn by the renderer.
+visioncraft-core = { workspace = true }
 glam = { workspace = true }
 wgpu = { workspace = true }
 egui = { workspace = true }
@@ -28,6 +30,8 @@ png = { workspace = true }
 serde_json = { workspace = true }
 # The surfaces the echoes of commanded sounds showed, as lights that fade (`WorldRenderer::set_reveals`).
 gamecraft-sim = { workspace = true }
+# The runs of the effects a host steps into particles (`particles.rs`).
+gamecraft-engine = { workspace = true }
 
 # Blocks on wgpu's futures in the native entry points (`headless_gpu`, `WorldRenderer::render`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

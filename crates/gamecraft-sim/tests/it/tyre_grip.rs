@@ -493,6 +493,7 @@ fn world_of(material: &str) -> gamecraft_world::World {
             deflect_mrad_per_m: 0.0,
             density_kg_m3: None,
             wear: None,
+            effect: None,
         },
     );
     world

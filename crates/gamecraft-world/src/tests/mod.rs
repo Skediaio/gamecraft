@@ -13,6 +13,7 @@ mod cooked;
 mod decals;
 mod document;
 mod doors;
+mod effect;
 mod flatten;
 mod format;
 mod fuzz;

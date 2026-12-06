@@ -59,6 +59,10 @@
 //! A `glow` component is an emissive quad of its own, a lit window or a lamp that is no model:
 //! decoration that takes no part in the simulation too ([`glow`]).
 //!
+//! An `effect` component is a standing emitter of particles (smoke from a fire, steam from a
+//! vent), an emitter as data; what a hit on a material raises is that material's `effect`. The
+//! simulation never reads a particle: decoration, drawn by the host ([`effect`]).
+//!
 //! A `door` component is a panel that swings about one of its edges: the entity's solid box
 //! `shape` is the panel and its pose the closed one, and while the simulation runs the panel
 //! turns about the hinge over `open_s` seconds, open or closed, locked or not
@@ -98,6 +102,7 @@ pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
 pub mod door;
+mod effect;
 mod entity;
 mod environment;
 mod error;
@@ -184,6 +189,9 @@ pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
     sweep_meets_from, within_reach, within_reach_from,
+};
+pub use effect::{
+    Blend, Effect, Emission, Emitter, EmitterShape, PRESETS, Sprite, preset, preset_names,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};

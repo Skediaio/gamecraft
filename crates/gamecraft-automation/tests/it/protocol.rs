@@ -380,6 +380,17 @@ fn every_listed_example_runs() {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }
+        // The effect commands play, and stop and clear name the run an emit started.
+        if id.starts_with("effect.") {
+            ok(&mut fresh, "sim.start", json!({}));
+            if matches!(id, "effect.stop" | "effect.clear") {
+                ok(
+                    &mut fresh,
+                    "effect.emit",
+                    json!({"emitter": {"preset": "smoke", "per_s": 6}, "at": [6, 0, -4]}),
+                );
+            }
+        }
         // The script.remove example needs a script in the active world.
         if id == "script.remove" {
             ok(
@@ -667,6 +678,7 @@ fn every_listed_example_runs() {
             world.materials.insert(
                 "ceramic".into(),
                 gamecraft_world::Material {
+                    effect: None,
                     resistance_mpa: 5000.0,
                     hard: true,
                     ricochet_deg: 0.0,

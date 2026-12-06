@@ -180,9 +180,11 @@ a panic. Don't ship a feature by adding a panic path; fix a crash before buildin
     runs every command of the registry with adversarial parameters and must stay green; a new
     command is picked up automatically from its spec.
 13. **VisionCraft stays behind an adapter.** Only `gamecraft-render` depends on
-    `visioncraft-render`, and only `gamecraft-render` and `gamecraft-engine` (its `plants`
-    module) depend on `visioncraft-flora`. No VisionCraft type appears in a public signature of
-    any other crate. GameCraft pins a release tag of VisionCraft (`docs/decisions.md`, 2026-11-29).
+    `visioncraft-render` and on `visioncraft-core` (its particles, for the effects), and only
+    `gamecraft-render` and `gamecraft-engine` (its `plants` module) depend on
+    `visioncraft-flora`. No VisionCraft type appears in a public signature of
+    any other crate. GameCraft pins a release tag of VisionCraft (`docs/decisions.md`, 2026-11-29),
+    or between releases the commit its `main` is about to have (`docs/development.md`).
     VisionCraft is under active development: a new release may change its API, and then one
     adapter changes, not the engine. Same stack and versions where we overlap (wgpu,
     glam, WGSL). A renderer feature the game needs is built in VisionCraft, not copied here.

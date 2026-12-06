@@ -1368,6 +1368,7 @@ fn three_quarters_pace_steps_two_and_a_half_decibels_softer() {
 /// A material of `resistance_mpa` that does nothing else.
 fn soft_material(resistance_mpa: f64) -> Material {
     Material {
+        effect: None,
         resistance_mpa,
         hard: false,
         ricochet_deg: 0.0,

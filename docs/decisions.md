@@ -102,6 +102,46 @@ pushed yet). Decisions:
 - **Open**: a room lights nothing but its pane (a `light` at the pane where a room should light
   the street); the room is as wide as its window; the atlas is the engine's, not a pack's.
 
+### 2026-12-06: An effect is data, its particles are the host's, and the simulation never sees them
+
+Roadmap M3, *Effects*: particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft's
+particle pass (`design/effects.md`). The drawing is built in VisionCraft, not here (rule 13):
+this branch pins its commit with the particles by `rev` until a release tag has it.
+
+- **An effect is an emitter as data, and the world only says where one stands and what it lets
+  out.** One struct, in metres and seconds, with the engine's four presets (`smoke`, `dust`,
+  `sparks`, `splash`) under every override; the same numbers as VisionCraft's presets, kept here
+  so that GameCraft's files, answers and checks name no VisionCraft type. A standing emitter is
+  an `effect` component (a rate: a burst is a command), through the generic component commands
+  as a `glow` is. Decoration: no collider, no ray, not simulated.
+- **The engine never steps a particle; the host that draws does.** Particles are derived (rule
+  2) and belong behind the renderer's adapter: the session keeps **runs** (which emitter, from
+  which tick, stopped when, and where it stood at every tick) as session state, and the host
+  steps them at the picture's time with VisionCraft's system. So the same runs at the same tick
+  give the same picture on every platform, a film's frames render in any order, and the state
+  hash does not move. Chosen over stepping particles in the simulation: nothing would be read
+  of them there, they would cost a fixed-step budget on every platform, and f32 sprite maths
+  would enter the deterministic core for the sake of a picture.
+- **Origins are kept per tick.** A trail behind a moving emitter is particles left where they
+  were born, so a picture taken cold needs the way the emitter went: the engine keeps each
+  run's origin for its longest lifetime plus 2 s (one origin for a still entity), and a host
+  that draws every frame steps forward instead of rebuilding. Chosen over a callback a host
+  makes after every tick: a picture must not depend on which frames were drawn before it.
+- **The defaults are rules by surface, overridable per material.** A hit raises sparks where
+  the material is `hard`, dust where it is not and on ground that names none; a wheel on the
+  terrain raises dust unless the ground's material is `hard`. A material's `effect` (a preset
+  and its overrides, or `none`) is the override: a pack that gives its materials gives their
+  effects, and a mod changes an entity's `material` to change what a hit on it raises. Chosen
+  over a world-level rules block, which only the game's own world could set and a layer file
+  never could.
+- **Caps on what a run demands, not on what is alive.** The engine does not know how many
+  particles are alive (it never steps them), so a run asks for room by its demand (a burst's
+  count, a rate times its longest lifetime): 4096 a run, 16 384 over all, 64 runs; what does
+  not fit is cut and says `capped`.
+- **VisionCraft's pin moves to a commit, by `rev`, and `gamecraft-render` depends on its
+  `visioncraft-core` too**, where the emitter and its system live; `cargo xtask layers` allows
+  it there only. Rule 13 and `development.md` are updated to say so.
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse

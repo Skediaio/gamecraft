@@ -111,6 +111,7 @@ pub mod menu;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;
+pub mod particles;
 pub mod parts;
 mod plants;
 pub mod playback;
