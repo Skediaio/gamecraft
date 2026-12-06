@@ -99,14 +99,14 @@ pub struct Environment {
     /// The sun's own strength and colour do not follow it. Picture only: no state hash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turbidity: Option<f64>,
-    /// The share of its leaves a deciduous plant carries, 0 (bare: winter, or cut back) to 1
-    /// (in full leaf). Evergreen species keep theirs whatever it says. A line of sight through
+    /// The share of its leaves a deciduous plant carries: 0 is bare (winter, or cut back), 1 is
+    /// in full leaf. Evergreen species keep theirs whatever it says. A line of sight through
     /// a crown out of leaf loses little: its branches keep a tenth of the leaves' density
-    /// (`BARE_CROWN_SHARE` of the simulation's `vegetation` module), growing to all of it at
-    /// 1. The world's to say: the date does not set it. `None` (the default, written only when
-    /// set): in full leaf, as every world always was. What a character sees follows it, and so
-    /// may what a behaviour decides. The picture does not show it yet (every plant is drawn in
-    /// full leaf).
+    /// (`BARE_CROWN_SHARE` of the simulation's `vegetation` module), growing back to all of
+    /// it at a share of one. The world's to say: the date does not set it. `None` (the
+    /// default, written only when set): in full leaf, as every world always was. What a
+    /// character sees follows it, and so may what a behaviour decides. The picture does not
+    /// show it yet (every plant is drawn in full leaf).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leaf_fraction: Option<f64>,
 }
