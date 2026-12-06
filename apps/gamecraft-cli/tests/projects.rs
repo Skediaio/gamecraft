@@ -311,6 +311,11 @@ fn the_stackfall_project_is_the_committed_world_and_plays_the_same() {
 /// defaults play instead: Stackfall's and Skyllop's files named an engine action (`move_right`,
 /// `move_back`), so their arrow and A/D keys did nothing in the window while every test,
 /// which sends `sim.input`, stayed green (2026-12-05).
+///
+/// The three games no longer unbind the look to keep their view still (2026-12-06): the mouse
+/// is bound to `look_x` and `look_y` and Alt to `free_look` as the engine binds them, their
+/// cameras (`fixed`, `follow`, `top_down`) take none of it, and their controls lists leave
+/// the three out (`design/camera.md`, *Look*).
 #[test]
 fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
     let temp = Temp::new("example-controls");
@@ -340,6 +345,12 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
             "{action} is bound: {bindings}"
         );
     };
+    // The look, bound as the engine binds it: the camera, not the pack, says it is not used.
+    let bound_look = [
+        ("look_x", "MouseX", 1.0),
+        ("look_y", "MouseY", 1.0),
+        ("free_look", "AltLeft", 1.0),
+    ];
     for (game, bound, unbound) in [
         (
             "skyllop",
@@ -350,7 +361,7 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
                 ("move_forward", "ArrowLeft", -1.0),
                 ("jump", "Space", 1.0),
             ],
-            vec!["look_x", "look_y", "fire", "map", "weapon_slot_1"],
+            vec!["fire", "map", "weapon_slot_1"],
         ),
         (
             "stackfall",
@@ -361,7 +372,7 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
                 ("soft_drop", "ArrowDown", 1.0),
                 ("hard_drop", "Space", 1.0),
             ],
-            vec!["jump", "fire", "look_x", "map"],
+            vec!["jump", "fire", "map"],
         ),
         (
             "courier",
@@ -374,15 +385,7 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
                 ("crouch", "KeyC", 1.0),
                 ("interact", "KeyE", 1.0),
             ],
-            vec![
-                "look_x",
-                "look_y",
-                "map",
-                "map_tool",
-                "map_erase",
-                "fire",
-                "jump",
-            ],
+            vec!["map", "map_tool", "map_erase", "fire", "jump"],
         ),
     ] {
         let opened = server.ok(
@@ -401,9 +404,44 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
                 "{game}: {action} is not bound to {input} ({scale}): {actions}"
             );
         }
+        for (action, input, scale) in bound_look {
+            assert!(
+                binding(&actions, action, input, scale),
+                "{game}: {action} is not bound to {input} ({scale}): the pack unbinds the look \
+                 to keep its view still, which its camera says since 2026-12-06: {actions}"
+            );
+        }
         for action in unbound {
             none(&actions, action);
         }
+        // The pause menu's controls list is what the game uses: the look its camera does not
+        // take is not in it, bound or not.
+        let pause = server.ok("ui.open", json!({"menu": "pause"}));
+        let mut lists = 0;
+        for column in pause["columns"].as_array().into_iter().flatten() {
+            for element in column.as_array().into_iter().flatten() {
+                if element["kind"] != "bindings" {
+                    continue;
+                }
+                lists += 1;
+                let rows = element["rows"].to_string();
+                for action in ["look_x", "look_y", "free_look"] {
+                    assert!(
+                        !element["rows"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|row| row["id"] == action),
+                        "{game}: its controls list shows {action}, which its camera does not use: {rows}"
+                    );
+                }
+            }
+        }
+        assert!(
+            lists > 0,
+            "{game}: its pause menu has no controls list: {pause}"
+        );
+        server.ok("ui.close", json!({}));
     }
     assert!(server.finish());
 }

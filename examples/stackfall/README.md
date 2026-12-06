@@ -50,8 +50,10 @@ shows the score, the lines and the level.
 | Escape | Pause menu |
 
 They are data, `project/controls.json`: five actions of the pack, and the engine's own
-actions unbound (a falling-block game has no character to walk, fire or look), so the pause
-menu lists the five and the window's keys (`bound_only`, `decisions.md` 2026-12-05). A
+actions unbound (a falling-block game has no character to walk or fire), so the pause menu
+lists the five and the window's keys (`bound_only`, `decisions.md` 2026-12-05). The look
+stays bound as the engine binds it: the fixed camera is a camera the world places and takes
+none of it (`docs/design/camera.md`, *Look*), so the list leaves it out too. A
 declared action may not bear an engine action's name (`move_right` is the engine's strafe
 axis): the file is refused as a whole and the keys do nothing, which
 `projects.rs` now checks for every example.

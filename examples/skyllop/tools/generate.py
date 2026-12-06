@@ -570,25 +570,43 @@ def project_files():
             },
         },
     }
-    # The keys: the engine's actions, bound for a side-on course. Looking is off the mouse,
-    # so the hopper keeps facing east; left and right are west and east.
+    # The keys: the engine's actions, bound for a side-on course. The engine has one walking
+    # axis, `move_forward`: west is it at scale -1 (`move_back` is not an engine action: a file
+    # that names it is refused as a whole). The look is not unbound: the camera the world
+    # places takes none of it (`docs/design/camera.md`, *Look*), so the hopper keeps facing
+    # east and the mouse turns nothing; left and right are west and east.
     files["controls.json"] = {
         "gamecraft_controls": 1,
-                "bindings": {
-            "move_forward": ["KeyD", "ArrowRight", {"input": "PadLeftStickX", "scale": 1}],
-            "move_back": ["KeyA", "ArrowLeft", {"input": "PadLeftStickX", "scale": -1}],
-            "move_right": [],
-            "look_x": [],
-            "look_y": [],
-            "fire": [],
+        "bindings": {
             "aim": [],
+            "fire": [],
+            "flashlight": [],
             "focus": [],
-            "vault": [],
             "interact": [],
-            "pace_adjust": [],
-            "free_look": [],
-            "raise_held": [],
             "map": [],
+            "map_erase": [],
+            "map_tool": [],
+            "move_forward": [
+                "KeyD",
+                "ArrowRight",
+                {"input": "PadLeftStickX", "scale": 1},
+                {"input": "KeyA", "scale": -1},
+                {"input": "ArrowLeft", "scale": -1},
+            ],
+            "move_right": [],
+            "pace_adjust": [],
+            "raise_held": [],
+            "toggle_view": [],
+            "vault": [],
+            "weapon_slot_1": [],
+            "weapon_slot_2": [],
+            "weapon_slot_3": [],
+            "weapon_slot_4": [],
+            "weapon_slot_5": [],
+            "weapon_slot_6": [],
+            "weapon_slot_7": [],
+            "weapon_slot_8": [],
+            "weapon_switch": [],
         },
     }
 
