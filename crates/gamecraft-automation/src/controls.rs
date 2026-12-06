@@ -11,7 +11,7 @@ use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
 use crate::host::Host;
 use gamecraft_engine::ParamType as T;
-use gamecraft_engine::controls::{Action, ActionMap, Binding, Change, Conflict, Listed};
+use gamecraft_engine::controls::{Action, ActionMap, Binding, Change, Conflict, Listed, Rule};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -149,6 +149,12 @@ pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, S
                 .listed()
                 .iter()
                 .map(Listed::to_json)
+                .collect::<Vec<_>>(),
+            "rules": host
+                .controls()
+                .rules()
+                .iter()
+                .map(Rule::to_json)
                 .collect::<Vec<_>>(),
         })),
         "input.conflicts" => Ok(json!({
