@@ -239,7 +239,9 @@ CI runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the pictures in
 a test keeps the matrix of `ci.yml` equal to it), two picture tests at a time, on a branch and again
 on a tagged commit (`docs/releasing.md`). List every new integration test of the affected packages in
 `xtask/src/gpu_tests.rs`; a unit test checks the lists. Tests that need a GPU skip when no
-adapter exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure.
+adapter exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure. A
+`check-windows` job runs `cargo check` of the programs for `x86_64-pc-windows-msvc` on every
+run, since a release also builds them on a Windows runner (`docs/releasing.md`).
 
 A new command comes with: its spec with a runnable example, a test of what it does, a test that
 bad parameters give an error that names the parameter, and a line in `docs/control-protocol.md`.

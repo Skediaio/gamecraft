@@ -32,15 +32,17 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in twelve shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
+| `gate` | The `ci` workflow on the tagged commit (`check`, `check-windows`, `gpu-tests` in twelve shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
-| `export-games` | Every game of `examples/exports.json` (*The games of a release*), checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made, and for Windows when the cross-build works. Then `SHA256SUMS` is written again, over all of it. |
-| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs the gate, `build` and `export-games`, so it runs only when the gate passed and the binaries and the games were made: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
+| `build-windows` | `gamecraft-cli` and `gamecraft` for Windows x86_64, in release mode, built on a Windows runner with its own toolchain (`x86_64-pc-windows-msvc`, the linker of Visual Studio's build tools), and every game of `examples/exports.json` that lists the windows target as a Windows zip around that window (*The games of a release*). It runs beside the gate too, after `verify` alone. |
+| `export-games` | Every game of `examples/exports.json`, checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made; the Windows zips of `build-windows` are taken in. Then `SHA256SUMS` is written, over all of it. |
+| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs the gate, `build`, `build-windows` and `export-games`, so it runs only when the gate passed and the binaries and the games of the three targets were made: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
 
-The jobs run as far apart as their inputs allow: `verify` first; then the gate and `build` at
-the same time; `export-games` when the binaries are there, whatever the gate is doing; `publish`
-last, when the gate passed too. A release is as long as the longer of the gate and of `build`
-then `export-games`, plus the minute of `publish`: not the sum of them.
+The jobs run as far apart as their inputs allow: `verify` first; then the gate, `build` and
+`build-windows` at the same time; `export-games` when the Linux binaries and the Windows zips
+are there, whatever the gate is doing; `publish` last, when the gate passed too. A release is
+as long as the longer of the gate and of `build` then `export-games` (the Windows job runs in
+that time too), plus the minute of `publish`: not the sum of them.
 
 The `ci` workflow runs one run at a time for a ref that is pushed to: a push to main cancels the
 run of the push before it, which it supersedes. The gate of a release is called by the `release`
@@ -75,8 +77,9 @@ Push the tag, then start the workflow by hand (Actions, *Run workflow*) with the
 input. With `dry_run` on, the default, it verifies, checks, builds and exports, and leaves
 what the release would publish as artefacts of the run: `gamecraft-<tag>-release`, the
 binaries, the AppImage, the games and `SHA256SUMS` over all of them (and `gamecraft-<tag>`,
-the engine's files alone), and the notes. Nothing is published. To publish what a dry run
-built, run it again with `dry_run` off: the same jobs run, and the last one publishes.
+the engine's files alone; `gamecraft-<tag>-windows`, the Windows zips before they are summed),
+and the notes. Nothing is published. To publish what a dry run built, run it again with
+`dry_run` off: the same jobs run, and the last one publishes.
 
 ## The AppImage
 
@@ -162,11 +165,15 @@ wraps it:
   project: `./skirmish-0.1.0-x86_64.AppImage cli`. It needs what the engine's AppImage needs
   (a Vulkan driver, FUSE).
 - **windows**: `<id>-<version>-x86_64-windows.zip` with one folder, `game/`: `gamecraft.exe`
-  (cross-built for `x86_64-pc-windows-gnu`) beside the marker, the credits and the packs.
-  Unzip it anywhere and run `game/gamecraft.exe`. It needs the target
-  (`rustup target add x86_64-pc-windows-gnu`) and its linker
-  (`mingw64-gcc` on Fedora, `gcc-mingw-w64-x86-64` on Debian and Ubuntu) on the machine that
-  exports; the error says so when they are missing.
+  beside the marker, the credits and the packs. Unzip it anywhere and run
+  `game/gamecraft.exe`. The window is built for the toolchain of the machine that exports: on
+  Windows the host's own, `x86_64-pc-windows-msvc` (the build tools of Visual Studio link it,
+  and the Windows SDK gives `rc.exe`, which the build script of a dependency runs), which is
+  what the release's `build-windows` job has; elsewhere it is cross-built for
+  `x86_64-pc-windows-gnu`, which needs the target (`rustup target add x86_64-pc-windows-gnu`)
+  and a linker for it (`mingw64-gcc` on Fedora, `gcc-mingw-w64-x86-64` on Debian and Ubuntu).
+  The error names what is missing. What the zip needs of a Windows system is not known yet:
+  no release has run the job.
 - **web**: a static folder. `index.html`, the page's JS and wasm under names with their
   hash (`gamecraft-<hash>.js`, `gamecraft-<hash>_bg.wasm`, so a new export is never served
   from a cache), the marker, which the page names in its head (`<meta name="gamecraft-game">`,
@@ -201,14 +208,19 @@ pack with a world, with its `id`, its `project` folder, the `world` it opens and
 `targets`. The `export-games` job reads the list (`cargo xtask export --list`), which checks
 every game with the engine, and exports each for **web** and **linux** around the binaries
 `build` made: a game's AppImage holds the window and the CLI of the release, with the window's
-sound, the same bytes as the engine's own AppImage. The files of the release:
+sound, the same bytes as the engine's own AppImage. The `build-windows` job reads the same
+list on a Windows runner and exports each game that lists the windows target. The files of the
+release:
 
 - `<game>-<tag>-web.zip`: the static folder of the web export, in a folder named as the zip.
   Unzip it and serve it (WebGPU in the browser, as for any web export).
 - `<game>-<tag>-linux.AppImage`: the game's AppImage, which opens the game.
-- `<game>-<tag>-windows.zip`: the Windows export, only when the job's cross-build worked. The
-  step installs mingw-w64 and is allowed to fail (`continue-on-error`); a zip is attached only
-  when it was built, and a release without the Windows zips is still a release.
+- `<game>-<tag>-windows.zip`: the Windows export, made by `build-windows` on a Windows runner
+  with its own toolchain (`x86_64-pc-windows-msvc`) around the window it built there. A game
+  that lists the windows target has its zip or the job fails, and `publish` needs the job: a
+  release ships the Windows zip of every game or is not published (since 2026-12-06; until
+  2026-12-05 the zips were cross-built on Linux and could be missing). The job is untested
+  until a release has run it.
 
 `<game>` is the entry's `id`, the example's folder; `<tag>` the release tag. `SHA256SUMS` is
 written again over everything, and `publish` checks every file against it before the release
@@ -228,8 +240,9 @@ is made.
 
 `id` names the files of the release (1 to 64 letters, digits, `-` and `_`; the example's
 folder), `project` is the folder under `examples/` that has the `pack.json`, `world` the world
-the game opens, and `targets` holds `web` and `linux` always and `windows` when the game
-cross-builds. Then, from the root, `cargo xtask export --list`: it opens every game with the
+the game opens, and `targets` holds `web` and `linux` always and `windows` when the game is
+exported for Windows too (every example of the repository is: the same window is zipped with
+every game). Then, from the root, `cargo xtask export --list`: it opens every game with the
 engine and prints one line each (`cargo build -p gamecraft-cli` first when no CLI is built;
 a CLI older than the tree is refused).
 A test of xtask (`cargo test -p xtask`) fails when an example with a pack and a world is not in
