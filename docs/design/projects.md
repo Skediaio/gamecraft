@@ -12,6 +12,7 @@ games*; *One JSON file is M0's format*; *Text files are the source*).
 skirmish/                      a pack (a game is a pack too)
   pack.json                    the manifest
   ammo.json                    optional ammunition catalog and named loadouts
+  markings.json                optional kinds of road marking
   worlds/
     village/
       world.json               terrain recipe, environment, view, sound settings, scenario (vars, objectives, triggers, timers), materials
@@ -56,6 +57,22 @@ both may leave the card out. Every optional field takes `null` as absent. The si
 the round the launcher's magazine names from the catalog the host hands the world: opening a
 project merges the catalogs of its packs in load order, a round of a later pack standing in
 for one of an earlier pack with the same id.
+
+### Road markings
+
+An optional `markings.json` holds `{"markings": [...]}`: kinds of road marking, each with an
+`id` (1–64 ASCII letters, digits, `-` and `_`), and what the paint looks like and where it runs
+by default (`pattern` `{dash_m, gap_m}` for a dashed line, `width_m`, `color` in linear RGB,
+`image` a path inside `assets/` shown tinted by the colour, `length_m` how long the image is
+along an unbroken line, `wear` `{strength, scale_m}`, `offset_m` and `offset_from`
+(`"centre"`, `"left"` or `"right"`), `stop_m` how far before a road lying on top it stops).
+The engine's own kinds are `centre`, `centre-dashed`, `lane-dashed`, `edge-left` and
+`edge-right`; a pack's kind of the same id replaces one, another adds one. At most 256 kinds. A
+road's `markings` name kinds by id (`road.add`, `road.set`); `marking.list` shows the kinds
+there are. The paint is derived on the road and never stored
+(`decisions.md`, *Road markings are data of the road, the paint is derived*, 2026-12-06).
+Opening a project merges the packs' catalogs in load order, a later pack's kind standing in for
+an earlier one's with the same id.
 
 ### A large world is stored in cells
 
@@ -107,7 +124,13 @@ Packs are loaded in dependency order; a later pack overrides an earlier one by *
   adds one (a mod adds a layer `more-enemies.json`);
 - an entity in a later layer with an `id` that already exists replaces that entity, and
   `{"id": "...", "removed": true}` removes it;
-- `world.json` fields are merged field by field (a mod changes only the weather).
+- `world.json` fields are merged field by field (a mod changes only the weather);
+- the `sounds` of the packs are layered the same way (2026-12-06, `design/sound.md`, *The
+  samples a pack gives*): an event, an ambience layer, a blast and a crack calibre by id,
+  the step and the impact by being named; every sound file is resolved through the asset
+  catalog like a model, from the pack that has it last in load order, and a file no pack of
+  the chain has refuses the open, naming the file and the packs searched. So a scenario pack
+  that depends on a map pack plays the map's ambience without copying a file.
 
 Entities in pack files carry **string ids** that are unique within their pack (`"village/house-3"`);
 the engine maps them to its numeric runtime ids when the world loads, and keeps the mapping so
@@ -164,7 +187,16 @@ command names (`entity.add {layer}`), or to the world's default layer.
   document is the same file with or without the flag. With the flag the tiles of the world's
   heightmap go beside the file too, into `terrain/heightmap/` (the paths a project has under
   `worlds/<world>/`; the bytes are the samples the document holds, which are the ones it
-  names), and the answer's `heightmap` is `{dir, files, written}`: opened as a world file
+  names), and the answer's `heightmap` is `{dir, files, written}`. The sounds of every pack
+  go beside the file too (2026-12-06): the sound files the layered `sounds` name and the
+  files of the world's music tracks, with their records, each from the pack that has it; a
+  file of a track no pack has is in `missing` with its track. When the packs name any sound
+  the layered sounds are written as `pack.json` beside the world file (the pack `export`,
+  without worlds), which `file.open` finds above the file before the marker's pack: the
+  exported file plays its sounds again, and the page of a web export reads its bank from
+  it. The answer's `sounds` is `{manifest, files, packs}` (`manifest` the path written, null
+  without the flag) or null when no pack names a sound; `assets.files` does not list the
+  manifest, which is no asset. Opened as a world file
   (`file.open`: the window, `run`, `render`, `play`) and by the window's page in the browser,
   the file takes its ground from them through the reader of a project (`read_tiles`), so an
   exported world has the same ground everywhere. A heightmap whose
@@ -233,8 +265,9 @@ What the files are, where it differs from the method above or adds to it:
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
   "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?,
   "fonts"?}` (`sounds`: the samples a
-  pack gives: one sample per blast band, crack miss distance, step and impact, and its sound
-  events as layers, `design/sound.md`, *The samples a pack gives* and *Layers*, 2026-11-30;
+  pack gives: one sample per blast band, crack miss distance, step and impact, its sound
+  events as layers and its ambience layers, `design/sound.md`, *The samples a pack gives*,
+  *Layers* and *Ambience*, 2026-11-30;
   written only when there are any; `icon`: a PNG inside `assets/`, an asset with its licence
   record like any other, which `cargo xtask export` gives the game's AppImage and desktop
   entry, 2026-12-04; `fonts`: `{"body": "<id>", "title"?: "<id>"}`, the font files under
@@ -831,9 +864,11 @@ the store in place*).
   commands (`entity.add`, `entity.set_component`, `entity.get`): no `glow.*` commands.
   With `interior: {depth_m, seed}` (written only when set) the pane has a room behind it,
   varied by its seed and lit by the glow's own colour and strength, so that a lit window
-  reads as a room behind glass (`decisions.md`, *A room behind a `glow`*). It is data only for
-  now: the renderer of this build draws no room behind a surface, so the pane is drawn as the
-  plain glow, at every distance, and every picture says so in a problem line naming the glows.
+  reads as a room behind glass (`decisions.md`, *A room behind a `glow`*): drawn with
+  VisionCraft's interior surface over an atlas the engine makes from the seed (one of 64
+  rooms: the walls' paint, a floor, a ceiling lamp that is lit or off, a painting, a doorway
+  or shelves), one item per colour, strength, sides, depth and room, casting no shadow and
+  lighting nothing around it.
 - **Weapons, their parts and their clips** (2026-12-02; `design/clips.md`). A detailed weapon
   comes from a modelling tool as one glTF file and is imported as any model; what the engine
   asks of it is a convention of names, checked by `asset.list` and never by a refusal: the
@@ -855,26 +890,11 @@ the store in place*).
 
 ## Open
 
-- A room behind a pane (2026-12-05): the `interior` of a `glow` is complete data (`depth_m`,
-  `seed`; `decisions.md`, *A room behind a `glow`*), but VisionCraft v0.2.6 offers nothing an
-  item can draw a room with: `Material` has no custom fragment path (its emissive is a colour
-  and a strength times, since 2026-12-06, a map in the surface's own texture coordinates: a
-  room needs a ray cast into a box behind the pane, and the glow's quad has no texture
-  coordinates), its parallax occlusion runs on upward-facing triplanar surfaces only (a relief
-  of the ground), and there is no projective texturing. What the renderer must offer is a
-  surface model in the spirit of `Glass` and `Water`, say `Surface::Interior { depth_m }`: per
-  fragment, in the frame of the mesh's texture coordinates, the eye's ray is cast from the
-  fragment into the box that spans the quad and `depth_m` behind it; the face met (a side wall,
-  the back wall, the floor, the ceiling) and the hit's place on it pick a texel of a room map
-  given as `base_color_map` (a 3 by 2 atlas would do), and the pixel's radiance is that texel,
-  linear, times `emissive` and `emissive_strength` (the room is lit by its own lamp, not by the
-  sun), plus the pane's reflection of the environment as `Glass` has it; drawn in the opaque
-  pass at the pane's depth, casting no shadow. Anything equivalent that takes a depth and a
-  room's colours and returns what the ray met would do as well. GameCraft's side is then data:
-  texture coordinates on the glow quad (`mesh::glow_quad` has none), an atlas made per seed (the
-  walls' tint, a lit or a dark room, a ceiling lamp), and the two numbers; the ignored test of
-  `gamecraft-render/tests/glow.rs` is the gate. Until then an interior glow is a plain glow and
-  a problem line.
+- A room behind a pane, further (2026-12-06): the room is drawn (`decisions.md`, 2026-12-06)
+  as a box as wide and high as its pane, from an atlas the engine makes. Open: a room lights
+  nothing but its pane (a `light` at the pane where a room should light the street); a room
+  wider than its window, which needs the pane's place in a bigger cell per instance; a pack's
+  own room pictures in place of the engine's atlas (an asset kind and a texture set per room).
 
 - Asset kinds beyond models (textures for terrain layers, sounds); assets in the project index.
 - Version ranges and conflicts between two mods that change the same thing (last one wins, with a

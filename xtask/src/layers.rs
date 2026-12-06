@@ -65,6 +65,8 @@ enum Allow {
 /// External crates that are restricted (normal and build dependencies).
 const FORBIDDEN: &[(&str, Allow)] = &[
     ("visioncraft-render", Allow::Only(&["gamecraft-render"])),
+    // The particles of the effects are VisionCraft's too: stepped in the renderer, nowhere else.
+    ("visioncraft-core", Allow::Only(&["gamecraft-render"])),
     (
         "visioncraft-flora",
         Allow::Only(&["gamecraft-render", "gamecraft-engine"]),
@@ -309,6 +311,7 @@ mod tests {
                     "gamecraft-engine",
                     "visioncraft-render",
                     "visioncraft-flora",
+                    "visioncraft-core",
                     "wgpu",
                 ],
                 &[],

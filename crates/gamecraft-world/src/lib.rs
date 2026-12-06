@@ -53,11 +53,20 @@
 //! and a spacing, with what a member's knowledge of an enemy is worth to the others and the
 //! step of their bounding overwatch ([`team`]); the simulation derives who leads.
 //!
+//! A road's `markings` are lines of paint on it, each a kind of marking by id: the engine's own
+//! general kinds or a pack's, which the host hands over ([`World::set_marking_catalog`]). The
+//! paint is derived on the road's surface ([`Road::drape_markings`]) and takes no part in the
+//! simulation ([`marking`]).
+//!
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
 //! A `glow` component is an emissive quad of its own, a lit window or a lamp that is no model:
 //! decoration that takes no part in the simulation too ([`glow`]).
+//!
+//! An `effect` component is a standing emitter of particles (smoke from a fire, steam from a
+//! vent), an emitter as data; what a hit on a material raises is that material's `effect`. The
+//! simulation never reads a particle: decoration, drawn by the host ([`effect`]).
 //!
 //! A `door` component is a panel that swings about one of its edges: the entity's solid box
 //! `shape` is the panel and its pose the closed one, and while the simulation runs the panel
@@ -99,6 +108,7 @@ pub mod debug_draw;
 pub mod decal;
 pub mod door;
 pub mod drivetrain;
+mod effect;
 mod entity;
 mod environment;
 mod error;
@@ -117,6 +127,7 @@ pub mod joint;
 pub mod jump;
 pub mod layers;
 pub mod limits;
+pub mod marking;
 mod material;
 pub mod mixer;
 mod model;
@@ -190,6 +201,9 @@ pub use drivetrain::{
     Axle, Brakes, Clutch, Differential, DifferentialKind, Drivetrain, Engine, Gearbox, GearboxMode,
     TORQUE_CURVE_DEFAULT, TorquePoint,
 };
+pub use effect::{
+    Blend, Effect, Emission, Emitter, EmitterShape, PRESETS, Sprite, preset, preset_names,
+};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
@@ -225,6 +239,11 @@ pub use layers::{
     MAX_LAYER_NAME_CHARS, MAX_LAYERS, is_collision_layer,
 };
 pub use limits::is_action_name;
+pub use marking::{
+    DEFAULT_MARKING_EDGE_IN_M, DEFAULT_MARKING_WIDTH_M, MarkingFrom, MarkingKind, MarkingPaint,
+    MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
+    validate_marking_kinds,
+};
 pub use material::{MadeOf, Material, Wear, is_material_name};
 pub use mixer::{
     Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
@@ -241,7 +260,7 @@ pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
-    RoadUv, RoadWear, free_road_tier, raycast_roads, retier_roads,
+    RoadUv, RoadWear, free_road_tier, raycast_roads, retier_roads, road_neighbours,
 };
 pub use scale::Scale;
 pub use scenario::{

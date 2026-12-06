@@ -498,8 +498,9 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
     };
     // A treatment's kinds' effects exclude one another, so no one example shows them all:
     // the catalog lists one of each other kind as `examples`. Only a component whose kinds
-    // refuse each other's fields has them (a treatment, a joint, and a shape: a prism's
-    // outline, holes and height are refused on any other kind); no other does. Every
+    // refuse each other's fields has them (a treatment, a joint, a shape: a prism's outline,
+    // holes and height are refused on any other kind, and an effect's `count` beside its
+    // `per_s`); no other does. Every
     // example is an item a pack can declare: each goes on as one.
     let more = treatment["examples"].as_array().expect("the other kinds");
     let kinds: Vec<&str> = more.iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -513,7 +514,7 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
             component.get("examples").is_some(),
             matches!(
                 component["type"].as_str(),
-                Some("treatment" | "joint" | "shape")
+                Some("treatment" | "joint" | "shape" | "effect")
             ),
             "{}",
             component["type"]

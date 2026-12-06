@@ -6,8 +6,9 @@
 //! session hands every event, in order, to [`happen`]: each enabled trigger of the running
 //! world that waits for it, whose references match and whose condition holds, runs its
 //! commands in order as one all-or-nothing transaction on the running world: world commands,
-//! `message.show`, `timer.start` and `timer.stop`, the music and a sound a command starts
-//! (`sound.emit`). A trigger with
+//! `message.show`, `timer.start` and `timer.stop`, the music, a sound a command starts
+//! (`sound.emit`) and the effect commands (`effect.emit`, `effect.burst`, `effect.stop`,
+//! `effect.clear`). A trigger with
 //! `once` is disabled when it has run successfully. Variables changed by a trigger's commands
 //! are `var` events run in the same pass, depth first, at most [`MAX_TRIGGER_DEPTH`] deep.
 //! A failing trigger leaves the world as it was before it and is reported, never fatal.
@@ -53,13 +54,17 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
 /// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
 /// again, or orders a driver to drive (simulation state, as a world command is).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 9] = [
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 13] = [
     "message.show",
     "timer.start",
     "timer.stop",
     "music.play",
     "music.stop",
     "sound.emit",
+    "effect.emit",
+    "effect.burst",
+    "effect.stop",
+    "effect.clear",
     "vehicle.enter",
     "vehicle.exit",
     "ai.drive",
@@ -222,6 +227,10 @@ impl Report {
 /// What the scenario keeps while playing, outside the world.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PlayLog {
+    /// The effects playing ([`crate::effects`]).
+    pub(crate) effects: crate::effects::EffectRing,
+    /// Whether the running world changed since the standing emitters were last read.
+    pub(crate) standing_dirty: bool,
     /// Messages showing.
     pub(crate) messages: Vec<Message>,
     /// The tick and operations spent by scripts in that tick.
@@ -244,6 +253,16 @@ pub(crate) struct PlayLog {
     /// What the HUD's bindings remember of the last seconds: shots, hits, checks. Never
     /// hashed.
     pub(crate) hud: crate::hud_cmds::Memory,
+}
+
+impl PlayLog {
+    /// A log nothing played in yet: the standing emitters of the world are not read.
+    pub(crate) fn new() -> Self {
+        Self {
+            standing_dirty: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// Something triggers wait for.
@@ -698,7 +717,8 @@ fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String>
             Some(_) => {
                 return Err(format!(
                     "step {}: a script cannot run `{command}`; use a world command, message.show, \
-                     timer.start, timer.stop, music.play, music.stop or sound.emit",
+                     timer.start, timer.stop, music.play, music.stop, sound.emit, effect.emit, \
+                     effect.burst, effect.stop or effect.clear",
                     index + 1
                 ));
             }

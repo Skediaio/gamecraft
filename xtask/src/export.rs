@@ -505,6 +505,10 @@ struct Opened {
     text: Vec<u8>,
     /// `project.export {with_assets: true}`'s answer; the Web only.
     exported: Option<Value>,
+    /// What the project's sounds hold (`project.info`'s `sounds`: the events, the ambience
+    /// layers, how many files and of which packs), to compare with what the exported world
+    /// file finds ([`sounds_summary`]).
+    sounds: Value,
 }
 
 /// Asks the engine about the project in `project` (canonical) before anything is copied, the
@@ -546,10 +550,17 @@ fn open(
     for command in CONTENT_COMMANDS {
         pack_content_asked.push((command, json!({})));
     }
+    // Last: what the project's sounds hold, for the check of a web export's manifest.
+    pack_content_asked.push(("project.info", json!({})));
     let answers = cli.ask(read_root, engine_out, &pack_content_asked)?;
     let opened = answers.first().cloned().unwrap_or(Value::Null);
     let credits = answers.get(1).cloned().unwrap_or(Value::Null);
     let content = pack_content(answers.get(asked.len()..).unwrap_or(&[]));
+    let sounds = answers
+        .get(asked.len() + CONTENT_COMMANDS.len())
+        .and_then(|info| info.get("sounds"))
+        .cloned()
+        .unwrap_or(Value::Null);
     let text = std::fs::read(engine_out.join(SOURCE))
         .map_err(|e| format!("project.export wrote no document to read: {e}"))?;
     let exported = if web {
@@ -558,8 +569,9 @@ fn open(
             && !missing.is_empty()
         {
             return Err(format!(
-                "the world `{}` shows models no pack of the project has ({missing:?}); the \
-                 page would draw them as stand-ins",
+                "the world `{}` needs files no pack of the project has ({missing:?}): models \
+                 it shows or music it plays; the page would draw the models as stand-ins and \
+                 play no music",
                 world.unwrap_or("?")
             ));
         }
@@ -573,6 +585,34 @@ fn open(
         credits,
         text,
         exported,
+        sounds: sounds_summary(&sounds),
+    })
+}
+
+/// What the `sounds` of `project.info` or of `file.open`'s `pack` hold, without the pack that
+/// declared each ambience layer (an export's manifest is one pack): the events, the ambience
+/// layers' names, how many blasts and crack calibres, the step, the impact and how many files.
+/// The two answers give the same value for a project and for its exported world file.
+fn sounds_summary(sounds: &Value) -> Value {
+    let count = |key: &str| sounds.get(key).cloned().unwrap_or(Value::Null);
+    let ambience = sounds
+        .get("ambience")
+        .and_then(Value::as_array)
+        .map(|layers| {
+            layers
+                .iter()
+                .map(|layer| layer.get("name").cloned().unwrap_or(Value::Null))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "events": count("events"),
+        "ambience": ambience,
+        "blast": count("blast"),
+        "crack": count("crack"),
+        "step": count("step"),
+        "impact": count("impact"),
+        "files": count("files"),
     })
 }
 
@@ -743,9 +783,22 @@ fn export(
                     world_file
                 ));
             }
+            // The sounds of every pack, layered, as a manifest beside the world file: the
+            // page reads the world's sounds from it.
+            let sounds = exported
+                .get("sounds")
+                .and_then(|sounds| sounds.get("manifest"))
+                .and_then(Value::as_str);
+            if let Some(manifest) = sounds
+                && tree.get(manifest).is_none()
+            {
+                return Err(format!(
+                    "project.export wrote no sounds manifest; `{manifest}` is not in the bundle"
+                ));
+            }
             tree.insert(
                 marker_path.clone(),
-                bundle::marker_of_file(&game, &world_file),
+                bundle::marker_of_file(&game, &world_file, sounds),
             )?;
             tree.insert(
                 "index.html",
@@ -1172,16 +1225,38 @@ fn check(
                      were not copied"
                 ));
             }
-            if again
+            // Without a manifest of sounds the `assets/` folder stands for a pack, found
+            // beside the file; with one, the file finds that pack above it, in its own
+            // folder.
+            let sounds = document.get("sounds").and_then(Value::as_str);
+            let found = again
                 .get("pack")
                 .and_then(|p| p.get("found"))
-                .and_then(Value::as_str)
-                != Some("beside")
-            {
+                .and_then(Value::as_str);
+            let beside = matches!(
+                (sounds, found),
+                (None, Some("beside")) | (Some(_), Some("above"))
+            );
+            if !beside {
                 return Err(format!(
                     "the exported world file does not find its assets beside it: {}",
                     again.get("pack").cloned().unwrap_or(Value::Null)
                 ));
+            }
+            // The sounds it finds are the project's: every pack's, layered.
+            if sounds.is_some() {
+                let bundled_sounds = again
+                    .get("pack")
+                    .and_then(|p| p.get("sounds"))
+                    .map(sounds_summary)
+                    .unwrap_or(Value::Null);
+                if bundled_sounds != source.sounds {
+                    return Err(format!(
+                        "the exported world file does not find the project's sounds: the project \
+                         has {} and the file {}; a sound file of a pack was not copied",
+                        source.sounds, bundled_sounds
+                    ));
+                }
             }
         }
     }
@@ -1244,6 +1319,31 @@ fn megabytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_sounds_of_a_project_and_of_its_bundle_compare_without_the_declaring_pack() {
+        let project = json!({
+            "events": ["bell.ring", "rifle.shot"],
+            "ambience": [{"name": "wind", "pack": "scenario"}, {"name": "birds", "pack": "map"}],
+            "blast": 2, "crack": 1, "step": "assets/s/step_cobble.wav", "impact": null,
+            "files": 14, "packs": ["map", "scenario"],
+        });
+        let bundled = json!({
+            "events": ["bell.ring", "rifle.shot"],
+            "ambience": [{"name": "wind", "pack": "export"}, {"name": "birds", "pack": "export"}],
+            "blast": 2, "crack": 1, "step": "assets/s/step_cobble.wav", "impact": null,
+            "files": 14, "packs": ["export"],
+        });
+        assert_eq!(sounds_summary(&project), sounds_summary(&bundled));
+        assert_eq!(
+            sounds_summary(&project)["ambience"],
+            json!(["wind", "birds"])
+        );
+        let quieter = json!({"events": [], "ambience": [], "blast": 0, "crack": 0, "files": 0});
+        assert_ne!(sounds_summary(&quieter), sounds_summary(&project));
+        // Nothing said: compared as nothing.
+        assert_eq!(sounds_summary(&Value::Null), sounds_summary(&json!({})));
+    }
+
     #[test]
     fn the_pack_content_names_each_menu_profile_and_language_with_its_pack() {
         let answer = |result: Value| json!({"ok": true, "result": result});

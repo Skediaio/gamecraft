@@ -45,13 +45,13 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip (2026-12-04) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 4: soft ground with ruts, and the self-aligning moment of step 2; the later steps of `design/physics.md`, and the rest of step 8 as the example games ask for it |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 4: soft ground with ruts, and the self-aligning moment of step 2; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) built | retargeted mocap for the clips and `anim.*`; the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
-| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
+| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done | |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done | |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -74,7 +74,13 @@ found these gaps, now part of the milestones named:
   or `free`, `none` for a placed camera by default; `decisions.md`, 2026-12-06), so a pack no
   longer unbinds `look_x`, `look_y` and `free_look` to keep a fixed view still. Sprites in the
   world and tile maps still need VisionCraft support.
-- **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
+- **Effects** (M3): **done 2026-12-06.** Particles (smoke, dust, sparks, splashes) as data, drawn
+  by VisionCraft: an `effect` component (a standing emitter), a material's `effect` (what a hit
+  and wheels raise), `effect.emit`/`burst`/`stop`/`clear` while the world plays and
+  `query.particles`; the engine keeps runs and never a particle, nothing of it is in the state
+  hash, and a window and an offscreen picture of one tick show the same particles
+  ([design](design/effects.md)). Open in it: a pack's own named presets, splashes on water,
+  ricochets, and the window's old emissive impact puffs over the new bursts.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
@@ -306,7 +312,18 @@ the flattening: junction patches where three or more roads meet, cut and fill ba
 road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
-there is planned over the ground as it is. Geodata (2026-12-05): `geodata.import` and
+there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
+as data and a host's. An effect is an emitter (a preset of VisionCraft's, smoke, dust, sparks or
+splash, with fields over it); the `effect` component is a standing one on an entity and a
+material's `effect` says what a projectile's hit and wheels rolling on it raise (dust where it is
+soft, sparks where it is hard, `"none"` for nothing: the engine's defaults, a pack's to change).
+While the world plays the engine keeps *runs*, an emitter with where it stood at every tick, when
+it started and stopped, outside the document and outside the state hash; `effect.emit`,
+`effect.burst`, `effect.stop` and `effect.clear` start and end them (a trigger or a script may
+run them, the journal replays them), `query.particles` lists them, and the window and
+`view.render` step them into particles on the simulation's clock with VisionCraft's stepper, so
+two pictures of one tick are the same picture. The caps are VisionCraft's (4096 particles in a
+run, 16 384 over all, 64 runs), and a run that finds no room says so. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
 over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
@@ -359,10 +376,21 @@ the project's `ENGINE-WISHLIST.md`):
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
-  is images of the pack in tiles*). Open: markings by id, and terrain layers are colour plus
-  roughness, with no detail texture or ruts in lanes.
-- **Ambient occlusion** (SSAO or baked per-vertex): facade recesses, lane corners and the ground
-  under cars and gates read flat.
+  is images of the pack in tiles*). Markings by id are done (2026-12-06): a road's `markings`
+  name kinds of road marking (`marking.list`; the engine's centre line, dashed centre line,
+  lane divider and edge lines, a pack's `markings.json` adds and replaces), the paint is derived
+  on the road and drawn a lift above its surface, cut where a road lies on top
+  (`decisions.md`, *Road markings are data of the road, the paint is derived*). Open: terrain
+  layers are colour plus roughness, with no detail texture or ruts in lanes.
+- ~~**Ambient occlusion** (SSAO or baked per-vertex)~~: done 2026-12-06 as far as the pinned
+  renderer allows. Screen-space ambient occlusion was on all along, through the presets (8 taps
+  at `medium`, 16 with contact shadows at `high`, every picture at the highest); GameCraft now
+  sets it by its own quality, a world switches it with `environment.set {ambient_occlusion}`,
+  and a GPU test measures the ground at a wall and at a gate a fifth darker in the shade, the
+  open ground unchanged (`decisions.md`, *Ambient occlusion follows the quality*). Open: the
+  radius (0.6 m) and the strength are VisionCraft's constants at v0.2.6, so lane corners at the
+  scale of metres and the ground under a wide car keep reading flat until the renderer exposes
+  them (then they become data of the environment), or sky visibility is baked per cell.
 - ~~**Shared textures between model assets**~~: done 2026-11-25. `asset.import` moves a model's
   images into the pack's texture store (`assets/textures/<content hash>`), each with its own
   licence record, listed once by `asset.list` and `asset.credits` (`docs/design/projects.md`).
@@ -392,15 +420,14 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
   entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
   parabola that follows the entities it hangs from (`design/cables.md`).
-- **Emissive windows** and a cheap interior suggestion for dusk. Partly done 2026-11-27:
-  `emissive` on the `model` component makes one placed model glow with a colour and strength,
-  in place of its asset's (`docs/design/projects.md`, *Emissive*). 2026-12-05: the glow stays
-  through a model's levels of detail and in the merged mesh of its far cell, and a `glow`
-  component is an emissive quad of its own (no collider, never read by the simulation).
-  2026-12-06: `glow.interior {depth_m, seed}` as data (interior mapping); until VisionCraft draws
-  an interior surface it is drawn as the plain glow, and every picture says so. Open: the
-  VisionCraft surface (`vc-interior`), then the atlas per seed and the quad's texture
-  coordinates in GameCraft.
+- ~~**Emissive windows** and a cheap interior suggestion for dusk~~: done 2026-12-06.
+  2026-11-27: `emissive` on the `model` component makes one placed model glow with a colour and
+  strength, in place of its asset's (`docs/design/projects.md`, *Emissive*). 2026-12-05: the
+  glow stays through a model's levels of detail and in the merged mesh of its far cell, and a
+  `glow` component is an emissive quad of its own (no collider, never read by the simulation).
+  2026-12-06: `glow.interior {depth_m, seed}` is drawn as a room behind glass with VisionCraft's
+  interior surface, over an atlas the engine makes from the seed
+  (`docs/decisions.md`, 2026-12-06; its gate is `gamecraft-render/tests/glow.rs`).
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws
   its models from inside that pack or with `--pack DIR`. 2026-11-27: `with_assets` copies the
@@ -1388,6 +1415,15 @@ tracks as data (`music.add/remove`); the session plays music with an equal-power
 the browser, a native mixer behind `cpal`), decodes a track ahead and loops it as one stream,
 applies the ducks, and the pause menu has the player's own volumes (`audio.player.set`), kept
 in the player's settings with the controls.
+A pack's sounds through the layered catalog, built 2026-12-06 (`design/sound.md`, *The
+samples a pack gives*, *Ambience*; `design/projects.md`, *Layering*; `decisions.md`,
+2026-12-06): the `sounds` of a project's packs are layered by id as its models are, every
+sound file is read from the pack that has it, and a dependency's ambience plays when the
+root pack does not override it; a file no pack has refuses the open, naming the file and the
+packs searched; an ambience layer may sound as its place says (`by_environment`: a volume and
+a low-pass per environment, reported by `audio.ambience.state` and played by the window); an
+export with its assets carries the sound files of every pack and the manifest beside the
+world file, which the exported file and a web export's page read its sounds from.
 
 **Done when:** a world's sounds play in the window, natively and in the browser, with ambience that
 follows weather and place, and an agent reads what is audible where (`sound.audible`, with arrival
@@ -1446,6 +1482,16 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
   **Open:** scrolling a long slot (the rest is counted, "+N more"), egui-winit (the window feeds
   the screen through its own pointer path, `design/ui.md`), a split of a stack on the screen.
+- ~~**Folded containers on the inventory screen**~~: done 2026-12-06 (`design/ui.md`,
+  `decisions.md`, 2026-12-06). An item that holds items and sits in a slot is one row, with a
+  mark, its name and a count of what it holds, until a press unfolds it in place (the key bound
+  to `inventory_fold`, the right mouse button on its row, or `ui.act {op: "fold", item}`) and
+  folds it again; the layout's row budget counts it as one row, so a kit of seven items no
+  longer pushes the containers around it behind `+N more`. The fold is the window's state, per
+  item id: in `ui.state` (`folded`, `holds`, `folded`), never in the world, the hash or the
+  journal. A container starts folded unless its item kind says `starts_folded: false`. The
+  example pack's kit (`examples/inventory-demo`, `evidence-fold.json`). **Open:** unfolding
+  near the bottom of a full list does not scroll its rows into view.
 - ~~**Pack fonts**~~: done 2026-12-05 (`design/ui.md`, *Fonts*; `decisions.md`, 2026-12-05). A
   pack names two fonts by id in `pack.json` (`fonts: {body, title?}`), TrueType or OpenType
   files under `assets/fonts/` with their licence records (CC0 or CC-BY in this repository), and

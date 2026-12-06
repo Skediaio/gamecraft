@@ -214,6 +214,14 @@ impl GameView {
         let mut effects = game.effects();
         effects.tracers.extend(game.gm_markers(&world));
         self.renderer.set_effects(&effects);
+        // The particles of the effects: the runs the engine lists while the world plays, on
+        // the clock drawn with; a document's standing emitters, warm, when nothing plays.
+        let (runs, particle_clock) = game.particle_runs();
+        self.renderer.set_particles(
+            &runs,
+            particle_clock,
+            gamecraft_render::particles::wind_vector(Some(&world.environment)),
+        );
         self.renderer
             .set_debug_shapes(game.session().debug_shapes());
         // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.

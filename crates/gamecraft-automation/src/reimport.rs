@@ -510,6 +510,7 @@ impl Host {
             .map_err(|e| format!("the files are written but the pack does not open: {e}"))?;
         self.controls.set_pack(opened.controls);
         self.assets = opened.catalog;
+        self.sounds = Some(opened.sounds);
         for model in run.models.iter().filter(|m| m.unchanged.is_none()) {
             self.provided.remove(&model.path);
         }

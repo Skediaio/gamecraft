@@ -439,6 +439,14 @@ pub struct ItemView {
     pub capacity: Option<u32>,
     /// In the hands (the held weapon).
     pub held: bool,
+    /// Whether the screen shows this item's slots folded: one row (its name and a count of what
+    /// it holds) until a press unfolds it. `Some` for an item that is a container with a slot to
+    /// show and sits inside a container; `None` for any other item, which has nothing to fold.
+    /// The window's state, per item id (`docs/design/ui.md`), never the world's.
+    pub folded: Option<bool>,
+    /// How many items lie in the slots of a container that folds ([`ItemView::folded`]): what
+    /// unfolding its row shows, not what those items hold themselves.
+    pub holds: Option<u32>,
 }
 
 /// One slot of a container as the screen shows it: what is in it, and where it sits in the tree.
@@ -606,6 +614,30 @@ impl ScreenView {
         })
     }
 
+    /// The container items the screen shows folded ([`ItemView::folded`]), by id, in the order
+    /// shown: the own pane's, then the other pane's.
+    pub fn folded_ids(&self) -> Vec<u64> {
+        [&self.own, &self.other]
+            .into_iter()
+            .flat_map(|pane| pane.slots.iter().flat_map(|s| s.items.iter()))
+            .filter(|i| i.folded == Some(true))
+            .map(|i| i.id)
+            .collect()
+    }
+
+    /// The item `item` as the screen shows it, and the pane it is shown in; `None` for one the
+    /// screen does not show (inside a folded container, under way, or not in either pane).
+    pub fn shown_item(&self, item: u64) -> Option<(Pane, &ItemView)> {
+        [Pane::Own, Pane::Other].into_iter().find_map(|pane| {
+            let view = self.pane(pane);
+            view.ground
+                .iter()
+                .chain(view.slots.iter().flat_map(|s| s.items.iter()))
+                .find(|i| i.id == item)
+                .map(|shown| (pane, shown))
+        })
+    }
+
     /// The items of the other pane that `take_all` takes, in the order shown: what lies on
     /// the ground, else the items of the container's slots (top level first, as listed).
     pub fn takeable(&self) -> Vec<u64> {
@@ -670,6 +702,12 @@ pub enum ScreenOp {
         /// The item.
         item: u64,
     },
+    /// A press on a container shown inside a container: its slots fold into its row, or unfold
+    /// under it. The window's state, per item id; nothing is sent to the world.
+    Fold {
+        /// The container item.
+        item: u64,
+    },
     /// The wheel over a pane, or a scroll key: its list moves `by` rows down (negative: up),
     /// kept to what the list has. Nothing is sent to the world.
     Scroll {
@@ -683,9 +721,11 @@ pub enum ScreenOp {
 impl ScreenOp {
     /// Reads an operation of `ui.act`: `{op, item?, to?, pane?}`; errors name the field.
     pub fn from_params(map: &Map<String, Value>) -> Result<ScreenOp, String> {
-        let op = map.get("op").and_then(Value::as_str).ok_or(
-            "`op` is missing; it is move, to_pane, activate, take, take_all, drop or scroll",
-        )?;
+        const OPS: &str = "move, to_pane, activate, take, take_all, drop, fold or scroll";
+        let op = map
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("`op` is missing; it is {OPS}"))?;
         let item = || -> Result<u64, String> {
             map.get("item")
                 .and_then(Value::as_u64)
@@ -728,6 +768,7 @@ impl ScreenOp {
             "take" => Ok(ScreenOp::Take { item: item()? }),
             "take_all" => Ok(ScreenOp::TakeAll),
             "drop" => Ok(ScreenOp::Drop { item: item()? }),
+            "fold" => Ok(ScreenOp::Fold { item: item()? }),
             "scroll" => {
                 let pane = map
                     .get("pane")
@@ -741,7 +782,7 @@ impl ScreenOp {
                 Ok(ScreenOp::Scroll { pane, by })
             }
             other => Err(format!(
-                "`op` is {:?}; it is move, to_pane, activate, take, take_all, drop or scroll",
+                "`op` is {:?}; it is {OPS}",
                 other.chars().take(40).collect::<String>()
             )),
         }
@@ -906,6 +947,16 @@ mod tests {
         );
         assert!(op(json!({"op": "fly"})).unwrap_err().contains("`op`"));
         assert!(op(json!({})).unwrap_err().contains("`op`"));
+        assert_eq!(
+            op(json!({"op": "fold", "item": 7})),
+            Ok(ScreenOp::Fold { item: 7 })
+        );
+        assert!(op(json!({"op": "fold"})).unwrap_err().contains("`item`"));
+        assert!(
+            op(json!({"op": "fold", "item": -1}))
+                .unwrap_err()
+                .contains("`item`")
+        );
         assert_eq!(
             op(json!({"op": "scroll", "pane": "other", "by": -2})),
             Ok(ScreenOp::Scroll {

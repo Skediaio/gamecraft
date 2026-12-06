@@ -44,8 +44,11 @@
 //! - **Glows** ([`glow`]): the `glow` component as an emissive quad at its entity's pose, a
 //!   lit window or a lamp that is no model, one item per colour, strength and sides with an
 //!   instance per glow, following its entity, drawn until the far plane and casting no shadow.
-//!   A model's `emissive` override glows in every level of detail of its own item and in the
-//!   merged mesh of its cell (a part per override beside the asset's own materials).
+//!   A `glow` with an `interior` shows a room behind its pane, drawn with VisionCraft's interior
+//!   surface over an atlas the engine makes from the room's seed: one item per colour, strength,
+//!   sides, depth and room. A model's `emissive` override glows in every level of detail of its
+//!   own item and in the merged mesh of its cell (a part per override beside the asset's own
+//!   materials).
 //! - **Attachments** ([`gamecraft_world::attachments`]): a model mounted on a named socket of
 //!   another model (a sight on a rail, an optic on a riser on the rail) is drawn as its own
 //!   item, with its own levels of detail, at the socket's full rotation, and follows its
@@ -97,6 +100,7 @@ pub mod hlod;
 pub mod hold;
 pub mod hud;
 pub mod image;
+mod interior;
 pub mod inventory;
 pub mod keyframes;
 mod light;
@@ -107,6 +111,7 @@ pub mod menu;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;
+pub mod particles;
 pub mod parts;
 mod plants;
 pub mod playback;
@@ -180,12 +185,16 @@ pub const PICTURE_MAX_WIDTH: u32 = 3840;
 pub const PICTURE_MAX_HEIGHT: u32 = 2160;
 
 /// The effects of live frames ([`WorldRenderer::set_quality`]): the renderer's presets of
-/// shadows, ambient occlusion, anti-aliasing and render scale. Pictures are always drawn at the
-/// highest, with a shadow filter of their own when the request names one
+/// shadows, ambient occlusion, anti-aliasing and render scale. Ambient occlusion follows the
+/// quality: none at [`Quality::Low`], 8 taps at half the resolution at [`Quality::Medium`] and
+/// 16 with contact shadows at [`Quality::High`], unless the world's
+/// [`gamecraft_world::Environment::ambient_occlusion`] says otherwise. Pictures are always drawn
+/// at the highest, with a shadow filter of their own when the request names one
 /// ([`PictureRequest::shadow_filter`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Quality {
-    /// For slow or integrated GPUs: fewer effects, a lower render scale, 4-tap sun shadows.
+    /// For slow or integrated GPUs: fewer effects, no ambient occlusion, a lower render scale,
+    /// 4-tap sun shadows.
     Low,
     /// The default: ambient occlusion, bloom, three quarters of the size upscaled, 4-tap sun
     /// shadows.

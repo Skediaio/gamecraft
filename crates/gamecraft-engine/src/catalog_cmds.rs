@@ -688,6 +688,18 @@ const ROAD_FIELDS: &[Field] = &[
          of the width from each edge get; nothing at the edges), scale_m the size of its \
          patches, 0.05 to 1000. The same on every run; repeats with the image's tile.",
     ),
+    field(
+        "markings",
+        "[{kind, offset_m?, from_m?, to_m?}, ...]",
+        None,
+        "Road markings, at most 16, drawn in this order. kind: the id of a kind of road marking \
+         (marking.list: the engine's centre, centre-dashed, lane-dashed, edge-left and \
+         edge-right, or a pack's markings.json); offset_m: metres across the road from where \
+         the kind measures it (its offset_from, the centre line by default), -200 to 200; \
+         from_m, to_m: where along the road it runs, metres from the first point, 0 to the \
+         road's length. The paint is derived on the road (on its surface, a lift above it, cut \
+         where a road of a higher tier lies on top) and never stored.",
+    ),
 ];
 
 const DECAL_FIELDS: &[Field] = &[
@@ -786,9 +798,175 @@ const GLOW_FIELDS: &[Field] = &[
          `seed` which room, any whole number from 0 on (the walls' tint, a lit or a dark room, the \
          lamp's brightness; the same seed is the same room; Default 0); the glow's own `color` and \
          `strength` are the room's light. No room is modelled and nothing collides with it. Left \
-         out: no room; written only when set, its fields only when they are not the defaults. The \
-         renderer of this build draws no room yet: the pane is drawn as a plain glow and the \
-         picture's problems say so (`decisions.md`, *A room behind a `glow`*).",
+         out: no room; written only when set, its fields only when they are not the defaults. \
+         Drawn as a room behind glass: the engine makes the room's picture from the seed (one \
+         of 64 rooms; seeds that differ by a multiple of 64 are the same room) and the pane \
+         shows it, lit by the glow's own color and strength (`decisions.md`, *A room behind a \
+         `glow`*).",
+    ),
+];
+
+const EFFECT_FIELDS: &[Field] = &[
+    field(
+        "preset",
+        "\"smoke\" | \"dust\" | \"sparks\" | \"splash\"",
+        None,
+        "The emitter it starts from; every other field is that preset's unless given over it. \
+         Default smoke, written only when it is not that.",
+    ),
+    field(
+        "per_s",
+        "number",
+        Some("1/s"),
+        "The particles a standing effect lets out a second, above 0 and at most 1000. The \
+         rate of smoke is 18; dust, sparks and splash are bursts, so a standing effect of them \
+         needs `per_s`. Written only when set.",
+    ),
+    field(
+        "duration_s",
+        "number",
+        Some("s"),
+        "How long it lets particles out, 0.05 to 3600; left out: as long as the entity has the \
+         component. Written only when set.",
+    ),
+    field(
+        "offset_m",
+        "[x, y, z]",
+        Some("m"),
+        "Where it stands from the entity's position, in its frame, each -1e6 to 1e6: a fire on \
+         a cart's bed. Default the entity's position; written only when it is not that.",
+    ),
+    field(
+        "direction",
+        "[x, y, z]",
+        None,
+        "The way its particles go, in the entity's frame; any length (it is normalised). Default \
+         the preset's ([0, 1, 0] for smoke). Written only when set.",
+    ),
+    field(
+        "shape",
+        "\"point\" | \"sphere\" | \"cone\" | \"box\"",
+        None,
+        "Where a particle is born and, for a cone, within what angle of `direction` it goes. \
+         Default the preset's. Written only when set.",
+    ),
+    field(
+        "radius_m",
+        "number",
+        Some("m"),
+        "Of a sphere or a cone: the radius particles are born in, 0 to 100. Default the \
+         preset's. Written only when set.",
+    ),
+    field(
+        "box_m",
+        "[x, y, z]",
+        Some("m"),
+        "Of a box: its sides, 0 to 100 each, centred on the emitter. Default the preset's. \
+         Written only when set.",
+    ),
+    field(
+        "angle_deg",
+        "number",
+        Some("deg"),
+        "Of a cone: its half-angle, 0 to 90. Default the preset's. Written only when set.",
+    ),
+    field(
+        "lifetime_s",
+        "[from, to]",
+        Some("s"),
+        "How long a particle lives, each 0.05 to 60. Default the preset's. Written only when \
+         set.",
+    ),
+    field(
+        "speed_mps",
+        "[from, to]",
+        Some("m/s"),
+        "How fast a particle leaves, each 0 to 1000. Default the preset's. Written only when \
+         set.",
+    ),
+    field(
+        "spread_deg",
+        "number",
+        Some("deg"),
+        "How much a particle's direction may stray from the emitter's, 0 to 180. Default the \
+         preset's. Written only when set.",
+    ),
+    field(
+        "gravity",
+        "number",
+        Some("g"),
+        "How hard gravity pulls a particle, -10 to 10: negative, it rises. Default the \
+         preset's. Written only when set.",
+    ),
+    field(
+        "drag",
+        "number",
+        Some("1/s"),
+        "How fast a particle takes the speed of the air, 0 to 50. Default the preset's. \
+         Written only when set.",
+    ),
+    field(
+        "wind",
+        "number",
+        None,
+        "How much of the wind a particle follows, 0 to 1. Default the preset's. Written only \
+         when set.",
+    ),
+    field(
+        "size_m",
+        "[from, to]",
+        Some("m"),
+        "A particle's size at its birth and at its end, each 0.01 to 100 (it may shrink). \
+         Default the preset's. Written only when set.",
+    ),
+    field(
+        "color",
+        "[[r, g, b, a], ...]",
+        None,
+        "Its colour and opacity over its life: 1 to 16 keys, spread evenly from birth to end, \
+         each 0 to 1. Default the preset's. Written only when set.",
+    ),
+    field(
+        "spin_degps",
+        "number",
+        Some("deg/s"),
+        "The most a particle turns, either way, 0 to 2864. Default the preset's. Written only \
+         when set.",
+    ),
+    field(
+        "blend",
+        "\"alpha\" | \"additive\"",
+        None,
+        "alpha: a puff over what is behind it; additive: a glow that brightens it (sparks). \
+         Default the preset's. Written only when set.",
+    ),
+    field(
+        "sprite",
+        "\"puff\" | \"dot\"",
+        None,
+        "puff: a soft round cloud; dot: a sharp small point. Default the preset's. Written only \
+         when set.",
+    ),
+    field(
+        "lit",
+        "boolean",
+        None,
+        "Lit by the sun and the sky, its colour an albedo (dust, smoke), or shown as it is \
+         (sparks). Default the preset's. Written only when set.",
+    ),
+    field(
+        "seed",
+        "integer",
+        None,
+        "The seed of its chances: the same seed, place and time give the same particles. Any \
+         whole number; every emitter naming none looks the same. Written only when set.",
+    ),
+    field(
+        "count",
+        "integer",
+        None,
+        "The particles of one burst, 1 to 4096: for effect.burst and a material's effect, not \
+         for a standing effect (it is a rate: give `per_s`). Written only when set.",
     ),
 ];
 
@@ -1832,7 +2010,7 @@ const KINDS: &[Kind] = &[
                   higher tier is on top. Characters walk on the terrain beneath it.",
         fields: ROAD_FIELDS,
         minimal: || json!({"type": "road", "points": [[0, 0], [20, 0]]}),
-        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.03, "tier": 0, "ends": "round", "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg", "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]}, "wear": {"strength": 0.3, "scale_m": 2}}),
+        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.03, "tier": 0, "ends": "round", "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg", "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]}, "wear": {"strength": 0.3, "scale_m": 2}, "markings": [{"kind": "centre-dashed"}, {"kind": "edge-left"}, {"kind": "edge-right"}]}),
     },
     Kind {
         kind: "water",
@@ -1960,7 +2138,7 @@ const KINDS: &[Kind] = &[
                   inventory.move and inventory.get work with items.",
         fields: ITEM_FIELDS,
         minimal: || json!({"type": "item"}),
-        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "pickup_prompt": "Take", "hold": {"draw_s": 1.2, "holster_s": 1.0}}),
+        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "pickup_prompt": "Take", "hold": {"draw_s": 1.2, "holster_s": 1.0}, "starts_folded": true}),
     },
     Kind {
         kind: "magazine",
@@ -2105,6 +2283,20 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "glow"}),
         example: || json!({"type": "glow", "size_m": [1.2, 0.8], "color": [1.0, 0.5, 0.25], "strength": 4, "two_sided": true, "interior": {"depth_m": 5, "seed": 7}}),
     },
+    Kind {
+        kind: "effect",
+        summary: "Particles let out where the entity stands, for as long as it has the \
+                  component: a camp fire's smoke, a leaking pipe's spray, steam, a column of \
+                  dust. It starts from a preset (smoke, dust, sparks, splash) with the fields \
+                  given over it. A decoration the simulation never reads: nothing collides with \
+                  it, it is in no state hash, and it is not in a picture unless a host steps the \
+                  particles (the window and view.render do, with the renderer's particles). The \
+                  particles follow the entity as it moves. For a burst at a moment, effect.burst; \
+                  for what a hit or a wheel raises, a material's effect.",
+        fields: EFFECT_FIELDS,
+        minimal: || json!({"type": "effect"}),
+        example: || json!({"type": "effect", "preset": "dust", "per_s": 12, "duration_s": 30, "offset_m": [0, 0.5, 0], "direction": [0, 1, 0], "shape": "cone", "radius_m": 0.3, "box_m": [1, 0.2, 1], "angle_deg": 50, "lifetime_s": [0.8, 1.8], "speed_mps": [1.5, 4.5], "spread_deg": 60, "gravity": -0.12, "drag": 2.2, "wind": 1.0, "size_m": [0.12, 0.7], "color": [[0.6, 0.5, 0.36, 0.55], [1.0, 1.0, 1.0, 0.0]], "spin_degps": 45, "blend": "additive", "sprite": "dot", "lit": false, "seed": 7}),
+    },
 ];
 
 /// An example of a component, as the catalog lists it.
@@ -2115,6 +2307,12 @@ type Example = fn() -> Value;
 /// prism's outline and height to its kind), one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    // A burst is not a standing effect's, but the field is the component's: what a material's
+    // effect or effect.burst takes.
+    (
+        "effect",
+        &[|| json!({"type": "effect", "preset": "sparks", "count": 24})],
+    ),
     (
         "shape",
         &[|| {
@@ -2210,6 +2408,15 @@ const ITEM_FIELDS: &[Field] = &[
         Some("s"),
         "How long it takes to bring it to the hands and to put it away, each 0 to 30 (default \
          0.5): for items a weapon slot holds. Written only when set.",
+    ),
+    field(
+        "starts_folded",
+        "boolean|null",
+        None,
+        "Whether the inventory screen starts with this item's slots folded, when the item is \
+         also a container inside one: one row with a count of what it holds, until a press \
+         unfolds it (ui.act fold). true: folded; false: its slots show from the start. Left out: \
+         true. Written only when set.",
     ),
 ];
 

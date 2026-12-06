@@ -402,7 +402,8 @@ fn file_specs() -> Vec<CommandSpec> {
             ],
             "{path, name, entities, terrain, cache, pack, heightmap}: terrain is whether the world \
              has one; pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
-             | \"above\" | \"beside\", assets}; heightmap is null, or {tiles, error} when the \
+             | \"above\" | \"beside\", assets, sounds (null, or what the packs' sounds hold: events, \
+             ambience, blast, crack, step, impact, files, packs)}; heightmap is null, or {tiles, error} when the \
              terrain is a heightmap: the tiles handed over, and null or the sentence naming the \
              missing or bad tile",
             json!({"path": "valley.gamecraft"}),
@@ -968,6 +969,8 @@ impl Host {
                 .unwrap_or_default(),
             tracers: Vec::new(),
             marks: Vec::new(),
+            effects: Vec::new(),
+            wind: [0.0; 3],
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
             hud: None,
             debug_shapes: self.session.debug_shapes(),
@@ -1484,6 +1487,16 @@ impl Host {
                 .live()
                 .map(|_| self.session.impact_marks().marks().cloned().collect())
                 .unwrap_or_default(),
+            // The particles of the effects: the runs playing on the simulation's clock, or a
+            // document's standing emitters warm at the clock of the picture.
+            effects: match self.session.live() {
+                Some(_) => self.session.effect_runs(),
+                None => gamecraft_engine::effects::document_effects(
+                    self.session.current_world(),
+                    time_s,
+                ),
+            },
+            wind: self.session.current_world().environment.wind_vector(),
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
             hud,
             debug_shapes: self.session.debug_shapes(),
@@ -1961,6 +1974,7 @@ impl Host {
         self.path = None;
         self.project = None;
         self.assets.clear();
+        self.sounds = None;
         self.provided.clear();
         self.handed = None;
         self.pack = None;
@@ -2030,7 +2044,7 @@ impl Host {
         // Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir, ambience) = match pack {
+        let (pack_json, assets, pack_dir, sounds) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -2047,7 +2061,7 @@ impl Host {
                     controls,
                     warnings,
                     ammo,
-                    ambience,
+                    sounds,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
@@ -2062,21 +2076,24 @@ impl Host {
                 world.set_model_holds(crate::assets::held(&catalog));
                 world.set_model_nodes(crate::assets::nodes(&catalog));
                 let dir_text = dir.display().to_string();
+                // What the pack chain's `sounds` hold, layered (a project's `project.info`
+                // says the same of its sounds): what a bundle's check compares.
                 let mut described = json!({
                     "path": dir_text, "id": root, "packs": packs, "found": found, "assets": count,
+                    "sounds": if sounds.is_empty() { Value::Null } else { sounds.info() },
                 });
                 if !warnings.is_empty()
                     && let Some(object) = described.as_object_mut()
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir), ambience)
+                (described, catalog, Some(dir), sounds)
             }
             None => (
                 Value::Null,
                 std::collections::BTreeMap::new(),
                 None,
-                Vec::new(),
+                gamecraft_project::SoundCatalog::default(),
             ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
@@ -2097,6 +2114,8 @@ impl Host {
         self.path = Some(path);
         self.project = None;
         self.assets = assets;
+        // A world without a pack has no sounds; the catalog of one is empty, not failed.
+        self.sounds = Some(sounds);
         self.provided.clear();
         self.handed = None;
         if self.pack.is_none() {
@@ -2105,6 +2124,10 @@ impl Host {
         self.pack = pack_dir;
         // As the window hands its bank's layers to the session: a world without a pack
         // hands none.
+        let ambience = self
+            .sounds
+            .as_ref()
+            .map_or_else(Vec::new, |catalog| catalog.sounds().ambience.clone());
         self.session.set_ambience(ambience);
         self.saved_revision = self.session.revision();
         Ok(result)

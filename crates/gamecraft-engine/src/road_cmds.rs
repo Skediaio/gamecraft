@@ -7,20 +7,22 @@
 //! `entity.remove` (or its component with `entity.remove_component`); `entity.add` and
 //! `entity.set_component` take a road component as given, tier included. Its `material`
 //! (images of the pack's assets, in tiles, with a tint) and its `wear` are objects the world
-//! checks, field by field.
+//! checks, field by field. Its `markings` name kinds of road marking by id (`marking.list`):
+//! the paint is derived on the road, never stored (`docs/decisions.md`, 2026-12-06).
 
 use crate::entity_cmds::{layer_of, layer_param};
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration};
-use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
+use crate::spec::{CommandSpec, ParamType as T, kind_of, nearest, param, spec};
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_world::limits::{
-    MAX_COORDINATE_M, ROAD_POINT_GAP_MIN_M, ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_TIER_MAX,
+    MAX_COORDINATE_M, ROAD_MARKINGS_MAX, ROAD_POINT_GAP_MIN_M, ROAD_POINTS_MAX, ROAD_POINTS_MIN,
+    ROAD_TIER_MAX,
 };
 use gamecraft_world::{
-    Component, Entity, EntityDraft, EntityId, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadWear,
-    free_road_tier, retier_roads,
+    Component, Entity, EntityDraft, EntityId, Road, RoadEnds, RoadFlatten, RoadMarking,
+    RoadMaterial, RoadWear, World, free_road_tier, retier_roads,
 };
 use serde_json::{Value, json};
 
@@ -55,6 +57,15 @@ const FLATTEN_DOC: &str = "Level the ground under the road: {shoulder_m: metres 
  roads meet the one with the higher tier wins. The terrain, the simulation and the road's \
  surface all stand on the levelled ground. `null` (road.set) lays the road on the terrain as \
  it is again.";
+
+const MARKINGS_DOC: &str = "Road markings, [{kind, offset_m?, from_m?, to_m?}, ...], at most 16: \
+ `kind` names a kind of `marking.list` (the engine's `centre`, `centre-dashed`, `lane-dashed`, \
+ `edge-left` and `edge-right`, or one of a pack's `markings.json`), in the order they are \
+ drawn. `offset_m` moves the line across the road from where the kind measures it (metres \
+ from the centre line, or from the left or right edge as the kind says); `from_m` and `to_m` \
+ are where along the road it runs, metres from the first point (the whole road when left \
+ out). The paint is derived on the road: on its surface, a lift above it, and it stops where a \
+ road of a higher tier lies on top. [] (road.set) removes them.";
 
 fn points_param(doc: &str) -> crate::spec::ParamSpec {
     param("points", T::Array, doc).unit("m")
@@ -106,6 +117,7 @@ fn shape_params(defaults: bool) -> Vec<crate::spec::ParamSpec> {
         ),
         param("material", T::Object, MATERIAL_DOC),
         param("wear", T::Object, WEAR_DOC),
+        param("markings", T::Array, MARKINGS_DOC),
         param("flatten", T::Object, FLATTEN_DOC),
     ]
 }
@@ -161,10 +173,16 @@ fn add_spec() -> CommandSpec {
          of sight hit it with the road's id. Where it overlaps other roads it takes a tier none \
          of them uses, so a junction never shows two surfaces at the same height. With \
          `flatten` the ground under it is levelled first (the terrain follows the road, so a \
-         road across a slope is no ledge). Characters walk on the terrain beneath it.",
+         road across a slope is no ledge). Characters walk on the terrain beneath it. Its \
+         `markings` name kinds of road marking by id; `marking.list` shows the kinds there are.",
         params,
         "{id, tier, length_m, position}",
-        json!({"name": "High Street", "points": [[-30, 20], [0, 18], [24, 36]], "width_m": 7}),
+        json!({
+            "name": "High Street",
+            "points": [[-30, 20], [0, 18], [24, 36]],
+            "width_m": 7,
+            "markings": [{"kind": "centre-dashed"}, {"kind": "edge-left"}, {"kind": "edge-right"}]
+        }),
     )
 }
 
@@ -193,7 +211,8 @@ fn set_spec() -> CommandSpec {
          given change (`widths_m: []` goes back to one width; `material: null`, `wear: null` \
          and `flatten: null` remove them; a `material` or `flatten` replaces the whole of the \
          old one). A road that gets new points or widths keeps its tier unless `tier` says \
-         otherwise. The ground is rebuilt where a flattening road changed.",
+         otherwise. The ground is rebuilt where a flattening road changed. `markings` replaces \
+         the whole list ([] removes them); `entity.get` shows them.",
         params,
         "{id, tier, length_m, changed_tiers (with retier_all)}",
         json!({"id": "Crate", "points": [[-6, 4], [12, 4]], "width_m": 4, "tier": "auto"}),
@@ -258,6 +277,65 @@ fn wear(p: Params<'_>) -> Result<Option<Option<RoadWear>>, CommandError> {
     };
     let valid = [("strength", json!(0.3)), ("scale_m", json!(2.0))];
     parse_object(v, "wear", &valid).map(|w| Some(Some(w)))
+}
+
+/// `markings` as the component takes it: `None` when left out, `Some([])` for `null`. Each
+/// `kind` must be one the world knows (a pack's, else the engine's own) and the error names the
+/// entry and the nearest kind; the numbers are checked with the road.
+fn markings(p: Params<'_>, world: &World) -> Result<Option<Vec<RoadMarking>>, CommandError> {
+    if p.is_null("markings") {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(v) = p.value("markings") else {
+        return Ok(None);
+    };
+    let Some(items) = v.as_array() else {
+        return Err(bad(format!(
+            "`markings` must be an array of {{kind, offset_m?, from_m?, to_m?}}, got {}",
+            kind_of(v)
+        )));
+    };
+    if items.len() > ROAD_MARKINGS_MAX {
+        return Err(bad(format!(
+            "`markings` has {} entries; a road carries at most {ROAD_MARKINGS_MAX}",
+            items.len()
+        )));
+    }
+    let known: Vec<String> = world.marking_kinds().map(|k| k.id.clone()).collect();
+    let valid = [
+        ("kind", json!("centre")),
+        ("offset_m", json!(0.5)),
+        ("from_m", json!(2.0)),
+        ("to_m", json!(8.0)),
+    ];
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        if !item.is_object() {
+            return Err(bad(format!(
+                "`markings[{i}]` must be an object {{kind, offset_m?, from_m?, to_m?}}, got {}",
+                kind_of(item)
+            )));
+        }
+        let Some(kind) = item.get("kind").and_then(Value::as_str) else {
+            return Err(bad(format!(
+                "`markings[{i}].kind` is required: the id of a kind of road marking (marking.list \
+                 shows them)"
+            )));
+        };
+        if world.marking_kind(kind).is_none() {
+            let hint = nearest(kind, known.iter().map(String::as_str))
+                .map(|n| format!("; the nearest is {n:?}"))
+                .unwrap_or_default();
+            return Err(bad(format!(
+                "`markings[{i}].kind` is {kind:?}: no marking kind has that id{hint} (the kinds \
+                 are {}; a pack's markings.json adds one)",
+                known.join(", ")
+            )));
+        }
+        let name = format!("markings[{i}]");
+        out.push(parse_object(item, &name, &valid)?);
+    }
+    Ok(Some(out))
 }
 
 /// `flatten` as the component takes it: as [`material`]. The world checks its ranges.
@@ -401,10 +479,12 @@ fn ends(p: Params<'_>) -> Result<Option<RoadEnds>, CommandError> {
 }
 
 /// Changes `road` by the shape parameters given; `points` are already in the entity's frame.
+/// `world` knows the kinds of marking `markings` may name.
 fn apply(
     road: &mut Road,
     p: Params<'_>,
     points: Option<Vec<[f64; 2]>>,
+    world: &World,
 ) -> Result<(), CommandError> {
     if let Some(points) = points {
         road.points = points;
@@ -429,6 +509,9 @@ fn apply(
     }
     if let Some(w) = wear(p)? {
         road.wear = w;
+    }
+    if let Some(m) = markings(p, world)? {
+        road.markings = m;
     }
     if let Some(f) = flatten(p)? {
         road.flatten = f;
@@ -501,7 +584,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     };
     let offsets: Vec<[f64; 2]> = points.iter().map(|&[x, z]| [x - x0, z - z0]).collect();
     let mut road = Road::new(Vec::new());
-    apply(&mut road, p, Some(offsets))?;
+    apply(&mut road, p, Some(offsets), &edit.world)?;
     let wanted = tier(p)?.unwrap_or(None);
     road.tier = wanted.unwrap_or(0);
     let position = [x0, edit.ground_or_none(x0, z0).unwrap_or(0.0), z0];
@@ -540,7 +623,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             )));
         }
     };
-    apply(&mut road, p, local)?;
+    apply(&mut road, p, local, &edit.world)?;
     let wanted = tier(p)?;
     if let Some(Some(t)) = wanted {
         road.tier = t;

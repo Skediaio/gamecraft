@@ -19,9 +19,9 @@ use crate::sound::Sound;
 use crate::store::EntityMap;
 use crate::surface::Surface;
 use crate::{
-    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
-    Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer, Trigger, VarValue, View,
-    WorldError,
+    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, MarkingKind,
+    ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer,
+    Trigger, VarValue, View, WorldError,
 };
 use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,11 @@ pub struct World {
     /// rounds by id, which a launcher's `ammo`, `loadout` and `pattern` name. Data of the pack,
     /// not of the document: never written to the file, and not part of any hash by itself.
     ammo: BTreeMap<String, Ammo>,
+    /// The marking kinds the host handed over ([`World::set_marking_catalog`]): a pack's
+    /// `markings.json` by id, which a road's `markings` name beside the engine's own
+    /// ([`crate::marking::default_marking_kinds`]). Data of the pack, not of the document:
+    /// never written to the file; the paint is derived and in no hash.
+    markings: BTreeMap<String, MarkingKind>,
 }
 
 /// A world document, typed: the `.gamecraft` file layout, in the order the fields are
@@ -484,6 +489,7 @@ impl World {
             model_nodes: BTreeMap::new(),
 
             ammo: BTreeMap::new(),
+            markings: BTreeMap::new(),
         }
     }
 
@@ -723,6 +729,47 @@ impl World {
         for ammo in catalog {
             if ammo.validate().is_ok() && !self.ammo.contains_key(&ammo.id) {
                 self.ammo.insert(ammo.id.clone(), ammo);
+            }
+        }
+    }
+
+    /// The marking kind with this id: one of the packs' as the host handed them over
+    /// ([`Self::set_marking_catalog`]), else one of the engine's own that no pack replaced;
+    /// `None` for an id there is no kind of.
+    pub fn marking_kind(&self, id: &str) -> Option<&MarkingKind> {
+        self.markings.get(id).or_else(|| {
+            crate::marking::default_marking_kinds()
+                .iter()
+                .find(|k| k.id == id)
+        })
+    }
+
+    /// Every marking kind there is: the packs' by id, then the engine's own that no pack
+    /// replaced ([`crate::marking::default_marking_kinds`]).
+    pub fn marking_kinds(&self) -> impl Iterator<Item = &MarkingKind> {
+        self.markings.values().chain(
+            crate::marking::default_marking_kinds()
+                .iter()
+                .filter(|k| !self.markings.contains_key(&k.id)),
+        )
+    }
+
+    /// The ids of the marking kinds the packs gave or replaced ([`Self::set_marking_catalog`]),
+    /// in order of id.
+    pub fn pack_marking_ids(&self) -> Vec<String> {
+        self.markings.keys().cloned().collect()
+    }
+
+    /// Hands over the marking kinds a road's `markings` name (the packs' `markings.json`,
+    /// layered by id; `docs/design/projects.md`). Data of the pack, not of the document: it is
+    /// not written to the file and does not change the document's text. A kind that is not
+    /// valid is left out, and so is one that repeats an id (the first stands). A kind with the
+    /// id of one of the engine's own stands in its place.
+    pub fn set_marking_catalog(&mut self, catalog: Vec<MarkingKind>) {
+        self.markings.clear();
+        for kind in catalog {
+            if kind.validate().is_ok() && !self.markings.contains_key(&kind.id) {
+                self.markings.insert(kind.id.clone(), kind);
             }
         }
     }
@@ -2244,6 +2291,7 @@ impl World {
             model_nodes: BTreeMap::new(),
 
             ammo: BTreeMap::new(),
+            markings: BTreeMap::new(),
         };
         world.validate()?;
         Ok(world)

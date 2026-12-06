@@ -9,7 +9,8 @@
 //! ([`crate::Session::advance_debug_wall_time`]) and a running simulation's ticks move it
 //! otherwise. The commands are in `audio_cmds`, `music_cmds` and `ambience_cmds`.
 
-use gamecraft_project::AmbienceLayer;
+use gamecraft_math::Portable;
+use gamecraft_project::{AMBIENCE_LOWPASS_MAX_HZ, AmbienceLayer, AmbienceSound};
 use gamecraft_sim::DT;
 use gamecraft_world::World;
 use gamecraft_world::audio::{environment_at, environment_outside_zones};
@@ -46,8 +47,10 @@ pub(crate) struct Mixer {
     ambience: Vec<Ambience>,
 }
 
-/// An ambience layer the host handed over, and how far it sounds: its share moves from `from`
-/// to `target` over the layer's `fade_s` from `started_s` on the clock.
+/// An ambience layer the host handed over, and how far and how it sounds: its share moves
+/// from `from` to `target` over the layer's `fade_s` from `started_s` on the clock, and how
+/// it sounds where the listener stands ([`AmbienceSound`]: the place's volume and low-pass,
+/// else the layer's own) moves with it, `from_sound` to `sound`.
 #[derive(Clone, Debug, PartialEq)]
 struct Ambience {
     layer: AmbienceLayer,
@@ -55,24 +58,65 @@ struct Ambience {
     gain: f64,
     /// The share it goes to: what the weather and the place let it ([`AmbienceLayer::share`]).
     target: f64,
+    /// How the layer sounds now: its volume and its low-pass, its place's where it stands in
+    /// one that names them.
+    sound: AmbienceSound,
+    /// How it goes to sound there.
+    sound_target: AmbienceSound,
     /// Where the crossfade under way started from, and when on the clock; `fading` says
     /// whether one is.
     from: f64,
+    from_sound: AmbienceSound,
     started_s: f64,
     fading: bool,
 }
 
 impl Ambience {
-    /// The layer, silent.
+    /// The layer, silent, sounding as itself: its own volume, the file as it is (a place's
+    /// low-pass comes with the place).
     fn silent(layer: AmbienceLayer) -> Ambience {
+        let own = AmbienceSound {
+            volume_db: layer.volume_db,
+            lowpass_hz: None,
+        };
         Ambience {
             layer,
             gain: 0.0,
             target: 0.0,
+            sound: own,
+            sound_target: own,
             from: 0.0,
+            from_sound: own,
             started_s: 0.0,
             fading: false,
         }
+    }
+}
+
+/// `from` at `u` (0 to 1) towards `to`: the volume in decibels, a straight line as a console's
+/// fader; the cutoff in octaves, so the filter sweeps as it is heard. No low-pass is the top
+/// of the band ([`AMBIENCE_LOWPASS_MAX_HZ`]), and comes back as none there.
+fn sound_between(from: AmbienceSound, to: AmbienceSound, u: f64) -> AmbienceSound {
+    if u <= 0.0 {
+        return from;
+    }
+    if u >= 1.0 {
+        return to;
+    }
+    let hz = |lowpass: Option<f64>| {
+        lowpass
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .unwrap_or(AMBIENCE_LOWPASS_MAX_HZ)
+    };
+    let (a, b) = (hz(from.lowpass_hz), hz(to.lowpass_hz));
+    let cutoff = if a == b {
+        a
+    } else {
+        (a.plog2() * (1.0 - u) + b.plog2() * u).pexp2()
+    };
+    AmbienceSound {
+        volume_db: from.volume_db + (to.volume_db - from.volume_db) * u,
+        lowpass_hz: (cutoff < AMBIENCE_LOWPASS_MAX_HZ).then_some(cutoff),
     }
 }
 
@@ -287,11 +331,12 @@ impl Mixer {
 
     /// `audio.ambience.state`: each layer's share now and where it goes, by the weather of
     /// `world` and the environment of the listener: `environment` when the host knows it (a
-    /// window keeps the zones on a grid), else the one at `at` (outside every zone when the
+    /// window knows it from the audio zones), else the one at `at` (outside every zone when the
     /// point is not known), which walks the zones of `world`: a command's ask, never a frame's.
-    /// A share that
-    /// changed since this was last asked starts a crossfade from where it was: the window
-    /// asks every frame, so a fade starts the frame the weather or the zone changes. What is
+    /// With the share, how the layer sounds where the listener stands: its place's volume and
+    /// low-pass ([`AmbienceLayer::in_environment`]), else its own. A share or a sound that
+    /// changed since this was last asked starts a crossfade from where it was: the window asks
+    /// every frame, so a fade starts the frame the weather or the zone changes. What is
     /// remembered is the listener's ears' (a crossfade under way), never the world's.
     pub(crate) fn ambience_json(
         &mut self,
@@ -314,20 +359,27 @@ impl Mixer {
         let mut layers = Vec::with_capacity(self.ambience.len());
         for a in &mut self.ambience {
             let target = a.layer.share(weather, &environment);
+            let sound_target = a.layer.in_environment(&environment);
             // Where the layer is now, by the crossfade it was in; a new target starts one
             // from there, now.
-            let gain = if a.fading {
-                a.from + (a.target - a.from) * progress(a.started_s, a.layer.fade_or_default(), now)
+            let fade_s = a.layer.fade_or_default();
+            let u = progress(a.started_s, fade_s, now);
+            let (gain, sound) = if a.fading {
+                (
+                    a.from + (a.target - a.from) * u,
+                    sound_between(a.from_sound, a.sound_target, u),
+                )
             } else {
-                a.target
+                (a.target, a.sound_target)
             };
-            if target != a.target {
+            if target != a.target || sound_target != a.sound_target {
                 a.from = gain;
+                a.from_sound = sound;
                 a.started_s = now;
                 a.target = target;
+                a.sound_target = sound_target;
                 a.fading = true;
             }
-            let fade_s = a.layer.fade_or_default();
             let u = progress(a.started_s, fade_s, now);
             a.fading &= u < 1.0;
             a.gain = if a.fading {
@@ -335,12 +387,18 @@ impl Mixer {
             } else {
                 a.target
             };
+            a.sound = if a.fading {
+                sound_between(a.from_sound, a.sound_target, u)
+            } else {
+                a.sound_target
+            };
             layers.push(json!({
                 "name": a.layer.name,
                 "gain": round(a.gain),
                 "target": round(a.target),
                 "bus": a.layer.bus_or_default(),
-                "volume_db": a.layer.volume_db,
+                "volume_db": level_json(a.sound.volume_db),
+                "lowpass_hz": a.sound.lowpass_hz.map_or(Value::Null, |hz| json!(round(hz))),
                 "fade_s": fade_s,
                 "fade": if a.fading {
                     fade_json(a.started_s, fade_s, now)

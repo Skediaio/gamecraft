@@ -8,7 +8,7 @@ use crate::hud::Profile;
 use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
-use crate::{AMMO_FILE, AmmoCatalog, ProjectError};
+use crate::{AMMO_FILE, AmmoCatalog, MARKINGS_FILE, MarkingCatalog, ProjectError};
 use gamecraft_world::format::Format;
 use gamecraft_world::{Component, Prefab, TerrainEdit, validate_ammo_refs};
 use serde_json::{Map, Value};
@@ -40,7 +40,8 @@ pub const MAX_LAYERS: usize = 1024;
 pub struct PackSource {
     /// Where the pack is, for people (a folder path); errors name files as `location/path`.
     pub location: String,
-    /// Path to text: `pack.json`, `ammo.json`, `prefabs/<id>.json`, `worlds/<world>/world.json`,
+    /// Path to text: `pack.json`, `ammo.json`, `markings.json`, `prefabs/<id>.json`,
+    /// `worlds/<world>/world.json`,
     /// `worlds/<world>/layers/<layer>.json`, `worlds/<world>/terrain/edits.json`. Other paths
     /// are used when they are vector sheets declared in `pack.json`. Also the licence records (`assets/**.license.json`) and the glTF documents
     /// of the models under `assets/` (a `.gltf` as it is, a `.glb`'s JSON chunk), which
@@ -88,6 +89,8 @@ pub(crate) struct Pack {
     /// The pack's assets with their records, checked.
     pub assets: Vec<PackAsset>,
     pub ammo: AmmoCatalog,
+    /// The pack's kinds of road marking (`markings.json`), parsed.
+    pub markings: crate::marking::MarkingCatalog,
     /// The profile files the manifest names, parsed, in its order.
     pub hud: Vec<std::sync::Arc<Profile>>,
     /// The layout of the inventory screen (`ui/inventory.json`), when the pack has one.
@@ -168,6 +171,12 @@ pub(crate) fn parse_pack(
         ammo: match source.files.get(AMMO_FILE) {
             Some(text) => AmmoCatalog::parse(text, &format!("{}/{AMMO_FILE}", source.location))?,
             None => AmmoCatalog::default(),
+        },
+        markings: match source.files.get(MARKINGS_FILE) {
+            Some(text) => {
+                MarkingCatalog::parse(text, &format!("{}/{MARKINGS_FILE}", source.location))?
+            }
+            None => MarkingCatalog::default(),
         },
         hud: Vec::new(),
         inventory_ui: None,

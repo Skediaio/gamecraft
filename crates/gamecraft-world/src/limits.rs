@@ -392,6 +392,37 @@ pub const ROAD_FLATTEN_SMOOTH_STATIONS: usize = 4;
 /// like [`ROAD_DRAPE_WORK_MAX`] it is checked before anything is built.
 pub const ROAD_FLATTEN_WORK_MAX: u64 = 1 << 24;
 
+/// Most markings one `road` carries (`road.markings`).
+pub const ROAD_MARKINGS_MAX: usize = 16;
+/// How high the paint of a road's markings lies above the road's surface, metres: less than
+/// the [`ROAD_TIER_STEP_M`] that keeps a junction's top road above the road under it, so the
+/// markings of the road under it end under its edge; more than what the reversed-Z depth buffer
+/// resolves at any distance a marking is drawn from (2^-24 of the distance: 4 mm at 60 km).
+pub const MARKING_LIFT_M: f64 = 0.004;
+/// Thinnest a marking's line may be, metres (`markings.json`: `width_m`).
+pub const MARKING_WIDTH_MIN_M: f64 = 0.02;
+/// Thickest a marking's line may be, metres.
+pub const MARKING_WIDTH_MAX_M: f64 = 2.0;
+/// Shortest a dash or a gap of a marking's pattern may be, metres (`pattern`: `dash_m`,
+/// `gap_m`) and the shortest length of an image along a solid line (`length_m`).
+pub const MARKING_LENGTH_MIN_M: f64 = 0.05;
+/// Longest a dash, a gap or an image's length may be, metres.
+pub const MARKING_LENGTH_MAX_M: f64 = 1000.0;
+/// Farthest a marking stops before a road that lies on top of its own, metres (`stop_m`).
+pub const MARKING_STOP_MAX_M: f64 = 50.0;
+/// Most characters in a marking kind's id.
+pub const MARKING_ID_CHARS: usize = 64;
+/// Most marking kinds a pack's `markings.json` lists.
+pub const MARKING_KINDS_MAX: usize = 256;
+/// Most pieces of paint one road's markings are cut into (dashes, patches of wear, joins at
+/// bends): beyond it the road's markings are not drawn, with a sentence that says so.
+pub const MARKING_PIECES_MAX: usize = 1 << 16;
+/// Shortest piece of paint drawn, metres: what a cut leaves below this is left out.
+pub const MARKING_PIECE_MIN_M: f64 = 0.05;
+/// Distance between the stations at which a marking's line is compared with the roads that
+/// lie on top of its own, metres: a boundary is then bisected to a tenth of a millimetre.
+pub const MARKING_ZONE_STEP_M: f64 = 0.5;
+
 /// Most points of a `water` outline (the renderer tests them per pixel, as its own sea's).
 pub const WATER_POINTS_MAX: usize = 64;
 /// Shortest distance between two consecutive points of a `water` outline (the last and the
@@ -442,6 +473,68 @@ pub const GLOW_INTERIOR_DEPTH_DEFAULT_M: f64 = 4.0;
 /// The seed of the room behind a `glow` when its `interior` says not: every window that names
 /// no other shows the same room.
 pub const GLOW_INTERIOR_SEED_DEFAULT: u64 = 0;
+/// Largest radius of an emitter's `sphere` or `cone` (`effect.radius_m`), metres: a burning
+/// building, not a county.
+pub const EFFECT_RADIUS_MAX_M: f64 = 100.0;
+/// Largest side of an emitter's `box` (`effect.box_m`), metres.
+pub const EFFECT_BOX_MAX_M: f64 = 100.0;
+/// Largest half-angle of an emitter's `cone` (`effect.angle_deg`), degrees.
+pub const EFFECT_ANGLE_MAX_DEG: f64 = 90.0;
+/// The half-angle of an emitter's `cone` when it says not, degrees.
+pub const EFFECT_ANGLE_DEFAULT_DEG: f64 = 30.0;
+/// Largest spread of an emitter's directions (`effect.spread_deg`), degrees: a full sphere.
+pub const EFFECT_SPREAD_MAX_DEG: f64 = 180.0;
+/// The spread of an emitter's directions when it says not, degrees.
+pub const EFFECT_SPREAD_DEFAULT_DEG: f64 = 30.0;
+/// Longest a particle may live (`effect.lifetime_s`), seconds: what a host keeps of an
+/// emitter's past grows with it, and a minute of smoke is a column a wind has carried far.
+pub const EFFECT_LIFETIME_MAX_S: f64 = 60.0;
+/// Shortest a particle may live (`effect.lifetime_s`), seconds: three ticks.
+pub const EFFECT_LIFETIME_MIN_S: f64 = 0.05;
+/// The lifetime of a particle when the emitter says not, seconds, from..to.
+pub const EFFECT_LIFETIME_DEFAULT_S: [f64; 2] = [1.0, 2.0];
+/// Fastest a particle may leave its emitter (`effect.speed_mps`), metres per second.
+pub const EFFECT_SPEED_MAX_MPS: f64 = 1000.0;
+/// The speed of a particle when the emitter says not, metres per second, from..to.
+pub const EFFECT_SPEED_DEFAULT_MPS: [f64; 2] = [1.0, 2.0];
+/// How much of standard gravity pulls on a particle (`effect.gravity`), at most either way:
+/// 10 g down, or buoyant enough to rise against it ten times over.
+pub const EFFECT_GRAVITY_MAX: f64 = 10.0;
+/// How fast a particle may take the speed of the air it moves in (`effect.drag`), 1/s.
+pub const EFFECT_DRAG_MAX_PER_S: f64 = 50.0;
+/// The drag of an emitter when it says not, 1/s.
+pub const EFFECT_DRAG_DEFAULT_PER_S: f64 = 0.5;
+/// Largest size of a particle (`effect.size_m`), metres.
+pub const EFFECT_SIZE_MAX_M: f64 = 100.0;
+/// Smallest size of a particle (`effect.size_m`), metres: a spark at a hundred paces.
+pub const EFFECT_SIZE_MIN_M: f64 = 0.01;
+/// The size of a particle at its birth and at its end when the emitter says not, metres.
+pub const EFFECT_SIZE_DEFAULT_M: [f64; 2] = [0.1, 0.3];
+/// Most colour keys an emitter may have over a particle's life (`effect.color`).
+pub const EFFECT_COLOR_KEYS_MAX: usize = 16;
+/// Shortest length of an emitter's `direction` (`effect.direction`): it is normalised, so only
+/// its direction counts.
+pub const EFFECT_DIRECTION_MIN: f64 = 1e-6;
+/// The most a particle may turn (`effect.spin_degps`), degrees per second: fifty radians a
+/// second, the most the renderer draws.
+pub const EFFECT_SPIN_MAX_DEGPS: f64 = 2864.0;
+/// Most particles one burst lets out (`effect.count`): the most one emitter has alive.
+pub const EFFECT_BURST_MAX: u32 = 4096;
+/// The particles of a burst when the emitter says not.
+pub const EFFECT_BURST_DEFAULT: u32 = 100;
+/// Most particles a rate emitter lets out a second (`effect.per_s`).
+pub const EFFECT_RATE_MAX_PER_S: f64 = 1000.0;
+/// The particles a rate emitter lets out a second when it says not.
+pub const EFFECT_RATE_DEFAULT_PER_S: f64 = 10.0;
+/// Longest a rate emitter may go on by its own `duration_s`, seconds: an hour.
+pub const EFFECT_DURATION_MAX_S: f64 = 3600.0;
+/// The seed of an emitter when it says not: every emitter that names no other looks the same.
+pub const EFFECT_SEED_DEFAULT: u64 = 1;
+/// Farthest a standing `effect` may stand from its entity's position (`offset_m`), metres
+/// along each axis.
+pub const EFFECT_OFFSET_MAX_M: f64 = 1.0e6;
+/// The name that turns an effect off where one is a default (a material's `effect`).
+pub const EFFECT_NONE: &str = "none";
 /// Longest `nav_link` (the distance between its two points, before its entity's scale),
 /// metres: a ladder, a fence, not a way across the world.
 pub const NAV_LINK_LENGTH_MAX_M: f64 = 64.0;

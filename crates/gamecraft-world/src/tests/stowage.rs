@@ -68,6 +68,40 @@ fn bad_values_name_the_field() {
 }
 
 #[test]
+fn an_item_starts_folded_unless_it_says_otherwise_and_writes_it_only_when_set() {
+    // The engine's default: a container item's slots are folded on the inventory screen.
+    let plain = Item {
+        mass_kg: 1.0,
+        volume_l: 1.0,
+        ..Item::default()
+    };
+    assert!(plain.folds_at_start());
+    let shown = |starts_folded: Option<bool>| {
+        let c = Item {
+            starts_folded,
+            ..plain.clone()
+        };
+        (c.folds_at_start(), serde_json::to_value(&c).unwrap())
+    };
+    // Left out, the field is not written: a world without it reads and saves as before.
+    let (folded, json) = shown(None);
+    assert!(folded && json.get("starts_folded").is_none(), "{json}");
+    let (folded, json) = shown(Some(false));
+    assert!(
+        !folded && json["starts_folded"] == serde_json::json!(false),
+        "{json}"
+    );
+    assert!(shown(Some(true)).0);
+    // What is not a boolean is refused.
+    assert!(
+        serde_json::from_value::<Item>(serde_json::json!({"starts_folded": "yes"}))
+            .unwrap_err()
+            .to_string()
+            .contains("boolean")
+    );
+}
+
+#[test]
 fn the_rules_come_in_order_and_refuse_without_changing_anything() {
     let mut w = World::new("w", 1);
     let bag = holder(&mut w, "bag", vec![slot("in")]);

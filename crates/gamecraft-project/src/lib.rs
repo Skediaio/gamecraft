@@ -62,6 +62,7 @@ pub mod locale;
 pub mod lod;
 mod manifest;
 pub mod map;
+pub mod marking;
 pub mod menu;
 pub mod model;
 pub mod model_check;
@@ -74,6 +75,7 @@ pub mod reticle;
 pub mod rig_check;
 pub mod settings;
 pub mod skin;
+pub mod sound_catalog;
 pub mod sound_events;
 mod terrain;
 mod text;
@@ -126,6 +128,10 @@ pub use map::{
     MapImage, MapImageLayout, MapNotes, MapSheet, MapTile, Marker, NOTES_FORMAT, Stroke,
     WorldToGrid, WorldToImage, bearing, distance_m,
 };
+pub use marking::{
+    MARKING_KINDS_MAX, MARKINGS_FILE, MARKINGS_FORMAT, MARKINGS_KEY, MARKINGS_VERSION,
+    MarkingCatalog,
+};
 pub use menu::SettingsView;
 pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,
@@ -138,8 +144,8 @@ pub use paths::{
     is_plain_name, is_prefab_file_id,
 };
 pub use project::{
-    DEFAULT_LAYER, EntitySource, PackInfo, Project, ProjectAsset, Provenance, SavePlan, Saving,
-    manifests, pack_assets,
+    DEFAULT_LAYER, EntitySource, PackInfo, PacksLayered, Project, ProjectAsset, Provenance,
+    SavePlan, Saving, manifests, pack_assets, pack_layer,
 };
 pub use reticle::Reticle;
 pub use settings::{
@@ -148,8 +154,10 @@ pub use settings::{
     palette_parse, reduce_motion_parse, ui_scale_parse,
 };
 pub use skin::{AnimationSummary, INFLUENCES, MAX_JOINTS, SkeletonSummary, SkinSummary};
+pub use sound_catalog::{SoundCatalog, SoundPack, SoundPackSounds, layer_sounds};
 pub use sound_events::{
-    AMBIENCE_FADE_MAX_S, AMBIENCE_FADE_S, AmbienceLayer, AmbienceWeather, DEFAULT_LAYER_BUS,
+    AMBIENCE_FADE_MAX_S, AMBIENCE_FADE_S, AMBIENCE_LOWPASS_MAX_HZ, AMBIENCE_LOWPASS_MIN_HZ,
+    AmbienceLayer, AmbiencePlace, AmbienceSound, AmbienceWeather, DEFAULT_LAYER_BUS,
     ENVIRONMENT_FROM_SHOOTER_DEFAULT_M, FirstPerson, LayerFile, LevelFrom, LevelLaw,
     MAX_AMBIENCE_LAYERS, MAX_EVENT_LAYERS, MAX_FILE_GAIN_DB, MAX_GAIN_VAR_DB, MAX_LAYER_DB,
     MAX_LAYER_ENVIRONMENTS, MAX_LAYER_FILES, MAX_PITCH_VAR, MAX_SOUND_EVENTS, SoundEvent,

@@ -19,6 +19,24 @@ Two panes side by side:
 Under the panes the moves under way of the character, each with a progress bar (from the
 moment the screen saw it start to its `done_at_s`), and under those the last refusal.
 
+**A container inside a container is folded** (2026-12-06): an item that holds items and sits in
+a slot (a kit, a pouch, a box) is one row: a mark at its left that points right, its icon and
+name, and at the right a count of what it holds before its mass (`7 items   1.60 kg`, or
+`empty   1.60 kg`), as a magazine's row says its rounds; in a row too narrow for both the count
+stays and the mass gives way, as any row keeps its detail. The containers around it and the
+ground list stay on screen instead of being pushed behind `+N more`. A press unfolds it
+in place, its slots and their items becoming rows under it, and folds it again: the key bound to
+`inventory_fold` (a key, a mouse button or a pad button, as the screen's other keys), the right
+mouse button on its row, or `ui.act {op: "fold", item}`. Whether a container starts folded is
+data: the engine's default is folded, and an item kind may say otherwise with `starts_folded:
+false` on its `item` component (`design/inventory.md`), as a vest or a pack with a few pockets
+does whose slots are wanted in view. The fold is **the window's state**, per item id, like the
+scroll: how a person looks, not what the world is, so it is in neither the document, the state
+hash nor the journal, is forgotten when the screen closes, and says itself in `ui.state` (each
+item's `folded` and `holds`, and `folded`, the ids shown folded). What is inside a folded
+container is not on the screen until it is unfolded: `entity.get` and `inventory.get` say where
+it is, and a screen operation on it is refused naming `item`, as for anything not shown.
+
 An item shows its icon (the item's `icon`, a pack image), its name, its count and its mass. A
 magazine's rounds are **never** shown unless the HUD profile in use sets `inventory_rounds`;
 otherwise the screen shows the words of the profile's magazine bands, by feel (the builtin
@@ -31,7 +49,9 @@ profile: "MAGAZINE FULL", "MAGAZINE LIGHT", ...). A profile without bands shows 
 `empty` for a slot without items, else `n/max` where the slot has a `max_count`; the label keeps
 clear of the state, and a label too long for its room is cut between glyphs and ends in `...`
 (2026-12-04). Every other line that does not fit its room ends the same way; nothing is ever cut
-half a glyph.
+half a glyph. A folded container is one row of the budget: the list counts it as one, so
+`+N more` comes only when the screen is really full, and a scroll after an unfold counts the
+rows the unfold added.
 
 **A pane's list scrolls** (2026-12-04). Each pane's list has a scroll offset in rows, the
 window's like the screen (not in the world, the hash or the journal): row `scroll` is the first
@@ -49,8 +69,8 @@ draws the scrolled list.
 |---|---|
 | `ui.open {screen: "inventory", for?, other?}` | Opens the screen. Refused, naming `for` or `other`, for a character that is down or has no container, or another it may not reach or take from |
 | `ui.close {}` | Closes it |
-| `ui.state {}` | What it shows, the oracle; `scroll` says how far each pane's list is scrolled, in rows |
-| `ui.act {op, item?, to?, pane?, by?}` | What a drag, a double click, a key or the wheel does on it (`scroll`: `pane` and `by`) |
+| `ui.state {}` | What it shows, the oracle; `scroll` says how far each pane's list is scrolled, in rows; each item that folds says `folded` and `holds`, and `folded` lists the containers shown folded |
+| `ui.act {op, item?, to?, pane?, by?}` | What a drag, a double click, a key or the wheel does on it (`scroll`: `pane` and `by`; `fold`: `item`, which toggles) |
 | `view.render {ui: "inventory", for?, other?}` | A picture with the screen over it; the answer's `ui` says `{screen, drawn}` |
 
 The screen is **window state**: it is in neither the document, the state hash nor the journal.
@@ -74,6 +94,7 @@ of these, with `who` = the screen's character:
 | `inventory_take_all` | each item of the other pane into the own pane, one command each (at most 64) |
 | An item dropped on the own pane, from a slot | `inventory.move` to the first slot that takes it among those the own container's `pickup_order` names: its own slots first, then those of what it wears (`design/inventory.md`) |
 | The wheel over a pane | `ui.act {op: "scroll", pane, by}`: nothing is sent to the world |
+| `inventory_fold` over a container's row, or the right button on it | `ui.act {op: "fold", item}`: nothing is sent to the world |
 
 Each command runs as if an agent sent it and is journaled as sent; `ui.act` itself is not
 journaled. So a session driven through the screen and one driven by the same commands give the
@@ -124,7 +145,9 @@ last pack that has one lays the screen out.
 
 - `inventory` (no default key) opens the screen of the player with the ground as the other
   pane, and closes it. `interact` on a body or crate with a container opens it on that
-  container. Escape closes it.
+  container. Escape closes it. `inventory_fold` (no default key) unfolds the container under
+  the pointer or folds it again; the right mouse button does the same on its row (while the
+  map and the game master's camera are not up, which have that button of their own).
 - While it is open the pointer is free, the character stands still and does not fire (the
   window sends a still input record), and the simulation runs on. This is window state: it
   changes no hash.
@@ -139,6 +162,9 @@ last pack that has one lays the screen out.
 - The text is the pack's font when its pack names one (*Fonts* below), else egui's default.
 - A slot box with more items than fit in the box shows only those that fit; the lists scroll,
   the boxes do not.
+- Unfolding a container near the bottom of a full list does not scroll to bring its rows into
+  view: the wheel does.
+- A container on the ground (a pack lying there) is a plain row: the ground list shows no slots.
 - A stack is moved whole; splitting a stack on the screen is not built.
 
 # Menus

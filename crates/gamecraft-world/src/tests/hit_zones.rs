@@ -22,6 +22,7 @@ fn whole_plate(zone: &str, facing: PlateFacing, thickness_m: f64) -> Plate {
 
 fn steel() -> Material {
     Material {
+        effect: None,
         resistance_mpa: 5400.0,
         hard: true,
         ricochet_deg: 20.0,

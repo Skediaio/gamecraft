@@ -157,6 +157,14 @@ pub struct Item {
     /// `interact` with (`pick up`); left out or empty: the item is no interactable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pickup_prompt: Option<String>,
+    /// Whether the inventory screen starts with this item's slots folded: one row with its name
+    /// and a count of what it holds, until a press unfolds it. For an item that is also a
+    /// container and sits inside one. `true`: folded until unfolded; `false`: its slots show
+    /// from the start, and a press folds it. Left out: `true`, the engine's default. How a
+    /// person looks at it, so the fold itself is the window's state, never the world's
+    /// (`docs/design/ui.md`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_folded: Option<bool>,
 }
 
 impl Default for Item {
@@ -171,6 +179,7 @@ impl Default for Item {
             icon: None,
             hold: None,
             pickup_prompt: None,
+            starts_folded: None,
         }
     }
 }
@@ -237,6 +246,12 @@ impl Item {
     /// Whether the item has `tag`.
     pub fn has_tag(&self, tag: &str) -> bool {
         self.tags.iter().any(|t| t == tag)
+    }
+
+    /// Whether the inventory screen starts with this item's slots folded: what `starts_folded`
+    /// says, else the engine's default, folded.
+    pub fn folds_at_start(&self) -> bool {
+        self.starts_folded.unwrap_or(true)
     }
 }
 
