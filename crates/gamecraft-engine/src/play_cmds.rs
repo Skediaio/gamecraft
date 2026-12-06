@@ -1678,7 +1678,11 @@ fn state_spec() -> CommandSpec {
          stored \
          inputs, objectives, timers \
          with how long they have left, the messages showing, the last 20 rule errors, the \
-         script operation budget and \
+         script operation budget, \
+         the work of the last tick (`work`: the solids the characters' steps tested, the \
+         characters the projectiles tested, and the physics': the bodies awake and asleep, \
+         the contact pairs and those touching, the joints and the wheel casts: counts, the \
+         same on every target, where a clock cannot be read) and \
          the clock: the date, the time of day and the rate it runs at while the world plays \
          (`clock.set`, design/clock.md). With `for`, the messages are those that character \
          sees: the ones for everyone, for it, or for a tag it has.",
@@ -1699,7 +1703,9 @@ fn state_spec() -> CommandSpec {
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger or script, tick, error}}], \
-             script_budget: {{limit, used, remaining}}, clock: {{date, time_of_day_h, \
+             script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
+             physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
+             wheel_casts}}}}, clock: {{date, time_of_day_h, \
              time_scale}}}}"
         ),
         json!({}),
@@ -1745,10 +1751,33 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
         "script_budget": {"limit": limit, "used": used, "remaining": limit.saturating_sub(used)},
+        "work": work_json(sim),
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         put_hash(map, sim, &p)?;
         put_problems(map, sim);
     }
     Ok(answer)
+}
+
+/// What the simulation did in its last tick, as counts (AGENTS.md rule 18): the solids the
+/// characters' steps tested, the characters the projectiles tested, and the physics' own work
+/// (`gamecraft_sim::physics::Work`): the dynamic bodies awake and asleep as the step left
+/// them, the contact pairs the narrow phase holds and those that touch, the joints solved and
+/// the wheel casts made. `sim.state` lists it, so an agent sees what a tick costs without a
+/// clock.
+pub(crate) fn work_json(sim: &Sim) -> Value {
+    let work = sim.tick_work();
+    json!({
+        "solid_tests": work.solid_tests,
+        "character_tests": work.character_tests,
+        "physics": {
+            "awake_bodies": work.physics.awake_bodies,
+            "sleeping_bodies": work.physics.sleeping_bodies,
+            "contact_pairs": work.physics.contact_pairs,
+            "touching_pairs": work.physics.touching_pairs,
+            "joints": work.physics.joints,
+            "wheel_casts": work.physics.wheel_casts,
+        },
+    })
 }

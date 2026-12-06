@@ -44,6 +44,7 @@ mod pace;
 mod parts;
 mod patrol;
 mod penetration;
+mod physics_work;
 mod plate_wear;
 mod projectile_cells;
 mod queries;
