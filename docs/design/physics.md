@@ -5,9 +5,10 @@ A proposal of 2026-11-28 for the open decision *Physics: own or an existing libr
 of the migration plan below are in the engine: step 1 since that day (the dependency, the
 adapter `gamecraft-sim/src/physics.rs` and the oracle scenario of `gamecraft-wasmcheck`), step
 2 on 2026-11-28 (the orientation in the document) and steps 3 and 4 on 2026-11-29 (the static
-colliders and the dynamic bodies: the `body` component and the `body.*` commands). Steps 5 to
-10 are open. The evidence remains the spike in `spikes/physics/`, outside the workspace, whose
-scene the oracle scenario repeats.
+colliders and the dynamic bodies: the `body` component and the `body.*` commands); steps 5 to 8
+between 2026-12-04 and 2026-12-05 (`roadmap.md`), step 9 and the documents of step 10 on
+2026-12-06 (*Performance and limits*). The evidence remains the spike in `spikes/physics/`,
+outside the workspace, whose scene the oracle scenario repeats.
 
 ## The recommendation
 
@@ -976,6 +977,92 @@ physics' own step (four substeps of semi-implicit Euler a tick, gravity as the w
 every 0.3 m up to 128 points and 5 s, ended where the body's centre comes to the ground. It
 lands within 2 cm of the closed form and of where a thrown body lands in the simulation.
 
+### Performance and limits (2026-12-06)
+
+**What a tick did is counted, as `Sim::solid_tests` counts pushes**, and `sim.state` reports it
+as `work` (there is no `sim.stats` command: `decisions.md`, 2026-12-06):
+
+```json
+"work": {"solid_tests": 0, "character_tests": 0,
+         "physics": {"awake_bodies": 1000, "sleeping_bodies": 0, "contact_pairs": 1000,
+                     "touching_pairs": 1000, "joints": 0, "wheel_casts": 0}}
+```
+
+`gamecraft_sim::TickWork` is the last tick's counts, with the physics' part,
+`gamecraft_sim::physics::Work`, taken from the library's own state at the end of the step:
+`awake_bodies` the dynamic bodies its islands left awake, and so stepped; `sleeping_bodies`
+the other dynamic bodies (the two are every body); `contact_pairs` the pairs the narrow phase
+holds and `touching_pairs` those of them that touch; `joints` every joint, solved or not;
+`wheel_casts` the down casts of the vehicles' wheels over the tick (four for a car), counted
+where the vehicle step makes them. No order is involved, so the counts are the same on every
+run of the same ticks, natively and in wasm, and the tests hold them to piles of a known
+shape: a lattice of 1,000 boxes is 1,000 awake and 1,000 contact pairs a tick from the moment
+it lands until it sleeps, and 1,000 asleep after; the same pile twice gives the same counts
+tick for tick; a door on a hinge and a car give one joint and four casts a tick, with the door
+asleep and the car awake. The counts are not in the state hash: they describe the work, not
+the state, and no pinned hash moved when they were added.
+
+**The budget** is the start the plan named: 1,000 awake boxes step at 60 ticks a second
+headlessly on the build server (16.7 ms a tick), and faster than real time in the browser's
+engine. What a release build does on the build server (2026-12-06; a shared machine, so the
+native figures are ranges over a dozen runs; the wasm ones are of a single run):
+
+| | ms a tick |
+|---|---|
+| the pile's first second: 1,000 boxes falling and landing, 1,000 contact pairs | 3.6 to 5.3 |
+| the pile landed and still awake: every box touches and creeps, so every pose is written | 6 to 8 |
+| the same boxes in the library alone, where the lattice starts them | 1.9 to 2.2 |
+| the pile asleep: 1,000 sleeping boxes | 0.15 |
+| a world at the cap: 8,192 boxes, every one awake (its first second) | 31 to 45 |
+| the same world asleep | 1.4 to 2.4 |
+
+The budget holds with a margin of two at the least. The library's solver is a quarter to a
+third of a tick of the pile: the rest is the engine's own work for a body that moves, its pose
+written into its entity, its moving solid and its cells in the spatial index made again
+(about 3 µs a body a tick, the turned box computed twice). That bookkeeping, not the solver,
+is the first place to look the day the budget is tightened; one cheap way out was tried and
+measured to nothing (not entering a body again in the index while it stays in the same cells),
+so nothing was changed for it. In Node on the same machine (`--time`) the scenario
+`physics-pile` takes 4.5 s against 1.6 s natively, the world built and started and five state
+hashes included: five seconds of the pile in 4.5 s, as it sleeps after 3.2. Its awake ticks
+cost about 18 ms there (the library alone is 2.6 times slower in wasm: 1,210 against 471 ms
+for `physics-600-ticks`), so 1,000 bodies wide awake are about real time in the browser's
+engine, not faster; that half of the budget is met by a pile as it plays, not by a pile kept
+awake, and Chromium with `simd128` is still not measured. A world at the cap is valid and
+starts in 80 ms;
+with every body awake it runs at 22 to 32 ticks a second, asleep it costs almost nothing,
+which is why the cap is a cap on bodies and the budget one on awake bodies.
+
+**The gate is the count, not the clock.**
+`a_pile_of_a_thousand_boxes_is_counted_the_same_way_in_two_runs` (`gamecraft-sim`) runs in
+every build and asserts the counts tick by tick; the clock is only read by the ignored
+`a_thousand_awake_boxes_step_within_the_budget_in_a_release_build`, which prints the table's
+lines and holds the pile's first second to ten times the budget and the cap asleep to the
+budget, so a shared build server cannot fail it:
+
+```sh
+cargo test --release -p gamecraft-sim --test it a_thousand_awake_boxes -- --ignored --nocapture
+```
+
+`cargo xtask wasm-hash --time` prints, beside the report it always prints, how long each
+scenario took natively and in Node: a number for this table, never compared. The scenario
+`physics-pile` of `gamecraft-wasmcheck` is the pile through the simulation (1,000 boxes on
+flat ground, five seconds, the state hash every second), and each label after the first
+carries the work of its tick, so native and wasm compare the counts too. It is pinned
+natively; no earlier pinned hash moved.
+
+**The caps** are named constants of `gamecraft_world::limits`: `MAX_RIGID_BODIES` (8,192),
+`MAX_PHYSICS_JOINTS` (4,096) and `MAX_VEHICLES` (256). The validation of the world refuses a
+world over one, as a document and on every command, while editing and while playing, so that a
+world never grows until its ticks run late. A change names the entity whose component tipped
+the count: `entity 8193: body is one more than the world may hold (8193 with it); a world
+holds at most 8192 rigid bodies (entities with a `body` component); give at most 8192`. A
+whole validation cannot know which came last and names the count: `bodies is a count of 8193;
+a world holds at most 8192 rigid bodies (...)`. A change that adds no body, joint or vehicle
+is not counted: a world at the cap edits and plays as any other. The adapter's own cap,
+65,536 bodies in the library's world, fixed colliders included, stays behind it for a world of
+more solids than that (`problems` names it).
+
 ### Never crash
 
 The library is not written under the golden rules: lookups by handle panic on a stale handle,
@@ -1064,12 +1151,19 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
    line at the closed-form speed, a turn of the bicycle radius, a stop within the predicted
    distance, the sag of its springs, all as tests; the `vehicles-straight-turn-stop` scenario
    hashes a drive, a turn, a narrowing and a removal natively and in wasm (*Vehicles*).
-9. **Performance and limits.** Count the work of a tick (awake bodies, contact pairs, the
-   step's time next to the rest) as `Sim::solid_tests` counts pushes; set the budget from the
-   table (for a start: 1,000 awake boxes at 60 ticks a second headlessly on the build server,
-   and faster than real time in Chromium); cap the counts in validation.
-10. **The documents.** `architecture.md` (the order of a tick, the hash, the boundary),
-    `control-protocol.md`, `agent.md` with a worked example, `roadmap.md`.
+9. **Performance and limits: done 2026-12-06.** The work of a tick is counted as
+   `Sim::solid_tests` counts pushes and reported by `sim.state` as `work`: awake and sleeping
+   bodies, contact and touching pairs, joints and wheel casts from the library's own state,
+   the same on every run, in no hash. The budget is as named here (1,000 awake boxes at 60
+   ticks a second headlessly on the build server) and is kept with a margin of two at the
+   least; the gate is the count, the clock an ignored release test and
+   `cargo xtask wasm-hash --time`. The counts are capped in validation: 8,192 bodies, 4,096
+   joints, 256 vehicles, refused with the limit. The scenario `physics-pile` is pinned.
+   *Performance and limits*, above.
+10. **The documents: done 2026-12-06.** `architecture.md` (the order of a tick, the hash, the
+    boundary, the counts and the caps), `control-protocol.md` (`sim.state`'s `work`, the caps
+    in the rows of `body.add`, `joint.add` and `vehicle.add`), `agent.md` (what a tick did,
+    and a second worked example, the crate yard, that the tests run) and `roadmap.md`.
 
 ## Risks
 
@@ -1092,9 +1186,12 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
   hold there.
 - **Weight.** Rapier brings parry, glam (already ours), nalgebra, simba, wide and a dozen small
   crates: 2.5 MB of wasm against 0.7 MB for Box3D's port, before compression.
-- **Settling.** Out of the box, Rapier leaves a deep pile creeping where Box3D puts it to
-  sleep. That is tuning (solver iterations, contact softness, sleep thresholds), and step 9
-  measures it; a game of scattered props never sees it.
+- **Settling.** Out of the box, Rapier left the spike's deep pile creeping where Box3D put it
+  to sleep. That is tuning (solver iterations, contact softness, sleep thresholds). Measured
+  for step 9 (2026-12-06), nothing tuned: the lattice of 1,000 boxes on flat ground is wholly
+  asleep by tick 194 (3.2 s), and 362 crates scattered on the ground within a second; the spike's
+  2,000 tumbling boxes on bumpy ground remain the worse case, and a game of scattered props
+  never sees it.
 - **Box3D's port may not last**, and if we choose Rapier, Box3D's may become the better engine
   unchosen. The re-evaluation points in the plan keep that cheap to correct.
 
