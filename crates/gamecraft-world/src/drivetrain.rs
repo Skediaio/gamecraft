@@ -198,33 +198,32 @@ impl Engine {
                 }
             }
         }
-        let first = self.idle_rpm_or_first();
-        let last = self.limiter_rpm_or_last();
-        if let Some(rpm) = self.idle_rpm {
-            let curve_last = points.last().map_or(first, |point| point.rpm);
-            if !(rpm.is_finite() && rpm >= first && rpm <= curve_last) {
-                return Err(ctx.invalid(
-                    at("idle_rpm"),
-                    rpm,
-                    format!("it must be within the curve's speeds, {first} to {curve_last} rpm"),
-                ));
-            }
+        // The idle sits within the curve, so against the curve's own ends, not against the
+        // idle itself.
+        let curve_first = points.first().map_or(ENGINE_RPM_MIN, |point| point.rpm);
+        let curve_last = points.last().map_or(curve_first, |point| point.rpm);
+        if let Some(rpm) = self.idle_rpm
+            && !(rpm.is_finite() && rpm >= curve_first && rpm <= curve_last)
+        {
+            return Err(ctx.invalid(
+                at("idle_rpm"),
+                rpm,
+                format!("it must be within the curve's speeds, {curve_first} to {curve_last} rpm"),
+            ));
         }
+        let first = self.idle_rpm_or_first();
         if let Some(rpm) = self.limiter_rpm
             && !(rpm.is_finite() && rpm >= first && rpm <= ENGINE_RPM_MAX)
         {
-            {
-                return Err(ctx.invalid(
-                    at("limiter_rpm"),
-                    rpm,
-                    format!(
-                        "it must be at or above the idle of {first} rpm and at most \
-                         {ENGINE_RPM_MAX} rpm"
-                    ),
-                ));
-            }
+            return Err(ctx.invalid(
+                at("limiter_rpm"),
+                rpm,
+                format!(
+                    "it must be at or above the idle of {first} rpm and at most \
+                     {ENGINE_RPM_MAX} rpm"
+                ),
+            ));
         }
-        let _ = last;
         if let Some(v) = self.inertia_kg_m2 {
             ctx.range(
                 || at("inertia_kg_m2"),
@@ -587,6 +586,14 @@ impl Drivetrain {
     /// one place or a transfer case with one axle is refused by name.
     pub fn axles_over(&self, wheels: &[Wheel]) -> Result<Vec<Axle>, WorldError> {
         let ctx = Ctx::WORLD;
+        if wheels.is_empty() {
+            return Err(ctx.invalid(
+                "vehicle.drivetrain.axles",
+                "a vehicle without wheels",
+                "a drivetrain drives wheels: give the vehicle at least one wheel with drive \
+                 true, or leave the drivetrain out",
+            ));
+        }
         let axles = match &self.axles {
             Some(given) => {
                 if given.is_empty() || given.len() > AXLES_MAX {
@@ -655,7 +662,7 @@ impl Drivetrain {
                             "it must be the place of a wheel, below the vehicle's {} wheels: \
                              give 0 to {}",
                             wheels.len(),
-                            wheels.len() - 1
+                            wheels.len().saturating_sub(1)
                         ),
                     ));
                 }
@@ -664,9 +671,9 @@ impl Drivetrain {
                         at(&format!("wheels[{side}]")),
                         wheel,
                         format!(
-                            "wheel {wheel} is on no engine's side: a driven wheel has drive \
-                             true, as wheels[{index}].wheels names it; give drive true on \
-                             wheels[{wheel}] or name another"
+                            "wheel {wheel} is on no engine's side: a wheel an axle names \
+                             has drive true; give drive true on wheels[{wheel}] or name \
+                             another"
                         ),
                     ));
                 }

@@ -27,7 +27,7 @@ fn car() -> Vehicle {
     Vehicle::on(vec![front(-0.8), front(0.8), rear(-0.8), rear(0.8)])
 }
 
-fn world_with(vehicle: Vehicle) -> World {
+fn world_with(vehicle: Vehicle) -> Result<World, crate::WorldError> {
     let mut w = World::new("w", 1);
     w.add_entity(EntityDraft {
         name: "Car".into(),
@@ -38,17 +38,20 @@ fn world_with(vehicle: Vehicle) -> World {
             Component::Vehicle(vehicle),
         ],
         ..EntityDraft::default()
-    })
-    .unwrap();
-    w
+    })?;
+    Ok(w)
 }
 
-/// The refusal of a world whose car `change` makes, once validated.
+/// The refusal of a world whose car `change` makes: as the entity is added, or once
+/// validated.
 fn refused(vehicle: Vehicle) -> String {
-    let w = world_with(vehicle);
-    match w.validate() {
-        Ok(()) => panic!("the vehicle was accepted"),
+    let shown = format!("{:?}", vehicle.drivetrain);
+    match world_with(vehicle) {
         Err(e) => e.to_string(),
+        Ok(w) => match w.validate() {
+            Ok(()) => panic!("the vehicle was accepted: {shown}"),
+            Err(e) => e.to_string(),
+        },
     }
 }
 
@@ -58,7 +61,7 @@ fn a_drivetrain_left_to_its_defaults_is_written_as_an_empty_block_and_reads_back
     with.drivetrain = Some(Drivetrain::default());
     with.brakes = Some(Brakes::default());
     let text = serde_json::to_string(&Component::Vehicle(with.clone())).unwrap();
-    assert!(text.ends_with(r#""drivetrain":{},"brakes":{}}}"#), "{text}");
+    assert!(text.ends_with(r#""drivetrain":{},"brakes":{}}"#), "{text}");
     assert_eq!(
         serde_json::from_str::<Component>(&text).unwrap(),
         Component::Vehicle(with)
@@ -68,7 +71,7 @@ fn a_drivetrain_left_to_its_defaults_is_written_as_an_empty_block_and_reads_back
     assert_eq!(engine.torque_curve, TORQUE_CURVE_DEFAULT.to_vec());
     assert_eq!(engine.idle_rpm_or_first(), 800.0);
     assert_eq!(engine.limiter_rpm_or_last(), 6500.0);
-    assert_eq!(engine.torque_at(1000.0), 110.0);
+    assert!((engine.torque_at(1000.0) - 325.0 / 3.0).abs() < 1.0e-9);
     assert_eq!(engine.torque_at(3000.0), 130.0);
     assert_eq!(engine.torque_at(500.0), 105.0);
     assert_eq!(engine.torque_at(7000.0), 92.0);
@@ -404,6 +407,20 @@ fn the_axles_come_from_the_driven_wheels_or_are_named_and_checked() {
         e.contains("vehicle.drivetrain.axles") && e.contains("one wheel or two"),
         "{e}"
     );
+    // No wheel at all: refused by name, whatever the axle says (this subtracted with overflow
+    // once).
+    let error = Drivetrain::default()
+        .axles_over(&[])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("vehicle.drivetrain.axles"), "{error}");
+    let error = named(vec![0], DifferentialKind::Open)
+        .axles_over(&[])
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("vehicle.drivetrain.axles"),
+        "{error}"
+    );
     // No driven wheel at all: refused.
     let mut none = car();
     for wheel in &mut none.wheels {
@@ -440,7 +457,7 @@ fn the_axles_come_from_the_driven_wheels_or_are_named_and_checked() {
         }),
         ..Drivetrain::default()
     });
-    world_with(four.clone()).validate().unwrap();
+    world_with(four.clone()).unwrap().validate().unwrap();
     let text = serde_json::to_string(&four.drivetrain).unwrap();
     assert_eq!(
         text,
@@ -469,7 +486,7 @@ fn the_brakes_split_their_torque_by_the_bias_and_are_checked_by_name() {
     assert_eq!(biased.handbrake_torque_nm_or_default(), 1500.0);
     let mut with = car();
     with.brakes = Some(biased);
-    world_with(with.clone()).validate().unwrap();
+    world_with(with.clone()).unwrap().validate().unwrap();
     let text = serde_json::to_string(with.brakes.as_ref().unwrap()).unwrap();
     assert_eq!(
         text,
