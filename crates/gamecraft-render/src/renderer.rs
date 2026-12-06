@@ -32,6 +32,7 @@ use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
 use crate::scope::ScopeFrame;
 use crate::shadows::{self, ShadowFilter};
+use crate::sheets;
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
 use crate::wheels::WheelPose;
@@ -48,8 +49,8 @@ use gamecraft_project::model::resolve_uri;
 use gamecraft_world::attachments::{DrawDistance, Sockets, hidden_nodes, shown};
 use gamecraft_world::{
     Cable, Character, Decal, DecalBlend, Emissive, Entity, EntityId, Environment, Glow,
-    HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Vehicle,
-    Water, WeaponSlot, World,
+    HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Sheet, Sprite, Terrain, TerrainLayer,
+    TileMap, Vehicle, Water, WeaponSlot, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
@@ -237,6 +238,39 @@ struct Built {
     /// are made the first frame it takes over, from what it keeps meanwhile
     /// ([`HlodBuilt::pending`]).
     horizon: BTreeMap<Cell, HlodBuilt>,
+    /// The sprites of every `sprite` component, in id order ([`crate::sheets`]), and the list
+    /// as last handed to VisionCraft's sprite pass, which draws it until the next call
+    /// replaces it. A sprite follows its entity at every sync
+    /// ([`WorldRenderer::move_sprites`]) and a flip-book its clock
+    /// ([`WorldRenderer::animate_sprites`]).
+    sprites: Vec<BuiltSprite>,
+    sprite_list: Vec<vc::Sprite>,
+    /// The map of every `tilemap` component in VisionCraft's tile pass, by entity
+    /// ([`Scene::sheets`]): kept from one build to the next while all but the tiles is the
+    /// same, and brought up to date cell by cell at every sync
+    /// ([`WorldRenderer::refresh_tiles`]).
+    tile_maps: Vec<BuiltTileMap>,
+}
+
+/// One sprite of the scene: its entity, its component as built, the sheet it shows and the
+/// sprite as last handed to the renderer, with the frame that one shows.
+struct BuiltSprite {
+    id: EntityId,
+    sprite: Sprite,
+    sheet: Sheet,
+    frame: u32,
+    vc: vc::Sprite,
+}
+
+/// One tile map of the scene: its entity, its component as built (its tiles as last
+/// uploaded), the sheet it was built with and the texture that sheet's image was (another
+/// file under the same path is another texture), and the renderer's id for it.
+struct BuiltTileMap {
+    id: EntityId,
+    map: TileMap,
+    sheet: Sheet,
+    texture: vc::TextureId,
+    vc: vc::TileMapId,
 }
 
 /// A pond on the GPU: its item, and what to say of it in the statistics.
@@ -1888,6 +1922,10 @@ struct DrawnEntity {
     /// ([`crate::wheels`]), and a vehicle added to an entity is a rebuild.
     vehicle: Option<Vehicle>,
     glow: Option<Glow>,
+    sprite: Option<Sprite>,
+    /// Its `tilemap` without the content of its tiles ([`sheets::head`]): a changed tile
+    /// costs its chunk alone, not a rebuild.
+    tilemap: Option<TileMap>,
 }
 
 /// What the picture takes from a slot of a `weapons` component: its model and the sockets of
@@ -1934,6 +1972,8 @@ fn draws(e: &Entity) -> bool {
         // The wheels of a vehicle are drawn whatever else of it is.
         || e.vehicle().is_some_and(|v| !v.wheels.is_empty())
         || e.glow().is_some()
+        || e.sprite().is_some()
+        || e.tile_map().is_some()
 }
 
 impl DrawnEntity {
@@ -1970,6 +2010,8 @@ impl DrawnEntity {
             decal: e.decal().cloned(),
             vehicle: e.vehicle().cloned(),
             glow: e.glow().cloned(),
+            sprite: e.sprite().cloned(),
+            tilemap: e.tile_map().map(sheets::head),
         })
     }
 
@@ -1989,6 +2031,8 @@ impl DrawnEntity {
             && self.decal.as_ref() == e.decal()
             && self.vehicle.as_ref() == e.vehicle()
             && self.glow.as_ref() == e.glow()
+            && self.sprite.as_ref() == e.sprite()
+            && self.tilemap.as_ref() == e.tile_map().map(sheets::head).as_ref()
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -2000,6 +2044,9 @@ struct GeometryKey {
     terrain: Option<Terrain>,
     heights: Option<FieldShape>,
     entities: Vec<DrawnEntity>,
+    /// The world's sheets ([`Scene::sheets`]): another cut or image of a sheet redraws every
+    /// sprite and tile map that shows it, and no entity changes.
+    sheets: BTreeMap<String, Sheet>,
     /// [`WorldRenderer::provide_asset`] calls so far: a new file rebuilds.
     assets: u64,
 }
@@ -2032,14 +2079,17 @@ impl GeometryKey {
             terrain: world.terrain.clone(),
             heights: heights.map(FieldShape::of),
             entities: world.entities().filter_map(DrawnEntity::of).collect(),
+            sheets: world.sheets.clone(),
             assets,
         }
     }
 
-    /// Whether the terrain, the height field and the assets are those the key was made from.
+    /// Whether the terrain, the height field, the sheets and the assets are those the key
+    /// was made from.
     fn same_inputs(&self, world: &World, heights: Option<&HeightField>, assets: u64) -> bool {
         self.terrain == world.terrain
             && self.heights == heights.map(FieldShape::of)
+            && self.sheets == world.sheets
             && self.assets == assets
     }
 
@@ -2482,6 +2532,11 @@ pub struct WorldRenderer {
     /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
     /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
     decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// The images the world's sheets show, by path, kept from one rebuild to the next; or why
+    /// one cannot be drawn ([`Scene::sheets`]).
+    sheet_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// Why the last frame left sprites out ([`WorldRenderer::animate_sprites`]), while it does.
+    sprite_problem: Option<String>,
     /// The atlases of the rooms behind glows ([`crate::interior`]): one per room, uploaded the
     /// first time a build draws it and kept for the renderer's life.
     room_atlases: RoomAtlases,
@@ -3021,6 +3076,8 @@ impl WorldRenderer {
             water_problems: Vec::new(),
             cable_problems: Vec::new(),
             decal_images: BTreeMap::new(),
+            sheet_images: BTreeMap::new(),
+            sprite_problem: None,
             room_atlases: RoomAtlases::default(),
             cascades: None,
             playback: Playback::default(),
@@ -3163,8 +3220,13 @@ impl WorldRenderer {
             self.move_characters(world);
             self.move_cables(world);
         }
+        if unchanged {
+            // The tiles a command changed: the heads were the same, so nothing was rebuilt.
+            self.refresh_tiles(world, changed);
+        }
         self.move_decals(world);
         self.move_glows(world);
+        self.move_sprites(world);
         self.problems()
     }
 
@@ -3196,6 +3258,7 @@ impl WorldRenderer {
         problems.extend(self.font_problems.iter().cloned());
         problems.extend(self.font_notes.iter().cloned());
         problems.extend(self.particle_problems.iter().cloned());
+        problems.extend(self.sprite_problem.iter().cloned());
         problems
     }
 
@@ -4261,6 +4324,10 @@ impl WorldRenderer {
         if let Some(Ok(image)) = self.decal_images.remove(path) {
             self.renderer.remove_texture(image.texture);
         }
+        // And one a sheet shows.
+        if let Some(Ok(image)) = self.sheet_images.remove(path) {
+            self.renderer.remove_texture(image.texture);
+        }
         // And one a sprite shows (a held view's overlay, card or font).
         self.sprite_textures.forget(path);
         self.ui.forget(path);
@@ -4486,6 +4553,7 @@ impl WorldRenderer {
     ) -> (Mat4, Mat4, Vec3) {
         self.place_decals(DVec3::from_array(camera.camera.position));
         self.place_holes(DVec3::from_array(camera.camera.position));
+        self.animate_sprites(time_s);
         let reach = (DVec3::from_array(camera.camera.target)
             - DVec3::from_array(camera.camera.position))
         .length();
@@ -6684,6 +6752,108 @@ impl WorldRenderer {
         }
     }
 
+    /// Places again every sprite at its entity's pose: a sprite follows its entity without a
+    /// rebuild, whether the entity walks or was moved; called by every sync. A sync at which
+    /// every sprite stands as before hands the renderer nothing.
+    fn move_sprites(&mut self, world: &World) {
+        let mut changed = false;
+        for s in &mut self.built.sprites {
+            let Some((e, sprite)) = world.entity(s.id).and_then(|e| Some((e, e.sprite()?))) else {
+                continue;
+            };
+            if let Some(placed) = sheets::place(e, sprite) {
+                let vc = sheets::vc_sprite(&placed, sprite, &s.sheet, s.frame, s.vc.sheet);
+                if vc != s.vc {
+                    s.vc = vc;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.send_sprites();
+        }
+    }
+
+    /// Hands the renderer the sprites as they are now (the whole list: the renderer draws
+    /// what it was last given).
+    fn send_sprites(&mut self) {
+        self.built.sprite_list.clear();
+        self.built
+            .sprite_list
+            .extend(self.built.sprites.iter().map(|s| s.vc));
+        let list = std::mem::take(&mut self.built.sprite_list);
+        self.renderer.set_sprites(&list);
+        self.built.sprite_list = list;
+    }
+
+    /// Shows every flip-book's frame at `time_s`, the clock of the picture (never the
+    /// simulation's: the frame is not state); called before every frame and picture
+    /// ([`Self::aim`]). A clock at which every sprite shows the frame it did hands the
+    /// renderer nothing. Why the last frame drew fewer sprites than it was given, when it
+    /// did, is a problem line.
+    fn animate_sprites(&mut self, time_s: f64) {
+        let mut changed = false;
+        for s in &mut self.built.sprites {
+            let frame = s.sheet.frame_at(s.sprite.frame, s.sprite.fps, time_s);
+            if frame != s.frame {
+                s.frame = frame;
+                s.vc.rect = vc::frame_rect(s.sheet.grid, frame);
+                changed = true;
+            }
+        }
+        if changed {
+            self.send_sprites();
+        }
+        self.sprite_problem = self.renderer.take_sprite_error().map(|e| {
+            format!(
+                "sprites were left out of the picture until there are fewer, or their entities \
+                 stand where they can be drawn: {e}"
+            )
+        });
+    }
+
+    /// Brings the tiles of the scene's tile maps up to date with their entities', cell by
+    /// cell: of `changed` entities only when the sync knows them (in id order; `None`: all),
+    /// and a changed cell costs its chunk of 64 x 64 cells one write
+    /// ([`Self::tile_uploads`]), never a rebuild. Called by every sync that rebuilt nothing:
+    /// a map whose grid, sheet or look changed is not the same head and did rebuild.
+    fn refresh_tiles(&mut self, world: &World, changed: Option<&[EntityId]>) {
+        for b in &mut self.built.tile_maps {
+            if let Some(changed) = changed
+                && changed.binary_search(&b.id).is_err()
+            {
+                continue;
+            }
+            let Some(map) = world.entity(b.id).and_then(Entity::tile_map) else {
+                continue;
+            };
+            let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
+            if cells.is_empty() {
+                continue;
+            }
+            self.renderer.set_tiles(b.vc, &cells, &tiles);
+            b.map = map.clone();
+        }
+    }
+
+    /// How many sprites the last build drew (one per `sprite` component whose sheet's image
+    /// can be drawn): a count for tests.
+    pub fn sprite_count(&self) -> usize {
+        self.built.sprites.len()
+    }
+
+    /// How many tile maps the renderer holds for the scene (one per `tilemap` component whose
+    /// sheet's image can be drawn): a count for tests.
+    pub fn tile_map_count(&self) -> usize {
+        self.built.tile_maps.len()
+    }
+
+    /// Queue writes of tile cells since the renderer was made, and their bytes: a map's first
+    /// upload is one, a changed cell one for its chunk. A count for tests.
+    pub fn tile_uploads(&self) -> (u32, usize) {
+        self.renderer.tile_uploads()
+    }
+
     /// How many decal items the last build made (one per image, blend, tint and opacity): a
     /// count for tests.
     pub fn decal_items(&self) -> usize {
@@ -7234,6 +7404,14 @@ impl WorldRenderer {
             &mut self.decal_images,
             &self.asset_files,
         );
+        upload_sheet_images(
+            &mut self.renderer,
+            world,
+            &mut self.sheet_images,
+            &self.asset_files,
+        );
+        // The tile maps of the build before: kept where all but the tiles is the same.
+        let old_maps = std::mem::take(&mut self.built.tile_maps);
         free(&mut self.renderer, &mut self.built);
         // Every item of the scene is new: nothing posed is left to put back, and the items
         // that drew loose parts are gone ([`WorldRenderer::place_loose`] makes them again).
@@ -7329,6 +7507,7 @@ impl WorldRenderer {
         scene.plants(world);
         scene.decals(world, &self.decal_images);
         scene.glows(world, &mut self.room_atlases);
+        scene.sheets(world, &self.sheet_images, old_maps);
         let mut built = 0_usize;
         scene.far_levels(
             &plan.cells,
@@ -8035,6 +8214,127 @@ fn upload_image(
     Ok(ResidentImage { texture })
 }
 
+/// Uploads every image the world's sheets show that is not resident yet (one upload per
+/// image, however many sheets and entities show it, and again after its file changes).
+fn upload_sheet_images(
+    r: &mut vc::Renderer,
+    world: &World,
+    images: &mut BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    files: &BTreeMap<String, Vec<u8>>,
+) {
+    let wanted: BTreeSet<&str> = world.sheets.values().map(|s| s.image.as_str()).collect();
+    for image in wanted {
+        if images.contains_key(image) {
+            continue;
+        }
+        images.insert(image.to_string(), upload_image(r, image, files));
+    }
+}
+
+/// A sheet with no image and one frame: what [`SheetLookups::sheet_of`] gives for a name the
+/// world does not define, which nothing reaches (it is asked after [`SheetLookups::texture`]
+/// found the sheet).
+static NO_SHEET: Sheet = Sheet {
+    image: String::new(),
+    grid: [1, 1],
+};
+
+/// What a build counts a sprite as, in [`SheetProblems::shown_by`].
+const SPRITE: usize = 0;
+/// What it counts a tile map as.
+const TILE_MAP: usize = 1;
+
+/// The sheets of a build and what could not be drawn of them, as the build goes.
+struct SheetLookups<'a> {
+    world: &'a World,
+    images: &'a BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    seen: SheetProblems,
+}
+
+/// What could not be drawn of the sheets in a build: how many sprites and tile maps show each
+/// image that cannot be drawn, and which sheets missing from the world were said already.
+#[derive(Default)]
+struct SheetProblems {
+    shown_by: BTreeMap<String, [usize; 2]>,
+    said: BTreeSet<String>,
+}
+
+impl SheetProblems {
+    /// One line per image that cannot be drawn and has something to lose: names it, how many
+    /// sprites and tile maps show it and why.
+    fn say(
+        &self,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+        problems: &mut Vec<String>,
+    ) {
+        for (image, [sprites, maps]) in &self.shown_by {
+            if sprites + maps == 0 {
+                continue;
+            }
+            let why = match images.get(image) {
+                Some(Err(why)) => why.clone(),
+                // Drawable after all (its file came during the build): the next build shows it.
+                Some(Ok(_)) => continue,
+                None => "its file was not handed to the renderer (the host reads it from the \
+                         open project's packs; asset.list shows what they hold)"
+                    .to_string(),
+            };
+            problems.push(format!(
+                "Sheet image `{image}` cannot be drawn, so the {sprites} sprite{} and {maps} \
+                 tile map{} that show it are not drawn: {why}",
+                if *sprites == 1 { "" } else { "s" },
+                if *maps == 1 { "" } else { "s" },
+            ));
+        }
+    }
+}
+
+impl SheetLookups<'_> {
+    /// The sheet of `name` as the world defines it. Only asked of a sheet [`Self::texture`]
+    /// found, so it is one the world defines.
+    fn sheet_of(&self, name: &str) -> &Sheet {
+        self.world.sheet(name).unwrap_or(&NO_SHEET)
+    }
+
+    /// The uploaded texture of the sheet `name` that `e` (a sprite, or a tile map: `kind`)
+    /// shows, when the world defines it and its image can be drawn. A sheet the world does
+    /// not define is said once, naming the entity; an image that cannot be drawn is counted
+    /// among what it costs ([`SheetProblems::say`]).
+    fn texture(
+        &mut self,
+        name: &str,
+        e: &Entity,
+        kind: usize,
+        problems: &mut Vec<String>,
+    ) -> Option<vc::TextureId> {
+        let Some(sheet) = self.world.sheet(name) else {
+            if self.seen.said.insert(name.to_string()) {
+                problems.push(format!(
+                    "Entity {} \"{}\" shows the sheet \"{name}\", which the world does not \
+                     define (sheet.add), so it is not drawn.",
+                    e.id, e.name
+                ));
+            }
+            return None;
+        };
+        match self.images.get(&sheet.image) {
+            Some(Ok(image)) => Some(image.texture),
+            Some(Err(_)) | None => {
+                if let Some(count) = self
+                    .seen
+                    .shown_by
+                    .entry(sheet.image.clone())
+                    .or_default()
+                    .get_mut(kind)
+                {
+                    *count += 1;
+                }
+                None
+            }
+        }
+    }
+}
+
 /// The renderer material of a marking look: the paint's colour, or its image tinted by it,
 /// blended, matte, one side. Blended with alpha 1, not opaque: the transparent pass tests the
 /// depth with greater-or-equal over the reversed-Z buffer, so paint a lift above its road wins
@@ -8626,6 +8926,11 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
     built.decals.clear();
     built.marking_items = 0;
     built.glows.clear();
+    built.sprites.clear();
+    built.sprite_list.clear();
+    for map in built.tile_maps.drain(..) {
+        r.remove_tile_map(map.vc);
+    }
     for id in built.items.drain(..) {
         r.remove_item(id);
     }
@@ -11039,6 +11344,146 @@ impl Scene<'_> {
 }
 
 impl Scene<'_> {
+    /// Sheets ([`crate::sheets`]): every `sprite` component a sprite of VisionCraft's sprite
+    /// pass, in id order, and every `tilemap` component a map of its tile pass. A map whose
+    /// entity, sheet (as the world defines it now), grid and look are those of the build
+    /// before (`old`) keeps its map there: its changed cells cost their chunks alone, never
+    /// its whole upload; one whose sheet, image or look changed is set again in its place. A
+    /// sprite
+    /// or a map
+    /// that cannot be placed is a problem line per entity; an image that cannot be drawn is
+    /// one line per image that names it, how many sprites and maps show it and why; a sheet
+    /// the world does not define is said once, by its first entity.
+    fn sheets(
+        &mut self,
+        world: &World,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+        mut old: Vec<BuiltTileMap>,
+    ) {
+        let Scene {
+            problems, r, built, ..
+        } = self;
+        let mut lookups = SheetLookups {
+            world,
+            images,
+            seen: SheetProblems::default(),
+        };
+        let mut sprites: Vec<BuiltSprite> = Vec::new();
+        for e in world.entities() {
+            let Some(sprite) = e.sprite() else { continue };
+            let Some(texture) = lookups.texture(&sprite.sheet, e, SPRITE, problems) else {
+                continue;
+            };
+            let Some(placed) = sheets::place(e, sprite) else {
+                problems.push(format!(
+                    "Entity {} \"{}\" has a sprite that cannot be placed (a number of it is \
+                     not finite), so it is not drawn.",
+                    e.id, e.name
+                ));
+                continue;
+            };
+            let Some(sheet) = world.sheet(&sprite.sheet) else {
+                continue;
+            };
+            let frame = sprite.frame_at(sheet, 0.0);
+            sprites.push(BuiltSprite {
+                id: e.id,
+                sprite: sprite.clone(),
+                sheet: sheet.clone(),
+                frame,
+                vc: sheets::vc_sprite(&placed, sprite, sheet, frame, texture),
+            });
+        }
+        // Most sprites in a frame: what is over it is left out and said.
+        if sprites.len() > vc::MAX_SPRITES {
+            let over = sprites.len() - vc::MAX_SPRITES;
+            sprites.truncate(vc::MAX_SPRITES);
+            problems.push(format!(
+                "{over} sprite{} left out: a picture draws at most {}",
+                if over == 1 { " was" } else { "s were" },
+                vc::MAX_SPRITES
+            ));
+        }
+        let mut maps: Vec<BuiltTileMap> = Vec::new();
+        for e in world.entities() {
+            let Some(map) = e.tile_map() else { continue };
+            let Some(texture) = lookups.texture(&map.sheet, e, TILE_MAP, problems) else {
+                continue;
+            };
+            let sheet = lookups.sheet_of(&map.sheet);
+            let Some(vc_map) = sheets::vc_tile_map(e, map, sheet, texture) else {
+                problems.push(format!(
+                    "Entity {} \"{}\" has a tile map that cannot be placed (a number of it is \
+                     not finite), so it is not drawn.",
+                    e.id, e.name
+                ));
+                continue;
+            };
+            let tiles = sheets::vc_tiles(map);
+            let same = |b: &BuiltTileMap| {
+                b.id == e.id
+                    && b.sheet == *sheet
+                    && b.texture == texture
+                    && sheets::head(&b.map) == sheets::head(map)
+            };
+            let kept = old.iter().position(same);
+            if let Some(at) = kept {
+                // Only tiles differ, if anything: theirs cost their chunks alone.
+                let mut b = old.swap_remove(at);
+                let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
+                if !cells.is_empty() {
+                    r.set_tiles(b.vc, &cells, &tiles);
+                }
+                b.map = map.clone();
+                maps.push(b);
+            } else if let Some(at) = old.iter().position(|b| b.id == e.id) {
+                // The same entity with another sheet, image, grid or look: its map is set
+                // again where it is, its whole cells uploaded once.
+                let mut b = old.swap_remove(at);
+                match r.set_tile_map(b.vc, &vc_map, &tiles) {
+                    Ok(()) => {
+                        b.map = map.clone();
+                        b.sheet = sheet.clone();
+                        b.texture = texture;
+                        maps.push(b);
+                    }
+                    Err(why) => {
+                        r.remove_tile_map(b.vc);
+                        problems.push(format!(
+                            "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is \
+                             not drawn: {why}",
+                            e.id, e.name
+                        ));
+                    }
+                }
+            } else {
+                match r.add_tile_map(&vc_map, &tiles) {
+                    Ok(vc) => maps.push(BuiltTileMap {
+                        id: e.id,
+                        map: map.clone(),
+                        sheet: sheet.clone(),
+                        texture,
+                        vc,
+                    }),
+                    Err(why) => problems.push(format!(
+                        "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is not \
+                         drawn: {why}",
+                        e.id, e.name
+                    )),
+                }
+            }
+        }
+        for b in old {
+            r.remove_tile_map(b.vc);
+        }
+        let list: Vec<vc::Sprite> = sprites.iter().map(|s| s.vc).collect();
+        r.set_sprites(&list);
+        built.sprites = sprites;
+        built.sprite_list = list;
+        built.tile_maps = maps;
+        lookups.seen.say(images, problems);
+    }
+
     /// Glows ([`crate::glow`]): one item per colour, strength, sides and room, an instance per
     /// glow, drawn until [`FAR_M`] (the far plane ends the view before) and casting no shadow:
     /// a lit pane is no wall. The instances are set here; a glow of an entity that walks is

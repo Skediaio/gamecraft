@@ -154,6 +154,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "water", 49),
     gpu("gamecraft-render", "weapon_states", 616),
     gpu("gamecraft-render", "wheels", 250),
+    // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate
+    // replaces it with what it reports.
+    gpu("gamecraft-render", "sprites2d", 260),
     gpu("gamecraft", "far_levels", 36),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 31),
