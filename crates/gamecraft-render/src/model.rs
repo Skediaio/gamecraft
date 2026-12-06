@@ -18,7 +18,9 @@
 //! (`gamecraft_project::features`): a file the engine cannot draw is refused with its reason, a
 //! texture transform is applied to the texture coordinates, a transmission is thin glass, and
 //! what is left out is a sentence in [`ModelData::warnings`] (`design/projects.md`, *What a
-//! glTF file may assume*).
+//! glTF file may assume*). What it carries for its shading is read as it is: a material's
+//! `emissiveTexture` ([`ModelMaterial::emissive_image`]) and a primitive's `TANGENT`
+//! ([`Prim::tangents`]).
 
 use crate::keyframes;
 use crate::locomotion::ClipInfo;
@@ -79,6 +81,9 @@ pub struct ModelMaterial {
     pub emissive: [f32; 3],
     /// `KHR_materials_emissive_strength` (1 when absent).
     pub emissive_strength: f32,
+    /// Emissive image (sRGB), glTF's `emissiveTexture`: the surface emits `emissive * strength *
+    /// texel`, sampled with the material's texture coordinates.
+    pub emissive_image: Option<TexRef>,
     /// `occlusionTexture.strength` (1 when absent): the occlusion map's share.
     pub occlusion_strength: f32,
     /// Alpha mode.
@@ -106,6 +111,7 @@ impl Default for ModelMaterial {
             occlusion_image: None,
             emissive: [0.0; 3],
             emissive_strength: 1.0,
+            emissive_image: None,
             occlusion_strength: 1.0,
             alpha: Alpha::Opaque,
             double_sided: false,
@@ -143,6 +149,14 @@ pub struct Prim {
     pub positions: Vec<[f32; 3]>,
     /// Unit normals.
     pub normals: Vec<[f32; 3]>,
+    /// The file's `TANGENT`, a vertex each, as glTF 2.0 defines it: `xyz` the unit tangent along
+    /// +u, `w` the bitangent's sign (`cross(normal, tangent) * w`). Through the node's transform
+    /// as the positions are for a rigid primitive (the sign turned where the node mirrors, as
+    /// the winding is), in bind space as the file has them for a skinned one. Empty unless every
+    /// triangle of the list came with a whole set: the normal map is then shaded in the frame
+    /// this gives, where a list without them has it built per pixel from screen-space
+    /// derivatives.
+    pub tangents: Vec<[f32; 4]>,
     /// First texture coordinates.
     pub uvs: Vec<[f32; 2]>,
     /// Triangles, counter-clockwise from outside.
@@ -664,6 +678,7 @@ pub fn parse_with_graphs(
     joint_map: Option<&[u8]>,
     graphs: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<ModelData, String> {
+    use gltf::accessor::{DataType as D, Dimensions as V};
     let (doc, blob) = open(bytes)?;
     // What the file uses beyond the core, read as every reader reads it: a file the engine
     // cannot draw is refused here with the reason a character is the magenta box for.
@@ -734,6 +749,7 @@ pub fn parse_with_graphs(
             occlusion_image: m.occlusion_texture().map(|i| tex_ref(i.texture())),
             emissive: m.emissive_factor(),
             emissive_strength: m.emissive_strength().unwrap_or(1.0),
+            emissive_image: m.emissive_texture().map(|i| tex_ref(i.texture())),
             occlusion_strength: m.occlusion_texture().map_or(1.0, |t| t.strength()),
             alpha: match m.alpha_mode() {
                 gltf::material::AlphaMode::Opaque => Alpha::Opaque,
@@ -974,6 +990,52 @@ pub fn parse_with_graphs(
         let xf = Mat4::from_cols_array(&visit.world.map(|v| v as f32));
         let normal_xf = Mat3::from_mat4(xf).inverse().transpose();
         let flip = xf.determinant() < 0.0;
+        // The file's tangents (glTF 2.0 `TANGENT`) when they are whole: a vertex each and
+        // finite. Without them the normal map's frame is built per pixel from screen-space
+        // derivatives, so a broken set is left out as an absent one, said, and the file still
+        // loads. The mesh's name is as `gamecraft_project::features` names it, so a picture's
+        // sentence reads like `model.check`'s.
+        let mesh_label = nodes.get(visit.node).and_then(|n| n.mesh()).map_or_else(
+            || format!("mesh of node {}", visit.node),
+            |m| {
+                m.name()
+                    .map_or_else(|| format!("mesh {}", m.index()), str::to_string)
+            },
+        );
+        let mut no_tangents = |why: String| {
+            warnings.push(format!(
+                "mesh `{mesh_label}`: {why}; the `TANGENT` is not read, and its normal map is \
+                 shaded in a frame built per pixel from screen-space derivatives"
+            ))
+        };
+        let mut tangents: Vec<[f32; 4]> = match p.get(&gltf::Semantic::Tangents) {
+            None => Vec::new(),
+            Some(accessor) => match check_accessor(&accessor, "TANGENT", &[V::Vec4], &[D::F32]) {
+                Ok(()) => r.read_tangents().map_or_else(Vec::new, Iterator::collect),
+                Err(why) => {
+                    no_tangents(why);
+                    Vec::new()
+                }
+            },
+        };
+        if !tangents.is_empty() {
+            let broken = if tangents.len() != pos.len() {
+                Some(format!(
+                    "its `TANGENT` has {} values for {} vertices",
+                    tangents.len(),
+                    pos.len()
+                ))
+            } else {
+                tangents
+                    .iter()
+                    .position(|t| t.iter().any(|x| !x.is_finite()))
+                    .map(|at| format!("the `TANGENT` of vertex {at} is not finite"))
+            };
+            if let Some(why) = broken {
+                no_tangents(why);
+                tangents.clear();
+            }
+        }
         // Geometry of the same material and the same levels joins one list; a skinned
         // primitive only with one of its own skin; the triangles of an animated node (or of
         // anything below one) are a list of their own: they move together, apart from the
@@ -1006,6 +1068,13 @@ pub fn parse_with_graphs(
             continue;
         };
         let base = u32::try_from(dst.positions.len()).map_err(|_| "too many vertices")?;
+        // The tangents go along while every merged primitive has them: what the list has so
+        // far covers the vertices it has so far.
+        let whole = tangents.len() == pos.len()
+            && dst.tangents.len() == usize::try_from(base).unwrap_or(usize::MAX);
+        if !whole {
+            dst.tangents.clear();
+        }
         match skinned {
             // The bind pose is where the file has the vertices; a palette of identity matrices
             // (the bind pose) leaves them there, as a rigid twin of the file draws them.
@@ -1015,6 +1084,10 @@ pub fn parse_with_graphs(
                     .extend(vertices.weights.iter().map(|w| w.map(|x| x as f32)));
                 dst.positions.extend(pos.iter().copied());
                 dst.normals.extend(normals.iter().copied());
+                if whole {
+                    // In bind space, as the file has them.
+                    dst.tangents.extend(tangents.iter().copied());
+                }
             }
             None => {
                 dst.positions.extend(
@@ -1030,6 +1103,16 @@ pub fn parse_with_graphs(
                     for t in indices.as_chunks_mut::<3>().0 {
                         t.swap(1, 2);
                     }
+                }
+                if whole {
+                    // A tangent lies on the surface, so it takes the node's matrix as a
+                    // position difference does (where a normal takes the inverse transpose); its
+                    // bitangent's sign turns where the node mirrors, as the winding does.
+                    let tangent_xf = Mat3::from_mat4(xf);
+                    dst.tangents.extend(tangents.iter().map(|&t| {
+                        let v = tangent_xf * Vec3::from([t[0], t[1], t[2]]);
+                        [v.x, v.y, v.z, if flip { -t[3] } else { t[3] }]
+                    }));
                 }
             }
         }

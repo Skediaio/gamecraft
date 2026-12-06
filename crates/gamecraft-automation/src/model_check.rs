@@ -58,8 +58,10 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
          against the canonical skeleton (joints missing and extra by name, a parent other than \
          the canonical one, a bind pose that is not the rest pose, vertices without weights, \
          weights that do not sum to one, more than four influences, counted per mesh), its \
-         materials and the textures they use (the texture coordinate transform applied to them \
-         and a transmission, drawn as thin glass), the extensions read, approximated and \
+         materials and the textures they use (an emissive texture as the material's emissive \
+         map, the texture coordinate transform applied to them, a transmission, drawn as thin \
+         glass, and for a normal-mapped material the meshes whose TANGENT is read), the \
+         extensions read, approximated and \
          left out, `problems` in \
          sentences and a `verdict`: `ok`, `drawn_with_problems` or `refused`, which is what a \
          character wearing the model is drawn as (refused: the magenta box). A joint map \
@@ -109,7 +111,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         ],
         "{file, verdict, readable, triangles, bounds, nodes, nodes_total, sockets, clips, lod, \
          skins, materials: [{name, textures, alpha, glass, texture_transform?: {offset, \
-         rotation, scale}, transmission?}], extensions: {read, approximated, left_out, \
+         rotation, scale}, transmission?, tangents?: {file, derivatives}}], extensions: {read, \
+         approximated, left_out, \
          required}, joint_map, problems, notes, vehicle?: {wheels: [{index, wheel, hub}], \
          seats: [{id, seat, camera}], colliders, problems, notes}, picture?: {mime, base64 | \
          path, bytes, width, height, camera, problems} | {skipped}}",

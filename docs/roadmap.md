@@ -47,7 +47,7 @@ What is left, per milestone (the details are in each section):
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05); a character picks up, charges and throws a body (2026-12-05) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 2: tyre forces from slip, the drivetrain, soft ground with ruts; the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) built | retargeted mocap for the clips and `anim.*`; the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
@@ -1154,13 +1154,19 @@ Open, in this order:
   MikkTSpace tangents when it is missing; a warning that names the file, the mesh and the
   feature for anything left out (an unread extension, a `data:` URI, WebP/KTX2, Draco or
   meshopt), never a silent grey or placeholder result.
-  Done 2026-12-05, but for two pieces: the conventions stated and tested (`design/projects.md`,
+  Done 2026-12-05, with the last two pieces on 2026-12-06: the conventions stated and tested
+  (`design/projects.md`,
   *What a glTF file may assume*), `KHR_texture_transform` applied, `KHR_materials_transmission`
   drawn as thin glass, and one pass over a file (`gamecraft_project::features`) that `model.check`,
   `asset.list` and a picture's `problems` share, naming the mesh, material, texture and feature
-  left out or approximated. Open: emissive textures and the file's tangents need VisionCraft
-  first (an emissive map on a material, a tangent per vertex on a mesh); until then each is a
-  note per material, never silent.
+  left out or approximated. The last two pieces, 2026-12-06, on VisionCraft's emissive map
+  and its tangents per vertex (`decisions.md`, *VisionCraft's emissive map and tangents are
+  pinned*): a material's `emissiveTexture` is its emissive map and a primitive's `TANGENT` is
+  the frame of its normal map where the set is whole (`design/projects.md`, *What a glTF file
+  may assume*); `model.check` reports both as read (the `emissive` texture of the material, its
+  `tangents`), each has a picture test on a GPU, and no existing picture or hash moved.
+  MikkTSpace tangents are not generated where a file has none: the renderer builds that frame
+  per pixel.
 - ~~**A model check command**~~ done 2026-12-03: `model.check {path, picture?}` (a host
   command, native only) and `gamecraft-cli model check FILE [--picture PNG]` load a single
   model file headlessly and report what the engine will do with it: nodes, sockets, clips,
