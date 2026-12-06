@@ -14,6 +14,7 @@ use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, No
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
 use crate::store::EntityMap;
+use crate::surface::Surface;
 use crate::{
     Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
     Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer, Trigger, VarValue, View,
@@ -122,6 +123,11 @@ pub struct World {
     /// `material` component, by the terrain and by the collider nodes of model assets. Empty:
     /// every surface stops every round, and the file writes none.
     pub materials: BTreeMap<String, Material>,
+    /// What a tyre finds on what the world is made of, by the name of a material
+    /// ([`crate::surface`]): the share of its grip the surface leaves and its rolling
+    /// resistance. Empty: the engine's surfaces by name and full grip for any other, and the
+    /// file writes none.
+    pub surfaces: BTreeMap<String, Surface>,
     /// Shared between copies of the world: copying a world, or changing one entity of a
     /// copy, costs O(log n), not O(n) (`store.rs`).
     pub(crate) entities: EntityMap,
@@ -220,6 +226,10 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, Material>,
+    /// Absent when the world has none, so a world without surfaces writes the text it always
+    /// did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub surfaces: BTreeMap<String, Surface>,
     /// Absent when the world hears as every world did before, so it writes the text it
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -460,6 +470,7 @@ impl World {
             physics: None,
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
+            surfaces: BTreeMap::new(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
             model_bounds: BTreeMap::new(),
@@ -1498,6 +1509,7 @@ impl World {
             terrain.validate()?;
         }
         self.check_materials()?;
+        self.check_surfaces()?;
         self.environment.validate()?;
         self.view.validate()?;
         if let Some(sound) = &self.sound {
@@ -1988,6 +2000,7 @@ impl World {
             scripts: self.scripts.clone(),
             timers: self.timers.clone(),
             materials: self.materials.clone(),
+            surfaces: self.surfaces.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
             // An entry with nothing in it is not written, as one with lists left empty.
@@ -2150,6 +2163,7 @@ impl World {
             scripts: document.scripts,
             prefabs: document.prefabs,
             materials: document.materials,
+            surfaces: document.surfaces,
             sound: document.sound,
             audio_environment: document.audio_environment,
             audio: document.audio,

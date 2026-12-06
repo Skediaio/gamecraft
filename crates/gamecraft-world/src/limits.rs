@@ -258,6 +258,14 @@ pub const MAX_PLATES: usize = 16;
 pub const PLATE_THICKNESS_MAX_M: f64 = 0.2;
 /// Most materials a world defines.
 pub const MAX_MATERIALS: usize = 256;
+/// Most surfaces a world defines in its `surfaces` table (`docs/design/vehicle-dynamics.md`,
+/// *Grip per surface*).
+pub const MAX_SURFACES: usize = 64;
+/// Largest `friction` of a surface, the share of a tyre's peak friction it leaves: 1 is dry
+/// asphalt, and a pack may ask for a grippier surface than a road, to a point.
+pub const SURFACE_FRICTION_MAX: f64 = 5.0;
+/// Largest `rolling_resistance` of a surface, a share of the weight (a ploughed field is 0.2).
+pub const SURFACE_ROLLING_RESISTANCE_MAX: f64 = 1.0;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;

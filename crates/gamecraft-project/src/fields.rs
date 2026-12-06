@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 19] = [
+pub(crate) const WORLD_KEYS: [&str; 20] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -40,6 +40,7 @@ pub(crate) const WORLD_KEYS: [&str; 19] = [
     "scripts",
     "timers",
     "materials",
+    "surfaces",
     "audio_environment",
     "audio",
     "physics",
@@ -242,6 +243,15 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
             to(serde_json::to_value(&world.materials))?,
         );
     }
+    // What a tyre finds on the world's surfaces (`docs/design/vehicle-dynamics.md`, *Grip per
+    // surface*), by the name of a material, likewise: written only where the world defines
+    // any, merged by name over a pack below's.
+    if !world.surfaces.is_empty() {
+        map.insert(
+            "surfaces".into(),
+            to(serde_json::to_value(&world.surfaces))?,
+        );
+    }
     // How the world hears (thresholds, the air and the walls; `docs/design/sound.md`) is
     // written only where the world says it, so a world without keeps its file. Until
     // 2026-12-05 a project's world.json had no key for it, and `sound.set` was lost when a
@@ -266,6 +276,26 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
         map.insert("physics".into(), to(serde_json::to_value(layers))?);
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod surfaces_tests {
+    use super::world_fields;
+    use gamecraft_world::World;
+
+    #[test]
+    fn a_world_s_surfaces_are_written_to_its_world_json_only_where_it_defines_any() {
+        let plain = World::new("T", 1);
+        assert!(!world_fields(&plain).unwrap().contains_key("surfaces"));
+        let own = World::from_json(
+            r#"{"gamecraft": 1, "name": "T", "seed": 1, "surfaces": {"ice": {"friction": 0.2}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            world_fields(&own).unwrap()["surfaces"],
+            serde_json::json!({"ice": {"friction": 0.2}})
+        );
+    }
 }
 
 #[cfg(test)]
