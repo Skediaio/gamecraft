@@ -67,8 +67,9 @@ file writes an override only when it is set, so `{"type": "effect"}` is whole.
 ## What starts an effect
 
 - **A command.** `effect.burst` lets `count` particles out at once at a point or at an entity
-  (`at`, or `entity` and `offset_m`), turned `yaw_deg` about an axis `direction` (the surface's
-  normal for a puff that rises off a wall; up by default). `effect.emit` starts a rate emitter
+  (`at`, or `entity` and `offset_m` in its frame), the frame turned `yaw_deg` about up; the
+  emitter's own `direction` (a preset's is up) says where the particles go, and an override of
+  it makes a puff rise off a wall. `effect.emit` starts a rate emitter
   there until `effect.stop`, its `duration_s` or the end of the simulation; attached to an
   entity it follows it. `effect.stop` stops a run (its particles live out) or every run;
   `effect.clear` forgets one or every run at once. Each answers the run's `id`.
@@ -91,12 +92,15 @@ default burst is raised as well; a material's `effect: "none"` is how a pack tur
 ## Caps
 
 A run asks for room by its **demand**: a burst its `count`, a rate emitter `per_s` times its
-longest lifetime, each at most 4096 particles (`EFFECT_BURST_MAX`). At most 16 384 particles
-are demanded over every run (`EFFECT_PARTICLES_TOTAL_MAX`): a run that does not fit is cut to
-what is left and says `capped`; one that finds nothing is refused by a command, naming the
-caps, and dropped by a default (counted in `query.particles`). At most 64 runs play at once
-(`EFFECT_RUNS_MAX`): over it, the oldest that is over goes, else the oldest, with a note. A
-run is over when it lets nothing more out and its last particle has died.
+longest lifetime, each at most 4096 particles (`EFFECT_BURST_MAX`, and VisionCraft's
+`MAX_PER_EMITTER`). At most 16 384 particles are demanded over every run
+(`gamecraft_engine::effects::PARTICLES_TOTAL`, VisionCraft's `MAX_TOTAL`): a run that does
+not fit is cut to what is left and says `capped`; one that finds nothing is refused by a
+command, naming the caps, and dropped by a default (counted in `query.particles` as
+`dropped`). At most 64 runs play at once (`RUNS_MAX`, VisionCraft's too): over it, the oldest
+that is over goes, else the oldest, with a note. A run is over when it lets nothing more out
+and its last particle has died; its origins are kept for its longest lifetime plus 2 s
+(`ORIGINS_KEEP_S`), the window in which anything it let out is alive.
 
 ## What a host draws
 
@@ -119,15 +123,50 @@ any order. The state hash does not move: nothing of an effect is simulation stat
   standing emitter on a still entity is one origin; a trail behind a moving one is as long as
   a particle lives.
 - **A picture of a document that does not play** shows its standing `effect` components as
-  emitters that have run for their longest lifetime plus a second: a developed column of
-  smoke, not its first puff. In the window they stand still at the clock's 0, as wind and
-  water do.
+  emitters that have run for 8 seconds (`effects::document_effects`): a developed column of
+  smoke, not its first puff, the same in every such picture. In the window they stand still
+  at the clock's 0, as wind and water do.
 - **A picture while playing** shows the session's runs at the simulation's time; a run
-  started in a tick lets its first particles out in the next one.
+  started in a tick lets its first particles out in the next one. The window draws at the
+  time between the last two ticks (`Game::time_s`), so its particles move every frame.
+- **A burst needs no stop.** The engine lists a burst with its start for its `stop_s` (it
+  lets nothing more out); the stepper gives VisionCraft no stop for a burst, whose count
+  comes out in its first step. A rate is stopped when the clock comes to its `stop_s`. A
+  stop that lies behind the clock the host drew last (frames skipped while a rate emitter
+  started and stopped) cannot be replayed: every run then starts over from what the engine
+  kept, which is what a cold picture does (`Stepper::set`).
+- **Origins are matched by time**, not by place in the list: the engine forgets a run's
+  oldest origins, so the stepper gives VisionCraft the ones after the last time it gave.
 - Particles are drawn as camera-facing sprites after the scene's transparents and before the
   rain: alpha ones sorted back to front and lit by the sun and the sky, added ones unlit;
   soft against what they meet; at most 65 536 in a frame (`view.render` answers how many it
   drew under `particles`).
+
+## Proven by
+
+- `gamecraft-render`'s unit tests of the stepper (`particles.rs`): the presets are
+  VisionCraft's, field for field; the same runs at the same time give the same particles; the
+  window's way (frame by frame, the origin list growing) is a cold picture, for a cart's
+  smoke; a burst is drawn cold and warm and gone when it is over; a rate stopped behind the
+  clock is a cold picture; a stop ends a run, a run gone is forgotten and the clock back
+  starts over.
+- `gamecraft-render/tests/particles.rs` (GPU, `out/particles-*.png`): the smoke of an emitter
+  that has been going a while is a column over where it stands (81 particles, 19 163 pixels
+  changed, its foot at the emitter's pixel and at least 120 pixels of column above it,
+  taller than wide); sparks thrown a quarter of a second earlier change the pixels round the
+  burst and make them brighter; the same runs at the same clock are one picture, pixel for
+  pixel, in a renderer that walked the clock there and in one that started cold; a burst
+  whose particles died and no runs change nothing; the smoke of an emitter that travelled is
+  far wider than that of one that stood still.
+- `gamecraft-engine/tests/it/effects.rs`: a standing effect follows its entity; the commands
+  and the caps (a rate of 1000 a second is cut to 682.6 and `dropped` counts one that found no
+  room); a hit raises dust or sparks by the material, up along the surface, and a round that
+  went through a wall one at its entry and one at its exit; a trigger runs the commands and
+  the journal replays them; the state hash does not move; a wheel on soft ground raises dust
+  that ends when it brakes, and on steel nothing.
+- `gamecraft-world`'s tests: a component is a rate, a material's may be a burst, the errors
+  name the field and the nearest valid value, and the wind the particles follow blows from
+  where it comes.
 
 ## Left out, open
 

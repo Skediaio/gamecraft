@@ -6,8 +6,9 @@
 //! session hands every event, in order, to [`happen`]: each enabled trigger of the running
 //! world that waits for it, whose references match and whose condition holds, runs its
 //! commands in order as one all-or-nothing transaction on the running world: world commands,
-//! `message.show`, `timer.start` and `timer.stop`, the music and a sound a command starts
-//! (`sound.emit`). A trigger with
+//! `message.show`, `timer.start` and `timer.stop`, the music, a sound a command starts
+//! (`sound.emit`) and the effect commands (`effect.emit`, `effect.burst`, `effect.stop`,
+//! `effect.clear`). A trigger with
 //! `once` is disabled when it has run successfully. Variables changed by a trigger's commands
 //! are `var` events run in the same pass, depth first, at most [`MAX_TRIGGER_DEPTH`] deep.
 //! A failing trigger leaves the world as it was before it and is reported, never fatal.
@@ -716,7 +717,8 @@ fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String>
             Some(_) => {
                 return Err(format!(
                     "step {}: a script cannot run `{command}`; use a world command, message.show, \
-                     timer.start, timer.stop, music.play, music.stop or sound.emit",
+                     timer.start, timer.stop, music.play, music.stop, sound.emit, effect.emit, \
+                     effect.burst, effect.stop or effect.clear",
                     index + 1
                 ));
             }

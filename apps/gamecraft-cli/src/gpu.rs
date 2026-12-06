@@ -636,6 +636,9 @@ impl Pictures for GpuPictures {
                     "draws": picture.stats.draws,
                     "instances": picture.stats.instances,
                     "forward_triangles": picture.stats.forward_triangles,
+                    // The particles of the effects alive in this picture
+                    // (`gamecraft_render::WorldRenderer::particles_alive`).
+                    "particles": gpu.renderer.particles_alive(),
                     "hlod": {
                         "cells": picture.stats.hlod.cells,
                         "drawn": picture.stats.hlod.drawn,

@@ -252,7 +252,8 @@ pub fn smoke() -> Emitter {
         lifetime_s: [3.0, 6.0],
         speed_mps: [0.4, 0.8],
         spread_deg: 20.0,
-        // Buoyant: it speeds up as it warms, until the drag holds it near 1.4 m/s.
+        // Buoyant: it speeds up as it warms, until the drag holds it near 3.4 m/s (0.12 g
+        // over a drag of 0.35 a second): 11 m up in five seconds.
         gravity: -0.12,
         drag: 0.35,
         wind: 1.0,
