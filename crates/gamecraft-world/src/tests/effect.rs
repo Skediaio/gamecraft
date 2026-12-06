@@ -71,10 +71,18 @@ fn the_presets_are_within_their_ranges_and_resolve() {
         assert!(emitter.lifetime_max() <= EFFECT_LIFETIME_MAX_S);
         assert!(!emitter.color.is_empty());
         assert!(
-            with(Effect::new(name)).is_ok(),
-            "{name}: a standing emitter of a preset is whole"
+            with(Effect::new(name).with(&Effect {
+                per_s: Some(6.0),
+                ..Effect::default()
+            }))
+            .is_ok(),
+            "{name}: a standing emitter of a preset at a rate is whole"
         );
     }
+    assert!(
+        with(Effect::new("smoke")).is_ok(),
+        "smoke is a rate: whole alone"
+    );
     assert!(crate::preset("fire").is_none());
     assert!(
         crate::preset(crate::limits::EFFECT_NONE).is_none(),
@@ -134,6 +142,23 @@ fn the_presets_are_within_their_ranges_and_resolve() {
 fn every_field_of_an_effect_is_checked_and_named() {
     assert!(with(Effect::default()).is_ok());
     refused(Effect::new("fire"), "effect.preset", "smoke");
+    refused(Effect::new("dust"), "effect.per_s", "give `per_s`");
+    refused(Effect::new("sparks"), "effect.per_s", "is a burst");
+    assert!(
+        with(Effect::new("dust").with(&Effect {
+            per_s: Some(12.0),
+            ..Effect::default()
+        }))
+        .is_ok()
+    );
+    refused(
+        Effect {
+            count: Some(5),
+            ..Effect::default()
+        },
+        "effect.count",
+        "at a rate",
+    );
     refused(
         Effect::new(crate::limits::EFFECT_NONE),
         "effect.preset",
@@ -490,8 +515,15 @@ fn a_material_may_say_what_it_raises() {
         e.contains("emitter.preset") && e.contains("not none"),
         "{e}"
     );
+    assert!(
+        Effect::default()
+            .at([1.0, 0.0, 0.0])
+            .check("emitter")
+            .is_ok(),
+        "a command's emitter may stand off its place"
+    );
     let e = Effect::default()
-        .at([1.0, 0.0, 0.0])
+        .at([f64::NAN, 0.0, 0.0])
         .check("emitter")
         .err()
         .unwrap()

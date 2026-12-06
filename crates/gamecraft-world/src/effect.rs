@@ -160,6 +160,10 @@ fn default_color() -> Vec<[f32; 4]> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Emitter {
+    /// Where it stands from the origin of its frame (the entity it is a component of, the
+    /// `at` of a command), in that frame: metres.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub offset_m: [f64; 3],
     pub shape: EmitterShape,
     /// The ball's or the disc's radius, metres ([`EmitterShape::Sphere`], [`EmitterShape::Cone`]).
     pub radius_m: f64,
@@ -205,6 +209,7 @@ impl Default for Emitter {
     /// from 10 to 30 cm, opaque white, lit.
     fn default() -> Self {
         Self {
+            offset_m: [0.0; 3],
             shape: EmitterShape::Point,
             radius_m: 0.0,
             box_m: default_box(),
@@ -240,6 +245,7 @@ impl Emitter {
 /// Smoke: a slow grey column that grows, drifts with the wind and thins out.
 pub fn smoke() -> Emitter {
     Emitter {
+        offset_m: [0.0; 3],
         shape: EmitterShape::Sphere,
         radius_m: 0.15,
         emission: Emission::Rate { per_s: 18.0 },
@@ -269,6 +275,7 @@ pub fn smoke() -> Emitter {
 /// Dust kicked up: a burst of sand-coloured puffs thrown out and up, settling.
 pub fn dust() -> Emitter {
     Emitter {
+        offset_m: [0.0; 3],
         shape: EmitterShape::Cone,
         radius_m: 0.3,
         angle_deg: 50.0,
@@ -297,6 +304,7 @@ pub fn dust() -> Emitter {
 /// Sparks: a burst of bright short-lived embers that fall back, added over the scene.
 pub fn sparks() -> Emitter {
     Emitter {
+        offset_m: [0.0; 3],
         shape: EmitterShape::Point,
         emission: Emission::Burst { count: 140 },
         lifetime_s: [0.3, 1.1],
@@ -323,6 +331,7 @@ pub fn sparks() -> Emitter {
 /// A splash of water: a burst of droplets thrown up that fall back and fade.
 pub fn splash() -> Emitter {
     Emitter {
+        offset_m: [0.0; 3],
         shape: EmitterShape::Cone,
         radius_m: 0.2,
         angle_deg: 22.0,
@@ -549,6 +558,19 @@ impl Effect {
         self.preset == EFFECT_NONE
     }
 
+    /// [`Self::resolve`], with an unknown preset as the [`WorldError::Invalid`] that names it
+    /// (`effect.preset is "fire"; it must name a preset: ...`): what a command answers that
+    /// takes an emitter.
+    pub fn resolve_or_invalid(&self) -> Result<Option<Emitter>, crate::WorldError> {
+        self.resolve()
+            .map_err(|(field, expected)| crate::WorldError::Invalid {
+                entity: None,
+                field: format!("effect.{field}"),
+                value: format!("{:?}", self.preset),
+                expected,
+            })
+    }
+
     /// The emitter it names: the preset with its overrides over it. `Ok(None)` for
     /// [`EFFECT_NONE`]. The error names an unknown preset. Every field is taken as given:
     /// [`Self::validate`] is what refuses one out of its range; what would not work at all
@@ -598,6 +620,9 @@ impl Effect {
         }
         if let Some(v) = self.duration_s {
             emitter.duration_s = Some(v);
+        }
+        if !is_zero(&self.offset_m) {
+            emitter.offset_m = self.offset_m;
         }
         // A from..to range with its ends swapped is ordered; a size may shrink, so its two
         // ends are not a range.
@@ -662,8 +687,8 @@ impl Effect {
     }
 
     /// [`Self::validate`] of an `emitter` given to a command, its fields named
-    /// `{prefix}.<field>` (`emitter.size_m[0]`): an emitter, not none, and no offset of its
-    /// own (the command says where it stands).
+    /// `{prefix}.<field>` (`emitter.size_m[0]`): an emitter, not none; its `offset_m` is from
+    /// the place the command gives (`at`, or the entity it follows).
     pub fn check(&self, prefix: &str) -> Result<(), WorldError> {
         self.validate_as(Ctx::WORLD, prefix, Place::Bare)
     }
@@ -673,7 +698,7 @@ impl Effect {
         if place != Place::Material && self.is_none() {
             return Err(ctx.invalid(
                 field("preset"),
-                EFFECT_NONE,
+                format!("{EFFECT_NONE:?}"),
                 if place == Place::Component {
                     "a standing effect is an emitter; for none, take the component off"
                 } else {
@@ -684,7 +709,7 @@ impl Effect {
         if !self.is_none() && preset(&self.preset).is_none() {
             return Err(ctx.invalid(
                 field("preset"),
-                &self.preset,
+                format!("{:?}", self.preset),
                 format!(
                     "it must name a preset: {}",
                     list(
@@ -697,16 +722,11 @@ impl Effect {
             ));
         }
         for (axis, &v) in self.offset_m.iter().enumerate() {
-            if place != Place::Component && v != 0.0 {
+            if place == Place::Material && v != 0.0 {
                 return Err(ctx.invalid(
                     field(&format!("offset_m[{axis}]")),
                     v,
-                    if place == Place::Material {
-                        "a material's effect has no place of its own: a hit on it is where it starts"
-                    } else {
-                        "the place of an emitter is the command's (`at`, or `entity` with \
-                         `offset_m` beside `emitter`), not the emitter's"
-                    },
+                    "a material's effect has no place of its own: a hit on it is where it starts",
                 ));
             }
             ctx.range(
@@ -798,6 +818,33 @@ impl Effect {
                 ),
                 "it cannot be given with `count`: an emitter is a burst or a rate, not both",
             ));
+        }
+        // A standing emitter is a rate: a burst is a command's or a hit's.
+        if place == Place::Component {
+            if let Some(count) = self.count {
+                return Err(ctx.invalid(
+                    field("count"),
+                    count,
+                    "a standing effect lets particles out at a rate: `count` is for a burst \
+                     (effect.burst, or a material's effect); give `per_s`",
+                ));
+            }
+            if self.per_s.is_none()
+                && let Some(emitter) = preset(&self.preset)
+                && emitter.emission.count() > 0
+            {
+                return Err(ctx.invalid(
+                    field("per_s"),
+                    "left out",
+                    format!(
+                        "a standing effect lets particles out at a rate, and the preset \"{}\" is \
+                         a burst of {} particles: give `per_s` (the particles a second), or use \
+                         a preset that is a rate (\"smoke\")",
+                        self.preset,
+                        emitter.emission.count()
+                    ),
+                ));
+            }
         }
         if let Some(v) = self.duration_s {
             ctx.range(
