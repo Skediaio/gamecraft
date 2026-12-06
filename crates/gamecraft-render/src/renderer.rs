@@ -271,6 +271,9 @@ struct BuiltTileMap {
     sheet: Sheet,
     texture: vc::TextureId,
     vc: vc::TileMapId,
+    /// Where the renderer was told the map stands, to see when its entity moved
+    /// ([`WorldRenderer::refresh_tiles`]).
+    placed: vc::TileMap,
 }
 
 /// A pond on the GPU: its item, and what to say of it in the statistics.
@@ -1898,6 +1901,33 @@ fn character_pose(e: &Entity, body: Body) -> Mat4 {
     }
 }
 
+/// Sets the map of `b` again where its entity stands, with every tile: one write. A map the
+/// renderer cannot hold any more is removed and said (`rebuild`).
+fn set_again(
+    r: &mut vc::Renderer,
+    mut b: BuiltTileMap,
+    vc_map: &vc::TileMap,
+    map: &TileMap,
+    e: &Entity,
+    maps: &mut Vec<BuiltTileMap>,
+    problems: &mut Vec<String>,
+) {
+    match r.set_tile_map(b.vc, vc_map, &sheets::vc_tiles(map)) {
+        Ok(()) => {
+            b.map = map.clone();
+            b.placed = *vc_map;
+            maps.push(b);
+        }
+        Err(why) => {
+            r.remove_tile_map(b.vc);
+            problems.push(format!(
+                "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is not drawn: {why}",
+                e.id, e.name
+            ));
+        }
+    }
+}
+
 /// What of an entity the scene's geometry is built from. A character's position and rotation
 /// are left out (unless it also has a shape or a plant): a character that walks moves its
 /// instance (its capsule's or its model's), it does not rebuild the scene.
@@ -1976,6 +2006,22 @@ fn draws(e: &Entity) -> bool {
         || e.tile_map().is_some()
 }
 
+/// Whether `e` draws a sprite or a tile map and nothing else: both are placed again at every
+/// sync from the entity's pose, so it moves without a rebuild.
+fn pictures_only(e: &Entity) -> bool {
+    (e.sprite().is_some() || e.tile_map().is_some())
+        && e.visible_shape().is_none()
+        && e.plant().is_none()
+        && e.character().is_none()
+        && e.model().is_none()
+        && e.road().is_none()
+        && e.water().is_none()
+        && e.cable().is_none()
+        && e.decal().is_none()
+        && e.vehicle().is_none()
+        && e.glow().is_none()
+}
+
 impl DrawnEntity {
     /// What of `e` is drawn; `None` when it draws nothing (a zone, a light, tags).
     fn of(e: &Entity) -> Option<DrawnEntity> {
@@ -1985,9 +2031,10 @@ impl DrawnEntity {
             return None;
         }
         // What moves its instances between rebuilds: a character without a shape or a plant
-        // (its body or its model), and an entity that is only a cable (its tube follows the
-        // entities it hangs between).
-        let it_walks = walks(e);
+        // (its body or its model), an entity that is only a cable (its tube follows the
+        // entities it hangs between), and one that is only a picture, a sprite or a tile map
+        // (`move_sprites`, `refresh_tiles`): a layer a script slides does not rebuild.
+        let it_walks = walks(e) || pictures_only(e);
         let cable_only = cable.is_some()
             && shape.is_none()
             && plant.is_none()
@@ -6818,21 +6865,55 @@ impl WorldRenderer {
     /// ([`Self::tile_uploads`]), never a rebuild. Called by every sync that rebuilt nothing:
     /// a map whose grid, sheet or look changed is not the same head and did rebuild.
     fn refresh_tiles(&mut self, world: &World, changed: Option<&[EntityId]>) {
-        for b in &mut self.built.tile_maps {
+        let mut left_out = None;
+        for (at, b) in self.built.tile_maps.iter_mut().enumerate() {
             if let Some(changed) = changed
                 && changed.binary_search(&b.id).is_err()
             {
                 continue;
             }
-            let Some(map) = world.entity(b.id).and_then(Entity::tile_map) else {
+            let Some(e) = world.entity(b.id) else {
+                continue;
+            };
+            let Some(map) = e.tile_map() else {
                 continue;
             };
             let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
-            if cells.is_empty() {
-                continue;
+            // A map whose entity moved (a layer of parallax a script slides) is set again
+            // where it stands: one write, never a rebuild.
+            let now = sheets::vc_tile_map(e, map, &b.sheet, b.texture);
+            match now {
+                Some(now) if !sheets::same_place(&b.placed, &now) => {
+                    match self
+                        .renderer
+                        .set_tile_map(b.vc, &now, &sheets::vc_tiles(map))
+                    {
+                        Ok(()) => {
+                            b.placed = now;
+                            b.map = map.clone();
+                        }
+                        Err(why) => {
+                            self.renderer.remove_tile_map(b.vc);
+                            left_out = Some(at);
+                            self.problems.push(format!(
+                                "Entity {} \"{}\" has a tile map the renderer cannot hold, so it \
+                                 is not drawn: {why}",
+                                e.id, e.name
+                            ));
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    if !cells.is_empty() {
+                        self.renderer.set_tiles(b.vc, &cells, &tiles);
+                    }
+                    b.map = map.clone();
+                }
             }
-            self.renderer.set_tiles(b.vc, &cells, &tiles);
-            b.map = map.clone();
+        }
+        if let Some(at) = left_out {
+            self.built.tile_maps.swap_remove(at);
         }
     }
 
@@ -11428,34 +11509,26 @@ impl Scene<'_> {
             };
             let kept = old.iter().position(same);
             if let Some(at) = kept {
-                // Only tiles differ, if anything: theirs cost their chunks alone.
+                // Only tiles differ, if anything: theirs cost their chunks alone. A map
+                // whose entity moved is set again where it stands (one write).
                 let mut b = old.swap_remove(at);
                 let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
-                if !cells.is_empty() {
-                    r.set_tiles(b.vc, &cells, &tiles);
+                if sheets::same_place(&b.placed, &vc_map) {
+                    if !cells.is_empty() {
+                        r.set_tiles(b.vc, &cells, &tiles);
+                    }
+                    b.map = map.clone();
+                    maps.push(b);
+                } else {
+                    set_again(r, b, &vc_map, map, e, &mut maps, problems);
                 }
-                b.map = map.clone();
-                maps.push(b);
             } else if let Some(at) = old.iter().position(|b| b.id == e.id) {
                 // The same entity with another sheet, image, grid or look: its map is set
                 // again where it is, its whole cells uploaded once.
                 let mut b = old.swap_remove(at);
-                match r.set_tile_map(b.vc, &vc_map, &tiles) {
-                    Ok(()) => {
-                        b.map = map.clone();
-                        b.sheet = sheet.clone();
-                        b.texture = texture;
-                        maps.push(b);
-                    }
-                    Err(why) => {
-                        r.remove_tile_map(b.vc);
-                        problems.push(format!(
-                            "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is \
-                             not drawn: {why}",
-                            e.id, e.name
-                        ));
-                    }
-                }
+                b.sheet = sheet.clone();
+                b.texture = texture;
+                set_again(r, b, &vc_map, map, e, &mut maps, problems);
             } else {
                 match r.add_tile_map(&vc_map, &tiles) {
                     Ok(vc) => maps.push(BuiltTileMap {
@@ -11464,6 +11537,7 @@ impl Scene<'_> {
                         sheet: sheet.clone(),
                         texture,
                         vc,
+                        placed: vc_map,
                     }),
                     Err(why) => problems.push(format!(
                         "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is not \

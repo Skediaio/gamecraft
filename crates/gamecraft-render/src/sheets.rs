@@ -191,6 +191,12 @@ fn describe_map(entity: &Entity, map: &TileMap, sheet: &Sheet) -> Option<vc::Til
     })
 }
 
+/// Whether two descriptions of one tile map stand at the same place (their origin and axes):
+/// a map whose entity moved is set again where it stands, its cells uploaded once more.
+pub fn same_place(a: &vc::TileMap, b: &vc::TileMap) -> bool {
+    a.origin == b.origin && a.right == b.right && a.down == b.down
+}
+
 /// The tiles of `map` as VisionCraft numbers them: an empty cell is its `EMPTY_TILE`.
 pub fn vc_tiles(map: &TileMap) -> Vec<u32> {
     map.tiles

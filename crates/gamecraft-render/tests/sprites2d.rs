@@ -566,23 +566,50 @@ fn a_changed_cell_costs_its_chunk_one_write_and_no_rebuild_and_a_sprite_follows_
         off(pixel(&q, x, y, COLOURS[1]), COLOURS[1]) > 90,
         "the sprite is still drawn where the walker was"
     );
-    // A static entity moved: a rebuild, and the sprite is where the entity went.
+    // A picture that is only a picture moves without a rebuild: the sign, a standing card
+    // seen from a camera that looks down at it at an angle, and a map whose entity a script
+    // slides (a layer of parallax): the map costs one write, nothing is rebuilt.
     let sign = add(
         &mut world,
         "Sign",
         [4.0, 0.0, 8.0],
-        vec![Component::Sprite(Sprite::new("town", 0, [1.0, 1.0]))],
+        vec![Component::Sprite(Sprite::new("town", 6, [1.0, 1.0]))],
+    );
+    let slide = add(
+        &mut world,
+        "Slide",
+        [10.0, 0.04, 6.0],
+        vec![tile_map(TilePlane::Ground, [2, 2], [1.0, 1.0], vec![5; 4])],
     );
     let _ = settled(&mut r, &world, &hf, cam);
-    assert_eq!(r.sprite_count(), 2);
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (2, 2));
+    let slide_cam = Camera {
+        position: [5.0, 9.0, 17.0],
+        target: [5.0, 0.5, 8.0],
+        fov_y_deg: 60.0,
+    };
+    let p = picture(&mut r, slide_cam, 0.0);
+    shows(&p, &slide_cam, [4.0, 0.5, 8.0], 6, "the sign");
+    let before = r.tile_uploads().0;
     world.entity_mut(sign).unwrap().position = [6.0, 0.0, 8.0];
+    world.entity_mut(slide).unwrap().position = [12.0, 0.04, 6.0];
     let builds = r.rebuild_count();
-    let q = settled(&mut r, &world, &hf, cam);
-    assert!(
-        r.rebuild_count() > builds,
-        "a static entity's move rebuilds"
+    let q = settled(&mut r, &world, &hf, slide_cam);
+    assert_eq!(
+        r.rebuild_count(),
+        builds,
+        "a picture that moves rebuilds nothing"
     );
-    shows(&q, &cam, [6.0, 0.0, 8.0], 0, "the sign, moved");
+    assert_eq!(
+        r.tile_uploads().0,
+        before + 1,
+        "a map that moves is one write"
+    );
+    shows(&q, &slide_cam, [6.0, 0.5, 8.0], 6, "the sign, moved");
+    hides_frame(&q, &slide_cam, [4.0, 0.5, 8.0], 6, "where the sign was");
+    let there = over([12.5, 0.0, 6.5]);
+    let p = picture(&mut r, there, 0.0);
+    shows(&p, &there, [12.5, 0.04, 6.5], 5, "the slid map");
 }
 
 #[test]

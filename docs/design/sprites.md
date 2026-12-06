@@ -124,10 +124,15 @@ it a centimetre above.
   and picture from the clock (`animate_sprites`); a sync or a clock at which nothing changed
   hands the renderer nothing. Most 65536 sprites in a picture; what is over it is left out and
   said.
+- **An entity that is only a picture moves without a rebuild,** as a character does: one that
+  draws a sprite or a tile map and nothing else is left out of the scene's key with its pose,
+  because both are placed again at every sync. So a script may slide a layer of parallax every
+  tick (`entity.set`), and move a glider, at the cost of no rebuild.
 - **Tile maps.** One map in the renderer's tile pass per component. Its cells are stored in
   chunks of 64 x 64; a changed cell costs its chunk one write (`tile_uploads`), never a
   rebuild: the scene's key holds a map without the content of its tiles, and every sync that
-  rebuilt nothing brings the tiles up to date (`refresh_tiles`). A map whose sheet, image, grid
+  rebuilt nothing brings the tiles up to date (`refresh_tiles`). A map whose entity moved is
+  set again where it stands, its cells once more: one write. A map whose sheet, image, grid
   or look changed is set again in its place; a map of the build before is kept otherwise.
 - **Problems, never a crash.** A sprite or a map that cannot be placed (a number that is not
   finite) is a line per entity; an image that cannot be read or was not handed over is one
@@ -151,8 +156,8 @@ sees and meets the same). `gamecraft-render`: `src/sheets.rs` without a GPU (whe
 grid lie, what the renderer is handed, a cell's changes), `tests/sprites2d.rs` on one, with the
 pictures `sprites2d-topdown.png` and `sprites2d-side.png`: every cell and sprite in its frame's
 colour, a frame's clear corner and a flip, a box hiding a sprite, a changed cell costing its
-chunk one write, a sprite following its walker, a flip-book stepping on the clock, a missing or
-broken image as a line. `gamecraft-automation` (`tests/it/sprites.rs`): the images as assets.
+chunk one write, a sprite following its walker, a flip-book stepping on the clock, a picture
+that moves costing no rebuild and a map one write, a missing or broken image as a line. `gamecraft-automation` (`tests/it/sprites.rs`): the images as assets.
 
 ## Left out, open
 
