@@ -160,6 +160,7 @@ fn a_car_parked_on_a_hill_holds_until_its_brakes_are_let_go() {
                 color: [0.4, 0.3, 0.2],
                 visible: true,
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })
