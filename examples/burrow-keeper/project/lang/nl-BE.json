@@ -14,7 +14,7 @@
     "burrow.won_score": "De kolonie heeft het gered: {workers} werkers en {food} wortels over",
     "burrow.over": "De burcht is verloren",
     "burrow.over_starved": "De laatste werker is verhongerd",
-    "burrow.over_few": "Minder dan vier werkers over: de burcht is verloren",
+    "burrow.over_few": "Minder dan vier werkers over",
     "burrow.hud_day": "Dag {value} van 12",
     "burrow.season0": "Lente",
     "burrow.season1": "Zomer",

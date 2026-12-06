@@ -14,7 +14,7 @@
     "burrow.won_score": "The colony lasted: {workers} workers and {food} roots left",
     "burrow.over": "The burrow is lost",
     "burrow.over_starved": "The last worker starved",
-    "burrow.over_few": "Fewer than four workers were left: the burrow is lost",
+    "burrow.over_few": "Fewer than four workers were left",
     "burrow.hud_day": "Day {value} of 12",
     "burrow.season0": "Spring",
     "burrow.season1": "Summer",

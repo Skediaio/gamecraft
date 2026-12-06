@@ -236,7 +236,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.23,
+        0.25,
         -0.05
       ],
       "size": 0.03,
@@ -269,7 +269,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.23,
+        0.25,
         -0.05
       ],
       "size": 0.03,
@@ -302,7 +302,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.23,
+        0.25,
         -0.05
       ],
       "size": 0.03,
@@ -335,7 +335,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.23,
+        0.25,
         -0.05
       ],
       "size": 0.03,
@@ -366,12 +366,12 @@
     },
     {
       "kind": "text",
-      "anchor": "bottom_left",
+      "anchor": "bottom_right",
       "offset": [
-        0.44,
+        -0.03,
         -0.05
       ],
-      "size": 0.034,
+      "size": 0.03,
       "bind": "var.sel_tired",
       "format": {
         "key": "burrow.hud_tired"
