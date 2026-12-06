@@ -1969,7 +1969,11 @@ impl Host {
             crate::assets::music_sources(self.session.document(), &self.assets);
         pack_files.extend(music);
         missing.extend(music_missing);
-        let manifest = export_manifest(&catalog)?;
+        let manifest = if with_assets {
+            export_manifest(&catalog)?
+        } else {
+            None
+        };
         let needs: Vec<String> = pack_files.keys().cloned().collect();
         let sound_files: Vec<String> = crate::assets::sound_sources(&catalog)
             .keys()
