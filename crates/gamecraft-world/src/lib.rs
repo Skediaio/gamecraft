@@ -98,6 +98,7 @@ pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
 pub mod door;
+pub mod drivetrain;
 mod entity;
 mod environment;
 mod error;
@@ -183,6 +184,10 @@ pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
     sweep_meets_from, within_reach, within_reach_from,
+};
+pub use drivetrain::{
+    Axle, Brakes, Clutch, Differential, DifferentialKind, Drivetrain, Engine, Gearbox, GearboxMode,
+    TORQUE_CURVE_DEFAULT, TorquePoint,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};

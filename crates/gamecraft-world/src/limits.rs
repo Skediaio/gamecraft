@@ -721,6 +721,72 @@ pub const VEHICLE_ENTER_REACH_MAX_M: f64 = INTERACT_REACH_MAX_M;
 /// The prompt a vehicle shows when its component gives none, while a character reaches a
 /// free seat of it.
 pub const VEHICLE_ENTER_PROMPT_DEFAULT: &str = "Get in";
+/// Most points an engine's torque curve has (`docs/design/vehicle-dynamics.md`, *Step 3*).
+pub const ENGINE_CURVE_POINTS_MAX: usize = 32;
+/// Least engine speed a torque curve names, rpm.
+pub const ENGINE_RPM_MIN: f64 = 100.0;
+/// Largest engine speed a torque curve, the idle or the limiter names, rpm.
+pub const ENGINE_RPM_MAX: f64 = 20_000.0;
+/// Largest torque an engine gives at any speed, newton-metres.
+pub const ENGINE_TORQUE_MAX_NM: f64 = 1.0e4;
+/// The flywheel's inertia when a vehicle's engine gives none, kilograms times metres
+/// squared: a four-cylinder car engine with its flywheel.
+pub const ENGINE_INERTIA_DEFAULT_KG_M2: f64 = 0.2;
+/// Least inertia of an engine and its flywheel.
+pub const ENGINE_INERTIA_MIN_KG_M2: f64 = 0.01;
+/// Largest inertia of an engine and its flywheel: a large truck engine's.
+pub const ENGINE_INERTIA_MAX_KG_M2: f64 = 20.0;
+/// The engine's braking torque at a closed throttle at the limiter, newton-metres, when the
+/// engine gives none: nothing at idle, this at the limiter, linear between.
+pub const ENGINE_BRAKING_DEFAULT_NM: f64 = 40.0;
+/// Largest engine braking torque, newton-metres.
+pub const ENGINE_BRAKING_MAX_NM: f64 = 5000.0;
+/// The torque a clutch holds when a vehicle's clutch gives none, newton-metres: a car's
+/// friction clutch, more than twice the default engine's peak.
+pub const CLUTCH_TORQUE_DEFAULT_NM: f64 = 300.0;
+/// Least torque a clutch holds, newton-metres.
+pub const CLUTCH_TORQUE_MIN_NM: f64 = 1.0;
+/// Largest torque a clutch holds, newton-metres.
+pub const CLUTCH_TORQUE_MAX_NM: f64 = 1.0e5;
+/// The forward gears of a gearbox whose component gives none: a car's five, lowest first.
+pub const GEAR_RATIOS_DEFAULT: [f64; 5] = [3.5, 2.0, 1.4, 1.0, 0.8];
+/// Most forward gears a gearbox has.
+pub const GEARS_MAX: usize = 16;
+/// Least ratio of a gear or of the final drive: an overdrive, or a direct drive's shaft.
+pub const GEAR_RATIO_MIN: f64 = 0.1;
+/// Largest ratio of a gear or of the final drive: a crawler gear behind a truck's axle.
+pub const GEAR_RATIO_MAX: f64 = 15.0;
+/// The final drive of a gearbox whose component gives none: a car's axle.
+pub const FINAL_DRIVE_DEFAULT: f64 = 3.9;
+/// How long a gear change takes, seconds, when a gearbox gives none: the clutch opens, the
+/// gear engages and the clutch closes again.
+pub const SHIFT_TIME_DEFAULT_S: f64 = 0.25;
+/// Least time a gear change takes, seconds.
+pub const SHIFT_TIME_MIN_S: f64 = 0.05;
+/// Largest time a gear change takes, seconds.
+pub const SHIFT_TIME_MAX_S: f64 = 2.0;
+/// Most driven axles a drivetrain has.
+pub const AXLES_MAX: usize = 16;
+/// The bias ratio of a limited-slip differential whose component gives none: the most
+/// torque it sends to one side is twice what it sends to the other.
+pub const DIFF_BIAS_RATIO_DEFAULT: f64 = 2.0;
+/// Largest bias ratio of a limited-slip differential.
+pub const DIFF_BIAS_RATIO_MAX: f64 = 20.0;
+/// The brake torque of a front wheel at full brake, newton-metres, when a vehicle's brakes
+/// give none: with the default tyre it stops a car of 1200 kg at the limit of its front
+/// tyres on dry asphalt.
+pub const BRAKE_TORQUE_DEFAULT_NM: f64 = 1500.0;
+/// Least brake torque of a wheel, newton-metres.
+pub const BRAKE_TORQUE_MIN_NM: f64 = 1.0;
+/// Largest brake torque of a wheel, newton-metres.
+pub const BRAKE_TORQUE_MAX_NM: f64 = 1.0e5;
+/// The share of the brakes' torque the front wheels take when a vehicle's brakes give no
+/// bias: even, as `brake_force_n` splits it.
+pub const BRAKE_BIAS_DEFAULT: f64 = 0.5;
+/// Least front share of the brakes' torque: a rear-biased brake would lock its rear first.
+pub const BRAKE_BIAS_MIN: f64 = 0.1;
+/// Largest front share of the brakes' torque.
+pub const BRAKE_BIAS_MAX: f64 = 0.9;
 /// The role of a seat the component gives none: a passenger's. `driver` and `gunner` are the
 /// other two the engine understands; any other text is a pack's own.
 pub const SEAT_ROLE_DEFAULT: &str = "passenger";
