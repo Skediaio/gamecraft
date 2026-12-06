@@ -1663,7 +1663,7 @@ fn view_render_draws_a_menu_s_wrapped_lines_and_its_saves_from_the_pack_s_data()
     // line, two buttons, the list's one row).
     let with = still(&mut s, "saves", "menu-wrap-100.png");
     assert_eq!(with["ok"], true, "{with}");
-    assert_eq!(with["result"]["ui"]["screen"], json!("saves"), "{with}");
+    assert_eq!(with["result"]["ui"]["menu"], json!("saves"), "{with}");
     assert_eq!(with["result"]["ui"]["drawn"], json!(4), "{with}");
     assert_eq!(with["result"]["problems"], json!([]), "{with}");
     // At 150 % too.
@@ -1716,9 +1716,10 @@ fn view_render_draws_a_menu_s_wrapped_lines_and_its_saves_from_the_pack_s_data()
         "{said:?}"
     );
     assert_eq!(cut["result"]["ui"]["drawn"], json!(2), "{cut}");
-    // Two notches of the wheel: the blocks from the third part fit, and nothing is a problem.
+    // One notch of the wheel: the third part and what follows it fit, and nothing is a
+    // problem (a notch past that shows the last block alone).
     s.ok("ui.open", json!({"menu": "story"}));
-    s.ok("ui.act", json!({"op": "scroll", "by": 2}));
+    s.ok("ui.act", json!({"op": "scroll", "by": 1}));
     let end = still(&mut s, "story", "menu-wrap-end.png");
     assert_eq!(end["ok"], true, "{end}");
     assert_eq!(end["result"]["problems"], json!([]), "{end}");
