@@ -53,6 +53,11 @@
 //! and a spacing, with what a member's knowledge of an enemy is worth to the others and the
 //! step of their bounding overwatch ([`team`]); the simulation derives who leads.
 //!
+//! A road's `markings` are lines of paint on it, each a kind of marking by id: the engine's own
+//! general kinds or a pack's, which the host hands over ([`World::set_marking_catalog`]). The
+//! paint is derived on the road's surface ([`Road::drape_markings`]) and takes no part in the
+//! simulation ([`marking`]).
+//!
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
@@ -116,6 +121,7 @@ pub mod joint;
 pub mod jump;
 pub mod layers;
 pub mod limits;
+pub mod marking;
 mod material;
 pub mod mixer;
 mod model;
@@ -218,6 +224,11 @@ pub use layers::{
     MAX_LAYER_NAME_CHARS, MAX_LAYERS, is_collision_layer,
 };
 pub use limits::is_action_name;
+pub use marking::{
+    DEFAULT_MARKING_EDGE_IN_M, DEFAULT_MARKING_WIDTH_M, MarkingFrom, MarkingKind, MarkingPaint,
+    MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
+    validate_marking_kinds,
+};
 pub use material::{MadeOf, Material, Wear, is_material_name};
 pub use mixer::{
     Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
@@ -234,7 +245,7 @@ pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
-    RoadUv, RoadWear, free_road_tier, raycast_roads, retier_roads,
+    RoadUv, RoadWear, free_road_tier, raycast_roads, retier_roads, road_neighbours,
 };
 pub use scale::Scale;
 pub use scenario::{

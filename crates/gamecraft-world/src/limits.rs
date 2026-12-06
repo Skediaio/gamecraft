@@ -366,6 +366,37 @@ pub const ROAD_FLATTEN_SMOOTH_STATIONS: usize = 4;
 /// like [`ROAD_DRAPE_WORK_MAX`] it is checked before anything is built.
 pub const ROAD_FLATTEN_WORK_MAX: u64 = 1 << 24;
 
+/// Most markings one `road` carries (`road.markings`).
+pub const ROAD_MARKINGS_MAX: usize = 16;
+/// How high the paint of a road's markings lies above the road's surface, metres: less than
+/// the [`ROAD_TIER_STEP_M`] that keeps a junction's top road above the road under it, so the
+/// markings of the road under it end under its edge; more than what the reversed-Z depth buffer
+/// resolves at any distance a marking is drawn from (2^-24 of the distance: 4 mm at 60 km).
+pub const MARKING_LIFT_M: f64 = 0.004;
+/// Thinnest a marking's line may be, metres (`markings.json`: `width_m`).
+pub const MARKING_WIDTH_MIN_M: f64 = 0.02;
+/// Thickest a marking's line may be, metres.
+pub const MARKING_WIDTH_MAX_M: f64 = 2.0;
+/// Shortest a dash or a gap of a marking's pattern may be, metres (`pattern`: `dash_m`,
+/// `gap_m`) and the shortest length of an image along a solid line (`length_m`).
+pub const MARKING_LENGTH_MIN_M: f64 = 0.05;
+/// Longest a dash, a gap or an image's length may be, metres.
+pub const MARKING_LENGTH_MAX_M: f64 = 1000.0;
+/// Farthest a marking stops before a road that lies on top of its own, metres (`stop_m`).
+pub const MARKING_STOP_MAX_M: f64 = 50.0;
+/// Most characters in a marking kind's id.
+pub const MARKING_ID_CHARS: usize = 64;
+/// Most marking kinds a pack's `markings.json` lists.
+pub const MARKING_KINDS_MAX: usize = 256;
+/// Most pieces of paint one road's markings are cut into (dashes, patches of wear, joins at
+/// bends): beyond it the road's markings are not drawn, with a sentence that says so.
+pub const MARKING_PIECES_MAX: usize = 1 << 16;
+/// Shortest piece of paint drawn, metres: what a cut leaves below this is left out.
+pub const MARKING_PIECE_MIN_M: f64 = 0.05;
+/// Distance between the stations at which a marking's line is compared with the roads that
+/// lie on top of its own, metres: a boundary is then bisected to a tenth of a millimetre.
+pub const MARKING_ZONE_STEP_M: f64 = 0.5;
+
 /// Most points of a `water` outline (the renderer tests them per pixel, as its own sea's).
 pub const WATER_POINTS_MAX: usize = 64;
 /// Shortest distance between two consecutive points of a `water` outline (the last and the
