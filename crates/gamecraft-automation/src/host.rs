@@ -692,6 +692,12 @@ pub struct Host {
     /// (`file.open`): the models measured. Empty without either.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) assets: crate::assets::Catalog,
+    /// The sounds of the open project's packs, or of the pack the open world file found,
+    /// layered ([`crate::assets::SoundFiles`]): the ambience is handed to the session as it
+    /// opens, and a window makes its bank of the whole ([`Host::sound_files`]). `None` without
+    /// either.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sounds: Option<gamecraft_project::SoundCatalog>,
     /// The model assets whose files the renderer was given since the assets were set.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) provided: std::collections::BTreeSet<String>,
@@ -758,6 +764,8 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             assets: std::collections::BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            sounds: None,
+            #[cfg(not(target_arch = "wasm32"))]
             provided: std::collections::BTreeSet::new(),
             #[cfg(not(target_arch = "wasm32"))]
             handed: None,
@@ -810,6 +818,16 @@ impl Host {
             crate::far_cache::cache_dir(&open.dir, open.project.world()),
             crate::far_cache::may_write(&self.access, &open.dir),
         ))
+    }
+
+    /// The sounds of the open project's packs, or of the pack the open world file found
+    /// ([`crate::assets::SoundFiles`]): the `sounds` of every pack layered by id and a reader
+    /// of their files from the pack that has each. What a window makes its bank of and reads
+    /// its music through. `None` without a project or a world file's pack, and in the browser
+    /// (the page fetches its sounds itself).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn sound_files(&self) -> Option<crate::assets::SoundFiles> {
+        self.sounds.clone().map(crate::assets::SoundFiles::new)
     }
 
     /// The open project and its folder, if the document came from one on a native host.

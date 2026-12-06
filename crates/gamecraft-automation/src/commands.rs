@@ -1961,6 +1961,7 @@ impl Host {
         self.path = None;
         self.project = None;
         self.assets.clear();
+        self.sounds = None;
         self.provided.clear();
         self.handed = None;
         self.pack = None;
@@ -2030,7 +2031,7 @@ impl Host {
         // Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir, ambience) = match pack {
+        let (pack_json, assets, pack_dir, sounds) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -2047,7 +2048,7 @@ impl Host {
                     controls,
                     warnings,
                     ammo,
-                    ambience,
+                    sounds,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
@@ -2070,13 +2071,13 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir), ambience)
+                (described, catalog, Some(dir), sounds)
             }
             None => (
                 Value::Null,
                 std::collections::BTreeMap::new(),
                 None,
-                Vec::new(),
+                gamecraft_project::SoundCatalog::default(),
             ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
@@ -2097,6 +2098,8 @@ impl Host {
         self.path = Some(path);
         self.project = None;
         self.assets = assets;
+        // A world without a pack has no sounds; the catalog of one is empty, not failed.
+        self.sounds = Some(sounds);
         self.provided.clear();
         self.handed = None;
         if self.pack.is_none() {
@@ -2105,6 +2108,10 @@ impl Host {
         self.pack = pack_dir;
         // As the window hands its bank's layers to the session: a world without a pack
         // hands none.
+        let ambience = self
+            .sounds
+            .as_ref()
+            .map_or_else(Vec::new, |catalog| catalog.sounds().ambience.clone());
         self.session.set_ambience(ambience);
         self.saved_revision = self.session.revision();
         Ok(result)
