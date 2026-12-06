@@ -609,7 +609,15 @@ pub(crate) fn text_wrapped(
     max_w: f32,
     max_h: f32,
 ) -> f32 {
-    text_wrapped_in(painter, text, (x, top), caps, color, (max_w, max_h), Face::Body)
+    text_wrapped_in(
+        painter,
+        text,
+        (x, top),
+        caps,
+        color,
+        (max_w, max_h),
+        Face::Body,
+    )
 }
 
 /// [`text_wrapped`] in the font of `face`: the whole text laid out, the lines past `max_h` clipped away.
