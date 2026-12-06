@@ -598,7 +598,10 @@ their order, `default` first (`physics.set`).
   draws it one stop darker than the world, for that picture only. `info` is what the renderer
   says about the picture (the camera it used, counts, problems), merged into the answer. A model
   changes level with its distance and is not drawn beyond its draw distance (one mounted as an
-  attachment at its root's switch distances, never beyond its root); `stats` says what was
+  attachment at its root's switch distances, never beyond its root), the distance taken in the
+  rule's reference view of 60 degrees: a view of a narrower field keeps the detail as far as it
+  magnifies, so through a 4x sight a model is drawn at 300 m as the eye draws it at 75 m
+  (`decisions.md`, 2026-12-06); `stats` says what was
   drawn: `triangles`, `draws` and `instances` over all passes, `forward_triangles` of the view
   alone, and `models`, one row per model item (an asset as entities with the same distances
   and scale show it, in order of asset path and then of the first entity that shows one):

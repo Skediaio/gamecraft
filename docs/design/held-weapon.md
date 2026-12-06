@@ -373,6 +373,17 @@ in a window and in a still alike, it draws what the eye sees:
    the whole picture and show nothing the black does not, and the black is what an eye at the
    eyepiece sees. The HUD and a held view stay on top of it.
 
+**What a lens shows far away** (2026-12-06, `decisions.md`). The world through the lens is
+the world the aimed eye shows as many times nearer, in what it draws too. A model's levels
+end and it stops drawing where the rule puts them in its reference view (60 degrees,
+`projects.md`), and a view of another field keeps the detail as far as it magnifies
+(`gamecraft-render/src/culling.rs`, `field_scale`): a character 300 m away through a 4x lens
+wears the helmet and the pack it wears 75 m away through the aimed eye, and the cap stays
+beyond the lens's reach (the item drawn to 100 m in the reference view is gone at 450 m
+through the lens). Before that day the distances were metres of every view, and the lens
+showed the character without them. The eyepiece itself belongs to the view that looks through
+it alone: a third-person picture after a look through a scope has none of its black.
+
 A telescope that declares no `reticle_image` keeps the dot as its reticle: it is drawn on the
 sight line from where the optic's model would stand, though that model is out of the picture.
 The engine ships no reticle image; each telescopic sight of a pack brings its own (recorded

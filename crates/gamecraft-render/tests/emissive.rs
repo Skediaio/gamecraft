@@ -291,20 +291,32 @@ fn levels_glb() -> Vec<u8> {
 /// the horizon in the north-west.
 const DUSK_H: f64 = 19.75;
 
-/// A world at dusk with one entity: the cube of three levels, 6 m, with the override, switched
-/// at 10 and 20 m and drawn to 100 m by its own item (so the merged mesh of its cell takes
-/// over at the 300 m minimum).
+/// The side of the cube of the far world, metres.
+const FAR_CUBE_M: f64 = 60.0;
+
+/// Where the cube of the far world has its origin: the centre of the 128 m cell it lies in,
+/// so that the whole cube is one cell's.
+const FAR_CUBE_AT: [f64; 3] = [64.0, 0.0, 64.0];
+
+/// A world at dusk with one entity: the cube of three levels, 60 m (its distances are its
+/// component's, in metres whatever its size), with the override, switched at 50 and 100 m and
+/// drawn to 200 m by its own item (so the merged mesh of its cell takes over at the 300 m
+/// minimum). The distances are read to the item's cell, by its origin, 30 m and more behind
+/// its south face. The cube is as large as it is so that its face is a measurable piece of a
+/// picture from beyond that take-over: a view's field scales every distance of detail
+/// (`decisions.md`, 2026-12-06), so a lens no longer brings the merged mesh nearer, and past
+/// 300 m a metre of it is at most 0.7 % of the picture's height.
 fn far_world(glow: serde_json::Value) -> World {
     let mut w = World::new("glow", 1);
     w.environment.time_of_day_h = DUSK_H;
     w.add_entity(EntityDraft {
         name: "Lit".into(),
-        position: [0.0, 0.0, 0.0],
-        scale: gamecraft_world::Scale::uniform(6.0),
+        position: FAR_CUBE_AT,
+        scale: gamecraft_world::Scale::uniform(FAR_CUBE_M),
         components: vec![
             serde_json::from_value(json!({
-                "type": "model", "asset": LEVELS, "lod_distances_m": [10.0, 20.0],
-                "draw_distance_m": 100.0, "emissive": glow,
+                "type": "model", "asset": LEVELS, "lod_distances_m": [50.0, 100.0],
+                "draw_distance_m": 200.0, "emissive": glow,
             }))
             .unwrap(),
         ],
@@ -319,12 +331,15 @@ const LEVELS: &str = "models/levels.glb";
 /// A picture from `distance` metres south of the cube's south face (its box's nearest point
 /// to the eye), face-on, with a vertical field of view of `fov` degrees.
 fn from(distance: f64, fov: f64) -> PictureRequest {
+    let half = FAR_CUBE_M / 2.0;
+    let [x, _, z] = FAR_CUBE_AT;
+    let (middle, south) = ([x, half, z + half], [x, half, z + FAR_CUBE_M]);
     PictureRequest {
         width: 320,
         height: 240,
         camera: Camera {
-            position: [0.0, 3.0, distance + 3.0],
-            target: [0.0, 3.0, 0.0],
+            position: [middle[0], middle[1], south[2] + distance],
+            target: south,
             fov_y_deg: fov,
         },
         time_s: 0.0,
@@ -349,10 +364,13 @@ fn the_glow_stays_through_the_levels_and_in_the_merged_mesh_of_the_cell() {
     assert_eq!(r.sync(&far_world(glow.clone()), None), Vec::<String>::new());
     // One variant of the asset's one material glows in the far levels.
     assert_eq!(r.glow_material_count(), 1, "one override: one variant");
-    // Level 0 at 9 m, level 1 at 15 m, level 2 at 30 m: the face is 6 m, so its height in
-    // pixels is 6 / distance * f; the merged mesh at 600 m through a 5 degree lens.
+    // Level 0 at 9 m, level 1 at 75 m, level 2 at 150 m (35, 85 and 144 m of the reference
+    // view, read to the item's cell): the face is 60 m, so its height in pixels is
+    // 60 / distance * f; the merged mesh at 360 m, past its take-over, in the reference
+    // view's field of 60 degrees (a narrower field would draw the cell's own items as near as
+    // it magnifies).
     let mut means = Vec::new();
-    for (distance, fov, level) in [(9.0, 50.0, 0), (15.0, 50.0, 1), (30.0, 50.0, 2)] {
+    for (distance, fov, level) in [(9.0, 50.0, 0), (75.0, 50.0, 1), (150.0, 50.0, 2)] {
         let p = r.render(&from(distance, fov)).unwrap();
         assert!(p.problems.is_empty(), "{:?}", p.problems);
         let drawn: Vec<(usize, usize)> = p.stats.models[0]
@@ -367,12 +385,12 @@ fn the_glow_stays_through_the_levels_and_in_the_merged_mesh_of_the_cell() {
             "from {distance} m: {:?}",
             p.stats.models
         );
-        let half = (3.0 / distance * focal(fov) / 4.0) as usize;
+        let half = ((FAR_CUBE_M / 2.0 / distance * focal(fov) / 4.0) as usize).min(60);
         let m = mean_around(&p, 160, 120, half);
         println!("level {level} from {distance} m: mean {m:?}");
         means.push(luma(m));
     }
-    let p = r.render(&from(600.0, 5.0)).unwrap();
+    let p = r.render(&from(360.0, 60.0)).unwrap();
     assert!(p.problems.is_empty(), "{:?}", p.problems);
     assert_eq!(
         p.stats.models[0].drawn, 0,
@@ -385,7 +403,7 @@ fn the_glow_stays_through_the_levels_and_in_the_merged_mesh_of_the_cell() {
         p.stats.hlod
     );
     let m = mean_around(&p, 160, 120, 6);
-    println!("merged from 600 m: mean {m:?}");
+    println!("merged from 360 m: mean {m:?}");
     means.push(luma(m));
     // The band: the same material at the same exposure (the exposure is metered from the
     // environment, not from the frame), so the face's centre has the same radiance at every
@@ -423,6 +441,6 @@ fn the_glow_stays_through_the_levels_and_in_the_merged_mesh_of_the_cell() {
     // asked for again.
     assert_eq!(r.sync(&far_world(glow), None), Vec::<String>::new());
     assert_eq!(r.glow_material_count(), 1);
-    let p = r.render(&from(600.0, 5.0)).unwrap();
+    let p = r.render(&from(360.0, 60.0)).unwrap();
     assert!(luma(mean_around(&p, 160, 120, 6)) > 0.75 * finest);
 }
