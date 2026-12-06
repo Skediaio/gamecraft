@@ -128,7 +128,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "night", 85),
     gpu("gamecraft-render", "orientation", 50),
     gpu("gamecraft-render", "parts", 224),
-    gpu("gamecraft-render", "particles", 420),
+    gpu("gamecraft-render", "particles", 600),
     gpu("gamecraft-render", "weapon_pose", 975),
     gpu("gamecraft-render", "weapon_pose_switch", 783),
     gpu("gamecraft-render", "picture_state_hash", 696),
