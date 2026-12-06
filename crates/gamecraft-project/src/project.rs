@@ -60,6 +60,8 @@ pub struct PackInfo {
     pub location: String,
     /// The pack's ammunition catalog.
     pub ammo_catalog: AmmoCatalog,
+    /// The pack's kinds of road marking (`markings.json`).
+    pub marking_catalog: crate::marking::MarkingCatalog,
     /// The pack's HUD profiles, parsed ([`crate::hud`]).
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
@@ -79,6 +81,11 @@ impl PackInfo {
     /// Finds an ammunition type in this pack.
     pub fn ammo(&self, id: &str) -> Option<&gamecraft_world::Ammo> {
         self.ammo_catalog.ammo(id)
+    }
+
+    /// Finds a kind of road marking in this pack.
+    pub fn marking_kind(&self, id: &str) -> Option<&gamecraft_world::MarkingKind> {
+        self.marking_catalog.kind(id)
     }
 }
 
@@ -388,6 +395,7 @@ impl Project {
                     manifest: p.manifest.clone(),
                     location: p.location.clone(),
                     ammo_catalog: p.ammo.clone(),
+                    marking_catalog: p.markings.clone(),
                     hud: p.hud.clone(),
                     inventory_ui: p.inventory_ui.clone(),
                     locale: p.locale.clone(),
@@ -507,6 +515,7 @@ impl Project {
                 manifest: manifest.clone(),
                 location: String::new(),
                 ammo_catalog: AmmoCatalog::default(),
+                marking_catalog: crate::marking::MarkingCatalog::default(),
                 hud: Vec::new(),
                 inventory_ui: None,
                 locale: BTreeMap::new(),
@@ -583,6 +592,39 @@ impl Project {
             .iter()
             .rev()
             .find_map(|pack| pack.ammo_catalog.ammo(id))
+    }
+
+    /// The kinds of road marking of every pack of the project, in load order: a kind of a
+    /// later pack stands in for one of an earlier pack with the same id. What a session is
+    /// handed as the world's catalog ([`gamecraft_world::World::set_marking_catalog`]); the
+    /// engine's own kinds stay behind it.
+    pub fn marking_catalog(&self) -> Vec<gamecraft_world::MarkingKind> {
+        let mut out: Vec<gamecraft_world::MarkingKind> = Vec::new();
+        for pack in &self.packs {
+            for kind in &pack.marking_catalog.markings {
+                match out.iter_mut().find(|k| k.id == kind.id) {
+                    Some(earlier) => *earlier = kind.clone(),
+                    None => out.push(kind.clone()),
+                }
+            }
+        }
+        out
+    }
+
+    /// The kind `id` of the project's marking catalog ([`Self::marking_catalog`]), the
+    /// engine's own when no pack has it.
+    pub fn marking_kind(&self, id: &str) -> Option<gamecraft_world::MarkingKind> {
+        self.packs
+            .iter()
+            .rev()
+            .find_map(|pack| pack.marking_catalog.kind(id))
+            .cloned()
+            .or_else(|| {
+                gamecraft_world::default_marking_kinds()
+                    .iter()
+                    .find(|k| k.id == id)
+                    .cloned()
+            })
     }
 
     /// The HUD profiles of every pack of the project, in load order, and the default: a later

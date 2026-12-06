@@ -62,6 +62,7 @@ pub mod locale;
 pub mod lod;
 mod manifest;
 pub mod map;
+pub mod marking;
 pub mod menu;
 pub mod model;
 pub mod model_check;
@@ -125,6 +126,10 @@ pub use map::{
     MAX_MAP_TILE_SIDE, MAX_MARKER_TEXT_CHARS, MAX_MARKERS, MAX_STROKE_POINTS, MAX_STROKES, MapGrid,
     MapImage, MapImageLayout, MapNotes, MapSheet, MapTile, Marker, NOTES_FORMAT, Stroke,
     WorldToGrid, WorldToImage, bearing, distance_m,
+};
+pub use marking::{
+    MARKING_KINDS_MAX, MARKINGS_FILE, MARKINGS_FORMAT, MARKINGS_KEY, MARKINGS_VERSION,
+    MarkingCatalog,
 };
 pub use menu::SettingsView;
 pub use model::{
