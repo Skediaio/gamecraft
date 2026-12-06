@@ -569,8 +569,9 @@ fn open(
             && !missing.is_empty()
         {
             return Err(format!(
-                "the world `{}` shows models no pack of the project has ({missing:?}); the \
-                 page would draw them as stand-ins",
+                "the world `{}` needs files no pack of the project has ({missing:?}): models \
+                 it shows or music it plays; the page would draw the models as stand-ins and \
+                 play no music",
                 world.unwrap_or("?")
             ));
         }

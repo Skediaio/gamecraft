@@ -379,11 +379,59 @@ fn an_export_with_its_assets_carries_the_sounds_of_every_pack_and_the_file_plays
     scene_with_sounds(dir.path());
     fs::create_dir_all(dir.join("out")).unwrap();
     fs::create_dir_all(dir.join("bare")).unwrap();
+    // A file only a music track names (the catalog is read at the open).
+    sound(dir.path(), "map", "menu_theme.wav", b"RIFF-theme");
     ok(&mut h, "project.open", json!({"path": "scene"}));
+    ok(
+        &mut h,
+        "music.add",
+        json!({"id": "menu", "files": ["assets/sounds/menu_theme.wav"], "loop": true}),
+    );
     let with = ok(
         &mut h,
         "project.export",
         json!({"path": "out/climb.gamecraft", "with_assets": true}),
+    );
+    // The files of the world's music tracks are carried too, from the pack that has them;
+    // they are the world's, not among the packs' sounds.
+    assert_eq!(with["missing"], json!([]), "{with}");
+    assert!(
+        with["needs"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("assets/sounds/menu_theme.wav"))
+            && with["needs"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("assets/sounds/menu_theme.wav.license.json")),
+        "{with}"
+    );
+    assert_eq!(
+        fs::read(dir.join("out/assets/sounds/menu_theme.wav")).unwrap(),
+        b"RIFF-theme"
+    );
+    assert!(
+        !with["sounds"]["files"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("assets/sounds/menu_theme.wav")),
+        "{with}"
+    );
+    // A track whose file no pack has is in `missing`, with its track.
+    ok(
+        &mut h,
+        "music.add",
+        json!({"id": "lost", "files": ["assets/sounds/nowhere.wav"]}),
+    );
+    let again = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/again.gamecraft", "with_assets": true}),
+    );
+    assert_eq!(
+        again["missing"],
+        json!([{"asset": "assets/sounds/nowhere.wav", "music": "lost"}]),
+        "{again}"
     );
     // The answer: the manifest written beside the file, and the files, with their records.
     assert_eq!(with["sounds"]["manifest"], "pack.json", "{with}");

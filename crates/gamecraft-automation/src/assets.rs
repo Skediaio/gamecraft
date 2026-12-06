@@ -734,9 +734,13 @@ pub(crate) fn music_sources(
     let Some(audio) = world.audio.as_ref() else {
         return (files, missing);
     };
+    let assets = format!("{ASSETS_DIR}/");
     for track in &audio.music {
         for file in &track.files {
-            match catalog.get(file) {
+            // A track names its files as a manifest does (`assets/music/menu.wav`); the
+            // catalog lists them under `assets/`.
+            let inside = file.strip_prefix(assets.as_str()).unwrap_or(file);
+            match catalog.get(inside) {
                 Some(asset) => {
                     for path in files_with_records(&asset.asset) {
                         files.entry(path).or_insert_with(|| asset.dir.clone());
