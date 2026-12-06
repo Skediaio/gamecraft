@@ -617,6 +617,37 @@ fn read_pack_rest(
     Ok(())
 }
 
+/// The folder a dependency is looked up in: `path` relative to the folder of the pack that
+/// depends on it, else `packs/<id>` in the project; in both without `.` and `..`
+/// ([`lexical`]). The folder of a pack is the file system's own answer to `canonicalize`,
+/// so a `..` in `path` is that folder's physical parent, and the path given to the file
+/// system has no `..` in it.
+fn dependency_dir(pack_dir: &Path, project: &Path, id: &str, path: Option<&str>) -> PathBuf {
+    lexical(&match path {
+        Some(path) => pack_dir.join(path),
+        None => project.join("packs").join(id),
+    })
+}
+
+/// `path` without its `.` and `..` parts, by its components alone. On Windows `canonicalize`
+/// answers with a verbatim path (`\\?\D:\...`), which the file system takes as it is: a `..`
+/// behind that prefix is refused, where on Unix the file system resolves it. A folder that
+/// exists is the same folder either way, as long as no link is crossed on the way: none is,
+/// under a folder that is canonical.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Reads the pack file `relative` of the pack in `dir` into `source`: a link out of the pack
 /// is refused, as is a file over `cap` bytes or past the `budget`.
 fn read_pack_text(
@@ -1018,10 +1049,7 @@ fn read_packs(
             if packs.len() >= MAX_PACKS {
                 return Err(format!("a project loads at most {MAX_PACKS} packs"));
             }
-            let wanted = match &dep.path {
-                Some(p) => pack_dir.join(p),
-                None => dir.join("packs").join(&dep.id),
-            };
+            let wanted = dependency_dir(&pack_dir, dir, &dep.id, dep.path.as_deref());
             // A pack that is not there is reported by the layering, with the chain that needs it.
             let Ok(real) = fs::canonicalize(&wanted) else {
                 continue;
@@ -2119,5 +2147,34 @@ impl Host {
             map.insert("index".into(), refreshed);
         }
         Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+
+    /// A mod names the game it changes beside it (`../skirmish/project`). The folder it is
+    /// looked up in holds no `..` then: the pack's own folder is the file system's answer to
+    /// `canonicalize`, which on Windows is a verbatim path (`\\?\D:\...`), and the file system
+    /// refuses `..` behind that prefix where on Unix it resolves it.
+    #[test]
+    fn a_dependency_s_folder_is_resolved_from_the_pack_s_without_a_parent_component() {
+        let pack = Path::new("/games/mods/night");
+        let beside = dependency_dir(pack, pack, "skirmish", Some("../skirmish/project"));
+        assert_eq!(beside, PathBuf::from("/games/mods/skirmish/project"));
+        assert!(
+            !beside
+                .components()
+                .any(|c| matches!(c, Component::ParentDir)),
+            "{beside:?}"
+        );
+        let in_packs = dependency_dir(pack, pack, "nature", None);
+        assert_eq!(in_packs, PathBuf::from("/games/mods/night/packs/nature"));
+        let dot = dependency_dir(pack, pack, "skirmish", Some("././skirmish"));
+        assert_eq!(dot, PathBuf::from("/games/mods/night/skirmish"));
+        // Above the root a `..` is the root.
+        let root = dependency_dir(Path::new("/"), Path::new("/"), "x", Some("../../x"));
+        assert_eq!(root, PathBuf::from("/x"));
     }
 }
