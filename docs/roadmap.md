@@ -74,7 +74,13 @@ found these gaps, now part of the milestones named:
   or `free`, `none` for a placed camera by default; `decisions.md`, 2026-12-06), so a pack no
   longer unbinds `look_x`, `look_y` and `free_look` to keep a fixed view still. Sprites in the
   world and tile maps still need VisionCraft support.
-- **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
+- **Effects** (M3): **done 2026-12-06.** Particles (smoke, dust, sparks, splashes) as data, drawn
+  by VisionCraft: an `effect` component (a standing emitter), a material's `effect` (what a hit
+  and wheels raise), `effect.emit`/`burst`/`stop`/`clear` while the world plays and
+  `query.particles`; the engine keeps runs and never a particle, nothing of it is in the state
+  hash, and a window and an offscreen picture of one tick show the same particles
+  ([design](design/effects.md)). Open in it: a pack's own named presets, splashes on water,
+  ricochets, and the window's old emissive impact puffs over the new bursts.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
@@ -296,7 +302,18 @@ the flattening: junction patches where three or more roads meet, cut and fill ba
 road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
-there is planned over the ground as it is. Geodata (2026-12-05): `geodata.import` and
+there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
+as data and a host's. An effect is an emitter (a preset of VisionCraft's, smoke, dust, sparks or
+splash, with fields over it); the `effect` component is a standing one on an entity and a
+material's `effect` says what a projectile's hit and wheels rolling on it raise (dust where it is
+soft, sparks where it is hard, `"none"` for nothing: the engine's defaults, a pack's to change).
+While the world plays the engine keeps *runs*, an emitter with where it stood at every tick, when
+it started and stopped, outside the document and outside the state hash; `effect.emit`,
+`effect.burst`, `effect.stop` and `effect.clear` start and end them (a trigger or a script may
+run them, the journal replays them), `query.particles` lists them, and the window and
+`view.render` step them into particles on the simulation's clock with VisionCraft's stepper, so
+two pictures of one tick are the same picture. The caps are VisionCraft's (4096 particles in a
+run, 16 384 over all, 64 runs), and a run that finds no room says so. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as boxes,
 water and a record of each source under the licence the user gives; `geodata.to_world`
