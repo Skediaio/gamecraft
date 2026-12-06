@@ -8,6 +8,41 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: A menu is a list of blocks that scroll, a button's label wraps, and save and load are a menu's data over slots
+
+Three things a menu could not do, found together. A button's label was one line, cut by egui
+at the column's edge while a text item next to it wrapped; a column with a list whose items did
+not all fit showed its top and nothing else, the wheel moving only the bindings; and saving was
+a key (F5) and a host file, which a menu of a pack could not reach. Decided:
+
+- **A button's label wraps as a text item's does** (a padding of 0.6 capitals at each side;
+  one row when it fits a line). The engine never shrinks words and never cuts a label.
+- **A column that does not fit scrolls by blocks**, with a list or without. The lists give way
+  first as they always did (a list under its `min_rows` is dropped); when even that does not
+  fit from the top, the items are blocks (a block starts at the first item and at each item
+  with a heading, which stays over what it names), and the menu's one scroll counter moves them
+  up to the first block from which all the rest fit. Chosen over a scroll bar (the window's menu
+  is driven by the wheel and by `ui.act {op: scroll}`, which an agent sends as a person scrolls)
+  and over a per-column scroll (one counter, one state: `ui.state`'s `scroll`). Chosen also over
+  making every button its own block: the settings column's four sliders under one heading are
+  one thing, and a heading that scrolls away from what it names is worse than a group that
+  needs a heading more to scroll. The first block that does not fit is drawn one by one as far
+  as the foot, so a column is never empty; what such a block leaves below the foot no scroll
+  reaches, and the picture says so, naming the items.
+- **A text cut at the foot ends with `+N more lines`** (`menu.more_lines`) and keeps its
+  sentence in the picture's `problems`. A count is said where the cut is visible, the sentence
+  where an agent reads; neither is a silent cut.
+- **A save is kept by slot**, behind `SaveSlots` in `gamecraft-automation`: the window in the
+  user's saves folder of the game (a folder of the world's key; the page's local storage in the
+  browser), a host with a write root under `saves/`, an embedder's host where it is told to.
+  `sim.save {slot}`, `sim.load {slot}` and `sim.saves` are commands, so a menu reaches them as
+  data: a `command` button with the slot, and a `saves` item whose rows send `sim.load`. The
+  quick save (F5, F9) is the slot `quick` of the same store, so the Load list shows what the
+  player saved with the key. Chosen over a menu operation of its own (`op: "save"`), which
+  would be a second door to the same thing and one a menu file could not change.
+- A block too tall for a column at 200 % (a text of many lines) is cut with its count, never
+  shrunk: the text size is the player's.
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse

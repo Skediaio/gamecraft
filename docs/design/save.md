@@ -2,8 +2,36 @@
 
 `sim.save {}` returns a JSON checkpoint of a playing session at the current command
 boundary. `sim.load {"save": ...}` restores it and returns its tick and state hash. A host
-can write or read the same JSON with `path`. In the window, F5 saves and F9 loads the
-current world's quick-save slot.
+can write or read the same JSON with `path`, or keep it **by slot** (below). In the window,
+F5 saves and F9 loads the slot `quick` of the current world's saves.
+
+## Slots
+
+A save a player comes back for is kept by slot (2026-12-06): `sim.save {"slot": "1"}` writes
+the checkpoint among the game's saves and answers `{slot, tick, hash}`, replacing what the
+slot held; `sim.load {"slot": "1"}` loads it and answers `{tick, hash}`; `sim.saves {}` lists
+the slots that hold a save, the latest written first (at most 64), as `{slot, tick, time_s,
+hash, saved_at}` (`saved_at`: when it was written, seconds since the epoch, null where the
+host has no clock). A slot is a plain name (`1`, `quick`). An empty slot, a broken save and a
+name that is no slot's are refused naming `slot`, and an empty slot names the slots that hold
+a save; `slot` goes neither with `path` nor with `save`. A rejected checkpoint leaves the
+session as it was, as with `save`.
+
+Where a host keeps them is behind `gamecraft_automation::saves::SaveSlots`
+(`crates/gamecraft-automation/src/saves.rs`):
+
+| Host | Store |
+|---|---|
+| The window | The user's saves folder of the game, a folder of the world's key (`FolderSlots` under `<config dir>/gamecraft/saves/<world key>/`) on a desktop, the page's local storage in the browser (`apps/gamecraft/src/game/quick_save.rs`). The quick save is the slot `quick` of the same store, so the Load list shows it. A window that keeps no files yet (a test's, an example world) keeps them in memory for the session (`MemorySlots`). |
+| `gamecraft-cli serve`, the MCP server, an embedder's host | A store handed over with `Host::with_saves`; else, with a write root, `saves/<slot>.json` under it (`FolderSlots`). |
+| A host with neither | Refuses `slot` and `sim.saves`, saying so, and takes `path`. |
+
+A file of a slot that is no checkpoint is left out of the list; loaded by its slot it is
+refused as broken. Menus reach the slots as data (`ui.md`, *Menus as data*): a button whose
+`act` is `{"op": "command", "command": "sim.save", "params": {"slot": "1"}}`, and a `saves`
+item that lists them, a row a slot and a click `sim.load` with it. The host hands the list to
+the session whenever a save or a load may have changed it (`Host::sync_menu_saves`), so a menu
+shows what is kept now.
 
 ## Format version 1
 
