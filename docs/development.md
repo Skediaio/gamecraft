@@ -13,6 +13,15 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
   on Fedora). The default build needs none and sounds nothing natively (the browser has Web
   Audio). The release binaries and the AppImage are built with it. To test it, use a machine
   with ALSA's development files: `cargo test -p gamecraft --features native-audio`.
+- For Windows (optional): on Windows the stable toolchain is `x86_64-pc-windows-msvc`, and the
+  build needs the C++ build tools of Visual Studio (the linker) and the Windows SDK (`rc.exe`,
+  which the build script of a dependency runs). CI checks the programs for that target on every
+  run (`check-windows`), and a release builds them on a Windows runner (`build-windows`,
+  `docs/releasing.md`). From another system
+  `cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p gamecraft -p xtask`
+  needs the target (`rustup target add x86_64-pc-windows-msvc`) and links nothing: the window
+  and xtask check without more, the CLI stops in that build script, which looks for `rc.exe`
+  and finds none.
 
 The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/visioncraft>.
 
@@ -27,9 +36,10 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 
 `ci --no-gpu-tests` is an alias for T1. `ci-gpu` runs all picture binaries by default;
 `--only` selects one or more names, repeated or space-separated. Use `package::binary` to
-disambiguate; a bare name selects all matching binaries. CI runs T1 and the GPU shards (`SHARD_COUNT`
+disambiguate; a bare name selects all matching binaries. CI runs T1, the GPU shards (`SHARD_COUNT`
 of `xtask/src/gpu_tests.rs`, twelve now), with
-`RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner.
+`RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner, and a
+`cargo check` of the programs for Windows (`check-windows`).
 Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
 for tests and runs doc tests separately. Install it with `cargo install cargo-nextest --locked`;
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
@@ -160,9 +170,14 @@ game*). It is Rust in `xtask` too, and needs, over what the AppImage needs:
 - **web**: the target `wasm32-unknown-unknown` and the `wasm-bindgen` CLI, the version the
   workspace pins (as `cargo xtask wasm-hash` checks it; `GAMECRAFT_WASM_BINDGEN` names a copy).
   `wasm-opt` is used when it is on `PATH`; without it the wasm is bound as it was built.
-- **windows**: the target `x86_64-pc-windows-gnu` and a linker for it (`sudo dnf install
-  mingw64-gcc` on Fedora, `sudo apt install gcc-mingw-w64-x86-64` on Debian and Ubuntu). The
-  error names both when they are missing.
+- **windows**: the window is built for the toolchain of the machine. On Windows that is the
+  host's own, `x86_64-pc-windows-msvc` (Visual Studio's build tools and the Windows SDK), and
+  `cargo build --locked --release -p gamecraft` beside the CLI is enough; the release workflow
+  does that on a Windows runner (`build-windows`). Elsewhere it is cross-built for
+  `x86_64-pc-windows-gnu`, which needs the target (`rustup target add
+  x86_64-pc-windows-gnu`) and its linker (`sudo dnf install mingw64-gcc` on Fedora, `sudo apt
+  install gcc-mingw-w64-x86-64` on Debian and Ubuntu). The error names both when they are
+  missing.
 - the release binaries of `gamecraft-cli` and `gamecraft`: built first, unless `--no-build`
   says they are in the target directory. The project is opened and checked with the CLI
   before anything is copied, and the bundle is opened again from inside itself after.

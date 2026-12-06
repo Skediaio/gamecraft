@@ -6215,3 +6215,38 @@ day, so there is no locale file; graphs and music are fields of `world.json`.
 - **The unknown-key hint is not added** to the refusals of the journal, a layer file and a
   controls file in this change (rule 5 of `design/formats.md`): their sentences stay as they
   are. Open.
+
+### 2026-12-06: The Windows export is built on a Windows runner, and a release needs it
+
+The roadmap's M11 item "a Windows build on a runner with its linker". Until now the Windows
+zip of a game was cross-built on Linux for `x86_64-pc-windows-gnu`, with a mingw step of the
+release workflow that was allowed to fail: a release without its Windows zips was still a
+release, and the zips were never made on a Windows system. Decisions:
+
+- **A sixth job of the release, `build-windows`, on a Windows runner.** It builds
+  `gamecraft-cli` and the window for the runner's own toolchain (`x86_64-pc-windows-msvc`: the
+  linker of Visual Studio's build tools, and `rc.exe` of the Windows SDK for the build script
+  of a dependency), and zips every game of the list around that window with
+  `cargo xtask export --target windows`. `export-games` takes the zips in before `SHA256SUMS`
+  is written and `publish` needs it: a release ships the Windows zip of every game that lists
+  the target, or is not published. The mingw cross-build is gone from the workflow; the export
+  keeps it for a machine that is not Windows. Not chosen: a mingw cross-build on Linux made
+  strict (the zips would still never have run on the system they are for), and a Windows job
+  allowed to fail (a release would still be half a release).
+- **The export names the toolchain of its machine.** On Windows the window of a Windows export
+  is the host's own build, beside the CLI; elsewhere it is the cross-build's, under
+  `target/x86_64-pc-windows-gnu/`. The program of a build is `gamecraft-cli.exe` there.
+- **`ci.yml` checks the programs for Windows on every run** (`check-windows`): a `cargo check`
+  for `x86_64-pc-windows-msvc` of `gamecraft-cli`, the window and xtask, with the window's
+  sound, linked to nothing. A change that breaks Windows is seen before a release builds it.
+- **Paths the file system of Windows refuses are fixed in the crates.** `canonicalize` answers
+  on Windows with a verbatim path (`\\?\D:\...`), and the file system refuses `..` behind
+  that prefix. A pack's folder is such an answer, so a mod's `../skirmish/project` could not be
+  looked up: the folder of a dependency is now resolved by its components before the file
+  system sees it (`read_packs` in the automation, the same walk of xtask's export). An `--out`
+  is compared with the project as the file system spells both, not by their spelling.
+
+Why: the build hosts have no linker for Windows, and a cross-build on mingw was never tried
+on the system it is for; GitHub's Windows runner has the toolchain, and the export is one
+command that runs there as on Linux. The job is complete but untested: no release has run it.
+

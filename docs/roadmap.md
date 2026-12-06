@@ -52,7 +52,7 @@ What is left, per milestone (the details are in each section):
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done | |
-| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
+| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
 A comparison of GameCraft with general engines (about 80 features scored must, should or later)
@@ -101,9 +101,10 @@ found these gaps, now part of the milestones named:
 - **Exports** (M11): **done 2026-12-04** as `cargo xtask export --project <dir> --world <id>
   --target <web|linux|windows> --out <dir>` (`releasing.md`, *Exporting a game*): one checked
   bundle (a marker that names the game, the credits, only the files the world uses), wrapped
-  as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. Open under M11:
-  the Windows target on a build machine with its linker (the pool has none), and an export of
-  every example in the release workflow.
+  as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. What was open
+  under M11 is built: every example is exported in the release workflow (2026-12-05), and the
+  Windows zips are made on a Windows runner with its linker (`build-windows`, 2026-12-06;
+  untested until a release ran it).
 - **Vehicle dynamics** (M4, the developer, 2026-12-05): vehicles that drive like real ones,
   with the body still rigid. Our own wheel model at a faster substep inside the tick, so springs
   and dampers take real numbers (bump and rebound, bump stops, anti-roll bars); tyres that hold
@@ -1655,10 +1656,21 @@ which gives the game its name, version and icon from the root pack), `credits.tx
 in load order, so a mod's relative paths still resolve; for the Web the world as one file
 with its assets and its ground. The bundle is opened again from inside itself and compared
 with the project before a target wraps it: a static folder (WebGPU in the browser), the
-engine's AppImage with the game in it, or a zip with `gamecraft.exe` cross-built for
-`x86_64-pc-windows-gnu` (which needs that target's linker where the export runs; the pool has
-none, so the Windows target is not exercised there yet). Open under M11: an export of every
-example in the release workflow, and a Windows build on a runner with its linker.
+engine's AppImage with the game in it, or a zip with `gamecraft.exe`: on Windows built
+there for the host's toolchain (`x86_64-pc-windows-msvc`), elsewhere cross-built for
+`x86_64-pc-windows-gnu`, which needs that target's linker where the export runs.
+
+**A Windows build on a runner with its linker (2026-12-06):** the release workflow has a sixth
+job, `build-windows`, on a Windows runner: it builds `gamecraft-cli` and the window for the
+runner's own toolchain and zips every game of the list around that window; `export-games`
+takes the zips in before `SHA256SUMS` is written and `publish` needs it, so a release ships the
+Windows zip of every game or is not published. The mingw cross-build, allowed to fail, is gone.
+`ci.yml` checks the programs and xtask for `x86_64-pc-windows-msvc` on every run
+(`check-windows`). Two paths that the file system of Windows refuses were found by reading and
+fixed with a test each: a dependency's `..` behind the verbatim path of `canonicalize`
+(`read_packs` of the automation, `select::packs` of xtask), and `--out` compared by spelling
+with the project. The job is complete but untested: no release has run it. Open under M11: the
+browser place.
 
 **Done when:** a game and a mod are packaged, a release ships the binaries, an AppImage and a web
 export of every example, every reader carries a format version, and a person in the browser

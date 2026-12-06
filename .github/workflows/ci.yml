@@ -60,6 +60,28 @@ jobs:
           # Tests that need a GPU fail instead of skipping when no adapter exists.
           GAMECRAFT_REQUIRE_GPU: 1
 
+  # The two programs and xtask for Windows (x86_64-pc-windows-msvc): checked, not linked, so
+  # the runner's toolchain alone is enough. A change that breaks Windows is seen here, on every
+  # run, before the release's `build-windows` job finds it on a tag (release.yml). xtask is
+  # checked too: that job runs `cargo xtask export` on Windows. No tests and no pictures.
+  check-windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.no_cache != true
+      # The window's sound as the release builds it (`native-audio`, no system package needed
+      # on Windows).
+      - run: cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p gamecraft -p xtask --features gamecraft/native-audio
+
   # Compile the picture binaries once; the archive preserves executable permissions.
   gpu-build:
     runs-on: ubuntu-latest

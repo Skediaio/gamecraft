@@ -50,8 +50,64 @@ usage: cargo xtask export --project <dir> --world <id> --target <web|linux|windo
                     alone, it exports nothing
 
 Needs the wasm target and the wasm-bindgen CLI 0.2.130 for web, and for linux what
-`cargo xtask appimage` needs (docs/development.md, The AppImage); for windows the target
-x86_64-pc-windows-gnu and a linker for it.";
+`cargo xtask appimage` needs (docs/development.md, The AppImage); for windows, on Windows,
+the host target x86_64-pc-windows-msvc and the build tools of Visual Studio, and elsewhere the
+target x86_64-pc-windows-gnu and a linker for it (mingw-w64).";
+
+/// The Rust targets the Windows export builds the window for: on Windows the toolchain of the
+/// machine, `x86_64-pc-windows-msvc` (the linker of Visual Studio's build tools, and what the
+/// release workflow's `build-windows` job runs with), and elsewhere a cross-build with
+/// mingw-w64, `x86_64-pc-windows-gnu`. Both give the same zip.
+const WINDOWS_TARGETS: [&str; 2] = ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"];
+
+/// The Rust target of the Windows export: on Windows (`on_windows`) the host's toolchain,
+/// elsewhere the cross-build with mingw-w64 ([`WINDOWS_TARGETS`]).
+fn windows_target(on_windows: bool) -> &'static str {
+    if on_windows {
+        WINDOWS_TARGETS[1]
+    } else {
+        WINDOWS_TARGETS[0]
+    }
+}
+
+/// What a machine needs for the window to be built for `triple`; the error of the build says
+/// it when they are missing.
+fn windows_needs(triple: &str) -> &'static str {
+    if triple == WINDOWS_TARGETS[1] {
+        "on Windows it needs the build tools of Visual Studio (the linker) and the Windows SDK \
+         (rc.exe, which a dependency's build script runs); the release workflow has them \
+         (build-windows, on a Windows runner)."
+    } else {
+        "install the target (`rustup target add x86_64-pc-windows-gnu`) and its linker \
+         (`sudo apt install gcc-mingw-w64-x86-64` on Debian and Ubuntu, `sudo dnf install \
+         mingw64-gcc` on Fedora)."
+    }
+}
+
+/// The cargo command that builds the window for the Windows target `triple`, in release: the
+/// program the zip holds. The host's toolchain on Windows needs no `--target`; a cross-build
+/// names it.
+fn windows_build(triple: &'static str) -> Vec<&'static str> {
+    let mut args = vec!["build", "--locked", "--release"];
+    if triple != WINDOWS_TARGETS[1] {
+        args.extend(["--target", triple]);
+    }
+    args.extend(["-p", "gamecraft"]);
+    args
+}
+
+/// Where the release build of the window for the Windows export is: on Windows the host's
+/// own build, beside the CLI (`<target>/release/gamecraft.exe`, built for
+/// `x86_64-pc-windows-msvc`), elsewhere the cross-build's (`<target>/<triple>/release/`),
+/// where [`windows_build`] puts it.
+fn windows_exe(target: &Path, on_windows: bool) -> PathBuf {
+    let release = if on_windows {
+        target.join("release")
+    } else {
+        target.join(windows_target(false)).join("release")
+    };
+    release.join(engine::program("gamecraft", true))
+}
 
 /// The targets of an export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,7 +331,7 @@ fn run(options: &Options) -> Result<(), String> {
 /// already (the export is a folder of its own) or when it is the project or inside it. The
 /// error names the folder.
 fn out_dir(given: &str, project: &Path) -> Result<PathBuf, String> {
-    let path = normalized(&crate::appimage::absolute(Path::new(given))?);
+    let path = resolved(&crate::appimage::absolute(Path::new(given))?)?;
     if path.starts_with(project) {
         return Err(format!(
             "`{given}` lies inside the project `{}`; an export is written outside it",
@@ -304,7 +360,7 @@ fn out_dir(given: &str, project: &Path) -> Result<PathBuf, String> {
 /// `.zip` and whose stem is a plain folder name, new, not inside the project, its folder made
 /// when missing. The error names the file.
 fn zip_file(given: &str, project: &Path) -> Result<PathBuf, String> {
-    let path = normalized(&crate::appimage::absolute(Path::new(given))?);
+    let path = resolved(&crate::appimage::absolute(Path::new(given))?)?;
     if path.extension().and_then(|e| e.to_str()) != Some("zip") || zip_folder(&path).is_none() {
         return Err(format!(
             "`{given}` is not a new `.zip` file, as in `--out dist/skirmish-web.zip`; with \
@@ -343,7 +399,7 @@ fn zip_folder(zip: &Path) -> Option<String> {
 
 /// `path` without `.` and `..` components, lexically (a `..` of the root is the root), so a
 /// folder is compared with another by its components and not by its spelling.
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -357,34 +413,65 @@ fn normalized(path: &Path) -> PathBuf {
     out
 }
 
-/// Builds what the target needs, in release: the CLI for every target, the window for linux,
-/// the window for Windows; the page builds its own wasm (`web::bind`).
+/// `path` as the file system spells it, as far as it is there: the deepest folder of it that
+/// exists is canonicalised and the rest is appended, so it compares equal with a canonical
+/// folder whether it exists or not. A folder has spellings that are not its own: through a
+/// link on Unix, and on Windows the plain one beside the verbatim path (`\\?\D:\...`) that
+/// `canonicalize` answers.
+fn resolved(path: &Path) -> Result<PathBuf, String> {
+    let path = normalized(path);
+    let mut existing = path.clone();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let canonical = loop {
+        match std::fs::canonicalize(&existing) {
+            Ok(canonical) => break canonical,
+            // Not there: its name belongs to the part that is appended, and the parent is
+            // asked. A path without a parent, that is not there, is taken as it is.
+            Err(_) if existing.parent().is_some() => {
+                let Some(name) = existing.file_name() else {
+                    break path;
+                };
+                rest.push(name.to_os_string());
+                existing.pop();
+            }
+            Err(_) => break path,
+        }
+    };
+    let mut out = canonical;
+    for name in rest.iter().rev() {
+        out.push(name);
+    }
+    Ok(out)
+}
+
+/// Builds what the target needs, in release: the CLI for every target; the window beside it
+/// for linux, and for Windows where the export runs on Windows (the host's toolchain is the
+/// Windows one there, `x86_64-pc-windows-msvc`); for Windows elsewhere the window is
+/// cross-built with `--target` ([`windows_build`]). The page builds its own wasm (`web::bind`).
 fn build(cargo: &str, target: Target) -> Result<(), String> {
+    let on_windows = cfg!(windows);
+    let triple = windows_target(on_windows);
     let mut args = vec!["build", "--locked", "--release", "-p", "gamecraft-cli"];
-    if target == Target::Linux {
+    if target == Target::Linux || (target == Target::Windows && on_windows) {
         args.extend(["-p", "gamecraft"]);
     }
     println!("== export: {}", args.join(" "));
-    cargo_run(cargo, &args)?;
+    let built = cargo_run(cargo, &args);
+    let hint = |e: String| {
+        format!(
+            "{e} The Windows export builds the window for {triple}: {}",
+            windows_needs(triple)
+        )
+    };
+    if target == Target::Windows && on_windows {
+        // The host's build is the Windows one.
+        return built.map_err(hint);
+    }
+    built?;
     if target == Target::Windows {
-        let args = [
-            "build",
-            "--locked",
-            "--release",
-            "--target",
-            "x86_64-pc-windows-gnu",
-            "-p",
-            "gamecraft",
-        ];
+        let args = windows_build(triple);
         println!("== export: {}", args.join(" "));
-        cargo_run(cargo, &args).map_err(|e| {
-            format!(
-                "{e} The Windows export cross-builds the window for x86_64-pc-windows-gnu: \
-                 install the target (`rustup target add x86_64-pc-windows-gnu`) and its linker \
-                 (`sudo apt install gcc-mingw-w64-x86-64` on Debian and Ubuntu, \
-                 `sudo dnf install mingw64-gcc` on Fedora)."
-            )
-        })?;
+        cargo_run(cargo, &args).map_err(hint)?;
     }
     Ok(())
 }
@@ -801,11 +888,9 @@ fn export(
                 println!("export: {} ({} MB)", output.display(), megabytes(bytes));
             }
             Target::Windows => {
-                let exe = target
-                    .join("x86_64-pc-windows-gnu")
-                    .join("release")
-                    .join("gamecraft.exe");
-                let program = windows_program(&exe)?;
+                let triple = windows_target(cfg!(windows));
+                let exe = windows_exe(target, cfg!(windows));
+                let program = windows_program(&exe, triple)?;
                 let output = out.join(format!(
                     "{}-{}-windows.zip",
                     game.stem(),
@@ -814,7 +899,11 @@ fn export(
                 refuse_existing(&output)?;
                 // One folder in the zip: the program beside the marker (`bundled::beside_program`).
                 let mut entries = vec![zip::Entry {
-                    name: format!("{}/gamecraft.exe", bundle::GAME_DIR),
+                    name: format!(
+                        "{}/{}",
+                        bundle::GAME_DIR,
+                        engine::program("gamecraft", true)
+                    ),
                     data: program,
                 }];
                 entries.extend(tree.entries());
@@ -926,14 +1015,14 @@ exec \"$here/usr/bin/gamecraft\" \"$@\"
 }
 
 /// Whether `path` is a 64-bit Windows program: `MZ`, then the PE signature and the machine
-/// `0x8664`. The error says what to build.
-fn windows_program(path: &Path) -> Result<Vec<u8>, String> {
+/// `0x8664`. The error says what to build, for the target `triple`.
+fn windows_program(path: &Path, triple: &'static str) -> Result<Vec<u8>, String> {
     let not = |why: &str| {
         format!(
             "`{}` is not a 64-bit Windows program ({why}). The Windows export holds the window \
-             built for x86_64-pc-windows-gnu: `cargo build --locked --release --target \
-             x86_64-pc-windows-gnu -p gamecraft` in this workspace.",
-            path.display()
+             built for {triple}: `cargo {} -p gamecraft` in this workspace.",
+            path.display(),
+            windows_build(triple).join(" ")
         )
     };
     let bytes = std::fs::read(path).map_err(|e| not(&format!("it cannot be read: {e}")))?;
@@ -1485,6 +1574,36 @@ mod tests {
     }
 
     #[test]
+    fn an_out_that_reaches_the_project_through_another_spelling_is_still_inside_it() {
+        // A folder has spellings that are not its own: through a link on Unix, and on Windows
+        // the plain one beside the verbatim path (`\\?\D:\...`) that `canonicalize` answers.
+        // The project is compared as the file system sees it, so `--out` is too.
+        let dir = std::env::temp_dir().join(format!("xtask-export-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = dir.join("examples/skirmish/project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("pack.json"), b"{}").unwrap();
+        let project = std::fs::canonicalize(&project).unwrap();
+        std::os::unix::fs::symlink(&project, dir.join("link")).unwrap();
+        let e = out_dir(&dir.join("link/dist").display().to_string(), &project).unwrap_err();
+        assert!(e.contains("lies inside the project"), "{e}");
+        assert!(
+            !project.join("dist").exists(),
+            "nothing was made inside the project"
+        );
+        let e = zip_file(&dir.join("link/g.zip").display().to_string(), &project).unwrap_err();
+        assert!(e.contains("lies inside the project"), "{e}");
+        // A folder that is not there yet is made where its existing part really is, and the
+        // out is that one.
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("alias")).unwrap();
+        let made = out_dir(&dir.join("alias/dist").display().to_string(), &project).unwrap();
+        assert_eq!(made, dir.join("real/dist"));
+        assert!(made.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_path_is_compared_by_its_components_not_by_its_spelling() {
         let root = Path::new("/root");
         assert_eq!(
@@ -1652,23 +1771,88 @@ mod tests {
         pe.extend_from_slice(&[0x64, 0x86]);
         let path = dir.join("gamecraft.exe");
         std::fs::write(&path, &pe).unwrap();
-        assert_eq!(windows_program(&path).unwrap(), pe);
+        let triple = windows_target(cfg!(windows));
+        assert_eq!(windows_program(&path, triple).unwrap(), pe);
         let short = dir.join("short.exe");
         std::fs::write(&short, b"MZ").unwrap();
         for bad in [short.clone(), dir.join("missing.exe"), dir.join("elf.exe")] {
             std::fs::write(dir.join("elf.exe"), b"\x7fELF\x02\x01\x01\0").unwrap();
-            let e = windows_program(&bad).unwrap_err();
+            let e = windows_program(&bad, triple).unwrap_err();
             assert!(e.contains(&bad.display().to_string()), "{e}");
-            assert!(e.contains("x86_64-pc-windows-gnu"), "{e}");
+            assert!(
+                e.contains(&format!(
+                    "built for {triple}: `cargo {} -p gamecraft`",
+                    windows_build(triple).join(" ")
+                )),
+                "{e}"
+            );
         }
         pe[0] = b'Z';
         std::fs::write(&path, &pe).unwrap();
         assert!(
-            windows_program(&path)
+            windows_program(&path, triple)
                 .unwrap_err()
                 .contains("not a 64-bit Windows program")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window of a Windows export is built for the toolchain of the machine when that is
+    /// Windows (the release workflow's `build-windows` job, on a Windows runner with the
+    /// linker of Visual Studio's build tools), and cross-built with mingw-w64 elsewhere; it
+    /// is read where that build puts it, and the error names that target.
+    #[test]
+    fn the_windows_export_builds_for_the_host_toolchain_on_windows_and_cross_builds_elsewhere() {
+        assert_eq!(
+            windows_target(true),
+            "x86_64-pc-windows-msvc",
+            "on Windows the host's toolchain"
+        );
+        assert_eq!(
+            windows_target(false),
+            "x86_64-pc-windows-gnu",
+            "elsewhere a cross-build"
+        );
+        // On Windows the window is the host's own build, beside the CLI, for the host's
+        // toolchain; elsewhere it is the cross-build's, named by its target.
+        assert_eq!(
+            windows_build(WINDOWS_TARGETS[1]),
+            ["build", "--locked", "--release", "-p", "gamecraft"]
+        );
+        assert_eq!(
+            windows_exe(Path::new("/w/target"), true),
+            PathBuf::from("/w/target/release/gamecraft.exe")
+        );
+        assert_eq!(
+            windows_build(WINDOWS_TARGETS[0]),
+            [
+                "build",
+                "--locked",
+                "--release",
+                "--target",
+                "x86_64-pc-windows-gnu",
+                "-p",
+                "gamecraft"
+            ]
+        );
+        assert_eq!(
+            windows_exe(Path::new("/w/target"), false),
+            PathBuf::from("/w/target/x86_64-pc-windows-gnu/release/gamecraft.exe")
+        );
+        // The error of a missing or foreign program names the build of the host's target.
+        let here = windows_target(cfg!(windows));
+        let e = windows_program(Path::new("/nope/gamecraft.exe"), here).unwrap_err();
+        assert!(e.contains(&format!("built for {here}: `cargo ")), "{e}");
+        // What is missing is said for the target that was asked for.
+        assert!(windows_needs("x86_64-pc-windows-msvc").contains("Visual Studio"));
+        assert!(windows_needs("x86_64-pc-windows-gnu").contains("mingw64-gcc"));
+        assert!(
+            windows_needs(windows_target(cfg!(windows))).contains(if cfg!(windows) {
+                "Visual Studio"
+            } else {
+                "mingw64-gcc"
+            })
+        );
     }
 
     #[test]
