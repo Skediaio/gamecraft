@@ -686,6 +686,13 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
+- **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how
+  long one work takes, whether it repeats, how many may do it at once), `worker.set` gives a
+  character the kinds of work it takes, and the simulation brings each worker to the nearest open
+  task and keeps it there for the duration; what a kind of work *does* is yours: triggers and
+  scripts on `task_started` and `task_done` (`$who` the worker, `$target` the task's entity).
+  `task.set` changes a task (open again), `task.remove` ends it, `task.inspect` says who holds
+  what and whether a task is used up or stalled.
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by
