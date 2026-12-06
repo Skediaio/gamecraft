@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-04. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-06. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -757,6 +757,19 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     albedo VisionCraft's `set_bounce_albedo` gets, so shade takes the colour of sand instead of
     only the sky's blue (`design/clock.md`, *The bounce*;
     `crates/gamecraft-render/tests/ground_bounce.rs`). Worlds without it draw as before.
+22. ~~**What a lens shows far away, and the eyepiece that stayed over the view**~~ done
+    2026-12-06, from a look through a 4x sight: a character 300 m away was drawn at 78 % of its
+    height because its worn items were culled at a draw distance in metres (trousers at 271 m,
+    a head wrap at 161 m), and a third-person picture after a look through the scope had the
+    scope's black disc over it. A view's field of view now scales every distance of detail as
+    it magnifies, from the rule's reference view of 60 degrees (`culling::field_scale`, told to
+    VisionCraft as its view distance and multiplied into what the renderer chooses itself;
+    `decisions.md`, 2026-12-06): through a 4x lens a character 300 m away wears what it wears
+    75 m away through the aimed eye, and beyond the lens's reach the cap stays. The lens frame
+    belongs to the view that looks through it alone. Checked on the GPU
+    (`crates/gamecraft-render/tests/lens_lod.rs`, pictures `lenslod-*.png`;
+    `apps/gamecraft-cli/tests/sights.rs` through the protocol). Open: the distances of plants
+    (VisionCraft's own rule) do not follow the field.
 
 **Done when:** an agent builds a world of at least 4 km from commands alone (edited terrain,
 forests, roads, a town of prefabs), saves it as a project with a mod layered over it, loads it

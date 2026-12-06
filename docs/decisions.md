@@ -6044,6 +6044,50 @@ advances the renderer's clock by rendering, a picture a frame.
   twenty hosted jobs are the free plan's: five gate jobs, twelve shards, `build` and
   `export-games`.
 
+### 2026-12-06: A view's field of view scales every distance of detail, and the eyepiece of a lens belongs to the view that looks through it
+
+Found through a magnified lens: a character 300 m away, seen through a 4x sight, was drawn at
+78 % of its height, because its worn items were culled by a draw distance in metres (a pair of
+trousers at 271 m, a head wrap at 161 m), as if the eye looked at them from 300 m, while the
+lens showed them four times as large. Built on `fix/lens-lod`.
+
+- **The distances are the reference view's, and a view's field scales them.** On 2026-11-25
+  (*Models change level per ground cell...*) the rule was made a screen-size rule at a
+  reference view of 1080 pixels and 60 degrees, and distances that follow the picture's size
+  and field were set aside, because the renderer took one distance per level per item. What
+  VisionCraft selects by is now a multiple of them, set per frame and per picture without a
+  rebuild of the scene (`Renderer::set_view_distance`), so the field of the view counts
+  (`gamecraft-render/src/culling.rs`, `field_scale`): the tangent of half the reference field
+  over the tangent of half the view's. A model covers as many pixels of the picture's height
+  at `d` metres in the view as at `d / scale` in the reference view, and changes level and
+  stops drawing there.
+- **What that comes to.** The reference view itself, a third-person camera, keeps every
+  distance: 1.0. A first-person view (70 degrees) 0.82: a model is a fifth shorter there than
+  in the reference view, and its switches are a fifth nearer. A 4x lens over the aimed eye
+  (61.6 degrees narrowed to 16.95) exactly 4.0, as its magnification is defined, so what a
+  lens shows at 300 m is what the eye shows at 75 m; a lens that declares its true field
+  scales by what that field comes to. A framing camera (40 degrees) 1.59. The size of the
+  picture in pixels still does not count: an agent's numbers do not change with the size of
+  its pictures, as before. A plan or an elevation (orthographic) keeps the reference view's
+  distances.
+- **Everywhere a distance chooses.** VisionCraft's rigid items (the view distance), the
+  skinned bodies' levels, the far levels of cells (their take-over, and the cascades they cast
+  into), and the counts of `stats.models` and `count_models`, which follow the rule on the CPU,
+  all have the field multiplied in beside the quality's share. The cap stays: an item is still
+  culled beyond its own draw distance, at `d / scale` metres; only the lens's reach moved.
+- **Clamped** to what VisionCraft takes for a view distance, 0.05 to 20: the narrowest field a
+  camera takes (5 degrees, 13.2) and the widest (150 degrees, 0.15) are inside it.
+- **Not scaled:** the distances of plants, which VisionCraft keeps by their own rule; the
+  shadow distance, which follows what the camera looks at; the terrain's detail.
+- **Why not scale by the lens alone:** the same picture is had from a camera of a narrow field
+  (`camera.fov_y_deg`, a `camera` component, a photo), and the field is the one number every
+  view has. The magnification of a lens is over the aimed eye's field, so the pair "a lens at
+  300 m, the aimed eye at 75 m" is the lens's own definition.
+- **The eyepiece belongs to the view.** `WorldRenderer::place_held` clears the lens frame of
+  the view before it places anything. Before, the frame stayed on the renderer until a
+  view looked through a lens again, so a third-person picture after a look through a scope
+  had the scope's black disc over it, in a still and in the window alike.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
