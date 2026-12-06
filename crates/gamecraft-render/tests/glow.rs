@@ -3,10 +3,11 @@
 //! the glow is seen from the front only unless it is two-sided; it casts no shadow; one item
 //! per colour, strength and sides with an instance per glow, and nothing left behind; a glow
 //! follows a walking character without a rebuild; the same world without its glows keeps
-//! every pixel of its own; and a glow with a room behind it is a plain glow with a problem line
-//! until the renderer draws rooms (the parallax that gate will measure is an ignored test
-//! beside it). The GPU tests skip without an adapter (and fail with
-//! `GAMECRAFT_REQUIRE_GPU=1`).
+//! every pixel of its own; and a glow with a room behind it is a room of its own item: one
+//! atlas per room, a window that shifts with the view where a plain pane does not, another
+//! seed another room and the same seed the same picture (`interior-draw-*.png`), and a facade
+//! of rooms at dusk, front and from 40 degrees, with what it costs. The GPU tests skip without
+//! an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`).
 
 #![allow(
     clippy::unwrap_used,
@@ -156,9 +157,14 @@ fn luma(c: [f64; 3]) -> f64 {
     (c[0] + c[1] + c[2]) / 3.0
 }
 
-/// Where a world point lands in the 480 by 360 picture of `camera`: (x, y) in pixels. The eye
-/// looks at its target with +Y up; the field of view is the vertical one.
+/// Where a world point lands in the 480 by 360 picture of `camera`: (x, y) in pixels.
 fn project(camera: &Camera, p: [f64; 3]) -> (f64, f64) {
+    project_px(camera, p, 480.0, 360.0)
+}
+
+/// Where a world point lands in the picture of `width` by `height` pixels of `camera`: (x, y)
+/// in pixels. The eye looks at its target with +Y up; the field of view is the vertical one.
+fn project_px(camera: &Camera, p: [f64; 3], width: f64, height: f64) -> (f64, f64) {
     let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross = |a: [f64; 3], b: [f64; 3]| {
@@ -175,8 +181,8 @@ fn project(camera: &Camera, p: [f64; 3]) -> (f64, f64) {
     let up = cross(right, forward);
     let d = sub(p, camera.position);
     let (x, y, z) = (dot(d, right), dot(d, up), dot(d, forward));
-    let f = 180.0 / (camera.fov_y_deg.to_radians() / 2.0).tan();
-    (240.0 + f * x / z, 180.0 - f * y / z)
+    let f = height / 2.0 / (camera.fov_y_deg.to_radians() / 2.0).tan();
+    (width / 2.0 + f * x / z, height / 2.0 - f * y / z)
 }
 
 /// The mean luma of the left and the right half of the window centred at `x` on the wall's
@@ -209,125 +215,299 @@ fn shift(front: (f64, f64), side: (f64, f64)) -> f64 {
     ((front.0 - front.1) - (side.0 - side.1)).abs()
 }
 
+/// The pane every window of these tests has: 1.2 by 1.5 m, warm white at strength 4.
+fn pane() -> Glow {
+    Glow::new([1.2, 1.5], [1.0, 0.85, 0.6], 4.0)
+}
+
 /// The dusk wall with three windows alike in colour and strength: the west one a plain pane,
-/// the middle and the east one with a room 4 m deep behind them, of two seeds. Synced; the
-/// world and its problems.
-fn wall_with_rooms(r: &mut WorldRenderer) -> (World, Vec<String>) {
+/// the middle one with a room 4 m deep of seed 2 (rose walls, a bookcase against the back
+/// wall's right), the east one one of seed 5 (pale green walls, a bookcase too, another paint
+/// and floor). Both rooms are lit and have something against the back wall: a dark room shows
+/// no lit side wall to shift, and with VisionCraft at 43cf448 a bare one is the same colour
+/// from every side (measured: seed 2's side wall from 40 degrees reads within 0.1 of 255 of
+/// itself across the window). The height field too, to sync a world of it again.
+fn wall_with_rooms() -> (World, gamecraft_world::HeightField) {
     let (mut world, hf) = yard(DUSK_H);
     add(&mut world, "Wall", [0.0, 0.0, 4.0], vec![wall()]);
-    let pane = Glow::new([1.2, 1.5], [1.0, 0.85, 0.6], 4.0);
-    window_at(&mut world, "West window", -3.5, 1.5, pane.clone());
+    window_at(&mut world, "West window", -3.5, 1.5, pane());
     window_at(
         &mut world,
         "Middle window",
         0.0,
         1.5,
-        pane.clone().interior(4.0, 2),
+        pane().interior(4.0, 2),
     );
-    window_at(&mut world, "East window", 3.5, 1.5, pane.interior(4.0, 9));
-    let problems = r.sync(&world, Some(&hf));
-    (world, problems)
+    window_at(&mut world, "East window", 3.5, 1.5, pane().interior(4.0, 5));
+    (world, hf)
 }
 
-/// The line the renderer must give about the two rooms of [`wall_with_rooms`], by the ids the
-/// world gave them.
-fn rooms_line(world: &World) -> String {
-    let named = |name: &str| {
-        let id = world.find(name).unwrap();
-        format!("{} (\"{}\")", id, name)
-    };
-    gamecraft_render::glow::room_not_drawn(&[named("Middle window"), named("East window")])
+/// The mean colour of the middle of the window centred at `x` (a square of 5 px clear of its
+/// edges) in the picture of `camera`.
+fn colour(p: &Picture, camera: &Camera, x: f64) -> [f64; 3] {
+    let (cx, cy) = project(camera, [x, 1.5, 4.25]);
+    mean_around(p, cx.round() as usize, cy.round() as usize, 5)
 }
 
-/// Two cameras on the middle window: straight on from the south, 9 m from the face, and from
-/// 40 degrees to the side, the eye 9 m from the window, east of its normal.
-fn front_and_side() -> (Camera, Camera) {
+/// Two cameras on the window centred at `x` on the wall: straight on from the south, 9 m from
+/// its face, and from 40 degrees to the side, the eye 9 m from the window, east of its normal.
+fn front_and_side(x: f64) -> (Camera, Camera) {
     let front = Camera {
-        position: [0.0, 1.5, 13.25],
-        target: [0.0, 1.5, 4.25],
+        position: [x, 1.5, 13.25],
+        target: [x, 1.5, 4.25],
         fov_y_deg: 50.0,
     };
     let a = 40f64.to_radians();
     let side = Camera {
-        position: [9.0 * a.sin(), 1.5, 4.25 + 9.0 * a.cos()],
-        target: [0.0, 1.5, 4.25],
+        position: [x + 9.0 * a.sin(), 1.5, 4.25 + 9.0 * a.cos()],
+        target: [x, 1.5, 4.25],
         fov_y_deg: 50.0,
     };
     (front, side)
 }
 
-#[test]
-fn rooms_behind_two_of_three_windows_are_plain_glows_until_the_renderer_draws_them() {
-    let Some((_gpu, mut r)) = renderer() else {
-        return;
-    };
-    let (world, problems) = wall_with_rooms(&mut r);
-    // One line for both rooms, naming them: nothing else is wrong. The rooms share the plain
-    // pane's item (the same colour and strength).
-    let line = rooms_line(&world);
-    assert_eq!(problems, vec![line.clone()], "{problems:?}");
-    assert_eq!((r.glow_items(), r.glow_instances()), (1, 3));
-    let (front, side) = front_and_side();
-    let (p, q) = (picture(&mut r, front), picture(&mut r, side));
-    assert_eq!(
-        p.problems,
-        vec![line.clone()],
-        "the line comes with every picture"
-    );
-    assert_eq!(q.problems, vec![line]);
-    save("interior-front.png", &p);
-    save("interior-side.png", &q);
-    // Straight on, the three panes glow alike (the room changes nothing today): the middle
-    // one is the plain pane's own luma, within the tone mapper's rounding.
-    let (w, m, e) = (
-        luma(mean_around(&p, 90, 180, 12)),
-        luma(mean_around(&p, 240, 180, 12)),
-        luma(mean_around(&p, 390, 180, 12)),
-    );
-    println!("front: west {w}, middle {m}, east {e}");
-    assert!((m - w).abs() < 4.0 && (e - w).abs() < 4.0, "{w} {m} {e}");
-    assert!(
-        m > 1.7 * luma(mean_around(&p, 315, 180, 8)) + 10.0,
-        "they glow"
-    );
-    // And from the side nothing shifts: each pane is flat, so its halves agree in both
-    // pictures. The ignored test below is the gate the rooms have to pass once they are drawn.
-    for (name, x) in [("west", -3.5), ("middle", 0.0), ("east", 3.5)] {
-        let s = shift(halves(&p, &front, x), halves(&q, &side, x));
-        println!("{name} window: shift {s}");
-        assert!(s < 6.0, "{name} window shifts by {s}");
-    }
+/// Puts a room 4 m deep of `seed` behind the glow of the entity `name`.
+fn reseed(world: &mut World, name: &str, seed: u64) {
+    let id = world.find(name).unwrap();
+    let glow = world.entity_mut(id).unwrap().glow_mut().unwrap();
+    glow.interior = Some(gamecraft_world::Interior::new(4.0, seed));
 }
 
 #[test]
-#[ignore = "BLOCKED 2026-12-05: the pinned VisionCraft (v0.2.6) offers no room behind a surface, so a glow with an `interior` is drawn as the plain glow (docs/decisions.md, A room behind a `glow`). Take the ignore off when the renderer draws the room: this is the picture's gate."]
+fn rooms_are_their_own_items_and_each_room_is_uploaded_once() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = wall_with_rooms();
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    // One item per key: the plain pane, and a room of another seed each; an instance per glow.
+    // One atlas per room, uploaded once.
+    assert_eq!((r.glow_items(), r.glow_instances()), (3, 3));
+    assert_eq!(r.room_uploads(), 2);
+    // A rebuild uploads nothing again.
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    assert_eq!((r.glow_items(), r.glow_instances()), (3, 3));
+    assert_eq!(r.room_uploads(), 2);
+    // Two windows of one seed and one depth share an item: two instances, no upload.
+    let mut twins = world.clone();
+    reseed(&mut twins, "East window", 2);
+    assert_eq!(r.sync(&twins, Some(&hf)), Vec::<String>::new());
+    assert_eq!((r.glow_items(), r.glow_instances()), (2, 3));
+    assert_eq!(r.room_uploads(), 2);
+    // Another depth is another item (the depth is the material's), the same atlas.
+    let mut deep = twins.clone();
+    let id = deep.find("East window").unwrap();
+    deep.entity_mut(id).unwrap().glow_mut().unwrap().interior =
+        Some(gamecraft_world::Interior::new(6.0, 2));
+    assert_eq!(r.sync(&deep, Some(&hf)), Vec::<String>::new());
+    assert_eq!((r.glow_items(), r.glow_instances()), (3, 3));
+    assert_eq!(r.room_uploads(), 2);
+    // Without its glows nothing is left behind.
+    let mut bare = world.clone();
+    for name in ["West window", "Middle window", "East window"] {
+        let id = bare.find(name).unwrap();
+        bare.entity_mut(id).unwrap().remove_component("glow");
+    }
+    assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+    assert_eq!((r.glow_items(), r.glow_instances()), (0, 0));
+}
+
+#[test]
 fn an_interior_window_shifts_with_the_view_and_a_plain_one_does_not() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
     };
-    let (_world, problems) = wall_with_rooms(&mut r);
-    assert!(problems.is_empty(), "the rooms are drawn: {problems:?}");
-    let (front, side) = front_and_side();
-    let (p, q) = (picture(&mut r, front), picture(&mut r, side));
-    assert!(p.problems.is_empty(), "{:?}", p.problems);
-    save("interior-front.png", &p);
-    save("interior-side.png", &q);
-    // From the side a room shows a side wall where the front shows its back wall: its halves
-    // differ by more between the two pictures than the plain pane's do, three times and 8 of
-    // 255 at least. (The bars are a start: set them from what the drawn rooms measure.)
-    let plain = shift(halves(&p, &front, -3.5), halves(&q, &side, -3.5));
-    for (name, x) in [("middle", 0.0), ("east", 3.5)] {
-        let s = shift(halves(&p, &front, x), halves(&q, &side, x));
-        println!("{name} window: shift {s}, the plain pane's {plain}");
-        assert!(
-            s > 3.0 * plain + 8.0,
-            "{name} room shifts by {s}, the pane by {plain}"
+    let (world, hf) = wall_with_rooms();
+    assert_eq!(
+        r.sync(&world, Some(&hf)),
+        Vec::<String>::new(),
+        "the rooms are drawn"
+    );
+    // Every window straight on and from 40 degrees, each from the same two distances, so that
+    // a window's two pictures differ by what they show and not by how far away it is.
+    let mut plain = 0.0;
+    let mut straight_on: [Option<[f64; 3]>; 2] = [None, None];
+    let mut middle: Option<(Picture, Picture)> = None;
+    for (name, x) in [("west", -3.5), ("middle", 0.0), ("east", 3.5)] {
+        let (front, side) = front_and_side(x);
+        let (p, q) = (picture(&mut r, front), picture(&mut r, side));
+        assert!(p.problems.is_empty(), "{:?}", p.problems);
+        println!(
+            "{name} window straight on: draws {}, triangles {}, instances {}",
+            p.stats.draws, p.stats.triangles, p.stats.instances
         );
+        // From the side a room shows a side wall where straight on it shows its back wall:
+        // what its two halves differ by changes between the two pictures, by more than three
+        // times the plain pane's change and 8 of 255. Straight on, a room shows what stands
+        // against its back wall: both rooms here have a bookcase, to one side of it. From 40
+        // degrees each shows its left wall, the back wall's own paint. With VisionCraft at
+        // 43cf448 that is one colour across the window (its `room_hit` kept every side wall on
+        // the far edge of its cell), so what changes is the bookcase leaving (measured: 16 and
+        // 24); with that fixed, the wall's own light gradient adds to it (28 and 38). A room
+        // with nothing against its back wall keeps halves that agree from both sides at that
+        // pin, as the pane does: there this oracle is about a furnished room.
+        let (f, s) = (halves(&p, &front, x), halves(&q, &side, x));
+        let change = shift(f, s);
+        println!("{name} window: front halves {f:?}, side halves {s:?}, shift {change}");
+        if x < 0.0 {
+            plain = change;
+        } else {
+            assert!(
+                change > 3.0 * plain + 8.0,
+                "{name} room shifts by {change}, the pane by {plain}"
+            );
+            let place = if name == "middle" { 0 } else { 1 };
+            straight_on[place] = Some(colour(&p, &front, x));
+        }
+        if name == "middle" {
+            save("interior-draw-front.png", &p);
+            save("interior-draw-side.png", &q);
+            middle = Some((p, q));
+        }
     }
-    // Another seed is another room: the two differ straight on.
-    let (m, e) = (halves(&p, &front, 0.0), halves(&p, &front, 3.5));
-    let d = ((m.0 + m.1) - (e.0 + e.1)).abs() / 2.0;
-    assert!(d > 8.0, "seeds 2 and 9 read alike: {d}");
+    // Another seed is another room: the two differ straight on, in the channel they differ
+    // most in (two lit rooms are close in brightness; their paints are not).
+    let [m, e] = straight_on.map(|c| c.expect("two rooms were drawn"));
+    let d = (0..3).map(|k| (m[k] - e[k]).abs()).fold(0.0, f64::max);
+    println!("seeds 2 and 5 straight on: {m:?} against {e:?}, {d}");
+    assert!(d > 8.0, "seeds 2 and 5 read alike: {d}");
+    // The same seed is the same picture: another seed on the middle window changes it (with
+    // no upload: seed 5's atlas was already there), and the first seed back gives the same
+    // bytes again.
+    let (front, _) = front_and_side(0.0);
+    let (p, _) = middle.expect("the middle window's pictures");
+    let mut other = world.clone();
+    reseed(&mut other, "Middle window", 5);
+    assert_eq!(r.sync(&other, Some(&hf)), Vec::<String>::new());
+    let changed_pixels = changed(&p, &picture(&mut r, front), 0);
+    println!("another seed on the middle window: {changed_pixels} pixels differ");
+    assert!(changed_pixels > 100, "the room did not change");
+    assert_eq!(r.room_uploads(), 2);
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let again = picture(&mut r, front);
+    assert_eq!(
+        again.rgba, p.rgba,
+        "the same seed is the same picture, byte for byte"
+    );
+}
+
+/// A facade at dusk: a wall 16 m wide and 7 m tall with its foot on the ground, and seven
+/// windows in each of two rows, every one with a room 4 m deep behind it of its own seed (1 to
+/// 13) but the top row's fourth, a plain pane.
+fn facade() -> (World, gamecraft_world::HeightField) {
+    let (mut world, hf) = yard(DUSK_H);
+    let shape = Component::Shape(Shape {
+        visible: true,
+        kind: ShapeKind::Box,
+        size: [16.0, 7.0, 0.5],
+        color: [0.5, 0.5, 0.5],
+        solid: true,
+    });
+    world
+        .add_entity(EntityDraft {
+            name: "Facade".into(),
+            position: [0.0, 0.0, 4.0],
+            components: vec![shape],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut seed = 1;
+    for (row, height) in [(1, 1.6), (2, 4.3)] {
+        for col in 0..7 {
+            let x = -5.4 + 1.8 * f64::from(col);
+            let name = format!("Window {row}-{col}");
+            let glow = if (row, col) == (2, 3) {
+                pane()
+            } else {
+                seed += 1;
+                pane().interior(4.0, seed - 1)
+            };
+            window_at(&mut world, &name, x, height, glow);
+        }
+    }
+    (world, hf)
+}
+
+#[test]
+fn a_facade_of_rooms_at_dusk_front_and_from_forty_degrees() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = facade();
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    // 13 rooms of 13 seeds and the plain pane: 14 items, an instance each, 13 atlases.
+    assert_eq!((r.glow_items(), r.glow_instances()), (14, 14));
+    assert_eq!(r.room_uploads(), 13);
+    let shot = |position: [f64; 3]| PictureRequest {
+        width: 960,
+        height: 540,
+        camera: Camera {
+            position,
+            target: [0.0, 3.3, 4.25],
+            fov_y_deg: 50.0,
+        },
+        time_s: 0.0,
+        exposure: None,
+        shadow_filter: None,
+    };
+    // Straight on, 11 m from the face; and from 40 degrees east, 12 m from the wall's centre.
+    let a = 40f64.to_radians();
+    let front = shot([0.0, 3.2, 15.25]);
+    let side = shot([12.0 * a.sin(), 3.2, 4.25 + 12.0 * a.cos()]);
+    let (p, q) = (r.render(&front).unwrap(), r.render(&side).unwrap());
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+    save("interior-draw-facade-front.png", &p);
+    save("interior-draw-facade-side.png", &q);
+    println!(
+        "facade front: draws {}, triangles {}, forward {}, instances {}",
+        p.stats.draws, p.stats.triangles, p.stats.forward_triangles, p.stats.instances
+    );
+    // What each window reads straight on: the plain pane is the brightest of all, and the
+    // rooms differ (lit ones and dark ones).
+    let mut plain_luma = 0.0;
+    let mut rooms = Vec::new();
+    for (row, height) in [(1, 1.6), (2, 4.3)] {
+        for col in 0..7 {
+            let x = -5.4 + 1.8 * f64::from(col);
+            let (px, py) = project_px(&front.camera, [x, height, 4.25], 960.0, 540.0);
+            let luma = luma(mean_around(&p, px.round() as usize, py.round() as usize, 6));
+            println!("window {row}-{col}: {luma}");
+            if (row, col) == (2, 3) {
+                plain_luma = luma;
+            } else {
+                rooms.push(luma);
+            }
+        }
+    }
+    assert!(
+        rooms.iter().all(|l| *l < plain_luma - 15.0),
+        "the plain pane {plain_luma} against the rooms {rooms:?}"
+    );
+    let spread =
+        rooms.iter().copied().fold(0.0, f64::max) - rooms.iter().copied().fold(f64::MAX, f64::min);
+    assert!(spread > 40.0, "the rooms read alike: {rooms:?}");
+    // The cost: the same windows as plain panes of one glow are one item; every room of
+    // another seed is one item more, and at most one draw more per pass a glow is drawn in.
+    let mut plain = world.clone();
+    let ids: Vec<_> = world.entities().map(|e| e.id).collect();
+    for id in ids {
+        if let Some(g) = plain.entity_mut(id).unwrap().glow_mut() {
+            g.interior = None;
+        }
+    }
+    assert_eq!(r.sync(&plain, Some(&hf)), Vec::<String>::new());
+    assert_eq!((r.glow_items(), r.glow_instances()), (1, 14));
+    let bare = r.render(&front).unwrap();
+    println!(
+        "plain facade: draws {}, triangles {}, forward {}, instances {}",
+        bare.stats.draws, bare.stats.triangles, bare.stats.forward_triangles, bare.stats.instances
+    );
+    let more = p.stats.draws - bare.stats.draws;
+    assert!(
+        (13..=26).contains(&more),
+        "13 rooms cost {more} draws more than one plain item"
+    );
+    assert_eq!(p.stats.triangles, bare.stats.triangles, "the same quads");
 }
 
 /// How many pixels differ by more than `tolerance` in a channel.

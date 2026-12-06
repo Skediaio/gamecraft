@@ -56,6 +56,52 @@ darkens within a radius of 0.6 m only.
   Nothing changed for a world that says nothing: the presets already drew it. More taps or the
   full resolution were not taken: they sharpen the band, they do not widen it.
 
+### 2026-12-06: A room behind a `glow` is drawn with VisionCraft's interior surface over an atlas the engine makes from the seed; there are 64 rooms
+
+The drawing half of *A room behind a `glow`* (2026-12-05), on VisionCraft's `Surface::Interior`
+(pinned, 2026-12-06, at main's commit `43cf448`, *chore(release): v0.2.7*; the tag itself is not
+pushed yet). Decisions:
+
+- **The pane's frame is the room's.** `mesh::glow_quad` gets texture coordinates that span the
+  quad once: `u` to the viewer's right seen from the front, `v` down from its top. So the
+  room's box is as wide and high as the pane and `depth_m` deep, one cell per pane, and a pane
+  that stands upright in the world has an upright room, its ceiling up and its floor down. A
+  room wider than its window (a cell of a storey's size) would need the pane's place in that
+  cell per instance, and an item's instances carry a transform each: not taken.
+- **The atlas is data, made from the seed, and there are 64 rooms.** `gamecraft-render/src/
+  interior.rs` draws the 3 by 2 atlas VisionCraft reads (the ceiling, the back wall and the
+  floor; the left and the right wall; a spare cell) from the seed with the engine's own `Rng`:
+  a paint, a wooden or a tiled floor, a white ceiling with a lamp, a skirting board and one
+  thing against the back wall (a painting, a doorway, shelves or nothing), a painting on a
+  side wall for some; each face is lit by the lamp with the square of its distance, and a dark
+  room (about a third of the seeds) has its lamp off. A texel is a share of the glow's own
+  `color` and `strength` (white is the plain pane), so no number was added to the data and a
+  world with a room is drawn as it was written. The seed names one of `ROOMS` (64) rooms by its
+  remainder: what a world can ask a renderer to upload is bounded (64 atlases of 192 by 128, 8
+  MB at most) and the picture is a function of the world, never of the order a host first drew
+  its rooms in. An upload is kept for the renderer's life: a rebuild, or a window's seed
+  changed and changed back, uploads nothing again.
+- **Known at the pin.** With VisionCraft at `43cf448` a side wall, the floor and the ceiling of
+  a room each show the far edge of its cell, flat: its `room_hit` starts every hit's depth at
+  the back wall, where its own CPU cast starts it at the pane. The atlas has each face's light
+  gradient; the fix is one line in VisionCraft's shader, with a GPU regression test there. The
+  pin moves to a release that has it; until then the gate measures what a room shows straight
+  on and loses from the side, which is not the wall's gradient.
+- **A room is of the glow's key.** Glows that share a colour, a strength, their sides, a depth
+  (as an `f32`, the renderer's) and a room are one item with an instance each: a street of
+  windows that glow alike and show one room is still one draw, and 13 rooms are 13 items. The
+  item casts no shadow, is drawn until the far plane and follows a walking entity, as before.
+- **The pane is clear glass** (roughness 0.06): VisionCraft adds its reflection of the sky, the
+  sun and the lamps over the room, as it does for `Glass`.
+- **The problem line is gone, and the oracle is the gate.** The parallax oracle the first
+  worker wrote and ignored is red on the pin alone (it sees the fallback's line) and green with
+  the adapter: an interior window's halves differ between a front view and a 40-degree view
+  where a plain pane's do not, two seeds read differently, and the same seed is the same
+  picture, byte for byte. An atlas that cannot be uploaded (the renderer's error) leaves the
+  glow a plain glow, and one line names the glows and the error (`glow::atlas_not_uploaded`).
+- **Open**: a room lights nothing but its pane (a `light` at the pane where a room should light
+  the street); the room is as wide as its window; the atlas is the engine's, not a pack's.
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse

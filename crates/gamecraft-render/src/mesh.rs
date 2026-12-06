@@ -676,18 +676,22 @@ pub fn decal_quad() -> MeshData {
 }
 
 /// A quad 1 m by 1 m centred on the origin, in the x-y plane, showing its front to -Z (an
-/// entity's front): seen by whoever the entity faces. No texture coordinates: it glows.
+/// entity's front): seen by whoever the entity faces. Its texture coordinates span the quad
+/// once, `u` to the viewer's right and `v` down from its top, so that the room behind a pane
+/// (a `glow` with an `interior`, `crate::interior`) is laid out as the pane is: one cell as
+/// wide and high as the pane, its ceiling up and its floor down.
 pub fn glow_quad() -> MeshData {
     let mut mesh = MeshData::default();
     let n = [0.0, 0.0, -1.0];
     // Counter-clockwise seen from the front (from -Z, where the entity's +x is the viewer's
-    // left): bottom-left, bottom-right, top-right, top-left.
+    // left): bottom-left, bottom-right, top-right, top-left; and so their texture coordinates.
     let a = mesh.vertex([0.5, -0.5, 0.0], n);
     let b = mesh.vertex([-0.5, -0.5, 0.0], n);
     let c = mesh.vertex([-0.5, 0.5, 0.0], n);
     let d = mesh.vertex([0.5, 0.5, 0.0], n);
     mesh.triangle(a, b, c);
     mesh.triangle(a, c, d);
+    mesh.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
     mesh
 }
 
@@ -1004,6 +1008,32 @@ pub fn character(c: &Character) -> CharacterMeshes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_glow_quad_is_textured_once_upright_seen_from_the_front() {
+        let quad = glow_quad();
+        assert_eq!(quad.triangle_count(), 2);
+        let uvs = quad
+            .uvs
+            .as_ref()
+            .expect("a glow quad has texture coordinates");
+        assert_eq!(uvs.len(), quad.positions.len());
+        for (p, uv) in quad.positions.iter().zip(uvs) {
+            let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+            // Seen from the front the entity's +x is the viewer's left: u runs from +x to -x.
+            assert!((f64::from(uv[0]) - (0.5 - x)).abs() < 1e-6, "{p:?} {uv:?}");
+            // And v runs down the quad: 0 at its top (+y).
+            assert!((f64::from(uv[1]) - (0.5 - y)).abs() < 1e-6, "{p:?} {uv:?}");
+            assert!(
+                (0.0..=1.0).contains(&f64::from(uv[0])) && (0.0..=1.0).contains(&f64::from(uv[1]))
+            );
+        }
+        // The quad's face is unchanged: the same two triangles as before, towards -Z.
+        assert_eq!(quad.indices, vec![0, 1, 2, 0, 2, 3]);
+        assert!(quad.normals.iter().all(|n| *n == [0.0, 0.0, -1.0]));
+        // The decal quad, which faces the other way, has the same layout.
+        assert_eq!(decal_quad().uvs, quad.uvs);
+    }
 
     #[test]
     fn the_wheel_is_a_unit_ring_round_the_origin_with_its_axle_along_x() {

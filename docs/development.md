@@ -202,9 +202,12 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 ## The VisionCraft dependency
 
-`visioncraft-render` and `visioncraft-flora` are git dependencies pinned to one release tag of
-VisionCraft in the root `Cargo.toml` (`tag = "v0.2.4"`; until 2026-11-29 a commit, `rev`). Only
-the crates named in rule 13 of `AGENTS.md` depend on them, and `cargo xtask layers` checks that.
+`visioncraft-render` and `visioncraft-flora` are git dependencies pinned to one commit of
+VisionCraft in the root `Cargo.toml`: a release tag (`tag = "v0.2.7"`) once a release has what
+the engine needs, and until then a commit of its main (`rev`; 2026-11-18 to 2026-11-29, and
+again since 2026-12-06 while the emissive map, the tangents and the interior surface wait for
+their tag). Only the crates named in rule 13 of `AGENTS.md` depend on them, and `cargo xtask
+layers` checks that.
 
 ### Updating VisionCraft
 
