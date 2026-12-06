@@ -37,6 +37,18 @@ const PACK_FILES: [&str; 3] = ["ammo.json", "controls.json", "ui/inventory.json"
 /// example).
 const PACK_DIRS: [&str; 3] = ["lang", "menus", "graphs"];
 
+/// The folder a dependency is looked up in: `path` relative to the folder of the pack that
+/// names it, else `packs/<id>` in the project; in both without `.` and `..`
+/// ([`super::normalized`]): the folder of a pack is what `canonicalize` answered, which on
+/// Windows is a verbatim path (`\\?\D:\...`), and the file system refuses `..` behind that
+/// prefix where on Unix it resolves it.
+fn dependency_dir(dir: &Path, project: &Path, dep_id: &str, path: Option<&str>) -> PathBuf {
+    super::normalized(&match path {
+        Some(path) => dir.join(path),
+        None => project.join("packs").join(dep_id),
+    })
+}
+
 /// One pack of a project: its id, its folder and its manifest.
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -97,9 +109,9 @@ pub fn packs(project: &Path, read_root: &Path) -> Result<Vec<Pack>, String> {
             if seen.contains(dep_id) {
                 continue;
             }
-            let wanted = match map.get("path") {
-                None | Some(Value::Null) => project.join("packs").join(dep_id),
-                Some(Value::String(path)) => dir.join(path),
+            let path = match map.get("path") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(path)) => Some(path.as_str()),
                 Some(other) => {
                     return Err(format!(
                         "`{shown}`: depends[{index}].path is {other}; it is a folder relative to \
@@ -107,6 +119,7 @@ pub fn packs(project: &Path, read_root: &Path) -> Result<Vec<Pack>, String> {
                     ));
                 }
             };
+            let wanted = dependency_dir(&dir, project, dep_id, path);
             let real = std::fs::canonicalize(&wanted).map_err(|e| {
                 format!(
                     "`{shown}`: depends[{index}] names the pack `{dep_id}` at `{}`, which is not \
@@ -493,6 +506,30 @@ mod tests {
     fn manifest_text(id: &str, depends: Value, worlds: Value) -> String {
         json!({"gamecraft_pack": 1, "id": id, "name": id, "version": "0.1.0", "depends": depends, "worlds": worlds})
             .to_string()
+    }
+
+    /// A mod names the game it changes beside it (`../skirmish/project`). The folder it is
+    /// looked up in holds no `..` then: the pack's own folder is what `canonicalize` answered,
+    /// which on Windows is a verbatim path (`\\?\D:\...`), and the file system refuses `..`
+    /// behind that prefix where on Unix it resolves it.
+    #[test]
+    fn a_dependency_s_folder_is_looked_up_without_a_parent_component() {
+        let pack = Path::new("/games/mods/night");
+        let beside = dependency_dir(pack, pack, "skirmish", Some("../skirmish/project"));
+        assert_eq!(beside, PathBuf::from("/games/mods/skirmish/project"));
+        assert!(
+            !beside
+                .components()
+                .any(|c| matches!(c, Component::ParentDir)),
+            "{beside:?}"
+        );
+        let in_packs = dependency_dir(pack, pack, "nature", None);
+        assert_eq!(in_packs, PathBuf::from("/games/mods/night/packs/nature"));
+        let dot = dependency_dir(pack, pack, "skirmish", Some("././skirmish"));
+        assert_eq!(dot, PathBuf::from("/games/mods/night/skirmish"));
+        // Above the root a `..` is the root.
+        let root = dependency_dir(Path::new("/"), Path::new("/"), "x", Some("../../x"));
+        assert_eq!(root, PathBuf::from("/x"));
     }
 
     #[test]
