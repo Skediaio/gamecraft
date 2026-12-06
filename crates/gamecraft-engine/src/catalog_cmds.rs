@@ -1875,7 +1875,7 @@ const KINDS: &[Kind] = &[
                   inventory.move and inventory.get work with items.",
         fields: ITEM_FIELDS,
         minimal: || json!({"type": "item"}),
-        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "pickup_prompt": "Take", "hold": {"draw_s": 1.2, "holster_s": 1.0}}),
+        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "pickup_prompt": "Take", "hold": {"draw_s": 1.2, "holster_s": 1.0}, "starts_folded": true}),
     },
     Kind {
         kind: "magazine",
