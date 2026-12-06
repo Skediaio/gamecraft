@@ -68,6 +68,10 @@ thread_local! {
     static WORLD_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static BUNDLE_FONTS: std::cell::RefCell<Option<(String, Option<String>)>> =
         const { std::cell::RefCell::new(None) };
+    /// The manifest of the bundled game's sounds, as its marker names it (`pack.json` beside
+    /// the page), when its packs name any.
+    static BUNDLE_SOUNDS: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The fonts of the bundled game's interface, as its marker names them ([`load_world`]).
@@ -359,12 +363,15 @@ pub async fn load_music(world: &World) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// The samples of `?sounds=<url of a pack.json>`: the manifest's `sounds` and every file it
-/// names, fetched from beside that manifest (a pack's `assets/`). A file that cannot be
-/// fetched is told on the console and left out: the window's own sample sounds in its place.
-/// `None` without `?sounds=`, or when the manifest cannot be read (told on the console).
+/// The samples of `?sounds=<url of a pack.json>`, else of the bundled game's manifest (the
+/// `sounds` of its marker: the `sounds` of every pack of its project, layered, which the
+/// export wrote beside the world file): the manifest's `sounds` and every file it names,
+/// fetched from beside that manifest (a pack's `assets/`, or the export's). A file that cannot
+/// be fetched is told on the console and left out: the window's own sample sounds in its
+/// place. `None` when nothing names a manifest or when it cannot be read (told on the
+/// console).
 pub async fn load_sounds() -> Option<(gamecraft_project::Sounds, Vec<(String, Vec<u8>)>)> {
-    let url = query("sounds")?;
+    let url = query("sounds").or_else(|| BUNDLE_SOUNDS.with_borrow(Clone::clone))?;
     let text = match fetch_text(&url).await {
         Ok(text) => text,
         Err(why) => {
@@ -407,7 +414,8 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
             Some(bundled) => {
                 WORLD_URL.with_borrow_mut(|kept| *kept = Some(bundled.file.clone()));
                 BUNDLE_FONTS.with_borrow_mut(|kept| *kept = bundled.game.fonts());
-                BUNDLE_FONTS.with_borrow_mut(|kept| *kept = bundled.game.fonts());
+                BUNDLE_SOUNDS
+                    .with_borrow_mut(|kept| *kept = bundled.game.sounds().map(str::to_owned));
                 let text = fetch_text(&bundled.file).await?;
                 let world = World::from_json(&text)
                     .map_err(|e| format!("the world {} is not a valid world: {e}", bundled.file))?;

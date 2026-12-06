@@ -402,7 +402,8 @@ fn file_specs() -> Vec<CommandSpec> {
             ],
             "{path, name, entities, terrain, cache, pack, heightmap}: terrain is whether the world \
              has one; pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
-             | \"above\" | \"beside\", assets}; heightmap is null, or {tiles, error} when the \
+             | \"above\" | \"beside\", assets, sounds (null, or what the packs' sounds hold: events, \
+             ambience, blast, crack, step, impact, files, packs)}; heightmap is null, or {tiles, error} when the \
              terrain is a heightmap: the tiles handed over, and null or the sentence naming the \
              missing or bad tile",
             json!({"path": "valley.gamecraft"}),
@@ -2063,8 +2064,11 @@ impl Host {
                 world.set_model_holds(crate::assets::held(&catalog));
                 world.set_model_nodes(crate::assets::nodes(&catalog));
                 let dir_text = dir.display().to_string();
+                // What the pack chain's `sounds` hold, layered (a project's `project.info`
+                // says the same of its sounds): what a bundle's check compares.
                 let mut described = json!({
                     "path": dir_text, "id": root, "packs": packs, "found": found, "assets": count,
+                    "sounds": if sounds.is_empty() { Value::Null } else { sounds.info() },
                 });
                 if !warnings.is_empty()
                     && let Some(object) = described.as_object_mut()

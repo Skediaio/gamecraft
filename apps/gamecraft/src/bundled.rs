@@ -6,12 +6,15 @@
 //! ([`PAGE_META`]).
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
-//! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?, "fonts"?}`.
-//! `project` is a project folder, relative to the marker, opened with the world `world` names
-//! (else its first); `file` is a `.gamecraft` world file beside the marker, with its
-//! `assets/` folder, which is what the page in a browser opens. Exactly one of the two.
+//! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?, "fonts"?,
+//! "sounds"?}`. `project` is a project folder, relative to the marker, opened with the world
+//! `world` names (else its first); `file` is a `.gamecraft` world file beside the marker, with
+//! its `assets/` folder, which is what the page in a browser opens. Exactly one of the two.
 //! `fonts` ([`Fonts`]) names the interface's fonts beside the file (`assets/fonts/`), for a
-//! bundle whose pack gives its screens a font (`docs/design/ui.md`, *Fonts*).
+//! bundle whose pack gives its screens a font (`docs/design/ui.md`, *Fonts*). `sounds` names
+//! the manifest an export wrote beside the file (`pack.json`: the `sounds` of every pack of
+//! the project, layered), which the page reads the world's sounds from as from a pack; left
+//! out when nothing names a sound.
 
 use gamecraft_world::format::Format;
 use serde_json::{Map, Value};
@@ -55,6 +58,10 @@ pub struct Game {
     /// The fonts of the game's interface, beside a world file's `assets/` folder; `None`
     /// when its pack gives none (the engine's fonts) or the bundle is a project.
     pub fonts: Option<Fonts>,
+    /// The manifest of the sounds beside a world file's `assets/` folder (`pack.json`, as an
+    /// export writes it: the `sounds` of every pack of the project, layered), for the page in
+    /// a browser; `None` when the packs name no sound or the bundle is a project.
+    pub sounds: Option<String>,
 }
 
 /// The fonts of a bundled game's interface, as its marker names them: the body's and the
@@ -99,7 +106,7 @@ impl Game {
         let unknown = |key: &str| -> String {
             format!(
                 "{file}: unknown key `{key}`; a game bundle holds gamecraft_game, name, project \
-                 or file, world and engine (GameCraft {})",
+                 or file, world, engine, fonts and sounds (GameCraft {})",
                 gamecraft_world::format::ENGINE_VERSION
             )
         };
@@ -111,11 +118,19 @@ impl Game {
             file: text_field(map, file, "file", false)?,
             engine: text_field(map, file, "engine", false)?,
             fonts: fonts_field(map, file)?,
+            sounds: text_field(map, file, "sounds", false)?,
         };
         for key in map.keys() {
             if !matches!(
                 key.as_str(),
-                "gamecraft_game" | "name" | "project" | "world" | "file" | "engine" | "fonts"
+                "gamecraft_game"
+                    | "name"
+                    | "project"
+                    | "world"
+                    | "file"
+                    | "engine"
+                    | "fonts"
+                    | "sounds"
             ) {
                 return Err(unknown(key));
             }
@@ -163,12 +178,32 @@ impl Game {
                 "{file}: `fonts` goes with a `file`, whose assets/ folder holds them"
             ));
         }
+        if let Some(manifest) = &game.sounds {
+            plain_path(manifest, file, "sounds")?;
+            if !manifest.ends_with(".json") {
+                return Err(format!(
+                    "{file}: `sounds` {manifest:?} is not a manifest; it ends in .json, as \
+                     the pack.json an export writes beside the world file"
+                ));
+            }
+            if game.file.is_none() {
+                return Err(format!(
+                    "{file}: `sounds` goes with a `file`, beside which the manifest lies"
+                ));
+            }
+        }
         Ok(game)
     }
 
     /// The fonts of the game's interface, as its marker names them.
     pub fn fonts(&self) -> Option<(String, Option<String>)> {
         self.fonts.as_ref().map(Fonts::paths)
+    }
+
+    /// The manifest of the world's sounds beside the file, as its marker names it: relative
+    /// to the marker's folder (`pack.json`).
+    pub fn sounds(&self) -> Option<&str> {
+        self.sounds.as_deref()
     }
 
     /// The marker's document, as xtask writes it: the version key first.
@@ -190,6 +225,9 @@ impl Game {
         }
         if let Some(fonts) = &self.fonts {
             map.insert("fonts".into(), fonts.to_value());
+        }
+        if let Some(sounds) = &self.sounds {
+            map.insert("sounds".into(), Value::from(sounds.clone()));
         }
         Value::Object(map)
     }
@@ -374,6 +412,7 @@ pub fn page_marker() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
     /// A marker as xtask writes it: one key by line, the version first.
@@ -407,6 +446,7 @@ mod tests {
                 file: None,
                 engine: Some("0.1.0".into()),
                 fonts: None,
+                sounds: None,
             }
         );
         let game = Game::parse(FILE, "game.gamecraft.json").unwrap();
@@ -489,6 +529,59 @@ mod tests {
             let e = Game::parse(text, "m").expect_err(text);
             assert!(e.starts_with("m"), "{text}: {e}");
             assert!(e.contains(said), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_marker_names_the_sounds_beside_its_world_file_or_leaves_them_out() {
+        let quiet = Game::parse(
+            r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft"}"#,
+            "game.gamecraft.json",
+        )
+        .unwrap();
+        assert_eq!(quiet.sounds(), None);
+        assert!(
+            !quiet.to_value().as_object().unwrap().contains_key("sounds"),
+            "left out, not null"
+        );
+        // The manifest an export wrote beside the file: named for the page, and written
+        // back as it was read.
+        let loud = Game::parse(
+            r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "sounds": "pack.json"}"#,
+            "game.gamecraft.json",
+        )
+        .unwrap();
+        assert_eq!(loud.sounds(), Some("pack.json"));
+        let written = loud.to_value();
+        assert_eq!(written["sounds"], "pack.json");
+        assert_eq!(
+            Game::parse(&written.to_string(), "game.gamecraft.json").unwrap(),
+            loud
+        );
+        for (bad, said) in [
+            (
+                r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "sounds": "s.txt"}"#,
+                "it ends in .json",
+            ),
+            (
+                r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "sounds": "/p.json"}"#,
+                "not a plain relative path",
+            ),
+            (
+                r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "sounds": 3}"#,
+                "it is text, or left out",
+            ),
+            (
+                r#"{"gamecraft_game": 1, "name": "G", "project": "game", "sounds": "p.json"}"#,
+                "`sounds` goes with a `file`",
+            ),
+            (
+                r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "voice": 1}"#,
+                "fonts and sounds",
+            ),
+        ] {
+            let e = Game::parse(bad, "game.gamecraft.json").unwrap_err();
+            assert!(e.contains(said), "{bad}: {e}");
         }
     }
 

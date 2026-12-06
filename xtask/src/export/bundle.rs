@@ -140,8 +140,11 @@ pub fn marker_of_project(game: &Game, project: &str, world: &str) -> String {
 }
 
 /// The marker of a bundle that opens a world file (a web export). The fonts of the game's
-/// interface are named too ([`Game::fonts`]): the page fetches them beside the file.
-pub fn marker_of_file(game: &Game, file: &str) -> String {
+/// interface are named too ([`Game::fonts`]): the page fetches them beside the file; and
+/// `sounds`, the manifest the export wrote beside the file when the project's packs name any
+/// sound (`project.export`'s `sounds.manifest`: the `sounds` of every pack, layered), which
+/// the page reads the world's sounds from as from a pack.
+pub fn marker_of_file(game: &Game, file: &str, sounds: Option<&str>) -> String {
     let fonts = match &game.fonts {
         Some((body, Some(title))) => format!(
             ",\n  \"fonts\": {{\n    \"body\": {},\n    \"title\": {}\n  }}",
@@ -151,8 +154,11 @@ pub fn marker_of_file(game: &Game, file: &str) -> String {
         Some((body, None)) => format!(",\n  \"fonts\": {{\n    \"body\": {}\n  }}", quoted(body)),
         None => String::new(),
     };
+    let sounds = sounds
+        .map(|manifest| format!(",\n  \"sounds\": {}", quoted(manifest)))
+        .unwrap_or_default();
     format!(
-        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}\n}}\n",
+        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}\n}}\n",
         quoted(&game.name),
         quoted(file),
         quoted(env!("CARGO_PKG_VERSION"))
@@ -385,14 +391,20 @@ mod tests {
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["gamecraft_game"], 1);
         assert_eq!(value["project"], "game/skirmish-night");
-        let marker = marker_of_file(&game, "village.gamecraft");
+        let marker = marker_of_file(&game, "village.gamecraft", None);
         assert!(
             marker.contains("\"file\": \"village.gamecraft\""),
             "{marker}"
         );
         assert!(!marker.contains("project"), "{marker}");
         assert!(!marker.contains("fonts"), "{marker}");
+        assert!(!marker.contains("sounds"), "{marker}");
         assert_eq!(world_file("village"), "village.gamecraft");
+        // The sounds of a project whose packs name any: the manifest beside the file.
+        let marker = marker_of_file(&game, "village.gamecraft", Some("pack.json"));
+        let value: Value = serde_json::from_str(&marker).unwrap();
+        assert_eq!(value["sounds"], "pack.json");
+        assert_eq!(value["gamecraft_game"], 1);
     }
 
     #[test]
@@ -410,7 +422,7 @@ mod tests {
                 Some("fonts/round-bold.ttf".to_string())
             ))
         );
-        let marker = marker_of_file(&game, "village.gamecraft");
+        let marker = marker_of_file(&game, "village.gamecraft", None);
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["fonts"]["body"], "fonts/round.ttf");
         assert_eq!(value["fonts"]["title"], "fonts/round-bold.ttf");
@@ -419,7 +431,7 @@ mod tests {
             serde_json::from_str(r#"{"id": "g", "fonts": {"body": "fonts/round.ttf"}}"#).unwrap();
         let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
         assert_eq!(game.fonts, Some(("fonts/round.ttf".to_string(), None)));
-        let marker = marker_of_file(&game, "village.gamecraft");
+        let marker = marker_of_file(&game, "village.gamecraft", None);
         assert!(
             marker.contains("\"body\": \"fonts/round.ttf\"\n  }"),
             "{marker}"
