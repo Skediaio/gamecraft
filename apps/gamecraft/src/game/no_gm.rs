@@ -8,7 +8,7 @@ use gamecraft_automation::Host;
 use gamecraft_engine::controls::Input;
 use gamecraft_math::DVec3;
 use gamecraft_render::{Camera, Tracer};
-use gamecraft_world::{EntityId, World};
+use gamecraft_world::{CameraLook, EntityId, World};
 
 /// The mode the game does not have.
 pub struct Mode;
@@ -95,9 +95,13 @@ impl Game {
         self.map_text(text);
     }
 
-    /// The pointer is the map screen's while it is open; never the mode's.
+    /// The pointer is the map screen's while it is open, or nobody's to turn a view with: a
+    /// camera that takes no look leaves it free ([`Game::camera_look`]).
     pub fn pointer_is_free(&self) -> bool {
-        self.map_open() || self.inventory_open() || self.menu_open()
+        self.map_open()
+            || self.inventory_open()
+            || self.menu_open()
+            || self.camera_look() == CameraLook::None
     }
 
     /// While the map screen drags something; never the mode's.
