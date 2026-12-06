@@ -49,6 +49,7 @@ mod protocol;
 mod reimport;
 mod render;
 mod sounds;
+mod sprites;
 mod terrain;
 mod terrain_bake;
 mod world_file_pack;

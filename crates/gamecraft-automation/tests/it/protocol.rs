@@ -345,6 +345,36 @@ fn every_listed_example_runs() {
                 json!({"name": "Section", "members": ["Scout"]}),
             );
         }
+        // The sheet and tile map commands' examples name the sheet `town` and the entity
+        // `Ground` (as the engine's tests/examples.rs gives them), which the example world has
+        // not (giving it either would change its hash): the session gets them first.
+        // `sheet.add`'s own example adds a sheet called `town`.
+        let needs_map = id.starts_with("tilemap.") || id == "query.tile";
+        if needs_map || (id.starts_with("sheet.") && id != "sheet.add") {
+            use gamecraft_world::{Component, EntityDraft, Sheet, TileMap, TilePlane};
+            let mut world = fresh.session().document().clone();
+            world
+                .sheets
+                .insert("town".into(), Sheet::new("sprites/town.png", [4, 2]));
+            if needs_map {
+                let tiles: Vec<i32> = (0..256).map(|i| if i < 16 { 3 } else { -1 }).collect();
+                world
+                    .add_entity(EntityDraft {
+                        name: "Ground".into(),
+                        position: [0.0, 0.0, 0.0],
+                        components: vec![Component::TileMap(TileMap::new(
+                            "town",
+                            TilePlane::Ground,
+                            [16, 16],
+                            [1.0, 1.0],
+                            tiles,
+                        ))],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+            }
+            fresh.session_mut().replace_document(world);
+        }
         // The audio.bus.remove example names a bus the example world has not (adding one would
         // change its hash): the session gets one first.
         if id == "audio.bus.remove" {
