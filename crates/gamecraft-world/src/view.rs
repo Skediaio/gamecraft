@@ -1,9 +1,11 @@
 //! How a world is seen when it is played in a window ([`View`]): the view a window starts in,
 //! whether the third person may be chosen, whether the first person draws a crosshair, how
-//! wide the player's camera sees, and whether the game master's mode may be entered. A game
-//! rule of the document, like the environment: a realism-first game starts in the first person
-//! and forbids the third, a sandbox turns the game master on, and a mod changes it with the
-//! keys of its `world.json`.
+//! wide the player's camera sees, whether the game master's mode may be entered, and whether
+//! the game is played in turns (the simulation steps for a changed input record, never by the
+//! clock; `docs/design/turns.md`). A game rule of the document, like the environment: a
+//! realism-first game starts in the first person and forbids the third, a sandbox turns the
+//! game master on, a board game steps on its input, and a mod changes it with the keys of its
+//! `world.json`.
 //!
 //! The world may also supply a camera recipe for the window and pictures.
 //! Pictures with an explicit position and target use the request's field of view.
@@ -16,7 +18,7 @@ use serde_json::Value;
 use std::fmt;
 
 /// The fields of a `view` object, as a file spells them.
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "start",
     "third_person",
     "crosshair",
@@ -24,10 +26,11 @@ const KEYS: [&str; 7] = [
     "hud_profiles",
     "fov_y_deg",
     "camera",
+    "turn_based",
 ];
 /// What a wrong `view` object is told the keys are.
-const KEY_NAMES: &str =
-    "`start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg` and `camera`";
+const KEY_NAMES: &str = "`start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, \
+`fov_y_deg`, `camera` and `turn_based`";
 /// Longest excerpt of a wrong value quoted in an error, in characters.
 const MAX_EXCERPT_CHARS: usize = 40;
 
@@ -139,6 +142,14 @@ pub struct View {
     /// Camera recipe for the world. The usual player camera and framing apply when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<WorldCamera>,
+    /// Whether the game is played in turns (since 2026-12-06; `docs/design/turns.md`). While
+    /// playing, the simulation advances a tick only for an input record that changed (a move),
+    /// never by the clock: a window steps when the player's input changes, `sim.step` gives
+    /// one tick at the most and only for a changed record, and the session remembers each
+    /// turn for `sim.undo`. Default false: a world that says nothing about it steps 60 ticks a
+    /// second, as every world did before.
+    #[serde(skip_serializing_if = "is_false")]
+    pub turn_based: bool,
 }
 
 /// Most profiles `view.hud_profiles` lists.
@@ -163,7 +174,8 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// Whether `value` is `false`, the default of the game master switch, which no file writes.
+/// Whether `value` is `false`, the default of the game master switch and of turn-based play,
+/// which no file writes.
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -184,6 +196,7 @@ impl Default for View {
             hud_profiles: Vec::new(),
             fov_y_deg: VIEW_FOV_DEFAULT_DEG,
             camera: None,
+            turn_based: false,
         }
     }
 }
@@ -218,8 +231,8 @@ impl View {
     }
 
     /// The view of a `view` object as a file or a command gives it: an object whose keys are
-    /// `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg` and `camera`,
-    /// each left out being the default. A key that is
+    /// `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg`,
+    /// `camera` and `turn_based`, each left out being the default. A key that is
     /// `null` counts as left out too: that is how a project's `world.json` removes a key a pack
     /// it is layered over set (a JSON merge patch). The rule of [`View::validate`] is not
     /// checked here. The error names the field and what is allowed.
@@ -280,6 +293,7 @@ impl View {
             ("third_person", &mut view.third_person),
             ("crosshair", &mut view.crosshair),
             ("game_master", &mut view.game_master),
+            ("turn_based", &mut view.turn_based),
         ] {
             if let Some(value) = given(key) {
                 *slot = value.as_bool().ok_or_else(|| {

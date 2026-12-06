@@ -1,5 +1,6 @@
 //! How the world is seen when it is played in a window: `view.set`. The rule itself is the
-//! world's ([`gamecraft_world::View`]). The game
+//! world's ([`gamecraft_world::View`]); its `turn_based` says the game is played in turns
+//! (`docs/design/turns.md`). The game
 //! master's switch of the rule turns an extension on (`gamecraft-gm`); the commands that mode
 //! sends are the existing `gm.*` ones.
 
@@ -22,8 +23,8 @@ fn view_set_spec() -> CommandSpec {
         "Set View",
         "Sets how the world is seen when it is played in a window: the view the window starts \
          in, whether the third person may be chosen, whether the first person draws a crosshair, \
-         how wide the player's camera sees and whether the window has the game master's mode; \
-         only the fields given change. A world that forbids the third person starts in the first \
+         how wide the player's camera sees, whether the window has the game master's mode and
+         whether the game is played in turns; only the fields given change. A world that forbids the third person starts in the first \
          person. The world camera recipe is managed by camera.set and camera.clear.",
         vec![
             param(
@@ -74,8 +75,20 @@ fn view_set_spec() -> CommandSpec {
                  them all. A server that forces realism lists one. The choice itself is the \
                  window's (`hud.set`), outside the document and the hash.",
             ),
+            param(
+                "turn_based",
+                T::Boolean,
+                "Whether the game is played in turns (docs/design/turns.md). While playing, \
+                 the simulation then advances a tick only for an input record that changed (a \
+                 move) and never by the clock: a window steps when the player's input changes, \
+                 sim.step gives one tick at the most and only for a changed record, and the last \
+                 turns are kept for sim.undo. Default false: the simulation steps 60 ticks a \
+                 second. A mod may turn it on with `view.set {turn_based: true}`, in a \
+                 `world.json` as here.",
+            ),
         ],
-        "{view: {start, third_person, crosshair, game_master, hud_profiles?, fov_y_deg?, camera?}}",
+        "{view: {start, third_person, crosshair, game_master, hud_profiles?, fov_y_deg?, camera?, \
+turn_based?}}",
         json!({"start": "first_person", "third_person": false, "fov_y_deg": 75}),
     )
 }
@@ -100,6 +113,9 @@ fn view_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(on) = p.bool("game_master")? {
         view.game_master = on;
+    }
+    if let Some(on) = p.bool("turn_based")? {
+        view.turn_based = on;
     }
     if let Some(value) = p.value("hud_profiles") {
         let patch = json!({ "hud_profiles": value });
@@ -137,6 +153,12 @@ pub(crate) fn view_json(view: &View) -> Value {
         && let Some(map) = out.as_object_mut()
     {
         map.insert("camera".into(), json!(camera));
+    }
+    // Turn-based play too: said only where a world asks for it.
+    if view.turn_based
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("turn_based".into(), json!(true));
     }
     out
 }

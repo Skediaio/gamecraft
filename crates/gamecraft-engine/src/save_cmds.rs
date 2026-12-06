@@ -208,12 +208,31 @@ fn validate_history(
             )));
         }
         if entry.command == "sim.step" {
+            let before = tick;
             tick += u64::from(crate::play_cmds::step_ticks(Params::new(params)).map_err(invalid)?);
+            // In a world that steps on its input a step may give no tick, when no input
+            // record changed: it ends where it began (`docs/design/turns.md`).
+            if entry.end_tick == Some(before) && session.current_world().view.turn_based {
+                tick = before;
+            }
             if tick > end_tick || entry.end_tick != Some(tick) {
                 return Err(invalid(format!(
                     "journal entry {index} has the wrong ending tick"
                 )));
             }
+        }
+        // An undo takes a turn-based world back exactly the turns it names
+        // (`docs/design/turns.md`): the ticks it steps back are the ones it gave back.
+        if entry.command == "sim.undo" {
+            let turns = Params::new(params)
+                .u64("turns")
+                .map_err(invalid)?
+                .unwrap_or(1);
+            tick = tick.checked_sub(turns).ok_or_else(|| {
+                invalid(format!(
+                    "journal entry {index} undoes {turns} turns the run never stepped"
+                ))
+            })?;
         }
     }
     if tick != end_tick {

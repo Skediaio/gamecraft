@@ -112,5 +112,5 @@ pub use inspect_cmds::MAX_INSPECT_LIMIT;
 pub use locale_cmds::Texts;
 pub use marks::{CALIBRE_RANGE_MM, DEFAULT_CALIBRE_MM, ImpactMark, MARKS_MAX, MarkRing};
 pub use parts_cmds::{LooseState, PartState, PartsState, parts_state};
-pub use session::{Session, UNDO_LIMIT};
+pub use session::{Session, TURN_HISTORY_LIMIT, UNDO_LIMIT};
 pub use spec::{CommandSpec, ParamSpec, ParamType, Scope, param, spec};

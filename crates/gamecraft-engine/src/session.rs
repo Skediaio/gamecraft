@@ -31,6 +31,10 @@ use std::sync::Arc;
 /// Most undo steps kept.
 pub const UNDO_LIMIT: usize = 100;
 
+/// Most turns a turn-based world keeps for `sim.undo` (`docs/design/turns.md`): the
+/// simulation as it stood before each of its last ticks, the oldest dropped first.
+pub const TURN_HISTORY_LIMIT: usize = 256;
+
 /// A clock, in milliseconds: what a host hands the session ([`Session::set_clock`]) to time
 /// what it derives. The engine has no clock of its own (AGENTS.md rule 9: nothing below L4
 /// reads one), so an answer's `ms` is null until a host gives one.
@@ -333,6 +337,12 @@ pub struct Session {
     /// What the scenario keeps while playing: messages, trigger errors, variables changed
     /// since the last step.
     play: PlayLog,
+    /// The turns of a turn-based world ([`crate::play_cmds`], `docs/design/turns.md`): the
+    /// simulation as it stood before each of its last ticks, oldest first, at most
+    /// [`TURN_HISTORY_LIMIT`]; what `sim.undo` gives back. Empty while editing and in a world
+    /// that steps by the clock. Shared with the copies a transaction keeps of the session
+    /// ([`Session::transaction`]), copied only when one of them changes it.
+    turns: Arc<VecDeque<Sim>>,
     /// The journal of the current simulation, or of the last one until the next `sim.start`.
     journal: Option<Journal>,
     /// Whether the journal records the state hash after each entry (default). Off, an entry
@@ -426,6 +436,7 @@ impl Session {
             in_transaction: false,
             cleared_in_transaction: false,
             play: PlayLog::default(),
+            turns: Arc::default(),
             journal: None,
             journal_hashes: true,
             journal_stash: None,
@@ -915,6 +926,7 @@ impl Session {
     pub(crate) fn start_live(&mut self, sim: Sim, world: World) {
         self.live = Some(sim);
         self.play = PlayLog::default();
+        self.turns = Arc::default();
         self.view_revision += 1;
         let journal = Some(Journal::new(world));
         let old = std::mem::replace(&mut self.journal, journal);
@@ -926,6 +938,8 @@ impl Session {
     pub(crate) fn resume_live(&mut self, mut restored: Session, journal: Journal) {
         self.live = restored.live.take();
         self.play = restored.play;
+        // The turns the replay rebuilt are the run's: what it can undo after the load.
+        self.turns = restored.turns;
         self.resume_revision = self.resume_revision.saturating_add(1);
         self.view_revision = self.view_revision.saturating_add(1);
         // The navigation slot of the replay stays: it is what the uninterrupted play has at
@@ -968,7 +982,49 @@ impl Session {
             }
         }
         self.play = PlayLog::default();
+        self.turns = Arc::default();
         sim
+    }
+
+    /// How many turns `sim.undo` can take the running simulation back, 0 while editing or in
+    /// a world that steps by the clock (`docs/design/turns.md`).
+    pub fn turns_kept(&self) -> usize {
+        self.turns.len()
+    }
+
+    /// Keeps `before`, the simulation as it stood before a tick of a turn-based world, as
+    /// its newest turn; over [`TURN_HISTORY_LIMIT`] the oldest goes.
+    pub(crate) fn keep_turn(&mut self, before: Sim) {
+        let turns = Arc::make_mut(&mut self.turns);
+        while turns.len() >= TURN_HISTORY_LIMIT {
+            turns.pop_front();
+        }
+        turns.push_back(before);
+    }
+
+    /// The simulation as it stood before its last `turns` ticks (the state `sim.undo`
+    /// gives back), and the history without those turns ([`Self::keep_turn`]). `None` when
+    /// `turns` is 0 or more than are kept.
+    pub(crate) fn take_turns(&mut self, turns: usize) -> Option<Sim> {
+        if turns == 0 || turns > self.turns.len() {
+            return None;
+        }
+        // The kept states are oldest first: the one before the last `turns` ticks is the
+        // first of the tail, and the tail is what the undo drops.
+        let kept = Arc::make_mut(&mut self.turns);
+        kept.split_off(kept.len() - turns).into_iter().next()
+    }
+
+    /// Makes `sim`, the simulation of an earlier turn ([`Self::take_turns`]), the running
+    /// one, as a load does: what a host derived from the later ticks is made again, and the
+    /// navigation mesh is told that the world is not the one it planned for. The simulation,
+    /// to read.
+    pub(crate) fn restore_turn(&mut self, sim: Sim) -> Option<&Sim> {
+        self.live = Some(sim);
+        self.resume_revision = self.resume_revision.saturating_add(1);
+        self.view_revision = self.view_revision.saturating_add(1);
+        self.nav_stale();
+        self.live.as_ref()
     }
 
     /// Puts back a running simulation saved before (a trigger that failed). Nothing happens
@@ -1393,6 +1449,7 @@ impl Session {
         let live = self.live.clone();
         let heights = self.heights.clone();
         let play = self.play.clone();
+        let turns = Arc::clone(&self.turns);
         let debug = self.debug.get_mut().clone();
         let mixer = self.mixer.borrow().clone();
         let mark = self.journal_mark();
@@ -1421,6 +1478,7 @@ impl Session {
                 self.live = live;
                 self.heights = heights;
                 self.play = play;
+                self.turns = turns;
                 *self.debug.get_mut() = debug;
                 *self.mixer.get_mut() = mixer;
                 // A `sim.start` or `sim.load` inside the run put the journal there was

@@ -2408,7 +2408,14 @@ impl Game {
         }
         self.send_input();
         self.place_ear();
-        let ticks = self.step.advance(frame_s);
+        // A world that steps on its input does not step by the clock (`docs/design/turns.md`):
+        // the session gives a tick when the player's input record changed and none otherwise,
+        // so it is asked once a frame, and the rules of what a menu changed still run.
+        let turns = self
+            .session()
+            .live()
+            .is_some_and(|sim| sim.world().view.turn_based);
+        let ticks = if turns { 1 } else { self.step.advance(frame_s) };
         let mut ran = 0;
         for _ in 0..ticks {
             // `hash: false`: the answer's hash would walk every entity that has health, and
