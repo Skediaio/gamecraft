@@ -448,11 +448,22 @@ fn file_specs() -> Vec<CommandSpec> {
             "{path, bytes, entries, final: {tick, hash}}",
             json!({"path": "session.journal.json"}),
         ),
+        host_spec(
+            "sim.saves",
+            "List Saves",
+            "The saved games of this host's slots, newest first: what sim.save with a slot \
+             wrote, as a menu's saves item lists them to pick from. A file of a slot that is \
+             no checkpoint is left out. A host that keeps no saves by slot (no store and no \
+             write root) refuses it, saying so. The document does not change.",
+            vec![],
+            "{saves: [{slot, tick, time_s, hash, saved_at}]}",
+            json!({}),
+        ),
     ]
 }
 
-/// Native hosts add file options to the inline checkpoint commands.
-#[cfg(not(target_arch = "wasm32"))]
+/// The inline checkpoint commands as a host takes them: a save or a load by slot
+/// (`docs/design/save.md`, `crate::saves`), and on a native host by file too.
 fn checkpoint_file_spec(spec: &CommandSpec) -> Option<CommandSpec> {
     let save = match spec.name.as_str() {
         "sim.save" => true,
@@ -460,31 +471,62 @@ fn checkpoint_file_spec(spec: &CommandSpec) -> Option<CommandSpec> {
         _ => return None,
     };
     let mut spec = spec.clone();
-    if save {
-        spec.summary
-            .push_str(" A native host can also write the JSON to a file.");
-        spec.result
-            .push_str(" or with path {path, bytes, tick, hash}");
-        spec.params.push(param(
-            "path",
+    let slot = if save {
+        param(
+            "slot",
             T::String,
-            "A .json file inside the write root.",
-        ));
-        spec.params.push(
-            param("overwrite", T::Boolean, "Replace an existing save at path.")
-                .default(json!(false)),
+            "A slot of this host's saves (a plain name, like \"1\"): the checkpoint is kept \
+             there, replacing what the slot held. A host keeps them where it was given a store \
+             (the window: the user's saves folder of the game), else a native host under the \
+             write root (saves/).",
+        )
+    } else {
+        param(
+            "slot",
+            T::String,
+            "A slot of this host's saves, instead of save: the checkpoint kept there is \
+             loaded. An empty slot is refused, naming the slots that hold one.",
+        )
+    };
+    spec.params.push(slot);
+    if save {
+        spec.summary.push_str(
+            " With a slot it is kept among this host's saves, for a menu's Load to pick \
+             from (design/save.md).",
         );
+        spec.result
+            .push_str(" or with path {path, bytes, tick, hash} or with slot {slot, tick, hash}");
     } else {
         spec.summary
-            .push_str(" A native host accepts a file path in place of the inline save.");
+            .push_str(" Or by slot, among this host's saves.");
+        spec.result.push_str(" The answer is the same by slot.");
         if let Some(inline) = spec.params.iter_mut().find(|p| p.name == "save") {
             inline.required = false;
         }
-        spec.params.push(param(
-            "path",
-            T::String,
-            "A .json file inside the read root, instead of save.",
-        ));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if save {
+            spec.summary
+                .push_str(" A native host can also write the JSON to a file.");
+            spec.params.push(param(
+                "path",
+                T::String,
+                "A .json file inside the write root.",
+            ));
+            spec.params.push(
+                param("overwrite", T::Boolean, "Replace an existing save at path.")
+                    .default(json!(false)),
+            );
+        } else {
+            spec.summary
+                .push_str(" A native host accepts a file path in place of the inline save.");
+            spec.params.push(param(
+                "path",
+                T::String,
+                "A .json file inside the read root, instead of save.",
+            ));
+        }
     }
     Some(spec)
 }
@@ -523,12 +565,9 @@ impl Host {
             .session
             .specs()
             .into_iter()
-            .map(|spec| {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(spec) = checkpoint_file_spec(spec) {
-                    return from_spec(&spec);
-                }
-                from_spec(spec)
+            .map(|spec| match checkpoint_file_spec(spec) {
+                Some(spec) => from_spec(&spec),
+                None => from_spec(spec),
             })
             .collect();
         docs.extend(host_specs().iter().map(|s| {
@@ -675,8 +714,22 @@ impl Host {
     }
 
     fn dispatch(&mut self, command: &str, params: &Value) -> Result<Value, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if (params.get("path").is_some() || params.get("overwrite").is_some())
+        // The saved games a menu lists are this host's, like the rows of its controls: they
+        // are listed again whenever a save or a load may have changed them.
+        if self.saves_listed.is_none() {
+            self.sync_menu_saves();
+        }
+        let by_file = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                params.get("path").is_some() || params.get("overwrite").is_some()
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                false
+            }
+        };
+        if (by_file || params.get("slot").is_some())
             && let Some(spec) = self.session.spec(command).and_then(checkpoint_file_spec)
         {
             spec.check(params)
@@ -715,9 +768,10 @@ impl Host {
             // A command may change a variable a menu's `opens` reads (a script's `var.set`
             // ends the game): the menus a condition opens follow the world at once.
             self.session.sync_menus();
-            // The rows of the controls a menu lists are the host's: the engine's answer leaves
-            // them out.
+            // The rows of the controls and the saved games a menu lists are the host's: the
+            // engine's answer leaves them out.
             if matches!(command, "ui.state" | "ui.open") && self.session.menu_open() {
+                self.sync_menu_saves();
                 let rows = self.session().menu_rows(self.controls());
                 out = self.session().ui_state_json(Some(&rows));
             }
@@ -729,6 +783,7 @@ impl Host {
     fn run_host(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
         match command {
             "edit.undo" | "edit.redo" => self.history(command),
+            "sim.saves" => self.saves().map(|saves| json!({"saves": saves})),
             "input.actions" | "input.bind" | "input.unbind" | "input.reset" | "input.conflicts" => {
                 crate::controls::run(self, command, p)
             }
@@ -2111,6 +2166,77 @@ impl Host {
     }
 
     fn checkpoint_file(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
+        let slot = p.str("slot").map_err(strip_owner)?;
+        if slot.is_some() && p.get("path").is_some() {
+            return Err("give either `slot` or `path`, not both".into());
+        }
+        match slot {
+            Some(slot) => self.slot_file(command, slot, p),
+            None => self.file_checkpoint(command, p),
+        }
+    }
+
+    /// `sim.save` or `sim.load` by slot (`docs/design/save.md`): among this host's saves
+    /// ([`crate::saves`]). An empty slot is refused, naming the slots that hold one; a broken
+    /// one by its slot and why. The saves the menus list are listed again afterwards.
+    fn slot_file(&mut self, command: &str, slot: &str, p: &Fields) -> Result<Value, String> {
+        use crate::saves::check_slot;
+        check_slot(slot)?;
+        let save = command == "sim.save";
+        if !save && p.get("save").is_some() {
+            return Err("give either `slot` or `save`".into());
+        }
+        if save {
+            let checkpoint = self
+                .session
+                .run("sim.save", &json!({}))
+                .map_err(|e| strip_owner(e.to_string()))?;
+            self.saves_listed = None;
+            self.slots()?.write(slot, &checkpoint)?;
+            return Ok(json!({
+                "slot": slot,
+                "tick": checkpoint.get("tick"),
+                "hash": checkpoint.get("hash"),
+            }));
+        }
+        let found = self.slots()?.read(slot)?;
+        self.saves_listed = None;
+        if let Some(checkpoint) = &found
+            && !checkpoint.get("tick").is_some_and(|v| v.is_u64())
+        {
+            return Err(format!(
+                "the save in slot `{slot}` is broken: it is no checkpoint (it has no tick)"
+            ));
+        }
+        let Some(checkpoint) = found else {
+            let others: Vec<String> = self
+                .saves()
+                .unwrap_or_default()
+                .iter()
+                .map(|row| format!("`{}`", row.slot))
+                .collect();
+            return Err(if others.is_empty() {
+                format!(
+                    "`slot` is \"{slot}\", which holds no save, and no other slot does; \
+                     sim.save with {{\"slot\": \"{slot}\"}} saves there"
+                )
+            } else {
+                format!(
+                    "`slot` is \"{slot}\", which holds no save (or no whole one); the slots \
+                     that hold one are {}",
+                    others.join(", ")
+                )
+            });
+        };
+        self.session
+            .run("sim.load", &json!({"save": checkpoint}))
+            .map_err(|e| format!("the save in slot `{slot}`: {}", strip_owner(e.to_string())))
+    }
+
+    /// `sim.save` or `sim.load` by file (a native host): `path` inside the write or the read
+    /// root.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn file_checkpoint(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
         use crate::files::{Direction, read_save_json, resolve, write_save_json};
 
         let path = p.required_str("path").map_err(strip_owner)?;
@@ -2120,6 +2246,7 @@ impl Host {
             }
             let target = resolve(&self.access, path, Direction::Read, "json")?;
             let save = read_save_json(&target, self.access.max_world_bytes())?;
+            self.saves_listed = None;
             return self
                 .session
                 .run("sim.load", &json!({"save": save}))
@@ -2133,12 +2260,19 @@ impl Host {
             .run("sim.save", &json!({}))
             .map_err(|e| strip_owner(e.to_string()))?;
         let bytes = write_save_json(&target, &save, overwrite)?;
+        self.saves_listed = None;
         Ok(json!({
             "path": target.display().to_string(),
             "bytes": bytes,
             "tick": save.get("tick"),
             "hash": save.get("hash"),
         }))
+    }
+
+    /// There are no files in the page: a checkpoint goes by its value or by slot.
+    #[cfg(target_arch = "wasm32")]
+    fn file_checkpoint(&mut self, _command: &str, _p: &Fields) -> Result<Value, String> {
+        Err("this page keeps saves by slot or by value, not by `path`".into())
     }
 
     fn journal_save(&self, p: &Fields) -> Result<Value, String> {

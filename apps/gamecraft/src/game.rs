@@ -71,7 +71,7 @@ mod inventory;
 mod map;
 // A menu over the window (Escape opens the pause menu): the window's state and hooks.
 mod menu;
-// The window's per-world quick save (F5, F9).
+// The window's saves by slot: the quick save (F5, F9) and a menu's.
 mod quick_save;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
@@ -997,6 +997,7 @@ impl Game {
         game.gm_install();
         game.controls_saved = game.host.controls().revision();
         game.refresh_controls();
+        game.sync_saves();
         // The window steps every frame and replays nothing: the journal's hash after each tick
         // would walk every entity of the world, so it records ticks only.
         game.session_mut().set_journal_hashes(false);
@@ -1326,7 +1327,8 @@ impl Game {
     /// Ctrl it adjusts the stance where something binds that; a pack or the user may bind
     /// either to something else. It changes the game master's camera speed, or the choice in
     /// its list, while the mode has the pointer; it scrolls the inventory screen's list under
-    /// the pointer while that screen is open.
+    /// the pointer while that screen is open, and the open menu's bindings list and the
+    /// columns of it that do not fit the window.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
         self.refresh_controls();
         if self.inventory_open() {

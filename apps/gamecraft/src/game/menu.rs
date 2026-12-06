@@ -249,7 +249,14 @@ impl Game {
     /// host. The answer is the command's (what was sent, under `sent`); a refusal in it is the
     /// menu's to show, and anything else that goes wrong is told.
     fn menu_act(&mut self, act: &Map<String, Value>) -> Result<Value, String> {
+        // A row's command may load a save (a Load button, a saved game of the list): the
+        // presentation is the loaded world's, as after a quick load.
+        let resume = self.session().resume_revision();
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
+        if self.session().resume_revision() != resume {
+            self.present_loaded_game();
+            self.sent = None;
+        }
         if let Err(why) = &answer {
             self.told.push(format!("The menu: {why}"));
         }
@@ -267,23 +274,25 @@ impl Game {
 
     /// One notch of the wheel while a menu is open: the bindings list moves [`WHEEL_ROWS`]
     /// rows (up: towards its top), and no further than the row that puts its last row at the
-    /// bottom of the list, or than the scroll that brings a column's last block into view
-    /// where they do not all fit. The pace's axis does not step meanwhile.
+    /// bottom of the list, or than the scroll that brings each column's last block into view
+    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. The
+    /// pace's axis does not step meanwhile.
     pub(super) fn menu_wheel(&mut self, up: bool) {
         let Some(placed) = self.menu_placed() else {
             return;
         };
-        let window = placed.list;
-        let max = window.max_scroll().max(placed.blocks.max_scroll()) as i64;
-        let now = window.first as i64;
+        let max = placed.scroll_max as i64;
+        let scroll = i64::from(self.host.session().menu_scroll_pos());
+        // Past what anything takes the scroll counts for nothing: it starts from there.
+        let now = scroll.min(max);
         let to = if up {
             now - WHEEL_ROWS
         } else {
             now + WHEEL_ROWS
         }
         .clamp(0, max);
-        if to != now {
-            self.menu_op(&MenuOp::Scroll { by: to - now }).ok();
+        if to != scroll {
+            self.menu_op(&MenuOp::Scroll { by: to - scroll }).ok();
         }
     }
 
@@ -311,6 +320,7 @@ impl Game {
     /// pointer; `None` while it is closed.
     pub fn menu_frame(&mut self, width: u32, height: u32) -> Option<MenuFrame> {
         self.menu.picture = [f64::from(width.max(1)), f64::from(height.max(1))];
+        self.sync_saves();
         if !self.menu_open() {
             return None;
         }
@@ -327,6 +337,7 @@ impl Game {
 
     /// What the menu shows, for a test or a tool: `ui.state`'s answer.
     pub fn menu_state(&mut self) -> Value {
+        self.sync_saves();
         self.host
             .execute("ui.state", &serde_json::json!({}))
             .unwrap_or(Value::Null)

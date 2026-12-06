@@ -6576,6 +6576,232 @@ fn the_rows_of_a_menu_send_the_act_their_file_gives() {
     assert!(game.menu_open());
 }
 
+/// A pack's menu saves and loads from its data (`docs/design/save.md`): its Save button is
+/// `sim.save` with a slot, the `saves` item under it lists what the host keeps (the quick
+/// save is the slot `quick` of the same list), a row of the list loads its slot, and the game
+/// goes on under the menu with the saved tick and hash back.
+#[test]
+fn a_data_menu_saves_and_loads_by_slot_and_the_quick_save_is_a_slot_of_the_same_list() {
+    use std::sync::Arc;
+    let (mut game, _, _, _) = looting_game();
+    let text = json!({"gamecraft_menu": 1, "id": "saves", "screens": [{
+        "id": "main", "title": "Saved games", "columns": [{"items": [
+            {"kind": "button", "id": "save", "text": "Save in slot 1",
+             "act": {"op": "command", "command": "sim.save", "params": {"slot": "1"}}},
+            {"kind": "saves", "id": "list", "heading": "Saved games"}
+        ]}], "foot": {"refusal": true, "items": []}
+    }]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "saves.json").unwrap(),
+        )],
+    );
+    game.host_mut().session_mut().set_menus(catalog);
+    for _ in 0..10 {
+        game.frame(DT);
+    }
+    let saved = execute(&mut game, "sim.state", json!({}))["hash"].clone();
+    game.session_mut().ui_open_menu("saves", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let frame = game.menu_frame(1280, 720).unwrap();
+    let list = frame.view.element("list").unwrap();
+    assert_eq!(list.rows.len(), 1, "nothing is saved yet: {:?}", list.rows);
+    assert_eq!(list.rows[0].id, "none");
+    assert_eq!(list.rows[0].text, "No saved games yet");
+    // The Save button.
+    let placed = game.menu_placed().unwrap();
+    let save = placed.row("save").unwrap().area;
+    let answer = answered(game.menu_click(at(save.centre())));
+    assert_eq!(answer["sent"][0]["ok"], json!(true), "{answer}");
+    assert_eq!(answer["sent"][0]["params"], json!({"slot": "1"}));
+    assert!(answer["refusal"].is_null(), "{answer}");
+    // The list shows the slot; the game ran on meanwhile.
+    for _ in 0..5 {
+        game.frame(DT);
+    }
+    let frame = game.menu_frame(1280, 720).unwrap();
+    let list = frame.view.element("list").unwrap();
+    assert_eq!(list.rows.len(), 1, "{:?}", list.rows);
+    assert_eq!(list.rows[0].id, "1");
+    assert!(
+        list.rows[0].text.starts_with("1 — "),
+        "{:?}",
+        list.rows[0].text
+    );
+    assert_ne!(execute(&mut game, "sim.state", json!({}))["hash"], saved);
+    // A row of the list loads its slot.
+    let placed = game.menu_placed().unwrap();
+    let row = placed.row("1").unwrap().area;
+    let answer = answered(game.menu_click(at(row.centre())));
+    assert_eq!(answer["sent"][0]["ok"], json!(true), "{answer}");
+    assert_eq!(
+        answer["sent"][0]["params"],
+        json!({"slot": "1"}),
+        "{answer}"
+    );
+    assert_eq!(execute(&mut game, "sim.state", json!({}))["hash"], saved);
+    assert!(game.menu_open(), "the menu stays over the game");
+    // The quick save (F5) is the slot `quick` of the same list, the newest first; F9 loads it.
+    game.input(Input::F5, true);
+    game.input(Input::F5, false);
+    let saves = execute(&mut game, "sim.saves", json!({}));
+    let slots: Vec<&str> = saves["saves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["slot"].as_str().unwrap())
+        .collect();
+    assert_eq!(slots, ["quick", "1"], "{saves}");
+    let frame = game.menu_frame(1280, 720).unwrap();
+    let list = frame.view.element("list").unwrap();
+    let ids: Vec<&str> = list.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["quick", "1"]);
+    let tick = execute(&mut game, "sim.state", json!({}))["tick"].clone();
+    for _ in 0..4 {
+        game.frame(DT);
+    }
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    let state = execute(&mut game, "sim.state", json!({}));
+    assert_eq!(state["tick"], tick, "the quick save loaded");
+    assert!(game.menu_open(), "a quick load under the menu keeps it");
+    // An empty slot through a button: the refusal is the menu's, and the game is as it was.
+    let text = json!({"gamecraft_menu": 1, "id": "saves", "screens": [{
+        "id": "main", "title": "Saved games", "columns": [{"items": [
+            {"kind": "button", "id": "load", "text": "Load slot 9",
+             "act": {"op": "command", "command": "sim.load", "params": {"slot": "9"}}},
+            {"kind": "saves", "id": "list"}
+        ]}], "foot": {"refusal": true, "items": []}
+    }]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "saves.json").unwrap(),
+        )],
+    );
+    game.host_mut().session_mut().set_menus(catalog);
+    game.session_mut().ui_open_menu("saves", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let load = placed.row("load").unwrap().area;
+    let answer = answered(game.menu_click(at(load.centre())));
+    assert_eq!(answer["sent"][0]["ok"], json!(false), "{answer}");
+    let refusal = answer["refusal"].as_str().unwrap();
+    assert!(
+        refusal.contains("`slot` is \"9\"") && refusal.contains("`quick`"),
+        "{refusal}"
+    );
+    assert_eq!(execute(&mut game, "sim.state", json!({}))["tick"], tick);
+}
+
+/// The wheel scrolls any column that does not fit, as it does the bindings: eight groups of
+/// five buttons under a heading each, too tall at 150 % in 1280 x 720. One notch goes three
+/// blocks down, the last notch reaches the last block, and a notch up comes back; a menu
+/// that fits does not move.
+#[test]
+fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back() {
+    use gamecraft_project::menu::Menu;
+    use std::sync::Arc;
+    let (mut game, _, _, _) = looting_game();
+    let items: Vec<String> = (0..40)
+        .map(|n| {
+            let heading = if n % 5 == 0 {
+                format!("\"heading\": \"Group {}\", ", n / 5 + 1)
+            } else {
+                String::new()
+            };
+            format!(
+                "{{\"kind\": \"button\", \"id\": \"b{n}\", {heading}\"text\": \"Button {n}\", \
+                 \"act\": {{\"op\": \"resume\"}}}}"
+            )
+        })
+        .collect();
+    let text = format!(
+        "{{\"gamecraft_menu\": 1, \"id\": \"long\", \"screens\": [{{\"title\": \"Long\", \
+         \"columns\": [{{\"items\": [{}]}}], \"foot\": {{\"refusal\": false, \"items\": []}}}}]}}",
+        items.join(", ")
+    );
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack("t", &[Arc::new(Menu::parse(&text, "long.json").unwrap())]);
+    game.host_mut().session_mut().set_menus(catalog);
+    // At 150 % in 1280 x 720 the forty buttons do not fit.
+    execute(&mut game, "ui.setting", json!({"ui_scale": 1.5}));
+    game.session_mut().ui_open_menu("long", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let first = game.menu_placed().unwrap();
+    assert_eq!(first.scroll_max, 7, "eight blocks, one fits from the top");
+    assert_eq!(
+        first.problems,
+        Vec::<String>::new(),
+        "all is reached by the wheel"
+    );
+    let drawn: Vec<String> = first
+        .elements
+        .iter()
+        .filter(|e| e.column.is_some())
+        .map(|e| e.id.clone())
+        .collect();
+    assert!(drawn.len() < 40, "{drawn:?}");
+    assert_eq!(game.menu_state()["scroll"], json!(0));
+    game.wheel(false);
+    let state = game.menu_state();
+    let scroll = state["scroll"].as_u64().unwrap();
+    assert!(scroll > 0 && scroll <= 3, "{state}");
+    let down = game.menu_placed().unwrap();
+    let drawn_down: Vec<String> = down
+        .elements
+        .iter()
+        .filter(|e| e.column.is_some())
+        .map(|e| e.id.clone())
+        .collect();
+    assert!(
+        drawn_down.last() != drawn.last() && !drawn_down.contains(&"b0".to_string()),
+        "{drawn_down:?}"
+    );
+    // Notches to the end: the last block is in view.
+    for _ in 0..40 {
+        game.wheel(false);
+    }
+    let end = game.menu_placed().unwrap();
+    let drawn_end: Vec<String> = end
+        .elements
+        .iter()
+        .filter(|e| e.column.is_some())
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(drawn_end.last().unwrap(), "b39", "{drawn_end:?}");
+    let at_end = game.menu_state()["scroll"].as_u64().unwrap();
+    assert_eq!(at_end, end.scroll_max as u64);
+    // And back up: the scroll goes down, and the top is reached again.
+    game.wheel(true);
+    let up = game.menu_state()["scroll"].as_u64().unwrap();
+    assert!(up < at_end, "{up}");
+    for _ in 0..40 {
+        game.wheel(true);
+    }
+    assert_eq!(game.menu_state()["scroll"], json!(0));
+    let top = game.menu_placed().unwrap();
+    let drawn_top: Vec<String> = top
+        .elements
+        .iter()
+        .filter(|e| e.column.is_some())
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(drawn_top, drawn);
+    // A menu that fits does not move.
+    execute(&mut game, "ui.setting", json!({"ui_scale": 1.0}));
+    game.session_mut().ui_open_menu("start", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    assert_eq!(game.menu_placed().unwrap().scroll_max, 0);
+    game.wheel(false);
+    assert_eq!(game.menu_state()["scroll"], json!(0));
+}
+
 /// The window finds the ground under a character's foot as the engine's queries do
 /// ([`crate::game::ground_under`], for [`Game::feet_ground`]): the slope's height and normal
 /// under the ankle, the top of a step the foot is below, nothing inside a solid, the ground

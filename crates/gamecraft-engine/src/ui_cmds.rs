@@ -89,6 +89,9 @@ pub(crate) struct Screen {
     pub(crate) menu: Option<crate::menu::OpenMenu>,
     /// The menus the open one replaced, newest last, for `back` ([`Session::menu_back`]).
     pub(crate) menu_stack: Vec<(String, String)>,
+    /// The saved games of the host's slots a `saves` item of a menu lists
+    /// ([`Session::set_menu_saves`]): a host's, read where it keeps them.
+    pub(crate) menu_saves: Vec<gamecraft_project::menu::SaveRow>,
 }
 
 impl Session {

@@ -172,9 +172,14 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             key: Some(key),
         } => sent_out.push(host.rebind(&action, &key)),
         MenuOp::CancelRebind => host.session_mut().menu_arm(None),
+        // The scroll moves the bindings list, and since 2026-12-06 the rest of a menu that
+        // does not fit (a column's blocks) with the same counter: it goes no further than the
+        // list's rows, as it always did; without any actions (no list), far enough for the
+        // blocks of a column.
         MenuOp::Scroll { by } => {
-            let rows = host.session().menu_rows(host.controls()).len();
-            host.session_mut().menu_scroll(by, rows);
+            let listed = host.session().menu_rows(host.controls()).len();
+            host.session_mut()
+                .menu_scroll(by, if listed == 0 { 128 } else { listed });
         }
         // The player's own volume of a bus: the session's mixer, never the world.
         MenuOp::Volume { bus, volume } => {
@@ -207,6 +212,9 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         }
         MenuOp::Back => host.session_mut().menu_back(),
     }
+    // What the menu shows afterwards: the controls' rows and the saved games, as they are
+    // now (a button may have saved or loaded).
+    host.sync_menu_saves();
     let rows = host.session().menu_rows(host.controls());
     let mut out = if host.session().menu_open() {
         host.session().menu_json(Some(&rows))

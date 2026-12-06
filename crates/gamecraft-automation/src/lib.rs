@@ -62,6 +62,8 @@ mod terrain_cache;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use controls::{config_dir, user_controls_file};
+/// A game's saves by slot: where a host keeps them (`docs/design/save.md`).
+pub mod saves;
 mod settings;
 pub use docs::{CommandDoc, ParamDoc};
 #[cfg(not(target_arch = "wasm32"))]

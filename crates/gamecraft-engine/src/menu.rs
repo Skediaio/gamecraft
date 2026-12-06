@@ -15,7 +15,7 @@
 
 use crate::controls::{ActionMap, Binding, Listed, Owner, Source};
 use crate::session::Session;
-use gamecraft_project::menu::{ActionRow, Catalog, MixRow, ProfileRow, Values};
+use gamecraft_project::menu::{ActionRow, Catalog, MixRow, ProfileRow, SaveRow, Values};
 use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
 
@@ -68,6 +68,14 @@ impl Session {
     /// the engine's own under the packs'. Until then the engine's own are open.
     pub fn set_menus(&mut self, catalog: Catalog) {
         self.menus = catalog;
+    }
+
+    /// Hands over the saved games of the host's slots, newest first, for the `saves` items of
+    /// its menus (the host lists them where it keeps a game's saves,
+    /// `gamecraft_automation::Host::menu_view`; `sim.saves` answers the same). A host hands
+    /// them over again whenever they may have changed.
+    pub fn set_menu_saves(&mut self, saves: Vec<SaveRow>) {
+        self.ui.menu_saves = saves;
     }
 
     /// The menus a `ui.open` may open.
@@ -151,7 +159,15 @@ impl Session {
         }
     }
 
-    /// Scrolls the bindings list `by` rows down (negative: up), kept to the `rows` it has.
+    /// Scrolls the menu `by` rows down (negative: up): the bindings list, and what else of
+    /// the menu does not fit (a column's blocks; `gamecraft_render::menu`), kept to the `rows`
+    /// it may have at most (a host passes the longest list it keeps).
+    /// The menu's scroll as it is: 0 while no menu is open. One counter serves the bindings
+    /// list and the columns that move by blocks ([`Self::menu_scroll`]).
+    pub fn menu_scroll_pos(&self) -> u32 {
+        self.ui.menu.as_ref().map_or(0, |menu| menu.scroll)
+    }
+
     pub fn menu_scroll(&mut self, by: i64, rows: usize) {
         let most = (rows.min(MAX_SCROLL_ROWS as usize) as u32).saturating_sub(1);
         if let Some(menu) = self.ui.menu.as_mut() {
@@ -321,6 +337,7 @@ impl Session {
                 .iter()
                 .map(|(name, value)| (name.clone(), value.to_json()))
                 .collect(),
+            saves: self.ui.menu_saves.clone(),
         }
     }
 

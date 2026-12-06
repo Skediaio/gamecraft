@@ -712,6 +712,12 @@ pub struct Host {
     /// The controls: every action with its bindings, layered (`crate::controls`). The host's,
     /// not the document's: never hashed and never in a journal.
     pub(crate) controls: gamecraft_engine::controls::ActionMap,
+    /// Where the host keeps a game's saves by slot (`crate::saves`); `None`: a native host
+    /// with a write root keeps them under it, any other keeps none.
+    pub(crate) saves: Option<Box<dyn crate::saves::SaveSlots>>,
+    /// The saved games of the slots as last listed for the menus; `None` when they are to be
+    /// listed again (after a save or a load).
+    pub(crate) saves_listed: Option<Vec<gamecraft_project::menu::SaveRow>>,
 }
 
 /// Milliseconds since the process started: the clock the session times what it derives with.
@@ -766,6 +772,68 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             default_pack: None,
             controls: gamecraft_engine::controls::ActionMap::defaults(),
+            saves: None,
+            saves_listed: None,
+        }
+    }
+
+    /// The same host, keeping a game's saves by slot where `slots` keeps them
+    /// (`crate::saves`): `sim.save` with a `slot` writes there, `sim.load` with one reads
+    /// there, and the `saves` items of its menus list them. A window hands over the user's
+    /// saves folder of the game, a page its local storage; a native host with a write root
+    /// and no store keeps them under the write root (`saves/`).
+    pub fn with_saves(mut self, slots: Box<dyn crate::saves::SaveSlots>) -> Host {
+        self.saves = Some(slots);
+        self
+    }
+
+    /// [`Host::with_saves`] as a change: from now on the saves are kept there.
+    pub fn set_saves(&mut self, slots: Box<dyn crate::saves::SaveSlots>) {
+        self.saves = Some(slots);
+        self.saves_listed = None;
+    }
+
+    /// Where this host keeps a game's saves by slot: the store it was given, else the write
+    /// root's `saves/` (a native host). The error says there is none and what to give.
+    pub(crate) fn slots(&self) -> Result<Box<dyn crate::saves::SaveSlots + '_>, String> {
+        if let Some(slots) = self.saves.as_deref() {
+            return Ok(Box::new(slots));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(root) = &self.access.write_root {
+            return Ok(Box::new(crate::saves::FolderSlots::new(
+                root.join(crate::saves::SAVES_DIR),
+            )));
+        }
+        Err(
+            "this host keeps no saves by slot; give `path` (a .json file inside the write \
+             root), or run a host that keeps a game's saves (a window, a server with a write \
+             root, or one given a store)"
+                .to_string(),
+        )
+    }
+
+    /// The saved games of the host's slots, newest first, as `sim.saves` answers them.
+    pub fn saves(&self) -> Result<Vec<gamecraft_project::menu::SaveRow>, String> {
+        self.slots()?.list()
+    }
+
+    /// The saved games of the host's slots for the `saves` items of its menus: listed again
+    /// when a save or a load may have changed them since the last time
+    /// ([`crate::saves`]); handed over to the session, which works the menus' views out. A
+    /// host that keeps none shows none; a store that cannot be listed now shows none too,
+    /// and is asked again next time.
+    pub(crate) fn sync_menu_saves(&mut self) {
+        if let Some(listed) = &self.saves_listed {
+            self.session.set_menu_saves(listed.clone());
+            return;
+        }
+        match self.saves() {
+            Ok(listed) => {
+                self.session.set_menu_saves(listed.clone());
+                self.saves_listed = Some(listed);
+            }
+            Err(_) => self.session.set_menu_saves(Vec::new()),
         }
     }
 

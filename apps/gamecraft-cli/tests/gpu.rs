@@ -1555,6 +1555,219 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     }
 }
 
+/// A menu of a pack's data (`design/ui.md`, `design/save.md`): a line of 200 characters and a
+/// button with a long label wrap in their column (nothing a problem at 1280 x 720, at 100 %
+/// and at 150 %), the `saves` item lists what the host keeps with a Save and a Load button
+/// around it, and a text too tall for its column is cut at the foot with its last line saying
+/// how many are left, the scroll reaching what is below. Four stills for a person to look at:
+/// `menu-wrap-100.png`, `menu-wrap-150.png`, `menu-wrap-saved.png` and `menu-wrap-cut.png`.
+#[test]
+fn view_render_draws_a_menu_s_wrapped_lines_and_its_saves_from_the_pack_s_data() {
+    let dir = Temp::new("menu-wrap");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-write-root",
+            &root,
+            "--automation-read-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hud-demo");
+    copy_tree(&demo, &dir.path("hud-demo"));
+    // A line of exactly 200 characters: a file's literal is at most 128, so it comes from
+    // the pack's words, as a long line of a game does.
+    let rules = "Save your game before the long walk back home, and load it once again when the night has fallen and the beacon has gone dark; the first checkpoint you passed is the one you come back to in the end. Go";
+    assert_eq!(rules.len(), 200, "{}", rules.len());
+    let label = "Save the game in the first slot, so that it can be loaded again from this very list later on";
+    assert!(label.len() > 90 && label.len() <= 128, "{}", label.len());
+    // A story in parts too tall for the column at 100 %: the first part whole, the second
+    // cut at the foot, the rest for the scroll.
+    let part = "The night the beacon went dark, the whole valley changed: the river found another bed, the road lost its stones, and the checkpoint at the old bridge kept its light on for the ones still coming. ";
+    let fill = |sentences: usize| -> String {
+        let text = part.repeat(sentences);
+        assert!(text.len() <= 2000, "{}", text.len());
+        text
+    };
+    let menus = json!({
+        "saves": {"gamecraft_menu": 1, "id": "saves", "screens": [{
+            "id": "main", "title": "Saved games",
+            "columns": [
+                {"width": 0.55, "items": [
+                    {"kind": "text", "id": "rules", "text": {"key": "game.rules_long"}},
+                    {"kind": "button", "id": "save", "text": label,
+                     "act": {"op": "command", "command": "sim.save", "params": {"slot": "1"}}},
+                    {"kind": "button", "id": "load", "text": "Load slot 1",
+                     "act": {"op": "command", "command": "sim.load", "params": {"slot": "1"}}}
+                ]},
+                {"width": 0.45, "items": [
+                    {"kind": "saves", "id": "list", "heading": "Saved games"}
+                ]}
+            ],
+            "foot": {"refusal": true, "items": []}
+        }]},
+        "story": {"gamecraft_menu": 1, "id": "story", "screens": [{
+            "id": "main", "title": "The story so far",
+            "columns": [{"items": [
+                {"kind": "text", "id": "part_one", "text": {"key": "game.part_one"}},
+                {"kind": "text", "id": "part_two", "text": {"key": "game.part_two"}},
+                {"kind": "text", "id": "part_three", "heading": "Part three",
+                 "text": {"key": "game.part_three"}},
+                {"kind": "text", "id": "after", "heading": "After", "text": "That was the story."}
+            ]}],
+            "foot": {"refusal": false, "items": []}
+        }]}
+    });
+    let lang = json!({
+        "gamecraft_lang": 1, "lang": "en",
+        "messages": {
+            "game.rules_long": rules,
+            "game.part_one": fill(9),
+            "game.part_two": fill(9),
+            "game.part_three": fill(3)
+        }
+    });
+    std::fs::create_dir_all(dir.path("hud-demo/menus")).unwrap();
+    std::fs::create_dir_all(dir.path("hud-demo/lang")).unwrap();
+    std::fs::write(dir.path("hud-demo/lang/en.json"), lang.to_string()).unwrap();
+    std::fs::write(
+        dir.path("hud-demo/menus/saves.json"),
+        menus["saves"].to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path("hud-demo/menus/story.json"),
+        menus["story"].to_string(),
+    )
+    .unwrap();
+    s.ok("project.open", json!({"path": "hud-demo"}));
+    s.ok("sim.start", json!({}));
+    let plain = s.reply(
+        "view.render",
+        json!({"width": 1280, "height": 720, "path": "plain.png"}),
+    );
+    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(plain["ok"], true, "{plain}");
+    let still = |s: &mut Server, ui: &str, file: &str| {
+        s.reply(
+            "view.render",
+            json!({"width": 1280, "height": 720, "path": file, "ui": ui}),
+        )
+    };
+    // The menu at 100 %: the long line and the long label wrap in their column, the list
+    // says that nothing is saved yet; nothing is a problem, and four rows are drawn (the
+    // line, two buttons, the list's one row).
+    let with = still(&mut s, "saves", "menu-wrap-100.png");
+    assert_eq!(with["ok"], true, "{with}");
+    assert_eq!(with["result"]["ui"]["screen"], json!("saves"), "{with}");
+    assert_eq!(with["result"]["ui"]["drawn"], json!(4), "{with}");
+    assert_eq!(with["result"]["problems"], json!([]), "{with}");
+    // At 150 % too.
+    s.ok("ui.setting", json!({"ui_scale": 1.5}));
+    let big = still(&mut s, "saves", "menu-wrap-150.png");
+    assert_eq!(big["ok"], true, "{big}");
+    assert_eq!(big["result"]["ui"]["drawn"], json!(4), "{big}");
+    assert_eq!(big["result"]["problems"], json!([]), "{big}");
+    // The Save button writes the slot, the list shows it (one row still), and the Load
+    // button and a row of the list bring the saved state back.
+    s.ok("ui.open", json!({"menu": "saves"}));
+    let saved = s.ok(
+        "ui.act",
+        json!({"op": "command", "command": "sim.save", "params": {"slot": "1"}}),
+    );
+    assert_eq!(saved["sent"][0]["ok"], json!(true), "{saved}");
+    let state = s.ok("ui.state", json!({}));
+    let columns = state["columns"].as_array().unwrap();
+    let list = columns
+        .iter()
+        .flat_map(|c| c.as_array().unwrap().iter())
+        .find(|e| e["id"] == "list")
+        .unwrap();
+    assert_eq!(list["rows"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["rows"][0]["id"], json!("1"), "{list}");
+    s.ok("sim.step", json!({"ticks": 30}));
+    let with_save = still(&mut s, "saves", "menu-wrap-saved.png");
+    assert_eq!(with_save["ok"], true, "{with_save}");
+    assert_eq!(with_save["result"]["ui"]["drawn"], json!(4), "{with_save}");
+    let row = list["rows"][0]["act"].clone();
+    let loaded = s.ok("ui.act", row);
+    assert_eq!(loaded["sent"][0]["ok"], json!(true), "{loaded}");
+    assert_eq!(
+        loaded["sent"][0]["result"]["tick"],
+        saved["sent"][0]["result"]["tick"]
+    );
+    // The story at 100 %: the first part whole, the second cut at the foot with the words
+    // that say how many lines are left; what is below waits for the scroll, each part named.
+    s.ok("ui.setting", json!({"ui_scale": 1.0}));
+    let cut = still(&mut s, "story", "menu-wrap-cut.png");
+    assert_eq!(cut["ok"], true, "{cut}");
+    let problems = cut["result"]["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 3, "{cut}");
+    let said: Vec<&str> = problems.iter().map(|p| p.as_str().unwrap()).collect();
+    assert!(
+        said.iter()
+            .any(|p| p.contains("item \"part_two\"") && p.contains("how many more"))
+            && said.iter().any(|p| p.contains("item \"part_three\""))
+            && said.iter().any(|p| p.contains("item \"after\"")),
+        "{said:?}"
+    );
+    assert_eq!(cut["result"]["ui"]["drawn"], json!(2), "{cut}");
+    // Two notches of the wheel: the blocks from the third part fit, and nothing is a problem.
+    s.ok("ui.open", json!({"menu": "story"}));
+    s.ok("ui.act", json!({"op": "scroll", "by": 2}));
+    let end = still(&mut s, "story", "menu-wrap-end.png");
+    assert_eq!(end["ok"], true, "{end}");
+    assert_eq!(end["result"]["problems"], json!([]), "{end}");
+    assert_eq!(
+        end["result"]["ui"]["drawn"],
+        json!(2),
+        "the third part and after: {end}"
+    ); // The panel is over the world in each still: nearly every pixel of it differs.
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let plain = pic("plain.png");
+    for file in [
+        "menu-wrap-100.png",
+        "menu-wrap-150.png",
+        "menu-wrap-saved.png",
+        "menu-wrap-cut.png",
+        "menu-wrap-end.png",
+    ] {
+        assert!(
+            differing(&plain, &pic(file), (200, 80, 1100, 660)) > 900 * 580 * 9 / 10,
+            "{file}: the panel over the world"
+        );
+    }
+    // At 150 % the words are bigger: the panel differs from the one at 100 %.
+    assert!(
+        differing(
+            &pic("menu-wrap-100.png"),
+            &pic("menu-wrap-150.png"),
+            (200, 80, 1100, 660)
+        ) > 100_000
+    );
+    assert!(s.finish());
+    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/menu-wrap-evidence"),
+        PathBuf::from,
+    );
+    if std::fs::create_dir_all(&out).is_ok() {
+        for file in [
+            "menu-wrap-100.png",
+            "menu-wrap-150.png",
+            "menu-wrap-saved.png",
+            "menu-wrap-cut.png",
+            "menu-wrap-end.png",
+        ] {
+            let _ = std::fs::copy(dir.path(file), out.join(file));
+        }
+        println!("wrote {}", out.join("menu-wrap-100.png").display());
+    }
+}
+
 /// The rows a picture of a body differs from the same world without it: the topmost and the
 /// lowest row where the two pictures differ, and how many pixels do.
 fn body_rows(
