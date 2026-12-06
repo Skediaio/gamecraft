@@ -556,10 +556,22 @@ the slip angle, the load from the tyre's deflection. Decisions:
   test of the seat's view held the body's facing equal over a frame to a billionth of a
   degree, which a car that never turned by a hair made true; it now holds the body to the
   car's own turning over that frame, to a millionth.
-- **Open after step 2:** grip per surface and wet surfaces (the surface table of the design),
-  the self-aligning moment (a steering that is itself a state), the limit circle and the
-  handbrake turn as oracles (ice, for the second), and why the hold at rest catches a car on a
-  slope on most ticks but not all.
+- **Grip per surface is the world's `surfaces`, by the name of a material, with the engine's
+  table for eight names.** Chosen over a block inside `materials` (which is a pack's
+  ballistics, and would make a surface that stops no round carry a resistance to be named)
+  and over a per-wheel field (a surface is where a wheel is, not what a vehicle is). A world's
+  entry replaces the engine's whole; a material of neither keeps the whole of its grip, so
+  every world without drives as it did and no hash moved. On a surface of the share `s` the
+  tyre's whole curve is `s` times itself: the simplest statement, and the slip at which it
+  slides stays, so the adhesion fence holds. Rain is read from `environment.rain` at the tick
+  (`1 - 0.3 rain`), with no wetness that builds up or dries: that is state, and waits for a
+  weather that keeps it. The rolling resistance is the mean over the wheels on the ground.
+  No command edits the table, as none edits `materials`: a pack's `world.json` is where it
+  lives (`gamecraft-project` writes and merges it by name).
+- **Open after step 2:** the self-aligning moment (a steering that is itself a state), the
+  limit circle and the handbrake turn as oracles (the latter wants a handbrake input), a
+  wetness that builds up and dries, and why the hold at rest catches a car on a slope on most
+  ticks but not all.
 
 ### 2026-12-04: The wheels are our own model stepped inside the tick, and the library's vehicle controller is retired
 

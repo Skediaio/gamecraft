@@ -206,10 +206,21 @@ our own measurements, never from another engine's code, files or numbers.
     brake's and the tyre's force, on the spin's inertia of 0.8 of the wheel's mass over its
     radius squared. A car thus gains its wheels' spin as it speeds up: 112 kg on the default
     car, which reaches 7.0 m/s in three seconds where 6.9 is measured.
-  - **Combined slip** by the ellipse, the friction **per surface** by a table of the world's:
-    built the first, open the second. The tyre's force is applied at the contact; the
+  - **Combined slip** by the ellipse. The tyre's force is applied at the contact; the
     library's grip, the side friction stiffness and the roll influence are retired, and
     `friction_slip` is kept as data and no longer read.
+  - **Grip per surface** is the world's `surfaces` table, by the name of a material: a share
+    of the tyre's grip (`friction`) and a rolling resistance in place of the vehicle's own.
+    The engine knows the table above by name (asphalt and concrete 1 and 0.012, gravel 0.6
+    and 0.025, grass 0.45 and 0.065, mud and sand 0.35 and 0.2, snow 0.25 and 0.03, ice 0.1
+    and 0.01), so a world whose terrain names `ice` slides without an entry; an entry of the
+    world's replaces the engine's. A wheel reads the material of the entity it stands on, else
+    the ground's; a material of neither keeps the whole of its grip. On a surface of the share
+    `s` the tyre's whole curve is `s` times itself, so it slides at the same slip and gives
+    `s` of everything. Rain wets every surface at once: the share times `1 - 0.3 rain`. The
+    rolling resistance is the mean, over the wheels on the ground, of what their surfaces
+    name, the vehicle's own for a wheel whose surface names none. As with `materials`, a
+    pack's `world.json` is where the table is edited; no command edits it.
   - **Oracles, as tests** (`gamecraft-sim`: `tests/it/tyre_grip.rs` and the module's
     `grip_tests`; `gamecraft-engine`: `tests/it/vehicles.rs`): the curve by hand at four
     slips, its slope at the origin and its peak against `peak_friction x load`; the ellipse
@@ -218,8 +229,13 @@ our own measurements, never from another engine's code, files or numbers.
     of the peak; a stop on the default brakes, the rear locked and the fronts not, a third
     longer than the closed form; a car at rest bit-identical and, on a hill of 5.7 degrees,
     still within a micrometre over five seconds until it is let go; a wheelspin read as a
-    slip ratio; two runs equal. The limit circle and the handbrake turn wait for a surface
-    table (ice), and the self-aligning moment for a steering that is itself a state.
+    slip ratio; two runs equal; on ice the same locked stop 8.5 times longer (11.8 m against
+    1.4 m at 5 m/s) with every wheel reading the ice and a tenth of its grip, a wheel spun
+    on ice at a slip ratio over 0.9 and the car at 0.19 m/s after a second, asphalt under
+    full rain stopping 1.39 times longer at 0.7 of its grip. Open: the limit circle and the
+    handbrake turn as oracles (the latter wants a handbrake, an input the drivetrain of step
+    3 can bring), the self-aligning moment for a steering that is itself a state, and a wet
+    surface that dries.
   - **The hashes.** Four scenes with a car moved and were re-pinned natively and in wasm
     with the reason: `vehicles-straight-turn-stop`, `vehicle-seats` (a checkpoint later),
     `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed.

@@ -706,11 +706,17 @@ itself.
   greatest at the reference load), blended towards the curve at the slip of the moment when
   the contact slides, scaled onto the friction ellipse when both ask more than the peak, damped
   with the slip velocity while they adhere, and applied at the contact point. The load is the
-  tyre's force, the tyre's deflection under it (step 1). The library's grip, the side friction
-  stiffness, the roll influence and the halved forward impulse are retired; `friction_slip` is
-  kept as data so that old worlds open, and is no longer read.
+  tyre's force, the tyre's deflection under it (step 1). On a surface the whole curve is
+  times the share of its grip the surface leaves: the world's `surfaces` by the name of the
+  material under the wheel (the entity's `material`, else the ground's), the engine's table
+  for asphalt, concrete, gravel, grass, mud, sand, snow and ice, a material of neither
+  leaving the whole; under rain `1 - 0.3 rain` of it, read from the environment each tick.
+  The library's grip, the side friction stiffness, the roll influence and the halved forward
+  impulse are retired; `friction_slip` is kept as data so that old worlds open, and is no
+  longer read.
 - **Rolling resistance and drag.** `rolling_resistance x m g` along the facing while a wheel is
-  on the ground, and `drag x speed^2` against the motion, as one impulse each tick at the centre
+  on the ground (the vehicle's own, or the mean over the wheels on the ground of what the
+  `surfaces` under them name), and `drag x speed^2` against the motion, as one impulse each tick at the centre
   of mass, never more than what stops that motion. The steady speed is `sqrt((F - c m g) / drag)`:
   9.78 m/s for 4000 N, 0.015, 1200 kg and 40.
 - **Awake, and still at rest.** A body on its springs is held up by a force every tick; asleep,
@@ -758,7 +764,9 @@ itself.
   `spin_rad_s`, `slip_ratio` (0 rolling, negative under the brakes, positive in a wheelspin),
   `slip_angle_deg` (negative in a turn to the left), `longitudinal_force_n` and
   `lateral_force_n` (the tyre's forces of the last step, positive forward and to the left; a
-  wheel without tyre fields has a grip all the same, on its spring's load); and for a tyre its
+  wheel without tyre fields has a grip all the same, on its spring's load), `surface` (the
+  material under it, null where none is named) and `grip` (the share of its grip that surface
+  leaves it, the rain included); and for a tyre its
   `tyre_deflection_m`, `tyre_pressure_kpa`, `tyre_stiffness_n_per_m`, `rim_strikes` and `on_rim`.
 - **Closed forms, as tests.** The sag; the speed after a second (`v_inf tanh(drag v_inf t / (m +
   112 kg))`, the spin of four 35 kg wheels included, within 10 %) and the steady speed (within
@@ -780,7 +788,9 @@ itself.
   wheels, are more than the rear tyres' peak under braking's nose dive: full brake locks the
   rear, and the car stops a third longer than `v^2 m / (2 F)` (the oracle in `gamecraft-sim`'s
   `tyre_grip` tests); a brake of 40 kN locks all four within a quarter of a second. Brakes
-  sized and proportioned for the tyre are a decision still open (`decisions.md`).
+  sized and proportioned for the tyre are a decision still open (`decisions.md`). On ice
+  (a tenth of its grip) the same locked stop is 8.5 times longer, and a wheel spun on ice
+  reads a slip ratio near one; asphalt under full rain stops 1.4 times longer.
 - **Validation.** The entity needs a `body`; 1 to 32 wheels; `radius_m` and `suspension_m` 0.01
   to 50; `stiffness` above 0 to 10000; `damping` 0 to 500; `friction_slip` above 0.1 to 100
   (kept, unread); `peak_friction` 0.01 to 5 (1), `load_sensitivity` 0 to 1 (0.1),
