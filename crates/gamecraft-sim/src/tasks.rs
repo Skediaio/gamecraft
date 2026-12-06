@@ -287,8 +287,16 @@ impl Tasks<'_> {
         }
         // On its way still: what got nearer, and when, is kept for the next tick.
         self.minds.insert(me.id, held.clone());
-        let mut wanted = None;
-        let (input, link) = mind.head_for(held.goal, false, steer.as_mut(), &mut wanted);
+        // Over the mesh when the behaviour asks for it: then a way is asked for. Straight
+        // otherwise: no way is asked for, and one handed from before is dropped.
+        let (input, link, wanted) = if mind.behaviour.path == WalkStyle::Nav {
+            let mut wanted = None;
+            let (input, link) = mind.head_for(held.goal, false, steer.as_mut(), &mut wanted);
+            (input, link, wanted)
+        } else {
+            *steer = None;
+            (mind.go(held.goal, false), None, None)
+        };
         let moving = input.forward != 0.0 || input.right != 0.0;
         Decision {
             input,

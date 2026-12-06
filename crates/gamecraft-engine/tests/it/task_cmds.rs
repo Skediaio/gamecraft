@@ -612,9 +612,7 @@ fn a_worker_that_walks_the_mesh_goes_through_the_gate_to_its_task() {
 }
 
 #[test]
-#[ignore = "open bug, 2026-12-06: a straight walker held by a wall never stalls: ten seconds without
-getting nearer do not stall the task (the mind's `since_nearer` never moved on: fixed in the
-simulation, not yet verified)"]
+#[ignore = "to verify, 2026-12-06: two causes are fixed (a worker on its way never kept how near it had come, so every tick counted as progress; a straight walker asked the engine for a way and got one round the wall): run this, and un-ignore it when it passes"]
 fn a_task_behind_a_wall_is_stalled_for_a_worker_that_walks_straight() {
     let mut s = beyond_the_parapet("straight");
     s.run("sim.start", &json!({})).unwrap();
