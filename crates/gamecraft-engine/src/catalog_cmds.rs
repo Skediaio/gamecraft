@@ -2273,7 +2273,7 @@ const KINDS: &[Kind] = &[
                   level, a `tilemap`.",
         fields: SPRITE_FIELDS,
         minimal: || json!({"type": "sprite", "sheet": "town", "size_m": [1, 1]}),
-        example: || json!({"type": "sprite", "sheet": "hero", "frame": 2, "fps": 8, "size_m": [0.8, 1.7], "pivot": [0.5, 1], "facing": "cylindrical", "tint": [1.0, 0.9, 0.8], "opacity": 0.9, "alpha": "cutout", "filter": "nearest", "flip_x": true}),
+        example: || json!({"type": "sprite", "sheet": "hero", "frame": 2, "fps": 8.0, "size_m": [0.8, 1.7], "pivot": [0.5, 1.0], "facing": "cylindrical", "tint": [1.0, 0.75, 0.5], "opacity": 0.9, "alpha": "cutout", "filter": "nearest", "flip_x": true, "flip_y": true}),
     },
     Kind {
         kind: "tilemap",
@@ -2289,7 +2289,7 @@ const KINDS: &[Kind] = &[
                   tilemap.remove drive it; query.tile says which cell a point is on.",
         fields: TILEMAP_FIELDS,
         minimal: || json!({"type": "tilemap", "sheet": "town", "cells": [2, 1], "cell_m": [1, 1], "tiles": [-1, -1]}),
-        example: || json!({"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [4, 2], "cell_m": [1, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7], "tint": [0.9, 0.9, 1.0], "opacity": 0.95, "alpha": "cutout", "filter": "nearest"}),
+        example: || json!({"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [4, 2], "cell_m": [1.0, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7], "tint": [0.75, 0.75, 1.0], "opacity": 0.95, "alpha": "cutout", "filter": "nearest"}),
     },
 ];
 
@@ -2306,13 +2306,6 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     (
         "effect",
         &[|| json!({"type": "effect", "preset": "sparks", "count": 24})],
-    ),
-    // A still picture flipped top to bottom, its reflection in water.
-    (
-        "sprite",
-        &[
-            || json!({"type": "sprite", "sheet": "hero", "size_m": [0.8, 1.7], "pivot": [0.5, 0], "flip_y": true, "opacity": 0.4}),
-        ],
     ),
     (
         "shape",

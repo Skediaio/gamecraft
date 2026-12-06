@@ -723,7 +723,13 @@ fn only_a_sheet_with_fewer_frames_makes_every_entity_be_checked() {
     before = world.clone();
     world
         .sheets
-        .insert("town".into(), Sheet::new("sprites/town.png", [8, 1]));
+        .insert("town".into(), Sheet::new("sprites/town.png", [4, 4]));
+    assert_eq!(world.validate_change(&before).unwrap(), 0);
+    // An image that changed: still nothing to check again.
+    before = world.clone();
+    world
+        .sheets
+        .insert("town".into(), Sheet::new("sprites/other.png", [4, 4]));
     assert_eq!(world.validate_change(&before).unwrap(), 0);
     // Cut into two frames: the sprite's frame 2 is past the last.
     before = world.clone();
@@ -747,4 +753,35 @@ fn only_a_sheet_with_fewer_frames_makes_every_entity_be_checked() {
         "{e}"
     );
     assert!(entities >= 1);
+}
+
+#[test]
+fn the_component_types_are_sprite_and_tilemap_in_a_file_and_a_command() {
+    // The type tag is what entity.add, entity.set_component and entity.remove_component name,
+    // and what a file holds: `tilemap`, as the commands are, not the variant's snake case.
+    let value =
+        serde_json::to_value(Component::Sprite(Sprite::new("town", 0, [1.0, 1.0]))).unwrap();
+    assert_eq!(value["type"], json!("sprite"));
+    assert_eq!(
+        value,
+        json!({"type": "sprite", "sheet": "town", "size_m": [1.0, 1.0]})
+    );
+    let value = serde_json::to_value(Component::TileMap(map_of(vec![0, -1]))).unwrap();
+    assert_eq!(value["type"], json!("tilemap"));
+    assert_eq!(value["sheet"], json!("tiles"));
+    // And read back by those names, never by the variant's snake case.
+    let sprite: Component =
+        serde_json::from_str(r#"{"type": "sprite", "sheet": "town", "size_m": [1.0, 1.0]}"#)
+            .unwrap();
+    assert_eq!(sprite.kind(), "sprite");
+    let map: Component = serde_json::from_str(
+        r#"{"type": "tilemap", "sheet": "tiles", "cells": [2, 1], "cell_m": [0.5, 0.5], "tiles": [3, -1]}"#,
+    )
+    .unwrap();
+    assert_eq!(map.kind(), "tilemap");
+    assert!(matches!(map, Component::TileMap(m) if m.tiles == vec![3, -1]));
+    assert!(
+        serde_json::from_str::<Component>(r#"{"type": "tile_map", "sheet": "tiles"}"#).is_err()
+    );
+    assert_eq!(Component::TileMap(map_of(twelve_empty())).kind(), "tilemap");
 }

@@ -677,6 +677,13 @@ fn tilemap_set_cells(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, Comman
                 rows.saturating_sub(1)
             )));
         }
+        if tile < EMPTY_TILE {
+            return Err(bad(format!(
+                "`{field}` is [{}, {}, {tile}]: a tile is a frame of the sheet, or -1 for an \
+                 empty cell",
+                cell[0], cell[1]
+            )));
+        }
         if tile != EMPTY_TILE && tile >= frames as i32 {
             let last = frames.saturating_sub(1);
             return Err(bad(format!(

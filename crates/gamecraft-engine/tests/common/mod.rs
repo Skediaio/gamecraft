@@ -116,6 +116,46 @@ pub fn with_inventory(playing: bool) -> Session {
     s
 }
 
+/// A session of the example world with the sheet `town` (4 x 2 frames of `sprites/town.png`)
+/// and an entity `Ground` at the origin carrying a 16 x 16 map of 1 m cells of it, its first
+/// row showing tile 3 and every other cell empty, for the sheet and tile map commands'
+/// examples (the example world itself has neither, which would change its hash).
+pub fn with_tilemap(playing: bool) -> Session {
+    with_sheets(playing, true)
+}
+
+/// As `with_tilemap`, with or without the entity `Ground`: `sheet.remove`'s example takes
+/// the sheet off, which is refused while a tile map shows it.
+pub fn with_sheets(playing: bool, ground: bool) -> Session {
+    use gamecraft_world::{Component, EntityDraft, Sheet, TileMap, TilePlane};
+    let mut world = example_world();
+    world
+        .sheets
+        .insert("town".into(), Sheet::new("sprites/town.png", [4, 2]));
+    if ground {
+        let tiles: Vec<i32> = (0..256).map(|i| if i < 16 { 3 } else { -1 }).collect();
+        world
+            .add_entity(EntityDraft {
+                name: "Ground".into(),
+                position: [0.0, 0.0, 0.0],
+                components: vec![Component::TileMap(TileMap::new(
+                    "town",
+                    TilePlane::Ground,
+                    [16, 16],
+                    [1.0, 1.0],
+                    tiles,
+                ))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &Value::Null).unwrap();
+    }
+    s
+}
+
 /// Everything a failed command must leave unchanged.
 #[derive(Debug, PartialEq)]
 pub struct Snapshot {

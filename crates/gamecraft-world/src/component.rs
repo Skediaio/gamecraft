@@ -122,7 +122,9 @@ pub enum Component {
     /// Decoration only (`sprite.rs`).
     Sprite(Sprite),
     /// A grid of cells each showing a frame of a sheet, on the ground or upright. Decoration
-    /// only (`tilemap.rs`).
+    /// only (`tilemap.rs`). Its type in a file and in a command is `tilemap`, as its commands
+    /// are named.
+    #[serde(rename = "tilemap")]
     TileMap(TileMap),
 }
 

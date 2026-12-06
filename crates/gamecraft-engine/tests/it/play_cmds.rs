@@ -421,6 +421,15 @@ fn every_world_command_acts_on_the_running_world() {
             playing_with_mounts()
         } else if name.starts_with("inventory.") {
             common::with_inventory(true)
+        } else if name.starts_with("sheet.") && name != "sheet.add" {
+            // Their examples name the sheet `town` (as tests/examples.rs gives it), which
+            // the example world has not; `sheet.add`'s own example adds a sheet called
+            // `town`, and `sheet.remove`'s takes one off that nothing shows.
+            common::with_sheets(true, false)
+        } else if name.starts_with("tilemap.") {
+            // Their examples name the entity `Ground`, a tile map of the sheet `town`, which
+            // the example world has not.
+            common::with_tilemap(true)
         } else {
             playing()
         };

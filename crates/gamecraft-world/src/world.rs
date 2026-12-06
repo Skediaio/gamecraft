@@ -1498,10 +1498,10 @@ impl World {
     /// chain of parents above them passes through it), found with a walk over the entities per
     /// level of the deepest chain. Every entity is checked as by `validate` when the change
     /// could make an entity it did not touch invalid in any other way: a prefab changed, a
-    /// material came, went or changed, an entity got another parent, `next_entity_id` went
-    /// down, or the terrain's grid changed and a road that flattens the ground may now take
-    /// more work than is allowed. Returns how many entities it checked, a measure of the work
-    /// (AGENTS.md rule 18).
+    /// material came, went or changed, a sheet went or was cut into fewer frames, an entity
+    /// got another parent, `next_entity_id` went down, or the terrain's grid changed and a
+    /// road that flattens the ground may now take more work than is allowed. Returns how many
+    /// entities it checked, a measure of the work (AGENTS.md rule 18).
     ///
     /// When `before` is not valid, an error of `validate` may go unreported; the session
     /// calls this only with a world that passed.
@@ -1539,11 +1539,11 @@ impl World {
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
     fn changed_entities(&self, before: &World) -> Option<Changes> {
         // A material that came, went or changed can leave any entity's reference dangling.
-        // The layers too: another table gives every named layer another bit. And a sheet:
-        // another grid leaves a frame or a tile past the last.
+        // The layers too: another table gives every named layer another bit. And a sheet that
+        // went or was cut into fewer frames ([`World::sheet_frames_shrank`]).
         if self.prefabs != before.prefabs
             || self.materials != before.materials
-            || self.sheets != before.sheets
+            || self.sheet_frames_shrank(before)
             || self.physics != before.physics
             || self.next_entity_id < before.next_entity_id
         {
@@ -1558,6 +1558,19 @@ impl World {
             }
         });
         (!reparented).then_some(changes)
+    }
+
+    /// Whether a sheet went, or was cut into fewer frames than it had, since `before`: the two
+    /// changes of the sheet table that can leave an entity's reference bad, a sprite's frame
+    /// or a tile map's tile past the sheet's last, or a name nothing answers to. A sheet that
+    /// came, one cut into as many frames or more and one whose image changed leave every
+    /// reference good, so no entity is checked again for them.
+    fn sheet_frames_shrank(&self, before: &World) -> bool {
+        before.sheets.iter().any(|(name, was)| {
+            self.sheets
+                .get(name)
+                .is_none_or(|now| now.frames() < was.frames())
+        })
     }
 
     /// An item that moved from a slot to another, or into or out of one, is not itself changed

@@ -123,7 +123,8 @@ fn sheets_are_added_read_changed_and_removed_through_the_commands() {
     // One undo step, and a redo.
     s.undo().unwrap();
     assert_eq!(s.document().sheet("town").unwrap().grid, [4, 2]);
-    assert!(!s.can_undo());
+    // The two adds are still to undo.
+    assert_eq!(common::undo_depth(&s), 2);
     s.redo().unwrap();
     assert_eq!(s.document().sheet("town").unwrap().grid, [8, 1]);
     // A name twice, a sheet that is not, a bad grid.
@@ -279,7 +280,7 @@ fn a_sprite_is_added_read_back_changed_and_kept_by_the_file() {
     // A flip-book, every field set.
     let every = json!({
         "type": "sprite", "sheet": "town", "frame": 2, "fps": 8.0, "size_m": [0.8, 1.7],
-        "pivot": [0.5, 1.0], "facing": "cylindrical", "tint": [1.0, 0.9, 0.8], "opacity": 0.9,
+        "pivot": [0.5, 1.0], "facing": "cylindrical", "tint": [1.0, 0.75, 0.5], "opacity": 0.9,
         "alpha": "cutout", "filter": "nearest", "flip_x": true, "flip_y": true
     });
     s.run(
@@ -338,7 +339,7 @@ fn component_list_describes_the_sprite_and_the_tilemap_and_their_examples_are_ta
     let mut s = with_town();
     s.run(
         "sheet.add",
-        &json!({"name": "hero", "image": "sprites/hero.png"}),
+        &json!({"name": "hero", "image": "sprites/hero.png", "grid": [4, 2]}),
     )
     .unwrap();
     let list = s.run("component.list", &json!({})).unwrap();
@@ -415,19 +416,14 @@ fn component_list_describes_the_sprite_and_the_tilemap_and_their_examples_are_ta
     let r = s.run("entity.get", &json!({"id": id})).unwrap();
     assert_eq!(r["components"][0], sprite["example"], "{r}");
     assert_eq!(r["components"][1], map["example"], "{r}");
+    // A sprite has no further examples: its fields do not refuse one another, so the one
+    // example shows them all.
+    assert!(sprite.get("examples").is_none(), "{sprite}");
+    // The least a file can hold of one, taken as it is.
     let id = s
         .run(
             "entity.add",
-            &json!({"name": "Two", "position": [0.0, 0.0, 0.0], "components": [sprite["examples"][0].clone()]}),
-        )
-        .unwrap()["id"]
-        .clone();
-    let r = s.run("entity.get", &json!({"id": id})).unwrap();
-    assert_eq!(r["components"][0], sprite["examples"][0], "{r}");
-    let id = s
-        .run(
-            "entity.add",
-            &json!({"name": "Three", "position": [0.0, 0.0, 0.0], "components": [map["minimal"].clone()]}),
+            &json!({"name": "Three", "position": [0.0, 0.0, 0.0], "components": [{"type": "tilemap", "sheet": "town", "cells": [2, 1], "cell_m": [1.0, 1.0], "tiles": [-1, -1]}]}),
         )
         .unwrap()["id"]
         .clone();
@@ -463,7 +459,7 @@ fn every_hostile_sprite_and_tile_map_is_refused_by_its_field_and_changes_nothing
         ),
         (
             sprite(json!({"sheet": "crown"})),
-            &["sprite.sheet is \"crown\"", "the sheets are: town"][..],
+            &["sprite.sheet is \"crown\"", "The sheets are: town"][..],
         ),
         (
             sprite(json!({"sheet": "town square"})),
@@ -496,27 +492,27 @@ fn every_hostile_sprite_and_tile_map_is_refused_by_its_field_and_changes_nothing
         (sprite(json!({"opacity": 1.5})), &["sprite.opacity"][..]),
         (
             sprite(json!({"facing": "billboard"})),
-            &["components[0]", "(sprite)", "`facing`", "invalid value"][..],
+            &["`components[0]` (sprite): field `facing`: unknown variant `billboard`"][..],
         ),
         (
             sprite(json!({"alpha": "solid"})),
-            &["components[0]", "(sprite)", "`alpha`", "invalid value"][..],
+            &["`components[0]` (sprite): field `alpha`: unknown variant `solid`"][..],
         ),
         (
             sprite(json!({"flip_x": "yes"})),
-            &["components[0]", "(sprite)", "`flip_x`", "invalid type"][..],
+            &["`components[0]` (sprite): field `flip_x`: invalid type: string"][..],
         ),
         (
             sprite(json!({"colour": [1.0, 0.0, 0.0]})),
-            &["components[0]", "(sprite)", "unknown field"][..],
+            &["`components[0]` (sprite): unknown field `colour`"][..],
         ),
         (
             json!({"type": "sprite", "size_m": [1.0, 1.0]}),
-            &["components[0]", "(sprite)", "missing field `sheet`"][..],
+            &["`components[0]` (sprite): missing field `sheet`"][..],
         ),
         (
             map(json!({"sheet": "crown"})),
-            &["tilemap.sheet is \"crown\"", "the sheets are: town"][..],
+            &["tilemap.sheet is \"crown\"", "The sheets are: town"][..],
         ),
         (
             map(json!({"cells": [0, 2]})),
@@ -554,11 +550,11 @@ fn every_hostile_sprite_and_tile_map_is_refused_by_its_field_and_changes_nothing
         ),
         (
             map(json!({"plane": "floor"})),
-            &["components[0]", "(tilemap)", "`plane`", "invalid value"][..],
+            &["`components[0]` (tilemap): field `plane`: unknown variant `floor`"][..],
         ),
         (
             map(json!({"filter": "crisp"})),
-            &["components[0]", "(tilemap)", "`filter`", "invalid value"][..],
+            &["`components[0]` (tilemap): field `filter`: unknown variant `crisp`"][..],
         ),
         (
             map(json!({"tint": [0.0, 0.0, 9.0]})),
@@ -712,7 +708,7 @@ fn a_tile_map_is_added_filled_changed_read_and_removed_through_the_commands() {
         &mut s,
         "tilemap.set_cells",
         json!({"entity": id, "cells": [[0, 0, -2]]}),
-        &["`cells[0]` must be a tile, a whole number"],
+        &["`cells[0]` is [0, 0, -2]: a tile is a frame of the sheet, or -1 for an empty cell"],
     );
     refuse(
         &mut s,
@@ -830,6 +826,7 @@ fn a_tile_map_changes_on_a_running_world_and_the_document_stays() {
         .as_u64()
         .unwrap();
     s.run("sim.start", &Value::Null).unwrap();
+    let undoable = common::undo_depth(&s);
     // The game master paves a road while the world plays: the running world shows it, the
     // document does not.
     s.run(
@@ -847,7 +844,8 @@ fn a_tile_map_changes_on_a_running_world_and_the_document_stays() {
             .tiles[0],
         -1
     );
-    assert!(!s.can_undo());
+    // Nothing of it is an undo step: the document did not change.
+    assert_eq!(common::undo_depth(&s), undoable);
     // A sheet and a map added while playing are on the running world too.
     s.run(
         "sheet.add",
@@ -884,7 +882,7 @@ fn query_tile_says_the_cell_a_point_is_on() {
     let id = s
         .run(
             "tilemap.add",
-            &json!({"name": "Ground", "position": [0.0, 0.0, 0.0], "sheet": "town", "cells": [4, 3], "cell_m": [0.5, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}),
+            &json!({"name": "Ground", "position": [0.0, 0.0, 0.0], "sheet": "town", "cells": [4, 3], "cell_m": [0.5, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3]}),
         )
         .unwrap()["id"]
         .clone();
@@ -899,7 +897,7 @@ fn query_tile_says_the_cell_a_point_is_on() {
     // The centre of cell (1, 2): 0.75 m along the columns, 1.25 m along the rows.
     assert_eq!(
         tile(&mut s, json!([0.75, 0.1, 1.25]), None),
-        json!({"entity": id, "sheet": "town", "plane": "ground", "cells": [4, 3], "cell": [1, 2], "tile": 9, "centre_m": [0.75, 0.0, 1.25]})
+        json!({"entity": id, "sheet": "town", "plane": "ground", "cells": [4, 3], "cell": [1, 2], "tile": 1, "centre_m": [0.75, 0.0, 1.25]})
     );
     // The corner of cell (0, 0) is the entity's position.
     assert_eq!(

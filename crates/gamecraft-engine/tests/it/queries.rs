@@ -15,7 +15,7 @@ use crate::common;
 use common::{example, playing, refuse};
 use gamecraft_engine::Session;
 use gamecraft_math::{Portable, rad_to_deg};
-use gamecraft_world::{Terrain, TerrainSource, World};
+use gamecraft_world::{Sheet, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
 
 /// A session of a flat terrain at height 0, 100 m square, 1 m cells, without entities.
@@ -859,9 +859,16 @@ fn species_list_filters() {
 #[test]
 fn component_list_describes_every_component_and_its_examples_parse() {
     let mut s = example();
-    // The collision example names layers: the document gets them (not a command's doing).
+    // The collision example names layers and the sprite and tilemap examples name sheets: the
+    // document gets them (not a command's doing).
     let mut world = s.document().clone();
     world.physics = Some(gamecraft_world::Layers::of(&["props", "fx"]));
+    for name in ["hero", "town"] {
+        world.sheets.insert(
+            name.into(),
+            Sheet::new(format!("sprites/{name}.png"), [4, 2]),
+        );
+    }
     s.replace_document(world);
     let r = s.run("component.list", &json!({})).unwrap();
     let list = r["components"].as_array().unwrap();
@@ -902,7 +909,9 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "vehicle",
             "door",
             "glow",
-            "effect"
+            "effect",
+            "sprite",
+            "tilemap"
         ]
     );
     for c in list {

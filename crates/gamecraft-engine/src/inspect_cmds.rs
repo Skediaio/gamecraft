@@ -178,6 +178,20 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             .collect();
         out.insert("surfaces".into(), Value::Object(surfaces));
     }
+    // The world's sheets, as the file holds them (`design/sprites.md`).
+    if !world.sheets.is_empty() {
+        let sheets: Map<String, Value> = world
+            .sheets
+            .iter()
+            .map(|(name, sheet)| {
+                (
+                    name.clone(),
+                    json!({"image": sheet.image, "grid": sheet.grid}),
+                )
+            })
+            .collect();
+        out.insert("sheets".into(), Value::Object(sheets));
+    }
     if list {
         let skip = usize::try_from(offset).unwrap_or(usize::MAX);
         let take = usize::try_from(limit).unwrap_or(0);
