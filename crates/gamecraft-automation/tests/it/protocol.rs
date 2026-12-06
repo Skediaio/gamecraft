@@ -345,6 +345,15 @@ fn every_listed_example_runs() {
                 json!({"name": "Section", "members": ["Scout"]}),
             );
         }
+        // The task examples but `task.add` name the crate, which has no task in the example
+        // world (giving it one would change its hash): it gets one first.
+        if id.starts_with("task.") && id != "task.add" {
+            ok(
+                &mut fresh,
+                "task.add",
+                json!({"entity": "Crate", "kind": "dig", "duration_s": 4}),
+            );
+        }
         // The audio.bus.remove example names a bus the example world has not (adding one would
         // change its hash): the session gets one first.
         if id == "audio.bus.remove" {
