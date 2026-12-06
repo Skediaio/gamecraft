@@ -1653,7 +1653,7 @@ const KINDS: &[Kind] = &[
                   seed.",
         fields: PLANT_FIELDS,
         minimal: || json!({"type": "plant", "species": EXAMPLE_SPECIES}),
-        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8}),
+        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8, "leaf_density_per_m": 2.0}),
     },
     Kind {
         kind: "character",
