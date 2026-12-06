@@ -6136,7 +6136,7 @@ day, so there is no locale file; graphs and music are fields of `world.json`.
   controls file in this change (rule 5 of `design/formats.md`): their sentences stay as they
   are. Open.
 
-### 2026-12-04: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
+### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
 
 Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents of step 10.
 
