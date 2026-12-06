@@ -5,9 +5,11 @@
 //! the canonical skeleton with its four stance clips and its locomotion clips. The numbers
 //! that prove it are CPU numbers (the parse): no renderer is made here, so this is one of the
 //! CPU test files of `xtask/src/gpu_tests.rs`. The models are built in the test, except the
-//! mannequin (`examples/characters/mannequin.glb`, `tools/characters/mannequin.py`). How what
-//! is read is drawn is `tests/skinned_poses.rs`, `tests/skinned_gear.rs` and
-//! `tests/skinned_clips.rs`.
+//! mannequin (`examples/characters/mannequin.glb`, `tools/characters/mannequin.py`). A clip
+//! list beside the mannequin gives retargeted motion capture (`docs/design/mocap.md`): in
+//! front of the file's own clips, a clip of their name in their place, and what does not
+//! build a sentence. How what is read is drawn is `tests/skinned_poses.rs`,
+//! `tests/skinned_gear.rs`, `tests/skinned_clips.rs` and `tests/mocap.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,9 +22,16 @@ mod common;
 
 use common::skinned::*;
 
+#[path = "../../gamecraft-project/tests/common/walk.rs"]
+#[allow(dead_code)]
+mod walk;
+
 use gamecraft_project::model::split_glb;
 use gamecraft_project::textures::pack_glb;
 use gamecraft_render::locomotion::{Band, Mode, State};
+use gamecraft_render::model::{self, ModelData};
+use gamecraft_render::pose::Pose;
+use gamecraft_render::rig::BodyMotion;
 use glam::Mat4;
 use serde_json::{Value, json};
 
@@ -339,4 +348,246 @@ fn the_mannequin_has_its_locomotion_clips() {
         .collect();
     assert!(said.is_empty(), "{:?}", set.sentences());
     println!("locomotion sentences: {:?}", set.sentences());
+}
+
+// ------------------------------------------------------------------------ a clip list beside the model
+
+/// A clip list beside the mannequin (`<model>.clips.json`), as `anim.import {to: true}`
+/// writes one.
+fn list_of(clips: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"gamecraft_clips": 1, "clips": clips})).unwrap()
+}
+
+/// The mannequin read with a clip list beside it and the files a host hands over: the BVH
+/// walk of `walk.rs` when `handed` is true.
+fn with_list(list: &[u8], handed: bool) -> ModelData {
+    let bvh = walk::bvh().into_bytes();
+    model::parse_with_clips(
+        &body(),
+        &|path: &str| (handed && path == "walk.bvh").then(|| bvh.clone()),
+        &[],
+        &[],
+        None,
+        Some(list),
+        &|_: &str| None,
+    )
+    .expect("the model reads")
+}
+
+/// What was said of a clip list: the sentences of the load that speak of a clip.
+fn clip_sentences(data: &ModelData) -> Vec<&String> {
+    data.warnings
+        .iter()
+        .filter(|w| w.contains("clip"))
+        .collect()
+}
+
+/// The clip `name` of what was read.
+fn clip_of<'a>(data: &'a ModelData, name: &str) -> &'a gamecraft_render::keyframes::Clip {
+    data.animation
+        .as_ref()
+        .expect("the file has its animation")
+        .clips
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("the model has a clip `{name}`"))
+}
+
+/// The palette of a clip at a moment, on a body that walks at `speed`: what the renderer
+/// draws (`in_posture`).
+fn palette_of(data: &ModelData, name: &str, t_s: f64, speed_mps: f32) -> Vec<Mat4> {
+    let rig = data.rig.as_ref().expect("the body has a rig");
+    let forward = gamecraft_math::yaw_forward(0.0);
+    let speed = f64::from(speed_mps);
+    let motion = BodyMotion {
+        velocity: [forward.x * speed, 0.0, forward.z * speed],
+        ..BodyMotion::default()
+    }
+    .motion(&gamecraft_world::Character::default(), 0.0);
+    rig.skeleton
+        .in_posture(
+            &Pose::from_clip(&rig.skeleton.rig, clip_of(data, name), t_s),
+            &motion,
+        )
+        .palette(&rig.skeleton)
+}
+
+/// A clip list beside the model gives retargeted clips in front of the file's own: a new
+/// name supplements them, keyed by the nodes of the skin, and the file's own clips play as
+/// before. Nothing is said.
+#[test]
+fn a_clip_list_beside_the_model_gives_clips_in_front_of_the_file_s_own() {
+    let data = with_list(
+        &list_of(json!([{"name": "stride", "source": "walk.bvh"}])),
+        true,
+    );
+    assert!(clip_sentences(&data).is_empty(), "{:?}", data.warnings);
+    let clips = &data
+        .animation
+        .as_ref()
+        .expect("the file has its animation")
+        .clips;
+    assert_eq!(
+        clips.first().map(|c| c.name.as_str()),
+        Some("stride"),
+        "in front: {:?}",
+        clips.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+    );
+    assert!(
+        clips.iter().skip(1).any(|c| c.name == "walk"),
+        "the file's own stand behind"
+    );
+    let stride = clip_of(&data, "stride");
+    assert!(
+        (f64::from(stride.duration) - 1.0).abs() < 1e-3,
+        "{}",
+        stride.duration
+    );
+    let skin = &data.skins[0];
+    assert!(!stride.channels.is_empty());
+    for channel in &stride.channels {
+        assert!(
+            channel.node < skin.joints.len(),
+            "a channel keyed by a node of the skin: {:?}",
+            channel.node
+        );
+        assert_eq!(channel.times.len(), walk::FRAMES, "a key a frame");
+    }
+    // The root's track is a translation, a joint's a rotation: as the file's own clips are.
+    assert!(
+        stride
+            .channels
+            .iter()
+            .any(|c| c.path == gamecraft_render::keyframes::Path::Translation)
+            && stride
+                .channels
+                .iter()
+                .any(|c| c.path == gamecraft_render::keyframes::Path::Rotation)
+    );
+    // The locomotion plays the file's own `walk` at the speed the file declares.
+    let rig = data.rig.as_ref().expect("the body has a rig");
+    let set = rig
+        .locomotion
+        .as_ref()
+        .expect("the body has locomotion clips");
+    assert_eq!(set.plays(State::new(Band::Stand, Mode::Move)), Some("walk"));
+    assert!(
+        (set.info("walk").and_then(|i| i.speed_mps).unwrap_or(0.0) - 1.6).abs() < 1e-3,
+        "the file's own walk"
+    );
+    assert_eq!(rig.stance.keys().len(), 4, "four stance clips");
+}
+
+/// A clip of the list named like one of the file's own is played in its place: the body that
+/// walks plays the retargeted walk, at the speed the motion had, and its pose is another than
+/// the file's own at the same moment. The other clips are the file's.
+#[test]
+fn a_clip_of_the_list_named_like_one_of_the_file_s_is_played_in_its_place() {
+    let data = with_list(
+        &list_of(json!([{"name": "walk", "source": "walk.bvh"}])),
+        true,
+    );
+    assert!(clip_sentences(&data).is_empty(), "{:?}", data.warnings);
+    let rig = data.rig.as_ref().expect("the body has a rig");
+    let set = rig
+        .locomotion
+        .as_ref()
+        .expect("the body has locomotion clips");
+    let info = set.info("walk").expect("declared");
+    let speed = f64::from(info.speed_mps.expect("the clip has a speed"));
+    assert!(
+        (speed - walk::SPEED_MPS).abs() < 0.02,
+        "{speed}, the file's own says 1.6"
+    );
+    assert_eq!(info.looped, Some(true), "the cycle closes");
+    assert_eq!(
+        set.clips()
+            .iter()
+            .filter(|c| c.name == "walk")
+            .map(|c| c.duration)
+            .collect::<Vec<_>>(),
+        vec![1.0],
+        "the retargeted cycle of 1 s is the walk, once"
+    );
+    for (name, speed) in [("run", 5.0), ("crouch_walk", 0.96)] {
+        assert!(
+            (set.info(name).and_then(|i| i.speed_mps).unwrap_or(0.0) - speed).abs() < 1e-3,
+            "the file's own `{name}`"
+        );
+    }
+    assert_eq!(rig.stance.keys().len(), 4, "four stance clips");
+    // It is another walk than the file's: a quarter into the cycle the palettes are apart,
+    // and the retargeted cycle closes (a cycle on, the pose is the first again).
+    let own = parse(&body());
+    let speed = speed as f32;
+    let apart = palettes_apart(
+        &palette_of(&own, "walk", 0.25, speed),
+        &palette_of(&data, "walk", 0.25, speed),
+    );
+    println!("the file's own walk and the retargeted one, a quarter on: {apart:+.4}");
+    assert!(apart > 0.05, "the palettes are the same: {apart}");
+    let seam = palettes_apart(
+        &palette_of(&data, "walk", 0.0, speed),
+        &palette_of(&data, "walk", 1.0, speed),
+    );
+    println!("the retargeted walk, a cycle on: {seam:+.4}");
+    assert!(seam < 0.02, "the cycle does not close: {seam}");
+    // A stride swings: half a cycle on, the legs have changed places.
+    let half = palettes_apart(
+        &palette_of(&data, "walk", 0.0, speed),
+        &palette_of(&data, "walk", 0.5, speed),
+    );
+    println!("the retargeted walk, half a cycle on: {half:+.4}");
+    assert!(half > 0.08, "the walk does not swing: {half}");
+}
+
+/// What the list names and the host did not hand over does not build: a sentence says so, and
+/// the file's own clip of that name plays. A list that is not one is a sentence too.
+#[test]
+fn a_clip_that_does_not_build_is_a_sentence_and_the_file_s_clip_plays() {
+    let data = with_list(
+        &list_of(json!([{"name": "walk", "source": "walk.bvh"}])),
+        false,
+    );
+    let said = clip_sentences(&data);
+    assert!(
+        said.iter().any(|w| w.contains("`walk.bvh` was not handed")),
+        "{:?}",
+        data.warnings
+    );
+    assert!(
+        said.iter().any(|w| w.contains("clip `walk`")),
+        "it names the clip: {:?}",
+        data.warnings
+    );
+    let rig = data.rig.as_ref().expect("the body has a rig");
+    let set = rig
+        .locomotion
+        .as_ref()
+        .expect("the body has locomotion clips");
+    assert_eq!(set.plays(State::new(Band::Stand, Mode::Move)), Some("walk"));
+    assert!(
+        (set.info("walk").and_then(|i| i.speed_mps).unwrap_or(0.0) - 1.6).abs() < 1e-3,
+        "the file's own walk"
+    );
+    // A list that is not one.
+    let data = with_list(b"{ not a list", true);
+    assert!(
+        clip_sentences(&data)
+            .iter()
+            .any(|w| w.contains("clip list")),
+        "{:?}",
+        data.warnings
+    );
+    let set = data
+        .rig
+        .as_ref()
+        .expect("the body has a rig")
+        .locomotion
+        .as_ref()
+        .expect("the body has locomotion clips");
+    assert!(
+        (set.info("walk").and_then(|i| i.speed_mps).unwrap_or(0.0) - 1.6).abs() < 1e-3,
+        "the file's own walk"
+    );
 }
