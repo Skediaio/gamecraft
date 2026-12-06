@@ -22,6 +22,7 @@ can clear it with `"camera": null`.
 | `offset` | Target-relative displacement in metres for `follow` and `top_down`. Defaults to `[0, 0, 6]` and `[0, 0, 0]` respectively. |
 | `follow_height_m` | Height added to the follow offset, 0.001–1,000,000 m. Defaults to 4 m for `follow` and 20 m for `top_down`. |
 | `turn_with_entity` | Boolean, default false. Rotates the offset and top-down screen heading with the entity's yaw. |
+| `look` | `free`, `yaw` or `none`: how much look input (the mouse's motion, the pad's right stick) the camera takes (*Look*). Written only where supplied; the default is by mode: `free` for `first_person` and `third_person`, `none` for `fixed`, `follow` and `top_down`. |
 
 The three coordinates of each point or offset range from −1,000,000 to 1,000,000 m.
 `follow` looks at the entity's origin from the displaced eye. `top_down` moves the centre
@@ -33,6 +34,54 @@ A missing target produces a named picture error and a framing view in the window
 The window's player-mode selection applies to the two player rigs. The world can restrict
 third person with `view.third_person`. The game master's free camera takes precedence over
 the world camera while active.
+
+## Look
+
+A camera the world places does not turn with the player's look unless its block says so
+(`docs/decisions.md`, 2026-12-06). Until then each pack that wanted a still view unbound
+`look_x`, `look_y` and `free_look` in its `controls.json`: a workaround every pack had to
+know, and one a refused controls file undid. Now the camera decides, with `look`:
+
+| `look` | What the look input turns |
+|---|---|
+| `none` | Nothing. The mouse's motion and the stick's look axes turn no view, no character, no head and no aim; while `free_look` is held the head does not turn either. The window leaves the pointer free: it is not locked on a click, and the keys and the mouse's buttons work as ever. The default for `fixed`, `follow` and `top_down`. |
+| `yaw` | The heading only: it turns the character's facing (and so a `follow` or `top_down` camera with `turn_with_entity`), or the head's while `free_look` is held. The vertical look is dropped: the aim's tilt is not touched. |
+| `free` | The heading and the tilt, as the player cameras always took them: the view where the camera is the player's rig, the character's facing and its aim's tilt. The default for `first_person` and `third_person`. |
+
+A pack opts a placed camera in with `yaw` or `free`, and a player rig out with `none` or
+`yaw`, with the same field. What a mode's default is stays the same for every world that
+says nothing: such a world's file and hash do not move (a block that sets `look` is document
+text, hashed as every camera field is).
+
+A chase camera that turns with the character, steered by the mouse but never tilted:
+
+```json
+{
+  "mode": "follow",
+  "target": "Scout",
+  "turn_with_entity": true,
+  "look": "yaw"
+}
+```
+
+Where the look is not taken, the window does not own what it cannot turn: with `none` the
+facing in its input record follows the character's pose in the simulation, so nothing the
+window sends turns the character back when a script or a seat turned it. The simulation's
+input record is unchanged: `sim.input` takes `yaw_deg`, `pitch_deg`, `head_yaw_deg` and
+`head_pitch_deg` as ever, they move the character, its head and its aim, and the answer
+adds a `note` when the look fields it was given are ones the world's camera does not take
+(never an error). A top-down game whose character faces the mouse changes nothing here: the
+window gives no cursor position to the simulation today, and cursor aiming is not built; a
+pack turns its character with `sim.input` as before.
+
+A menu's controls list (`design/ui.md`, *Menus as data*) is what the game uses: with a camera
+that takes no heading the rows `look_x` and `free_look` are left out, with one that takes no
+tilt the row `look_y`, though the mouse stays bound to them (`input.actions` says so). The
+engine's own menus and a pack's are both affected.
+
+A seat's camera block says the same for the player seated there (*A camera per seat*): a
+`fixed` mirror takes no look, and a seat without a block is the player's rig, which takes
+every look.
 
 ## Commands
 
@@ -73,6 +122,9 @@ of a character standing where the seat put it. With one:
 - `follow` and `top_down` follow the entity the block names (`target`), else the vehicle of the
   seat (the one case of the format where `target` may be left out), at its pose: a block with
   no `target` is checked as one that names an entity.
+
+The block's `look` is the seated player's too (*Look*): a `fixed` block takes none, and a
+`first_person` or `third_person` block every look unless it says otherwise.
 
 The window reads the block of the seat the player sits in each frame (`game.rs`,
 `seat_camera`), the seats come from the simulation, and nothing of it is simulation state: no
