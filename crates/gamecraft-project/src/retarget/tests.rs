@@ -29,15 +29,6 @@ fn gltf_source() -> Source {
     Source::from_gltf(&doc, &buffers, 0, 30.0).expect("the animation reads")
 }
 
-/// The angle between two f32 quaternions, in degrees (either sign: a rotation is both `q`
-/// and `-q`).
-fn apart_deg(a: [f32; 4], b: [f32; 4]) -> f64 {
-    qangle_deg(
-        [a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64],
-        [b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64],
-    )
-}
-
 #[test]
 fn the_walk_retargets_with_its_speed_its_facing_and_its_contacts() {
     let target = Target::canonical();
@@ -549,4 +540,104 @@ fn the_mannequin_takes_the_walk() {
     assert!(renamed.index("leg.upper.left").is_some() && renamed.index("thigh_l").is_none());
     let err = retarget(&bvh_source(), &renamed, "walk", &Options::default()).unwrap_err();
     assert!(err.contains("`thigh_l`"), "{err}");
+}
+
+/// The canonical skeleton as a glTF file drawn at 0.01: a model authored in centimetres,
+/// every joint a node of its canonical name with its offset in centimetres, under a `root`
+/// node scaled by 0.01.
+fn centimetre_body() -> Vec<u8> {
+    use serde_json::{Value, json};
+    let count = crate::canonical::JOINTS.len();
+    let mut nodes: Vec<Value> = vec![json!({"name": "scale", "scale": [0.01, 0.01, 0.01]})];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count + 1];
+    for (i, (name, parent)) in crate::canonical::JOINTS.iter().enumerate() {
+        let at = crate::canonical::REST[i];
+        let own = match parent {
+            Some(p) => {
+                let above = crate::canonical::REST[*p];
+                [
+                    (at[0] - above[0]) * 100.0,
+                    (at[1] - above[1]) * 100.0,
+                    (at[2] - above[2]) * 100.0,
+                ]
+            }
+            None => at,
+        };
+        nodes.push(json!({
+            "name": name,
+            "translation": own.map(|c| c as f32),
+        }));
+        children[parent.map(|p| 1 + p).unwrap_or(0)].push(1 + i);
+    }
+    for (i, kids) in children.iter().enumerate() {
+        if !kids.is_empty() {
+            nodes[i]["children"] = json!(kids);
+        }
+    }
+    serde_json::to_vec(&json!({
+        "asset": {"version": "2.0"},
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_model_drawn_at_a_scale_takes_the_clip_in_its_own_units() {
+    let bytes = centimetre_body();
+    let (doc, _) = crate::model::open(&bytes).expect("the file opens");
+    let scaled = Target::of_gltf(&doc, None).expect("its skeleton reads");
+    assert!(
+        scaled.joints.iter().any(|j| j.name == "thigh_l"),
+        "the joints keep their names"
+    );
+    let plain = Target::canonical();
+    let (clip, report) =
+        retarget(&bvh_source(), &scaled, "walk", &Options::default()).expect("it retargets");
+    let (reference, plain_report) =
+        retarget(&bvh_source(), &plain, "walk", &Options::default()).expect("it retargets");
+    assert!(
+        (report.scale - plain_report.scale).abs() < 1e-5,
+        "{} {}",
+        report.scale,
+        plain_report.scale
+    );
+    for joint in ["pelvis", "spine_01", "thigh_l", "calf_l", "foot_l", "head"] {
+        let turning = |c: &Clip| {
+            c.tracks
+                .iter()
+                .find(|t| t.joint == joint && !t.rotation.is_empty())
+                .and_then(|t| t.rotation.first().copied())
+                .unwrap_or_else(|| panic!("{joint} does not turn"))
+        };
+        let (a, b) = (turning(&clip), turning(&reference));
+        assert!(
+            apart_deg(a, b) < 0.01,
+            "{joint}: {} degrees apart",
+            apart_deg(a, b)
+        );
+    }
+    // The root's keys are in its node's units: centimetres here, where the body is in metres.
+    let (a, b) = (
+        clip.track("pelvis").unwrap(),
+        reference.track("pelvis").unwrap(),
+    );
+    assert_eq!(a.translation.len(), b.translation.len());
+    for (x, y) in a.translation.iter().zip(&b.translation) {
+        assert!(
+            (f64::from(x[1]) - 100.0 * f64::from(y[1])).abs() < 1e-2,
+            "{x:?} {y:?}"
+        );
+        assert!(
+            (f64::from(x[2]) - 100.0 * f64::from(y[2])).abs() < 1e-2,
+            "{x:?} {y:?}"
+        );
+    }
+    let verdict = check(&clip, &scaled, CONTACT_HEIGHT_M).expect("it checks");
+    assert!(verdict.problems.is_empty(), "{:?}", verdict.problems);
+    assert!(
+        verdict.lowest_foot_m.abs() < 0.01,
+        "{}",
+        verdict.lowest_foot_m
+    );
 }

@@ -83,8 +83,8 @@ fn vscale(v: Vec3, s: f64) -> Vec3 {
     [v[0] * s, v[1] * s, v[2] * s]
 }
 
-/// `v` times `s`, a component each; a zero component of `s` scales by one.
-fn vscale_each(v: Vec3, s: Vec3) -> Vec3 {
+/// `s` with a component that is zero or not a number made one: a scale nobody can divide by.
+fn scale_each(s: Vec3) -> Vec3 {
     let safe = |k: usize| {
         let c = s.get(k).copied().unwrap_or(1.0);
         if c.is_finite() && c.abs() > 1e-9 {
@@ -93,7 +93,19 @@ fn vscale_each(v: Vec3, s: Vec3) -> Vec3 {
             1.0
         }
     };
-    [v[0] * safe(0), v[1] * safe(1), v[2] * safe(2)]
+    [safe(0), safe(1), safe(2)]
+}
+
+/// `v` times `s`, a component each.
+fn vscale_each(v: Vec3, s: Vec3) -> Vec3 {
+    let s = scale_each(s);
+    [v[0] * s[0], v[1] * s[1], v[2] * s[2]]
+}
+
+/// `v` over `s`, a component each: a world offset into the frame of a parent drawn at `s`.
+fn vdiv_each(v: Vec3, s: Vec3) -> Vec3 {
+    let s = scale_each(s);
+    [v[0] / s[0], v[1] / s[1], v[2] / s[2]]
 }
 
 fn vdot(a: Vec3, b: Vec3) -> f64 {
@@ -186,6 +198,13 @@ fn qbetween(a: Vec3, b: Vec3) -> Quat {
         let c = vcross(a, b);
         qnorm([c[0], c[1], c[2], 1.0 + d])
     }
+}
+
+/// The angle between two rotations of a clip's keys, in degrees (0 to 180): how far apart two
+/// poses of a joint are.
+pub fn apart_deg(a: [f32; 4], b: [f32; 4]) -> f64 {
+    let key = |q: [f32; 4]| qnorm([q[0] as f64, q[1] as f64, q[2] as f64, q[3] as f64]);
+    qangle_deg(key(a), key(b))
 }
 
 /// The angle between two rotations, in degrees.
@@ -363,6 +382,43 @@ impl Target {
         })
     }
 
+    /// The skeleton of a model file (a `.glb`, or a `.gltf` whose files `resource` gives by
+    /// their path relative to its folder): the file's nodes with the names a rig is read by,
+    /// which are the skin's own `extras.gamecraft.humanoid` and what the check found through
+    /// the joint map beside the model (`joint_map`, [`crate::rig_check::JOINT_MAP_SUFFIX`]),
+    /// the other way round. An error says why the model has no skeleton to put a motion on.
+    pub fn of_model(
+        bytes: &[u8],
+        resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+        joint_map: Option<&[u8]>,
+    ) -> Result<Target, String> {
+        let report = crate::model_check::check(bytes, resource, joint_map, "the model");
+        if !report.readable {
+            return Err(report
+                .problems
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "the model cannot be read".to_string()));
+        }
+        let unreadable = |why: String| format!("the model cannot be read: {why}");
+        let (doc, _) = crate::model::open(bytes).map_err(unreadable)?;
+        let json = crate::model::split_glb(bytes).map_err(unreadable)?.0;
+        let Some(check) = report.skins.first() else {
+            return Err(
+                "the model has no skin, so it has no skeleton to put a motion on".to_string(),
+            );
+        };
+        let mut names = crate::skin::name_map(json, check.skin);
+        for (canonical, own) in crate::rig_check::canonical_to_own(check) {
+            names.entry(canonical).or_insert(own);
+        }
+        let own_to_canonical: BTreeMap<String, String> = names
+            .into_iter()
+            .map(|(canonical, own)| (own, canonical))
+            .collect();
+        Target::of_gltf(&doc, Some(&own_to_canonical))
+    }
+
     /// The skeleton of a BVH file, at its rest pose (its offsets), in metres.
     pub fn of_bvh(motion: &crate::bvh::Motion, unit_m: f64) -> Result<Target, String> {
         let source = Source::from_bvh(motion, "rest", unit_m)?;
@@ -434,7 +490,7 @@ impl Target {
                 .zip(self.scale.get(p))
         }) {
             None => own,
-            Some(((q, p), s)) => vscale_each(qrot(qconj(*q), vsub(own, *p)), *s),
+            Some(((q, p), s)) => vdiv_each(qrot(qconj(*q), vsub(own, *p)), *s),
         }
     }
 
@@ -1221,7 +1277,7 @@ pub fn retarget(
                     .zip(target.scale.get(p))
             }) {
             None => world,
-            Some(((q, pp), s)) => vscale_each(qrot(qconj(*q), vsub(world, *pp)), *s),
+            Some(((q, pp), s)) => vdiv_each(qrot(qconj(*q), vsub(world, *pp)), *s),
         };
         root_keys.push([local[0] as f32, local[1] as f32, local[2] as f32]);
     }
@@ -1309,7 +1365,7 @@ pub fn retarget(
             .and_then(|p| target.rest.rotation.get(p).zip(target.scale.get(p)))
         {
             None => [0.0, shift, 0.0],
-            Some((q, s)) => vscale_each(qrot(qconj(*q), [0.0, shift, 0.0]), *s),
+            Some((q, s)) => vdiv_each(qrot(qconj(*q), [0.0, shift, 0.0]), *s),
         };
         for key in &mut root_keys {
             *key = [
@@ -1995,6 +2051,50 @@ pub fn read_list(bytes: &[u8]) -> Result<Vec<Recipe>, String> {
 pub fn write_list(recipes: &[Recipe]) -> serde_json::Value {
     use serde_json::json;
     json!({LIST_KEY: 1, "clips": recipes.iter().map(Recipe::to_json).collect::<Vec<_>>()})
+}
+
+/// The files the clip list beside the model at `path` names, as the licence gate checks them
+/// and a host hands them over with the model: each recipe's motion file or clip file, a path
+/// beside the model resolved against its folder into a plain path inside `assets/`
+/// ([`crate::model::resolve_uri`]), each once, in the list's order. An error for a list that
+/// does not read or a path that climbs out of the assets.
+pub fn referred(path: &str, list: &[u8]) -> Result<Vec<String>, String> {
+    let recipes = read_list(list)?;
+    let folder = crate::model::folder_of(path);
+    let mut out: Vec<String> = Vec::new();
+    for recipe in &recipes {
+        let Some(named) = recipe.source.as_deref().or(recipe.clip.as_deref()) else {
+            continue;
+        };
+        let inside = crate::model::resolve_uri(folder, named)
+            .map_err(|e| format!("the clip list: clip `{}`: {e}", recipe.name))?;
+        if !out.contains(&inside) {
+            out.push(inside);
+        }
+    }
+    Ok(out)
+}
+
+/// A recipe of a clip list with what building it gave: its clip and report, or the sentence
+/// that says why it was not built.
+pub type Built = (Recipe, Result<(Clip, Report), String>);
+
+/// Builds every clip of a clip list onto a skeleton: each recipe with its clip and report, or
+/// the sentence that says why it was not built (the clip's name first). A list that does not
+/// read is an error of its own.
+pub fn build_all(
+    list: &[u8],
+    target: &Target,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Vec<Built>, String> {
+    Ok(read_list(list)?
+        .into_iter()
+        .map(|recipe| {
+            let built = build(&recipe, target, read)
+                .map_err(|e| format!("clip `{}` is not built: {e}", recipe.name));
+            (recipe, built)
+        })
+        .collect())
 }
 
 /// Which animation of a glTF document a recipe names: its name, else its number from 0;
