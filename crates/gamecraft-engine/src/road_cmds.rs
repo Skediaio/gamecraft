@@ -199,7 +199,7 @@ fn set_spec() -> CommandSpec {
          `tier` says otherwise. The ground is rebuilt where a flattening road changed.",
         params,
         "{id, tier, length_m, changed_tiers (with retier_all)}",
-        json!({"id": "Crate", "points": [[-6, 4], [12, 4]], "width_m": 4, "tier": "auto",
+        json!({"id": "Crate", "points": [[-6, 4], [12, 4]], "width_m": 4, "lift_m": 0.05,
                "ruts": {"depth_m": 0.04, "width_m": 0.5}}),
     )
 }
