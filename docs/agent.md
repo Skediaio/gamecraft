@@ -592,6 +592,29 @@ a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The mar
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
 
+## Captured motion
+
+A character's clips may come from a motion capture. The engine puts a capture on a skeleton by
+the joints' names and keeps a **recipe** (the source file and the numbers given), never a
+baked clip, so the clip is rebuilt whenever the model is read (`design/mocap.md`). With a
+project open:
+
+- Bring the capture into the pack under a licence record, as an image:
+  `asset.import {file: "walk.bvh", to: "motions/walk.bvh", license, author, source_url}`. A
+  `.bvh` motion or a `.clip.json` clip file is taken as an image is, and refused unless it
+  reads.
+- `anim.import {path: "game/assets/motions/walk.bvh", model: "game/assets/models/mannequin.glb",
+  name: "walk", to: true}` reads the motion, puts it on the model's skeleton and writes the
+  clip list beside the model (`models/mannequin.glb.clips.json`, its source named relative to
+  the model). From then on the clip is played in place of the model's own clip of that name,
+  in `view.render` and in the window; the world does not change. The answer is the report of
+  the retargeting: each joint of the file and the joint it became, what was left out, the
+  scale, the speed and the foot contacts.
+- A capture that walks in place takes `speed_mps`; a BVH file in centimetres takes `unit_m: 0.01`
+  (the default); `anim.check {path, model}` says in sentences whether a clip is well formed,
+  on the ground and still where a foot is planted; `anim.get` returns it as it was built and
+  `anim.list` says what a file holds.
+
 ## Projectiles and behaviour
 
 Fighting is three components and two commands; they name no weapon, a pack fills them in.
