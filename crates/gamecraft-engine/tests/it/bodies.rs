@@ -828,3 +828,156 @@ fn a_walker_climbs_a_tipped_body_and_rides_a_translating_crate() {
         "rider feet at {feet}, platform base at {base}"
     );
 }
+
+#[test]
+fn sim_state_lists_the_work_of_the_last_tick() {
+    // The work of a tick as counts (AGENTS.md rule 18): `sim.state` says what the last tick
+    // did, and the physics' part of it is the bodies awake and asleep, the contact pairs,
+    // the joints and the wheel casts.
+    let mut s = playing_with_body();
+    let nothing = json!({
+        "solid_tests": 0,
+        "character_tests": 0,
+        "physics": {
+            "awake_bodies": 0,
+            "sleeping_bodies": 0,
+            "contact_pairs": 0,
+            "touching_pairs": 0,
+            "joints": 0,
+            "wheel_casts": 0,
+        },
+    });
+    // Before the first tick nothing was done.
+    assert_eq!(
+        s.run("sim.state", &json!({"hash": false})).unwrap()["work"],
+        nothing
+    );
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let state = s.run("sim.state", &json!({"hash": false})).unwrap();
+    let work = &state["work"];
+    assert_eq!(work["physics"]["awake_bodies"], 1, "{work}");
+    assert_eq!(work["physics"]["sleeping_bodies"], 0, "{work}");
+    assert_eq!(work["physics"]["joints"], 0, "{work}");
+    assert_eq!(work["physics"]["wheel_casts"], 0, "{work}");
+    // The crate hangs 4 m up: nothing touches yet, and the pairs there are never more than
+    // those touching by more than the narrow phase predicts.
+    assert!(
+        work["physics"]["touching_pairs"].as_u64() <= work["physics"]["contact_pairs"].as_u64(),
+        "{work}"
+    );
+    // Ten seconds on: the crate rests on the ground and sleeps, so the step left it alone,
+    // and it holds a contact pair that touches.
+    s.run("sim.step", &json!({"ticks": 599})).unwrap();
+    let state = s.run("sim.state", &json!({"hash": false})).unwrap();
+    let work = &state["work"];
+    assert_eq!(work["physics"]["awake_bodies"], 0, "{work}");
+    assert_eq!(work["physics"]["sleeping_bodies"], 1, "{work}");
+    assert!(
+        work["physics"]["contact_pairs"].as_u64().unwrap() >= 1,
+        "the crate touches the ground: {work}"
+    );
+    // The bodies the state lists agree with the count: the one body sleeps.
+    let bodies = state["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{state}");
+    assert_eq!(bodies[0]["sleeping"], true, "{state}");
+    // The spec of `sim.state` names the work.
+    let specs = s.specs();
+    let spec = specs.iter().find(|s| s.name == "sim.state").unwrap();
+    assert!(
+        spec.result.contains("work: {solid_tests, character_tests"),
+        "{}",
+        spec.result
+    );
+}
+
+#[test]
+fn a_body_beyond_the_cap_of_bodies_is_refused_naming_the_entity_and_the_limit() {
+    use gamecraft_world::limits::MAX_RIGID_BODIES;
+    let limit = format!("at most {MAX_RIGID_BODIES} rigid bodies");
+    // A flat world at the cap of rigid bodies, a metre apart, and one entity more that has
+    // no body yet.
+    let mut world = gamecraft_world::World::new("at the cap", 1);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 256.0,
+        cell_m: 4.0,
+        source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        ..gamecraft_world::Terrain::default()
+    });
+    let side = (MAX_RIGID_BODIES as f64).sqrt().ceil() as usize;
+    for n in 0..MAX_RIGID_BODIES {
+        let box_entity = world
+            .add_entity(gamecraft_world::EntityDraft {
+                name: "Box".into(),
+                position: [(n % side) as f64, 0.0, (n / side) as f64],
+                components: vec![
+                    gamecraft_world::Component::Shape(gamecraft_world::Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [0.5; 3],
+                        ..gamecraft_world::Shape::default()
+                    }),
+                    gamecraft_world::Component::Body(Default::default()),
+                ],
+                ..gamecraft_world::EntityDraft::default()
+            })
+            .unwrap();
+        if n == 0 {
+            assert!(box_entity.0 > 0);
+        }
+    }
+    let first = gamecraft_world::EntityId(1);
+    let spare = world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "Spare".into(),
+            position: [0.0, 0.0, 200.0],
+            components: vec![gamecraft_world::Component::Shape(gamecraft_world::Shape {
+                kind: gamecraft_world::ShapeKind::Box,
+                size: [0.5; 3],
+                ..gamecraft_world::Shape::default()
+            })],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    world.validate().unwrap();
+    let mut s = Session::new(world);
+    // While editing: the whole document's count is named, with the limit, and nothing changes.
+    let e = refuse(
+        &mut s,
+        "body.add",
+        json!({"entity": spare}),
+        &[&limit, &format!("{}", MAX_RIGID_BODIES + 1)],
+    );
+    assert!(
+        e.to_string()
+            .contains(&format!("entity {spare}: body is one more"))
+            || e.to_string().contains("bodies is a count of"),
+        "{e}"
+    );
+    // While playing: the change is checked as a change, and names the entity whose body
+    // would tip the count.
+    s.run("sim.start", &json!({})).unwrap();
+    refuse(
+        &mut s,
+        "body.add",
+        json!({"entity": spare}),
+        &[
+            &format!(
+                "entity {spare}: body is one more than the world may hold ({} with it)",
+                MAX_RIGID_BODIES + 1
+            ),
+            &limit,
+        ],
+    );
+    // Taking one off makes room, and the spare gets its body.
+    s.run("body.remove", &json!({"entity": first})).unwrap();
+    s.run("body.add", &json!({"entity": spare})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let state = s.run("sim.state", &json!({"hash": false})).unwrap();
+    assert_eq!(
+        state["work"]["physics"]["awake_bodies"], MAX_RIGID_BODIES as u64,
+        "{state}"
+    );
+    // The spec of `body.add` names the limit.
+    let specs = s.specs();
+    let spec = specs.iter().find(|s| s.name == "body.add").unwrap();
+    assert!(spec.summary.contains(&limit), "{}", spec.summary);
+}

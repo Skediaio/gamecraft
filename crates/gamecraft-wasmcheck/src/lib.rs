@@ -14,7 +14,9 @@
 //! character and at the host's ear, with the softer steps of a slower pace), and the scene of
 //! the physics spike: 200 rigid bodies stepped
 //! through the simulation's physics adapter (`gamecraft_sim::physics`), the oracle that the
-//! physics library gives the same bits on every target, and rigid bodies through the simulation
+//! physics library gives the same bits on every target; the pile of the physics' budget
+//! (`physics-pile`: 1,000 rigid bodies through the simulation, hashed every second with the
+//! work of that tick in the label); and rigid bodies through the simulation
 //! itself (`bodies-600-ticks`: entities a `body` component makes dynamic, thrown onto a
 //! terrain and driven by the body commands, hashed every 60 ticks). `cargo xtask wasm-hash`
 //! terrain and driven by the body commands, hashed every 60 ticks), and the expressions of
@@ -183,6 +185,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::physics,
     },
     Scenario {
+        name: "physics-pile",
+        run: scenarios::physics_pile,
+    },
+    Scenario {
         name: "scatter-slope",
         run: scenarios::scatter_slope,
     },
@@ -327,22 +333,70 @@ pub fn run_scenario(scenario: &Scenario) -> Outcome {
     }
 }
 
+/// Plays the scenario called `name` ([`run_scenario`]); `Err` when there is none, naming the
+/// nearest one there is. For a run of one scenario: its hashes to pin, or its time
+/// (`cargo xtask wasm-hash --time`).
+pub fn run_named(name: &str) -> Result<Outcome, String> {
+    let scenario = SCENARIOS
+        .iter()
+        .find(|scenario| scenario.name == name)
+        .ok_or_else(|| format!("no scenario is called `{name}`; {}", nearest(name)))?;
+    Ok(run_scenario(scenario))
+}
+
+/// The names of every scenario, in the order they run.
+pub fn scenario_names() -> Vec<&'static str> {
+    SCENARIOS.iter().map(|s| s.name).collect()
+}
+
+/// The scenario names nearest to `name`, as a sentence (`did you mean physics-600-ticks, ...`).
+fn nearest(name: &str) -> String {
+    let mut near: Vec<(usize, &str)> = SCENARIOS
+        .iter()
+        .map(|s| (edit_distance(name, s.name), s.name))
+        .collect();
+    near.sort();
+    let names: Vec<&str> = near.iter().take(3).map(|(_, name)| *name).collect();
+    if names.is_empty() {
+        "there is none".to_owned()
+    } else {
+        format!("did you mean {}?", names.join(", "))
+    }
+}
+
+/// The Levenshtein distance between `a` and `b`, over their characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut next = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let substitute = row.get(j).copied().unwrap_or(0) + usize::from(ca != cb);
+            let insert = next.get(j).copied().unwrap_or(0) + 1;
+            let delete = row.get(j + 1).copied().unwrap_or(0) + 1;
+            next.push(substitute.min(insert).min(delete));
+        }
+        row = next;
+    }
+    row.get(b.len()).copied().unwrap_or(0)
+}
+
 /// Plays every scenario.
 pub fn report() -> Vec<Outcome> {
     SCENARIOS.iter().map(run_scenario).collect()
+}
+
+/// One scenario's outcome as JSON: `{"name", "error", "hashes": [[label, hash], ...]}`.
+pub fn outcome_json(outcome: &Outcome) -> Value {
+    let hashes: Vec<Value> = outcome.hashes.iter().map(|(l, h)| json!([l, h])).collect();
+    json!({"name": outcome.name, "error": outcome.error, "hashes": hashes})
 }
 
 /// Every scenario's outcome as JSON: `{"scenarios": [{"name", "error", "hashes": [[label,
 /// hash], ...]}]}`. Hashes are 16 lowercase hex digits (strings: a JSON number cannot hold a
 /// `u64` exactly).
 pub fn report_json() -> String {
-    let scenarios: Vec<Value> = report()
-        .iter()
-        .map(|o| {
-            let hashes: Vec<Value> = o.hashes.iter().map(|(l, h)| json!([l, h])).collect();
-            json!({"name": o.name, "error": o.error, "hashes": hashes})
-        })
-        .collect();
+    let scenarios: Vec<Value> = report().iter().map(outcome_json).collect();
     json!({ "scenarios": scenarios }).to_string()
 }
 
@@ -351,6 +405,25 @@ pub fn report_json() -> String {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn wasm_hash_report() -> String {
     report_json()
+}
+
+/// The names of every scenario ([`scenario_names`]), exported for Node: the timing run of
+/// `cargo xtask wasm-hash --time` plays them one by one.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn wasm_scenario_names() -> Vec<String> {
+    scenario_names().into_iter().map(str::to_owned).collect()
+}
+
+/// One scenario's outcome as [`outcome_json`] gives it, exported for Node: a run (and a
+/// timing) of one scenario without running the others.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn wasm_hash_scenario(name: String) -> String {
+    match run_named(&name) {
+        Ok(outcome) => outcome_json(&outcome).to_string(),
+        Err(why) => json!({ "name": name, "error": why, "hashes": [] }).to_string(),
+    }
 }
 
 /// A hash as 16 lowercase hex digits.
@@ -363,4 +436,40 @@ fn hash_text(text: &str) -> String {
     let mut h = StateHasher::new();
     h.write_str(text);
     hex(h.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scenario_runs_by_its_name_as_it_runs_in_the_report() {
+        let names = scenario_names();
+        assert_eq!(names.len(), SCENARIOS.len());
+        assert!(names.contains(&"physics-pile"));
+        // A cheap scenario, twice: by its name as from the list.
+        let named = run_named("expressions").unwrap();
+        let listed = SCENARIOS.iter().find(|s| s.name == "expressions").unwrap();
+        assert_eq!(named, run_scenario(listed));
+        let json = outcome_json(&named);
+        assert_eq!(json["name"], "expressions");
+        assert_eq!(json["error"], Value::Null);
+        assert!(json["hashes"].is_array());
+    }
+
+    #[test]
+    fn a_name_that_is_no_scenario_names_the_nearest_ones() {
+        let said = run_named("physics-pile-600-ticks").unwrap_err();
+        assert!(
+            said.starts_with("no scenario is called `physics-pile-600-ticks`; did you mean "),
+            "{said}"
+        );
+        assert!(said.contains("physics-pile"), "{said}");
+        assert!(said.contains("physics-600-ticks"), "{said}");
+        assert_eq!(edit_distance("", ""), 0);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("", "abc"), 3);
+        assert_eq!(edit_distance("abc", ""), 3);
+    }
 }

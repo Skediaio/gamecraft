@@ -218,12 +218,31 @@ pub(crate) fn target_dir(cargo: &str) -> Result<PathBuf, String> {
 const NODE_SCRIPT: &str =
     "process.stdout.write(require(process.argv[1]).wasm_hash_report() + '\\n')";
 
-/// Builds and runs both sides and compares them.
-pub fn run(cargo: &str) -> Result<(), String> {
+/// The same, playing the scenarios one by one to say on standard error how long each took
+/// in the browser's engine (`--time`): the same report on standard output.
+const NODE_SCRIPT_TIMED: &str = r"
+const m = require(process.argv[1]);
+const out = [];
+for (const name of m.wasm_scenario_names()) {
+  const t = performance.now();
+  const outcome = JSON.parse(m.wasm_hash_scenario(name));
+  process.stderr.write('time wasm ' + name + ': ' + (performance.now() - t).toFixed(0) + ' ms\n');
+  out.push(outcome);
+}
+process.stdout.write(JSON.stringify({ scenarios: out }) + '\n');
+";
+
+/// Builds and runs both sides and compares them. With `time`, each scenario's wall time is
+/// printed on both sides (`--time`): a number for a report, never compared, since no two
+/// machines or two runs share a clock.
+pub fn run(cargo: &str, time: bool) -> Result<(), String> {
     let bindgen = wasm_bindgen()?;
     println!("== wasm-hash 1/4: the scenarios natively");
     let mut command = Command::new(cargo);
-    command.args(["run", "--quiet", "--release", "-p", CRATE]);
+    command.args(["run", "--quiet", "--release", "-p", CRATE, "--"]);
+    if time {
+        command.arg("--time");
+    }
     let native = parse(
         &output(command, &format!("`cargo run --release -p {CRATE}`"))?,
         "native",
@@ -263,7 +282,8 @@ pub fn run(cargo: &str) -> Result<(), String> {
     println!("== wasm-hash 3/4: the scenarios in Node");
     let script = out_dir.join(format!("{}.js", CRATE.replace('-', "_")));
     let mut command = Command::new("node");
-    command.args(["-e", NODE_SCRIPT]).arg(absolute(&script));
+    let node_script = if time { NODE_SCRIPT_TIMED } else { NODE_SCRIPT };
+    command.args(["-e", node_script]).arg(absolute(&script));
     let wasm = parse(
         &output(command, "`node` (is Node installed and on PATH?)")?,
         "wasm",

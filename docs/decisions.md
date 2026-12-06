@@ -56,6 +56,60 @@ names what the game uses*). Most engines let the camera decide. Decisions (`desi
 - **The three examples drop their unbindings** of `look_x`, `look_y` and `free_look`, and
   `projects.rs` checks that the look is bound in each and left out of each pause menu's list.
 
+### 2026-12-06: VisionCraft's emissive map and tangents are pinned: a glTF material's emissive texture and a primitive's `TANGENT` go through the adapter
+
+Both `visioncraft-*` entries of the root `Cargo.toml` move from the tag `v0.2.6` to the commit
+`f173fb0` of VisionCraft's main (five commits on v0.2.6: `Material::emissive_map` and
+`Mesh::tangents`, with VisionCraft's decision of 5 December 2026). A commit, not a tag: the
+branch waits for VisionCraft's release, and what is merged into `main` pins the tag
+(2026-11-29). The last two pieces of the M6 import guarantees follow.
+
+- **What broke:** nothing. `vc::Mesh` gained `tangents` (`None` by default; the three literals
+  of `gamecraft-render` name it) and `vc::Material` gained `emissive_map` (`None` by default;
+  every literal spreads `Default`). Besides the two crates the lock moved four Windows-only
+  `windows-sys` edges (errno, rustix, tempfile and winapi-util to 0.59.0): a relabel by
+  `cargo update`, as at the earlier moves, not a bump (561 packages before and after).
+- **An emissive texture is the material's emissive map** (`Role::Emissive`: sRGB, its
+  sampler's repeat as every texture, uploaded once and shared as they are): the surface emits
+  `emissiveFactor * emissiveStrength * texel`, in cd/m2 as the factor alone did. glTF's default
+  factor is black, so a texture over no factor shows nothing: a note of `model.check`, never a
+  problem. An entity's `emissive` override replaces the colour and the strength and **keeps
+  the file's map**, so the entity glows with the override's colour where the file glows; chosen
+  over dropping the map, which would turn a model of lit windows into a block that glows
+  everywhere under an override. Glass takes no glow, as before: its emissive texture is left
+  out with its glow, a problem.
+- **A primitive's `TANGENT` is the frame of its normal map** where the set is whole: an
+  accessor with a vertex each and finite values. `xyz` goes through the node's matrix as a
+  position difference does (a tangent lies on the surface, where a normal takes the inverse
+  transpose), `w` is turned where the node mirrors (as the winding is), and a skinned primitive
+  keeps them in bind space as the file has them. A list of triangles keeps its tangents only
+  where every triangle of it came with a whole set, the rule VisionCraft's own loader follows;
+  a set that is not whole counts as none and is said, and the file still loads (chosen over
+  refusing it: without the file's frame a normal map is drawn as every normal map was until
+  today). No MikkTSpace tangents are generated where a file has none: the frame the renderer
+  builds per pixel from screen-space derivatives is that frame.
+- **`model.check` reports both as read**: the material's `emissive` texture (listed since
+  2026-12-05, drawn since today) and, for a normal-mapped material, `tangents: {file,
+  derivatives}`, the meshes whose `TANGENT` it reads and those it leaves to the frame built per
+  pixel. The sentences that called them left out are gone; `asset.list` and a picture's
+  `problems` agree, as they share the pass.
+- **Known, and left:** beyond an entity's own draw distances the merged far level of its cell
+  shades a normal-mapped model in the frame built per pixel (the merged meshes carry no
+  tangents), as an impostor does in VisionCraft: at that size nothing of it shows.
+
+**Checked** (the branch `feat/emissive-tangents`, 2026-12-06): on a GPU (the laptop's Intel
+Iris Xe, Mesa) and on llvmpipe, `gamecraft-render`'s `import` tests read their pictures: at
+midnight a cube with an emissive texture shows its white stripe as bright as the same factor
+alone and its black as dark as a cube without a glow; a normal-mapped quad with the file's
+`TANGENT` gives the picture it gives without them (byte-identical on the GPU, one level apart
+at most on llvmpipe), while the frame turned, mirrored or reversed moves its leaned half by 22
+to 53 levels of 255 and leaves the flat half within 0.7. Before the change the same tests
+failed: the texture "not read", every frame the same picture. The other picture tests (`gpu`,
+`offscreen`, `glow`, `emissive`, the CLI's `gpu`) keep their counts and, but for the lamp's
+night picture that now glows through its texture, their bytes; the native hash report of the
+52 scenarios is the baseline's, entry for entry (1829); `cargo xtask ci --no-gpu-tests` and
+`panic_hunt` pass.
+
 ### 2026-12-04: A door closes by itself on its own time, a behaviour closes it behind itself on its own habit, and a key holder is planned through its locked door
 
 Roadmap M7, *doors that close* (`design/navigation.md`, *Closing by itself* and *Closing
@@ -6322,3 +6376,53 @@ Why: the build hosts have no linker for Windows, and a cross-build on mingw was 
 on the system it is for; GitHub's Windows runner has the toolchain, and the export is one
 command that runs there as on Linux. The job is complete but untested: no release has run it.
 
+
+### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
+
+Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents of step 10.
+
+- **The counts of a tick go into `sim.state`, as `work`; there is no `sim.stats` command.**
+  `sim.state` is what an agent reads after a step to see the tick and the hash, and "what did
+  this tick do" belongs to that answer: a second command would describe a later tick, or need
+  the same snapshot kept. Rule 1 holds as ever (`sim.state` is the command; its spec names the
+  fields) and rule 4 too (nothing of it is only on a screen). `work` is `{solid_tests,
+  character_tests, physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs,
+  joints, wheel_casts}}`: the two counters `Sim` kept all along, per tick, and the physics'
+  counts taken from the library's own islands and narrow phase after the step. They are
+  ordered by nothing, so they are the same on every run of the same ticks, natively and in
+  wasm, and they are in no hash: they describe the work, not the state. No pinned hash moved.
+- **The step's time is not in `sim.state`.** Nothing below L4 reads a clock, and a time would
+  be the one number of that answer that differs between two runs of the same ticks. The plan's
+  "the physics step's time next to the rest of the tick" is read where a clock is allowed: the
+  ignored release test steps the same boxes in the library alone next to the simulation (2 ms
+  against 4 to 8 ms a tick), and `cargo xtask wasm-hash --time` prints each scenario's time on
+  both sides. The profile behind the table was taken with temporary timers, which are not in
+  the tree.
+- **The budget is a gate on counts; the clock is looked at, never asserted tightly.**
+  `a_pile_of_a_thousand_boxes_is_counted_the_same_way_in_two_runs` runs in every build and
+  asserts awake and sleeping bodies and contact pairs tick by tick for a lattice of 1,000
+  boxes, the same in two runs. The wall clock is read by one ignored release test
+  (`a_thousand_awake_boxes_step_within_the_budget_in_a_release_build`), which prints the table
+  of the design document and holds itself to ten times the budget, and by `cargo xtask
+  wasm-hash --time` (new: the per-scenario time on both sides, beside the report it always
+  printed, compared by nothing). Why: a shared build server fails any tight clock assertion
+  now and then (the same pile measured 3.6 to 5.3 ms a tick over a dozen runs), and a test
+  that fails without a regression teaches everyone to rerun it.
+- **The caps are 8,192 rigid bodies, 4,096 joints and 256 vehicles** (`gamecraft_world::limits`),
+  checked by the validation of the world: whole for a document, and for a change only when an
+  entity of the change gained the component, so a world at the cap edits as any other. Why
+  these: 8,192 is eight times the budget's 1,000 awake bodies, and measured it is still a world
+  that starts in 80 ms and steps in 1.4 to 2.4 ms once asleep (31 to 45 ms with every body
+  awake); a joint needs a body of its own, and a vehicle casts a ray per wheel and stays awake.
+  The adapter's cap (65,536 in the library's world, fixed colliders included) stays behind it.
+  A change names the entity that tipped the count and the limit; a whole validation, which
+  cannot know which came last, names the count and the limit.
+- **What the profile said, and what was not changed.** A tick of the pile landed and still
+  awake (6 to 8 ms) is a quarter to a third library and the rest the engine's bookkeeping of a
+  moving body: the pose written into its entity, its moving solid and its index cells made
+  again, about 3 µs a body. Not entering a body again in the index while it stays in its cells
+  was tried, interleaved with the old code in one process: no difference (6.6 against 7.0 ms a
+  tick, inside the noise), so it was dropped. The solver's defaults were not touched (every
+  hash would move); the pile of 1,000 boxes sleeps by itself at tick 194.
+- **A second worked example in `agent.md`** (the crate yard) reads the counts; its block is
+  tagged like the first, and `gamecraft-automation`'s test runs both.

@@ -147,7 +147,12 @@ a fall costs health by its speed, `design/falls.md`), the solid shapes
 around it (found through the spatial index) push the body out, and in water it wades: slower by
 the depth at its feet, and it does not step into water deeper than 1.5 m. A solid model is one
 solid per box of its collider: its bounding box, or with the `mesh` collider each part of its
-own geometry. The answer carries the tick and the state hash. `sim.stop` drops the
+own geometry. A rigid body that moved is a moving solid from one tick to the next, and the
+index puts it back in the cells its footprint touches. The answer carries the tick and the
+state hash; `sim.state` also counts what the last tick did
+(`work`): the pushes the characters' steps needed, and the physics' awake and sleeping bodies,
+contact pairs, joints and wheel casts, read from the library's own state after the step
+(`design/physics.md`, *Performance and limits*). `sim.stop` drops the
 simulation, or with `keep` makes the running world the document, as one undo step.
 
 **Direct.** A world command that arrives while a simulation runs (`entity.add`,
@@ -230,7 +235,10 @@ scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground f
 through the simulation's physics adapter, the state of every dynamic body hashed every 60
 ticks, and rigid bodies through the simulation itself (`bodies-600-ticks`: entities a `body`
 component makes dynamic, thrown onto a terrain by the world's seed and driven by the body
-commands between ticks, the state hash every 60 ticks); their native hashes are pinned by the
+commands between ticks, the state hash every 60 ticks), and a pile of 1,000 rigid bodies
+through the simulation on flat ground for five seconds (`physics-pile`: the state hash every
+second, with what that tick did, awake and asleep bodies and contact pairs, in the label
+beside it); their native hashes are pinned by the
 test of `gamecraft-wasmcheck` and move only when the Rapier version moves. A difference fails with the scenario and its first differing tick or band.
 Not covered yet: rendering (pictures may differ between GPUs; they are not part of the state),
 threads (the simulation has none), and browsers other than Node's V8 (wasm floating point is
@@ -270,13 +278,25 @@ unit quaternion, a step is a tick (`DT` in four substeps), every number is check
 before it enters and every refusal is a `SimError` sentence; a triangle mesh is checked before
 the library indexes it, and bodies, triangles and speeds have named caps. The plan is
 `design/physics.md`: step 1 (2026-11-28) brought the dependency, the adapter and the oracle;
-steps 3 and 4 (2026-11-29) the colliders and the bodies. A `body` component makes an entity's
+steps 3 and 4 (2026-11-29) the colliders and the bodies; step 9 (2026-12-06) the limits and
+the counts: a world holds at most 8,192 rigid bodies, 4,096 joints and 256 vehicles
+(`gamecraft_world::limits`), which the validation of the world refuses, whole and for a
+change, naming the entity that tipped the count and the limit. A `body` component makes an entity's
 shape, or its model's bounding box, a dynamic body: every tick with a body in the world the
 physics steps once after the characters have moved and each body's pose is written into its
 entity; while there is one, the terrain and the solid shapes and models are fixed colliders
 (the terrain as the library's height field, cut along the engine's own diagonal), and a world
 without one has no physics in its tick at all. The state hash covers the bodies from the
-library's own state, under their own mark, only when there is one.
+library's own state, under their own mark, only when there is one. What a step did is not
+state: `physics::Work` counts, from the library's islands and narrow phase after the step, the
+awake and the sleeping dynamic bodies, the contact pairs and those that touch, and the joints
+(the wheel casts of the tick count themselves in the vehicle step); the simulation adds what
+its own tests counted and reports the whole as `work` in `sim.state`. The counts are the same
+on every run of the same ticks and are hashed by nothing. A tick costs what is awake: a
+sleeping body is neither solved nor written, and the budget of `design/physics.md` (1,000 awake
+boxes at 60 ticks a second, headlessly, on the build server) is kept by a margin of two at the
+least, with the engine's own bookkeeping of the moving bodies (their moving solids and their
+cells in the index) costing more than the solver.
 
 ## Extensions: a feature a game turns on
 

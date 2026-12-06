@@ -7,7 +7,10 @@ use crate::format::{Format, Read};
 use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
 use crate::layers::{self, Layers};
-use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PREFABS};
+use crate::limits::{
+    MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS, MAX_PREFABS,
+    MAX_RIGID_BODIES, MAX_VEHICLES,
+};
 use crate::material::{Material, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, Nodes};
@@ -1595,6 +1598,7 @@ impl World {
                     self,
                     keys.iter().filter_map(|key| self.entities.get(*key)),
                 )?;
+                self.check_physics_counts(before, Some(&keys))?;
                 keys.len()
             }
             None => {
@@ -1608,6 +1612,7 @@ impl World {
                 self.check_joints(self.entities.values())?;
                 self.check_doors(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
+                self.check_physics_counts(None, None)?;
                 self.entities.len()
             }
         };
@@ -1831,6 +1836,64 @@ impl World {
                 }
                 Some(_) => {}
             }
+        }
+        Ok(())
+    }
+
+    /// The counts of the physics a world may hold ([`crate::limits::MAX_RIGID_BODIES`],
+    /// [`crate::limits::MAX_PHYSICS_JOINTS`] and [`crate::limits::MAX_VEHICLES`]): the entities
+    /// with a `body`, a `joint` and a `vehicle` component, each at most its limit, refused with
+    /// the count and the limit. A whole validation counts each of the three. A change
+    /// (`checked`: the entities that differ from `before`, which was valid) counts one only
+    /// when an entity of the change has it now and had it not before: a count can grow only
+    /// through such an entity, and the sentence names the first of them. `before` without
+    /// `checked` is a change whose entities cannot be matched one by one: every count is
+    /// taken, as by a whole validation.
+    fn check_physics_counts(
+        &self,
+        before: Option<&World>,
+        checked: Option<&[EntityId]>,
+    ) -> Result<(), WorldError> {
+        for counted in COUNTED {
+            // The first entity of the change that gained this one.
+            let gained = match (before, checked) {
+                (Some(before), Some(checked)) => checked
+                    .iter()
+                    .filter_map(|key| self.entities.get(*key))
+                    .find(|entity| {
+                        (counted.has)(entity)
+                            && !before
+                                .entities
+                                .get(entity.id)
+                                .is_some_and(|was| (counted.has)(was))
+                    })
+                    .map(|entity| entity.id),
+                _ => None,
+            };
+            let whole = before.is_none() || checked.is_none();
+            if !whole && gained.is_none() {
+                continue;
+            }
+            let count = self
+                .entities
+                .values()
+                .filter(|entity| (counted.has)(entity))
+                .count();
+            if count <= counted.max {
+                continue;
+            }
+            let allowed = format!(
+                "a world holds at most {} {} (entities with a `{}` component); give at most {}",
+                counted.max, counted.named, counted.component, counted.max
+            );
+            return Err(match gained {
+                Some(id) => Ctx::entity(id).invalid(
+                    counted.component,
+                    format!("one more than the world may hold ({count} with it)"),
+                    allowed,
+                ),
+                None => Ctx::WORLD.invalid(counted.field, format!("a count of {count}"), allowed),
+            });
         }
         Ok(())
     }
@@ -2174,6 +2237,46 @@ impl World {
 fn describe(e: &Entity) -> String {
     format!("{} \"{}\"", e.id, e.name)
 }
+
+/// A count of the physics a world may hold ([`World::check_physics_counts`]): what an
+/// entity has to be in it, the limit, and how a refusal names it.
+struct Counted {
+    /// Whether the entity has the component.
+    has: fn(&Entity) -> bool,
+    /// The limit ([`crate::limits`]).
+    max: usize,
+    /// What a whole validation calls the count.
+    field: &'static str,
+    /// The component, as a change's refusal names it on the entity that tipped the count.
+    component: &'static str,
+    /// What the count is of.
+    named: &'static str,
+}
+
+/// The bodies, the joints and the vehicles of a world.
+const COUNTED: [Counted; 3] = [
+    Counted {
+        has: |entity| entity.body().is_some(),
+        max: MAX_RIGID_BODIES,
+        field: "bodies",
+        component: "body",
+        named: "rigid bodies",
+    },
+    Counted {
+        has: |entity| entity.joint().is_some(),
+        max: MAX_PHYSICS_JOINTS,
+        field: "joints",
+        component: "joint",
+        named: "joints",
+    },
+    Counted {
+        has: |entity| entity.vehicle().is_some(),
+        max: MAX_VEHICLES,
+        field: "vehicles",
+        component: "vehicle",
+        named: "vehicles",
+    },
+];
 
 /// The error for a `body` on entity `parent`, which has `child` below it.
 fn body_with_children(parent: EntityId, child: &Entity) -> WorldError {

@@ -3841,6 +3841,86 @@ const PHYSICS_BODIES: u32 = 200;
 /// Ticks of the physics scene: ten seconds.
 const PHYSICS_TICKS: u64 = 600;
 
+/// The pile of the budget (`docs/design/physics.md`, *Performance and limits*): 1,000 boxes
+/// in a lattice of ten by ten by ten.
+const PILE_BOXES: u32 = 1_000;
+/// Seconds the pile is played: long enough to land, settle and go to sleep.
+const PILE_SECONDS: u64 = 5;
+/// A box of the pile, metres: the lattice of 1 m leaves 0.4 m between two.
+const PILE_BOX: [f64; 3] = [0.6; 3];
+/// The seed of the pile's world: nothing in it depends on it, so it says the day.
+const PILE_SEED: u64 = 2026_1206;
+
+/// The pile of the budget, through the simulation itself: 1,000 rigid bodies, entities a
+/// `body` component makes dynamic, in a lattice of ten by ten by ten half a metre over flat
+/// ground, played for [`PILE_SECONDS`] seconds through `sim.step`. At every second the state
+/// hash is recorded with the work of that tick as the simulation counted it
+/// (`gamecraft_sim::physics::Work`: the bodies awake and asleep, the contact pairs and those
+/// touching): the counts are in the labels, so the targets must agree on what the tick did,
+/// not only on where the bodies ended. This is the oracle that the physics gives the same bits
+/// on every target at the size the budget is written for, and that the pile settles and
+/// sleeps; its native hashes are pinned by the test of this crate, and `cargo xtask
+/// wasm-hash --time` prints what the pile costs a tick on each side.
+pub fn physics_pile(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("the pile", PILE_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    for n in 0..PILE_BOXES {
+        let (col, row, layer) = (n % 10, (n / 10) % 10, n / 100);
+        world
+            .add_entity(EntityDraft {
+                name: format!("Box {n}"),
+                position: [
+                    f64::from(col) - 4.5,
+                    0.5 + f64::from(layer),
+                    f64::from(row) - 4.5,
+                ],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size: PILE_BOX,
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::default()),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("box {n} of the pile is not a valid entity: {e}"))?;
+    }
+    world
+        .validate()
+        .map_err(|e| format!("the pile is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    for second in 1..=PILE_SECONDS {
+        let tick = second * CHECKPOINT_TICKS;
+        run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": CHECKPOINT_TICKS}),
+        )?;
+        let (at, hash, work) = play
+            .session
+            .live()
+            .map(|sim| (sim.tick(), sim.state_hash(), sim.tick_work().physics))
+            .ok_or_else(|| "the simulation stopped during the pile".to_owned())?;
+        if at != tick {
+            return Err(format!("the pile is at tick {at} instead of tick {tick}"));
+        }
+        play.hashes.push((
+            format!(
+                "tick {tick}: {} awake, {} asleep, {} contact pairs, {} touching",
+                work.awake_bodies, work.sleeping_bodies, work.contact_pairs, work.touching_pairs
+            ),
+            hex(hash),
+        ));
+    }
+    Ok(())
+}
+
 /// The physics spike's scene (`physics_scene`, `docs/design/physics.md`) through the
 /// simulation's physics adapter (`gamecraft_sim::physics`): 200 boxes of 0.25 to 0.5 m half
 /// extents tumble onto a bumpy triangle-mesh ground beside a tilted slab and a block, for 600
