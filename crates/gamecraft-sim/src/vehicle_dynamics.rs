@@ -1,4 +1,4 @@
-//! The wheels of a vehicle between two steps of its body: the model of step 1 of
+//! The wheels of a vehicle between two steps of its body: the model of steps 1 and 2 of
 //! `docs/design/vehicle-dynamics.md`.
 //!
 //! A wheel hangs on a strut: a spring, a damper with one rate in bump and another in rebound,
@@ -8,12 +8,22 @@
 //! library's ray-cast controller gave it. A wheel with a tyre has a mass of its own between the
 //! strut and a second spring, the tyre, whose stiffness follows from its inflation pressure
 //! and its section; squashed as far as its sidewall it lands on its rim, a stiff stop, and
-//! every landing there is counted.
+//! every landing there is counted. The tyre's grip is its own since step 2: the force a
+//! wheel gives the ground lengthways and sideways follows from its slip, the ratio of how
+//! fast its rim turns to how fast its contact moves forward and the angle of its sideways
+//! slide, through the Magic Formula of the literature on a slip the tyre stores over the
+//! distance it rolls. In adhesion the stored slip is a spring that winds up with the contact's
+//! slip velocity, so a car holds on a slope with its brakes on; past the adhesion limit the
+//! contact slides with the force the curve gives the slip of the moment. The two forces stay
+//! on the friction ellipse. The wheel's spin is a state too, turned by the engine's torque
+//! and held by the brake, and the tyre's force is taken at the end of the substep in it, so
+//! the spin is stable at any speed.
 //!
 //! The module is pure: it names no type of the physics library and touches no body. Once a
 //! tick the adapter ([`crate::physics`]) casts each wheel's shape and hands over the plane it
 //! met and the chassis as it stands; this module steps the wheels, and with them a copy of the
-//! chassis, `wheel_substeps` times. The springs act from where everything is (the symplectic
+//! chassis, `wheel_substeps` times, and what the engine and the brakes ask of each wheel's
+//! tyre ([`TyreAsk`]). The springs act from where everything is (the symplectic
 //! way: a force changes the velocity, the new velocity the position); the dampers, the stops
 //! and the rim are taken at the end of the substep and solved for, which is what lets a tyre be
 //! twenty times stiffer than its spring on a sixtieth of the air time a tick has. What comes
@@ -21,7 +31,8 @@
 //! without its weight, for the adapter to hold on the library's body over its step.
 //!
 //! What the wheels keep from tick to tick (how far each spring is compressed, how fast, how
-//! often the rim has landed) is the simulation's and is hashed; the copy of the chassis is
+//! often the rim has landed, how fast each spins and the slip its tyre has stored) is the
+//! simulation's and is hashed; the copy of the chassis is
 //! read again at every tick, so a collision or a command that moves the body is seen at once.
 
 use std::fmt;
@@ -29,11 +40,20 @@ use std::fmt;
 use crate::physics::{VehicleSpec, WheelSpec};
 use gamecraft_math::Portable;
 use gamecraft_world::limits::{
-    ANTI_ROLL_MAX_N_PER_M, TYRE_DAMPING_DEFAULT_N_S_PER_M, TYRE_DAMPING_MAX_N_S_PER_M,
-    TYRE_PRESSURE_DEFAULT_KPA, TYRE_PRESSURE_MAX_KPA, TYRE_SIDEWALL_DEFAULT_M, TYRE_SIDEWALL_MAX_M,
-    TYRE_WIDTH_DEFAULT_M, TYRE_WIDTH_MAX_M, VEHICLE_WHEEL_SUBSTEPS_MAX, VEHICLE_WHEELS_MAX,
-    WHEEL_BUMP_STOP_DEFAULT_M, WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_MASS_DEFAULT_KG,
-    WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG, WHEEL_SPRING_MAX_N_PER_M, WHEEL_SUSPENSION_MAX_M,
+    ANTI_ROLL_MAX_N_PER_M, TYRE_CORNERING_STIFFNESS_DEFAULT_N_PER_RAD,
+    TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD, TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD,
+    TYRE_CURVATURE_DEFAULT, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN, TYRE_DAMPING_DEFAULT_N_S_PER_M,
+    TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LATERAL_SHAPE_DEFAULT, TYRE_LOAD_SENSITIVITY_DEFAULT,
+    TYRE_LOAD_SENSITIVITY_MAX, TYRE_LONGITUDINAL_SHAPE_DEFAULT, TYRE_PEAK_FRICTION_DEFAULT,
+    TYRE_PEAK_FRICTION_MAX, TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_DEFAULT_KPA,
+    TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_DEFAULT_N, TYRE_REFERENCE_LOAD_MAX_N,
+    TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_DEFAULT_M, TYRE_RELAXATION_LENGTH_MAX_M,
+    TYRE_RELAXATION_LENGTH_MIN_M, TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_DEFAULT_M,
+    TYRE_SIDEWALL_MAX_M, TYRE_SLIP_STIFFNESS_DEFAULT, TYRE_SLIP_STIFFNESS_MAX,
+    TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_DEFAULT_M, TYRE_WIDTH_MAX_M, VEHICLE_WHEEL_SUBSTEPS_MAX,
+    VEHICLE_WHEELS_MAX, WHEEL_BUMP_STOP_DEFAULT_M, WHEEL_DAMPER_MAX_N_S_PER_M,
+    WHEEL_MASS_DEFAULT_KG, WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG, WHEEL_SPRING_MAX_N_PER_M,
+    WHEEL_SUSPENSION_MAX_M,
 };
 
 /// A vector in the world.
@@ -153,9 +173,8 @@ pub struct WheelModel {
     pub tyre: Option<TyreModel>,
     /// The mass of the wheel with its tyre, kilograms; 0 for a tyre-less wheel.
     pub mass_kg: f64,
-    /// The tyre's grip in the model of today: the most friction impulse for each unit of
-    /// suspension impulse.
-    pub friction_slip: f64,
+    /// Its tyre's grip against the ground: two force curves from its slip.
+    pub grip: GripModel,
     /// Whether the engine drives it.
     pub drive: bool,
     /// Whether it steers.
@@ -212,6 +231,13 @@ pub struct WheelDynamic {
     pub rate_mps: f64,
     /// How often the tyre has landed on its rim.
     pub rim_strikes: u64,
+    /// How fast the wheel spins about its axle, radians per second: positive forwards.
+    pub spin_rad_s: f64,
+    /// The slip its tyre has stored, lengthways: the slip ratio its force follows in
+    /// adhesion, wound up by the contact's slip velocity as far as the adhesion limit.
+    pub slip_longitudinal: f64,
+    /// The same sideways, as the tangent of a slip angle.
+    pub slip_lateral: f64,
 }
 
 /// What the vehicle's wheels keep from tick to tick ([`VehicleModel::new_state`]). A
@@ -253,6 +279,31 @@ pub struct WheelTick {
     pub rim_strikes: u64,
     /// Whether the tyre was on its rim at the end of the tick.
     pub on_rim: bool,
+    /// How fast the wheel spun, radians per second, the mean over the tick.
+    pub spin_rad_s: f64,
+    /// The slip ratio of the contact, the mean over the tick: the rim's speed over the
+    /// ground less the contact's, over the contact's speed (never under
+    /// [`SLIP_SPEED_MIN_MPS`]).
+    pub slip_ratio: f64,
+    /// The contact's slip angle, radians: the tangent of it is how fast the contact slides
+    /// to the wheel's left over how fast it moves, the mean of the tangents over the tick.
+    /// A tyre whose contact slides to its left pushes it to its right, so in a turn to the
+    /// left the slip angle is negative and the sideways force positive.
+    pub slip_angle: f64,
+    /// How fast the contact slid sideways, to the wheel's left, metres per second, the mean
+    /// over the tick; 0 in the air.
+    pub side_speed_mps: f64,
+    /// What the tyre gave along the wheel's rolling direction, newtons, the mean over the
+    /// tick: positive drives it forward.
+    pub longitudinal_force_n: f64,
+    /// What it gave along the axle, positive to the wheel's left, newtons, the mean over the
+    /// tick: in a turn to the left, positive.
+    pub lateral_force_n: f64,
+    /// The share of its grip the tyre kept, the mean over the tick: 1 within the friction
+    /// ellipse while it adheres, the sliding force's share of the peak in a slide.
+    pub skid: f64,
+    /// The most of the friction ellipse the tyre asked for in the tick: 1 on it.
+    pub asked: f64,
 }
 
 impl WheelTick {
@@ -272,6 +323,14 @@ impl WheelTick {
             tyre_peak_force_n: 0.0,
             rim_strikes: 0,
             on_rim: false,
+            spin_rad_s: 0.0,
+            slip_ratio: 0.0,
+            slip_angle: 0.0,
+            side_speed_mps: 0.0,
+            longitudinal_force_n: 0.0,
+            lateral_force_n: 0.0,
+            skid: 1.0,
+            asked: 0.0,
         }
     }
 }
@@ -476,238 +535,480 @@ pub fn mat_inverse(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     Some(out)
 }
 
-/// How much of the sideways velocity at a contact the tyre resists: the library's own
-/// value, kept until the second step gives the tyre its own forces.
-pub const SIDE_FRICTION_STIFFNESS: f64 = 1.0;
-/// How much of the forward impulse is applied: the library's own share.
-pub const FORWARD_SHARE: f64 = 0.5;
-/// How the library damps a sideways relative velocity: its own number.
-pub const CONTACT_DAMPING: f64 = 0.2;
-/// How high along the body's up the side impulse is applied, as a share not moved down to
-/// the centre of mass: the library's own value, which keeps a vehicle from rolling over
-/// in a turn as easily as the impulse at the ground would make it.
-pub const ROLL_INFLUENCE: f64 = 0.1;
+/// How far a tyre rolls before its lengthways force follows a new slip, metres: less than
+/// sideways, about the length of its contact patch [E]
+/// (`docs/design/vehicle-dynamics-research.md`, *2.5*).
+pub const LONGITUDINAL_RELAXATION_M: f64 = 0.05;
+/// The least speed a slip is measured against, metres per second: below it the contact
+/// point's slip velocity counts as slip over this distance, so a tyre at a standstill has a
+/// slip to read and nothing divides by zero (`vehicle-dynamics-research.md`, *2.1*).
+pub const SLIP_SPEED_MIN_MPS: f64 = 1.0;
+/// How far, in units of the slip at which a force curve would reach its peak if it stayed
+/// straight from zero (its peak over its slope at zero), a tyre is still said to adhere:
+/// up to here the force follows the slip the tyre has stored, and the contact winds up like
+/// a spring. Beyond it the contact slides, and the force is the curve's at the slip of the
+/// moment. Twice: the curve is within a percent of its peak there.
+pub const ADHESION_SLIP_SHARE: f64 = 2.0;
+/// How far past the adhesion limit, in the same units, the slide is complete: between the
+/// two the force passes from the stored slip to the moment's.
+pub const SLIDE_BLEND_SHARE: f64 = 2.0;
+/// How much a tyre damps the slip velocity of its contact while it adheres, newtons per
+/// metre per second, at a standstill [E]: the spring of its stored slip would ring on the
+/// car and on the wheel's spin for ever at a standstill without it, since the rolling that
+/// relaxes a slip stops there. It fades with the square of the contact's speed over
+/// [`SLIP_DAMPING_FADE_MPS`], so at speed it changes a slip's force by a few percent at
+/// most.
+pub const SLIP_DAMPING_N_S_PER_M: f64 = 10_000.0;
+/// The speed the slip damping fades over, metres per second.
+pub const SLIP_DAMPING_FADE_MPS: f64 = 1.0;
+/// How slowly a contact must move over the ground for its tyre to take its slip as none,
+/// metres per second: a tenth of a micrometre a second. A resting car's copy never stands
+/// perfectly still (its springs and the round-off of a tick move it by picometres), and at
+/// a standstill a tyre's stored slip has nothing to relax it: without this the noise would
+/// wind the tyres up, a tick at a time, and the car would never hold still to the bit. A car
+/// that really moves is a thousand times over it.
+pub const SLIP_VELOCITY_STILL_MPS: f64 = 1.0e-7;
+/// The share of `mass x radius^2` that is a wheel's inertia about its axle: most of a
+/// wheel's mass is in its tyre and its rim, far from the axle [E].
+pub const WHEEL_INERTIA_SHARE: f64 = 0.8;
+/// How fast a wheel's rim may turn over the ground, metres per second: an engine that spins
+/// a wheel in the air for ever is stopped here.
+pub const RIM_SPEED_MAX_MPS: f64 = 400.0;
+/// The least share of a wheel's radius that stays between its centre and its contact when
+/// the tyre is squashed: the moment arm the tyre's force and the engine's torque act with.
+/// A tyre never squashes past its sidewall by more than a few millimetres (the rim's stop
+/// is many times stiffer), so the share only guards a pack that gives a sidewall as tall as
+/// the wheel.
+pub const MOMENT_ARM_MIN_SHARE: f64 = 0.1;
+/// How far, in units of the reference load, a load may depart from it before the friction's
+/// load sensitivity is clamped: beyond, the friction is the clamp's and the force grows
+/// with the load alone, never extrapolated (`vehicle-dynamics-research.md`, *2.2*).
+pub const LOAD_SENSITIVITY_CLAMP: f64 = 2.0;
 
-/// What a wheel asks of its tyre over a tick, for [`grip`].
+/// One direction of a tyre's force against the ground: the Magic Formula of the literature,
+/// `D sin(C atan(B x - E (B x - atan(B x))))` with `x` the slip (Bakker, Nyborg & Pacejka
+/// 1987; Pacejka 2012, ch. 4). `D` is the peak, `B C D` the slope at zero slip, `C` the
+/// shape and `E` the curvature near the peak. Clean room: the formula and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GripInput {
-    /// The engine's force on the wheel, newtons along its rolling direction; 0 without.
-    pub engine_force_n: f64,
-    /// The most the brake may hold with, newton-seconds over the tick; 0 without.
-    pub brake_cap_ns: f64,
+pub struct ForceCurve {
+    /// `B`.
+    pub stiffness: f64,
+    /// `C`.
+    pub shape: f64,
+    /// `D`, newtons.
+    pub peak_n: f64,
+    /// `E`.
+    pub curvature: f64,
 }
 
-/// What a wheel stands on, for [`grip`]: the tick's readings of a wheel in contact.
-#[derive(Clone, Copy, Debug)]
-pub struct GripGround<'a> {
-    /// A point of the contact.
-    pub point: V3,
-    /// The ground's normal there, of length 1.
-    pub normal: V3,
-    /// The wheel's axle, steered, of length 1.
-    pub axle: V3,
-    /// The load on the tyre, newtons.
-    pub load_n: f64,
-    /// The share of the load the tyre's grip may be.
-    pub friction_slip: f64,
-    /// A moving body it stands on, if any.
-    pub on: Option<&'a Chassis>,
-}
-
-/// What the tyres gave the chassis over a tick ([`grip`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Grip {
-    /// Per wheel: the impulse along its rolling direction, newton-seconds.
-    pub forward_impulse_ns: Vec<f64>,
-    /// Per wheel: the impulse along its axle, newton-seconds.
-    pub side_impulse_ns: Vec<f64>,
-    /// Per wheel: the share of what it asked that it kept. 1 when the tyre holds.
-    pub skid: Vec<f64>,
-    /// Per wheel: how fast the wheel slides sideways over what it stands on, metres per
-    /// second; 0 in the air.
-    pub side_speed_mps: Vec<f64>,
-    /// The impulse all the tyres gave the chassis, newton-seconds.
-    pub impulse_ns: V3,
-    /// Its moment about the centre of mass, newton-metre-seconds.
-    pub moment_nms: V3,
-}
-
-/// The velocity of a body at `point`, and the two numbers the library's contact formulas
-/// are built on: how easily an impulse along `dir` at the point changes the velocity of
-/// the chassis relative to `other` along `dir` (its diagonal, and its inverse), and that
-/// relative velocity.
-fn contact_terms(
-    chassis: &Chassis,
-    point: V3,
-    other: Option<&Chassis>,
-    dir: V3,
-) -> Option<(f64, f64)> {
-    let arm = sub(point, chassis.position);
-    let mut velocity = add(chassis.velocity, cross(chassis.angular, arm));
-    let twist = cross(arm, dir);
-    let inverse = mat_vec(chassis.inverse_inertia, twist);
-    // The library takes the inverse inertia's product with itself here.
-    let mut diagonal = 1.0 / chassis.mass + dot(inverse, inverse);
-    if let Some(other) = other.filter(|other| other.mass.is_finite() && other.mass > 0.0) {
-        let arm = sub(point, other.position);
-        velocity = sub(velocity, add(other.velocity, cross(other.angular, arm)));
-        let twist = cross(arm, scale(dir, -1.0));
-        let inverse = mat_vec(other.inverse_inertia, twist);
-        diagonal += 1.0 / other.mass + dot(inverse, inverse);
+impl ForceCurve {
+    /// The curve of a peak of `peak_n` newtons whose slope at zero slip is `slope_n` newtons
+    /// per unit of slip. With no peak or no slope, a curve that gives nothing.
+    pub fn new(peak_n: f64, slope_n: f64, shape: f64, curvature: f64) -> ForceCurve {
+        let straight = peak_n.is_finite()
+            && peak_n > 0.0
+            && slope_n.is_finite()
+            && slope_n > 0.0
+            && shape.is_finite()
+            && shape > 0.0;
+        let stiffness = if straight {
+            slope_n / (shape * peak_n)
+        } else {
+            0.0
+        };
+        ForceCurve {
+            stiffness,
+            shape,
+            peak_n: if straight { peak_n } else { 0.0 },
+            curvature,
+        }
     }
-    let relative = dot(dir, velocity);
-    if !(diagonal.is_finite() && diagonal > 0.0 && relative.is_finite()) {
-        return None;
+
+    /// The force at slip `x`, newtons: the sign of the slip's.
+    pub fn at(&self, x: f64) -> f64 {
+        if self.peak_n == 0.0 || x == 0.0 {
+            return 0.0;
+        }
+        let bx = self.stiffness * x;
+        let bent = bx - self.curvature * (bx - bx.patan());
+        self.peak_n * (self.shape * bent.patan()).psin()
     }
-    Some((diagonal, relative))
+
+    /// How the force changes with the slip at `x`, newtons per unit of slip.
+    pub fn slope(&self, x: f64) -> f64 {
+        if self.peak_n == 0.0 {
+            return 0.0;
+        }
+        let (b, e, c) = (self.stiffness, self.curvature, self.shape);
+        let bx = b * x;
+        let bent = bx - e * (bx - bx.patan());
+        let bent_slope = b - e * (b - b / (1.0 + bx * bx));
+        self.peak_n * c * (c * bent.patan()).pcos() * bent_slope / (1.0 + bent * bent)
+    }
+
+    /// The slip at which the curve, staying straight from zero, would reach its peak: the
+    /// peak over the slope at zero slip. Infinite for a curve that gives nothing.
+    pub fn linear_slip(&self) -> f64 {
+        1.0 / (self.stiffness * self.shape)
+    }
 }
 
-/// The library's way of a brake at a wheel, for [`grip`]: how easily an impulse along
-/// `dir` at `point` stops the chassis relative to `other` along `dir` (the inverse of
-/// that diagonal), and that relative velocity.
-fn brake_terms(
-    chassis: &Chassis,
-    point: V3,
-    other: Option<&Chassis>,
-    dir: V3,
-) -> Option<(f64, f64)> {
-    let mut denominator = 0.0;
-    let mut velocity = [0.0; 3];
-    let mut arm = sub(point, chassis.position);
-    let mut twist = cross(arm, dir);
-    let mut inverse = mat_vec(chassis.inverse_inertia, twist);
-    denominator += 1.0 / chassis.mass + dot(dir, cross(inverse, arm));
-    velocity = add(velocity, add(chassis.velocity, cross(chassis.angular, arm)));
-    if let Some(other) = other.filter(|other| other.mass.is_finite() && other.mass > 0.0) {
-        arm = sub(point, other.position);
-        twist = cross(arm, dir);
-        inverse = mat_vec(other.inverse_inertia, twist);
-        denominator += 1.0 / other.mass + dot(dir, cross(inverse, arm));
-        velocity = sub(velocity, add(other.velocity, cross(other.angular, arm)));
-    }
-    let relative = dot(dir, velocity);
-    if !(denominator.is_finite() && denominator > 0.0 && relative.is_finite()) {
-        return None;
-    }
-    Some((1.0 / denominator, relative))
+/// A wheel's grip against the ground, resolved from the document
+/// ([`VehicleModel::resolve`]): two force curves and what they need. They belong to any
+/// wheel, with a tyre of air or without: the load is what the wheel gives the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GripModel {
+    /// The peak of the friction at the reference load, a share of it, in either direction.
+    pub peak_friction: f64,
+    /// How much of its peak the friction loses for each unit of load over the reference.
+    pub load_sensitivity: f64,
+    /// The load the numbers are given at, newtons.
+    pub reference_load_n: f64,
+    /// The sideways force per radian of slip angle at the reference load, newtons.
+    pub cornering_stiffness_n_per_rad: f64,
+    /// The lengthways force for each unit of slip ratio and each newton of load.
+    pub slip_stiffness: f64,
+    /// How far the tyre rolls before its sideways force follows a new slip, metres.
+    pub relaxation_length_m: f64,
+    /// The `C` and `E` of the sideways curve.
+    pub lateral_shape: f64,
+    pub lateral_curvature: f64,
+    /// The `C` and `E` of the lengthways curve.
+    pub longitudinal_shape: f64,
+    pub longitudinal_curvature: f64,
+    /// The wheel's inertia about its axle, kilograms times metres squared.
+    pub inertia_kg_m2: f64,
 }
 
-/// Today's grip of the tyres: the model of the library's ray-cast controller, carried as
-/// it is until the second step of the roadmap gives the tyre its own longitudinal and
-/// lateral forces, and read here through the new wheel. Each wheel in contact resists
-/// the sideways velocity of its contact point with an impulse along its axle, steered and
-/// laid level with the ground, damped by a fifth of what would cancel it; the engine
-/// pushes along the rolling direction (the ground's normal crossed with the axle) with
-/// whole, as in the library, which only weighs half of it in its circle; the brake holds with at most its cap; and
-/// no wheel gives more than its load over the tick times its `friction_slip`, in any
-/// direction together: past that it slides, and both impulses shrink to the circle. The
-/// side impulse is applied near the ground, a tenth of the way to the centre of mass.
-pub fn grip(chassis: &Chassis, ground: &[GripGround], input: &[GripInput], dt: f64) -> Grip {
-    let count = ground.len();
-    let mut out = Grip {
-        forward_impulse_ns: vec![0.0; count],
-        side_impulse_ns: vec![0.0; count],
-        skid: vec![1.0; count],
-        side_speed_mps: vec![0.0; count],
-        impulse_ns: [0.0; 3],
-        moment_nms: [0.0; 3],
+/// How much a tyre adheres at a slip: 1 up to `adhesion_slip`, 0 from `SLIDE_BLEND_SHARE`
+/// times it, a smooth step between.
+fn adhesion_weight(slip: f64, adhesion_slip: f64) -> f64 {
+    if !(adhesion_slip.is_finite() && adhesion_slip > 0.0) {
+        return 0.0;
+    }
+    let from = adhesion_slip;
+    let to = adhesion_slip * SLIDE_BLEND_SHARE;
+    let t = if slip.is_finite() {
+        ((slip.abs() - from) / (to - from)).clamp(0.0, 1.0)
+    } else {
+        1.0
     };
-    if !(dt.is_finite() && dt > 0.0) {
-        return out;
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// How the contact of a wheel moves over what it stands on, for [`GripModel::force`]: in
+/// the wheel's own plane, level with the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactSlip {
+    /// How fast the contact point moves forward over the ground, metres per second.
+    pub forward_mps: f64,
+    /// How fast it slides sideways, to the wheel's right (along its axle), metres per second.
+    pub side_mps: f64,
+    /// How fast the wheel's rim turns over the ground: its spin times its moment arm,
+    /// metres per second.
+    pub rim_mps: f64,
+    /// How fast the contact point moves over the ground in the wheel's plane, metres per
+    /// second (forward and sideways together): the rate at which a rolling tyre renews its
+    /// contact. A bounce does not renew it: only motion over the ground does.
+    pub speed_mps: f64,
+}
+
+/// What a tyre gave and read in a substep ([`GripModel::force`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TyreForce {
+    /// Its force along the wheel's rolling direction, newtons: positive drives it forward.
+    pub longitudinal_n: f64,
+    /// Its force along the wheel's axle, positive to the wheel's left, newtons.
+    pub lateral_n: f64,
+    /// The slip ratio of the moment: the rim's speed less the contact's, over the contact's
+    /// speed (never under [`SLIP_SPEED_MIN_MPS`]).
+    pub slip_ratio: f64,
+    /// The sideways slip of the moment as the tangent of its angle: how fast the contact
+    /// slides to the wheel's left over the same speed.
+    pub slip_tangent: f64,
+    /// How much the tyre adhered in each direction: 1 while the contact sticks, 0 in a slide.
+    pub adhesion_longitudinal: f64,
+    pub adhesion_lateral: f64,
+    /// How much of the friction ellipse the two forces asked for: 1 on it.
+    pub asked: f64,
+    /// The share of its grip the tyre kept: 1 within the ellipse while it adheres, the
+    /// sliding force's share of the peak in a slide, and less when the ellipse scales.
+    pub kept: f64,
+    /// How much the stored slip of each direction may be: the adhesion limit.
+    pub store_limit_longitudinal: f64,
+    pub store_limit_lateral: f64,
+    /// How the lengthways force grows with the wheel's spin through the slip damping,
+    /// newtons per radian per second: what the implicit spin needs.
+    pub spin_damping: f64,
+}
+
+impl TyreForce {
+    /// What a tyre gives that stands on nothing.
+    const NOTHING: TyreForce = TyreForce {
+        longitudinal_n: 0.0,
+        lateral_n: 0.0,
+        slip_ratio: 0.0,
+        slip_tangent: 0.0,
+        adhesion_longitudinal: 0.0,
+        adhesion_lateral: 0.0,
+        asked: 0.0,
+        kept: 1.0,
+        store_limit_longitudinal: 0.0,
+        store_limit_lateral: 0.0,
+        spin_damping: 0.0,
+    };
+}
+
+impl GripModel {
+    /// The tyre's peak friction at a load: its peak at the reference load, less
+    /// `load_sensitivity` for each unit the load is over it (more under it), the departure
+    /// clamped at [`LOAD_SENSITIVITY_CLAMP`].
+    pub fn friction(&self, load_n: f64) -> f64 {
+        if !(self.reference_load_n.is_finite() && self.reference_load_n > 0.0) {
+            return 0.0;
+        }
+        let over = (load_n / self.reference_load_n - 1.0).clamp(-1.0, LOAD_SENSITIVITY_CLAMP);
+        (self.peak_friction * (1.0 - self.load_sensitivity * over)).max(0.0)
     }
-    let on_ground = count as f64;
-    let mut directions: Vec<(V3, V3)> = Vec::with_capacity(count);
-    let mut sliding = false;
-    for ((g, input), i) in ground.iter().zip(input.iter()).zip(0..count) {
-        // The axle laid level, and the rolling direction on the plane.
-        let axle = unit3(sub(g.axle, scale(g.normal, dot(g.axle, g.normal)))).unwrap_or([0.0; 3]);
-        let forward = unit3(cross(g.normal, axle)).unwrap_or([0.0; 3]);
-        directions.push((axle, forward));
-        let load = if g.load_n.is_finite() && g.load_n > 0.0 {
-            g.load_n
+
+    /// Its cornering stiffness at a load: greatest at the reference load, less under it and
+    /// over it (`vehicle-dynamics-research.md`, *2.2*).
+    pub fn cornering_stiffness_n(&self, load_n: f64) -> f64 {
+        if !(self.reference_load_n.is_finite() && self.reference_load_n > 0.0) {
+            return 0.0;
+        }
+        self.cornering_stiffness_n_per_rad * (2.0 * (load_n / self.reference_load_n).patan()).psin()
+    }
+
+    /// Its lengthways force curve at a load: the peak is the friction times the load, the
+    /// slope at zero slip `slip_stiffness` times the load.
+    pub fn longitudinal_curve(&self, load_n: f64) -> ForceCurve {
+        ForceCurve::new(
+            self.friction(load_n) * load_n,
+            self.slip_stiffness * load_n,
+            self.longitudinal_shape,
+            self.longitudinal_curvature,
+        )
+    }
+
+    /// Its sideways force curve at a load: the same peak, the cornering stiffness.
+    pub fn lateral_curve(&self, load_n: f64) -> ForceCurve {
+        ForceCurve::new(
+            self.friction(load_n) * load_n,
+            self.cornering_stiffness_n(load_n),
+            self.lateral_shape,
+            self.lateral_curvature,
+        )
+    }
+
+    /// The tyre's slip damping at a contact speed, newtons per metre per second.
+    fn slip_damping(speed_mps: f64) -> f64 {
+        let fade = 1.0 + speed_mps.max(0.0) / SLIP_DAMPING_FADE_MPS;
+        SLIP_DAMPING_N_S_PER_M / (fade * fade)
+    }
+
+    /// What the tyre gives at a load of `load_n` newtons on a moment arm of `moment_arm_m`
+    /// metres, with the slips it has stored from before (`[lengthways, sideways]`), as its
+    /// contact moves like `slip` (the rim's speed in it is the wheel's spin over that arm).
+    ///
+    /// In adhesion (the slip of the moment within the adhesion limit) the force is the
+    /// curve's at the stored slip, damped by the slip velocity: the contact is a spring
+    /// that winds up. Past the limit the contact slides, and the force is the curve's at
+    /// the slip of the moment. The two forces are then kept on the friction ellipse: if
+    /// together they ask for more than the peak in either direction, both shrink onto it.
+    pub fn force(
+        &self,
+        load_n: f64,
+        moment_arm_m: f64,
+        stored: [f64; 2],
+        slip: &ContactSlip,
+    ) -> TyreForce {
+        let [stored_longitudinal, stored_lateral] = stored;
+        let along = self.longitudinal_curve(load_n);
+        let across = self.lateral_curve(load_n);
+        let floor = if slip.speed_mps.is_finite() {
+            slip.speed_mps.max(SLIP_SPEED_MIN_MPS)
+        } else {
+            SLIP_SPEED_MIN_MPS
+        };
+        let slip_x = slip.rim_mps - slip.forward_mps;
+        let slip_y = -slip.side_mps;
+        let ratio = slip_x / floor;
+        let tangent = slip_y / floor;
+        let limit_x = ADHESION_SLIP_SHARE * along.linear_slip();
+        let limit_y = ADHESION_SLIP_SHARE * across.linear_slip();
+        let adhere_x = adhesion_weight(ratio, limit_x);
+        let adhere_y = adhesion_weight(tangent, limit_y);
+        let damping = Self::slip_damping(slip.speed_mps);
+        let slide_x = along.at(ratio);
+        let slide_y = across.at(tangent);
+        let (peak_x, peak_y) = (along.peak_n, across.peak_n);
+        let asked_x = if peak_x > 0.0 {
+            adhere_x * (along.at(stored_longitudinal) + damping * slip_x)
+                + (1.0 - adhere_x) * slide_x
         } else {
             0.0
         };
-        let Some((diagonal, relative)) = contact_terms(chassis, g.point, g.on, axle) else {
-            continue;
-        };
-        let arm = sub(g.point, chassis.position);
-        if let Some(slot) = out.side_speed_mps.get_mut(i) {
-            *slot = dot(axle, add(chassis.velocity, cross(chassis.angular, arm)));
-        }
-        let side = -CONTACT_DAMPING * relative / diagonal * SIDE_FRICTION_STIFFNESS;
-        let rolling = if input.engine_force_n != 0.0 {
-            input.engine_force_n * dt
-        } else if input.brake_cap_ns != 0.0 {
-            brake_terms(chassis, g.point, g.on, forward)
-                .map(|(inverse, relative)| {
-                    (-relative * inverse / on_ground)
-                        .clamp(-input.brake_cap_ns.abs(), input.brake_cap_ns.abs())
-                })
-                .unwrap_or(0.0)
+        let asked_y = if peak_y > 0.0 {
+            adhere_y * (across.at(stored_lateral) + damping * slip_y) + (1.0 - adhere_y) * slide_y
         } else {
             0.0
         };
-        let (x, y) = (rolling * FORWARD_SHARE, side);
-        let asked = x * x + y * y;
-        let most = load * dt * g.friction_slip;
-        if asked > most * most {
-            sliding = true;
-            let factor = if asked > 0.0 {
-                most / asked.sqrt()
-            } else {
-                1.0
-            };
-            if let Some(slot) = out.skid.get_mut(i) {
-                *slot = if factor.is_finite() { factor } else { 0.0 };
-            }
-        }
-        if let Some(slot) = out.forward_impulse_ns.get_mut(i) {
-            *slot = rolling;
-        }
-        if let Some(slot) = out.side_impulse_ns.get_mut(i) {
-            *slot = side;
+        let (share_x, share_y) = (
+            if peak_x > 0.0 { asked_x / peak_x } else { 0.0 },
+            if peak_y > 0.0 { asked_y / peak_y } else { 0.0 },
+        );
+        let asked = (share_x * share_x + share_y * share_y).sqrt();
+        let scale = if asked > 1.0 { 1.0 / asked } else { 1.0 };
+        // How much of the ask each direction carries, and how much of its peak each keeps.
+        let (weight_x, weight_y) = if asked > 0.0 {
+            (
+                share_x * share_x / (asked * asked),
+                share_y * share_y / (asked * asked),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let keeps_x = adhere_x + (1.0 - adhere_x) * slide_x.abs() / peak_x.max(f64::MIN_POSITIVE);
+        let keeps_y = adhere_y + (1.0 - adhere_y) * slide_y.abs() / peak_y.max(f64::MIN_POSITIVE);
+        let kept = if asked == 0.0 || (scale == 1.0 && adhere_x == 1.0 && adhere_y == 1.0) {
+            1.0
+        } else if asked > 0.0 {
+            scale * (weight_x * keeps_x + weight_y * keeps_y)
+        } else {
+            1.0
+        };
+        TyreForce {
+            longitudinal_n: asked_x * scale,
+            lateral_n: -asked_y * scale,
+            slip_ratio: ratio,
+            slip_tangent: tangent,
+            adhesion_longitudinal: adhere_x,
+            adhesion_lateral: adhere_y,
+            asked,
+            kept,
+            store_limit_longitudinal: if along.peak_n > 0.0 { limit_x } else { 0.0 },
+            store_limit_lateral: if across.peak_n > 0.0 { limit_y } else { 0.0 },
+            spin_damping: scale * adhere_x * damping * moment_arm_m,
         }
     }
-    if sliding {
-        for (i, skid) in out.skid.iter().enumerate() {
-            if *skid < 1.0 {
-                if let Some(slot) = out.forward_impulse_ns.get_mut(i) {
-                    *slot *= skid;
-                }
-                if let Some(slot) = out.side_impulse_ns.get_mut(i) {
-                    *slot *= skid;
-                }
-            }
-        }
+}
+
+/// What turns a wheel's spin in a substep, for [`spin_after`]: the engine's torque, the
+/// tyre's lengthways force on the wheel's moment arm, the brake's torque and the tyre's slip
+/// damping, each as [`TyreForce`] and [`TyreAsk`] give them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turning {
+    pub drive_torque_nm: f64,
+    pub force_n: f64,
+    pub arm_m: f64,
+    pub brake_torque_nm: f64,
+    /// What the force grows by for each radian per second of spin: `spin_damping` of
+    /// [`TyreForce`].
+    pub spin_damping: f64,
+}
+
+/// A wheel's spin after a substep `h` with the inertia of its wheel, under `turning`: the
+/// tyre's slip damping is taken at the end of the substep, which is stable at any speed; the
+/// brake stops the spin, never reverses it; and the rim never turns faster than
+/// [`RIM_SPEED_MAX_MPS`] over the ground.
+pub fn spin_after(spin_rad_s: f64, h: f64, inertia_kg_m2: f64, turning: &Turning) -> f64 {
+    let Turning {
+        drive_torque_nm,
+        force_n,
+        arm_m,
+        brake_torque_nm,
+        spin_damping,
+    } = *turning;
+    if !(h.is_finite() && h > 0.0 && inertia_kg_m2.is_finite() && inertia_kg_m2 > 0.0) {
+        return 0.0;
     }
-    let up = rotate(chassis.rotation, UP);
-    for ((g, (axle, forward)), i) in ground.iter().zip(directions.iter()).zip(0..count) {
-        let mut point = g.point;
-        let ahead = scale(
-            *forward,
-            out.forward_impulse_ns.get(i).copied().unwrap_or(0.0),
-        );
-        add_to(&mut out.impulse_ns, ahead);
-        add_to(
-            &mut out.moment_nms,
-            cross(sub(point, chassis.position), ahead),
-        );
-        let sideways = scale(*axle, out.side_impulse_ns.get(i).copied().unwrap_or(0.0));
-        point = sub(
-            point,
-            scale(
-                up,
-                dot(up, sub(point, chassis.position)) * (1.0 - ROLL_INFLUENCE),
-            ),
-        );
-        add_to(&mut out.impulse_ns, sideways);
-        add_to(
-            &mut out.moment_nms,
-            cross(sub(point, chassis.position), sideways),
-        );
+    let g = h * arm_m * spin_damping / inertia_kg_m2;
+    let free =
+        spin_rad_s + h * (drive_torque_nm - arm_m * force_n) / (inertia_kg_m2 * (1.0 + g.max(0.0)));
+    let cap = brake_torque_nm.abs() * h / inertia_kg_m2;
+    let held = free - free.clamp(-cap, cap);
+    if arm_m > 0.0 {
+        (held * arm_m).clamp(-RIM_SPEED_MAX_MPS, RIM_SPEED_MAX_MPS) / arm_m
+    } else {
+        0.0
     }
-    out
+}
+
+/// The slip a tyre has stored after a substep `h`: in adhesion the contact winds up with
+/// the slip velocity `slip_velocity` over the relaxation length `relaxation_m` and relaxes
+/// as it rolls, exactly: the stored slip times `exp(-speed h / relaxation)`, plus what the
+/// velocity added over the same time, `h / relaxation` of it at a standstill. Stored no
+/// further than the adhesion limit: past it the contact slides, and the force is the
+/// moment's.
+pub fn stored_slip(
+    stored: f64,
+    slip_velocity: f64,
+    speed_mps: f64,
+    relaxation_m: f64,
+    h: f64,
+    limit: f64,
+) -> f64 {
+    if !(relaxation_m.is_finite() && relaxation_m > 0.0 && h.is_finite() && h > 0.0) {
+        return 0.0;
+    }
+    let speed = if speed_mps.is_finite() {
+        speed_mps.max(0.0)
+    } else {
+        0.0
+    };
+    let a = speed * h / relaxation_m;
+    // `(1 - exp(-a)) / a`, whose limit at zero is 1, by its series where the difference
+    // would be lost.
+    let per_a = if a < 1.0e-4 {
+        1.0 - a * (0.5 - a * (1.0 / 6.0 - a / 24.0))
+    } else {
+        -(-a).pexp_m1() / a
+    };
+    let decay = (-a).pexp();
+    let ratio = h * per_a;
+    let velocity = if slip_velocity.abs() < SLIP_VELOCITY_STILL_MPS {
+        0.0
+    } else {
+        slip_velocity
+    };
+    let next = stored * decay + ratio * velocity / relaxation_m;
+    if next.is_finite() {
+        next.clamp(-limit.max(0.0), limit.max(0.0))
+    } else {
+        0.0
+    }
+}
+
+/// What is asked of a wheel's tyre over a tick, for [`VehicleModel::step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TyreAsk {
+    /// The wheel's steering angle, radians: positive to the left.
+    pub steer: f64,
+    /// The engine's force at the wheel's contact, newtons along its rolling direction,
+    /// given as the torque that makes it; 0 without.
+    pub drive_force_n: f64,
+    /// The most the brake holds the wheel back with, newtons at its contact; 0 without.
+    pub brake_force_n: f64,
+    /// The body the wheel stands on, when it moves: the grip is relative to it.
+    pub on: Option<Chassis>,
+}
+
+impl TyreAsk {
+    /// Nothing asked, straight.
+    pub const FREE: TyreAsk = TyreAsk {
+        steer: 0.0,
+        drive_force_n: 0.0,
+        brake_force_n: 0.0,
+        on: None,
+    };
+}
+
+/// The wheel's axle in the world as the chassis is turned `q` and the wheel steered by
+/// `steer` radians about the body's up: the body's +x, turned to the left by the steering.
+fn steered_axle(q: [f64; 4], steer: f64) -> V3 {
+    let turned = from_axis_angle(rotate(q, UP), steer).map_or(q, |turn| quat_mul(turn, q));
+    rotate(turned, RIGHT)
 }
 
 /// What is wrong with numbers handed to the model.
@@ -976,6 +1277,113 @@ impl VehicleModel {
                 Some((mass, tyre)) => (mass, Some(tyre)),
                 None => (0.0, None),
             };
+            // The grip of step 2: any wheel's, each number in its range or its default.
+            let given = |field: &str,
+                         value: Option<f64>,
+                         default: f64,
+                         range: (f64, f64),
+                         unit: &str|
+             -> Result<f64, ModelError> {
+                match value {
+                    Some(v) if v.is_finite() && v >= range.0 && v <= range.1 => Ok(v),
+                    Some(v) => Err(bad(
+                        at(field),
+                        v,
+                        format!("a finite number from {} to {}{unit}", range.0, range.1),
+                    )),
+                    None => Ok(default),
+                }
+            };
+            let peak_friction = given(
+                "peak_friction",
+                wheel.peak_friction,
+                TYRE_PEAK_FRICTION_DEFAULT,
+                (TYRE_PEAK_FRICTION_MIN, TYRE_PEAK_FRICTION_MAX),
+                "",
+            )?;
+            let load_sensitivity = given(
+                "load_sensitivity",
+                wheel.load_sensitivity,
+                TYRE_LOAD_SENSITIVITY_DEFAULT,
+                (0.0, TYRE_LOAD_SENSITIVITY_MAX),
+                "",
+            )?;
+            let reference_load_n = given(
+                "reference_load_n",
+                wheel.reference_load_n,
+                TYRE_REFERENCE_LOAD_DEFAULT_N,
+                (TYRE_REFERENCE_LOAD_MIN_N, TYRE_REFERENCE_LOAD_MAX_N),
+                " newtons",
+            )?;
+            let cornering = given(
+                "cornering_stiffness_n_per_rad",
+                wheel.cornering_stiffness_n_per_rad,
+                TYRE_CORNERING_STIFFNESS_DEFAULT_N_PER_RAD,
+                (
+                    TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD,
+                    TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD,
+                ),
+                " newtons per radian",
+            )?;
+            let slip_stiffness = given(
+                "slip_stiffness",
+                wheel.slip_stiffness,
+                TYRE_SLIP_STIFFNESS_DEFAULT,
+                (TYRE_SLIP_STIFFNESS_MIN, TYRE_SLIP_STIFFNESS_MAX),
+                "",
+            )?;
+            let relaxation = given(
+                "relaxation_length_m",
+                wheel.relaxation_length_m,
+                TYRE_RELAXATION_LENGTH_DEFAULT_M,
+                (TYRE_RELAXATION_LENGTH_MIN_M, TYRE_RELAXATION_LENGTH_MAX_M),
+                " metres",
+            )?;
+            let shape = |field: &str, value: Option<f64>, default: f64| {
+                given(field, value, default, (TYRE_SHAPE_MIN, TYRE_SHAPE_MAX), "")
+            };
+            let curvature = |field: &str, value: Option<f64>| {
+                given(
+                    field,
+                    value,
+                    TYRE_CURVATURE_DEFAULT,
+                    (TYRE_CURVATURE_MIN, TYRE_CURVATURE_MAX),
+                    "",
+                )
+            };
+            let lateral_shape = shape(
+                "lateral_shape",
+                wheel.lateral_shape,
+                TYRE_LATERAL_SHAPE_DEFAULT,
+            )?;
+            let lateral_curvature = curvature("lateral_curvature", wheel.lateral_curvature)?;
+            let longitudinal_shape = shape(
+                "longitudinal_shape",
+                wheel.longitudinal_shape,
+                TYRE_LONGITUDINAL_SHAPE_DEFAULT,
+            )?;
+            let longitudinal_curvature =
+                curvature("longitudinal_curvature", wheel.longitudinal_curvature)?;
+            // A wheel's inertia: most of it is far from the axle; a tyre-less wheel has no
+            // mass of its own, and turns like the default one.
+            let spinning_kg = if mass_kg > 0.0 {
+                mass_kg
+            } else {
+                WHEEL_MASS_DEFAULT_KG
+            };
+            let grip = GripModel {
+                peak_friction,
+                load_sensitivity,
+                reference_load_n,
+                cornering_stiffness_n_per_rad: cornering,
+                slip_stiffness,
+                relaxation_length_m: relaxation,
+                lateral_shape,
+                lateral_curvature,
+                longitudinal_shape,
+                longitudinal_curvature,
+                inertia_kg_m2: WHEEL_INERTIA_SHARE * spinning_kg * wheel.radius * wheel.radius,
+            };
             wheels.push(WheelModel {
                 position: wheel.position,
                 radius_m: wheel.radius,
@@ -990,7 +1398,7 @@ impl VehicleModel {
                 bar: bar_of.get(index).copied().flatten(),
                 tyre,
                 mass_kg,
-                friction_slip: wheel.friction_slip,
+                grip,
                 drive: wheel.drive,
                 steer: wheel.steer,
                 spring_given,
@@ -1014,20 +1422,30 @@ impl VehicleModel {
                     compression_m: 0.0,
                     rate_mps: 0.0,
                     rim_strikes: 0,
+                    spin_rad_s: 0.0,
+                    slip_longitudinal: 0.0,
+                    slip_lateral: 0.0,
                 })
                 .collect(),
         }
     }
 
     /// Whether the springs and the dampers can be stepped at `dt / substeps` on a body of
-    /// `body_mass` kilograms: the wheel's own springs against the wheel's mass, and each
-    /// corner's share of the body against its spring at the end of its stop, its bar and its
-    /// damper. The bound is 1 where the symplectic step diverges at 4. An error names the
-    /// field to change and the nearest valid value, or the substeps that would do instead.
-    pub fn check(&self, body_mass: f64, dt: f64) -> Result<(), ModelError> {
+    /// `body_mass` kilograms under `gravity_mps2`: the wheel's own springs against the
+    /// wheel's mass, each corner's share of the body against its spring at the end of its
+    /// stop, its bar and its damper, and the tyre's grip, whose stored slip is a spring on
+    /// the wheel's spin and on the corner at the corner's static load. The bound is 1 where
+    /// the symplectic step diverges at 4. An error names the field to change and the nearest
+    /// valid value, or the substeps that would do instead.
+    pub fn check(&self, body_mass: f64, gravity_mps2: f64, dt: f64) -> Result<(), ModelError> {
         let substeps = self.substeps.max(1);
         let h = dt / f64::from(substeps);
         let corner = body_mass / self.wheels.len() as f64;
+        let g = if gravity_mps2.is_finite() && gravity_mps2 > 0.0 {
+            gravity_mps2
+        } else {
+            0.0
+        };
         for (index, wheel) in self.wheels.iter().enumerate() {
             let at = |field: &str| format!("wheels[{index}].{field}");
             let strut = &wheel.strut;
@@ -1041,13 +1459,26 @@ impl VehicleModel {
                 .map(|tyre| strut.spring_n_per_m + tyre.stiffness_n_per_m + bar);
             // What each bound needs of the substeps, and the least that satisfies them all:
             // the way out a sentence names is one that needs no second refusal.
+            // The grip: the lengthways spring of the stored slip on the wheel's spin and on
+            // the corner, the sideways one on the corner, each as a rate to step.
+            let load = (corner * g).max(0.0);
+            let grip = &wheel.grip;
+            let arm2 = wheel.radius_m * wheel.radius_m;
+            let along_n_per_m = grip.slip_stiffness * load / LONGITUDINAL_RELAXATION_M;
+            let across_n_per_m = grip.cornering_stiffness_n(load) / grip.relaxation_length_m;
+            let grip_rates = [
+                (along_n_per_m * arm2 / grip.inertia_kg_m2).max(0.0).sqrt(),
+                (across_n_per_m / corner).max(0.0).sqrt(),
+                (along_n_per_m / corner).max(0.0).sqrt(),
+            ];
             let needs = wheel_springs
                 .map(|stiffness| substeps_for_rate((stiffness / wheel.mass_kg).sqrt(), dt))
                 .into_iter()
                 .chain([
                     substeps_for_rate((spring / corner).sqrt(), dt),
                     substeps_for_rate(damper / corner, dt),
-                ]);
+                ])
+                .chain(grip_rates.map(|rate| substeps_for_rate(rate, dt)));
             let mut least = Some(1u32);
             for need in needs {
                 least = match (least, need) {
@@ -1063,16 +1494,27 @@ impl VehicleModel {
                     ", or wheel_substeps above {VEHICLE_WHEEL_SUBSTEPS_MAX}, which is the most"
                 ),
             };
+            // The tyre's stored slip is a spring on the wheel's spin, and the spin is the
+            // wheel's mass over `WHEEL_INERTIA_SHARE`: the least mass keeps both springs
+            // from ringing, and a wheel given too light is named for what it is.
+            let slip_spring = along_n_per_m / WHEEL_INERTIA_SHARE;
             if let Some(stiffness) = wheel_springs {
-                let least_mass = h * h * stiffness;
+                let on_spin = slip_spring > stiffness;
+                let rings = stiffness.max(slip_spring);
+                let least_mass = h * h * rings;
                 if wheel.mass_kg < least_mass {
                     return Err(ModelError::Unstable {
                         field: at("wheel_mass_kg"),
                         message: format!(
-                            "the wheel weighs {} kg, and its springs ({} newtons per metre) would \
-                             ring on it at {substeps} substeps: give at least {} kg{or}",
+                            "the wheel weighs {} kg, and {} ({} newtons per metre) would ring on \
+                             it at {substeps} substeps: give at least {} kg{or}",
                             wheel.mass_kg,
-                            stiffness,
+                            if on_spin {
+                                "its tyre's stored slip"
+                            } else {
+                                "its springs"
+                            },
+                            rings,
                             ceil_to(least_mass, 0.01)
                         ),
                     });
@@ -1129,6 +1571,47 @@ impl VehicleModel {
                     ),
                 });
             }
+            let bound = 1.0 / (h * h);
+            // A wheel with a tyre had its spin checked with its mass above; one without
+            // (whose spin is the default wheel's) and the corner are checked here.
+            if along_n_per_m > 0.0
+                && (wheel.tyre.is_none() && along_n_per_m * arm2 / grip.inertia_kg_m2 > bound
+                    || along_n_per_m / corner > bound)
+            {
+                let mut most = (grip.inertia_kg_m2 * bound * LONGITUDINAL_RELAXATION_M
+                    / (load * arm2))
+                    .min(corner * bound * LONGITUDINAL_RELAXATION_M / load);
+                if wheel.tyre.is_some() {
+                    most = corner * bound * LONGITUDINAL_RELAXATION_M / load;
+                }
+                return Err(ModelError::Unstable {
+                    field: at("slip_stiffness"),
+                    message: format!(
+                        "the tyre's lengthways slip spring is {} newtons per metre of stored \
+                         slip, and it would ring on the wheel's spin or on a corner of {} kg \
+                         at {substeps} substeps: give at most {}{or}",
+                        ceil_to(along_n_per_m, 1.0),
+                        corner,
+                        ceil_to(most, 0.1)
+                    ),
+                });
+            }
+            if across_n_per_m / corner > bound {
+                let most = corner * bound * grip.relaxation_length_m;
+                return Err(ModelError::Unstable {
+                    field: at("cornering_stiffness_n_per_rad"),
+                    message: format!(
+                        "the tyre's sideways slip spring is {} newtons per metre of stored \
+                         slip, and it would ring on a corner of {} kg at {substeps} substeps: \
+                         give cornering_stiffness_n_per_rad at most {}, or relaxation_length_m \
+                         at least {}{or}",
+                        ceil_to(across_n_per_m, 1.0),
+                        corner,
+                        ceil_to(most, 1.0),
+                        ceil_to(grip.cornering_stiffness_n(load) / (corner * bound), 0.001)
+                    ),
+                });
+            }
         }
         Ok(())
     }
@@ -1170,29 +1653,39 @@ struct WheelSums {
     rate: f64,
     deflection: f64,
     on_rim: bool,
+    along: f64,
+    across: f64,
+    spin: f64,
+    ratio: f64,
+    tangent: f64,
+    side: f64,
+    kept: f64,
+    asked: f64,
 }
 
 impl VehicleModel {
     /// Steps the wheels, and with them a copy of the chassis, over `dt`: `ground` holds the
-    /// plane each wheel's cast met, in the order of the model, and `chassis` is the body as it
-    /// stands at the start of the tick. The force and the torque are the means over the tick
-    /// of what the wheels gave the chassis, without its weight; the torque is about its
-    /// centre of mass. `state` is left as the tick ended it. A body the step cannot make
-    /// sense of (not finite) changes nothing: the state is as it was and the error says so.
+    /// plane each wheel's cast met, in the order of the model, `asks` what the engine and
+    /// the brakes ask of each wheel's tyre, and `chassis` is the body as it stands at the
+    /// start of the tick. The force and the torque are the means over the tick of what the
+    /// wheels gave the chassis, without its weight; the torque is about its centre of mass.
+    /// `state` is left as the tick ended it. A body the step cannot make sense of (not
+    /// finite) changes nothing: the state is as it was and the error says so.
     pub fn step(
         &self,
         state: &mut Dynamics,
         chassis: &Chassis,
         ground: &[Option<ContactPlane>],
+        asks: &[TyreAsk],
         gravity: V3,
         dt: f64,
     ) -> Result<VehicleTick, DynamicsError> {
         let count = self.wheels.len();
-        if ground.len() != count || state.wheels.len() != count {
+        if ground.len() != count || state.wheels.len() != count || asks.len() != count {
             return Err(DynamicsError::Mismatch);
         }
         let saved = state.clone();
-        match self.step_inner(state, chassis, ground, gravity, dt) {
+        match self.step_inner(state, chassis, ground, asks, gravity, dt) {
             Ok(tick) => Ok(tick),
             Err(error) => {
                 *state = saved;
@@ -1206,6 +1699,7 @@ impl VehicleModel {
         state: &mut Dynamics,
         chassis: &Chassis,
         ground: &[Option<ContactPlane>],
+        asks: &[TyreAsk],
         gravity: V3,
         dt: f64,
     ) -> Result<VehicleTick, DynamicsError> {
@@ -1227,6 +1721,14 @@ impl VehicleModel {
                 .iter()
                 .flatten()
                 .all(|c| c.is_finite())
+            || !asks.iter().all(|ask| {
+                ask.steer.is_finite()
+                    && ask.drive_force_n.is_finite()
+                    && ask.brake_force_n.is_finite()
+                    && ask.on.is_none_or(|on| {
+                        finite(on.position) && finite(on.velocity) && finite(on.angular)
+                    })
+            })
         {
             return Err(DynamicsError::NotFinite);
         }
@@ -1334,11 +1836,13 @@ impl VehicleModel {
                         let mut f_n = 0.0;
                         let mut damper = 0.0;
                         let mut rel = 0.0;
+                        let mut hit_here: Option<V3> = None;
                         if at.on_plane {
                             let along_axis = dot(axis, at.n);
                             if along_axis < 0.0 {
                                 let ray = dot(sub(at.point, at.mount), at.n) / along_axis;
                                 let hit = add(at.mount, scale(axis, ray));
+                                hit_here = Some(hit);
                                 let v_hit = add(v, cross(w, sub(hit, p)));
                                 rel = dot(at.n, v_hit) / at.cos;
                                 let c = if rel < 0.0 {
@@ -1363,6 +1867,7 @@ impl VehicleModel {
                             damper,
                             rel,
                             contact: f_n > 0.0,
+                            hit: hit_here.unwrap_or(at.mount),
                             compression: at.compression,
                         });
                     }
@@ -1388,6 +1893,7 @@ impl VehicleModel {
                         damper,
                         rel,
                         contact,
+                        hit: _,
                         compression,
                     }) => {
                         sums_i.spring += spring * h;
@@ -1479,6 +1985,130 @@ impl VehicleModel {
                     None => return Err(DynamicsError::Mismatch),
                 }
             }
+            // The grip: what each tyre gives from its slip at its contact, the engine's and
+            // the brake's torque on the wheel's spin, and the slip the tyre stores. A wheel
+            // in the air keeps its spin, braked or driven, and stores nothing.
+            for (i, wheel) in self.wheels.iter().enumerate() {
+                let (Some(at), Some(sums_i), Some(ask), Some(dynamic)) = (
+                    placing.get(i).copied(),
+                    sums.get_mut(i),
+                    asks.get(i),
+                    state.wheels.get_mut(i),
+                ) else {
+                    return Err(DynamicsError::Mismatch);
+                };
+                let grip = &wheel.grip;
+                // Where the wheel touches, with what load and on what moment arm: a tyre's
+                // is its radius less its squash, down to the contact under its centre; a
+                // tyre-less wheel's is its radius, to the end of the strut's ray.
+                let standing = match held.get(i) {
+                    Some(Held::Tyre {
+                        f_tyre,
+                        touching,
+                        deflection,
+                        contact,
+                        ..
+                    }) if *touching => Some((*contact, *f_tyre, wheel.radius_m - *deflection)),
+                    Some(Held::Rigid {
+                        f_n, hit, contact, ..
+                    }) if *contact => Some((*hit, *f_n, wheel.radius_m)),
+                    _ => None,
+                };
+                let steered = steered_axle(q, ask.steer);
+                let frame = standing.and_then(|(contact, load, arm)| {
+                    // The axle, level with the ground, and the wheel's rolling direction.
+                    let axle = unit3(sub(steered, scale(at.n, dot(steered, at.n))))?;
+                    let forward = unit3(cross(at.n, axle))?;
+                    let least = wheel.radius_m * MOMENT_ARM_MIN_SHARE;
+                    Some((contact, load, arm.max(least), axle, forward))
+                });
+                // How the contact moves over what it stands on, in the wheel's plane.
+                let (slip, gave) = match frame {
+                    Some((contact, load, arm, axle, forward)) => {
+                        let arm_v = sub(contact, p);
+                        let mut v_c = add(v, cross(w, arm_v));
+                        if let Some(on) = ask.on {
+                            v_c = sub(
+                                v_c,
+                                add(on.velocity, cross(on.angular, sub(contact, on.position))),
+                            );
+                        }
+                        let (forward_mps, side_mps) = (dot(v_c, forward), dot(v_c, axle));
+                        let slip = ContactSlip {
+                            forward_mps,
+                            side_mps,
+                            rim_mps: dynamic.spin_rad_s * arm,
+                            speed_mps: (forward_mps * forward_mps + side_mps * side_mps).sqrt(),
+                        };
+                        let gave = grip.force(
+                            load,
+                            arm,
+                            [dynamic.slip_longitudinal, dynamic.slip_lateral],
+                            &slip,
+                        );
+                        let f = add(
+                            scale(forward, gave.longitudinal_n),
+                            scale(axle, -gave.lateral_n),
+                        );
+                        add_to(&mut force, f);
+                        add_to(&mut torque, cross(arm_v, f));
+                        (slip, gave)
+                    }
+                    None => (
+                        ContactSlip {
+                            forward_mps: 0.0,
+                            side_mps: 0.0,
+                            rim_mps: 0.0,
+                            speed_mps: 0.0,
+                        },
+                        TyreForce::NOTHING,
+                    ),
+                };
+                let arm = frame.map_or(wheel.radius_m, |(_, _, arm, _, _)| arm);
+                let spin = spin_after(
+                    dynamic.spin_rad_s,
+                    h,
+                    grip.inertia_kg_m2,
+                    &Turning {
+                        drive_torque_nm: ask.drive_force_n * arm,
+                        force_n: gave.longitudinal_n,
+                        arm_m: arm,
+                        brake_torque_nm: ask.brake_force_n * arm,
+                        spin_damping: gave.spin_damping,
+                    },
+                );
+                dynamic.spin_rad_s = spin;
+                if frame.is_some() {
+                    let s_x = spin * arm - slip.forward_mps;
+                    dynamic.slip_longitudinal = stored_slip(
+                        dynamic.slip_longitudinal,
+                        s_x,
+                        slip.speed_mps,
+                        LONGITUDINAL_RELAXATION_M,
+                        h,
+                        gave.store_limit_longitudinal,
+                    );
+                    dynamic.slip_lateral = stored_slip(
+                        dynamic.slip_lateral,
+                        -slip.side_mps,
+                        slip.speed_mps,
+                        grip.relaxation_length_m,
+                        h,
+                        gave.store_limit_lateral,
+                    );
+                } else {
+                    dynamic.slip_longitudinal = 0.0;
+                    dynamic.slip_lateral = 0.0;
+                }
+                sums_i.along += gave.longitudinal_n * h;
+                sums_i.across += gave.lateral_n * h;
+                sums_i.spin += spin * h;
+                sums_i.ratio += gave.slip_ratio * h;
+                sums_i.tangent += gave.slip_tangent * h;
+                sums_i.side -= slip.side_mps * h;
+                sums_i.kept += gave.kept * h;
+                sums_i.asked = sums_i.asked.max(gave.asked);
+            }
             // The copy's step: what the wheels gave it and its weight.
             let total = add(force, scale(gravity, chassis.mass));
             let v_new = add(v, scale(total, h * inv_mass));
@@ -1513,6 +2143,14 @@ impl VehicleModel {
                 tyre_peak_force_n: s.peak,
                 rim_strikes: state.wheels.get(i).map_or(0, |d| d.rim_strikes),
                 on_rim: s.on_rim,
+                spin_rad_s: s.spin / dt,
+                slip_ratio: s.ratio / dt,
+                slip_angle: (s.tangent / dt).patan(),
+                side_speed_mps: s.side / dt,
+                longitudinal_force_n: s.along / dt,
+                lateral_force_n: s.across / dt,
+                skid: s.kept / dt,
+                asked: s.asked,
             });
         }
         let tick = VehicleTick {
@@ -1543,6 +2181,14 @@ impl VehicleModel {
                     wheel.normal_force_n,
                     wheel.tyre_deflection_m,
                     wheel.tyre_peak_force_n,
+                    wheel.spin_rad_s,
+                    wheel.slip_ratio,
+                    wheel.slip_angle,
+                    wheel.side_speed_mps,
+                    wheel.longitudinal_force_n,
+                    wheel.lateral_force_n,
+                    wheel.skid,
+                    wheel.asked,
                 ]
                 .into_iter()
                 .all(|c| c.is_finite())
@@ -1576,6 +2222,8 @@ enum Held {
         damper: f64,
         rel: f64,
         contact: bool,
+        /// The point of the plane the strut's ray meets: where a tyre-less wheel touches.
+        hit: V3,
         compression: f64,
     },
 }
@@ -1742,6 +2390,8 @@ mod tests {
     const D_EQ: f64 = (M_S + M_U) * G / K_T;
     const Y_EQ: f64 = X_EQ + D_EQ;
     const Y0: f64 = RADIUS + REST;
+    /// Nothing asked of a wheel.
+    const QUIET: [TyreAsk; 4] = [TyreAsk::FREE; 4];
 
     /// A wheel of the tests at `position`: its spring and dampers in the body's own numbers,
     /// a tyre at `pressure` kilopascals (none without a pressure).
@@ -1772,6 +2422,16 @@ mod tests {
             tyre_width_m: pressure.map(|_| 0.205),
             tyre_sidewall_m: pressure.map(|_| 0.123),
             tyre_damping_n_s_per_m: pressure.map(|_| tyre_damping),
+            peak_friction: None,
+            load_sensitivity: None,
+            reference_load_n: None,
+            cornering_stiffness_n_per_rad: None,
+            slip_stiffness: None,
+            relaxation_length_m: None,
+            lateral_shape: None,
+            lateral_curvature: None,
+            longitudinal_shape: None,
+            longitudinal_curvature: None,
         }
     }
 
@@ -1857,7 +2517,16 @@ mod tests {
         body: &mut Chassis,
         ground: &[Option<ContactPlane>],
     ) -> VehicleTick {
-        let result = model.step(state, body, ground, GRAVITY, DT).unwrap();
+        let result = model
+            .step(
+                state,
+                body,
+                ground,
+                &QUIET[..model.wheels.len()],
+                GRAVITY,
+                DT,
+            )
+            .unwrap();
         library(body, result.force, result.torque);
         result
     }
@@ -1871,7 +2540,16 @@ mod tests {
         body: &mut Chassis,
         ground: &[Option<ContactPlane>],
     ) -> VehicleTick {
-        let tick = model.step(state, body, ground, GRAVITY, DT).unwrap();
+        let tick = model
+            .step(
+                state,
+                body,
+                ground,
+                &QUIET[..model.wheels.len()],
+                GRAVITY,
+                DT,
+            )
+            .unwrap();
         let landing = landing(body, &tick, GRAVITY, 4, DT);
         body.velocity = add(body.velocity, landing.linear);
         body.angular = add(body.angular, landing.angular);
@@ -1919,6 +2597,9 @@ mod tests {
             compression_m: X_EQ,
             rate_mps: 0.0,
             rim_strikes: 0,
+            spin_rad_s: 0.0,
+            slip_longitudinal: 0.0,
+            slip_lateral: 0.0,
         };
         (state, chassis(Y0 - Y_EQ, 0.0))
     }
@@ -2180,7 +2861,16 @@ mod tests {
                     let tick = if engine {
                         run_tick_landed(&model, &mut state, &mut body, &ground)
                     } else {
-                        let tick = model.step(&mut state, &body, &ground, GRAVITY, DT).unwrap();
+                        let tick = model
+                            .step(
+                                &mut state,
+                                &body,
+                                &ground,
+                                &QUIET[..model.wheels.len()],
+                                GRAVITY,
+                                DT,
+                            )
+                            .unwrap();
                         body.position = tick.copy_position;
                         body.velocity = tick.copy_velocity;
                         tick
@@ -2216,7 +2906,14 @@ mod tests {
             let mut body_a = body_a;
             for _ in 0..300 {
                 let a = model
-                    .step(&mut state_a, &body_a, &ground, GRAVITY, DT)
+                    .step(
+                        &mut state_a,
+                        &body_a,
+                        &ground,
+                        &QUIET[..model.wheels.len()],
+                        GRAVITY,
+                        DT,
+                    )
                     .unwrap();
                 body_a.position = a.copy_position;
                 body_a.velocity = a.copy_velocity;
@@ -2239,7 +2936,16 @@ mod tests {
         }
         // A miss beyond the landing's bound is not the hold's doing: nothing is lent.
         let (mut state, body) = bouncing(&model, 0);
-        let tick = model.step(&mut state, &body, &ground, GRAVITY, DT).unwrap();
+        let tick = model
+            .step(
+                &mut state,
+                &body,
+                &ground,
+                &QUIET[..model.wheels.len()],
+                GRAVITY,
+                DT,
+            )
+            .unwrap();
         assert!(!landing(&body, &tick, GRAVITY, 4, DT).is_none());
         let mut far = tick.clone();
         far.copy_position[1] += 2.0 * LAND_MAX_M;
@@ -2384,7 +3090,7 @@ mod tests {
         let mut light = wheel([0.0; 3], K_W, 6000.0, 6000.0, Some(220.0), 200.0);
         light.wheel_mass_kg = Some(1.0);
         let model = VehicleModel::resolve(&vehicle(vec![light], 8, vec![]), M_S).unwrap();
-        let err = model.check(M_S, DT).unwrap_err();
+        let err = model.check(M_S, G, DT).unwrap_err();
         assert_eq!(err.field(), Some("wheels[0].wheel_mass_kg"));
         assert!(
             err.message().contains("give at least") && err.message().contains("wheel_substeps"),
@@ -2405,11 +3111,11 @@ mod tests {
         let mut ok = wheel([0.0; 3], K_W, 6000.0, 6000.0, Some(220.0), 200.0);
         ok.wheel_mass_kg = Some(least);
         let model = VehicleModel::resolve(&vehicle(vec![ok], 8, vec![]), M_S).unwrap();
-        model.check(M_S, DT).unwrap();
+        model.check(M_S, G, DT).unwrap();
         // A stiff spring rings on the corner.
         let stiff = wheel([0.0; 3], 5.0e6, 6000.0, 6000.0, None, 0.0);
         let model = VehicleModel::resolve(&vehicle(vec![stiff], 8, vec![]), M_S).unwrap();
-        let err = model.check(M_S, DT).unwrap_err();
+        let err = model.check(M_S, G, DT).unwrap_err();
         assert_eq!(err.field(), Some("wheels[0].spring_n_per_m"));
         assert!(err.message().contains("give at most"), "{}", err.message());
         // Given for each kilogram, it is named that way.
@@ -2417,14 +3123,14 @@ mod tests {
         per_kg.spring_n_per_m = None;
         per_kg.stiffness = 10_000.0;
         let model = VehicleModel::resolve(&vehicle(vec![per_kg, per_kg], 8, vec![]), M_S).unwrap();
-        let err = model.check(M_S, DT).unwrap_err();
+        let err = model.check(M_S, G, DT).unwrap_err();
         assert_eq!(err.field(), Some("wheels[0].stiffness"));
         assert!(err.message().contains("for each kilogram of the body"));
         // More substeps is the other way out.
         let mut strong = wheel([0.0; 3], K_W, 6000.0, 6000.0, None, 0.0);
         strong.rebound_n_s_per_m = Some(300_000.0);
         let model = VehicleModel::resolve(&vehicle(vec![strong], 8, vec![]), M_S).unwrap();
-        let err = model.check(M_S, DT).unwrap_err();
+        let err = model.check(M_S, G, DT).unwrap_err();
         assert_eq!(err.field(), Some("wheels[0].rebound_n_s_per_m"));
         assert!(
             err.message().contains("wheel_substeps"),
@@ -2432,7 +3138,7 @@ mod tests {
             err.message()
         );
         let model = VehicleModel::resolve(&vehicle(vec![strong], 32, vec![]), M_S).unwrap();
-        model.check(M_S, DT).unwrap();
+        model.check(M_S, G, DT).unwrap();
     }
 
     #[test]
@@ -2476,7 +3182,7 @@ mod tests {
         let bare = wheel([0.0; 3], K_W, 6000.0, 6000.0, None, 0.0);
         let model = VehicleModel::resolve(&vehicle(vec![bare], 8, vec![]), M_S).unwrap();
         assert!(model.wheels[0].tyre.is_none() && model.wheels[0].mass_kg == 0.0);
-        model.check(M_S, DT).unwrap();
+        model.check(M_S, G, DT).unwrap();
     }
 
     #[test]
@@ -2487,17 +3193,31 @@ mod tests {
         let ground = [flat(0.0)];
         body.velocity[1] = f64::NAN;
         assert_eq!(
-            model.step(&mut state, &body, &ground, GRAVITY, DT),
+            model.step(
+                &mut state,
+                &body,
+                &ground,
+                &QUIET[..model.wheels.len()],
+                GRAVITY,
+                DT
+            ),
             Err(DynamicsError::NotFinite)
         );
         assert_eq!(state, before);
         body.velocity[1] = 0.0;
         assert_eq!(
-            model.step(&mut state, &body, &[], GRAVITY, DT),
+            model.step(&mut state, &body, &[], &[], GRAVITY, DT),
             Err(DynamicsError::Mismatch)
         );
         assert_eq!(
-            model.step(&mut state, &body, &ground, GRAVITY, 0.0),
+            model.step(
+                &mut state,
+                &body,
+                &ground,
+                &QUIET[..model.wheels.len()],
+                GRAVITY,
+                0.0
+            ),
             Err(DynamicsError::NotFinite)
         );
         assert_eq!(state, before);
@@ -2506,7 +3226,16 @@ mod tests {
             point: [0.0, 0.0, 0.0],
             normal: [1.0, 0.0, 0.0],
         })];
-        let tick = model.step(&mut state, &body, &wall, GRAVITY, DT).unwrap();
+        let tick = model
+            .step(
+                &mut state,
+                &body,
+                &wall,
+                &QUIET[..model.wheels.len()],
+                GRAVITY,
+                DT,
+            )
+            .unwrap();
         assert!(!tick.wheels[0].contact && tick.wheels[0].normal_force_n == 0.0);
     }
 
@@ -2518,7 +3247,16 @@ mod tests {
         let ground = [flat(0.0)];
         // Above its rest length the wheel pulls nothing.
         let body = chassis(Y0 + 0.05, 0.0);
-        let tick = model.step(&mut state, &body, &ground, GRAVITY, DT).unwrap();
+        let tick = model
+            .step(
+                &mut state,
+                &body,
+                &ground,
+                &QUIET[..model.wheels.len()],
+                GRAVITY,
+                DT,
+            )
+            .unwrap();
         assert!(!tick.wheels[0].contact && tick.wheels[0].normal_force_n == 0.0);
         // The body fell a little within the tick, so the spring is a little less extended.
         assert!(tick.wheels[0].compression_m < 0.0 && tick.wheels[0].compression_m > -0.05);
@@ -2633,185 +3371,6 @@ mod tests {
         assert!(mat_inverse([[f64::NAN; 3], [0.0; 3], [0.0; 3]]).is_none());
     }
 
-    /// A two-wheel chassis with real inertia, for the grip.
-    fn car() -> Chassis {
-        let mut body = chassis(Y0, 0.0);
-        body.mass = 600.0;
-        body.inverse_inertia = [
-            [1.0 / 300.0, 0.0, 0.0],
-            [0.0, 1.0 / 400.0, 0.0],
-            [0.0, 0.0, 1.0 / 200.0],
-        ];
-        body
-    }
-
-    fn tyre_on(axle: V3, load_n: f64) -> GripGround<'static> {
-        GripGround {
-            point: [0.8, 0.0, 0.0],
-            normal: UP,
-            axle,
-            load_n,
-            friction_slip: 10.5,
-            on: None,
-        }
-    }
-
-    #[test]
-    fn the_grip_is_the_library_s_damped_side_impulse_half_the_engine_and_a_capped_brake() {
-        let body = car();
-        let ground = [tyre_on(RIGHT, 2943.0)];
-        // The side impulse: a fifth of what cancels the sideways velocity, by the
-        // library's diagonal (the inverse inertia's product with itself).
-        let sideways = Chassis {
-            velocity: [1.0, 0.0, 0.0],
-            ..body
-        };
-        let twist = cross([0.8, -Y0, 0.0], RIGHT);
-        let inverse = mat_vec(body.inverse_inertia, twist);
-        let diagonal = 1.0 / 600.0 + dot(inverse, inverse);
-        let found = grip(
-            &sideways,
-            &ground,
-            &[GripInput {
-                engine_force_n: 0.0,
-                brake_cap_ns: 0.0,
-            }],
-            DT,
-        );
-        assert!(
-            (found.side_impulse_ns[0] + 0.2 * 1.0 / diagonal).abs() < 1.0e-12,
-            "{}",
-            found.side_impulse_ns[0]
-        );
-        assert_eq!(found.side_speed_mps, vec![1.0]);
-        assert_eq!(found.skid, vec![1.0]);
-        // The engine: its impulse over the tick, whole, along -z (the library's half is
-        // only weighed in its circle).
-        let found = grip(
-            &body,
-            &ground,
-            &[GripInput {
-                engine_force_n: 3000.0,
-                brake_cap_ns: 0.0,
-            }],
-            DT,
-        );
-        assert!((found.forward_impulse_ns[0] - 50.0).abs() < 1.0e-9);
-        assert!(
-            (found.impulse_ns[2] + 50.0).abs() < 1.0e-9,
-            "{:?}",
-            found.impulse_ns
-        );
-        // The brake: what stops the contact point, not the centre of mass (the impulse at
-        // the wheel also turns the car), backwards, within its cap.
-        let mut moving = Chassis {
-            velocity: [0.0, 0.0, -2.0],
-            ..body
-        };
-        let (inverse, relative) =
-            brake_terms(&moving, [0.8, 0.0, 0.0], None, [0.0, 0.0, -1.0]).unwrap();
-        let stopping = relative * inverse;
-        let found = grip(
-            &moving,
-            &ground,
-            &[GripInput {
-                engine_force_n: 0.0,
-                brake_cap_ns: 1.0e9,
-            }],
-            DT,
-        );
-        assert_eq!(found.skid, vec![1.0]);
-        assert!(
-            (found.forward_impulse_ns[0] + stopping).abs() < 1.0e-9,
-            "{} vs {stopping}",
-            found.forward_impulse_ns[0]
-        );
-        let capped = grip(
-            &moving,
-            &ground,
-            &[GripInput {
-                engine_force_n: 0.0,
-                brake_cap_ns: 20.0,
-            }],
-            DT,
-        );
-        assert!((capped.forward_impulse_ns[0] + 20.0).abs() < 1.0e-9);
-        // Faster, the brake asks for more than the tyre's circle: weighed at half, the
-        // impulse shrinks to twice the load over the tick times the slip.
-        moving.velocity[2] = -10.0;
-        let slide = grip(
-            &moving,
-            &ground,
-            &[GripInput {
-                engine_force_n: 0.0,
-                brake_cap_ns: 1.0e9,
-            }],
-            DT,
-        );
-        assert!(slide.skid[0] < 0.5, "{}", slide.skid[0]);
-        assert!((slide.forward_impulse_ns[0] + 2.0 * 2943.0 * DT * 10.5).abs() < 1.0e-6);
-        // Without an engine or a brake a wheel rolls free.
-        let free = grip(
-            &moving,
-            &ground,
-            &[GripInput {
-                engine_force_n: 0.0,
-                brake_cap_ns: 0.0,
-            }],
-            DT,
-        );
-        assert_eq!(free.forward_impulse_ns, vec![0.0]);
-    }
-
-    #[test]
-    fn a_tyre_gives_at_most_its_load_and_slide_shrinks_both_impulses_to_the_circle() {
-        let body = car();
-        let ground = [tyre_on(RIGHT, 1000.0)];
-        // Asked: the engine's 5000 N over the tick, half applied: 41.7 N s; the most the
-        // tyre gives: the load over the tick times its slip: 175 N s. It holds.
-        let full = grip(
-            &body,
-            &ground,
-            &[GripInput {
-                engine_force_n: 5000.0,
-                brake_cap_ns: 0.0,
-            }],
-            DT,
-        );
-        assert_eq!(full.skid, vec![1.0]);
-        // Unloaded, nothing is kept.
-        let bare = [tyre_on(RIGHT, 0.0)];
-        let slide = grip(
-            &body,
-            &bare,
-            &[GripInput {
-                engine_force_n: 5000.0,
-                brake_cap_ns: 0.0,
-            }],
-            DT,
-        );
-        assert_eq!(slide.skid, vec![0.0]);
-        assert_eq!(slide.impulse_ns, [0.0; 3]);
-        // At a load of 100 N the circle is 17.5 N s; weighed at half, the forward impulse
-        // may reach twice it, as in the library.
-        let light = [tyre_on(RIGHT, 100.0)];
-        let slide = grip(
-            &body,
-            &light,
-            &[GripInput {
-                engine_force_n: 5000.0,
-                brake_cap_ns: 0.0,
-            }],
-            DT,
-        );
-        let expected = 100.0 * DT * 10.5 / (5000.0 * DT * FORWARD_SHARE);
-        assert!(
-            (slide.skid[0] - expected).abs() < 1.0e-12,
-            "{} {expected}",
-            slide.skid[0]
-        );
-        assert!((slide.impulse_ns[2] + 2.0 * 100.0 * DT * 10.5).abs() < 1.0e-9);
-    }
     /// The loop the engine runs, in three dimensions: a four-wheel car with a real inertia
     /// holds a small pitch as long as the integrator's own copy does. The harness's stand-in
     /// for the library turns the body as the library does.
@@ -2827,29 +3386,42 @@ mod tests {
             .collect();
         let model = VehicleModel::resolve(&vehicle(specs, 8, vec![]), 1200.0).unwrap();
         let ground = [flat(0.0), flat(0.0), flat(0.0), flat(0.0)];
-        let (mut state, mut body) = resting(&model);
-        for d in state.wheels.iter_mut() {
-            *d = WheelDynamic {
-                compression_m: X_EQ,
-                rate_mps: 0.0,
-                rim_strikes: 0,
-            };
-        }
-        body.mass = 1200.0;
-        body.inverse_inertia = [
-            [1.0 / 1636.0, 0.0, 0.0],
-            [0.0, 1.0 / 1924.0, 0.0],
-            [0.0, 0.0, 1.0 / 360.0],
-        ];
-        let half = 1.0e-4_f64.psin();
-        body.rotation = [half, 0.0, 0.0, 1.0];
-        let mut copy = (state, body);
+        // The car as it starts: at rest on its tyres, tipped by a ten-thousandth of a radian.
+        let start = || {
+            let (mut state, mut body) = resting(&model);
+            for d in state.wheels.iter_mut() {
+                *d = WheelDynamic {
+                    compression_m: X_EQ,
+                    rate_mps: 0.0,
+                    rim_strikes: 0,
+                    spin_rad_s: 0.0,
+                    slip_longitudinal: 0.0,
+                    slip_lateral: 0.0,
+                };
+            }
+            body.mass = 1200.0;
+            body.inverse_inertia = [
+                [1.0 / 1636.0, 0.0, 0.0],
+                [0.0, 1.0 / 1924.0, 0.0],
+                [0.0, 0.0, 1.0 / 360.0],
+            ];
+            body.rotation = [1.0e-4_f64.psin(), 0.0, 0.0, 1.0];
+            (state, body)
+        };
+        let mut copy = start();
         let turn = |copy: &mut (Dynamics, Chassis), landed: bool| {
             let mut most = 0.0f64;
             for _ in 0..37 {
                 for _ in 0..4 {
                     let tick = model
-                        .step(&mut copy.0, &copy.1, &ground, GRAVITY, DT)
+                        .step(
+                            &mut copy.0,
+                            &copy.1,
+                            &ground,
+                            &QUIET[..model.wheels.len()],
+                            GRAVITY,
+                            DT,
+                        )
                         .unwrap();
                     if landed {
                         let landing = landing(&copy.1, &tick, GRAVITY, 4, DT);
@@ -2869,43 +3441,548 @@ mod tests {
             }
             most
         };
-        let first: f64 = turn(&mut copy, true);
+        let first = turn(&mut copy, true);
         assert!((first / 2.0e-4 - 1.0).abs() < 0.05, "{first}");
-        let mut drifted = 0.0f64;
-        for _ in 0..39 {
-            drifted = drifted.max((turn(&mut copy, true) / first - 1.0).abs());
-        }
-        assert!(drifted < 0.03, "{drifted}");
-        // The same through the copy alone: after forty periods the landed body is within ten
-        // microns of it.
-        let (mut state, mut body) = resting(&model);
-        for d in state.wheels.iter_mut() {
-            *d = WheelDynamic {
-                compression_m: X_EQ,
-                rate_mps: 0.0,
-                rim_strikes: 0,
-            };
-        }
-        body.mass = 1200.0;
-        body.inverse_inertia = [
-            [1.0 / 1636.0, 0.0, 0.0],
-            [0.0, 1.0 / 1924.0, 0.0],
-            [0.0, 0.0, 1.0 / 360.0],
-        ];
-        body.rotation = [half, 0.0, 0.0, 1.0];
-        let mut pure = (state, body);
-        let first_pure: f64 = turn(&mut pure, false);
+        // The loop adds nothing and takes nothing of the swing itself: what the tyres' grip
+        // takes (the creep of each contact under a pitch is damped with the slip) the copy
+        // alone takes just so, period by period. In the first period they agree to a part in
+        // a billion; after five the landed body is within ten microns of the copy; after
+        // forty, within a centimetre, for a car that bounces off the road every period
+        // grows the round-off of each landing fortyfold in that time.
+        let mut pure = start();
+        let near = |pure: &(Dynamics, Chassis), copy: &(Dynamics, Chassis)| {
+            sub(pure.1.position, copy.1.position)
+                .iter()
+                .any(|c| c.abs() >= 1.0e-5)
+        };
+        let first_pure = turn(&mut pure, false);
         assert!(
             (first_pure / first - 1.0).abs() < 1.0e-9,
             "{first_pure} vs {first}"
         );
         assert!(
-            sub(pure.1.position, copy.1.position)
-                .iter()
-                .all(|c| c.abs() < 1.0e-5),
+            !near(&pure, &copy),
             "{:?} vs {:?}",
             pure.1.position,
             copy.1.position
+        );
+        let mut drifted = 0.0f64;
+        for period in 1..40 {
+            let landed = turn(&mut copy, true);
+            let alone = turn(&mut pure, false);
+            assert!(
+                (alone / landed - 1.0).abs() < 0.05,
+                "period {period}: {alone} vs {landed}"
+            );
+            if period == 4 {
+                assert!(
+                    !near(&pure, &copy),
+                    "{:?} vs {:?}",
+                    pure.1.position,
+                    copy.1.position
+                );
+            }
+            drifted = drifted.max((landed / first - 1.0).abs());
+        }
+        assert!(drifted < 0.25, "{drifted}");
+        let apart = sub(pure.1.position, copy.1.position);
+        assert!(apart.iter().all(|c| c.abs() < 1.0e-2), "{apart:?}");
+    }
+}
+
+/// The tyre's grip of step 2 on its own: the curve, the ellipse, adhesion, the stored slip
+/// and the spin.
+#[cfg(test)]
+mod grip_tests {
+    use super::*;
+    use crate::physics::{AntiRollSpec, VehicleSpec, WheelSpec};
+    use gamecraft_math::Portable;
+
+    /// A wheel of the default car, without a tyre, `grip` its grip's numbers.
+    fn bare(grip: &[(&str, Option<f64>)]) -> WheelSpec {
+        let mut wheel = WheelSpec {
+            position: [0.0, 0.0, 0.0],
+            radius: 0.35,
+            rest_length: 0.3,
+            stiffness: 30.0,
+            damping: 5.0,
+            friction_slip: 10.5,
+            drive: false,
+            steer: false,
+            spring_n_per_m: None,
+            bump_n_s_per_m: None,
+            rebound_n_s_per_m: None,
+            travel_m: None,
+            bump_stop_m: None,
+            wheel_mass_kg: None,
+            tyre_pressure_kpa: None,
+            tyre_width_m: None,
+            tyre_sidewall_m: None,
+            tyre_damping_n_s_per_m: None,
+            peak_friction: None,
+            load_sensitivity: None,
+            reference_load_n: None,
+            cornering_stiffness_n_per_rad: None,
+            slip_stiffness: None,
+            relaxation_length_m: None,
+            lateral_shape: None,
+            lateral_curvature: None,
+            longitudinal_shape: None,
+            longitudinal_curvature: None,
+        };
+        for (field, value) in grip {
+            match *field {
+                "peak_friction" => wheel.peak_friction = *value,
+                "load_sensitivity" => wheel.load_sensitivity = *value,
+                "reference_load_n" => wheel.reference_load_n = *value,
+                "cornering_stiffness_n_per_rad" => wheel.cornering_stiffness_n_per_rad = *value,
+                "slip_stiffness" => wheel.slip_stiffness = *value,
+                "relaxation_length_m" => wheel.relaxation_length_m = *value,
+                "lateral_shape" => wheel.lateral_shape = *value,
+                "lateral_curvature" => wheel.lateral_curvature = *value,
+                "longitudinal_shape" => wheel.longitudinal_shape = *value,
+                "longitudinal_curvature" => wheel.longitudinal_curvature = *value,
+                _ => {}
+            }
+        }
+        wheel
+    }
+
+    /// A one-wheel vehicle of `wheel` on `substeps` substeps.
+    fn spec(wheel: WheelSpec, substeps: u32) -> VehicleSpec {
+        VehicleSpec {
+            wheels: vec![wheel],
+            substeps,
+            anti_roll: Vec::<AntiRollSpec>::new(),
+            max_steer: 0.785,
+            engine_force_n: 5000.0,
+            brake_force_n: 10_000.0,
+            rolling_resistance: 0.015,
+            drag: 0.5,
+        }
+    }
+
+    /// `wheel` resolved on a body of 300 kg.
+    fn resolved(wheel: WheelSpec, substeps: u32) -> VehicleModel {
+        VehicleModel::resolve(&spec(wheel, substeps), 300.0).unwrap()
+    }
+
+    /// The grip of a model's only wheel.
+    fn grip_of(model: &VehicleModel) -> GripModel {
+        model.wheels.first().map(|wheel| wheel.grip).unwrap()
+    }
+
+    #[test]
+    fn a_force_curve_is_the_magic_formula_with_its_slope_at_zero_and_its_peak() {
+        let curve = ForceCurve::new(100.0, 200.0, 1.65, 0.0);
+        assert!((curve.stiffness - 200.0 / 165.0).abs() < 1.0e-12);
+        assert!((curve.slope(0.0) - 200.0).abs() < 1.0e-9);
+        // By hand at 0.1: `100 sin(1.65 atan(0.121212))` = 19.77 N.
+        assert!((curve.at(0.1) - 19.77).abs() < 0.01, "{}", curve.at(0.1));
+        assert!((curve.at(-0.1) + curve.at(0.1)).abs() < 1.0e-12);
+        // Its peak where `C atan(B x)` is a right angle.
+        let at_peak = (core::f64::consts::FRAC_PI_2 / 1.65).ptan() / curve.stiffness;
+        assert!((curve.at(at_peak) - 100.0).abs() < 1.0e-9);
+        for step in -200..=200 {
+            let x = f64::from(step) * 0.02;
+            assert!(curve.at(x).abs() <= 100.0 + 1.0e-9, "{x}");
+        }
+        // Past its peak it gives way slowly with no curvature: 0.99 of the peak at a slip
+        // of 1 and, far beyond, the sine of `C` right angles; the slope is the curve's own.
+        assert!(curve.at(1.0) < curve.at(at_peak) && curve.at(1.0) > 0.98 * 100.0);
+        let far = 100.0 * (1.65 * core::f64::consts::FRAC_PI_2).psin();
+        assert!((curve.at(1.0e6) - far).abs() < 0.01, "{}", curve.at(1.0e6));
+        assert!(curve.slope(at_peak).abs() < 1.0e-6);
+        let x = 0.037;
+        let by_difference = (curve.at(x + 1.0e-7) - curve.at(x - 1.0e-7)) / 2.0e-7;
+        assert!((curve.slope(x) - by_difference).abs() < 1.0e-5 * 200.0);
+        // With curvature the slope at zero is the same and the peak no higher.
+        let bent = ForceCurve::new(100.0, 200.0, 1.65, -2.0);
+        assert!((bent.slope(0.0) - 200.0).abs() < 1.0e-9);
+        for step in -200..=200 {
+            let x = f64::from(step) * 0.02;
+            assert!(bent.at(x).abs() <= 100.0 + 1.0e-9, "{x}");
+        }
+        // No peak or no slope: nothing.
+        assert_eq!(ForceCurve::new(0.0, 200.0, 1.65, 0.0).at(0.5), 0.0);
+        assert_eq!(ForceCurve::new(100.0, 0.0, 1.65, 0.0).slope(0.5), 0.0);
+    }
+
+    #[test]
+    fn a_tyre_gives_from_its_slope_to_its_peak_and_nothing_without_a_load() {
+        let grip = grip_of(&resolved(bare(&[]), 8));
+        assert_eq!(
+            grip,
+            GripModel {
+                peak_friction: 1.0,
+                load_sensitivity: 0.1,
+                reference_load_n: 4000.0,
+                cornering_stiffness_n_per_rad: 46_000.0,
+                slip_stiffness: 20.0,
+                relaxation_length_m: 0.2,
+                lateral_shape: 1.3,
+                lateral_curvature: 0.0,
+                longitudinal_shape: 1.65,
+                longitudinal_curvature: 0.0,
+                inertia_kg_m2: WHEEL_INERTIA_SHARE * WHEEL_MASS_DEFAULT_KG * 0.35 * 0.35,
+            }
+        );
+        // Lengthways: the slope is `slip_stiffness x load`, the peak the friction x load.
+        let along = grip.longitudinal_curve(3000.0);
+        assert!((along.slope(0.0) - 60_000.0).abs() < 1.0e-6);
+        assert!((along.peak_n - 3075.0).abs() < 1.0e-9, "{}", along.peak_n);
+        assert!((grip.longitudinal_curve(4000.0).peak_n - 7200.0 / 1.8).abs() < 1.0e-9);
+        assert!((grip.longitudinal_curve(8000.0).peak_n - 7200.0).abs() < 1.0e-9);
+        // Sideways: the cornering stiffness is greatest at the reference load.
+        assert!((grip.cornering_stiffness_n(4000.0) - 46_000.0).abs() < 1.0e-6);
+        assert!((grip.cornering_stiffness_n(2000.0) - 36_800.0).abs() < 1.0e-6);
+        assert!((grip.cornering_stiffness_n(8000.0) - 36_800.0).abs() < 1.0e-6);
+        let across = grip.lateral_curve(4000.0);
+        assert!((across.slope(0.0) - 46_000.0).abs() < 1.0e-6);
+        assert!((across.peak_n - 4000.0).abs() < 1.0e-9);
+        // A curve is near its peak before the adhesion limit ends (twice the linear slip:
+        // 0.1 lengthways, 0.17 sideways), so adhesion reaches the peak.
+        assert!(along.at(0.1) > 0.9 * along.peak_n);
+        assert!(across.at(0.17) > 0.95 * across.peak_n);
+        // Without a load, nothing, whatever the slip.
+        let sliding = ContactSlip {
+            forward_mps: 10.0,
+            side_mps: 5.0,
+            rim_mps: 0.0,
+            speed_mps: 11.18,
+        };
+        let gave = grip.force(0.0, 0.3, [0.05, 0.05], &sliding);
+        assert_eq!((gave.longitudinal_n, gave.lateral_n), (0.0, 0.0));
+        assert_eq!(gave.kept, 1.0);
+    }
+
+    #[test]
+    fn a_tyre_that_adheres_follows_its_stored_slip_and_one_that_slides_the_moment_s() {
+        let grip = grip_of(&resolved(bare(&[]), 8));
+        let rolling = ContactSlip {
+            forward_mps: 10.0,
+            side_mps: 0.0,
+            rim_mps: 10.0,
+            speed_mps: 10.0,
+        };
+        // Rolling at 10 m/s with a slip of 0.05 stored: the curve's force at it.
+        let gave = grip.force(4000.0, 0.3, [0.05, 0.0], &rolling);
+        assert_eq!(gave.adhesion_longitudinal, 1.0);
+        assert!((gave.longitudinal_n - grip.longitudinal_curve(4000.0).at(0.05)).abs() < 1.0e-9);
+        assert_eq!(gave.lateral_n, 0.0);
+        assert_eq!(gave.kept, 1.0);
+        // A locked wheel at 10 m/s slides: the force is the curve's at a slip of -1, which
+        // is 0.63 of its peak.
+        let locked = ContactSlip {
+            rim_mps: 0.0,
+            ..rolling
+        };
+        let gave = grip.force(4000.0, 0.3, [0.05, 0.0], &locked);
+        assert_eq!(gave.adhesion_longitudinal, 0.0);
+        assert!((gave.slip_ratio + 1.0).abs() < 1.0e-12);
+        let slide = grip.longitudinal_curve(4000.0).at(-1.0);
+        assert!((gave.longitudinal_n - slide).abs() < 1.0e-9);
+        assert!((slide / -4000.0 - 0.63).abs() < 0.01, "{slide}");
+        assert!((gave.kept - 0.63).abs() < 0.01);
+        // Sideways the same: a contact that slides at 30 degrees has left the adhesion
+        // limit and gives the curve's at that angle, to its left.
+        let drifting = ContactSlip {
+            forward_mps: 10.0,
+            side_mps: 11.18 * 0.5,
+            rim_mps: 10.0,
+            speed_mps: 11.18,
+        };
+        let gave = grip.force(4000.0, 0.3, [0.0, 0.05], &drifting);
+        assert_eq!(gave.adhesion_lateral, 0.0);
+        assert!((gave.lateral_n - grip.lateral_curve(4000.0).at(0.5)).abs() < 1.0e-9);
+        assert!(gave.slip_tangent < -0.49 && gave.slip_tangent > -0.51);
+        // The slip velocity of an adhering contact is damped.
+        let creeping = ContactSlip {
+            rim_mps: 10.02,
+            ..rolling
+        };
+        let gave = grip.force(4000.0, 0.3, [0.0, 0.0], &creeping);
+        let damping = SLIP_DAMPING_N_S_PER_M / (11.0_f64 * 11.0);
+        assert!((gave.longitudinal_n - damping * 0.02).abs() < 1.0e-9);
+        assert!((gave.spin_damping - damping * 0.3).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn two_forces_that_ask_more_than_the_ellipse_are_scaled_onto_it() {
+        let grip = grip_of(&resolved(bare(&[]), 8));
+        // Braking near the peak while sliding sideways well past the adhesion limit.
+        let slip = ContactSlip {
+            forward_mps: 10.0,
+            side_mps: -5.0,
+            rim_mps: 10.0,
+            speed_mps: 125.0_f64.sqrt(),
+        };
+        let gave = grip.force(4000.0, 0.3, [-0.08, 0.0], &slip);
+        assert!(gave.asked > 1.1, "{}", gave.asked);
+        let share_x = gave.longitudinal_n / 4000.0;
+        let share_y = gave.lateral_n / 4000.0;
+        let on_it = share_x * share_x + share_y * share_y;
+        assert!((on_it - 1.0).abs() < 1.0e-12, "{on_it}");
+        assert!(
+            (gave.kept - 1.0 / gave.asked).abs() < 5.0e-3,
+            "{}",
+            gave.kept
+        );
+        // Both shrink by the same share, and so keep their direction.
+        let asked_x = grip.longitudinal_curve(4000.0).at(-0.08);
+        let asked_y = grip.lateral_curve(4000.0).at(gave.slip_tangent);
+        assert!(
+            (gave.longitudinal_n / asked_x + gave.lateral_n / asked_y).abs() < 1.0e-9,
+            "{} {} {} {} tangent {} asked {}",
+            gave.longitudinal_n,
+            asked_x,
+            gave.lateral_n,
+            asked_y,
+            gave.slip_tangent,
+            gave.asked
+        );
+        // Within the ellipse nothing is scaled.
+        let slip = ContactSlip {
+            forward_mps: 10.0,
+            side_mps: -0.1,
+            rim_mps: 9.9,
+            speed_mps: 10.0,
+        };
+        let gave = grip.force(4000.0, 0.3, [0.0, 0.0], &slip);
+        assert!(gave.asked < 0.01, "{}", gave.asked);
+        assert_eq!(gave.kept, 1.0);
+    }
+
+    #[test]
+    fn the_stored_slip_winds_up_with_the_slip_velocity_and_relaxes_as_the_tyre_rolls() {
+        // At a standstill the contact is a spring: `h / relaxation` of the slip velocity.
+        let wound = stored_slip(0.0, 0.1, 0.0, 0.2, 1.0 / 480.0, 1.0);
+        assert!(
+            (wound - 0.1 * (1.0 / 480.0) / 0.2).abs() < 1.0e-15,
+            "{wound}"
+        );
+        // Rolling: the closed form of `dx = (s - u x) / relaxation`, to the last bit.
+        for (x0, s, u) in [(0.03, 0.2, 10.0), (0.0, -0.5, 3.0), (0.1, 0.01, 0.3)] {
+            let h = 1.0 / 480.0;
+            let decay = (-(u * h / 0.2)).pexp();
+            let closed = x0 * decay + (s / u) * (1.0 - decay);
+            let found = stored_slip(x0, s, u, 0.2, h, 1.0);
+            assert!(
+                (found - closed).abs() < 1.0e-12 * closed.abs().max(1.0),
+                "{found} {closed}"
+            );
+        }
+        // A tyre that rolls on at a steady slip velocity stores that slip: the fixed point.
+        for u in [1.0, 5.0, 30.0] {
+            let x = 0.03;
+            let found = stored_slip(x, u * x, u, 0.2, 1.0 / 480.0, 1.0);
+            assert!((found - x).abs() < 1.0e-13, "{found} at {u}");
+        }
+        // Stored no further than the adhesion limit.
+        assert_eq!(stored_slip(0.0, 5.0, 0.0, 0.2, 0.1, 0.1), 0.1);
+        assert_eq!(stored_slip(0.0, -5.0, 0.0, 0.2, 0.1, 0.1), -0.1);
+        // A contact that stands still does not wind up: the noise of a resting car is not
+        // a slip.
+        assert_eq!(stored_slip(0.02, 1.0e-9, 0.0, 0.2, 0.1, 1.0), 0.02);
+    }
+
+    #[test]
+    fn the_brake_stops_a_wheel_s_spin_and_never_reverses_it() {
+        let h = 1.0 / 480.0;
+        let free = Turning {
+            drive_torque_nm: 0.0,
+            force_n: 0.0,
+            arm_m: 0.3,
+            brake_torque_nm: 0.0,
+            spin_damping: 0.0,
+        };
+        // The engine turns it: `T h / I`.
+        let driven = spin_after(
+            0.0,
+            h,
+            3.0,
+            &Turning {
+                drive_torque_nm: 300.0,
+                ..free
+            },
+        );
+        assert!((driven - 300.0 * h / 3.0).abs() < 1.0e-12);
+        // A brake larger than what stops it in the substep leaves it at rest, never
+        // turning backwards; a smaller one takes its share.
+        for spin in [5.0, -5.0] {
+            assert_eq!(
+                spin_after(
+                    spin,
+                    h,
+                    3.0,
+                    &Turning {
+                        brake_torque_nm: 10_000.0,
+                        ..free
+                    }
+                ),
+                0.0
+            );
+        }
+        let slowed = spin_after(
+            5.0,
+            h,
+            3.0,
+            &Turning {
+                brake_torque_nm: 10.0,
+                ..free
+            },
+        );
+        assert!((slowed - (5.0 - 10.0 * h / 3.0)).abs() < 1.0e-12);
+        // A tyre's damping taken at the end of the substep is stable at any size, and
+        // still turns with the engine.
+        let damped = spin_after(
+            5.0,
+            h,
+            3.0,
+            &Turning {
+                drive_torque_nm: 300.0,
+                spin_damping: 1.0e12,
+                ..free
+            },
+        );
+        assert!(
+            damped.is_finite() && damped.abs() <= 5.0 + 1.0e-9,
+            "{damped}"
+        );
+        let still = spin_after(
+            5.0,
+            h,
+            3.0,
+            &Turning {
+                drive_torque_nm: 0.0,
+                spin_damping: 1.0e12,
+                ..free
+            },
+        );
+        assert!((still - 5.0).abs() < 1.0e-9);
+        // The rim never turns faster than the cap over the ground.
+        let fast = spin_after(
+            0.0,
+            h,
+            0.001,
+            &Turning {
+                drive_torque_nm: 1.0e9,
+                ..free
+            },
+        );
+        assert!((fast * 0.3 - RIM_SPEED_MAX_MPS).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_grip_number_out_of_its_range_is_refused_by_name_with_the_nearest_valid_value() {
+        let refused = |grip: &[(&str, Option<f64>)]| {
+            VehicleModel::resolve(&spec(bare(grip), 8), 300.0)
+                .map(|_| ())
+                .unwrap_err()
+        };
+        let err = refused(&[("peak_friction", Some(0.0))]);
+        assert!(
+            err.message().contains("`wheels[0].peak_friction` is 0"),
+            "{}",
+            err.message()
+        );
+        assert!(
+            err.message().contains("from 0.01 to 5"),
+            "{}",
+            err.message()
+        );
+        for (field, value) in [
+            ("lateral_shape", 2.5),
+            ("load_sensitivity", -0.1),
+            ("relaxation_length_m", f64::NAN),
+            ("longitudinal_curvature", 1.0),
+            ("reference_load_n", -1.0),
+            ("cornering_stiffness_n_per_rad", 0.0),
+        ] {
+            let err = refused(&[(field, Some(value))]);
+            assert!(
+                err.message().contains(&format!("`wheels[0].{field}`")),
+                "{}",
+                err.message()
+            );
+            assert!(err.message().contains("must be"), "{}", err.message());
+        }
+        // In range, each is taken as given.
+        let grip = grip_of(&resolved(
+            bare(&[
+                ("peak_friction", Some(1.2)),
+                ("load_sensitivity", Some(0.0)),
+                ("reference_load_n", Some(3000.0)),
+                ("cornering_stiffness_n_per_rad", Some(50_000.0)),
+                ("slip_stiffness", Some(15.0)),
+                ("relaxation_length_m", Some(0.3)),
+                ("lateral_shape", Some(1.4)),
+                ("lateral_curvature", Some(-1.0)),
+                ("longitudinal_shape", Some(1.5)),
+                ("longitudinal_curvature", Some(0.5)),
+            ]),
+            8,
+        ));
+        assert_eq!(
+            grip,
+            GripModel {
+                peak_friction: 1.2,
+                load_sensitivity: 0.0,
+                reference_load_n: 3000.0,
+                cornering_stiffness_n_per_rad: 50_000.0,
+                slip_stiffness: 15.0,
+                relaxation_length_m: 0.3,
+                lateral_shape: 1.4,
+                lateral_curvature: -1.0,
+                longitudinal_shape: 1.5,
+                longitudinal_curvature: 0.5,
+                inertia_kg_m2: WHEEL_INERTIA_SHARE * WHEEL_MASS_DEFAULT_KG * 0.35 * 0.35,
+            }
+        );
+    }
+
+    #[test]
+    fn a_slip_spring_too_stiff_for_its_wheel_is_refused_naming_the_number_and_the_way_out() {
+        // `slip_stiffness` 500 on the default wheel: its stored slip is a spring on the
+        // wheel's spin that would ring at 8 substeps; at 32 it is stepped.
+        let stiff = |substeps| resolved(bare(&[("slip_stiffness", Some(500.0))]), substeps);
+        let err = stiff(8).check(300.0, 9.81, 1.0 / 60.0).unwrap_err();
+        assert_eq!(err.field(), Some("wheels[0].slip_stiffness"));
+        assert!(
+            err.message().contains("would ring on the wheel's spin"),
+            "{}",
+            err.message()
+        );
+        assert!(err.message().contains("at most "), "{}", err.message());
+        assert!(
+            err.message().contains("or wheel_substeps"),
+            "{}",
+            err.message()
+        );
+        assert!(stiff(32).check(300.0, 9.81, 1.0 / 60.0).is_ok());
+        // Sideways: a relaxation length of a centimetre under a cornering stiffness of
+        // 1e7 rings on the corner; the sentence names the stiffness and the length.
+        let across = resolved(
+            bare(&[
+                ("relaxation_length_m", Some(0.01)),
+                ("cornering_stiffness_n_per_rad", Some(1.0e7)),
+            ]),
+            8,
+        );
+        let err = across.check(300.0, 9.81, 1.0 / 60.0).unwrap_err();
+        assert_eq!(err.field(), Some("wheels[0].cornering_stiffness_n_per_rad"));
+        assert!(
+            err.message().contains("relaxation_length_m"),
+            "{}",
+            err.message()
+        );
+        // A world without gravity has no load on its tyres, and so no spring to ring.
+        assert!(across.check(300.0, 0.0, 1.0 / 60.0).is_ok());
+        // The default car is fine, well inside.
+        assert!(
+            resolved(bare(&[]), 8)
+                .check(300.0, 9.81, 1.0 / 60.0)
+                .is_ok()
         );
     }
 }

@@ -284,11 +284,9 @@ fn with_no_damping_at_all_a_bounce_keeps_its_swing_and_swings_at_the_quarter_car
     // The wheel model steps a copy of the body and holds the mean of its force on the
     // library's body; a landing lent for the step makes the body end where the copy did. A
     // vehicle without any damping shows that the hold and the landing neither lose nor add:
-    // its bounce swings as far after fifty periods as at first, at the quarter car's
-    // frequency. (Fifty, not five hundred: today's grip, the library's, sizes each side
-    // impulse at the ground and applies it near the centre of mass, which feeds a car's
-    // roll when nothing damps it; the default dampers win that easily. The model itself,
-    // without the grip, keeps a bounce for a thousand periods: its own test says so.)
+    // its bounce swings at the quarter car's frequency and keeps most of its swing for
+    // fifty periods (below says how much, and why not all). (Fifty, not five hundred: so.
+    // The model itself keeps a bounce for a thousand periods: its own test says so.)
     let (body_hz, _) =
         quarter_car_frequencies(STIFFNESS * MASS_KG, tyre_stiffness(DEFAULT_KPA, RADIUS_M));
     let (mut sim, car) = started(0.02, DEFAULT_KPA, |vehicle| {
@@ -330,8 +328,18 @@ fn with_no_damping_at_all_a_bounce_keeps_its_swing_and_swings_at_the_quarter_car
     }
     let last = envelope(&mut sim);
     assert!(first > 0.2, "{first}");
+    // More than half of it is still there fifty periods on. Until step 2 this band was two
+    // percent, and the library's grip held it there: it pinned each contact sideways and
+    // kept the swing in its heave. That grip is retired, and a tyre grips from its slip
+    // alone. This bounce takes off every period (it starts with its springs unloaded and
+    // swings past its rest height), and in the loop the engine runs a car that lands from a
+    // swing lands with the least roll and pitch, which then grows: with no grip at all the
+    // heave loses a fifth of its swing to it in fifty periods, and the tyres' own spring and
+    // damping of that pitch spend a tenth more. (The copy alone keeps the whole of it: its
+    // own test says so.) The default dampers end such a swing in a few periods, as the next
+    // test says.
     assert!(
-        (last - first).abs() < 0.02 * first,
+        last > 0.6 * first,
         "first {first}, forty periods later {last}"
     );
 }
