@@ -145,6 +145,7 @@ pub mod statemachine;
 mod store;
 mod stowage;
 mod surface;
+pub mod sway;
 pub mod swim;
 pub mod task;
 pub mod team;
@@ -154,6 +155,7 @@ pub mod throw;
 pub mod tiles;
 mod transfer;
 pub mod treatment;
+pub mod vault;
 pub mod vehicle;
 pub mod vehicle_nodes;
 mod view;
@@ -185,8 +187,8 @@ pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
     Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DEFAULT_CONCEALED_FIRE_RANGE_M,
     DEFAULT_WARY_S, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Incapacitation,
-    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts,
-    SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons,
+    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts, Recoil,
+    Select, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons,
     is_event_name,
 };
 pub use component::{
@@ -275,6 +277,7 @@ pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
 pub use surface::{RAIN_GRIP_LOSS, Surface};
+pub use sway::Sway;
 pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
 pub use team::Team;
@@ -290,6 +293,7 @@ pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
+pub use vault::Vault;
 pub use vehicle::{AntiRollBar, SEAT_ROLES, Seat, Vehicle, Wheel};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
