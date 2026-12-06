@@ -3806,6 +3806,34 @@ mod tests {
                 &glyphs_of(&output),
                 &format!("{} %", scale * 100.0),
             );
+            // The rows of each column lie one under the other: the next starts where the
+            // one before ends or lower, and the last ends above the foot.
+            for c in 0..2 {
+                let mut rows: Vec<(f32, f32, f32, f32)> = placed
+                    .elements
+                    .iter()
+                    .filter(|e| e.column == Some(c))
+                    .flat_map(|e| {
+                        e.rows
+                            .iter()
+                            .map(|r| (r.area.x, r.area.y, r.area.w, r.area.h))
+                    })
+                    .collect();
+                rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+                assert!(rows.len() >= 2, "{scale}: column {c}: {rows:?}");
+                for pair in rows.windows(2) {
+                    assert!(
+                        pair[1].1 >= pair[0].1 + pair[0].3 - 0.01,
+                        "{scale}: column {c}: {rows:?}"
+                    );
+                }
+                if let Some(last) = rows.last() {
+                    assert!(
+                        last.1 + last.3 <= placed.foot_top + 0.01,
+                        "{scale}: column {c}: {rows:?}"
+                    );
+                }
+            }
         }
     }
 
