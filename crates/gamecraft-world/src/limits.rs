@@ -614,6 +614,65 @@ pub const TYRE_SIDEWALL_MAX_M: f64 = 1.0;
 pub const TYRE_DAMPING_DEFAULT_N_S_PER_M: f64 = 200.0;
 /// Largest damping of a tyre, newtons per metre per second.
 pub const TYRE_DAMPING_MAX_N_S_PER_M: f64 = 5000.0;
+/// The peak of a tyre's friction against the ground, in either direction, as a share of its
+/// load at the reference load, when a wheel gives none (`docs/design/vehicle-dynamics.md`,
+/// *Step 2*): a road tyre on dry asphalt.
+pub const TYRE_PEAK_FRICTION_DEFAULT: f64 = 1.0;
+/// Least peak friction of a tyre: a weaker one slides over everything.
+pub const TYRE_PEAK_FRICTION_MIN: f64 = 0.01;
+/// Largest peak friction of a tyre.
+pub const TYRE_PEAK_FRICTION_MAX: f64 = 5.0;
+/// How much a tyre's friction falls as its load grows, when a wheel gives none: the share of
+/// its peak lost for each unit of relative load over the reference load (twice the load, a
+/// tenth less grip).
+pub const TYRE_LOAD_SENSITIVITY_DEFAULT: f64 = 0.1;
+/// Largest load sensitivity of a tyre, the same share.
+pub const TYRE_LOAD_SENSITIVITY_MAX: f64 = 1.0;
+/// The load a tyre's grip numbers are given at, newtons, when a wheel gives none: about the
+/// static load of the default car's wheel and a third more.
+pub const TYRE_REFERENCE_LOAD_DEFAULT_N: f64 = 4000.0;
+/// Least reference load of a tyre, newtons.
+pub const TYRE_REFERENCE_LOAD_MIN_N: f64 = 100.0;
+/// Largest reference load of a tyre, newtons.
+pub const TYRE_REFERENCE_LOAD_MAX_N: f64 = 1.0e6;
+/// How hard a tyre resists slipping sideways at small slip angles, newtons per radian at the
+/// reference load, when a wheel gives none: a fifth of its load for each degree.
+pub const TYRE_CORNERING_STIFFNESS_DEFAULT_N_PER_RAD: f64 = 46_000.0;
+/// Least cornering stiffness of a tyre, the same units.
+pub const TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD: f64 = 100.0;
+/// Largest cornering stiffness of a tyre, the same units.
+pub const TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD: f64 = 1.0e7;
+/// How hard a tyre resists slipping lengthways at small slip ratios, for each newton of its
+/// load, when a wheel gives none.
+pub const TYRE_SLIP_STIFFNESS_DEFAULT: f64 = 20.0;
+/// Least longitudinal slip stiffness of a tyre, the same share.
+pub const TYRE_SLIP_STIFFNESS_MIN: f64 = 0.1;
+/// Largest longitudinal slip stiffness of a tyre, the same share.
+pub const TYRE_SLIP_STIFFNESS_MAX: f64 = 500.0;
+/// How far a tyre rolls before its sideways force follows a new slip, metres, when a wheel
+/// gives none: of the order of the wheel's radius.
+pub const TYRE_RELAXATION_LENGTH_DEFAULT_M: f64 = 0.2;
+/// Least relaxation length of a tyre, metres.
+pub const TYRE_RELAXATION_LENGTH_MIN_M: f64 = 0.01;
+/// Largest relaxation length of a tyre, metres.
+pub const TYRE_RELAXATION_LENGTH_MAX_M: f64 = 5.0;
+/// The shape of a tyre's sideways force curve (the `C` of the Magic Formula), when a wheel
+/// gives none: how far the force has fallen once the tyre slides sideways.
+pub const TYRE_LATERAL_SHAPE_DEFAULT: f64 = 1.3;
+/// The shape of a tyre's lengthways force curve, the same way.
+pub const TYRE_LONGITUDINAL_SHAPE_DEFAULT: f64 = 1.65;
+/// Least shape of a tyre's force curve: at 1 the force never falls past its peak.
+pub const TYRE_SHAPE_MIN: f64 = 1.0;
+/// Largest shape of a tyre's force curve.
+pub const TYRE_SHAPE_MAX: f64 = 2.0;
+/// The curvature of a tyre's force curves near their peak (the `E` of the Magic Formula),
+/// when a wheel gives none.
+pub const TYRE_CURVATURE_DEFAULT: f64 = 0.0;
+/// Least curvature of a tyre's force curve.
+pub const TYRE_CURVATURE_MIN: f64 = -5.0;
+/// Largest curvature of a tyre's force curve: above 1 the curve gets a second bend past its
+/// peak.
+pub const TYRE_CURVATURE_MAX: f64 = 0.9;
 /// The wheel substeps a vehicle runs in a tick when its component gives none: 480 Hz at
 /// the engine's 60 Hz.
 pub const VEHICLE_WHEEL_SUBSTEPS_DEFAULT: u32 = 8;
