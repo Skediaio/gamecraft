@@ -81,6 +81,11 @@ const OWN_FIELDS: [&str; 25] = [
     "brake",
 ];
 
+/// What a driver asks of a car with a drivetrain (`docs/design/vehicle-dynamics.md`, *Step
+/// 3*): two pedals and three buttons. They go into a record only while the character drives,
+/// as the three above do, off or on, each a button's level or an axis's value.
+const DRIVING_FIELDS: [&str; 5] = ["handbrake", "clutch", "gear_up", "gear_down", "diff_lock"];
+
 /// The window's actions the window reads as a level from frame to frame, so their turning on
 /// is nothing that fires: `focus` ([`Controls::focusing`]).
 const LEVELS: [&str; 1] = ["focus"];
@@ -477,6 +482,7 @@ impl InputRecord {
             .filter(|a| {
                 a.output == Output::Input
                     && !OWN_FIELDS.contains(&a.id.as_ref())
+                    && !DRIVING_FIELDS.contains(&a.id.as_ref())
                     && WeaponAsk::of(a.id.as_ref()).is_none()
             })
             .map(|a: &'static gamecraft_engine::controls::Action| {
@@ -1047,11 +1053,21 @@ impl Controls {
     /// The input record of the actions on now (a tap that ended counts until the tick), the
     /// look, and the relative axes' change since the last tick.
     pub fn record(&self) -> InputRecord {
-        let extra = InputRecord::extras(|id, kind| match kind {
+        let value_of = |id: &'static str, kind: Kind| match kind {
             Kind::Button => Value::Bool(self.resolver.level(id)),
             Kind::Axis => json!(self.resolver.axis(id)),
             Kind::Relative => json!(self.resolver.relative(id)),
-        });
+        };
+        let mut extra = InputRecord::extras(value_of);
+        // The driver's handbrake, clutch, gears and lock: only while the character drives,
+        // off or on, as the three pedals are.
+        if self.driving {
+            for id in DRIVING_FIELDS {
+                if let Some(kind) = gamecraft_engine::controls::action_of(id).map(|a| a.kind) {
+                    extra.insert(id, value_of(id, kind));
+                }
+            }
+        }
         // The stance: crouch and prone name it when they change from the tick before (prone
         // while both are held). The lean: the axis where it is moved, else the buttons. One
         // stance step and one pace step a tick, from those asked for and those waiting.

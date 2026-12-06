@@ -480,9 +480,10 @@ example, a test of what it does, a test that bad parameters name the parameter a
   motor?: {target, max_force}}`, `joint.set`, `joint.remove {id}`.
 - `vehicle.add {entity, wheels: [{position, radius_m?, suspension_m?, stiffness?, damping?,
   friction_slip?, drive?, steer?}], max_steer_deg?, engine_force_n?, brake_force_n?,
-  rolling_resistance?, drag?}`, `vehicle.set`, `vehicle.remove {entity}`, `vehicle.inspect
-  {entity}`; `throttle`, `steer` and `brake` as fields of `sim.input` given by the vehicle's own
-  id (rule 5). **As built (2026-12-05):** *Vehicles* below.
+  rolling_resistance?, drag?, drivetrain?, brakes?}`, `vehicle.set`, `vehicle.remove {entity}`,
+  `vehicle.inspect {entity}`; `throttle`, `steer` and `brake`, and since vehicle dynamics step 3
+  `handbrake`, `clutch`, `gear_up`, `gear_down` and `diff_lock`, as fields of `sim.input` given by
+  the vehicle's own id (rule 5). **As built (2026-12-05):** *Vehicles* below.
 - `query.shape_cast {from, to, shape}` and `query.contacts {id}` beside `query.raycast`, all
   reaching bodies at the pose of the tick; `sim.state` lists each body's pose, velocity and
   sleeping flag, and what touches it. **As built (2026-11-29):** `sim.start`, `sim.step` and
@@ -663,12 +664,17 @@ vehicle has `max_steer_deg`, `engine_force_n`, `brake_force_n`, `rolling_resista
 step 2 the tyre's grip (`peak_friction`, `load_sensitivity`, `reference_load_n`,
 `cornering_stiffness_n_per_rad`, `slip_stiffness`, `relaxation_length_m`, `lateral_shape`,
 `lateral_curvature`, `longitudinal_shape`, `longitudinal_curvature`), any wheel's, with a
-tyre or without. `friction_slip` is no longer read (the tyre's peak friction is
+tyre or without; since step 3 a `drivetrain` block (an engine with its torque curve, a clutch,
+a gearbox and the differentials of the axles and between them) and a `brakes` block (a brake
+torque per wheel, the front's share, a handbrake), each left out: without them the wheels with
+`drive` true are pushed by the engine force and the brake is a force, as before, and every
+such world keeps its hash (`design/vehicle-dynamics.md`, *Step 3*). `friction_slip` is no longer read (the tyre's peak friction is
 `peak_friction`, times its load): it is kept so that a world written before still opens.
 `vehicle.add`, `vehicle.set` and `vehicle.remove` edit the document (and the running world, from
 the next tick); `vehicle.inspect` reads what the last step left; `sim.state` lists the
 `vehicles`. Driving is input: `sim.input {entity, throttle, steer, brake}` names the vehicle
-itself.
+itself, with a drivetrain `handbrake`, `clutch`, `gear_up`, `gear_down` and `diff_lock` beside
+them: off they are nothing, on they are refused, by name, where there is nothing to act on.
 
 - **The wheel model.** Our own, in `gamecraft-sim`'s `vehicle_dynamics` module: no library type
   in it, the body still the library's. One per vehicle, made by the adapter at the first
@@ -940,7 +946,8 @@ what the window says beside it (`enter_prompt`).
   driver asks, only while anybody sits (`HASH_MARK_SEATS`), so every world without seats hashes
   as before.
 - **A driver's input.** In a `driver` seat the character's `sim.input` takes `throttle`, `steer`
-  and `brake` beside its own fields. Each tick the drivers of a vehicle are summed (in id order,
+  and `brake`, and since vehicle dynamics step 3 the handbrake, the clutch and the gearbox's
+  and the differentials' buttons, beside its own fields. Each tick the drivers of a vehicle are summed (in id order,
   each share clamped to its range) and added to the vehicle's own input, clamped again; one
   driver's throttle is bit-identical to the vehicle's own (a test). A passenger's is refused, by
   name. The three go when the character gets out, and an input of the driver's own ends an order

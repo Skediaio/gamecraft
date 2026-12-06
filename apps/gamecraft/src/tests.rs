@@ -7325,6 +7325,34 @@ fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
         ),
         (Some(1.0), Some(-1.0), Some(1.0))
     );
+    // The handbrake, the clutch, the gears and the differential lock of a car with a
+    // drivetrain ride with the three while the character drives, off or on: H held is the
+    // handbrake, the arrow key up a press of the gear button.
+    // (Arrow Up, held for the throttle, is the gear button's too: let go and let the tick
+    // pass, so that the gear button reads as it is and not as the tap it was.)
+    c.input(Input::ArrowUp, false);
+    c.ticked();
+    c.input(Input::KeyH, true);
+    let params = c.record().params_for(EntityId(1), |_| true);
+    assert_eq!(
+        (
+            params["handbrake"].as_f64(),
+            params["clutch"].as_f64(),
+            params["gear_up"].as_bool(),
+            params["gear_down"].as_bool(),
+            params["diff_lock"].as_bool()
+        ),
+        (Some(1.0), Some(0.0), Some(false), Some(false), Some(false)),
+        "{params}"
+    );
+    c.input(Input::KeyH, false);
+    c.input(Input::PadDpadUp, true);
+    assert_eq!(
+        c.record().params_for(EntityId(1), |_| true)["gear_up"],
+        true
+    );
+    c.input(Input::PadDpadUp, false);
+    c.ticked();
     // Getting out: the head looks forward again, and nothing of the three is sent.
     c.set_driving(false, 0.0);
     let r = c.record();
@@ -7334,6 +7362,13 @@ fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
             .as_object()
             .unwrap()
             .contains_key("brake")
+    );
+    assert!(
+        !r.params_for(EntityId(1), |_| true)
+            .as_object()
+            .unwrap()
+            .contains_key("handbrake"),
+        "nor anything of the five on foot"
     );
     gamecraft_engine::controls::install_driving(&mut map, false);
     assert!(map.mode(DRIVING_MODE).is_none());

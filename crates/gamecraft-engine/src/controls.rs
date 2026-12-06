@@ -1464,6 +1464,56 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    // The rest of what a driver may ask of a car with a drivetrain (design/vehicle-dynamics.md,
+    // *Step 3*): the handbrake and the clutch pedal as axes, the gearbox's and the
+    // differentials' buttons, each of which acts once a press. Unbound by default, bound by
+    // the driving layer as the three are; the simulation refuses them, by name, for a
+    // vehicle without what they need.
+    action(
+        "handbrake",
+        "Drive: the handbrake, 0 (off) to 1",
+        Group::Vehicles,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[],
+    ),
+    action(
+        "clutch",
+        "Drive: the clutch pedal, 0 (engaged) to 1 (open)",
+        Group::Vehicles,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[],
+    ),
+    action(
+        "gear_up",
+        "Drive: gear up, once a press (a manual gearbox)",
+        Group::Vehicles,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "gear_down",
+        "Drive: gear down, to neutral and to reverse, once a press (a manual gearbox)",
+        Group::Vehicles,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "diff_lock",
+        "Drive: lock or unlock the differentials marked lockable, once a press",
+        Group::Vehicles,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
     // The HUD (`docs/design/hud.md`): feeling the weight of the magazine shows the ammunition
     // for a few seconds (`weapon.checking`, `hud.check`), and the inventory action opens and
     // closes the inventory screen (`ui.open`, `ui.close`).
@@ -2351,8 +2401,13 @@ pub const DRIVING_MODE: &str = "driving";
 
 /// The driving mode's layer: the walking keys drive there. W and S the engine (reverse), A
 /// and D the steering (left is +1, as `steer` counts), Space the brakes; the pad's left stick
-/// and its south button the same. The layer's bindings sit under a pack's and the user's, so
-/// a game and a player rebind them like any other.
+/// and its south button the same. H the handbrake (the pad's right stick pressed), X the
+/// clutch pedal, the arrow keys up and down the gears (the pad's cross up and down), G the
+/// differential lock: what a car with a drivetrain makes something of
+/// (`docs/design/vehicle-dynamics.md`, *Step 3*); the clutch and the lock have no pad button
+/// by default, so a pack or a player binds them where its cars need them. The layer's
+/// bindings sit under a pack's and the user's, so a game and a player rebind them like any
+/// other.
 pub fn driving_layer() -> Layer {
     let mut layer = Layer::new();
     layer.set(
@@ -2378,6 +2433,29 @@ pub fn driving_layer() -> Layer {
             Binding::scaled(Input::PadSouth, 1.0),
         ],
     );
+    layer.set(
+        "handbrake",
+        vec![
+            Binding::scaled(Input::KeyH, 1.0),
+            Binding::scaled(Input::PadRightThumb, 1.0),
+        ],
+    );
+    layer.set("clutch", vec![Binding::scaled(Input::KeyX, 1.0)]);
+    layer.set(
+        "gear_up",
+        vec![
+            Binding::press(Input::ArrowUp),
+            Binding::press(Input::PadDpadUp),
+        ],
+    );
+    layer.set(
+        "gear_down",
+        vec![
+            Binding::press(Input::ArrowDown),
+            Binding::press(Input::PadDpadDown),
+        ],
+    );
+    layer.set("diff_lock", vec![Binding::press(Input::KeyG)]);
     layer
 }
 

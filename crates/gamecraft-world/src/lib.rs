@@ -107,6 +107,7 @@ pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
 pub mod door;
+pub mod drivetrain;
 mod effect;
 mod entity;
 mod environment;
@@ -195,6 +196,10 @@ pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
     sweep_meets_from, within_reach, within_reach_from,
+};
+pub use drivetrain::{
+    Axle, Brakes, Clutch, Differential, DifferentialKind, Drivetrain, Engine, Gearbox, GearboxMode,
+    TORQUE_CURVE_DEFAULT, TorquePoint,
 };
 pub use effect::{
     Blend, Effect, Emission, Emitter, EmitterShape, PRESETS, Sprite, preset, preset_names,

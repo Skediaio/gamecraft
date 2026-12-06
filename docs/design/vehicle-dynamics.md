@@ -258,6 +258,79 @@ our own measurements, never from another engine's code, files or numbers.
   from 0 to 100 km/h within a band the power-to-weight ratio sets; a shift drops the engine
   speed by the ratio of the gears; one wheel in the air with an open differential: no progress,
   with the axle locked: progress.
+- **As built (2026-12-06).** The `drivetrain` and `brakes` blocks of the `vehicle` component
+  (`gamecraft-world`'s `drivetrain` module), `gamecraft-sim`'s `drivetrain` module,
+  `design/physics.md` (*Vehicles*, *Seats*), the commands of `control-protocol.md` and
+  `decisions.md` of that date. What differs from the design above, and why:
+  - **Two blocks, every number with a named default.** `"drivetrain": {}` is a small car's: an
+    engine whose curve gives 105 N·m at 800 rpm, 130 at 3000 and 92 at 6500 (its idle the
+    first speed, its limiter the last), a flywheel of 0.2 kg·m² that brakes by 40 N·m, a
+    clutch of 300 N·m, five gears (3.5, 2.0, 1.4, 1.0 and 0.8) over a final drive of 3.9 that
+    shift by themselves, and the axles over the wheels with `drive` true, grouped by their place
+    along the vehicle, each open. `"brakes": {}` is 900 N·m on a front wheel, 0.65 of the whole
+    to the front and a handbrake of twice the torque on the wheels furthest back. A world
+    without the blocks keeps the force model of before, `engine_force_n` and `brake_force_n`,
+    and every hash it had.
+  - **The engine is held at its idle.** Under the idle the torque of its curve comes back over
+    a quarter of the way down, whatever the throttle, so a closed throttle never stalls it and
+    a car in gear at a standstill holds still to the bit, like one without an engine. Over the
+    limiter the fuel is cut.
+  - **The clutch is decided per substep in closed form**, against the forces the tyres give as
+    the wheels' model has them at the start of the substep: within its capacity it is locked and
+    carries exactly the torque that keeps the engine and the gearbox at one speed, else it slips
+    at its capacity from the faster side to the slower, never taking the engine under its idle
+    nor over its limiter. What holds a driven wheel back is the tyre and the brake together:
+    the brake's torque counts in the lock, so a stop in gear is 5 % longer than one with the
+    clutch down (the flywheel is mass) and a handbrake in gear meets the flywheel's resistance.
+    Over a launch the engagement is 0.3 at a standstill and all of it once the wheels turn as
+    fast as the idle in the gear.
+  - **A shift is rev-matched.** It opens the clutch for 0.25 s, cuts the throttle and engages
+    the gear at half way; over the second half the engine is brought to the new gear's input
+    speed, so the clutch meets the wheels in step instead of at its capacity. An automatic
+    shifts up where its up-shift point lies, the idle plus 85 percent of the way to the limiter
+    under full throttle, and down under its down-shift point, once the lower gear keeps the
+    engine under 98 percent of the limiter; both points move together with the throttle (0.55
+    of the way at a closed throttle), so a gear it has just shifted down into is never past its
+    up-shift point. A throttle asking the other way takes it to reverse or to first under
+    0.5 m/s. A manual changes on `gear_up` and `gear_down`, once a press, also when the button
+    is let go and pressed again between two ticks.
+  - **The differentials.** An open one shares the torque evenly, whatever the wheels do; a
+    limited-slip one moves a friction torque, capped at its bias ratio (2), from the faster
+    side to the slower; a locked one turns both wheels at one speed, their new spin in closed
+    form from their momenta, their tyres' slip damping and their brakes. The transfer case
+    between the axles is the same, between axle speeds. `diff_lock` locks and unlocks every
+    differential marked `lockable`.
+  - **The brakes are a torque with a bias.** 900 N·m and 0.65: the rear keeps 485 N·m and its
+    margin on the unloading it gets under a stop, so the default car brakes with every wheel
+    rolling, in gear or out. The front wheels are those the block names or those that steer,
+    and the handbrake holds the wheels it names or the wheels furthest back. The force model's
+    10 kN stays as it is for the worlds that have it: it is theirs, and its hash.
+  - **Oracles, as tests** (`gamecraft-sim`: `tests/it/drivetrain.rs` and the module's unit
+    tests; `gamecraft-engine`: `tests/it/drivetrain.rs`): a parked car with an engine holds
+    still to the bit where one without does; through the gears the engine follows the wheels
+    and the limiter brakes in top; the top speed within 3 percent of the closed form where the
+    engine's power meets drag, and the same from 18 m/s launched; 0 to 100 km/h in the band the
+    power-to-weight ratio sets and within 15 percent of a quasi-static integration; engine
+    braking within 15 percent of the curve's closed form, the flywheel counted as mass; an even
+    brake split locks the rear and 0.65 keeps it rolling, with 900 N·m at a front wheel and
+    0.35 of it over 0.65 at a rear one; the flywheel is mass in a stop in gear; a handbrake
+    turn with the clutch down slides the rear half as much again as plain braking; reverse and
+    back again through the forward gears; a manual shifts once a press and locks on the
+    toggle; one wheel in the air, an open differential gives little and a locked axle pulls;
+    two runs bit-identical and what the driver pressed counts in the hash; every pedal refused
+    with its sentence.
+  - **The hashes.** A drivetrain's state is hashed under a mark of its own, only while the
+    vehicle has a `drivetrain` block, and the new pedals only while one is asked: no scene
+    without the blocks moved. `cargo xtask wasm-hash` (2026-12-06): 56 scenarios, 1915
+    hashes, natively and in wasm bit-identical, 22 of them this scene's; the pins of every
+    scene without the blocks are those of before.
+  - **The scene** (`vehicle-drivetrain` of `gamecraft-wasmcheck`, pinned natively and compared
+    in wasm): the same car twice beside a ditch a metre deep, its right rear wheel, a driven
+    one, hanging over it while the other three stand, then eight seconds at full throttle,
+    hashed every second. With the axle open the engine spins the wheel in the air: the car
+    goes 0.8 m in two seconds and the wheel finds the ramp out of the ditch only after four.
+    With it locked the wheel on the ground pulls: 3.8 m in two seconds and out of the ditch
+    in 1.9, and 67 m in eight against 17.
 
 ## Step 4: soft ground
 

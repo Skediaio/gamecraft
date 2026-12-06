@@ -166,7 +166,9 @@ fn vehicle_add_set_and_remove_are_edits_of_the_document() {
                 "enter_reach_m": 3.0,
                 "enter_prompt": "Get in",
                 "wheel_substeps": 8.0,
-                "anti_roll": []
+                "anti_roll": [],
+                "drivetrain": null,
+                "brakes": null
             })
         ),
         "{}",
@@ -262,7 +264,9 @@ fn the_catalog_documents_the_vehicle() {
             "enter_reach_m",
             "enter_prompt",
             "wheel_substeps",
-            "anti_roll"
+            "anti_roll",
+            "drivetrain",
+            "brakes"
         ]
     );
     assert!(
@@ -721,7 +725,7 @@ fn a_vehicles_input_is_not_a_characters_and_the_other_way_round() {
         json!({"entity": "Car", "forward": 1}),
         &[
             "`forward` is a character's input",
-            "`throttle`, `steer` and `brake`",
+            "a vehicle takes `throttle`, `steer`, `brake`",
         ],
     );
     refuse(

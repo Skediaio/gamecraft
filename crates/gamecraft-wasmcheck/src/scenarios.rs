@@ -7521,6 +7521,347 @@ pub fn vehicle_slope(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the drivetrain scene.
+const DRIVETRAIN_SEED: u64 = 0x3d9f_5c27_1b8e_40a6;
+/// The ditch of the drivetrain scene, a metre deep, on a grid of half a metre. Across the
+/// car (x) its floor runs from x = 0.5 to x = 2 with a wall of half a metre's run on either
+/// side, so the wheel that hangs clears them with its radius; along the car (z) it reaches
+/// from far behind to a ramp that climbs out of it towards the car's front, from the floor's
+/// edge at z = 1.5 up to the flat at z = -1: 25 degrees, a ramp the wheel climbs when it
+/// finds it.
+const DITCH_DEPTH_M: f64 = 1.0;
+const DITCH_FLOOR_X_M: [f64; 2] = [0.5, 2.0];
+const DITCH_WALL_RUN_M: f64 = 0.5;
+const DITCH_RAMP_TOP_Z_M: f64 = -0.7;
+const DITCH_RAMP_RUN_M: f64 = 2.15;
+/// The car's base: its left wheels at x -0.6, on the flat; its right front one at x 1.0
+/// stands on the flat before the ramp; its right rear one, a driven wheel 3.2 m behind the
+/// base, hangs over the ditch's floor. The car's axles sit back under its long body (the
+/// front one 1.2 m ahead of its base, the rear one 3.2 m behind it), so that its centre of
+/// mass is well inside the triangle of the three wheels that stand: it does not tip into
+/// the ditch, and the wheel hangs for the first metres of its way.
+const DRIVETRAIN_START: [f64; 3] = [0.2, 0.65, 0.0];
+const DRIVETRAIN_SETTLE_TICKS: u64 = 60;
+const DRIVETRAIN_DRIVE_TICKS: u64 = 480;
+const DRIVETRAIN_SLOW_TICKS: u64 = 120;
+/// How long the car with the locked axle may take to be out of the ditch.
+const DRIVETRAIN_OUT_TICKS: u64 = 180;
+/// How far below the wheels that stand the hanging wheel may touch for the car to count as
+/// out: on the ramp, not on a wall.
+const DRIVETRAIN_OUT_HEIGHT_M: f64 = -0.2;
+
+/// How deep the ground is cut at `x`, `z`: [`DITCH_DEPTH_M`] on the floor, less up the walls
+/// and the ramp, nothing outside.
+fn ditch_depth_m(x: f64, z: f64) -> f64 {
+    let across = (x - DITCH_FLOOR_X_M[0]).min(DITCH_FLOOR_X_M[1] - x) / DITCH_WALL_RUN_M + 1.0;
+    let along = (z - DITCH_RAMP_TOP_Z_M) / DITCH_RAMP_RUN_M;
+    across.min(along).clamp(0.0, 1.0) * DITCH_DEPTH_M
+}
+
+/// What one car of the drivetrain scene did.
+struct DrivetrainReadings {
+    went_m: f64,
+    slow_went_m: f64,
+    out_tick: Option<u64>,
+    engine_rpm: f64,
+    gear: i64,
+    grounded_torque_nm: f64,
+    problems: Vec<String>,
+}
+
+/// The ditch world of the drivetrain scene: level ground with the ditch ([`ditch_depth_m`])
+/// and the car at [`DRIVETRAIN_START`] with a drivetrain (the default engine, clutch and
+/// gearbox) whose one axle is `locked` or open, and the default brakes, its wheels just
+/// touching the ground.
+fn drivetrain_world(locked: bool) -> Result<(World, EntityId), String> {
+    let size_m = 256.0;
+    let cell_m = 0.5;
+    let cells = (size_m / cell_m) as usize;
+    // One node further than cells, so every node is a corner of the built field.
+    let side = cells + 1;
+    let mut heights = Vec::with_capacity(side * side);
+    for row in 0..side {
+        let z = -size_m / 2.0 + row as f64 * cell_m;
+        for col in 0..side {
+            let x = -size_m / 2.0 + col as f64 * cell_m;
+            heights.push(-ditch_depth_m(x, z));
+        }
+    }
+    let mut world = World::new("vehicle-drivetrain", DRIVETRAIN_SEED);
+    world.terrain = Some(Terrain {
+        size_m,
+        cell_m,
+        source: TerrainSource::Grid {
+            cols: side as u32,
+            rows: side as u32,
+            heights: heights.into(),
+        },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.2),
+        wheel(0.8, -1.2),
+        wheel(-0.8, 3.2),
+        wheel(0.8, 3.2),
+    ]);
+    vehicle.drivetrain = Some(gamecraft_world::Drivetrain {
+        axles: Some(vec![gamecraft_world::Axle {
+            wheels: vec![2, 3],
+            differential: gamecraft_world::Differential {
+                kind: if locked {
+                    gamecraft_world::DifferentialKind::Locked
+                } else {
+                    gamecraft_world::DifferentialKind::Open
+                },
+                ..gamecraft_world::Differential::default()
+            },
+        }]),
+        ..gamecraft_world::Drivetrain::default()
+    });
+    vehicle.brakes = Some(gamecraft_world::Brakes::default());
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: DRIVETRAIN_START,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 6.5],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the drivetrain scene is not a valid world: {e}"))?;
+    Ok((world, car))
+}
+
+/// What `vehicle.inspect` says of the car's wheels: whether each is on the ground, and the
+/// height of the ground under the right rear one (0 for one in the air).
+fn wheel_contacts(play: &mut Play<'_>, car: EntityId) -> Result<([bool; 4], f64), String> {
+    let answer = run(
+        &mut play.session,
+        "vehicle.inspect",
+        &json!({"entity": car}),
+    )?;
+    let wheels = answer
+        .get("wheels")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("`vehicle.inspect` lists no wheels: {answer}"))?;
+    let mut on = [false; 4];
+    for (read, wheel) in on.iter_mut().zip(wheels) {
+        *read = wheel
+            .get("contact")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("a wheel says not whether it is on the ground: {wheel}"))?;
+    }
+    let height = wheels
+        .get(3)
+        .and_then(|wheel| wheel.get("point"))
+        .and_then(Value::as_array)
+        .and_then(|point| point.get(1))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    Ok((on, height))
+}
+
+/// One car of the drivetrain scene: it settles for a second with its right rear wheel over
+/// the ditch (checked: it hangs, the other three stand), then drives straight at full
+/// throttle for eight seconds, a tick at a time, and the tick the hanging wheel is on the
+/// ramp, within reach of the flat, is kept. The state hash is recorded every 60
+/// ticks and when the throttle comes; the hashes are labelled with the car's `name`.
+fn drivetrain_run(
+    name: &str,
+    locked: bool,
+    hashes: &mut Hashes,
+) -> Result<DrivetrainReadings, String> {
+    let (world, car) = drivetrain_world(locked)?;
+    let mut own: Hashes = Vec::new();
+    let mut play = Play::start(world, &mut own)?;
+    play.step(DRIVETRAIN_SETTLE_TICKS)?;
+    let (hung, under) = wheel_contacts(&mut play, car)?;
+    if hung != [true, true, true, false] || under > -DITCH_DEPTH_M / 2.0 {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": car}),
+        )?;
+        return Err(format!(
+            "after a second the wheels are on the ground as {hung:?} and the ground under \
+             the right rear one is {under} m high at {:?}: three should stand and the right \
+             rear one hang over the ditch: {answer}",
+            car_position(&mut play, car)?
+        ));
+    }
+    let start = car_position(&mut play, car)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 1.0, "steer": 0.0}),
+    )?;
+    play.mark("full throttle")?;
+    let mut out_tick = None;
+    let mut slow_went_m = 0.0;
+    for tick in 1..=DRIVETRAIN_DRIVE_TICKS {
+        play.step(1)?;
+        if out_tick.is_none() {
+            let (on, under) = wheel_contacts(&mut play, car)?;
+            if on == [true; 4] && under >= DRIVETRAIN_OUT_HEIGHT_M {
+                out_tick = Some(tick);
+            }
+        }
+        if tick == DRIVETRAIN_SLOW_TICKS {
+            slow_went_m = car_position(&mut play, car)?[2] - start[2];
+        }
+    }
+    let end = car_position(&mut play, car)?;
+    let answer = run(
+        &mut play.session,
+        "vehicle.inspect",
+        &json!({"entity": car}),
+    )?;
+    let drivetrain = answer
+        .get("drivetrain")
+        .ok_or_else(|| format!("the car shows no drivetrain: {answer}"))?;
+    let wheel = |index: usize, field: &str| -> Result<f64, String> {
+        answer
+            .get("wheels")
+            .and_then(Value::as_array)
+            .and_then(|wheels| wheels.get(index))
+            .and_then(|wheel| wheel.get(field))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("wheel {index} has no `{field}`: {answer}"))
+    };
+    let readings = DrivetrainReadings {
+        went_m: end[2] - start[2],
+        slow_went_m,
+        out_tick,
+        engine_rpm: number(drivetrain, "engine_rpm")?,
+        gear: drivetrain
+            .get("gear")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("the drivetrain has no gear: {drivetrain}"))?,
+        grounded_torque_nm: wheel(2, "drive_torque_nm")?,
+        problems: play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default(),
+    };
+    hashes.extend(
+        own.into_iter()
+            .map(|(label, hash)| (format!("{name}: {label}"), hash)),
+    );
+    Ok(readings)
+}
+
+/// The drivetrain scene (`docs/design/vehicle-dynamics.md`, *Step 3*): the same car twice
+/// beside a ditch a metre deep, its right rear wheel, a driven one, hanging over it while
+/// the other three stand. With its axle **open** the engine spins the wheel in the air and
+/// the car barely moves: in two seconds it goes less than a metre and the wheel finds the
+/// ramp out of the ditch only after four seconds. With its axle **locked** the wheel on the
+/// ground pulls, the car drives on three wheels, goes four times as far in two seconds and
+/// climbs the ramp out of the ditch within two, and goes on. The state hash is recorded
+/// every 60 ticks and when the throttle comes; of each car the metres it went in two
+/// seconds and in eight, the tick it was out, the engine's speed, the gear and the drive
+/// torque of the wheel that stood are recorded at the end, with the problems.
+///
+/// This is the oracle that the drivetrain gives the same bits on every target: the clutch
+/// and the differentials are solved in closed form against the tyres. `cargo xtask wasm-hash`
+/// and CI compare these hashes natively and in wasm; the native ones are pinned by the test
+/// of this crate.
+pub fn vehicle_drivetrain(hashes: &mut Hashes) -> Result<(), String> {
+    let mut found = Vec::new();
+    for (name, locked) in [("open", false), ("locked", true)] {
+        found.push((name, drivetrain_run(name, locked, hashes)?));
+    }
+    for (name, found) in &found {
+        hashes.push((
+            format!("{name}: the metres the base went in two seconds, thousandths"),
+            thousandths(found.slow_went_m),
+        ));
+        hashes.push((
+            format!("{name}: the metres the base went in eight seconds, thousandths"),
+            thousandths(found.went_m),
+        ));
+        hashes.push((
+            format!(
+                "{name}: the tick the wheel that hung was on the ground again, from the throttle"
+            ),
+            found
+                .out_tick
+                .map_or_else(|| "never".to_owned(), |tick| tick.to_string()),
+        ));
+        hashes.push((
+            format!("{name}: the engine's speed at the end, whole rpm"),
+            (found.engine_rpm.round() as i64).to_string(),
+        ));
+        hashes.push((
+            format!("{name}: the gear at the end"),
+            found.gear.to_string(),
+        ));
+        hashes.push((
+            format!("{name}: the drive torque of the wheel that stood at the end, thousandths of a newton-metre"),
+            thousandths(found.grounded_torque_nm),
+        ));
+        hashes.push((format!("{name}: problems"), found.problems.join(" | ")));
+    }
+    // What the scene promises, or the hashes say nothing: the open axle makes little way
+    // and finds the ramp late, the locked one is out of the ditch well inside three seconds,
+    // and in two seconds it went more than twice as far.
+    let [(open_name, open), (locked_name, locked)] = found.as_slice() else {
+        return Err("the drivetrain scene ran two cars".to_owned());
+    };
+    for (name, read) in [(open_name, open), (locked_name, locked)] {
+        if !read.problems.is_empty() {
+            return Err(format!(
+                "the drivetrain scene of the {name} axle has problems: {:?}",
+                read.problems
+            ));
+        }
+    }
+    if open
+        .out_tick
+        .is_some_and(|tick| tick <= DRIVETRAIN_SLOW_TICKS)
+        || open.slow_went_m.abs() > 1.5
+    {
+        return Err(format!(
+            "with an open differential the car got out of the ditch early (tick {:?}) or went \
+             {:.3} m in two seconds: the wheel in the air should take the engine's torque",
+            open.out_tick, open.slow_went_m
+        ));
+    }
+    if locked
+        .out_tick
+        .is_none_or(|tick| tick > DRIVETRAIN_OUT_TICKS)
+        || locked.went_m > -10.0
+    {
+        return Err(format!(
+            "with a locked axle the car did not climb out of the ditch within three seconds \
+             (tick {:?}) or went only {:.3} m in eight",
+            locked.out_tick, locked.went_m
+        ));
+    }
+    if open.slow_went_m.abs() > 0.5 * locked.slow_went_m.abs() {
+        return Err(format!(
+            "in two seconds the open axle went {:.3} m and the locked one {:.3} m",
+            open.slow_went_m, locked.slow_went_m
+        ));
+    }
+    Ok(())
+}
+
 /// A prism keeps its footprint (`prism-footprint`): an L 3 m high with two characters walking
 /// into it, one over its missing quadrant up to the wall of its long arm and one along that
 /// wall that ends in its inner corner, a radius from each; a square with a courtyard, one

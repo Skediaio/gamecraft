@@ -93,6 +93,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-suspension-drop",
             "vehicle-seats",
             "vehicle-slope",
+            "vehicle-drivetrain",
             "character-body-lanes",
             "vault-wall",
             "door-patrol",
@@ -1678,6 +1679,112 @@ const SLOPE_HASHES: [&str; 30] = [
     "1a953e182f4b2d32",
     "a7da46b353cb52bb",
 ];
+
+/// The drivetrain scene's (`vehicle-drivetrain`) checkpoints: each car's tick 0, tick 60,
+/// the throttle and every 60 of eight seconds of driving, a tick at a time.
+const DRIVETRAIN_HASHES: usize = 22;
+
+/// The native hashes of the drivetrain scene (`vehicle-drivetrain`), two cars of eleven.
+const DRIVETRAIN_PINS: [&str; DRIVETRAIN_HASHES] = [
+    "e8351fa2f132ca1b",
+    "d12a69ae2a6aeb3b",
+    "2de324c7ce12e5ff",
+    "b06b49231498e210",
+    "7ad12f4a7214d865",
+    "e2d40159b5b5cfec",
+    "0b7e2810d9d25220",
+    "199efce0585a3fd2",
+    "f6274914d4ceb955",
+    "d983640b69e46d03",
+    "d68170691395a844",
+    "af86c1099818cfba",
+    "d77af71dfb190add",
+    "a27d5beb9c4ee975",
+    "fa0099d0000756aa",
+    "c64d917b6af46774",
+    "ef5976f50a6e3679",
+    "ac4b9045bfe65973",
+    "b1d5fcd068a31401",
+    "a8cc27195f40632e",
+    "1931b171540a998c",
+    "70f5ea0356a503ad",
+];
+
+/// The drivetrain scene (`vehicle-drivetrain`, `docs/design/vehicle-dynamics.md`, *Step 3*)
+/// hashes each car's settle and eight seconds at full throttle beside a ditch, and reads each
+/// at the end: with the axle open the wheel in the air spins and the car barely moves; with
+/// it locked the car climbs out of the ditch.
+#[test]
+fn the_drivetrain_scene_hashes_are_pinned_and_the_locked_axle_climbs_out_and_the_open_one_stays() {
+    let o = outcome("vehicle-drivetrain");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(DRIVETRAIN_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "open: the metres the base went in two seconds, thousandths",
+            "open: the metres the base went in eight seconds, thousandths",
+            "open: the tick the wheel that hung was on the ground again, from the throttle",
+            "open: the engine's speed at the end, whole rpm",
+            "open: the gear at the end",
+            "open: the drive torque of the wheel that stood at the end, thousandths of a newton-metre",
+            "open: problems",
+            "locked: the metres the base went in two seconds, thousandths",
+            "locked: the metres the base went in eight seconds, thousandths",
+            "locked: the tick the wheel that hung was on the ground again, from the throttle",
+            "locked: the engine's speed at the end, whole rpm",
+            "locked: the gear at the end",
+            "locked: the drive torque of the wheel that stood at the end, thousandths of a newton-metre",
+            "locked: problems"
+        ],
+        "{readings:?}"
+    );
+    let mut expected: Vec<String> = Vec::new();
+    for name in ["open", "locked"] {
+        expected.push(format!("{name}: tick 0"));
+        expected.push(format!("{name}: tick 60"));
+        expected.push(format!("{name}: full throttle"));
+        for tick in (120..=540).step_by(60) {
+            expected.push(format!("{name}: tick {tick}"));
+        }
+    }
+    assert_eq!(labels, expected, "{labels:?}");
+    let got: Vec<&str> = o.hashes[..DRIVETRAIN_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, DRIVETRAIN_PINS, "golden hash changed: {got:#?}");
+    let values: Vec<&str> = o.hashes[DRIVETRAIN_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    // Open: the wheel in the air takes the engine's torque and the car barely moves; the
+    // wheel finds the ramp out of the ditch only after the two seconds (four, pinned).
+    let open_slow: i64 = values[0].parse().unwrap();
+    assert!(open_slow.abs() < 1500, "{open_slow}");
+    let open_out: i64 = values[2].parse().unwrap();
+    assert!(open_out > 120, "{open_out}");
+    let open_gone: i64 = values[1].parse().unwrap();
+    assert!(
+        open_gone < 0,
+        "it drives on, once the wheel has ground: {open_gone}"
+    );
+    assert_eq!(values[6], "", "{values:?}");
+    // Locked: the wheel on the ground pulls, the car went more than twice as far as the
+    // other one in two seconds, is out of the ditch within three and far on its way in
+    // eight.
+    let locked_slow: i64 = values[7].parse().unwrap();
+    assert!(locked_slow < -2000, "{locked_slow}");
+    assert!(
+        locked_slow.abs() > 2 * open_slow.abs(),
+        "{locked_slow} {open_slow}"
+    );
+    let locked_gone: i64 = values[8].parse().unwrap();
+    assert!(locked_gone < -10_000, "{locked_gone}");
+    let locked_out: i64 = values[9].parse().unwrap();
+    assert!((30..=180).contains(&locked_out), "{locked_out}");
+    assert_eq!(values[13], "", "{values:?}");
+}
 
 /// The slope scene (`vehicle-slope`) hashes each car's settle, the throttle and twelve
 /// seconds of driving, and reads each at the end: the climb comes past the top edge and

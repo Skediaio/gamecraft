@@ -100,7 +100,8 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      by `run` while it runs; `raising_s` is the time until it is up, 0 while it stays down, \
      over the whole `raise_s`; nothing fires until then; only while it is: \
      `design/held-weapon.md`, *Lowered on a toggle*), \
-     seated?: {vehicle, seat, role, throttle, steer, brake} (only while it sits in a seat of a \
+     seated?: {vehicle, seat, role, throttle, steer, brake, handbrake?, clutch?, gear_up?, \
+     gear_down?, diff_lock?} (only while it sits in a seat of a \
      vehicle: which, and what its input asks of the vehicle, which drives it from a driver's \
      seat; `design/physics.md`, *Seats*)]";
 
@@ -300,17 +301,28 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 && let Some((seat, _)) = crate::seat_cmds::seated(sim, id)
             {
                 let input = sim.input(id);
-                fields.insert(
-                    "seated".to_owned(),
-                    json!({
-                        "vehicle": seated.vehicle.0,
-                        "seat": seat.id,
-                        "role": seat.role,
-                        "throttle": input.map_or(0.0, |i| i.throttle),
-                        "steer": input.map_or(0.0, |i| i.steer),
-                        "brake": input.map_or(0.0, |i| i.brake),
-                    }),
-                );
+                let mut seated_shown = json!({
+                    "vehicle": seated.vehicle.0,
+                    "seat": seat.id,
+                    "role": seat.role,
+                    "throttle": input.map_or(0.0, |i| i.throttle),
+                    "steer": input.map_or(0.0, |i| i.steer),
+                    "brake": input.map_or(0.0, |i| i.brake),
+                });
+                if let Some(object) = seated_shown.as_object_mut()
+                    && let Some(input) = input
+                    && let Some(pedals) = pedals_json(
+                        input.handbrake,
+                        input.clutch,
+                        input.gear_up,
+                        input.gear_down,
+                        input.diff_lock,
+                    )
+                    .as_object()
+                {
+                    object.extend(pedals.clone());
+                }
+                fields.insert("seated".to_owned(), seated_shown);
             }
             // The weapons it carries: the slot in the hands (the simulation's word once a
             // switch moved it), the switch under way and the rounds left in each slot.
@@ -881,7 +893,11 @@ fn input_spec() -> CommandSpec {
         like a character's (design/physics.md, Vehicles). A character seated in a driver's \
         seat (vehicle.enter) takes the three as well, beside its own fields: they drive that \
         vehicle, added to its own input, and go when it leaves the seat; one on foot or in \
-        another seat is refused them, by name (design/physics.md, Seats).",
+        another seat is refused them, by name (design/physics.md, Seats). A vehicle with a \
+        `drivetrain` block takes the `handbrake` and the `clutch` pedal too, and the buttons \
+        `gear_up` and `gear_down` of a manual gearbox and `diff_lock` of lockable \
+        differentials, which act once each time they turn true (design/vehicle-dynamics.md, \
+        Step 3); refused, by name, for a vehicle without what they need.",
         vec![
             param("entity", T::Entity, "The character or the vehicle: its id or name.").required(),
             param(
@@ -905,6 +921,39 @@ fn input_spec() -> CommandSpec {
                 "brake",
                 T::Number,
                 "Of a vehicle, or of a seated driver: the brakes, 0 (off) to 1 (full force).",
+            ),
+            param(
+                "handbrake",
+                T::Number,
+                "Of a vehicle, or of a seated driver: the handbrake, 0 (off) to 1, on the \
+                 wheels the `brakes` block names (without the block: the wheels furthest \
+                 back, by the force of the brakes).",
+            ),
+            param(
+                "clutch",
+                T::Number,
+                "Of a vehicle with a `drivetrain` block, or of its seated driver: the clutch \
+                 pedal, 0 (engaged) to 1 (open).",
+            ),
+            param(
+                "gear_up",
+                T::Boolean,
+                "Of a vehicle with a manual gearbox, or of its seated driver: the gear up \
+                 button. A press: it shifts once, when it turns true, let go and pressed again \
+                 between two ticks included.",
+            ),
+            param(
+                "gear_down",
+                T::Boolean,
+                "The gear down button, to neutral and to reverse: a press, when it turns true, \
+                let go and pressed again between two ticks included.",
+            ),
+            param(
+                "diff_lock",
+                T::Boolean,
+                "The differential lock button: it locks and unlocks every differential the \
+                 `drivetrain` block marks lockable: a press, when it turns true, let go and \
+                 pressed again between two ticks included.",
             ),
             param(
                 "right",
@@ -1305,10 +1354,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         if entity.vehicle().is_some() {
             return vehicle_input(sim, id, &p);
         }
-        if let Some(field) = ["throttle", "steer", "brake"]
-            .into_iter()
-            .find(|field| p.has(field))
-        {
+        if let Some(field) = VEHICLE_FIELDS.into_iter().find(|field| p.has(field)) {
             return Err(bad(format!(
                 "`{field}` is a vehicle's input, for an entity with a `vehicle` component; \
                  entity {id} has neither a character nor a vehicle, so it takes no input"
@@ -1407,10 +1453,28 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         ("throttle", &mut record.throttle),
         ("steer", &mut record.steer),
         ("brake", &mut record.brake),
+        ("handbrake", &mut record.handbrake),
+        ("clutch", &mut record.clutch),
     ] {
         if let Some(v) = p.f64(name)? {
             *field = v;
         }
+    }
+    for (name, field) in [
+        ("gear_up", &mut record.gear_up),
+        ("gear_down", &mut record.gear_down),
+        ("diff_lock", &mut record.diff_lock),
+    ] {
+        if let Some(v) = p.bool(name)? {
+            *field = v;
+        }
+    }
+    // What needs a drivetrain, or a manual box, is refused before anything is stored.
+    if let Some(seated) = sim
+        .seated(id)
+        .filter(|_| DRIVETRAIN_FIELDS.iter().any(|field| asked(&p, field)))
+    {
+        check_drivetrain_fields(sim, seated.vehicle, &p)?;
     }
     if let Some(v) = p.bool("fire")? {
         record.fire = v;
@@ -1580,42 +1644,150 @@ fn look_note(world: &World, p: &Params<'_>) -> Option<String> {
     ))
 }
 
+/// The fields of a vehicle's input, as `sim.input` takes them.
+const VEHICLE_FIELDS: [&str; 8] = [
+    "throttle",
+    "steer",
+    "brake",
+    "handbrake",
+    "clutch",
+    "gear_up",
+    "gear_down",
+    "diff_lock",
+];
+
+/// The fields of a vehicle's input that need the component's `drivetrain` block.
+const DRIVETRAIN_FIELDS: [&str; 4] = ["clutch", "gear_up", "gear_down", "diff_lock"];
+
+/// Whether `p` asks for the field `name`: given, and on (a number that is not 0, or true).
+/// Off, a pedal or a button is nothing, so a window may send its zeros to any vehicle.
+fn asked(p: &Params<'_>, name: &str) -> bool {
+    match p.value(name) {
+        Some(Value::Bool(on)) => *on,
+        Some(v) => v.as_f64().is_some_and(|v| v != 0.0),
+        None => false,
+    }
+}
+
+/// The fields of the input that need a `drivetrain` block, refused by name for the vehicle
+/// `id` when it has none, and the gear buttons for a gearbox that shifts by itself: only
+/// where they are asked for. Read before anything is stored.
+fn check_drivetrain_fields(sim: &Sim, id: EntityId, p: &Params<'_>) -> Result<(), CommandError> {
+    let Some(drivetrain) = sim
+        .world()
+        .entity(id)
+        .and_then(|e| e.vehicle())
+        .and_then(|v| v.drivetrain.as_ref())
+    else {
+        if let Some(field) = DRIVETRAIN_FIELDS.into_iter().find(|field| asked(p, field)) {
+            return Err(bad(format!(
+                "`{field}` needs a drivetrain: vehicle {id} has no `drivetrain` block, its \
+                 engine is `engine_force_n`; give it one with vehicle.set"
+            )));
+        }
+        return Ok(());
+    };
+    for (field, way) in [("gear_up", "up"), ("gear_down", "down")] {
+        if asked(p, field) && drivetrain.gearbox.mode == gamecraft_world::GearboxMode::Automatic {
+            return Err(bad(format!(
+                "`{field}` needs a manual gearbox: the drivetrain of vehicle {id} shifts by \
+                 itself; give its gearbox `mode` \"manual\" with vehicle.set to shift {way} by \
+                 hand"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The input of a vehicle (`docs/design/physics.md`, *Vehicles*): `throttle`, `steer` and
-/// `brake`, by the vehicle's own id, held until replaced; a field left out keeps its value.
-/// Any other field is a character's and refused.
+/// `brake`, and with a `drivetrain` block the handbrake, the clutch and the buttons, by the
+/// vehicle's own id, held until replaced; a field left out keeps its value. Any other field
+/// is a character's and refused.
 fn vehicle_input(sim: &mut Sim, id: EntityId, p: &Params<'_>) -> Result<Value, CommandError> {
     if let Some(map) = p.map_of() {
         for field in map.keys() {
-            if !matches!(field.as_str(), "entity" | "throttle" | "steer" | "brake") {
+            if field != "entity" && !VEHICLE_FIELDS.contains(&field.as_str()) {
                 return Err(bad(format!(
-                    "`{field}` is a character's input; a vehicle takes `throttle`, `steer` and \
-                     `brake`"
+                    "`{field}` is a character's input; a vehicle takes `throttle`, `steer`, \
+                     `brake`, `handbrake`, `clutch`, `gear_up`, `gear_down` and `diff_lock`"
                 )));
             }
         }
     }
+    check_drivetrain_fields(sim, id, p)?;
     let mut record = sim.vehicle_input(id).copied().unwrap_or_default();
-    if let Some(v) = p.f64("throttle")? {
-        record.throttle = v;
+    for (name, field) in [
+        ("throttle", &mut record.throttle),
+        ("steer", &mut record.steer),
+        ("brake", &mut record.brake),
+        ("handbrake", &mut record.handbrake),
+        ("clutch", &mut record.clutch),
+    ] {
+        if let Some(v) = p.f64(name)? {
+            *field = v;
+        }
     }
-    if let Some(v) = p.f64("steer")? {
-        record.steer = v;
-    }
-    if let Some(v) = p.f64("brake")? {
-        record.brake = v;
+    for (name, field) in [
+        ("gear_up", &mut record.gear_up),
+        ("gear_down", &mut record.gear_down),
+        ("diff_lock", &mut record.diff_lock),
+    ] {
+        if let Some(v) = p.bool(name)? {
+            *field = v;
+        }
     }
     sim.set_vehicle_input(id, record).map_err(failed)?;
     Ok(vehicle_input_json(id.0, &record))
 }
 
-/// The input of a vehicle as the answers show it: its entity and its three fields.
+/// The pedals and the buttons of a driver as the answers show them, each while it is on.
+fn pedals_json(
+    handbrake: f64,
+    clutch: f64,
+    gear_up: bool,
+    gear_down: bool,
+    diff_lock: bool,
+) -> Value {
+    let mut shown = json!({});
+    let Some(object) = shown.as_object_mut() else {
+        return shown;
+    };
+    for (name, given) in [
+        ("handbrake", (handbrake != 0.0).then(|| json!(handbrake))),
+        ("clutch", (clutch != 0.0).then(|| json!(clutch))),
+        ("gear_up", gear_up.then_some(json!(true))),
+        ("gear_down", gear_down.then_some(json!(true))),
+        ("diff_lock", diff_lock.then_some(json!(true))),
+    ] {
+        if let Some(given) = given {
+            object.insert(name.to_owned(), given);
+        }
+    }
+    shown
+}
+
+/// The input of a vehicle as the answers show it: its entity and its fields, the handbrake,
+/// the clutch and the buttons while they are on.
 pub(crate) fn vehicle_input_json(id: u64, input: &gamecraft_sim::VehicleInput) -> Value {
-    json!({
+    let mut shown = json!({
         "entity": id,
         "throttle": input.throttle,
         "steer": input.steer,
         "brake": input.brake,
-    })
+    });
+    if let Some(object) = shown.as_object_mut()
+        && let Some(pedals) = pedals_json(
+            input.handbrake,
+            input.clutch,
+            input.gear_up,
+            input.gear_down,
+            input.diff_lock,
+        )
+        .as_object()
+    {
+        object.extend(pedals.clone());
+    }
+    shown
 }
 
 /// The actions a pack declares that an input says are on, from the object `given` of the

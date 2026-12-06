@@ -1716,6 +1716,40 @@ const VEHICLE_FIELDS: &[Field] = &[
          each of its two wheels, in newtons per metre their springs are compressed \
          differently. Left out: none. Not written while empty.",
     ),
+    field(
+        "drivetrain",
+        "{engine: {torque_curve: [{rpm, torque_nm}], idle_rpm?, limiter_rpm?, inertia_kg_m2?, \
+        braking_nm?}, clutch: {torque_nm?}, gearbox: {ratios?, reverse?, final_drive?, mode?, \
+        shift_up_rpm?, shift_down_rpm?, shift_time_s?}, axles?: [{wheels, differential?}], \
+        transfer?}",
+        None,
+        "The engine behind the wheels with `drive` true, a torque curve over a clutch, a \
+         gearbox and differentials (design/vehicle-dynamics.md, *Step 3*); then `engine_force_n` \
+         is not read and `throttle` is a share of the curve. `{}` is a small car's: 130 N·m at \
+         3000 rpm from an idle of 800 to a limiter of 6500, a flywheel of 0.2 kg·m², 40 N·m of \
+         engine braking, a clutch of 300 N·m, five gears (3.5 to 0.8) over a final drive of 3.9, \
+         shifting by itself; the driven wheels at the same place along the vehicle on one open \
+         axle. An axle's `wheels` are the places of its one or two driven wheels, its \
+         `differential` {kind: open, locked or limited_slip, bias_ratio 1 to 20 (2) of a \
+         limited-slip one, lockable: `diff_lock` may lock it while driving}; `transfer` is the \
+         differential between two axles or more. A manual `mode` shifts with `gear_up` and \
+         `gear_down`. Every number is checked, and refused by name. Left out: none, the engine \
+         is `engine_force_n`. Written only when given.",
+    ),
+    field(
+        "brakes",
+        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?}",
+        None,
+        "The brakes as a torque on each wheel (design/vehicle-dynamics.md, *Step 3*); then \
+         `brake_force_n` is not read. `torque_nm` 1 to 1e5, a front wheel's at a full brake \
+         (900: a small car stops in 0.7 g); `bias` 0.1 to 0.9, the front's share of the whole \
+         (0.65), over `front_wheels`, the places [i, j] of the front wheels in `wheels`, or \
+         the wheels that steer where none are named; \
+         `handbrake_wheels`, the places of the wheels the handbrake holds (left out, the wheels \
+         furthest back), each with \
+         `handbrake_torque_nm` 0 to 1e5 at a full handbrake (twice the brake's torque). Left \
+         out: the brake is `brake_force_n`. Written only when given.",
+    ),
 ];
 
 const JOINT_FIELDS: &[Field] = &[
@@ -2185,7 +2219,9 @@ const KINDS: &[Kind] = &[
                   tyre that squashes under its load and grips for it. The entity needs a `body`, \
                   and its shape or model is the chassis. sim.input drives it by its own id with \
                   `throttle`, `steer` and `brake`, or a character seated in a driver's seat \
-                  (vehicle.enter, vehicle.exit); vehicle.add, vehicle.set, vehicle.remove and \
+                  (vehicle.enter, vehicle.exit); with a `drivetrain` the `handbrake`, the \
+                  `clutch` pedal and the gearbox's and differentials' buttons as well. \
+                  vehicle.add, vehicle.set, vehicle.remove and \
                   vehicle.inspect drive it while playing. Taking the entity or its body away \
                   takes the vehicle, its seats and its input along.",
         fields: VEHICLE_FIELDS,
@@ -2214,7 +2250,17 @@ const KINDS: &[Kind] = &[
         ], "seats": [
             {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
             {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
-        ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck"})
+        ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck", "drivetrain": {
+            "engine": {"torque_curve": [
+                {"rpm": 700, "torque_nm": 260.0}, {"rpm": 1400, "torque_nm": 480.0},
+                {"rpm": 2200, "torque_nm": 520.0}, {"rpm": 3200, "torque_nm": 400.0}],
+                "inertia_kg_m2": 0.6, "braking_nm": 90.0},
+            "clutch": {"torque_nm": 650.0},
+            "gearbox": {"ratios": [4.2, 2.4, 1.5, 1.0, 0.72], "reverse": 3.8, "final_drive": 4.1,
+                "mode": "manual", "shift_time_s": 0.35},
+            "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
+        }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
+            "handbrake_torque_nm": 2500.0}})
         },
     },
     Kind {

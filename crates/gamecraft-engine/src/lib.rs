@@ -53,6 +53,7 @@ mod combat_cmds;
 pub mod controls;
 mod debug_cmds;
 mod door_cmds;
+mod drivetrain_params;
 mod effect_cmds;
 pub mod effects;
 mod entity_cmds;

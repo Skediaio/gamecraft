@@ -238,6 +238,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::vehicle_slope,
     },
     Scenario {
+        name: "vehicle-drivetrain",
+        run: scenarios::vehicle_drivetrain,
+    },
+    Scenario {
         name: "character-body-lanes",
         run: scenarios::character_bodies,
     },

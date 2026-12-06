@@ -134,6 +134,7 @@ pub(crate) fn drive_ask(
         throttle,
         steer,
         brake,
+        ..VehicleInput::ZERO
     }
 }
 
@@ -294,9 +295,8 @@ impl Sim {
             }
             let ask = if drive.arrived || drive.gave_up {
                 VehicleInput {
-                    throttle: 0.0,
-                    steer: 0.0,
                     brake: 1.0,
+                    ..VehicleInput::ZERO
                 }
             } else {
                 drive_ask(

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 /// `wheels` and the seats' `id`s are read for a check; the rest are the component's own,
 /// `wheel_substeps` and `anti_roll` (vehicle dynamics step 1) among them. Every parameter of
 /// `vehicle.add` but its `entity` is among them, and a test keeps it so.
-const VEHICLE_FIELDS: [&str; 12] = [
+const VEHICLE_FIELDS: [&str; 14] = [
     "type",
     "wheels",
     "max_steer_deg",
@@ -35,6 +35,8 @@ const VEHICLE_FIELDS: [&str; 12] = [
     "enter_prompt",
     "wheel_substeps",
     "anti_roll",
+    "drivetrain",
+    "brakes",
 ];
 const SEAT_FIELDS: [&str; 6] = ["id", "role", "position", "exit", "yaw_deg", "camera"];
 
@@ -174,6 +176,18 @@ pub(crate) fn vehicle_shape(command: &str, p: &Fields) -> Result<Option<VehicleS
             return Err(format!(
                 "`vehicle.wheels[{index}]` must be an object, got {}",
                 describe(wheel)
+            ));
+        }
+    }
+    // The drivetrain and the brakes are the component's own (the design's step 3): they are
+    // taken as `vehicle.add` takes them, an object or null, and are not read here.
+    for block in ["drivetrain", "brakes"] {
+        if let Some(given) = v.get(block)
+            && !given.is_object()
+        {
+            return Err(format!(
+                "`vehicle.{block}` must be an object, got {}",
+                describe(given)
             ));
         }
     }
@@ -601,7 +615,8 @@ fn side(p: &Fields, key: &str, default: u32) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::VEHICLE_FIELDS;
+    use super::{Fields, VEHICLE_FIELDS, vehicle_shape};
+    use serde_json::{Value, json};
 
     #[test]
     fn every_parameter_of_vehicle_add_is_a_field_of_the_vehicle_parameter() {
@@ -618,7 +633,34 @@ mod tests {
             .collect();
         assert!(
             missing.is_empty(),
-            "`vehicle.add` takes {missing:?}, and `model.check`'s and `asset.import`'s              `vehicle` would refuse them as unknown: add them to `VEHICLE_FIELDS`"
+            "`vehicle.add` takes {missing:?}, and `model.check`'s and `asset.import`'s \
+             `vehicle` would refuse them as unknown: add them to `VEHICLE_FIELDS`"
         );
+    }
+
+    /// A vehicle's `drivetrain` and `brakes` are taken as `vehicle.add` takes them, an object
+    /// or null, and are not read; anything else is refused by name.
+    #[test]
+    fn a_drivetrain_and_brakes_that_are_not_objects_are_refused_by_name() {
+        fn check(vehicle: &Value) -> Result<Option<super::VehicleShape>, String> {
+            let params = json!({"vehicle": vehicle});
+            let p = Fields::new("model.check", "parameter", Some(&params), &["vehicle"])?;
+            vehicle_shape("model.check", &p)
+        }
+        for good in [
+            json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": {}, "brakes": {}}),
+            json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": null, "brakes": null}),
+            json!({"wheels": [{"position": [0.8, 0, -1.3]}]}),
+        ] {
+            assert_eq!(check(&good).unwrap().map(|shape| shape.wheels), Some(1));
+        }
+        for (block, given) in [("drivetrain", json!(300)), ("brakes", json!([1, 2]))] {
+            let vehicle = json!({"wheels": [{"position": [0.8, 0, -1.3]}], block: given});
+            let refused = check(&vehicle).unwrap_err();
+            assert!(
+                refused.contains(&format!("`vehicle.{block}` must be an object")),
+                "{refused}"
+            );
+        }
     }
 }

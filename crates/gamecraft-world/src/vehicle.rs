@@ -5,13 +5,16 @@
 //! The component is `{"type": "vehicle", "wheels": [...], ...}`: each wheel stands at a
 //! `position` in the entity's own frame and hangs on a spring of a rest length, a stiffness
 //! and a damping; a wheel `drive`n by the engine takes a share of `engine_force_n`, a wheel
-//! that `steer`s turns by up to `max_steer_deg`. What a driver asks (`throttle`, `steer`,
-//! `brake`) is an input record of the simulation ([`gamecraft_sim`]'s `sim.input`), not
-//! document data. The entity must have a `body` component: the vehicle is that body, on its
+//! that `steer`s turns by up to `max_steer_deg`. With a `drivetrain` block the driven wheels
+//! hang behind an engine, a clutch, a gearbox and differentials instead
+//! ([`crate::drivetrain`]), and with a `brakes` block the brakes are a torque on each wheel.
+//! What a driver asks (`throttle`, `steer`, `brake`) is an input record of the simulation
+//! ([`gamecraft_sim`]'s `sim.input`), not document data. The entity must have a `body` component: the vehicle is that body, on its
 //! wheels. Its `seats` are places in the entity's own frame: a character seated in one moves
 //! with the vehicle, and one in a seat whose role is `driver` drives it with its input.
 
 use crate::WorldError;
+use crate::drivetrain::{Brakes, Drivetrain};
 use crate::error::Ctx;
 use crate::limits::{
     ANTI_ROLL_MAX_N_PER_M, MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT,
@@ -885,6 +888,16 @@ pub struct Vehicle {
     /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anti_roll: Vec<AntiRollBar>,
+    /// The engine, clutch, gearbox, axles and transfer case behind the wheels with `drive`
+    /// (`docs/design/vehicle-dynamics.md`, *Step 3*). Left out: the engine is `engine_force_n`,
+    /// a force at the driven wheels' contacts, as before. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drivetrain: Option<Drivetrain>,
+    /// The brakes as a torque on each wheel, split front to rear, with a handbrake. Left
+    /// out: `brake_force_n`, a force split evenly over the wheels, as before. Written only
+    /// when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brakes: Option<Brakes>,
 }
 
 impl Default for Vehicle {
@@ -902,6 +915,8 @@ impl Default for Vehicle {
             enter_prompt: default_enter_prompt(),
             wheel_substeps: default_wheel_substeps(),
             anti_roll: Vec::new(),
+            drivetrain: None,
+            brakes: None,
         }
     }
 }
@@ -1072,6 +1087,12 @@ impl Vehicle {
             ));
         }
         ctx.text("vehicle.enter_prompt", &self.enter_prompt, MAX_TEXT_CHARS)?;
+        if let Some(drivetrain) = &self.drivetrain {
+            drivetrain.validate(ctx, &self.wheels)?;
+        }
+        if let Some(brakes) = &self.brakes {
+            brakes.validate(ctx, &self.wheels)?;
+        }
         Ok(())
     }
 
