@@ -901,7 +901,9 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "joint",
             "vehicle",
             "door",
-            "glow"
+            "glow",
+            "task",
+            "worker"
         ]
     );
     for c in list {

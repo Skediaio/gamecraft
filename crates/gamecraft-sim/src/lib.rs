@@ -236,7 +236,7 @@ use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
-    PartRole, PartStates, WalkStyle, World,
+    PartRole, PartStates, Task, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -280,6 +280,7 @@ pub mod sound;
 pub mod stance;
 pub mod steer;
 mod still;
+pub mod tasks;
 pub mod teams;
 pub mod throw;
 mod transfer;
@@ -324,6 +325,7 @@ pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
+pub use tasks::TaskMind;
 pub use teams::Overwatch;
 pub use throw::{
     ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
@@ -1244,6 +1246,19 @@ pub struct Sim {
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
+    /// What each worker does with the task it holds ([`tasks`]): the entity carrying it, the
+    /// task as it was taken and its stand point.
+    task_minds: BTreeMap<EntityId, TaskMind>,
+    /// The tasks used up, by entity: one that does not repeat, as its component was when a
+    /// worker finished it, until that component changes.
+    tasks_done: BTreeMap<EntityId, Task>,
+    /// The tasks nobody is to take before a tick, by entity ([`tasks::STALL_TICKS`]).
+    tasks_stalled: BTreeMap<EntityId, u64>,
+    /// The characters of the running world with a `worker` component, in id order: who does
+    /// tasks ([`tasks`]), found when the world is taken over, never by walking it.
+    workers: Vec<EntityId>,
+    /// The entities of the running world with a `task` component, in id order ([`tasks`]).
+    task_entities: Vec<EntityId>,
     /// The route of corners over the navigation mesh of every character handed one
     /// ([`walk`]).
     walks: BTreeMap<EntityId, Walk>,
@@ -1595,6 +1610,11 @@ impl Sim {
             graphs_handed: false,
             refusals_said: false,
             teams: BTreeMap::new(),
+            task_minds: BTreeMap::new(),
+            tasks_done: BTreeMap::new(),
+            tasks_stalled: BTreeMap::new(),
+            workers: Vec::new(),
+            task_entities: Vec::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
@@ -2366,6 +2386,43 @@ impl Sim {
     /// [`Sim::overwatch`] reads them.
     pub fn team_members(&self, team: EntityId) -> Option<(Vec<EntityId>, EntityId)> {
         self.teams.get(&team).map(|m| (m.members.clone(), m.leader))
+    }
+
+    /// What the worker `id` does with the task it holds, as the last tick left it
+    /// ([`tasks`]): `None` before the first tick, and while it holds no task.
+    pub fn task_mind(&self, id: EntityId) -> Option<&TaskMind> {
+        self.task_minds.get(&id)
+    }
+
+    /// Every worker that holds a task, in id order, with what it does ([`Sim::task_mind`]).
+    pub fn task_minds(&self) -> impl Iterator<Item = (EntityId, &TaskMind)> {
+        self.task_minds.iter().map(|(id, m)| (*id, m))
+    }
+
+    /// The workers of the running world, in id order ([`tasks`]).
+    pub fn workers(&self) -> &[EntityId] {
+        &self.workers
+    }
+
+    /// How many workers hold the task on the entity `id`, as the last tick left it.
+    pub fn task_claims(&self, id: EntityId) -> u32 {
+        u32::try_from(self.task_minds.values().filter(|m| m.target == id).count())
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Whether the task on the entity `id` is used up: a worker finished it, it does not
+    /// repeat, and its component has not changed since ([`tasks`]).
+    pub fn is_task_done(&self, id: EntityId) -> bool {
+        self.tasks_done.contains_key(&id)
+    }
+
+    /// Until which tick nobody takes the task on the entity `id`: `None` when it is not
+    /// stalled ([`tasks`]).
+    pub fn task_stalled_until(&self, id: EntityId) -> Option<u64> {
+        self.tasks_stalled
+            .get(&id)
+            .copied()
+            .filter(|until| *until > self.tick)
     }
 
     /// The state of the entity's own `launcher` component, `None` without one (a character
@@ -3690,8 +3747,11 @@ impl Sim {
         }
     }
 
-    /// The behaviours decide: each writes its character's input.
-    fn think(&mut self) {
+    /// The behaviours decide: each writes its character's input, and so does each worker
+    /// ([`tasks`]): the task it goes to or works on. What the workers raised comes back:
+    /// `task_started`, `task_done`.
+    fn think(&mut self) -> Vec<EventKind> {
+        let mut raised = Vec::new();
         let sounds = std::mem::take(&mut self.sounds);
         let mut decided = Vec::new();
         // Where the behaviours that fight from cover chose to stand, as decided before: what
@@ -3725,7 +3785,20 @@ impl Sim {
             &self.taken_over,
             &mut self.teams,
         );
-        let ids: Vec<EntityId> = self.brains.keys().copied().collect();
+        // How many workers hold each task, as the tick began: kept as they take and let go.
+        let mut claims: BTreeMap<EntityId, u32> = BTreeMap::new();
+        for held in self.task_minds.values() {
+            *claims.entry(held.target).or_default() += 1;
+        }
+        let default_behaviour = gamecraft_world::Behaviour::default();
+        let mut ids: Vec<EntityId> = self
+            .brains
+            .keys()
+            .copied()
+            .chain(self.workers.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
         for id in ids {
             if self.taken_over.contains(&id) {
                 continue;
@@ -3733,13 +3806,15 @@ impl Sim {
             // Before `me` is borrowed: the elevation of its zero is solved and kept.
             let zero = self.zero_in_use(id);
             let elevation_deg = self.cached_elevation(zero);
-            let Some(brain) = self.brains.get(&id) else {
-                continue;
-            };
+            let brain = self.brains.get(&id);
             let Some(me) = self.world.entity(id) else {
                 continue;
             };
-            let Some(behaviour) = me.behaviour() else {
+            // A worker without a behaviour walks straight: a behaviour only says how it walks.
+            let Some(behaviour) = me
+                .behaviour()
+                .or_else(|| me.worker().map(|_| &default_behaviour))
+            else {
                 continue;
             };
             if me.character().is_none() || me.is_down() {
@@ -3783,12 +3858,25 @@ impl Sim {
                 teams: &teams,
                 minds: &self.teams,
             };
-            let mut next = brain.clone();
+            let mut next = brain.cloned();
             let walk = self.walks.get_mut(&id);
             // Its way, out of the map for the decision and back in after it: the decision
             // walks it on.
             let mut steer = self.steers.remove(&id);
-            let decision = mind.decide(&mut next, walk, steer.as_mut());
+            let decision = if let Some(worker) = me.worker() {
+                tasks::Tasks {
+                    minds: &mut self.task_minds,
+                    done: &mut self.tasks_done,
+                    stalled: &mut self.tasks_stalled,
+                    claims: &mut claims,
+                    entities: &self.task_entities,
+                }
+                .work(&mind, worker, &mut steer, &mut raised)
+            } else if let Some(next) = next.as_mut() {
+                mind.decide(next, walk, steer.as_mut())
+            } else {
+                continue;
+            };
             decided.push((id, next, decision, steer));
         }
         // Asked for, giving way and climbing again from this tick on: what the last tick
@@ -3798,7 +3886,9 @@ impl Sim {
         self.climb_asks.clear();
         self.door_asks.clear();
         for (id, brain, decision, steer) in decided {
-            self.brains.insert(id, brain);
+            if let Some(brain) = brain {
+                self.brains.insert(id, brain);
+            }
             for said in &decision.problems {
                 self.problem(format!("the behaviour of entity {id} found {said}"));
             }
@@ -3836,6 +3926,7 @@ impl Sim {
                 self.steers.insert(id, steer);
             }
         }
+        raised
     }
 
     /// The launchers wait a tick, and those whose character holds `fire` shoot: as their mode
@@ -4370,7 +4461,10 @@ impl Sim {
             // in the hands before anybody fires.
             self.count_switches();
             self.count_kits();
-            self.think();
+            // What the workers begin and finish is said before anything moves on it.
+            for kind in self.think() {
+                self.push_event(stepping, kind);
+            }
             self.drive_all();
             self.swing_doors();
             self.turn_all();
@@ -5716,6 +5810,8 @@ impl Sim {
                 self.joints.clear();
                 self.healths.clear();
                 self.team_entities.clear();
+                self.workers.clear();
+                self.task_entities.clear();
                 self.watch = events::Watch::default();
                 self.solids = solid::Solids::default();
                 let mut ids = Vec::with_capacity(world.entity_count());
@@ -5739,6 +5835,8 @@ impl Sim {
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
+                        &mut self.workers,
+                        &mut self.task_entities,
                         &mut self.watch,
                         &self.world,
                         entity,
@@ -5785,6 +5883,8 @@ impl Sim {
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
+                        &mut self.workers,
+                        &mut self.task_entities,
                         &mut self.watch.zones,
                         &mut self.watch.interactables,
                     ] {
@@ -5806,6 +5906,8 @@ impl Sim {
                             &mut self.rigids,
                             &mut self.healths,
                             &mut self.team_entities,
+                            &mut self.workers,
+                            &mut self.task_entities,
                             &mut self.watch,
                             &self.world,
                             entity,
@@ -5853,11 +5955,28 @@ impl Sim {
         }
         self.strides.retain(|id, _| self.bodies.contains_key(id));
         self.revealed.retain(|id, _| world.entity(*id).is_some());
-        self.wanted.retain(|id, _| self.brains.contains_key(id));
+        self.wanted
+            .retain(|id, _| self.brains.contains_key(id) || self.workers.contains(id));
         // What a team kept goes with its component.
         self.teams
             .retain(|id, _| world.entity(*id).and_then(Entity::team).is_some());
-        self.steering.retain(|id, _| self.brains.contains_key(id));
+        // What a worker does goes with its component, and the task it holds with its own,
+        // as it was taken; a task used up or stalled with its component.
+        self.task_minds.retain(|id, held| {
+            world
+                .entity(*id)
+                .is_some_and(|e| e.character().is_some() && e.worker().is_some())
+                && world
+                    .entity(held.target)
+                    .and_then(Entity::task)
+                    .is_some_and(|task| task == &held.task)
+        });
+        self.tasks_done
+            .retain(|id, task| world.entity(*id).and_then(Entity::task) == Some(task));
+        self.tasks_stalled
+            .retain(|id, _| world.entity(*id).and_then(Entity::task).is_some());
+        self.steering
+            .retain(|id, _| self.brains.contains_key(id) || self.workers.contains(id));
         self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
         // with the character, its behaviour or its `path`.
@@ -8086,6 +8205,29 @@ impl Sim {
                 mind.write_hash(hasher, &self.brains);
             }
         }
+        // What the workers do, and the tasks used up or stalled, under their own mark and
+        // only while some exists: a world without workers hashes as it did.
+        if !(self.task_minds.is_empty()
+            && self.tasks_done.is_empty()
+            && self.tasks_stalled.is_empty())
+        {
+            hasher.write_u64(tasks::HASH_MARK_TASKS);
+            hasher.write_u64(self.task_minds.len() as u64);
+            for (id, held) in &self.task_minds {
+                hasher.write_u64(id.0);
+                held.write_hash(hasher);
+            }
+            hasher.write_u64(self.tasks_done.len() as u64);
+            for (id, task) in &self.tasks_done {
+                hasher.write_u64(id.0);
+                hasher.write_str(&task.kind);
+            }
+            hasher.write_u64(self.tasks_stalled.len() as u64);
+            for (id, until) in &self.tasks_stalled {
+                hasher.write_u64(id.0);
+                hasher.write_u64(*until);
+            }
+        }
         // What the patrols remember, under their own mark and only where a patrol heard a
         // shot, paused or searched: every other world hashes as it did.
         let patrols: Vec<(EntityId, &Patrol)> = self
@@ -8139,6 +8281,8 @@ fn gather(
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
     team_entities: &mut Vec<EntityId>,
+    workers: &mut Vec<EntityId>,
+    task_entities: &mut Vec<EntityId>,
     watch: &mut events::Watch,
     old: &World,
     entity: &Entity,
@@ -8167,6 +8311,12 @@ fn gather(
     }
     if entity.team().is_some() {
         insert_sorted(team_entities, entity.id);
+    }
+    if entity.worker().is_some() && entity.character().is_some() {
+        insert_sorted(workers, entity.id);
+    }
+    if entity.task().is_some() {
+        insert_sorted(task_entities, entity.id);
     }
     if entity.zone().is_some() {
         insert_sorted(&mut watch.zones, entity.id);

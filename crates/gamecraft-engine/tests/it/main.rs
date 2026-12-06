@@ -85,6 +85,7 @@ mod stance_cmds;
 mod steer;
 mod swim;
 mod take_over;
+mod task_cmds;
 mod teams;
 mod terrain_bake;
 mod terrain_cmds;

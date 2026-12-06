@@ -1456,7 +1456,7 @@ impl Mind<'_> {
     }
 
     /// An input that walks (or runs) towards `to`.
-    fn go(&self, to: [f64; 3], run: bool) -> Input {
+    pub(crate) fn go(&self, to: [f64; 3], run: bool) -> Input {
         match yaw_towards(self.me.position, to) {
             Some(yaw_deg) => Input {
                 forward: 1.0,
@@ -1469,7 +1469,7 @@ impl Mind<'_> {
         }
     }
 
-    fn stand(&self, yaw_deg: f64) -> Input {
+    pub(crate) fn stand(&self, yaw_deg: f64) -> Input {
         Input {
             yaw_deg,
             ..self.base()
@@ -1612,7 +1612,7 @@ impl Mind<'_> {
     /// was pushed off, still takes it as far as it leads (or holds it) and the goal is put in
     /// `wanted`: the engine plans again from where the character stands. The second of the
     /// pair is the link the input crosses, when it does.
-    fn head_for(
+    pub(crate) fn head_for(
         &self,
         to: [f64; 3],
         run: bool,
@@ -1762,7 +1762,7 @@ impl Mind<'_> {
     }
 
     /// A decision that stands still.
-    fn still(&self) -> Decision {
+    pub(crate) fn still(&self) -> Decision {
         Decision {
             input: self.stand(self.me.rotation_y_deg),
             wanted: None,
