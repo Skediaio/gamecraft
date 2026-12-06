@@ -349,8 +349,13 @@ the project's `ENGINE-WISHLIST.md`):
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
-  is images of the pack in tiles*). Open: markings by id, and terrain layers are colour plus
-  roughness, with no detail texture or ruts in lanes.
+  is images of the pack in tiles*). Done 2026-12-06: a terrain layer's `material` (images of
+  the pack as VisionCraft's detail of the layer, tiled in metres, faded out by `fade_m`:
+  `terrain.layers`, `asset.list`'s `used_by_layers`; `decisions.md`, *A terrain layer's material
+  is images of the pack as the layer's detail*) and a road's `ruts` (`{depth_m, width_m}`: two
+  wheel tracks sunk and darkened by the drape, rays following; `road.add`, `road.set`), with the
+  pictures `terrain-detail-*.png`. Open: markings by id, and the terrain's own texture maps (a
+  base map per layer at every distance, for a close third-person camera).
 - **Ambient occlusion** (SSAO or baked per-vertex): facade recesses, lane corners and the ground
   under cars and gates read flat.
 - ~~**Shared textures between model assets**~~: done 2026-11-25. `asset.import` moves a model's

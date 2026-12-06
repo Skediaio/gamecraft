@@ -6534,3 +6534,55 @@ the season and `query.raycast` reporting the leaves along its way. The model is 
   0 as a bare January and the rest as the peak (honest for winter, blind to a spring or an
   autumn share), or pick the month with the nearest share (which tints and blooms), or wait
   for flora to grow a plant at a share. No flora code is copied here.
+
+### 2026-12-06: A terrain layer's material is images of the pack as the layer's detail, and a road's ruts are data the drape sinks
+
+The roadmap's *Road and terrain surface detail* had left terrain layers a colour and a
+roughness, and lanes without ruts. Decisions:
+
+- **A layer's images are VisionCraft's terrain detail, through the adapter.** A layer gains
+  `material` `{base?, normal?, tile_m = 1, strength = 0.5, fade_m = 30}`. At the pinned rev
+  VisionCraft has a `TerrainDetail` per terrain layer (a colour map and a normal map, one tile
+  in metres, a strength and a fade distance), and its terrain shader fades it with
+  `strength x (1 - smoothstep(0.6 fade, fade, distance to the eye))`. So no shader was written
+  here (AGENTS.md rule 13): `gamecraft-render/src/terrain_surface.rs` decodes the two images
+  (averaged down to 512 px, repeated; sRGB for the colour, linear for the normal map) and
+  `set_terrain_layers` hands them over with the layers. Chosen over the layer's own texture
+  maps (VisionCraft's `TerrainLayer` has those too): they replace the layer's colour at every
+  distance, where the wish was a field that reads as grass at the eye's feet and is its flat
+  colour from afar, which is what a detail does. Nothing was blocked on VisionCraft.
+- **The image only modulates; the colour stays the layer's.** VisionCraft takes the map
+  relative to its own mean (the top mip), clamped to 0..4, so a bright image does not brighten
+  the layer (its lightest squares gain only what the picture's tone mapping leaves of them,
+  measured: the mean light of the checkered ground is the plain ground's to within a sixth)
+  and the weights, the heights and the hashes do not move. A layer without a
+  `material` is written without it and drawn as before, to the pixel (`terrain_detail`'s
+  pictures from 8, 24 and 160 m).
+- **The distances are said and tested.** Defaults: one tile a metre, strength a half, faded
+  out at 30 m, at full strength to 18 m. The picture test measures the luminance spread of one
+  ground from three heights: full at 8 m, half at 24 m (the middle of the fade), and at 160 m
+  the picture without a material, pixel for pixel; and from eye height every row farther than
+  30 m is the picture without one.
+- **The images are assets as a road material's are**: the same paths (inside a pack's
+  `assets/`, or a texture of the store), `asset.import`, `asset.credits`, the needs of an
+  export, the licence gate (an OFL image is refused outside fonts, as everywhere), and the
+  host hands them to the renderer. No entity uses them, so `asset.list` says which layers do
+  (`used_by_layers`), a missing one is listed with no entities, and the hand-over that walks
+  the entities changed since the last picture also looks at the terrain when its layers
+  changed (found by the test: an image named after a picture was never handed over).
+- **Ruts are data, sunk by the drape.** `Road.ruts` `{depth_m, width_m}`: two tracks a quarter
+  of the width in from each edge, where `wear` darkens too. `drape` cuts the road's polygons
+  along each track's edges, sinks their vertices to the depth at the centre of a track and
+  back to the lift at its edges, tilts the walls' normals, and the colour is darkened with the
+  depth (to 55 % at 10 cm). It is derived on every build and stored nowhere (rule 2), so no
+  texture is baked: a lane has no image, and a rut is geometry as much as shade. A road without
+  ruts keeps the mesh it always had (the digest test of `gamecraft-render`).
+- **A rut may not sink below the ground**: `depth_m` is at most `lift_m`. The surface lies
+  `lift_m` above the terrain and the terrain is drawn under it, so a deeper rut would show the
+  ground through its floor and a ray would hit the ground first (seen in the engine's test:
+  the ray answered `terrain`). The world refuses it, naming `road.ruts.depth_m` and `lift_m`;
+  a dirt lane with 8 cm ruts is lifted 10 cm.
+- **Rays follow the sunk surface.** `query.raycast` meets a rutted road where the surface is,
+  the deepest sinking of the roads that overlap there; a ray that points down by less than a
+  tenth is not followed into a groove (it would meet a wall, which the ray does not model).
+

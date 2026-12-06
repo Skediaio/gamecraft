@@ -7213,7 +7213,6 @@ impl WorldRenderer {
                 &layers,
                 &mut self.layer_details,
                 &self.asset_files,
-                &mut problems,
             ) {
                 Ok(()) => {
                     self.layers = layers.clone();
@@ -7222,6 +7221,19 @@ impl WorldRenderer {
                 Err(e) => problems.push(format!(
                     "The terrain's painted layers could not be set up: {e}."
                 )),
+            }
+        }
+        // A layer whose images could not be read is drawn in its flat colour: said by every
+        // build, as a road's missing image is, until its file is handed over.
+        for l in &layers {
+            let Some(material) = &l.material else {
+                continue;
+            };
+            if let Some(Err(failed)) = self.layer_details.get(&terrain_surface::images(material)) {
+                problems.push(format!(
+                    "The terrain layer `{}` is drawn in its flat colour: {}.",
+                    l.name, failed.why
+                ));
             }
         }
         let ground_color = match layers.first() {
@@ -7512,22 +7524,21 @@ fn vc_layer(l: &TerrainLayer, detail: Option<vc::TerrainDetail>) -> vc::TerrainL
 /// Hands the terrain's painted layers to the renderer (`layers` empty: the built-in grass,
 /// earth and rock), each with the images of its `material` as VisionCraft's detail of the
 /// layer. The images of a layer's material that are not on the GPU yet are read from `files`
-/// and uploaded; one that cannot be is a problem line and the layer is drawn in its flat
-/// colour. A layer whose images are not wanted any longer is freed. The error is VisionCraft's
-/// own, when it refuses the layers.
+/// and uploaded; one that cannot be is remembered ([`layer_detail`]) and the layer is drawn in
+/// its flat colour. A layer whose images are not wanted any longer is freed. The error is
+/// VisionCraft's own, when it refuses the layers.
 fn set_terrain_layers(
     r: &mut vc::Renderer,
     layers: &[TerrainLayer],
     details: &mut LayerDetails,
     files: &BTreeMap<String, Vec<u8>>,
-    problems: &mut Vec<String>,
 ) -> Result<(), String> {
     let set: Vec<vc::TerrainLayer> = if layers.is_empty() {
         default_layers().to_vec()
     } else {
         layers
             .iter()
-            .map(|l| vc_layer(l, layer_detail(r, l, details, files, problems)))
+            .map(|l| vc_layer(l, layer_detail(r, l, details, files)))
             .collect()
     };
     r.set_terrain_layers(&set)?;
@@ -7550,15 +7561,13 @@ fn set_terrain_layers(
 }
 
 /// The images of the layer's `material` as the renderer shows them: `None` for a layer
-/// without one. The images are uploaded when they are not on the GPU yet; a layer whose
-/// images could not be read is drawn in its flat colour, with a problem line that says why
-/// (once per build, for each layer that names them).
+/// without one, and for one whose images could not be read (kept in `details` as the error,
+/// for the caller to say on every build until its file arrives).
 fn layer_detail(
     r: &mut vc::Renderer,
     l: &TerrainLayer,
     details: &mut LayerDetails,
     files: &BTreeMap<String, Vec<u8>>,
-    problems: &mut Vec<String>,
 ) -> Option<vc::TerrainDetail> {
     let material = l.material.as_ref()?;
     let key = terrain_surface::images(material);
@@ -7568,14 +7577,7 @@ fn layer_detail(
     }
     match details.get(&key) {
         Some(Ok(resident)) => Some(resident.detail(material)),
-        Some(Err(failed)) => {
-            problems.push(format!(
-                "The terrain layer `{}` is drawn in its flat colour: {}.",
-                l.name, failed.why
-            ));
-            None
-        }
-        None => None,
+        _ => None,
     }
 }
 
