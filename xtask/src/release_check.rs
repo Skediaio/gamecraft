@@ -242,12 +242,17 @@ impl fmt::Display for VisioncraftPin {
 pub struct Manifest {
     /// `[workspace.package] version`.
     pub version: String,
-    /// The pin of `visioncraft-render` and `visioncraft-flora`, which must agree.
+    /// The pin of the VisionCraft crates (`visioncraft-render`, `visioncraft-flora` and
+    /// `visioncraft-core`), which must agree.
     pub visioncraft: VisioncraftPin,
 }
 
 /// The crates that pin VisionCraft, which must pin the same revision (AGENTS.md rule 13).
-const VISIONCRAFT: [&str; 2] = ["visioncraft-render", "visioncraft-flora"];
+const VISIONCRAFT: [&str; 3] = [
+    "visioncraft-render",
+    "visioncraft-flora",
+    "visioncraft-core",
+];
 
 /// The string after `key = "..."` at the start of `text`, or `None`.
 fn value(text: &str, key: &str) -> Option<String> {
@@ -303,14 +308,17 @@ pub fn manifest(text: &str) -> Result<Manifest, String> {
         format!("`[workspace.package] version` in Cargo.toml is not a release version: {e}")
     })?;
     let mut pins = pins.into_iter().zip(VISIONCRAFT);
-    let (render, name) = pins.next().unwrap_or((None, ""));
-    let render = render.ok_or_else(|| missing_pin(name))?;
-    let (flora, name) = pins.next().unwrap_or((None, ""));
-    let flora = flora.ok_or_else(|| missing_pin(name))?;
-    if render != flora {
-        return Err(format!(
-            "`visioncraft-render` and `visioncraft-flora` in `[workspace.dependencies]` of Cargo.toml pin different revisions: {render}; and {flora}. One rev for both (AGENTS.md rule 13)."
-        ));
+    let (first, first_name) = pins.next().unwrap_or((None, ""));
+    let render = first.ok_or_else(|| missing_pin(first_name))?;
+    for (pin, name) in pins {
+        let pin = pin.ok_or_else(|| missing_pin(name))?;
+        if pin != render {
+            return Err(format!(
+                "`{first_name}` and `{name}` in `[workspace.dependencies]` of Cargo.toml pin \
+                 different revisions: {render}; and {pin}. One rev for every VisionCraft crate \
+                 (AGENTS.md rule 13)."
+            ));
+        }
     }
     Ok(Manifest {
         version,
@@ -782,6 +790,7 @@ edition = "2024"
 gamecraft-math = { path = "crates/gamecraft-math" }
 visioncraft-render = { git = "https://github.com/Skediaio/visioncraft", rev = "cf8993a3c167b3aaffbe0ad3ae2f68e8e9eaac55" }
 visioncraft-flora = { git = "https://github.com/Skediaio/visioncraft", rev = "cf8993a3c167b3aaffbe0ad3ae2f68e8e9eaac55" }
+visioncraft-core = { git = "https://github.com/Skediaio/visioncraft", rev = "cf8993a3c167b3aaffbe0ad3ae2f68e8e9eaac55" }
 "#;
 
     /// Ten commits as a release range holds them, newest first.
@@ -961,13 +970,15 @@ visioncraft-flora = { git = "https://github.com/Skediaio/visioncraft", rev = "cf
             (
                 "[workspace.package]\nversion = \"0.1.0\"\n[workspace.dependencies]\n\
                  visioncraft-render = { git = \"https://example.com/v\", branch = \"main\" }\n\
-                 visioncraft-flora = { git = \"https://example.com/v\", branch = \"main\" }\n",
+                 visioncraft-flora = { git = \"https://example.com/v\", branch = \"main\" }\n\
+                 visioncraft-core = { git = \"https://example.com/v\", branch = \"main\" }\n",
                 "pins neither",
             ),
             (
                 "[workspace.package]\nversion = \"0.1.0\"\n[workspace.dependencies]\n\
                  visioncraft-render = { git = \"https://example.com/v\", rev = \"aaaa\" }\n\
-                 visioncraft-flora = { git = \"https://example.com/v\", rev = \"bbbb\" }\n",
+                 visioncraft-flora = { git = \"https://example.com/v\", rev = \"bbbb\" }\n\
+                 visioncraft-core = { git = \"https://example.com/v\", rev = \"cccc\" }\n",
                 "pin different",
             ),
         ] {

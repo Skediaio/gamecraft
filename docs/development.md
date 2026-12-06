@@ -201,16 +201,20 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 ## The VisionCraft dependency
 
-`visioncraft-render` and `visioncraft-flora` are git dependencies pinned to one release tag of
-VisionCraft in the root `Cargo.toml` (`tag = "v0.2.4"`; until 2026-11-29 a commit, `rev`). Only
-the crates named in rule 13 of `AGENTS.md` depend on them, and `cargo xtask layers` checks that.
+`visioncraft-render`, `visioncraft-flora` and `visioncraft-core` are git dependencies pinned to one
+revision of VisionCraft in the root `Cargo.toml`: a release tag (`tag = "v0.2.6"`) when the last
+release has what GameCraft uses, else the commit VisionCraft's `main` is about to have, by `rev`
+(since 2026-12-06, for the particles of the effects: `c8d1780d`, merged on VisionCraft's side, no
+tag yet; move back to a tag with the release that has it). Only the crates named in rule 13 of
+`AGENTS.md` depend on them, `cargo xtask layers` checks that, and `cargo xtask release-check`
+refuses three entries that do not pin the same revision.
 
 ### Updating VisionCraft
 
-1. Change the `tag` of both entries in the root `Cargo.toml` to the new release tag, and run
-   `cargo update -p visioncraft-render -p visioncraft-flora`. `Cargo.lock` then names the commit
-   the tag points at, so a `--locked` build stays on it even if the tag were moved; list what
-   else the lock changed, if anything.
+1. Change the `tag` (or `rev`) of the three entries in the root `Cargo.toml` together, and run
+   `cargo update -p visioncraft-render -p visioncraft-flora -p visioncraft-core`. `Cargo.lock`
+   then names the commit, so a `--locked` build stays on it even if the tag were moved; list
+   what else the lock changed, if anything.
 2. Run `cargo xtask ci`. What breaks is in `gamecraft-render` or in the engine's `plants`
    module, by construction.
 3. Render the worked example of `docs/agent.md` and look at the picture: a renderer change can
@@ -239,6 +243,7 @@ touching the manifest. Put this in `.cargo/config.local.toml` (ignored by git):
 [patch."https://github.com/Skediaio/visioncraft"]
 visioncraft-render = { path = "../visioncraft/crates/visioncraft-render" }
 visioncraft-flora = { path = "../visioncraft/crates/visioncraft-flora" }
+visioncraft-core = { path = "../visioncraft/crates/visioncraft-core" }
 ```
 
 and pass it to the commands that should use it:

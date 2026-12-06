@@ -3163,6 +3163,19 @@ impl Game {
             .map_or(0.0, |sim| sim.time_s() + self.step.alpha() * DT)
     }
 
+    /// The runs of the effects for a frame and the clock to step them to: while the world
+    /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]); a document
+    /// that is not played shows its standing emitters warm at time 0 (a steady plume in the
+    /// editor, the same in every frame).
+    pub fn particle_runs(&self) -> (Vec<gamecraft_engine::effects::EffectRun>, f64) {
+        if self.session().is_playing() {
+            (self.session().effect_runs(), self.time_s())
+        } else {
+            let world = self.session().current_world();
+            (gamecraft_engine::effects::document_effects(world, 0.0), 0.0)
+        }
+    }
+
     /// The window's title: the bundled game's name ([`Game::titled`]), else GameCraft's and
     /// the world's, then the state, the game master's mode while it is on, and the newest
     /// message of its player.

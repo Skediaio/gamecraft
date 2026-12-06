@@ -348,6 +348,22 @@ impl Environment {
             && self.time_scale.to_bits() == other.time_scale.to_bits()
     }
 
+    /// The air's velocity for what the wind moves at its reference height (the particles of
+    /// an effect, a plume of smoke): it comes from `wind_direction_deg` (clockwise from
+    /// north) at `wind_speed_mps`, so it blows towards the opposite bearing: east `-sin b`,
+    /// south `+cos b` (world z is south), nothing vertical. Numbers that are not finite give
+    /// still air.
+    pub fn wind_vector(&self) -> [f64; 3] {
+        let (sin, cos) = deg_to_rad(self.wind_direction_deg).psin_cos();
+        let u = self.wind_speed_mps;
+        let w = [-sin * u, 0.0, cos * u];
+        if w.iter().all(|c| c.is_finite()) {
+            w
+        } else {
+            [0.0; 3]
+        }
+    }
+
     /// Checks every field: finite numbers within the ranges of [`crate::limits`].
     pub(crate) fn validate(&self) -> Result<(), WorldError> {
         let ctx = Ctx::WORLD;

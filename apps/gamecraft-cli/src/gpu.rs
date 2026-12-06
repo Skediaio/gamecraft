@@ -372,6 +372,14 @@ impl Pictures for GpuPictures {
                 })
                 .collect(),
         });
+        // The particles of the effects on the clock of the picture, in the wind of the world:
+        // the same runs at the same tick give the same particles, so two pictures of one tick
+        // are the same picture.
+        gpu.renderer.set_particles(
+            &request.effects,
+            request.time_s,
+            request.wind.map(|c| c as f32),
+        );
         // Through that character's eyes its weapon is held to the eye: aimed when its input
         // says so, and the view narrowed with it.
         let held = request.hidden.map(|_| {

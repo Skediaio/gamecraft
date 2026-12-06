@@ -397,6 +397,28 @@ fn only_what_is_set_is_written_and_it_reads_back() {
 }
 
 #[test]
+fn the_wind_the_particles_follow_blows_from_where_it_comes() {
+    let mut env = crate::Environment {
+        wind_speed_mps: 2.0,
+        wind_direction_deg: 0.0,
+        ..crate::Environment::default()
+    };
+    assert_eq!(
+        env.wind_vector(),
+        [0.0, 0.0, 2.0],
+        "from the north: it blows south"
+    );
+    env.wind_direction_deg = 90.0;
+    let w = env.wind_vector();
+    assert!(
+        (w[0] + 2.0).abs() < 1e-12 && w[2].abs() < 1e-12,
+        "{w:?}: from the east, west"
+    );
+    env.wind_speed_mps = f64::NAN;
+    assert_eq!(env.wind_vector(), [0.0; 3]);
+}
+
+#[test]
 fn an_effect_is_one_component_of_its_entity() {
     let mut world = World::new("w", 3);
     let id = world

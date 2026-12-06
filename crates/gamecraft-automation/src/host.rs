@@ -379,6 +379,16 @@ pub struct RenderRequest {
     /// at (`ImpactMark::age_s`). A renderer applies them as
     /// `gamecraft_render::Effects::marks`. Empty when nothing plays or nothing was hit.
     pub marks: Vec<gamecraft_engine::ImpactMark>,
+    /// The runs of the effects, for the particles a renderer draws with them
+    /// ([`gamecraft_render::WorldRenderer::set_particles`] at `time_s` with `wind`): the
+    /// runs the engine lists while the world plays ([`gamecraft_engine::Session::effect_runs`]),
+    /// else the standing emitters of the document, warm on `time_s`
+    /// ([`gamecraft_engine::effects::document_effects`]), so a picture of a document shows a
+    /// steady camp fire. Empty when the world has no effect.
+    pub effects: Vec<gamecraft_engine::effects::EffectRun>,
+    /// The air's velocity, metres per second ([`gamecraft_world::Environment::wind_vector`]),
+    /// for the particles of `effects`.
+    pub wind: [f64; 3],
     pub tick: u64,
     /// `view.render`'s `hud`: what the HUD shows over the picture (the profile and what each
     /// widget shows, worked out by the engine, [`gamecraft_engine::Session::hud_shown`]); `None`

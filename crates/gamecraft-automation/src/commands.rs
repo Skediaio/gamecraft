@@ -968,6 +968,8 @@ impl Host {
                 .unwrap_or_default(),
             tracers: Vec::new(),
             marks: Vec::new(),
+            effects: Vec::new(),
+            wind: [0.0; 3],
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
             hud: None,
             debug_shapes: self.session.debug_shapes(),
@@ -1484,6 +1486,16 @@ impl Host {
                 .live()
                 .map(|_| self.session.impact_marks().marks().cloned().collect())
                 .unwrap_or_default(),
+            // The particles of the effects: the runs playing on the simulation's clock, or a
+            // document's standing emitters warm at the clock of the picture.
+            effects: match self.session.live() {
+                Some(_) => self.session.effect_runs(),
+                None => gamecraft_engine::effects::document_effects(
+                    self.session.current_world(),
+                    time_s,
+                ),
+            },
+            wind: self.session.current_world().environment.wind_vector(),
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
             hud,
             debug_shapes: self.session.debug_shapes(),
