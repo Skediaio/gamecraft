@@ -23,8 +23,10 @@
 //!   a closed throttle holds still, to the bit), and never gives it more than keeps it under the
 //!   limiter.
 //! - **The gearbox** is one ratio at a time, with the final drive: -1 is reverse, 0 neutral, 1
-//!   and up the forward gears. A shift opens the clutch for the shift time and changes the gear
-//!   at half of it. An automatic shifts up where its up-shift point lies, further along the more
+//!   and up the forward gears. A shift opens the clutch for the shift time, cuts the throttle
+//!   and changes the gear at half of it, and is rev-matched: over its second half the engine
+//!   is brought to the new gear's input speed, so the clutch meets the wheels in step, not at
+//!   its capacity. An automatic shifts up where its up-shift point lies, further along the more
 //!   the throttle is open, and down under its down-shift point once the lower gear keeps the
 //!   engine under the limiter; a throttle asking the other way takes it to reverse or to first
 //!   under [`REVERSE_MPS`]. A manual takes `gear_up` and `gear_down`, on the press.
@@ -56,9 +58,11 @@ const RAD_S_PER_RPM: f64 = core::f64::consts::TAU / 60.0;
 /// launch on and low enough for the engine to rev against.
 pub const LAUNCH_ENGAGEMENT_MIN: f64 = 0.3;
 
-/// Where an automatic shifts up at a closed throttle, as a share of its up-shift point: the
-/// throttle open, it holds the gear up to the point itself.
-pub const SHIFT_UP_CLOSED_THROTTLE_SHARE: f64 = 0.55;
+/// Where an automatic shifts at a closed throttle, as a share of its shift points: the
+/// throttle open, it holds the gear up to the up-shift point itself and down to the
+/// down-shift point. Both move together, so a gear it has just shifted down into is never
+/// past its up-shift point: no shifting to and fro.
+pub const SHIFT_POINT_CLOSED_THROTTLE_SHARE: f64 = 0.55;
 
 /// The share of the limiter an automatic stays under in the lower gear before it shifts down.
 pub const DOWNSHIFT_LIMITER_HEADROOM: f64 = 0.98;
@@ -629,6 +633,16 @@ impl DrivetrainModel {
             if state.shift_left == ticks / 2 {
                 state.gear = state.shift_to;
             }
+            // Rev-matched: over the second half of the shift, once the gear is in, the
+            // engine is brought to the new gear's input speed and keeps to it, as a box
+            // with a blipping throttle would have it, so the clutch meets the wheels in
+            // step instead of at its full capacity. It never goes under its idle.
+            if state.shift_left <= ticks / 2 {
+                let into = (self.gearbox.ratio(state.gear) * case_rad_s).abs();
+                if into.is_finite() && into > 0.0 {
+                    state.engine_rad_s = into.max(self.engine.idle_rad_s);
+                }
+            }
         }
         // The gear a shift goes to: the one under way counts down, and the gear changes at
         // half of its time; a free gearbox takes the automatic's choice or a button.
@@ -641,14 +655,15 @@ impl DrivetrainModel {
             let in_forward = usize::try_from(gear).unwrap_or(0);
             if self.gearbox.automatic {
                 let open = drive.throttle.abs().clamp(0.0, 1.0);
-                let up_at = self.gearbox.shift_up_rad_s
-                    * (SHIFT_UP_CLOSED_THROTTLE_SHARE
-                        + (1.0 - SHIFT_UP_CLOSED_THROTTLE_SHARE) * open);
+                let along = SHIFT_POINT_CLOSED_THROTTLE_SHARE
+                    + (1.0 - SHIFT_POINT_CLOSED_THROTTLE_SHARE) * open;
+                let up_at = self.gearbox.shift_up_rad_s * along;
+                let down_at = self.gearbox.shift_down_rad_s * along;
                 let lower = self.gearbox.ratio(gear.saturating_sub(1));
                 if gear >= 1 && in_forward < forward && w_in >= up_at {
                     to = Some(gear.saturating_add(1));
                 } else if gear > 1
-                    && w_in <= self.gearbox.shift_down_rad_s
+                    && w_in <= down_at
                     && lower > 0.0
                     && rho > 0.0
                     && w_in * lower / rho <= DOWNSHIFT_LIMITER_HEADROOM * self.engine.limiter_rad_s
@@ -683,10 +698,16 @@ impl DrivetrainModel {
         } else {
             0.0
         };
-        let share = match gear {
-            0 => throttle.abs(),
-            g if g < 0 => (-throttle).max(0.0),
-            _ => throttle.max(0.0),
+        // During a shift the throttle is cut, as an automatic's is: the engine falls towards
+        // the idle instead of flaring while the clutch is open.
+        let share = if shifting {
+            0.0
+        } else {
+            match gear {
+                0 => throttle.abs(),
+                g if g < 0 => (-throttle).max(0.0),
+                _ => throttle.max(0.0),
+            }
         };
         let pedal = if drive.clutch.is_finite() {
             drive.clutch.clamp(0.0, 1.0)
@@ -729,7 +750,9 @@ impl DrivetrainModel {
         }
         let t_e = self.engine.torque(state.engine_rad_s, held.share);
         // Each driven wheel: its inertia with its tyre's slip damping taken at the end of
-        // the substep, and what its tyre holds back.
+        // the substep, and what holds it back: its tyre, and its brake against the way it
+        // turns. The brake counts here too: a braked wheel in gear slows the engine with it,
+        // and the flywheel being spun down pushes the wheels forward, it does not drag them.
         let count = self.driven.len();
         let mut eff: Vec<f64> = Vec::with_capacity(count);
         let mut hold: Vec<f64> = Vec::with_capacity(count);
@@ -750,7 +773,7 @@ impl DrivetrainModel {
                 return Err(DynamicsError::NotFinite);
             }
             eff.push(effective);
-            hold.push(load.arm_m * load.force_n);
+            hold.push(load.arm_m * load.force_n + load.brake_torque_nm * load.spin_rad_s.signum());
         }
         // The place of a wheel among the driven.
         let at = |wheel: usize| self.driven.iter().position(|w| *w == wheel);
@@ -1108,4 +1131,1243 @@ pub struct DrivetrainTick {
     /// Each wheel's drive torque, newton-metres, the mean over the tick; 0 for a wheel the
     /// drivetrain does not drive.
     pub drive_torque_nm: Vec<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_world::{
+        Axle, Clutch, DifferentialKind, Drivetrain, Engine, Gearbox, GearboxMode, TorquePoint,
+    };
+
+    const DT: f64 = 1.0 / 60.0;
+    const H: f64 = 1.0 / 240.0;
+    /// The default engine's idle and limiter, radians per second.
+    const IDLE: f64 = 800.0 * RAD_S_PER_RPM;
+    const LIMITER: f64 = 6500.0 * RAD_S_PER_RPM;
+    /// A wheel with its tyre: the default car's rear wheel.
+    const WHEEL: WheelLoad = WheelLoad {
+        inertia_kg_m2: 3.43,
+        arm_m: 0.33,
+        spin_rad_s: 0.0,
+        force_n: 0.0,
+        brake_torque_nm: 0.0,
+        spin_damping: 0.0,
+    };
+
+    fn rear() -> Axle {
+        axle(vec![2, 3], Differential::default())
+    }
+
+    fn axle(wheels: Vec<usize>, differential: Differential) -> Axle {
+        Axle {
+            wheels,
+            differential,
+        }
+    }
+
+    /// A drivetrain over the default car's four wheels, the rear two on `axle`.
+    fn resolve(given: Drivetrain, axle: Axle) -> Result<DrivetrainModel, ModelError> {
+        DrivetrainModel::resolve(
+            &DrivetrainSpec {
+                given,
+                axles: vec![axle],
+            },
+            4,
+        )
+    }
+
+    fn default_model() -> DrivetrainModel {
+        resolve(Drivetrain::default(), rear()).expect("the default drivetrain resolves")
+    }
+
+    #[test]
+    fn the_engine_gives_its_curve_by_its_speed_and_the_throttle() {
+        let model = default_model();
+        let engine = &model.engine;
+        assert_eq!(engine.idle_rad_s, IDLE);
+        assert_eq!(engine.limiter_rad_s, LIMITER);
+        assert_eq!(engine.inertia_kg_m2, ENGINE_INERTIA_DEFAULT_KG_M2);
+        assert_eq!(engine.braking_nm, ENGINE_BRAKING_DEFAULT_NM);
+
+        let at = |rpm: f64| engine.torque_at(rpm * RAD_S_PER_RPM);
+        assert_eq!(at(800.0), 105.0);
+        assert_eq!(at(0.0), 105.0, "flat before the first point");
+        assert!(
+            (at(2500.0) - 127.5).abs() < 1e-12,
+            "halfway between two points"
+        );
+        assert_eq!(at(3000.0), 130.0);
+        assert_eq!(at(6500.0), 92.0);
+        assert_eq!(at(9000.0), 92.0, "flat past the last point");
+        assert_eq!(engine.torque_at(f64::NAN), 0.0);
+        assert_eq!(
+            engine.torque_at(f64::INFINITY),
+            0.0,
+            "a speed that is not a number gives nothing"
+        );
+
+        let full = |rpm: f64| engine.torque(rpm * RAD_S_PER_RPM, 1.0);
+        let shut = |rpm: f64| engine.torque(rpm * RAD_S_PER_RPM, 0.0);
+        assert_eq!(
+            full(800.0),
+            105.0,
+            "the throttle's share of the curve at the idle"
+        );
+        assert!((full(3000.0) - 130.0).abs() < 1e-12);
+        assert!((full(3650.0) - 128.7).abs() < 1e-9, "{}", full(3650.0));
+        assert_eq!(shut(800.0), 0.0, "no engine braking at the idle");
+        assert!(
+            (shut(3650.0) + 20.0).abs() < 1e-9,
+            "halfway to the limiter, half the braking: {}",
+            shut(3650.0)
+        );
+        assert!(
+            (shut(6000.0) + 40.0 * 5200.0 / 5700.0).abs() < 1e-9,
+            "past half way, more of it"
+        );
+        assert!(
+            (full(6500.0) + 40.0).abs() < 1e-9,
+            "at the limiter the fuel is cut"
+        );
+        assert!((full(8000.0) + 40.0).abs() < 1e-9, "and past it");
+        // Under the idle the holder brings the curve back over a quarter of the way down,
+        // whatever the throttle.
+        assert!((shut(720.0) - 0.4 * 105.0).abs() < 1e-9, "{}", shut(720.0));
+        assert!(
+            (shut(600.0) - 105.0).abs() < 1e-12,
+            "a quarter under: all of it"
+        );
+        assert!((shut(0.0) - 105.0).abs() < 1e-12);
+        assert!(
+            (full(720.0) - 1.4 * 105.0).abs() < 1e-12,
+            "holder and throttle add to the curve"
+        );
+        assert_eq!(
+            engine.torque(IDLE, 2.0),
+            engine.torque(IDLE, 1.0),
+            "the share is clamped"
+        );
+        assert_eq!(engine.torque(IDLE, -1.0), engine.torque(IDLE, 0.0));
+    }
+
+    #[test]
+    fn the_fence_names_what_it_refuses() {
+        fn refuses(given: Drivetrain, axle: Axle, needles: &[&str]) {
+            let error = resolve(given, axle)
+                .expect_err("the drivetrain is refused")
+                .message()
+                .to_owned();
+            for needle in needles {
+                assert!(error.contains(needle), "{error}: it does not name {needle}");
+            }
+        }
+        let point = |rpm: f64, torque_nm: f64| TorquePoint { rpm, torque_nm };
+        let differential = |kind: DifferentialKind, bias_ratio: Option<f64>| {
+            axle(
+                vec![2, 3],
+                Differential {
+                    kind,
+                    bias_ratio,
+                    ..Differential::default()
+                },
+            )
+        };
+        let engine = |engine: Engine| Drivetrain {
+            engine,
+            ..Drivetrain::default()
+        };
+        refuses(
+            engine(Engine {
+                torque_curve: vec![point(2000.0, 100.0), point(1000.0, 100.0)],
+                ..Engine::default()
+            }),
+            rear(),
+            &["drivetrain.engine.torque_curve", "rise"],
+        );
+        refuses(
+            engine(Engine {
+                torque_curve: vec![point(1000.0, -1.0)],
+                ..Engine::default()
+            }),
+            rear(),
+            &["torque_curve", "0 or more"],
+        );
+        refuses(
+            engine(Engine {
+                torque_curve: vec![point(f64::NAN, 1.0)],
+                ..Engine::default()
+            }),
+            rear(),
+            &["torque_curve", "finite"],
+        );
+        refuses(
+            engine(Engine {
+                torque_curve: vec![],
+                ..Engine::default()
+            }),
+            rear(),
+            &["torque_curve", "points"],
+        );
+        refuses(
+            engine(Engine {
+                idle_rpm: Some(500.0),
+                ..Engine::default()
+            }),
+            rear(),
+            &["drivetrain.engine.idle_rpm"],
+        );
+        refuses(
+            engine(Engine {
+                idle_rpm: Some(f64::NAN),
+                ..Engine::default()
+            }),
+            rear(),
+            &["drivetrain.engine.idle_rpm"],
+        );
+        refuses(
+            engine(Engine {
+                limiter_rpm: Some(700.0),
+                ..Engine::default()
+            }),
+            rear(),
+            &["drivetrain.engine.limiter_rpm"],
+        );
+        refuses(
+            engine(Engine {
+                limiter_rpm: Some(ENGINE_RPM_MAX * 2.0),
+                ..Engine::default()
+            }),
+            rear(),
+            &["drivetrain.engine.limiter_rpm"],
+        );
+        refuses(
+            engine(Engine {
+                inertia_kg_m2: Some(0.001),
+                ..Engine::default()
+            }),
+            rear(),
+            &["drivetrain.engine.inertia_kg_m2"],
+        );
+        refuses(
+            engine(Engine {
+                braking_nm: Some(-1.0),
+                ..Engine::default()
+            }),
+            rear(),
+            &["drivetrain.engine.braking_nm"],
+        );
+        let gearbox = |gearbox: Gearbox| Drivetrain {
+            gearbox,
+            ..Drivetrain::default()
+        };
+        refuses(
+            Drivetrain {
+                clutch: Clutch {
+                    torque_nm: Some(0.0),
+                },
+                ..Drivetrain::default()
+            },
+            rear(),
+            &["drivetrain.clutch.torque_nm"],
+        );
+        refuses(
+            Drivetrain {
+                clutch: Clutch {
+                    torque_nm: Some(f64::NAN),
+                },
+                ..Drivetrain::default()
+            },
+            rear(),
+            &["drivetrain.clutch.torque_nm"],
+        );
+        refuses(
+            gearbox(Gearbox {
+                final_drive: Some(-1.0),
+                ..Gearbox::default()
+            }),
+            rear(),
+            &["drivetrain.gearbox"],
+        );
+        refuses(
+            gearbox(Gearbox {
+                reverse: Some(0.0),
+                ..Gearbox::default()
+            }),
+            rear(),
+            &["drivetrain.gearbox"],
+        );
+        refuses(
+            gearbox(Gearbox {
+                ratios: vec![0.0],
+                reverse: Some(3.5),
+                ..Gearbox::default()
+            }),
+            rear(),
+            &["drivetrain.gearbox.ratios"],
+        );
+        refuses(
+            gearbox(Gearbox {
+                ratios: vec![f64::INFINITY],
+                ..Gearbox::default()
+            }),
+            rear(),
+            &["drivetrain.gearbox"],
+        );
+        refuses(
+            gearbox(Gearbox {
+                shift_time_s: Some(0.0),
+                ..Gearbox::default()
+            }),
+            rear(),
+            &["drivetrain.gearbox.shift_time_s"],
+        );
+        refuses(
+            gearbox(Gearbox {
+                shift_up_rpm: Some(1000.0),
+                ..Gearbox::default()
+            }),
+            rear(),
+            &["drivetrain.gearbox", "up-shift point"],
+        );
+        refuses(
+            gearbox(Gearbox {
+                shift_down_rpm: Some(f64::NAN),
+                ..Gearbox::default()
+            }),
+            rear(),
+            &["drivetrain.gearbox", "up-shift point"],
+        );
+        refuses(
+            Drivetrain::default(),
+            differential(DifferentialKind::LimitedSlip, Some(0.5)),
+            &["drivetrain", "bias ratio"],
+        );
+        refuses(
+            Drivetrain::default(),
+            axle(vec![4], Differential::default()),
+            &["drivetrain.axles name wheel 4", "has 4"],
+        );
+        refuses(
+            Drivetrain::default(),
+            axle(vec![usize::MAX, 3], Differential::default()),
+            &["drivetrain.axles name wheel"],
+        );
+        let twice = DrivetrainSpec {
+            given: Drivetrain::default(),
+            axles: vec![
+                rear(),
+                Axle {
+                    wheels: vec![3],
+                    ..axle(vec![], Differential::default())
+                },
+            ],
+        };
+        let error = DrivetrainModel::resolve(&twice, 4)
+            .expect_err("a wheel on two axles is refused")
+            .message()
+            .to_owned();
+        assert!(error.contains("wheel 3 is on two axles"), "{error}");
+        let none = DrivetrainSpec {
+            given: Drivetrain::default(),
+            axles: vec![],
+        };
+        let error = DrivetrainModel::resolve(&none, 4)
+            .expect_err("a drivetrain without an axle is refused")
+            .message()
+            .to_owned();
+        assert!(error.contains("at least one driven wheel"), "{error}");
+    }
+
+    #[test]
+    fn the_stability_fence_names_the_inertia_and_the_least_that_would_do() {
+        let model = default_model();
+        assert!(model.check(H).is_ok());
+        assert!(
+            model.check(DT).is_ok(),
+            "the engine's slope over the default inertia is sound at 60 Hz"
+        );
+        assert!(model.check(1.0 / 20.0).is_err());
+        assert!(model.check(0.0).is_ok(), "no time, nothing to check");
+        assert!(model.check(f64::NAN).is_ok());
+        assert!(model.check(-1.0).is_ok());
+        let light = resolve(
+            Drivetrain {
+                engine: Engine {
+                    inertia_kg_m2: Some(0.05),
+                    ..Engine::default()
+                },
+                ..Drivetrain::default()
+            },
+            rear(),
+        )
+        .expect("0.05 kg m2 is within the range");
+        assert!(light.check(H).is_ok(), "sound at four substeps");
+        let error = light
+            .check(DT)
+            .expect_err("it would ring at 60 Hz in one substep");
+        let ModelError::Unstable { field, message } = error else {
+            panic!("the error is not Unstable");
+        };
+        assert_eq!(field, "drivetrain.engine.inertia_kg_m2");
+        assert!(message.contains("wheel_substeps"), "{message}");
+        assert!(message.contains("at least 0.09 kg m2"), "{message}");
+    }
+
+    #[test]
+    fn the_gearbox_has_its_ratios_and_the_automatic_shifts_at_its_points() {
+        let model = default_model();
+        assert_eq!(model.forward_gears(), 5);
+        assert!(model.is_automatic());
+        assert_eq!(model.driven(), [2, 3]);
+        let final_drive = 3.9;
+        assert!(
+            (model.ratio(-1) + 3.5 * final_drive).abs() < 1e-12,
+            "reverse is the first gear's, negative"
+        );
+        assert!((model.ratio(1) - 3.5 * final_drive).abs() < 1e-12);
+        assert!((model.ratio(5) - 0.8 * final_drive).abs() < 1e-12);
+        assert_eq!(model.ratio(0), 0.0, "neutral");
+        assert_eq!(model.ratio(6), 0.0, "past the last gear");
+        assert_eq!(
+            model.ratio(-2),
+            model.ratio(-1),
+            "any reverse gear is the one"
+        );
+
+        let mut state = model.new_state();
+        assert_eq!(state.gear, 1, "an automatic starts in first");
+        assert_eq!(state.engine_rad_s, IDLE, "at its idle");
+        assert!(state.locks.is_empty(), "nothing is lockable in the default");
+        assert_eq!(
+            model.locked_now(&state),
+            [false],
+            "the open axle is not locked"
+        );
+
+        // Wide open: the up-shift lies at the point itself, 5645 rpm at the input.
+        let wot = Drive {
+            throttle: 1.0,
+            ..Drive::COAST
+        };
+        let case = |rpm: f64| rpm * RAD_S_PER_RPM / model.ratio(1);
+        let held = model.before_tick(&mut state, &wot, case(5600.0), 30.0, DT);
+        assert_eq!(
+            held,
+            Held {
+                engagement: 1.0,
+                share: 1.0
+            }
+        );
+        assert_eq!((state.shift_left, state.gear), (0, 1));
+        model.before_tick(&mut state, &wot, case(5700.0), 30.0, DT);
+        assert_eq!(
+            (state.shift_left, state.shift_to, state.gear),
+            (15, 2, 1),
+            "the shift takes 0.25 s and the gear changes at half of it"
+        );
+        for _ in 0..7 {
+            let held = model.before_tick(&mut state, &wot, case(5700.0), 30.0, DT);
+            assert_eq!(
+                held,
+                Held {
+                    engagement: 0.0,
+                    share: 0.0
+                },
+                "the clutch is open and the throttle cut during a shift"
+            );
+            assert_eq!(state.gear, 1);
+        }
+        assert_eq!(state.shift_left, 8);
+        model.before_tick(&mut state, &wot, case(5700.0), 30.0, DT);
+        assert_eq!(state.gear, 2, "changed at half of the shift");
+        assert_eq!(state.shift_left, 7);
+        // Rev-matched: from there the engine keeps to the new gear's input speed.
+        let into = model.ratio(2) * case(5700.0);
+        assert!(
+            (state.engine_rad_s - into).abs() < 1e-9,
+            "{} against {into}",
+            state.engine_rad_s
+        );
+        model.before_tick(&mut state, &wot, case(5800.0), 30.0, DT);
+        assert!((state.engine_rad_s - model.ratio(2) * case(5800.0)).abs() < 1e-9);
+
+        // It shifts down under its down-shift point, 2225 rpm, once the lower gear keeps the
+        // engine under the limiter; it never shifts down into reverse or below first.
+        let mut state = model.new_state();
+        state.gear = 3;
+        let in_third = |rpm: f64| rpm * RAD_S_PER_RPM / model.ratio(3);
+        // Wide open it shifts down under 2225 rpm; at 2300 it holds.
+        model.before_tick(&mut state, &wot, in_third(2300.0), 0.0, DT);
+        assert_eq!(state.shift_left, 0);
+        model.before_tick(&mut state, &wot, in_third(2100.0), 0.0, DT);
+        assert_eq!((state.shift_left, state.shift_to, state.gear), (15, 2, 3));
+        // A closed throttle moves the down-shift point with the up-shift point, to 0.55 of
+        // it: at 1300 rpm it holds third, at 1100 it shifts down...
+        let mut state = model.new_state();
+        state.gear = 3;
+        model.before_tick(&mut state, &Drive::COAST, in_third(1300.0), 0.0, DT);
+        assert_eq!(state.shift_left, 0);
+        model.before_tick(&mut state, &Drive::COAST, in_third(1100.0), 0.0, DT);
+        assert_eq!((state.shift_left, state.shift_to, state.gear), (15, 2, 3));
+        // ...and second is not past its up-shift point there: no shifting back.
+        // (1100 rpm in third is 1571 rpm in second: the same wheels.)
+        let in_second = 1100.0 * RAD_S_PER_RPM * model.ratio(2) / model.ratio(3) / model.ratio(2);
+        for _ in 0..16 {
+            model.before_tick(&mut state, &Drive::COAST, in_second, 0.0, DT);
+        }
+        assert_eq!((state.shift_left, state.gear), (0, 2));
+        // A closed throttle is not far from the up-shift point in first: 3105 rpm.
+        let mut state = model.new_state();
+        model.before_tick(&mut state, &Drive::COAST, case(3000.0), 15.0, DT);
+        assert_eq!(state.shift_left, 0);
+        model.before_tick(&mut state, &Drive::COAST, case(3200.0), 15.0, DT);
+        assert_eq!((state.shift_left, state.shift_to), (15, 2));
+        // Rev-matched down: at the gear change the engine is brought up to second's input
+        // speed, the blip; rolling slowly it is not brought under its idle.
+        for _ in 0..8 {
+            model.before_tick(&mut state, &Drive::COAST, in_third(2100.0), 0.0, DT);
+        }
+        assert_eq!(state.gear, 2);
+        let blip = model.ratio(2) * in_third(2100.0);
+        assert!(
+            (state.engine_rad_s - blip).abs() < 1e-9,
+            "{} against {blip}",
+            state.engine_rad_s
+        );
+        assert!(
+            blip < LIMITER,
+            "the blip stays under the limiter: {}",
+            blip / RAD_S_PER_RPM
+        );
+        let mut state = model.new_state();
+        model.before_tick(
+            &mut state,
+            &Drive {
+                throttle: -1.0,
+                ..Drive::COAST
+            },
+            0.0,
+            0.3,
+            DT,
+        );
+        for _ in 0..8 {
+            model.before_tick(
+                &mut state,
+                &Drive {
+                    throttle: -1.0,
+                    ..Drive::COAST
+                },
+                0.0,
+                0.3,
+                DT,
+            );
+        }
+        assert_eq!(state.gear, -1);
+        assert_eq!(
+            state.engine_rad_s, IDLE,
+            "into reverse at a crawl the engine stays at its idle"
+        );
+        state.shift_left = 0;
+        state.gear = 1;
+        model.before_tick(&mut state, &wot, 0.0, 0.0, DT);
+        model.before_tick(&mut state, &wot, case(5700.0), 30.0, DT);
+        for _ in 0..8 {
+            model.before_tick(&mut state, &wot, 0.0, 0.0, DT);
+        }
+        assert_eq!(
+            state.engine_rad_s, IDLE,
+            "the wheels stopped during the shift: under its idle it is held there"
+        );
+        state.shift_left = 0;
+        state.gear = 1;
+        model.before_tick(&mut state, &Drive::COAST, 0.0, 0.0, DT);
+        assert_eq!(state.shift_left, 0, "first is the lowest forward gear");
+
+        // The throttle asking the other way takes it to reverse or to first, under 0.5 m/s.
+        let mut state = model.new_state();
+        model.before_tick(
+            &mut state,
+            &Drive {
+                throttle: -1.0,
+                ..Drive::COAST
+            },
+            0.0,
+            0.3,
+            DT,
+        );
+        assert_eq!((state.shift_left, state.shift_to), (15, -1));
+        state.shift_left = 0;
+        state.gear = 1;
+        model.before_tick(
+            &mut state,
+            &Drive {
+                throttle: -1.0,
+                ..Drive::COAST
+            },
+            0.0,
+            5.0,
+            DT,
+        );
+        assert_eq!(state.shift_left, 0, "not at 5 m/s");
+        model.before_tick(
+            &mut state,
+            &Drive {
+                throttle: -0.05,
+                ..Drive::COAST
+            },
+            0.0,
+            0.0,
+            DT,
+        );
+        assert_eq!(
+            state.shift_left, 0,
+            "a brush of the throttle does not ask the other way"
+        );
+        state.gear = -1;
+        model.before_tick(
+            &mut state,
+            &Drive {
+                throttle: 1.0,
+                ..Drive::COAST
+            },
+            0.0,
+            -0.2,
+            DT,
+        );
+        assert_eq!(
+            (state.shift_left, state.shift_to),
+            (15, 1),
+            "back to first from reverse"
+        );
+        assert_eq!(
+            model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        throttle: f64::NAN,
+                        ..Drive::COAST
+                    },
+                    0.0,
+                    0.0,
+                    DT
+                )
+                .share,
+            0.0,
+            "a throttle that is not a number asks nothing"
+        );
+
+        // The engagement over a launch: a share at a standstill, all of it once the wheels
+        // turn as fast as the idle in the gear, less by the pedal.
+        let mut state = model.new_state();
+        let idle_case = IDLE / model.ratio(1);
+        assert_eq!(
+            model
+                .before_tick(&mut state, &Drive::COAST, 0.0, 0.0, DT)
+                .engagement,
+            LAUNCH_ENGAGEMENT_MIN
+        );
+        assert!(
+            (model
+                .before_tick(&mut state, &Drive::COAST, idle_case * 0.5, 0.0, DT)
+                .engagement
+                - 0.65)
+                .abs()
+                < 1e-12
+        );
+        assert_eq!(
+            model
+                .before_tick(&mut state, &Drive::COAST, idle_case * 2.0, 0.0, DT)
+                .engagement,
+            1.0
+        );
+        assert_eq!(
+            model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        clutch: 1.0,
+                        ..Drive::COAST
+                    },
+                    idle_case,
+                    0.0,
+                    DT
+                )
+                .engagement,
+            0.0,
+            "the pedal holds the clutch open"
+        );
+        assert!(
+            (model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        clutch: 0.5,
+                        ..Drive::COAST
+                    },
+                    idle_case,
+                    0.0,
+                    DT
+                )
+                .engagement
+                - 0.5)
+                .abs()
+                < 1e-12
+        );
+        assert_eq!(
+            model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        clutch: f64::NAN,
+                        ..Drive::COAST
+                    },
+                    idle_case,
+                    0.0,
+                    DT
+                )
+                .engagement,
+            1.0
+        );
+        // The share follows the gear: forward gears want the throttle forward, reverse wants it back, neutral either way.
+        assert_eq!(
+            model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        throttle: -1.0,
+                        ..Drive::COAST
+                    },
+                    0.0,
+                    0.0,
+                    DT
+                )
+                .share,
+            0.0
+        );
+        state.gear = -1;
+        state.shift_left = 0;
+        assert_eq!(
+            model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        throttle: -1.0,
+                        ..Drive::COAST
+                    },
+                    0.0,
+                    0.0,
+                    DT
+                )
+                .share,
+            1.0
+        );
+        assert_eq!(
+            model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        throttle: 1.0,
+                        ..Drive::COAST
+                    },
+                    0.0,
+                    0.0,
+                    DT
+                )
+                .share,
+            0.0
+        );
+        state.gear = 0;
+        state.shift_left = 0;
+        assert_eq!(
+            model
+                .before_tick(
+                    &mut state,
+                    &Drive {
+                        throttle: -1.0,
+                        ..Drive::COAST
+                    },
+                    0.0,
+                    5.0,
+                    DT
+                )
+                .share,
+            1.0,
+            "neutral takes the throttle either way"
+        );
+    }
+
+    #[test]
+    fn a_manual_shifts_once_per_press_and_the_lock_button_toggles() {
+        let manual = resolve(
+            Drivetrain {
+                gearbox: Gearbox {
+                    mode: GearboxMode::Manual,
+                    ..Gearbox::default()
+                },
+                ..Drivetrain::default()
+            },
+            axle(
+                vec![2, 3],
+                Differential {
+                    lockable: true,
+                    ..Differential::default()
+                },
+            ),
+        )
+        .expect("a manual resolves");
+        assert!(!manual.is_automatic());
+        let mut state = manual.new_state();
+        assert_eq!(state.gear, 1, "a manual starts in first too");
+        assert_eq!(state.locks, [false], "one lockable differential");
+        let up = Drive {
+            gear_up: true,
+            ..Drive::COAST
+        };
+        for _ in 0..3 {
+            manual.before_tick(&mut state, &up, 0.0, 0.0, DT);
+        }
+        assert_eq!(
+            (state.shift_left, state.shift_to, state.gear),
+            (13, 2, 1),
+            "held for three ticks, it shifts once"
+        );
+        state.shift_left = 0;
+        state.gear = 2;
+        manual.before_tick(&mut state, &up, 0.0, 0.0, DT);
+        assert_eq!(state.shift_left, 0, "still held after the shift: nothing");
+        manual.before_tick(&mut state, &Drive::COAST, 0.0, 0.0, DT);
+        assert_eq!(state.shift_left, 0);
+        manual.before_tick(&mut state, &up, 0.0, 0.0, DT);
+        assert_eq!(
+            (state.shift_left, state.shift_to),
+            (15, 3),
+            "released and pressed again"
+        );
+        // The automatic's rules do not apply: a manual holds any gear at any speed.
+        state.shift_left = 0;
+        state.gear = 5;
+        for _ in 0..3 {
+            manual.before_tick(
+                &mut state,
+                &Drive {
+                    throttle: -1.0,
+                    ..Drive::COAST
+                },
+                200.0,
+                0.0,
+                DT,
+            );
+        }
+        assert_eq!(state.shift_left, 0);
+        manual.before_tick(&mut state, &up, 200.0, 0.0, DT);
+        assert_eq!(state.shift_left, 0, "no gear above the last");
+        // Down: to neutral, to reverse, and no further.
+        state.gear = 1;
+        manual.before_tick(
+            &mut state,
+            &Drive {
+                gear_down: true,
+                ..Drive::COAST
+            },
+            0.0,
+            0.0,
+            DT,
+        );
+        assert_eq!((state.shift_left, state.shift_to), (15, 0));
+        state.shift_left = 0;
+        state.gear = 0;
+        manual.before_tick(
+            &mut state,
+            &Drive {
+                gear_down: true,
+                ..Drive::COAST
+            },
+            0.0,
+            0.0,
+            DT,
+        );
+        assert_eq!(state.shift_left, 0, "held: no second shift");
+        manual.before_tick(
+            &mut state,
+            &Drive {
+                gear_down: false,
+                ..Drive::COAST
+            },
+            0.0,
+            0.0,
+            DT,
+        );
+        manual.before_tick(
+            &mut state,
+            &Drive {
+                gear_down: true,
+                ..Drive::COAST
+            },
+            0.0,
+            0.0,
+            DT,
+        );
+        assert_eq!(state.shift_to, -1);
+        state.shift_left = 0;
+        state.gear = -1;
+        manual.before_tick(
+            &mut state,
+            &Drive {
+                gear_down: true,
+                ..Drive::COAST
+            },
+            0.0,
+            0.0,
+            DT,
+        );
+        assert_eq!(state.shift_left, 0, "reverse is the last gear down");
+
+        // The lock button turns every lockable differential, once per press.
+        let lock = Drive {
+            diff_lock: true,
+            ..Drive::COAST
+        };
+        manual.before_tick(&mut state, &lock, 0.0, 0.0, DT);
+        assert_eq!(manual.locked_now(&state), [true]);
+        manual.before_tick(&mut state, &lock, 0.0, 0.0, DT);
+        assert_eq!(manual.locked_now(&state), [true], "held: it stays locked");
+        manual.before_tick(&mut state, &Drive::COAST, 0.0, 0.0, DT);
+        assert_eq!(manual.locked_now(&state), [true]);
+        manual.before_tick(&mut state, &lock, 0.0, 0.0, DT);
+        assert_eq!(manual.locked_now(&state), [false]);
+        // The lock button works while a shift is under way.
+        manual.before_tick(&mut state, &Drive::COAST, 0.0, 0.0, DT);
+        state.shift_left = 15;
+        manual.before_tick(&mut state, &lock, 0.0, 0.0, DT);
+        assert_eq!(
+            manual.locked_now(&state),
+            [true],
+            "the lock button works during a shift"
+        );
+    }
+
+    #[test]
+    fn the_clutch_never_stalls_the_engine_of_a_parked_car() {
+        let model = default_model();
+        let parked = [WHEEL; 4];
+        let mut state = model.new_state();
+        let mut drive_nm = [0.0; 4];
+        let mut final_spin = [None; 4];
+        let mut sums = Sums::new(4);
+        let before = state.engine_rad_s;
+        let locked = model
+            .solve(
+                &mut state,
+                Held {
+                    engagement: LAUNCH_ENGAGEMENT_MIN,
+                    share: 0.0,
+                },
+                &parked,
+                H,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums,
+            )
+            .expect("the substep solves");
+        assert!(
+            !locked,
+            "a third of the clutch cannot hold the engine at a standstill"
+        );
+        assert_eq!(
+            state.engine_rad_s, before,
+            "the engine stays at its idle, to the bit"
+        );
+        assert_eq!(drive_nm, [0.0; 4], "nothing reaches the wheels");
+        assert_eq!(sums.clutch_torque_nm, 0.0);
+        assert_eq!(sums.engine_torque_nm, 0.0, "no engine braking at the idle");
+        assert_eq!(final_spin, [None; 4]);
+
+        // Throttle open at a standstill: the clutch slips at its capacity from the engine
+        // to the wheels, and the engine revs up.
+        let mut state = model.new_state();
+        let mut drive_nm = [0.0; 4];
+        let mut final_spin = [None; 4];
+        let mut sums = Sums::new(4);
+        let locked = model
+            .solve(
+                &mut state,
+                Held {
+                    engagement: LAUNCH_ENGAGEMENT_MIN,
+                    share: 1.0,
+                },
+                &parked,
+                H,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums,
+            )
+            .expect("the substep solves");
+        assert!(!locked);
+        let capacity = LAUNCH_ENGAGEMENT_MIN * CLUTCH_TORQUE_DEFAULT_NM;
+        assert!(
+            (sums.clutch_torque_nm / H - capacity).abs() < 1e-9,
+            "{}",
+            sums.clutch_torque_nm / H
+        );
+        let to_each = capacity * model.ratio(1) / 2.0;
+        assert!((drive_nm[2] - to_each).abs() < 1e-9 && (drive_nm[3] - to_each).abs() < 1e-9);
+        assert_eq!(
+            (drive_nm[0], drive_nm[1]),
+            (0.0, 0.0),
+            "the front wheels are not driven"
+        );
+        assert!(state.engine_rad_s > IDLE);
+        assert!(
+            (state.engine_rad_s - (IDLE + H * (105.0 - capacity) / ENGINE_INERTIA_DEFAULT_KG_M2))
+                .abs()
+                < 1e-9
+        );
+
+        // Neutral: nothing crosses the clutch, whatever it does.
+        let mut state = model.new_state();
+        state.gear = 0;
+        let mut drive_nm = [0.0; 4];
+        let mut final_spin = [None; 4];
+        let mut sums = Sums::new(4);
+        let locked = model
+            .solve(
+                &mut state,
+                Held {
+                    engagement: 1.0,
+                    share: 1.0,
+                },
+                &parked,
+                H,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums,
+            )
+            .expect("the substep solves");
+        assert!(!locked);
+        assert_eq!(drive_nm, [0.0; 4]);
+        assert_eq!(sums.clutch_torque_nm, 0.0);
+    }
+
+    #[test]
+    fn a_locked_clutch_turns_the_engine_exactly_with_the_wheels() {
+        let model = default_model();
+        let rho = model.ratio(1);
+        let case = 40.0;
+        let engine_rad_s = rho * case;
+        // Both rear wheels on the ground, their tyres driving with 3000 N each, which holds
+        // them back; the engine and the wheels in step.
+        let driving = WheelLoad {
+            spin_rad_s: case,
+            force_n: 3000.0,
+            spin_damping: 1500.0,
+            ..WHEEL
+        };
+        let wheels = [WHEEL, WHEEL, driving, driving];
+        let mut state = DrivetrainState {
+            engine_rad_s,
+            ..model.new_state()
+        };
+        let mut drive_nm = [0.0; 4];
+        let mut final_spin = [None; 4];
+        let mut sums = Sums::new(4);
+        let locked = model
+            .solve(
+                &mut state,
+                Held {
+                    engagement: 1.0,
+                    share: 1.0,
+                },
+                &wheels,
+                H,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums,
+            )
+            .expect("the substep solves");
+        assert!(
+            locked,
+            "a engaged clutch holds an engine in step with its wheels"
+        );
+        assert_eq!(
+            state.engine_rad_s, engine_rad_s,
+            "locked, the engine waits for the wheels"
+        );
+        assert!(!sums.slipping);
+        let t_e = model.engine.torque(engine_rad_s, 1.0);
+        let t_c = sums.clutch_torque_nm / H;
+        assert!((sums.engine_torque_nm / H - t_e).abs() < 1e-9);
+        // The engine's acceleration is the gear times the case's, with the tyre's slip
+        // damping taken at the end of the substep.
+        let g = H * WHEEL.arm_m * driving.spin_damping / WHEEL.inertia_kg_m2;
+        let effective = WHEEL.inertia_kg_m2 * (1.0 + g);
+        let hold = WHEEL.arm_m * 3000.0;
+        let alpha_engine = (t_e - t_c) / ENGINE_INERTIA_DEFAULT_KG_M2;
+        // The torque the wheels got is what makes their new spin.
+        let per_wheel = drive_nm[2];
+        assert!(
+            (drive_nm[3] - per_wheel).abs() < 1e-12,
+            "an open differential shares evenly"
+        );
+        let new_spin = case + H * (per_wheel - hold) / effective;
+        assert!(
+            (alpha_engine - rho * (new_spin - case) / H).abs() < 1e-6,
+            "{} {}",
+            alpha_engine,
+            rho * (new_spin - case) / H
+        );
+        // Once the wheels have stepped, the engine follows: the mean spin through the gear.
+        model.settle(&mut state, &[0.0, 0.0, new_spin, new_spin], H, &mut sums);
+        assert!((state.engine_rad_s - rho * new_spin).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_locked_differential_turns_its_two_wheels_as_one_and_an_open_one_shares_evenly() {
+        for (kind, as_one) in [
+            (DifferentialKind::Open, false),
+            (DifferentialKind::Locked, true),
+        ] {
+            let model = resolve(
+                Drivetrain::default(),
+                Axle {
+                    wheels: vec![2, 3],
+                    differential: Differential {
+                        kind,
+                        ..gamecraft_world::Differential::default()
+                    },
+                },
+            )
+            .expect("it resolves");
+            let mut state = DrivetrainState {
+                engine_rad_s: model.ratio(1) * 10.0,
+                ..model.new_state()
+            };
+            // The left wheel on the ground and rolling at 20 rad/s, the right in the air
+            // and still; the engine in step with their mean.
+            let left = WheelLoad {
+                spin_rad_s: 20.0,
+                spin_damping: 1500.0,
+                ..WHEEL
+            };
+            let wheels = [WHEEL, WHEEL, left, WHEEL];
+            let mut drive_nm = [0.0; 4];
+            let mut final_spin = [None; 4];
+            let mut sums = Sums::new(4);
+            let locked = model
+                .solve(
+                    &mut state,
+                    Held {
+                        engagement: 1.0,
+                        share: 1.0,
+                    },
+                    &wheels,
+                    H,
+                    &mut drive_nm,
+                    &mut final_spin,
+                    &mut sums,
+                )
+                .expect("the substep solves");
+            assert!(
+                locked,
+                "the clutch holds: the engine is in step with the axle's mean"
+            );
+            assert_eq!(model.locked_now(&state), [as_one]);
+            assert_eq!((final_spin[0], final_spin[1]), (None, None));
+            if as_one {
+                let (Some(a), Some(b)) = (final_spin[2], final_spin[3]) else {
+                    panic!("a locked axle fixes both its wheels' spin");
+                };
+                assert!((a - b).abs() < 1e-9, "{a} against {b}");
+                assert!(a > 0.0 && a < 20.0, "between the two by momentum: {a}");
+            } else {
+                assert_eq!(
+                    (final_spin[2], final_spin[3]),
+                    (None, None),
+                    "an open differential leaves each wheel to its own step"
+                );
+            }
+            assert!(
+                (drive_nm[2] - drive_nm[3]).abs() < 1e-9,
+                "both kinds share the torque evenly"
+            );
+            assert!(drive_nm[2] > 0.0, "the engine's torque, shared");
+        }
+    }
+
+    #[test]
+    fn a_wheel_that_is_not_finite_is_refused_rather_than_stepped() {
+        let model = default_model();
+        let mut state = model.new_state();
+        let wheels = [
+            WHEEL,
+            WHEEL,
+            WheelLoad {
+                spin_rad_s: f64::NAN,
+                ..WHEEL
+            },
+            WHEEL,
+        ];
+        let mut drive_nm = [0.0; 4];
+        let mut final_spin = [None; 4];
+        let mut sums = Sums::new(4);
+        assert!(matches!(
+            model.solve(
+                &mut state,
+                Held {
+                    engagement: 1.0,
+                    share: 1.0
+                },
+                &wheels,
+                H,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums
+            ),
+            Err(DynamicsError::NotFinite)
+        ));
+        let wheels = [WHEEL, WHEEL, WHEEL, WHEEL];
+        assert!(matches!(
+            model.solve(
+                &mut state,
+                Held {
+                    engagement: 1.0,
+                    share: 1.0
+                },
+                &wheels,
+                f64::NAN,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums
+            ),
+            Err(DynamicsError::NotFinite)
+        ));
+        let two = [WHEEL; 2];
+        assert!(matches!(
+            model.solve(
+                &mut state,
+                Held {
+                    engagement: 1.0,
+                    share: 1.0
+                },
+                &two,
+                H,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums
+            ),
+            Err(DynamicsError::Mismatch)
+        ));
+    }
+
+    #[test]
+    fn the_engine_stays_when_no_driven_wheel_reports() {
+        let model = default_model();
+        let mut sums = Sums::new(4);
+        let mut state = model.new_state();
+        model.settle(&mut state, &[0.0; 2], H, &mut sums);
+        assert_eq!(
+            state.engine_rad_s, IDLE,
+            "no driven wheel seen: the engine stays"
+        );
+    }
 }

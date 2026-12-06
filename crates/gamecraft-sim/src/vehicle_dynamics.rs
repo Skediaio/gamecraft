@@ -2193,14 +2193,11 @@ impl VehicleModel {
             // wheel a lock fixes outright has its spin from the drivetrain, its brake applied.
             let mut drive_nm: Vec<f64> = Vec::with_capacity(count);
             let mut final_spin: Vec<Option<f64>> = vec![None; count];
-            for (i, (ask, grip)) in asks.iter().zip(grips.iter()).enumerate() {
+            for (ask, grip) in asks.iter().zip(grips.iter()) {
                 let drive = match grip {
                     Some((_, arm, _, _)) => ask.drive_force_n * arm,
                     None => 0.0,
                 };
-                if let Some(sums_i) = sums.get_mut(i) {
-                    sums_i.drive += drive * h;
-                }
                 drive_nm.push(drive);
             }
             let mut follow = false;
@@ -2246,6 +2243,7 @@ impl VehicleModel {
                 let inertia = grip.inertia_kg_m2;
                 let drive = drive_nm.get(i).copied().unwrap_or(0.0);
                 let brake = ask.brake_force_n * arm + ask.brake_torque_nm;
+                sums_i.drive += drive * h;
                 sums_i.brake += brake * h;
                 let spin = final_spin.get(i).copied().flatten().unwrap_or_else(|| {
                     spin_after(
