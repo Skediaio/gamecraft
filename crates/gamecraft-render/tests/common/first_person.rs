@@ -512,6 +512,22 @@ pub fn eyes(pitch_deg: f64, yaw_deg: f64) -> Camera {
     }
 }
 
+/// A view through the eyes of a soldier standing at `at`, `eye_height_m` over the base and
+/// heading `yaw_deg` (0 looks down -z, 90 down -x): what the simulation reports as its eye.
+pub fn eyes_at(at: [f64; 3], eye_height_m: f64, yaw_deg: f64) -> Camera {
+    let yaw = yaw_deg.to_radians();
+    let position = [at[0], at[1] + eye_height_m, at[2]];
+    Camera {
+        position,
+        target: [
+            position[0] - 10.0 * yaw.sin(),
+            position[1],
+            position[2] - 10.0 * yaw.cos(),
+        ],
+        fov_y_deg: 70.0,
+    }
+}
+
 /// From the soldier's left side, three metres off, as `tests/weapon_pose.rs` looks at a soldier.
 pub fn side() -> Camera {
     Camera {

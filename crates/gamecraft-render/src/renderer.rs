@@ -5080,14 +5080,13 @@ impl WorldRenderer {
                     }
                     let report = if *hidden == Some(*id) {
                         held_frame.zip(held).and_then(|(frame, held)| {
-                            let weapon = (drawn.fit.as_dmat4().inverse() * frame).as_mat4();
-                            // The camera, in the model's frame.
-                            let viewer = Some(
-                                character_pose(e, group.body)
-                                    .as_dmat4()
-                                    .inverse()
-                                    .transform_point3(view_eye),
-                            );
+                            // The weapon's frame and the camera, in the model's frame: the
+                            // world undone by the entity's frame and by the fit (the entity
+                            // as well: a body away from the origin, or turned, would else pose
+                            // for a weapon as far off again).
+                            let own = character_pose(e, group.body).as_dmat4();
+                            let weapon = ((own * drawn.fit.as_dmat4()).inverse() * frame).as_mat4();
+                            let viewer = Some(own.inverse().transform_point3(view_eye));
                             // Down as its view drew the weapon (lowered on a toggle, or by a
                             // run): the body is off the sights, its hands on that weapon. A
                             // reload as the simulation says it (the weapon is tilted where its
@@ -5363,18 +5362,25 @@ impl WorldRenderer {
                 {
                     // The viewer's own weapon is drawn by the held view
                     // ([`Self::place_held`], at `held_frame`): the pose it gave the body is
-                    // reported with it, the eye as the body is drawn.
+                    // reported with it, the eye as the body is drawn. The fit is the wearer's,
+                    // from the group that posed it (this row poses nothing: a weapon's group
+                    // has no skinned item).
                     if let (Some(report), Some(frame)) = (held_now.get(id), held_frame)
                         && let Some(e) = world.and_then(|w| w.entity(*id))
-                        && let Some(fit) = bodies_posed
+                        && let Some((body, fit)) = bodies_posed
                             .get(id)
                             .and_then(|&wi| characters.get(wi))
-                            .and_then(|g| g.ids.iter().position(|&w| w == *id))
-                            .and_then(|own_at| group.posed.get(own_at))
-                            .and_then(|p| p.as_ref())
-                            .map(|p| p.0)
+                            .and_then(|wearer| {
+                                wearer
+                                    .ids
+                                    .iter()
+                                    .position(|&w| w == *id)
+                                    .and_then(|own_at| wearer.posed.get(own_at))
+                                    .and_then(|p| p.as_ref())
+                                    .map(|p| (wearer.body, p.0))
+                            })
                     {
-                        let own = character_pose(e, group.body);
+                        let own = character_pose(e, body);
                         holds_now.insert(
                             *id,
                             HeldPose {
@@ -5386,6 +5392,10 @@ impl WorldRenderer {
                             },
                         );
                     }
+                    // Its place is the held view's, whatever pose the body is in: at the hand
+                    // it would be wherever the arm reached (a stride, a turn), off the sight
+                    // line.
+                    continue;
                 }
                 let Some(e) = world.and_then(|w| w.entity(*id)) else {
                     continue;

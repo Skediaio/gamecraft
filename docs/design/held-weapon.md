@@ -148,6 +148,23 @@ then the body was left out and the weapon floated on its own.
   body was welded around an eye of its own, 0.20 m from the camera (inside the head), and
   looking down aimed showed its own shoulder from inside. The view has to be through the
   character's eyes: a camera further than 1 m away (a picture of somebody else) moves nothing.
+- **Wherever the character stands** (2026-12-06, the sandbox game's request 85: a
+  `view.render` through a character beside a bridge drew the weapon back across the view or
+  left of it, the eye inside the receiver). The weapon is handed to the pose in the body's own
+  axes, the world undone by the entity's frame and by the fit, as the camera is; and the
+  viewer's weapon is drawn by the held view only: the mounts' loop reports the pose
+  (`WorldRenderer::hold_of`: the weapon as drawn, the eye over the fit of the group that
+  posed the body) and leaves the weapon where `place_held` put it. Until then the weapon was
+  undone by the fit alone, so the pose worked as if the character stood at the origin,
+  unturned: away from it the arms reached for a weapon as far off again (160 m off the hands
+  were 160 m short, and the weapon was drawn at the hand the arm ended on, across the view;
+  2.5 m up on a box they were 1.9 m short). Now a first person is the same picture wherever
+  its player stands, standing, after a look and after walking into a wall:
+  `gamecraft-render`'s `first_person_place` has the weapon 0.0000 m from where the view drew
+  it, both hands on it, the eye on the camera and the sight in the middle at five places; the
+  CLI's `a_first_person_is_the_same_picture_wherever_the_player_stands` finds at most 890 of
+  921 600 pixels of a player 160 m off differing, by 16 levels or more, from the same player
+  at the origin (22.9 % before).
 - **A reload, and a weapon down** (2026-12-04, as the weapon states and the sights were
   merged under this): the held view's poses are the body's. While the weapon reloads it is
   tilted where the view drew it (*A visible reload*: `tilt_first_person`, brought

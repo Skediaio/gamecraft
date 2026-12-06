@@ -1157,6 +1157,18 @@ reported picture came out of this code on the integration branch, nor of the rel
 sandbox game pins with its own project walked, in first-person frames and out of them; what
 was ruled out is in the reports of that day.
 
+**Fixed 2026-12-06: a first person is right wherever its character stands** (the sandbox
+game's request 85: a `view.render` through a character beside a bridge, aimed, drew the
+weapon back across the view or left of it, the eye inside the receiver). The weapon the held
+view drew was handed to the body's pose in the world's axes while the pose works in the
+model's, so away from the origin or turned the arms reached for a weapon as far off again,
+and the weapon was then drawn once more at the hand the arm ended on. The pose now gets the
+weapon in the body's own axes and the viewer's weapon is drawn by the held view only
+(`design/held-weapon.md`, *The body in the first person*). Red before green: 160 m off,
+22.9 % of the picture differed from the same player at the origin, and the hands missed the
+weapon by 1.9 m on a box 2.5 m up; now at most 890 of 921 600 pixels (0.097 %), and 0.0000 m
+at five places, standing, walking and turned.
+
 **Done 2026-12-04: the cheek weld** (the sandbox game's request 60; `design/characters.md`,
 *The weapon pose*, *The cheek weld*): aimed, the right shoulder shrugs and the head rolls 40
 degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is

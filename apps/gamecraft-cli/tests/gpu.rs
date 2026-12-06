@@ -1872,6 +1872,213 @@ fn a_walking_player_wears_its_helmet_in_a_third_person_picture() {
     }
 }
 
+/// How much of a first-person picture may differ, by 16 levels or more in a channel, between
+/// two players in the same situation at two places (the poses are solved in single precision,
+/// 160 m apart, and shadows and dithering land otherwise): measured at 0.01 %.
+const PLACE_MAX_SHARE: f64 = 0.005;
+
+/// How many pixels of `a` differ from `b` by `least` levels or more in a channel.
+fn changed_by(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>), least: u8) -> usize {
+    a.2.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.2.as_chunks::<4>().0)
+        .filter(|(p, q)| (0..3).any(|k| p[k].abs_diff(q[k]) >= least))
+        .count()
+}
+
+/// The project of two players in two rooms in `dir`, open in `s`: a flat terrain 400 m across
+/// and two mannequins with the example weapon, `Ref` at the origin and `Gunner` 160 m off (as
+/// far as a bridge end is), both heading 83 degrees, each in the middle of a room of four walls
+/// whose faces are 1.5 m away. The models are the repository's examples.
+fn two_in_rooms(dir: &Temp, s: &mut Server) {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    s.ok("file.new", json!({"name": "Rooms"}));
+    s.ok(
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 400, "cell_m": 2}),
+    );
+    std::fs::create_dir_all(dir.path("downloads")).unwrap();
+    for (file, from) in [
+        ("mannequin.glb", repo.join("examples/characters")),
+        ("example-weapon.glb", repo.join("examples/models")),
+    ] {
+        std::fs::copy(from.join(file), dir.path("downloads").join(file)).unwrap();
+        s.ok(
+            "asset.import",
+            json!({"file": format!("downloads/{file}"), "to": file, "license": "CC0-1.0",
+                   "author": "GameCraft", "source_url": "https://example.org/", "title": file}),
+        );
+    }
+    let walls = [
+        (0.0, -1.65, [3.6, 3.0, 0.3]),
+        (0.0, 1.65, [3.6, 3.0, 0.3]),
+        (-1.65, 0.0, [0.3, 3.0, 3.6]),
+        (1.65, 0.0, [0.3, 3.0, 3.6]),
+    ];
+    for (name, at) in [("Ref", [0.0, 0.0]), ("Gunner", [96.0, -131.0])] {
+        for (n, (dx, dz, size)) in walls.iter().enumerate() {
+            s.ok(
+                "entity.add",
+                json!({"name": format!("{name} wall {n}"), "at": [at[0] + dx, at[1] + dz],
+                       "components": [{"type": "shape", "kind": "box", "size": size, "color": [0.7, 0.3, 0.2]}]}),
+            );
+        }
+        s.ok(
+            "entity.add",
+            json!({"name": name, "at": at, "rotation_y_deg": 83.0, "components": [
+                {"type": "character"},
+                {"type": "model", "asset": "mannequin.glb"},
+                {"type": "weapons", "slots": [{"name": "rifle", "launcher": {}, "model": "example-weapon.glb",
+                                               "held_socket": "hand_r", "stowed_socket": "back"}]}
+            ]}),
+        );
+    }
+}
+
+/// Six steps of ten ticks with a small first-person picture after each: the clips fade in and
+/// the poses settle.
+fn settle_eyes(s: &mut Server) {
+    for _ in 0..6 {
+        s.ok("sim.step", json!({"ticks": 10}));
+        s.ok(
+            "view.render",
+            json!({"width": 64, "height": 64, "path": "settle.png",
+                   "follow": {"entity": "Gunner", "view": "first_person"}}),
+        );
+    }
+}
+
+/// The first-person picture of `who` after `step`, of the size of [`SHOT`], with its camera;
+/// a copy is kept in `out/fp-evidence/`.
+fn first_person_of(
+    s: &mut Server,
+    dir: &Temp,
+    who: &str,
+    step: &str,
+) -> (Value, (u32, u32, Vec<u8>)) {
+    let file = format!("{}-{who}.png", step.replace(' ', "-"));
+    let reply = s.reply(
+        "view.render",
+        json!({"width": SHOT.0, "height": SHOT.1, "path": file,
+               "follow": {"entity": who, "view": "first_person"}}),
+    );
+    assert_eq!(reply["ok"], true, "{who} {step}: {reply}");
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/fp-evidence");
+    std::fs::create_dir_all(&out).unwrap();
+    let _ = std::fs::copy(dir.path(&file), out.join(&file));
+    (
+        reply["result"]["camera"].clone(),
+        decode_rgba(&std::fs::read(dir.path(&file)).unwrap()),
+    )
+}
+
+/// A first person is the same picture wherever its player stands and however it got there
+/// (request 85, 2026-12-06): a player 160 m from the origin, heading 83 degrees, aimed and
+/// beside walls, sees the weapon on the sight line with both hands on it, as a player at the
+/// origin in the same room does: standing, after a look to another heading, and after walking
+/// into a wall; and the camera is at its head's eye. Until 2026-12-06 the weapon was handed to
+/// the body's pose in the world's axes while the pose works in the model's, so far from the
+/// origin the arms stretched for a weapon as far off again and the weapon was drawn at the
+/// hand they ended on, across the view or out of it.
+#[test]
+fn a_first_person_is_the_same_picture_wherever_the_player_stands() {
+    let dir = Temp::new("fp-places");
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    two_in_rooms(&dir, &mut s);
+    let warm = s.reply(
+        "view.render",
+        json!({"width": 64, "height": 64, "path": "warm.png"}),
+    );
+    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
+        assert!(s.finish());
+        return;
+    }
+    assert_eq!(warm["ok"], true, "{warm}");
+    s.ok("sim.start", json!({}));
+    for (step, input) in [
+        ("standing", json!({"aiming": true})),
+        ("looked 180", json!({"aiming": true, "yaw_deg": 180.0})),
+        ("looked 270", json!({"aiming": true, "yaw_deg": 270.0})),
+        ("walked", json!({"aiming": true, "forward": 1})),
+    ] {
+        for who in ["Ref", "Gunner"] {
+            let mut params = input.clone();
+            params["entity"] = json!(who);
+            s.ok("sim.input", params);
+        }
+        settle_eyes(&mut s);
+        let (_, reference) = first_person_of(&mut s, &dir, "Ref", step);
+        let (camera, gunner) = first_person_of(&mut s, &dir, "Gunner", step);
+        let state = s.ok("sim.state", json!({"for": "Gunner"}));
+        let gunner_state = state["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Gunner")
+            .expect("Gunner's state")
+            .clone();
+        let c = &gunner_state;
+        let at = |v: &Value| {
+            [
+                v[0].as_f64().unwrap(),
+                v[1].as_f64().unwrap(),
+                v[2].as_f64().unwrap(),
+            ]
+        };
+        let (eye, own, head) = (
+            at(&camera["position"]),
+            at(&c["eye"]),
+            at(&camera["target"]),
+        );
+        let (dx, dy, dz) = (eye[0] - own[0], eye[1] - own[1], eye[2] - own[2]);
+        let off_eye = (dx * dx + dy * dy + dz * dz).sqrt();
+        let ahead = c["rotation_y_deg"].as_f64().unwrap().to_radians();
+        let (look_x, look_z) = (head[0] - eye[0], head[2] - eye[2]);
+        let along = (look_x * -ahead.psin() + look_z * -ahead.pcos())
+            / (look_x * look_x + look_z * look_z).sqrt().max(1e-9);
+        let off = along.pacos().to_degrees();
+        let (w, h) = (reference.0, reference.1);
+        let changed = changed_by(&reference, &gunner, 16);
+        let all = f64::from(w * h);
+        println!(
+            "{step}: Gunner's first person differs from Ref's in {changed} of {} pixels ({:.3} %); \
+             its camera is {off_eye:.4} m from its eye and looks {off:.4} degrees off its heading",
+            w * h,
+            100.0 * changed as f64 / all
+        );
+        assert!(
+            (changed as f64) < PLACE_MAX_SHARE * all,
+            "{step}: {changed} of {} pixels differ",
+            w * h
+        );
+        assert!(
+            off_eye < 0.01 && off < 0.01,
+            "{step}: the camera {eye:?} is not the eye the simulation reports ({own:?})"
+        );
+    }
+    assert!(s.finish());
+}
+
 /// Copies a folder tree.
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
