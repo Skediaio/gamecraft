@@ -283,7 +283,8 @@ fn component_list_describes_the_road() {
     assert_eq!(
         names,
         [
-            "points", "width_m", "widths_m", "color", "lift_m", "tier", "ends", "material", "wear"
+            "points", "width_m", "widths_m", "color", "lift_m", "tier", "ends", "material", "wear",
+            "markings"
         ]
     );
     // A field left out of the defaults is in the example, with its doc; nothing is hidden.
@@ -302,6 +303,15 @@ fn component_list_describes_the_road() {
         assert!(f["doc"].as_str().unwrap().len() > 40, "{f}");
         assert!(road["example"][name].is_object(), "{}", road["example"]);
     }
+    // The markings name kinds of `marking.list`; the example shows the engine's lines.
+    let markings = field("markings");
+    assert_eq!(markings["default"], Value::Null, "{markings}");
+    assert!(markings["doc"].as_str().unwrap().len() > 40, "{markings}");
+    assert_eq!(markings["type"], "[{kind, offset_m?, from_m?, to_m?}, ...]");
+    assert_eq!(
+        road["example"]["markings"],
+        json!([{"kind": "centre-dashed"}, {"kind": "edge-left"}, {"kind": "edge-right"}])
+    );
     assert_eq!(
         field("material")["type"],
         "{base?, normal?, repeat_m?, tint?}"
