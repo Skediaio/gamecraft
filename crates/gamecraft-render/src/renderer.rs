@@ -2184,7 +2184,9 @@ pub struct WorldRenderer {
     /// at the last sync ([`held::carried`]).
     carried: Option<Carried>,
     /// The eyepiece of a telescopic sight the eye looks through, as the last placing of the
-    /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else.
+    /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else, and
+    /// cleared before every placing, so it belongs to the last frame or picture alone (a
+    /// view that holds nothing, or is not through a character's eyes, leaves none).
     scope: Option<ScopeFrame>,
     /// The optic looked through, where it would be drawn if it were (its group, its place in
     /// the group's list, its matrix), as the last [`Self::place_held`] left it: the model is
@@ -2413,7 +2415,8 @@ pub struct WorldRenderer {
     hlod_notes: Vec<String>,
     /// What the renderer divides the distances of the levels by in a live frame: the live
     /// quality's share (40 % low, 50 % medium, 100 % high), as for everything it draws. A
-    /// picture is always drawn at the highest quality, where it is 1.
+    /// picture is always drawn at the highest quality, where it is 1. The field of the view
+    /// scales it further for what the renderer chooses itself ([`Self::view_field_scale`]).
     lod_scale: f32,
     /// The water areas of the last sync that are not drawn, as sentences, repeated with every
     /// sync while they last.
@@ -4276,16 +4279,20 @@ impl WorldRenderer {
         let format = Blit::check_target(&self.device, target)?;
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         let cascades = live_quality(self.quality, self.shadow_filter).cascades;
-        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, self.lod_scale, cascades);
+        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
+        let field = Self::view_field_scale(camera_view);
+        self.renderer.set_view_distance(field);
+        let lod_scale = self.lod_scale * field;
+        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
         self.restore_poses();
         self.place_held(camera, time_s);
         self.place_tracers();
         let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(time_s, lod_distance, self.lod_scale);
+        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
         self.pose(time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
-        self.place_far_cells(lod_distance, self.lod_scale, false);
+        self.place_far_cells(lod_distance, lod_scale, false);
         self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
         self.set_stars();
         self.adapt_exposure(DVec3::from_array(camera.position), time_s);
@@ -4366,9 +4373,10 @@ impl WorldRenderer {
     /// Shadows and the clock for a view from `camera`; its matrices and eye. Shadows reach
     /// twice the distance to the point looked at, and the far levels are told again from which
     /// cascade they cast when the splits move ([`shadows::Cascades`]): a frame divides the
-    /// far levels' distances by `lod_scale` and draws `cascades` of them. The renderer draws
-    /// every cascade again as the distance is set, so each frame shows the cascades as they
-    /// were last told.
+    /// far levels' distances by `lod_scale` (the quality's share times the view's field,
+    /// [`Self::view_field_scale`]) and draws `cascades` of them. The renderer draws every
+    /// cascade again as the distance is set, so each frame shows the cascades as they were
+    /// last told.
     fn aim(
         &mut self,
         camera: &CameraView,
@@ -4427,7 +4435,8 @@ impl WorldRenderer {
     /// Gives every far item its instance, or takes it, for a frame from `eye`. An item has
     /// its instance only where its merged meshes take over, by the renderer's rule for a level
     /// ([`culling::level_from`]): the box farther than its take-over distance and no farther
-    /// than [`FAR_M`], at `lod_scale` (the share of a live frame; 1 for a picture). A cell's
+    /// than [`FAR_M`], at `lod_scale` (the share of a live frame times the view's field; the
+    /// field alone for a picture). A cell's
     /// merged meshes take over from the cell's own items; where its block is beyond
     /// [`HORIZON_M`] the block's take over from its cells' (a block without a level leaves
     /// theirs until the far plane). Without its instance the renderer draws nothing of the
@@ -4771,15 +4780,16 @@ impl WorldRenderer {
         request.validate_options()?;
         camera.validate()?;
         let aspect = f64::from(request.width) / f64::from(request.height);
+        let field = Self::view_field_scale(camera);
         let (_, proj, eye) = self.aim(
             camera,
             aspect,
             request.time_s,
-            1.0,
+            field,
             vc::Quality::HIGH.cascades,
         );
         let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(request.time_s, lod_distance, 1.0);
+        let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.restore_bone_frames(bone_frames);
         Ok(())
     }
@@ -5558,6 +5568,9 @@ impl WorldRenderer {
         // where a flash of this frame shows.
         self.held_muzzle = None;
         self.held_frame = None;
+        // Nor looked through: the eyepiece of a lens is the view's own that looks through it
+        // ([`Self::scope_frame`]), never the one the frame or picture before looked through.
+        self.scope = None;
         let Some(mut held) = self.held else {
             return;
         };
@@ -5570,7 +5583,6 @@ impl WorldRenderer {
             held.switching = held.switching.max(hands.lower());
         }
         let Some(carried) = self.carried.clone() else {
-            self.scope = None;
             return;
         };
         let eye = DVec3::from_array(camera.position);
@@ -5582,7 +5594,6 @@ impl WorldRenderer {
             ..carried.hold
         };
         let Some(root) = held::root_frame(eye, ahead, held, &sight) else {
-            self.scope = None;
             return;
         };
         // The eyepiece of a telescopic sight the eye is on the line of, if any: what is
@@ -6645,24 +6656,27 @@ impl WorldRenderer {
         camera.validate()?;
         let (width, height) = (request.width, request.height);
         let aspect = f64::from(width) / f64::from(height);
-        // A picture is drawn at the highest quality, with four cascades.
+        // A picture is drawn at the highest quality, with four cascades. The field of the view
+        // scales every distance of detail ([`Self::view_field_scale`]).
+        let field = Self::view_field_scale(camera);
+        self.renderer.set_view_distance(field);
         let (view, proj, eye) = self.aim(
             camera,
             aspect,
             request.time_s,
-            1.0,
+            field,
             vc::Quality::HIGH.cascades,
         );
         self.restore_poses();
         self.place_held(&camera.camera, request.time_s);
         self.place_tracers();
         let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(request.time_s, lod_distance, 1.0);
+        let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(request.time_s, view, eye);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
-        self.place_far_cells(lod_distance, 1.0, true);
+        self.place_far_cells(lod_distance, field, true);
         self.place_reticle_dots(camera, aspect, height, request.time_s);
         self.place_overlay_lines(view, proj, [width, height], &[]);
         // The stars of the world at the time of the last sync, as a frame has them.
@@ -6695,10 +6709,11 @@ impl WorldRenderer {
             )));
         }
         let stats = self.renderer.stats();
-        // A picture starts settled and is drawn at the highest quality: the metres as written.
+        // A picture starts settled and is drawn at the highest quality: the metres as written,
+        // as the view's field scales them.
         let forward_triangles = forward_triangles(&stats);
-        let models = self.account(proj * view, lod_distance, 1.0);
-        let hlod = self.account_hlod(proj * view, lod_distance, 1.0);
+        let models = self.account(proj * view, lod_distance, field);
+        let hlod = self.account_hlod(proj * view, lod_distance, field);
         let water = self.water_stats_of(&stats);
         Ok(Picture {
             width,
@@ -6793,11 +6808,28 @@ impl WorldRenderer {
     /// the renderer's settled rule on the CPU ([`culling`]) at the live quality's share of
     /// the distances. For a live view that shows its numbers. Exact for a picture, which
     /// starts settled. A live frame may differ where a cell sits within about a metre of a
-    /// threshold (1 m divided by the quality's share): the renderer keeps such a cell at the
-    /// level of the frame before, by the side the camera came from.
+    /// threshold (1 m divided by the quality's share and by what the view's field scales the
+    /// distances): the renderer keeps such a cell at the level of the frame before, by the
+    /// side the camera came from.
     pub fn count_models(&self, camera: &Camera, aspect: f64) -> Vec<ModelStats> {
         let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
-        self.account(proj * view, eye.into(), self.lod_scale)
+        let field = Self::view_field_scale(&CameraView::from(*camera));
+        self.account(proj * view, eye.into(), self.lod_scale * field)
+    }
+
+    /// What the field of view of `camera` does to every distance of detail
+    /// ([`culling::field_scale`]): a perspective view's vertical field scales the distances as
+    /// it magnifies, from the rule's reference view (60 degrees), so a lens shows at 300 m
+    /// what the eye shows at 300 m divided by its magnification; a plan or an elevation
+    /// (orthographic) keeps the reference view's distances. Told to VisionCraft for every
+    /// frame and picture (`set_view_distance`), and multiplied into the share of the quality
+    /// for what this renderer chooses itself: skinned bodies and the far levels of cells.
+    pub(crate) fn view_field_scale(camera: &CameraView) -> f32 {
+        if camera.orthographic_height().is_some() {
+            1.0
+        } else {
+            culling::field_scale(camera.camera.fov_y_deg)
+        }
     }
 
     /// Counts of the last live frame ([`WorldRenderer::draw`]): the instances the view drew
@@ -8347,7 +8379,9 @@ pub(crate) fn still_quality(filter: ShadowFilter) -> vc::Quality {
     }
 }
 
-/// `lod_scale` figures it, for a view distance GameCraft never changes from 1.
+/// `lod_scale` figures it; the view distance (a multiple of every distance, as the quality's
+/// share is) is set for each view from its field instead
+/// ([`WorldRenderer::view_field_scale`]).
 fn quality_lod_scale(quality: &vc::Quality) -> f32 {
     quality.lod_distance_percent.max(1) as f32 / 100.0
 }
