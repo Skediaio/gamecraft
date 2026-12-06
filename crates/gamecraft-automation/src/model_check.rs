@@ -13,6 +13,7 @@ use crate::fields::{Fields, describe, shorten};
 use crate::host::{CameraRequest, Host, RenderRequest};
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
 use gamecraft_project::model_check::{self, VehicleShape};
+use gamecraft_project::retarget::LIST_SUFFIX;
 use gamecraft_project::rig_check::JOINT_MAP_SUFFIX;
 use gamecraft_world::limits::{VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX};
 use serde_json::{Value, json};
@@ -47,6 +48,17 @@ const PICTURE_SIDES: (u32, u32) = (16, 4096);
 /// an asset of a pack.
 const CHECK_FOLDER: &str = "model-check";
 
+/// A model as the host reads it: its bytes, the files a `.gltf` refers to (by their path
+/// relative to its folder), the joint map beside it, the clip list beside it and its file
+/// name. `model.check` and the `anim.*` commands share it.
+pub(crate) struct ModelFiles {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) files: Vec<(String, Vec<u8>)>,
+    pub(crate) map: Option<Vec<u8>>,
+    pub(crate) clips: Option<Vec<u8>>,
+    pub(crate) name: String,
+}
+
 /// The command's spec.
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![host_spec(
@@ -66,7 +78,10 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
          sentences and a `verdict`: `ok`, `drawn_with_problems` or `refused`, which is what a \
          character wearing the model is drawn as (refused: the magenta box). A joint map \
          beside the model (`<file>.joints.json`, {\"their_name\": \"canonical_name\"}) is \
-         applied first. With `picture: true` the model is drawn on a character on flat ground \
+         applied first. A clip list beside the model (`<file>.clips.json`,
+         docs/design/mocap.md) is built onto its skeleton as the renderer does, and what each
+         recipe gave is in `clip_list` (`anim.import` writes such a list). With `picture: true`
+         the model is drawn on a character on flat ground \
          (needs a renderer; without one the answer says the picture was skipped). The world \
          does not change.",
         vec![
@@ -114,7 +129,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
          rotation, scale}, transmission?, tangents?: {file, derivatives}}], extensions: {read, \
          approximated, left_out, \
          required}, joint_map, problems, notes, vehicle?: {wheels: [{index, wheel, hub}], \
-         seats: [{id, seat, camera}], colliders, problems, notes}, picture?: {mime, base64 | \
+         seats: [{id, seat, camera}], colliders, problems, notes}, clip_list?: {clips, \
+         problems}, picture?: {mime, base64 | \
          path, bytes, width, height, camera, problems} | {skipped}}",
         json!({"path": "examples/characters/mannequin.glb"}),
     )]
@@ -226,24 +242,37 @@ impl Host {
             )?),
             None => None,
         };
-        let (bytes, files, map, name) = self.read_model_files(given)?;
+        let model = self.read_model_files(given)?;
         let resource = |rel: &str| -> Option<Vec<u8>> {
-            files
+            model
+                .files
                 .iter()
                 .find(|(path, _)| path == rel)
                 .map(|(_, bytes)| bytes.clone())
         };
         let vehicle = vehicle_shape(MODEL_CHECK, p)?;
-        let report = match &vehicle {
-            Some(shape) => {
-                model_check::check_as_vehicle(&bytes, &resource, map.as_deref(), shape, given)
-            }
-            None => model_check::check(&bytes, &resource, map.as_deref(), given),
+        let mut report = match &vehicle {
+            Some(shape) => model_check::check_as_vehicle(
+                &model.bytes,
+                &resource,
+                model.map.as_deref(),
+                shape,
+                given,
+            ),
+            None => model_check::check(&model.bytes, &resource, model.map.as_deref(), given),
         };
+        // The clip list beside the model (`docs/design/mocap.md`): built onto its skeleton,
+        // as the renderer builds it when it reads the model.
+        model_check::add_clip_list(
+            &mut report,
+            &model.bytes,
+            &resource,
+            model.clips.as_deref(),
+            given,
+        );
         let mut out = report.to_json();
         if picture && let Some(object) = out.as_object_mut() {
-            let (mut drawn, png) =
-                self.model_picture(&bytes, &files, map, &name, &report, (width, height));
+            let (mut drawn, png) = self.model_picture(&model, &report, (width, height));
             if let (Some(png), Some(map)) = (png, drawn.as_object_mut()) {
                 match &target {
                     // Written to the file asked for, in place of the base64.
@@ -264,12 +293,10 @@ impl Host {
     }
 
     /// The model `given` inside the read root, the files a `.gltf` refers to (by their path
-    /// relative to its folder) and the joint map beside it, and the model's file name.
-    #[allow(clippy::type_complexity)]
-    fn read_model_files(
-        &self,
-        given: &str,
-    ) -> Result<(Vec<u8>, Vec<(String, Vec<u8>)>, Option<Vec<u8>>, String), String> {
+    /// relative to its folder), the joint map beside it, the clip list beside it
+    /// (`<file>.clips.json`, `docs/design/mocap.md`) with the motion files its recipes name
+    /// added to the files, and the model's file name.
+    pub(crate) fn read_model_files(&self, given: &str) -> Result<ModelFiles, String> {
         use crate::files::MAX_ASSET_BYTES;
         let extension = if given.ends_with(".glb") {
             "glb"
@@ -323,11 +350,65 @@ impl Host {
             }
         }
         let map = folder
+            .as_ref()
             .map(|f| f.join(format!("{name}{JOINT_MAP_SUFFIX}")))
             .filter(|p| p.is_file())
             .map(|p| read(&p))
             .transpose()?;
-        Ok((bytes, files, map, name))
+        // The clip list beside the model, and the motion files its recipes name: relative to
+        // the model's folder, `..` included while they stay inside the read root.
+        let mut clips = None;
+        if let Some(folder) = &folder {
+            let path = folder.join(format!("{name}{LIST_SUFFIX}"));
+            if path.is_file() {
+                let list = read(&path)?;
+                if let Ok(recipes) = gamecraft_project::retarget::read_list(&list) {
+                    for recipe in &recipes {
+                        let Some(rel) = recipe.source.as_deref().or(recipe.clip.as_deref()) else {
+                            continue;
+                        };
+                        // The recipe's path against the model's own folder, `..` resolved as
+                        // words, read only where it stays inside the read root.
+                        let mut inside = folder.clone();
+                        let mut escaped = false;
+                        for part in std::path::Path::new(rel).components() {
+                            match part {
+                                std::path::Component::CurDir => {}
+                                std::path::Component::ParentDir => {
+                                    if inside.pop() {
+                                        continue;
+                                    }
+                                    escaped = true;
+                                    break;
+                                }
+                                std::path::Component::Normal(word) => inside.push(word),
+                                _ => {
+                                    escaped = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if escaped
+                            || !crate::files::inside_read_root(&self.access, &inside)
+                            || !inside.is_file()
+                        {
+                            continue;
+                        }
+                        if let Ok(found) = read(&inside) {
+                            files.push((rel.to_string(), found));
+                        }
+                    }
+                }
+                clips = Some(list);
+            }
+        }
+        Ok(ModelFiles {
+            bytes,
+            files,
+            map,
+            clips,
+            name,
+        })
     }
 
     /// The model drawn on a character standing at the origin of flat ground, seen from its
@@ -335,10 +416,7 @@ impl Host {
     /// the PNG, or `{skipped: why}` and none without a renderer or when the picture fails.
     fn model_picture(
         &mut self,
-        bytes: &[u8],
-        files: &[(String, Vec<u8>)],
-        map: Option<Vec<u8>>,
-        name: &str,
+        model: &ModelFiles,
         report: &model_check::ModelReport,
         (width, height): (u32, u32),
     ) -> (Value, Option<Vec<u8>>) {
@@ -349,6 +427,13 @@ impl Host {
                 None,
             );
         };
+        let ModelFiles {
+            bytes,
+            files,
+            map,
+            clips,
+            name,
+        } = model;
         let asset = format!("{CHECK_FOLDER}/{name}");
         let folder = gamecraft_project::model::folder_of(&asset).to_string();
         pictures.provide_asset(&asset, bytes.to_vec());
@@ -358,7 +443,11 @@ impl Host {
             }
         }
         if let Some(map) = map {
-            pictures.provide_asset(&format!("{asset}{JOINT_MAP_SUFFIX}"), map);
+            pictures.provide_asset(&format!("{asset}{JOINT_MAP_SUFFIX}"), map.clone());
+        }
+        // The clip list beside the model, for the retargeted clips the picture plays with.
+        if let Some(clips) = clips {
+            pictures.provide_asset(&format!("{asset}{LIST_SUFFIX}"), clips.clone());
         }
         let (world, heights) = match stage(&asset) {
             Ok(staged) => staged,

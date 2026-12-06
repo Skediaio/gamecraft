@@ -611,9 +611,13 @@ fn read_pack_rest(
                 dir.display()
             ));
         }
-        // The licence records and the .gltf documents are read for the licence gate; of a
-        // .glb only its JSON chunk (the whole file when a renderer or the measure needs it).
-        if relative.ends_with(gamecraft_project::RECORD_SUFFIX) || relative.ends_with(".gltf") {
+        // The licence records, the .gltf documents and the clip lists beside the models are
+        // read for the licence gate (`docs/design/mocap.md`); of a .glb only its JSON chunk
+        // (the whole file when a renderer or the measure needs it).
+        if relative.ends_with(gamecraft_project::RECORD_SUFFIX)
+            || relative.ends_with(".gltf")
+            || relative.ends_with(gamecraft_project::retarget::LIST_SUFFIX)
+        {
             read_pack_text(dir, cap, &relative, source, budget)?;
         } else if is_inside(&relative, gamecraft_project::ASSETS_DIR)
             && gamecraft_project::is_font_path(inside_assets(&relative))

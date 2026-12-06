@@ -1,3 +1,4 @@
+mod anim;
 mod assets;
 mod attachment_posed;
 mod bridge;

@@ -196,6 +196,17 @@ pub(crate) fn resolve_linked(
 pub const CACHE_DIR: &str = ".gamecraft-cache";
 
 /// Where the cooked cache of the world file `path` is: `<folder>/.gamecraft-cache/<name>.cooked`.
+/// Whether `path` lies inside the read root, both resolved as they are on disk.
+pub(crate) fn inside_read_root(access: &Access, path: &Path) -> bool {
+    let Some(root) = &access.read_root else {
+        return false;
+    };
+    match (fs::canonicalize(root), fs::canonicalize(path)) {
+        (Ok(root), Ok(real)) => real.starts_with(root),
+        _ => false,
+    }
+}
+
 pub(crate) fn cache_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     Some(

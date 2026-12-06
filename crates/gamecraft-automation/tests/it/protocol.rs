@@ -17,7 +17,11 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 32] = [
+const HOST_COMMANDS: [&str; 36] = [
+    "anim.check",
+    "anim.get",
+    "anim.import",
+    "anim.list",
     "asset.credits",
     "asset.import",
     "asset.list",
@@ -309,8 +313,8 @@ fn every_listed_example_runs() {
     for c in list {
         let id = c["id"].as_str().unwrap();
         // Files need roots (tests/files.rs, tests/journal.rs, tests/projects.rs,
-        // tests/assets.rs, tests/heightmap.rs and tests/geodata.rs run them).
-        // The map example needs an open project (tests/map.rs).
+        // tests/assets.rs, tests/heightmap.rs, tests/geodata.rs and tests/it/anim.rs run
+        // them). The map example needs an open project (tests/map.rs).
         if id.starts_with("file.")
             || id.starts_with("edit.")
             || id.starts_with("project.")
@@ -321,6 +325,7 @@ fn every_listed_example_runs() {
             || id == "terrain.import"
             || id.starts_with("geodata.")
             || id == "model.check"
+            || id.starts_with("anim.")
         {
             continue;
         }
