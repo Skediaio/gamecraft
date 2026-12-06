@@ -306,6 +306,16 @@ fn wrong_field(object: &Map<String, Value>, kind: &str, field: &str, fallback: &
                 m.insert("kind".into(), Value::from("tourniquet"));
                 m.insert("duration_s".into(), Value::from(1.0));
             }
+            "sprite" => {
+                m.insert("sheet".into(), Value::from("town"));
+                m.insert("size_m".into(), Value::from([1.0, 1.0]));
+            }
+            "tilemap" => {
+                m.insert("sheet".into(), Value::from("town"));
+                m.insert("cells".into(), Value::from([2, 1]));
+                m.insert("cell_m".into(), Value::from([1.0, 1.0]));
+                m.insert("tiles".into(), Value::from([-1, -1]));
+            }
             _ => {}
         }
         m

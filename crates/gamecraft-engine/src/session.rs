@@ -241,6 +241,7 @@ const MODULES: &[&[Registration]] = &[
     crate::ui_cmds::SPECS,
     crate::menu_cmds::SPECS,
     crate::graph_cmds::SPECS,
+    crate::sprites_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the

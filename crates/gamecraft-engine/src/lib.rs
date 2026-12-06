@@ -96,6 +96,7 @@ mod session;
 mod sound_cmds;
 mod span;
 pub mod spec;
+mod sprites_cmds;
 mod steer;
 mod team_cmds;
 mod terrain_bake_cmds;

@@ -83,6 +83,7 @@ mod skirmish;
 mod sound;
 mod sound_emit;
 mod spatial_index;
+mod sprites;
 mod stance_cmds;
 mod steer;
 mod swim;

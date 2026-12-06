@@ -14,6 +14,7 @@ use crate::common;
 
 use common::{example, example_with_mounts, playing};
 use gamecraft_engine::{Scope, Session};
+use gamecraft_world::Sheet;
 
 /// Play commands whose example runs without a simulation.
 const RUN_WITHOUT_SIMULATION: [&str; 2] = ["sim.start", "sim.state"];
@@ -421,6 +422,57 @@ fn session_with_door(playing: bool, name: &str) -> Session {
     s
 }
 
+/// Commands whose example needs a sheet: the example world has none (giving it one would
+/// change its hash), so they run on the example world with the sheet `town` (4 x 2 frames of
+/// `sprites/town.png`) added to the document before the session starts, which is no undo
+/// step. `sheet.add`'s own example adds a sheet called `town` with another grid.
+const NEEDS_SHEET: &str = "sheet.";
+
+/// Commands whose example needs a tile map: as the sheet's, and with an entity `Ground` at
+/// the origin carrying a 16 x 16 map of 1 m cells of `town`, its first row showing tile 3
+/// and every other cell empty.
+const NEEDS_TILEMAP: [&str; 2] = ["tilemap.", "query.tile"];
+
+fn session_with_tilemap(playing: bool) -> Session {
+    use gamecraft_world::{Component, EntityDraft, Sheet, TileMap, TilePlane};
+    let mut world = example().document().clone();
+    world
+        .sheets
+        .insert("town".into(), Sheet::new("sprites/town.png", [4, 2]));
+    let tiles: Vec<i32> = (0..256).map(|i| if i < 16 { 3 } else { -1 }).collect();
+    world
+        .add_entity(EntityDraft {
+            name: "Ground".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![Component::TileMap(TileMap::new(
+                "town",
+                TilePlane::Ground,
+                [16, 16],
+                [1.0, 1.0],
+                tiles,
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
+fn session_with_sheet(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world
+        .sheets
+        .insert("town".into(), Sheet::new("sprites/town.png", [4, 2]));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if name == "camera.clear" {
@@ -472,6 +524,10 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_mixer(scope == Scope::Play)
     } else if name == "sound.emit" {
         with_sound_playing()
+    } else if NEEDS_TILEMAP.iter().any(|prefix| name.starts_with(prefix)) {
+        session_with_tilemap(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_SHEET) && name != "sheet.add" {
+        session_with_sheet(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {
@@ -540,6 +596,10 @@ fn queries_change_nothing() {
             [common::with_inventory(false), common::with_inventory(true)]
         } else if spec.name.starts_with(NEEDS_TEAM) {
             [session_with_team(false), session_with_team(true)]
+        } else if NEEDS_TILEMAP.iter().any(|p| spec.name.starts_with(p)) {
+            [session_with_tilemap(false), session_with_tilemap(true)]
+        } else if spec.name.starts_with(NEEDS_SHEET) {
+            [session_with_sheet(false), session_with_sheet(true)]
         } else {
             [example(), playing()]
         };
