@@ -173,10 +173,11 @@ then the body was left out and the weapon floated on its own.
 - **Nobody else changes.** The third person's pictures of the commit before are byte-identical:
   69 stills of `pose_gear`, `held`, `held_item`, `held_view`, `parts`, `clips`, `fp_loose` and
   `vault_picture`, low ready and aimed alike.
-- **Evidence**, 1280x720, by `tests/first_person_arms.rs` into `out/arms-evidence/` (or
-  `GAMECRAFT_OUT_DIR`): `fp-rifle-hip.png`, `fp-rifle-aimed.png`, `fp-rifle-lowered.png`,
-  `fp-look-down.png` (the look 60 degrees down at the chest and the carrier) and
-  `fp-rifle-aimed-look-down.png`, each beside an id picture of the same view (`fp-id-*.png`:
+- **Evidence**, 1280x720, by `tests/first_person_stills.rs` and `tests/first_person_body.rs`
+  into `out/arms-evidence/` (or `GAMECRAFT_OUT_DIR`): `fp-rifle-hip.png`,
+  `fp-rifle-aimed.png`, `fp-rifle-lowered.png`, `fp-look-down.png` (the look 60 degrees down
+  at the chest and the carrier) and `fp-rifle-aimed-look-down.png`, each beside an id picture
+  of the same view (`fp-id-*.png`:
   the body magenta, the gear green, the weapon orange, the world as it is). The gear in them
   is built in code: a box for a carrier, for gloves (10 x 8 x 14 cm) and for helmets. The
   example weapon in them declares its sight (`hold.sight: socket_sight`), as a pack hands it

@@ -61,12 +61,15 @@ const fn gpu(package: &'static str, file: &'static str, weight: u32) -> Gpu {
 }
 
 /// The number of `gpu-tests` jobs of `ci.yml`, and the `M` of its `--shard N/M` (a test keeps the
-/// two equal). Three binaries fill a shard each ([`GPU`]: `skinned` takes over an hour and a half,
-/// `pose_gear` and `first_person_arms` over three quarters of an hour), so they are the floor of
-/// the longest shard whatever the count; 12 brings every other shard under about 25 minutes by
-/// weight and still lets one release run start all of its jobs at once on the twenty hosted jobs
-/// a free plan gives: five gate jobs, twelve shards, `build` and `export-games`. Split those three
-/// files and the same shards come near half an hour; more shards shorten nothing until then.
+/// two equal). One binary fills a shard on its own ([`GPU`]: `skinned_clips` takes about an hour
+/// and a half), so it is the floor of the longest shard whatever the count; 12 brings every other
+/// shard under about half an hour by weight and still lets one release run start all of its jobs
+/// at once on the twenty hosted jobs a free plan gives: five gate jobs, twelve shards, `build`
+/// and `export-games`. Until 2026-12-06 three binaries filled a shard each (`skinned`,
+/// `pose_gear` and `first_person_arms`); they are split by subject into eleven files, ten of
+/// them here, and every other binary is under 25 minutes by weight. More shards shorten
+/// nothing while `skinned_clips` is: it renders a picture a frame to advance the renderer's
+/// clock.
 pub const SHARD_COUNT: usize = 12;
 
 /// The GPU-heavy test files with their weight: the seconds the binary's tests take on a typical
@@ -79,7 +82,10 @@ pub const SHARD_COUNT: usize = 12;
 /// rather than precisely predicting a job: before its first binary a shard that is not prebuilt
 /// builds its packages' test binaries, 4 to 10 minutes per package on a clean checkout. A new
 /// file that draws goes here with the seconds its first gate reports, until then those of a
-/// comparable file.
+/// comparable file. The ten files split from `skinned`, `pose_gear` and `first_person_arms` on
+/// 2026-12-06 have their parent's time by its share of the parent's pictures (on a hosted runner
+/// a 1280x720 picture is 17.8 s and a small one 13.5 s: the three parents' times fit those two),
+/// and their first gate replaces them with what it reports.
 const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "animation", 341),
     gpu("gamecraft-render", "attachment_lod", 206),
@@ -98,7 +104,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "far_items", 40),
     gpu("gamecraft-render", "far_shadows", 34),
     gpu("gamecraft-render", "flashlight", 37),
-    gpu("gamecraft-render", "first_person_arms", 2709),
+    gpu("gamecraft-render", "first_person_body", 673),
+    gpu("gamecraft-render", "first_person_stills", 1273),
+    gpu("gamecraft-render", "first_person_view", 764),
     gpu("gamecraft-render", "fp_loose", 359),
     gpu("gamecraft-render", "foot_ik", 140),
     gpu("gamecraft-render", "glow", 40),
@@ -120,11 +128,16 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "night", 85),
     gpu("gamecraft-render", "orientation", 50),
     gpu("gamecraft-render", "parts", 224),
-    gpu("gamecraft-render", "pose_gear", 2838),
+    gpu("gamecraft-render", "weapon_pose", 975),
+    gpu("gamecraft-render", "weapon_pose_switch", 783),
+    gpu("gamecraft-render", "picture_state_hash", 696),
+    gpu("gamecraft-render", "gear_worn", 383),
     gpu("gamecraft-render", "reticle", 69),
     gpu("gamecraft-render", "rig_check", 12),
     gpu("gamecraft-render", "shadow_in_the_air", 44),
-    gpu("gamecraft-render", "skinned", 5791),
+    gpu("gamecraft-render", "skinned_poses", 586),
+    gpu("gamecraft-render", "skinned_gear", 204),
+    gpu("gamecraft-render", "skinned_clips", 5001),
     gpu("gamecraft-render", "skinned_lod", 494),
     gpu("gamecraft-render", "slots", 665),
     gpu("gamecraft-render", "stowed_items", 48),
@@ -219,6 +232,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "locomotion"),
     ("gamecraft-render", "locomotion_equiv"),
     ("gamecraft-render", "roads"),
+    ("gamecraft-render", "skinned_parse"),
     ("gamecraft-render", "stance_pose"),
     ("gamecraft-render", "weapon_hold"),
     ("gamecraft", "control_socket"),
@@ -782,6 +796,43 @@ mod tests {
             let max_item = GPU.iter().map(|g| g.weight).max().unwrap();
             let spread = weights.iter().max().unwrap() - weights.iter().min().unwrap();
             assert!(spread <= max_item, "{count} shards: weights {weights:?}");
+        }
+    }
+
+    /// The seconds a picture binary may take on its own: with twelve shards, a binary under it
+    /// leaves the longest shard room to end near 25 minutes (docs/releasing.md). A binary is the
+    /// smallest unit a shard holds, so one over it is the floor of the gate until it is split or
+    /// its tests render fewer pictures.
+    const TARGET_S: u32 = 1500;
+
+    /// The GPU binaries over [`TARGET_S`], each with why it stays one binary: they are the floor
+    /// of the gate, and nothing shorter can be promised while they are.
+    const OVER_TARGET: &[(&str, &str)] = &[(
+        "skinned_clips",
+        "its one test advances the renderer's clock by rendering, a picture a frame: 366 \
+             at 320x240 and four stills, to reach half a breath and a cycle and a half of the \
+             crawl",
+    )];
+
+    /// No picture binary weighs more than [`TARGET_S`] on its own, but those said why: split a
+    /// heavier file by subject (`skinned`, `pose_gear` and `first_person_arms` were, on
+    /// 2026-12-06), or name it in [`OVER_TARGET`] with the reason.
+    #[test]
+    fn no_gpu_binary_weighs_more_than_the_target_unless_said() {
+        for g in GPU.iter().filter(|g| g.weight > TARGET_S) {
+            assert!(
+                OVER_TARGET.iter().any(|(file, _)| *file == g.file),
+                "{}::{} weighs {} s, over {TARGET_S} s: split it by subject, or say why in OVER_TARGET",
+                g.package,
+                g.file,
+                g.weight
+            );
+        }
+        for (file, _) in OVER_TARGET {
+            assert!(
+                GPU.iter().any(|g| g.file == *file && g.weight > TARGET_S),
+                "`{file}` is said to be over {TARGET_S} s but is not: take it out of OVER_TARGET"
+            );
         }
     }
 

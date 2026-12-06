@@ -15,7 +15,10 @@
     clippy::indexing_slicing
 )]
 
+pub mod first_person;
 pub mod glb;
+pub mod skinned;
+pub mod soldier;
 
 use gamecraft_math::Portable;
 use gamecraft_render::keyframes::{Channel, Clip, Interpolation, Path, Rig, Trs};

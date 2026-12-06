@@ -921,7 +921,8 @@ against, on the canonical skeleton. Decided:
   writes the inverse bind matrices, hangs the sockets under their joints, orders the nodes as
   the base body's file did (joints, sockets, meshes) and writes the clips as the base body's
   writer does. The file is the same bytes on every run.
-- **The tests read the mannequin.** `base_body.rs`, `skinned.rs` and `frame_bench.rs` point at
+- **The tests read the mannequin.** `base_body.rs`, the `skinned_*` tests (`skinned_parse.rs`
+  and the picture tests beside it) and `frame_bench.rs` point at
   `mannequin.glb`; a test makes the file again and compares the bytes, but only where
   `GAMECRAFT_BLENDER` names a Blender (the build server's), never in CI.
 - **The base body stays, for now.** `base-body.glb` and `base_body.py` remain in the repository
@@ -6015,6 +6016,33 @@ and its alertness*; `design/ballistics.md`, *Cover in vegetation*):
 - **A wasmcheck scenario with an outcome, `ai-vegetation`**: a patrol that hears a shot is
   wary and has not left its route, a guard without hard cover is in the bush and the enemy
   that would have spotted it in the open has not; it stops unless both hold.
+
+### 2026-12-06: A picture test file is split by subject before it outweighs a shard, and the weight of a split is its parent's time by its share of the pictures
+
+The gate runs the picture tests in twelve shards, and three test files of `gamecraft-render`
+each filled a shard on their own: `skinned` (5791 s on a hosted runner), `pose_gear` (2838 s)
+and `first_person_arms` (2709 s), against a mean of 1950 s. They are split by subject into
+eleven files, ten of them in the GPU list and `skinned_parse` (the reader's numbers, no
+picture) in the CPU list: tests and helpers moved unchanged, the helpers the files shared into
+`tests/common/skinned.rs`, `soldier.rs` and `first_person.rs`, and every picture is
+byte-identical before and after. A unit test of `xtask` now refuses a GPU binary over 1500 s
+(25 minutes) unless it is named with why. One is: `skinned_clips` (5001 s), whose single test
+advances the renderer's clock by rendering, a picture a frame.
+
+- **Why that is not faster as well:** the floor of the GPU phase is that one test now (about
+  84 minutes, from 97). It renders 366 pictures at 320x240 and four stills to reach five
+  moments of clip time. Making it cheap is a renderer question (a clock that advances without
+  a picture, or a picture a few pixels wide to advance it), left open.
+- **The weight of a split** is the parent's measured seconds by the share of its pictures (a
+  1280x720 picture is 17.8 s on a hosted runner and a small one 13.5 s: the three parents'
+  times fit those two, with nothing over for the renderers their tests build). A development
+  machine's own times were not used: it ran the same binary in 209 s and in 498 s within ten
+  minutes (other work on its cores), and on it a fresh renderer costs about thirty pictures,
+  which a hosted runner does not show. The first gate replaces the ten weights with what it
+  measures.
+- **Twelve shards stay.** More shorten nothing while `skinned_clips` fills one alone, and
+  twenty hosted jobs are the free plan's: five gate jobs, twelve shards, `build` and
+  `export-games`.
 
 ## Open
 

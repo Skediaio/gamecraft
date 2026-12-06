@@ -61,7 +61,9 @@ the seconds expected of each shard.
 Every integration test file of `gamecraft-render`, `gamecraft` and
 `gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight: the seconds its
 tests take on a typical hosted runner, so the shards take about the same time; a binary heavier
-than the mean of a shard fills one alone, `skinned` over an hour and a half) or as CPU-only; a
+than the mean of a shard fills one alone, `skinned_clips` over an hour and a half). No other
+binary is over 25 minutes by weight, and a unit test of `xtask` keeps it so: split a heavier test
+file by subject. A file is listed as GPU or as CPU-only; a
 unit test of `xtask` fails for a file in neither list, so a new test file must
 be added there and every test binary runs in exactly one place. `cargo xtask ci` without a flag
 still runs everything. To re-measure the weights, read each binary's `finished in Ns` line from
