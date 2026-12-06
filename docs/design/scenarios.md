@@ -105,7 +105,9 @@ expected, may be the text of an expression instead of a value.
   parameters (one that the event has no entity for, such as the target of a hit on the
   terrain, is an error that names it); `variable("name")` is a variable; `health(e)`,
   `position(e)` (as `[x, y, z]`), `distance(a, b)` (two entities, two points, or one of
-  each), `ground(x, z)`, `count("tag")` (the characters with the tag), `action(e, "name")`
+  each), `ground(x, z)`, `wind()` (the world's wind as `[x, y, z]` in m/s, the way the air moves: the
+vector the effects and the ballistics take, read again at each tick, so a rule moves what it
+moves in the air the picture shows), `count("tag")` (the characters with the tag), `action(e, "name")`
   (the value of an action a pack declares for the character: 1 for a button that is on, an
   axis's value, 0 when off), `action_went_on(e, "name")` (1 in the tick it turned on, else
   0; `controls.md`, *A pack's own actions*) and `held(e)` (since 2026-12-05: the id of the
