@@ -1,7 +1,8 @@
 //! Ambience by weather and place as a command (`docs/design/sound.md`, *Ambience*): which
 //! layers of the pack sound at what share by the world's weather and the listener's audio
-//! zone, crossfaded on the session's clock; what the errors name; and that none of it is in
-//! the state hash or in the journal.
+//! zone, crossfaded on the session's clock; how a layer sounds in a place (its volume and
+//! its low-pass there, crossfaded too); what the errors name; and that none of it is in the
+//! state hash or in the journal.
 
 #![allow(
     clippy::unwrap_used,
@@ -326,4 +327,94 @@ fn the_layers_handed_over_change_what_is_reported_and_a_layer_that_stays_keeps_i
     let v = state(&mut s, Some(OUTSIDE));
     assert_eq!(v["layers"], json!([]));
     assert!(v["why"].is_string());
+}
+
+/// The three layers, the birds with a sound per place: duller in the open, quieter and duller
+/// in a street (decision of 2026-12-06).
+fn places() -> Vec<AmbienceLayer> {
+    let mut out: Vec<AmbienceLayer> = layers()
+        .into_iter()
+        .filter(|layer| layer.name != "birds")
+        .collect();
+    out.insert(
+        1,
+        serde_json::from_str(
+            r#"{"name": "birds", "files": ["assets/s/amb_birds.wav"],
+                "environment": ["open", "street"], "fade_s": 2,
+                "by_environment": {
+                    "open": {"lowpass_hz": 8000},
+                    "street": {"volume_db": -9, "lowpass_hz": 2500}
+                }}"#,
+        )
+        .unwrap(),
+    );
+    out
+}
+
+/// A session with the layers of [`places`] and a street canyon at the origin.
+fn places_session() -> Session {
+    let mut s = Session::new(World::new("places", 5));
+    run(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 1}),
+    );
+    s.set_ambience(places());
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Canyon", "at": [0, 0], "components": [
+            {"type": "audio_zone", "shape": "box", "size": [8, 8], "height_m": 3,
+             "environment": "street"}
+        ]}),
+    );
+    s
+}
+
+#[test]
+fn a_layer_sounds_as_its_place_says_and_the_state_gives_its_volume_and_lowpass_as_they_move() {
+    let mut s = places_session();
+    run(&mut s, "sim.start", json!({}));
+    // The rain layer has no sound per place: its own volume and no low-pass. Asked once
+    // outdoors, the birds' sound of the open is on its way, as their share is: the file as
+    // it is dulled to the place's 8 kHz over the layer's crossfade.
+    let v = state(&mut s, Some(OUTSIDE));
+    assert_eq!(v["environment"], "open");
+    assert_eq!(layer(&v, "rain")["volume_db"], 0.0);
+    assert_eq!(layer(&v, "rain")["lowpass_hz"], Value::Null, "{v}");
+    assert_eq!(layer(&v, "birds")["lowpass_hz"], Value::Null);
+    step(&mut s, 120);
+    let v = state(&mut s, Some(OUTSIDE));
+    assert_eq!(layer(&v, "birds")["volume_db"], 0.0);
+    assert_eq!(layer(&v, "birds")["lowpass_hz"], 8000.0);
+    // Into the street: quieter and duller, over the layer's crossfade, as the share moves.
+    // Halfway, the volume is halfway in decibels and the cutoff halfway in octaves.
+    let v = state(&mut s, Some(INSIDE));
+    assert_eq!(v["environment"], "street");
+    assert_eq!(layer(&v, "birds")["volume_db"], 0.0, "from where it was");
+    assert_eq!(layer(&v, "birds")["lowpass_hz"], 8000.0);
+    step(&mut s, 60);
+    let v = state(&mut s, Some(INSIDE));
+    assert_eq!(layer(&v, "birds")["volume_db"], -4.5, "{v}");
+    let halfway = layer(&v, "birds")["lowpass_hz"].as_f64().unwrap();
+    assert!(
+        (halfway - (8000.0 * 2500.0f64).sqrt()).abs() < 1.0,
+        "the geometric mean of the two cutoffs, {halfway}"
+    );
+    step(&mut s, 60);
+    let v = state(&mut s, Some(INSIDE));
+    assert_eq!(layer(&v, "birds")["volume_db"], -9.0);
+    assert_eq!(layer(&v, "birds")["lowpass_hz"], 2500.0);
+    assert_eq!(layer(&v, "birds")["fade"], Value::Null);
+    assert_eq!(layer(&v, "rain")["lowpass_hz"], Value::Null);
+    // Back in the open: the other way, and no low-pass of the place where none is named.
+    let _ = state(&mut s, Some(OUTSIDE));
+    step(&mut s, 120);
+    let v = state(&mut s, Some(OUTSIDE));
+    assert_eq!(layer(&v, "birds")["volume_db"], 0.0);
+    assert_eq!(layer(&v, "birds")["lowpass_hz"], 8000.0);
+    // Nothing of it is the world's.
+    let before = s.live().unwrap().state_hash();
+    let _ = state(&mut s, Some(INSIDE));
+    assert_eq!(s.live().unwrap().state_hash(), before);
 }
