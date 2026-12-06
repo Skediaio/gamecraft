@@ -335,6 +335,22 @@ pub const TEAM_BOUND_MIN_S: f64 = 1.0;
 /// The step of a `team`'s bounding overwatch when none is given, seconds: long enough to
 /// reach the next cover and to fire from it.
 pub const TEAM_BOUND_DEFAULT_S: f64 = 20.0;
+/// Most characters that may work on one `task` at once.
+pub const TASK_SLOTS_MAX: u32 = 32;
+/// Longest one work on a `task` takes, seconds.
+pub const TASK_DURATION_MAX_S: f64 = BEHAVIOUR_TIME_MAX_S;
+/// How long one work on a `task` takes when none is given, seconds.
+pub const TASK_DURATION_DEFAULT_S: f64 = 1.0;
+/// Most characters of a kind of work (`task.kind`, a `worker`'s job): a short word.
+pub const TASK_KIND_MAX_CHARS: usize = 32;
+/// Most kinds of work a `worker` takes.
+pub const WORKER_JOBS_MAX: usize = 16;
+/// Closest a `worker` stands to work on something, metres.
+pub const WORKER_REACH_MIN_M: f64 = 0.5;
+/// Farthest a `worker` reaches from the middle of what it works on, metres.
+pub const WORKER_REACH_MAX_M: f64 = 5.0;
+/// How far a `worker` reaches when none is given, metres.
+pub const WORKER_REACH_DEFAULT_M: f64 = 2.0;
 
 /// Fewest points of a `road`'s centre line.
 pub const ROAD_POINTS_MIN: usize = 2;

@@ -8,7 +8,8 @@ use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Glow,
     Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink, Plant,
-    Plates, Road, Scale, Shape, ShapeCollider, Team, Vehicle, Water, Weapons, WorldError, Zone,
+    Plates, Road, Scale, Shape, ShapeCollider, Task, Team, Vehicle, Water, Weapons, Worker,
+    WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -595,6 +596,38 @@ impl Entity {
         })
     }
 
+    /// The `task` component, if any: what there is to do at this entity, for a worker.
+    pub fn task(&self) -> Option<&Task> {
+        self.components.iter().find_map(|c| match c {
+            Component::Task(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The `task` component, if any, to change.
+    pub fn task_mut(&mut self) -> Option<&mut Task> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Task(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The `worker` component, if any: a character that does tasks.
+    pub fn worker(&self) -> Option<&Worker> {
+        self.components.iter().find_map(|c| match c {
+            Component::Worker(w) => Some(w),
+            _ => None,
+        })
+    }
+
+    /// The `worker` component, if any, to change.
+    pub fn worker_mut(&mut self) -> Option<&mut Worker> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Worker(w) => Some(w),
+            _ => None,
+        })
+    }
+
     /// The `material` component, if any: what the entity's surfaces are made of where a
     /// projectile meets them.
     pub fn made_of(&self) -> Option<&MadeOf> {
@@ -997,6 +1030,15 @@ impl Entity {
         }
         if let Some(plates) = self.plates() {
             plates.check_zones(ctx, &self.zones())?;
+        }
+        // A worker is a character: the simulation walks it to its tasks.
+        if self.worker().is_some() && self.character().is_none() {
+            return Err(ctx.invalid(
+                "components.worker",
+                "set",
+                "a worker is a character that does tasks; add a `character` component first or \
+                 remove the `worker`",
+            ));
         }
         Ok(())
     }

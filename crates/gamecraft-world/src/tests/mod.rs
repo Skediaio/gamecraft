@@ -42,6 +42,7 @@ mod store;
 mod stowage;
 mod sun;
 mod swim;
+mod task;
 mod team;
 mod terrain;
 mod text;
