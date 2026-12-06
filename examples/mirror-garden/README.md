@@ -150,6 +150,10 @@ the same natively and as wasm. `mirror_garden_pictures.rs` renders the stills wi
 reads them; `tools/shots.sh` renders them for a person (`tools/from-bundle.sh` from an
 exported bundle). `examples/exports.json` lists the game for `cargo xtask export`.
 
+`tools/play_agent.py` plays the game in the engine as an agent does, level after level of
+any seeds (it reads the state over `serve`, waits for a level to be built and presses the
+twin's solution): 96 levels of four seeds are grown as the twin grows them, built and won.
+
 To look into a game: `tools/show_state.py` prints a `play` answer's board in text;
 `tools/probe.py` and `tools/show_probe.py` play a script over `serve` line by line and print
 every refusal, every trigger error and the board (each tool's first lines say the pipes);
