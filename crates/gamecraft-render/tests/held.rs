@@ -980,6 +980,7 @@ fn wall(face_m: f64) -> EntityDraft {
             size: [4.0, 3.0, 0.1],
             color: [0.78, 0.7, 0.55],
             solid: true,
+            ..Shape::default()
         })],
         ..EntityDraft::default()
     }
@@ -2222,6 +2223,7 @@ fn with_target(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
                 size: [1.0, 1.0, 1.0],
                 color: TARGET.map(|v| v as f32),
                 solid: false,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

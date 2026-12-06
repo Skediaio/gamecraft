@@ -129,6 +129,19 @@ true}` makes it the document, as one undo step.
   north), pitch_deg, roll_deg (both always 0: a character stands upright), velocity,
   grounded}]}`. `sim.state` answers the same, with the stored inputs,
   at any time (and `{playing: false}` when nothing runs).
+- **What a tick did.** `sim.state` also answers `work`: `{solid_tests, character_tests,
+  physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints,
+  wheel_casts}}`, the counts of the last tick: the pushes the characters' steps needed against
+  solids and against other characters' capsules, the rigid bodies the physics stepped and
+  those it left asleep, the pairs of colliders it kept and those of them that touch, the
+  joints, and the wheels it cast down (four for a car). The same ticks give the same counts
+  on every machine. They say what a world costs: a tick is as long as what is awake, a
+  sleeping body costs almost nothing, and 1,000 awake boxes at 60 ticks a second is what the
+  engine budgets for (`design/physics.md`, *Performance and limits*). A world holds at most
+  8,192 bodies, 4,096 joints and 256 vehicles: `body.add` past a cap is refused with the
+  limit (`entity 8193: body is one more than the world may hold (8193 with it); a world holds
+  at most 8192 rigid bodies (entities with a `body` component); give at most 8192`). The
+  second example at the end reads the counts.
 - **The state hash.** `hash` (16 hex digits) covers the tick, the running world and every
   character's position, rotation, velocity, ground contact and input. The simulation is
   deterministic: a fixed step, fixed-order updates and maths that gives the same bits on every
@@ -366,9 +379,14 @@ tier, length_m}`:
   through plants.
 - Leaves are not a wall but they hide: `query.line_of_sight` also answers `visibility`, 0 to 1,
   the share of a character's sight range the plants along the line leave (exp(-leaf density x
-  length inside their crowns); `species.list` gives each species' `leaf_density_per_m`). A
-  character in a bush sees out almost unhindered (the first metre inside its own bush is
-  free) and is seen only within that share of the enemy's range.
+  length inside their crowns); `species.list` gives each species' `leaf_density_per_m`, and a
+  plant's own `leaf_density_per_m` takes its place). A character in a bush sees out almost
+  unhindered (the first metre inside its own bush is free) and is seen only within that share
+  of the enemy's range. In winter (`environment.set` with `leaf_fraction: 0`; 1 is full leaf)
+  a bush that drops its leaves hides a tenth of what it did, so the character in it is seen
+  from far away; an evergreen hides as before. `query.raycast` with `leaves: true` lists the
+  crowns a ray passes through, with the visibility left after each: the way to see why a
+  line is or is not hidden.
 - A road is one flat colour (`color`) until it has a `material`: `{base: "roads/asphalt.png",
   normal: "roads/asphalt_n.jpg", repeat_m: [4, 7], tint: [0.9, 0.9, 0.8]}`. `base` is a colour
   image and `normal` a normal map, each a file of the pack's `assets/` folder with its licence
@@ -519,6 +537,17 @@ drops the earlier layer of its name).
   and the body is gone from every coarser level. `lod_warnings` names such an object and the
   levels it lacks; fix the file, or drop `_LOD0` from the name to draw the node at every level
   (`docs/design/projects.md`).
+- **Fonts.** A pack gives its interface a font with two files: a `.ttf` or `.otf` under
+  `assets/fonts/` (CC0 or CC-BY, with its `.license.json` record like any asset) and
+  `"fonts": {"body": "<id>", "title": "<id>"}` in its `pack.json`, an id being the file's name
+  without its extension. The body's font writes the HUD's lines, the menu rows and the inventory
+  screen's texts, the titles' font a menu's title (left out, the body's does both). The font is
+  checked at the open: a file that is no font, one over 4 MiB or a missing record is an error
+  naming the pack and the file. `project.info` lists the fonts with their licence and use, and
+  `asset.list` gives `kind: "font"` with what the file says of itself. A character the font
+  lacks is drawn by the engine's own font and told once among a picture's `problems` (a box,
+  when no font has it): pick a font that covers the languages of the game
+  (`docs/design/ui.md`, *Fonts*). Skyllop's Aileron is the example.
 - An optic's dot is its model's to declare: a node at the centre of the lens
   (`extras.gamecraft.reticle`) says the dot's radius in minutes of arc, its colour and brightness,
   and the lens's clear radius; `asset.list` shows a model's `reticles`, with what is broken in a
@@ -557,7 +586,9 @@ uses (the packs in load order with their assets and records, `credits.txt` from
 and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.exe`, or a
 static folder whose page opens the world file in the browser. The game's name and version are
 its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
-`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page (which names it in
+`assets/`), and `fonts` in it the game's fonts, which the export copies with their records and
+a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The marker
+`game.gamecraft.json` beside the program, or beside the page (which names it in
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
 
@@ -754,3 +785,37 @@ What happens:
 To look at it, add `{"command": "view.render", "params": {"follow": {"entity": "Scout"}}}` (or the
 MCP tool `doc_render_preview {"follow": {"entity": "Scout"}}`) while playing, on a server with a
 renderer.
+
+## A second example: a yard of crates
+
+Crates on flat ground, each a rigid body, and what their ticks cost. Each line is
+one JSON-lines request; the tests run every line and check the counts.
+
+```jsonl gamecraft-example
+{"id": 1, "method": "engine.execute", "params": {"command": "file.new", "params": {"name": "Crate yard", "seed": 11}, "intent": "a fresh world"}}
+{"id": 2, "method": "engine.execute", "params": {"command": "terrain.set", "params": {"kind": "flat", "height_m": 0}}}
+{"id": 3, "method": "engine.execute", "params": {"command": "entity.scatter", "params": {"count": 400, "center": [0, 0], "radius_m": 16, "min_distance_m": 1.2, "components": [{"type": "shape", "kind": "box", "size": [0.6, 0.6, 0.6], "color": [0.55, 0.4, 0.25]}, {"type": "body"}]}, "intent": "crates on the ground"}}
+{"id": 4, "method": "engine.execute", "params": {"command": "sim.start"}}
+{"id": 5, "method": "engine.execute", "params": {"command": "sim.state", "params": {"hash": false}}}
+{"id": 6, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 7, "method": "engine.execute", "params": {"command": "sim.state", "params": {"hash": false}}}
+{"id": 8, "method": "engine.execute", "params": {"command": "sim.step", "params": {"seconds": 2}}}
+{"id": 9, "method": "engine.execute", "params": {"command": "sim.state", "params": {"hash": false}}}
+{"id": 10, "method": "engine.execute", "params": {"command": "sim.stop", "params": {"keep": false}}}
+```
+
+What happens:
+
+- Line 3 asks for 400 crates, each with a `body` component, a metre and a quarter apart at the
+  least within 16 m of the origin, each with its base on the ground. The circle has room for
+  362 of them (`placed: 362`), and that is what the world gets.
+- Line 5 reads the state before the first tick: every count of `work` is 0.
+- Line 6 steps one tick. Line 7's `work.physics` says the physics stepped 362 bodies, all
+  awake (`awake_bodies: 362`, `sleeping_bodies: 0`), each already in contact with the ground
+  (`contact_pairs: 362`, `touching_pairs: 362`); `solid_tests` and `character_tests` are 0, as
+  nobody walks.
+- Line 8 steps two seconds (120 ticks). Line 9's `work.physics` says `awake_bodies: 0,
+  sleeping_bodies: 362`: the crates lie still and sleep, each still in contact with the
+  ground, and a tick of this world now costs almost nothing. A `body.impulse` on one of them
+  would wake it, and the next `sim.state` would say `awake_bodies: 1`.
+- Line 10 throws the running world away, as the first example does.

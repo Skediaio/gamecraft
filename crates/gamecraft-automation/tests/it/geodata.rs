@@ -222,6 +222,8 @@ fn a_dem_and_an_extract_become_a_project_with_the_ground_roads_buildings_and_wat
         json!({"roads": 1, "buildings": 1, "water": 1, "entities": 3})
     );
     assert_eq!(answer["other_counts"]["roads_outside_frame"], 1);
+    assert_eq!(answer["other_counts"]["buildings_as_prisms"], 1);
+    assert_eq!(answer["other_counts"]["buildings_as_boxes"], Value::Null);
     assert_eq!(answer["skipped"], json!({"landuse": 1}));
     assert_eq!(answer["warnings"], json!([]));
     assert_eq!(answer["id"], "hill");
@@ -249,25 +251,38 @@ fn a_dem_and_an_extract_become_a_project_with_the_ground_roads_buildings_and_wat
     assert_eq!(road_data["width_m"], 9.5);
     assert_eq!(road_data["tier"], 0);
 
-    // The building: a box of 10 m by 10 m, 6 m high (two levels), standing on the lowest
-    // ground under its corners, in the layer `buildings`.
+    // The building: a prism over its own square outline, 10 m by 10 m and 6 m high (two
+    // levels), standing on the lowest ground under its outline, in the layer `buildings`.
     let building = one(&mut h, "shape");
     assert_eq!(building["layer"], "buildings");
     let position: Vec<f64> = serde_json::from_value(building["position"].clone()).unwrap();
-    let size: Vec<f64> =
-        serde_json::from_value(component(&building, "shape")["size"].clone()).unwrap();
+    let shape = component(&building, "shape");
+    assert_eq!(shape["kind"], "prism", "{shape}");
+    assert_eq!(shape["height_m"], 6.0);
+    assert!(
+        shape.get("holes").is_none(),
+        "no holes are written: {shape}"
+    );
+    let outline: Vec<[f64; 2]> = serde_json::from_value(shape["outline"].clone()).unwrap();
+    assert_eq!(outline.len(), 4, "{outline:?}");
+    let (mut lo, mut hi) = (outline[0], outline[0]);
+    for p in &outline {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    assert!(
+        near(hi[0] - lo[0], 10.0, 0.3) && near(hi[1] - lo[1], 10.0, 0.3),
+        "{outline:?}"
+    );
     let centre = world_of(3.000254, 44.99991);
     assert!(
-        near(position[0], centre[0], 0.3) && near(position[2], centre[1], 0.3),
-        "{position:?} vs {centre:?}"
+        near(position[0] + (lo[0] + hi[0]) / 2.0, centre[0], 0.3)
+            && near(position[2] + (lo[1] + hi[1]) / 2.0, centre[1], 0.3),
+        "{position:?} {outline:?} vs {centre:?}"
     );
     assert!(
         near(position[1], 21.0, 0.2),
-        "the western corners are at x = 15 m, ground 21 m: {position:?}"
-    );
-    assert!(
-        near(size[0], 10.0, 0.3) && near(size[2], 10.0, 0.3) && near(size[1], 6.0, 1e-9),
-        "{size:?}"
+        "the western points are at x = 15 m, ground 21 m: {position:?}"
     );
     // The ground under the box's centre is a metre higher: the slope is 2 m per 10 m, and
     // the box is 10 m wide.
@@ -445,9 +460,14 @@ fn rules_and_layers_are_parameters() {
     let answer = ok(&mut h, "geodata.import", p);
     assert_eq!(
         answer["other_counts"],
-        json!({"building_height_levels": 1, "roads_outside_frame": 1, "ways_unusable": 1})
+        json!({
+            "building_height_levels": 1,
+            "buildings_as_prisms": 1,
+            "roads_outside_frame": 1,
+            "ways_unusable": 1,
+        })
     );
-    assert_eq!(component(&one(&mut h, "shape"), "shape")["size"][1], 6.0);
+    assert_eq!(component(&one(&mut h, "shape"), "shape")["height_m"], 6.0);
     assert_eq!(one(&mut h, "road")["layer"], "streets");
     assert_eq!(one(&mut h, "shape")["layer"], "blocks");
     assert_eq!(one(&mut h, "water")["layer"], "rivers");

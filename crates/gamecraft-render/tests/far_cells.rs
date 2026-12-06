@@ -71,6 +71,7 @@ fn boxes(n: usize, spacing: f64, colours: &[[f32; 3]]) -> World {
                 size: [4.0, 3.0, 4.0],
                 color: colours[i % colours.len()],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })
@@ -347,6 +348,7 @@ fn town() -> World {
                     size,
                     color,
                     solid: true,
+                    ..Shape::default()
                 })],
                 ..EntityDraft::default()
             })

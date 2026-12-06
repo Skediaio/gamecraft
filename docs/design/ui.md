@@ -136,7 +136,7 @@ last pack that has one lays the screen out.
 
 ## Approximations and open points
 
-- The text is egui's default font; a pack font comes later.
+- The text is the pack's font when its pack names one (*Fonts* below), else egui's default.
 - A slot box with more items than fit in the box shows only those that fit; the lists scroll,
   the boxes do not.
 - A stack is moved whole; splitting a stack on the screen is not built.
@@ -246,8 +246,9 @@ do, under three rows); else it takes the least of its rows, its `max_rows`, and 
 less the minimums of the lists after it. The `bindings` list is the one that fills the column:
 it is never dropped while it has a row, and it scrolls with the menu's `scroll` (its heading
 says `3-14 of 66`). A **bindings row is measured**, not guessed (2026-12-05): the layout asks
-the renderer's fonts (`gamecraft_render::menu::Measure`; a window measures with the same
-fonts before any frame, so its hit test is the picture's) how wide its label and its keys are,
+the renderer's fonts (`gamecraft_render::menu::Measure`; a window measures with the renderer's
+own context, the pack's fonts included, so its hit test is the picture's) how wide its label
+and its keys are,
 and the list takes the rows that fit by their height. A row whose label and keys fit side by
 side is one row; one whose label does not (the engine's longest in Dutch at 150 %) takes the
 label over more lines, wrapped at a word, and one whose keys do not (three keys at 150 %)
@@ -415,3 +416,98 @@ operations are a host's, and `ui.state` lists no controls.
 - The menu does not pause: a pause in the session would be a decision of its own (the
   simulation is deterministic and shared; see `docs/decisions.md`).
 - Quit closes the window; a browser page cannot close itself, so there it only ends the loop.
+
+# Fonts
+
+The words of the screens (the HUD's, the inventory's, the menus') are written in the engine's
+own fonts unless a pack gives its interface fonts: egui's bundled ones (Ubuntu Light for the
+body, Hack for monospace, Noto Emoji and two icon fonts; free licences, `docs/decisions.md`,
+2026-11-29) otherwise. A font committed to this repository is CC0 or CC-BY (`AGENTS.md`,
+rule 15; `docs/decisions.md`, 2026-12-05); a pack outside it may carry any licence its
+records allow. Status: built 2026-12-05.
+
+## What a pack names
+
+In its `pack.json`: `"fonts": {"body": "<id>", "title": "<id>"}`. An id is the name of a
+font file under its `assets/fonts/` without the extension (`aileron-regular` is
+`assets/fonts/aileron-regular.ttf` or `.otf`), as a menu's id is the name of its file: a
+plain name, 1 to 64 ASCII letters, digits, `-` and `_`. The file is an asset like any other,
+with its licence record beside it (`aileron-regular.ttf.license.json`). **The body's font**
+writes the words of the body: every line of the HUD, the rows and the headings of the menus,
+the texts of the inventory screen. **The titles' font** writes the title of a screen (a menu's
+title); left out, the body's font does. The last pack in load order that names fonts gives them
+all (a mod's replace the game's, as its layout of the inventory screen does).
+
+One font for the body and one for the titles is the smallest design that serves both: a title
+is set apart by its weight more than by its letterforms, and one family in two weights is what
+a free font foundry publishes as a matter of course (Skyllop takes Aileron regular and bold).
+A font per widget, a size or a colour per text, would be a style sheet, which the HUD profile
+and the menu files are not (`docs/decisions.md`, 2026-12-05).
+
+## The check
+
+A font is checked whole before anything draws with it, at the open of the project
+(`gamecraft_project::fonts::check`): the file is a TrueType or OpenType font (its table
+directory, every table inside the file, none twice; `head` with its magic number and 16 to
+16384 units per em; `maxp` with 1 to 65535 glyphs; `hhea` and `hmtx`; `loca` and `glyf`, or
+`CFF `; and a character map with a Unicode subtable), it is under 4 MiB, and it has its
+licence record. The check is pure and reads the file's structure as any font parser does: what
+passes it is parsed by the renderer's library (epaint, through skrifa), which panics on a font
+it cannot read, so nothing reaches it that was not checked first. An error names the pack and
+the file: `` `skyllop/pack.json`: fonts: no file under assets/fonts/ is named "round"; a font
+is assets/fonts/<id>.ttf or .otf (the pack has `aileron-regular`, `aileron-bold`) ``,
+`` `skyllop/assets/fonts/round.ttf`: is not a TrueType or OpenType font: its first four bytes
+are 89 50 4e 47, and a .ttf starts with 00 01 00 00 and an .otf with `OTTO` ``, or `` is 5120
+KB; a font of the interface may be at most 4096 KB ``. A collection (`.ttc`) and a web font
+(`.woff`, `.woff2`) are not fonts of a pack: give one font's `.ttf` or `.otf`.
+
+## Drawing, and what a font lacks
+
+The renderer (`gamecraft_render::WorldRenderer::set_fonts`) installs the two files in front of
+egui's own: the body's font is the first of egui's proportional family, the titles' font the
+first of a family of the titles' own, and egui's follow each. So a character the pack's font
+lacks (a letter of a language the font does not cover, a symbol) is drawn by egui's font, per
+glyph: the localisation of a pack keeps working with a font that covers less than every
+language it ships. Each such character is **told once**, as a sentence among the problems of
+the pictures (`view.render`) and the window's console: `` The font `aileron-bold` has no glyph
+for 'Ж' (U+0416): the engine's font is used for it ``. A character no font has is drawn as a
+box and told as such: `` ... for '中' (U+4E2D): neither has the engine's font, so it is drawn
+as a box; give the pack a font that has it ``. Never a box without a warning. A file that was
+not handed over yet leaves the engine's fonts in place and the frames say so.
+
+A font file egui itself cannot read (though the check passed it) is refused with the reason,
+and the engine's fonts stay: the renderer tries the file on a context of its own before it
+configures the real one.
+
+## Commands
+
+- `asset.list` gives a font file `kind` `font`, with what the check read of it (`font`:
+  `glyphs`, `characters`, `units_per_em`, `outlines` `truetype` or `postscript`, `tables`) or,
+  for a file that is no font, that as its `problem`. A font the manifest names was already
+  refused at the open; this is one it does not name.
+- `project.info` lists the font files of the project's packs in `fonts`: `path`, `pack`,
+  `license`, `author`, `source_url`, `title`, `bytes` and `use` (`body`, `title` or `null` for
+  one no manifest names).
+- `project.export` names the fonts beside the file in `fonts` (`body`, `title`), and with
+  `with_assets` copies them and their records into `assets/` beside the world file.
+- `asset.credits` credits a CC-BY font as it credits any CC-BY asset; a CC0 one is listed by
+  `project.info` only.
+
+## Bundles and the browser
+
+`cargo xtask export` copies a pack's whole `assets/` (the fonts and their records with them,
+`docs/releasing.md`), and the marker of a web export names the game's fonts (`fonts`, its
+`body` and `title`; `design/formats.md`): the page fetches them beside the world file
+(`assets/fonts/<file>`) and hands them to the window as it hands the models' files. A native
+bundle that opens a world file reads the same files beside it; one that opens a project reads
+them through the project.
+
+## Approximations and open points
+
+- One font for the body and one for the titles: no italics, no size or colour per text, no
+  third place (a HUD's numbers, a map's labels) and no chain of pack fonts. egui's monospace
+  and icon fonts stay egui's.
+- `asset.import` takes no font file yet: a font is put under `assets/fonts/` by hand, with its
+  record, and is checked at the next open.
+- A character that falls back to the engine's font stands out by its letterforms; the
+  developer is told, the fix is a font that covers the pack's languages.

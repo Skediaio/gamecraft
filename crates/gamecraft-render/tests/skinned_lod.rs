@@ -235,13 +235,21 @@ fn squad(asset: &str, n: usize) -> (World, gamecraft_world::HeightField, Vec<Ent
     (world, hf, ids)
 }
 
-/// The camera `d` metres in front of the squad's front row at eye height, looking at its
-/// middle; a narrower lens for the far views, so the squad is more than a few pixels.
+/// The camera in front of the squad's front row at eye height, looking at its middle, at `d`
+/// metres of the detail rule's reference view (60 degrees). The far views look through a
+/// narrower lens, so the squad is more than a few pixels; a view's field scales every distance
+/// of detail as it magnifies (`decisions.md`, 2026-12-06), so the camera stands as much farther
+/// back as the lens magnifies: tan 30 / tan 10 = 3.27 times `d`.
 fn camera(d: f64) -> Camera {
+    let (fov_y_deg, magnifies) = if d > 10.0 {
+        (20.0, 30f64.to_radians().tan() / 10f64.to_radians().tan())
+    } else {
+        (60.0, 1.0)
+    };
     Camera {
-        position: [0.0, 1.7, -d],
+        position: [0.0, 1.7, -d * magnifies],
         target: [0.0, 0.9, 3.0],
-        fov_y_deg: if d > 10.0 { 20.0 } else { 60.0 },
+        fov_y_deg,
     }
 }
 

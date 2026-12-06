@@ -54,6 +54,7 @@ fn shape(kind: ShapeKind, size: [f64; 3], color: [f32; 3]) -> Component {
         size,
         color,
         solid: true,
+        ..Shape::default()
     })
 }
 

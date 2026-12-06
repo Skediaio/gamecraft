@@ -366,6 +366,91 @@ fn a_world_camera_names_invalid_fields() {
 }
 
 #[test]
+fn a_camera_says_how_much_look_it_takes_and_the_file_round_trips_it() {
+    use serde_json::{Value, json};
+
+    // The docs' example (`design/camera.md`, *Look*): a chase camera whose heading the mouse
+    // turns, written only with what it supplied and read back the same.
+    let doc = r#""view": {"camera": {"mode": "follow", "target": "1", "turn_with_entity": true, "look": "yaw"}}"#;
+    let world = World::from_json(&with_view(doc)).unwrap();
+    let written = world.to_json().unwrap();
+    let root: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(
+        root["view"]["camera"],
+        json!({"mode": "follow", "target": "1", "turn_with_entity": true, "look": "yaw"})
+    );
+    assert_eq!(World::from_json(&written).unwrap(), world);
+    // A pack opts a camera the world places in, and a player rig out.
+    let placed = crate::WorldCamera::read(&json!({"mode": "fixed", "look": "free"})).unwrap();
+    assert_eq!(
+        serde_json::to_value(&placed).unwrap()["look"],
+        json!("free")
+    );
+    let rig = crate::WorldCamera::read(&json!({"mode": "first_person", "look": "none"})).unwrap();
+    assert_eq!(serde_json::to_value(&rig).unwrap()["look"], json!("none"));
+    // Left out, nothing is written: each mode keeps its default; a layer takes a pack's look
+    // off with null.
+    for block in [
+        json!({"mode": "third_person"}),
+        json!({"mode": "fixed"}),
+        json!({"mode": "fixed", "look": null}),
+    ] {
+        let camera = crate::WorldCamera::read(&block).unwrap();
+        assert!(
+            serde_json::to_value(&camera).unwrap().get("look").is_none(),
+            "{block}"
+        );
+    }
+    // The default of each mode: a player camera takes every look, a camera the world places
+    // none; what a file says goes over it.
+    use crate::CameraLook;
+    let takes = |block: &Value| crate::WorldCamera::read(block).unwrap().look();
+    for mode in ["first_person", "third_person"] {
+        assert_eq!(takes(&json!({"mode": mode})), CameraLook::Free, "{mode}");
+    }
+    for mode in ["fixed", "follow", "top_down"] {
+        let mut block = json!({"mode": mode});
+        if mode != "fixed" {
+            block["target"] = json!(1);
+        }
+        assert_eq!(takes(&block), CameraLook::None, "{mode}");
+        block["look"] = json!("yaw");
+        assert_eq!(takes(&block), CameraLook::Yaw, "{mode}: opted in");
+    }
+    assert_eq!(
+        takes(&json!({"mode": "first_person", "look": "none"})),
+        CameraLook::None
+    );
+    assert_eq!(
+        (
+            CameraLook::None.name(),
+            CameraLook::Yaw.name(),
+            CameraLook::Free.name()
+        ),
+        ("none", "yaw", "free")
+    );
+    assert!(
+        !CameraLook::None.takes_yaw()
+            && !CameraLook::None.takes_pitch()
+            && CameraLook::Yaw.takes_yaw()
+            && !CameraLook::Yaw.takes_pitch()
+            && CameraLook::Free.takes_yaw()
+            && CameraLook::Free.takes_pitch()
+    );
+    // A value that is not one of the three is refused, naming the field and the ones there are.
+    let e = World::from_json(&with_view(r#""view": {"camera": {"look": "mouse"}}"#))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("camera.look")
+            && e.contains("`none`")
+            && e.contains("`yaw`")
+            && e.contains("`free`"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_numeric_world_camera_target_does_not_fall_back_to_an_entity_name() {
     use crate::{EntityDraft, EntityId, WorldCamera};
     use serde_json::json;

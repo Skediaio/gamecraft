@@ -27,6 +27,10 @@ pub struct SpeciesInfo {
     pub mature_width_m: f64,
     /// Whether it keeps its leaves in winter.
     pub evergreen: bool,
+    /// Whether it drops its leaves in winter: the library's own word for it, so a grass, which
+    /// keeps its blades, does not. What the world's `leaf_fraction` thins
+    /// (`environment.set`; `docs/design/ballistics.md`, *Cover in vegetation*).
+    pub deciduous: bool,
     /// Where its leaves begin above the base of a mature plant, metres: the top of its trunk
     /// for a tree, a conifer or a palm ([`trunk`]); 0 for a bush, grass or ground cover.
     pub crown_base_m: f64,
@@ -128,6 +132,7 @@ fn info(s: &Species) -> SpeciesInfo {
         mature_height_m: f64::from(s.mature_height_m),
         mature_width_m: f64::from(s.mature_width_m),
         evergreen: s.evergreen,
+        deciduous: s.params.deciduous,
         crown_base_m: trunk(s.id).map_or(0.0, |t| t.height_m),
         leaf_density_per_m: leaf_density_per_m(category_name(s.category)),
     }
@@ -156,6 +161,7 @@ pub fn species_table() -> BTreeMap<String, PlantSpecies> {
                     size_m: [s.mature_width_m, s.mature_height_m],
                     crown_base_m: s.crown_base_m,
                     density_per_m: s.leaf_density_per_m,
+                    deciduous: s.deciduous,
                 },
             )
         })

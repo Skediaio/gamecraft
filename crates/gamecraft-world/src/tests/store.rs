@@ -32,6 +32,7 @@ fn crate_draft(i: u64) -> EntityDraft {
             size: [1.0, 1.0, 1.0],
             color: [0.5, 0.5, 0.5],
             solid: true,
+            ..crate::Shape::default()
         })],
         ..EntityDraft::default()
     }
@@ -192,6 +193,7 @@ fn checking_a_change_finds_the_same_first_error_as_a_whole_check() {
                 size: [1.0, 1.0, 1.0],
                 color: [0.5, 0.5, 0.5],
                 solid: true,
+                ..crate::Shape::default()
             })],
             children: Vec::new(),
         })

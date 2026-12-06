@@ -179,11 +179,14 @@ struct UnitMeshes {
 }
 
 impl UnitMeshes {
+    /// The unit mesh a shape is drawn with. A prism has none: its walls and roof are its own
+    /// mesh ([`prism_surface`]), and it is never drawn as a unit shape.
     fn of(&self, kind: ShapeKind) -> vc::MeshId {
         match kind {
             ShapeKind::Box => self.cube,
             ShapeKind::Sphere => self.sphere,
             ShapeKind::Cylinder => self.cylinder,
+            ShapeKind::Prism => self.cube,
         }
     }
 }
@@ -428,6 +431,14 @@ enum Placed {
         kind: ShapeKind,
         color: [u32; 3],
     },
+    /// A prism: its walls and roof in metres ([`prism_surface`]), the entity's extent along
+    /// its own axes (how far the merged mesh may inset them), and the bits of its colour.
+    Prism {
+        at: Mat4,
+        mesh: MeshData,
+        size: [f32; 3],
+        color: [u32; 3],
+    },
     /// A model: its asset (resident on the GPU), every part of its coarsest level, the nodes
     /// the mounts on it hide ([`hidden_nodes`]: the level without those nodes,
     /// [`ResidentModel::shown`]) and the bits of its entity's `emissive` override (`None`: the
@@ -472,8 +483,22 @@ fn merge(
                     ShapeKind::Box => mesh::unit_box(),
                     ShapeKind::Sphere => mesh::unit_sphere(),
                     ShapeKind::Cylinder => mesh::unit_cylinder(),
+                    // A prism is never a unit shape: `Placed::Prism` carries its mesh.
+                    ShapeKind::Prism => mesh::unit_box(),
                 };
                 out.over |= !out.colours.entry(color).or_default().push_mesh(&unit, at);
+            }
+            Placed::Prism {
+                at,
+                ref mesh,
+                size,
+                color,
+            } => {
+                out.over |= !out
+                    .colours
+                    .entry(color)
+                    .or_default()
+                    .push_mesh_sized(mesh, at, size);
             }
             Placed::Model {
                 at: pose,
@@ -543,16 +568,29 @@ fn placed(
     for &id in members {
         let Some(e) = world.entity(id) else { continue };
         if let Some(shape) = e.visible_shape() {
-            out.push(Placed::Shape {
-                at: placement_of(e, shape_size(e, shape)),
-                kind: shape.kind,
-                color: shape.color.map(f32::to_bits),
-            });
-            vertices += match shape.kind {
-                ShapeKind::Box => box_v,
-                ShapeKind::Sphere => sphere_v,
-                ShapeKind::Cylinder => cylinder_v,
-            };
+            if shape.kind == ShapeKind::Prism {
+                if let Some((mesh, size)) = prism_surface(e, shape) {
+                    vertices += mesh.positions.len();
+                    out.push(Placed::Prism {
+                        at: placement_of(e, [1.0; 3]),
+                        mesh,
+                        size,
+                        color: shape.color.map(f32::to_bits),
+                    });
+                }
+            } else {
+                out.push(Placed::Shape {
+                    at: placement_of(e, shape_size(e, shape)),
+                    kind: shape.kind,
+                    color: shape.color.map(f32::to_bits),
+                });
+                vertices += match shape.kind {
+                    ShapeKind::Box => box_v,
+                    ShapeKind::Sphere => sphere_v,
+                    ShapeKind::Cylinder => cylinder_v,
+                    ShapeKind::Prism => box_v,
+                };
+            }
         } else if let Some(m) = e.model()
             && let Some(Ok(model)) = resident.get(&m.asset)
         {
@@ -924,6 +962,9 @@ impl HlodPlan {
                         ShapeKind::Box => box_v,
                         ShapeKind::Sphere => sphere_v,
                         ShapeKind::Cylinder => cylinder_v,
+                        ShapeKind::Prism => {
+                            prism_surface(e, shape).map_or(0, |(mesh, _)| mesh.positions.len())
+                        }
                     },
                 )
             } else {
@@ -2184,7 +2225,9 @@ pub struct WorldRenderer {
     /// at the last sync ([`held::carried`]).
     carried: Option<Carried>,
     /// The eyepiece of a telescopic sight the eye looks through, as the last placing of the
-    /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else.
+    /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else, and
+    /// cleared before every placing, so it belongs to the last frame or picture alone (a
+    /// view that holds nothing, or is not through a character's eyes, leaves none).
     scope: Option<ScopeFrame>,
     /// The optic looked through, where it would be drawn if it were (its group, its place in
     /// the group's list, its matrix), as the last [`Self::place_held`] left it: the model is
@@ -2353,6 +2396,19 @@ pub struct WorldRenderer {
     adapted: Option<(f64, f64)>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
+    /// The fonts of the interface the host named ([`WorldRenderer::set_fonts`]): the body's
+    /// and the titles', by path inside a pack's `assets/` folder.
+    fonts: Option<(String, Option<String>)>,
+    /// The fonts last asked for and seen to ([`WorldRenderer::sync_fonts`], whatever came of
+    /// it), and at which [`WorldRenderer::assets_revision`]: a file handed over since is
+    /// looked at again.
+    fonts_installed: Option<(String, Option<String>)>,
+    fonts_at: u64,
+    /// Why the fonts named could not be installed (a file that is no font, or not handed
+    /// over), as sentences; the engine's fonts are used then.
+    font_problems: Vec<String>,
+    /// The characters the frames drew that the pack's fonts lacked, each once.
+    font_notes: Vec<String>,
     /// The cooked far levels of the open project ([`far_cache`]): the host's folder when it
     /// has one, and what became of the levels.
     far_cache: far_cache::FarCache,
@@ -2400,7 +2456,8 @@ pub struct WorldRenderer {
     hlod_notes: Vec<String>,
     /// What the renderer divides the distances of the levels by in a live frame: the live
     /// quality's share (40 % low, 50 % medium, 100 % high), as for everything it draws. A
-    /// picture is always drawn at the highest quality, where it is 1.
+    /// picture is always drawn at the highest quality, where it is 1. The field of the view
+    /// scales it further for what the renderer chooses itself ([`Self::view_field_scale`]).
     lod_scale: f32,
     /// The water areas of the last sync that are not drawn, as sentences, repeated with every
     /// sync while they last.
@@ -2921,6 +2978,11 @@ impl WorldRenderer {
             moon: None,
             adapted: None,
             asset_files: BTreeMap::new(),
+            fonts: None,
+            fonts_installed: None,
+            fonts_at: 0,
+            font_problems: Vec::new(),
+            font_notes: Vec::new(),
             far_cache: far_cache::FarCache::new(),
             assets_revision: 0,
             models: BTreeMap::new(),
@@ -3109,7 +3171,103 @@ impl WorldRenderer {
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
         problems.extend(self.far_cache.notes());
+        problems.extend(self.font_problems.iter().cloned());
+        problems.extend(self.font_notes.iter().cloned());
         problems
+    }
+
+    /// The fonts of the interface, from now on: the body's and the titles', by path inside a
+    /// pack's `assets/` folder (`fonts/round.ttf`; `docs/design/ui.md`, *Fonts*), their bytes
+    /// handed over like any asset ([`WorldRenderer::provide_asset`]). Until a file arrives the
+    /// engine's fonts are used and the frames say so; a file that is no font a screen can be
+    /// written in is refused, with the reason, and the engine's fonts stay. A pack's font is
+    /// drawn in front of the engine's in the HUD, the inventory and the menus; a character it
+    /// lacks is drawn by the engine's font and noted ([`WorldRenderer::font_notes`]); a
+    /// character no font has is drawn as a box and noted as such. `None` for both is the
+    /// engine's fonts again.
+    pub fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
+        let next = body.map(|body| {
+            (
+                resolve_uri("", body).unwrap_or_else(|_| body.to_string()),
+                title.map(|title| resolve_uri("", title).unwrap_or_else(|_| title.to_string())),
+            )
+        });
+        if next != self.fonts {
+            self.fonts = next;
+            self.sync_fonts();
+        }
+    }
+
+    /// The egui context of the interface, with the fonts in use: the window measures a menu's
+    /// rows with it, as the picture lays them out.
+    pub fn ui_context(&self) -> egui::Context {
+        self.ui.context()
+    }
+
+    /// The characters the frames drew that the pack's fonts lacked, each once, as sentences
+    /// (what fell back to the engine's font, and what was drawn as a box).
+    pub fn font_notes(&self) -> &[String] {
+        &self.font_notes
+    }
+
+    /// Why the fonts named could not be installed: a file not handed over, or one that is no
+    /// font a screen can be written in (with the reason). The engine's fonts are used then.
+    pub fn font_problems(&self) -> &[String] {
+        &self.font_problems
+    }
+
+    /// Gives the interface the fonts named ([`WorldRenderer::set_fonts`]) from the files
+    /// handed over so far: the outcome's problems are the frames'. Called when the names
+    /// change and when an asset file arrives.
+    fn sync_fonts(&mut self) {
+        if self.fonts == self.fonts_installed && self.fonts_at == self.assets_revision {
+            return;
+        }
+        let mut problems = Vec::new();
+        if let Some((body_path, title_path)) = self.fonts.clone() {
+            let files = &self.asset_files;
+            match files.get(&body_path) {
+                None => {
+                    problems.push(format!(
+                        "The font `{body_path}` of the interface was not handed over: the \
+                         engine's font is used until its file is"
+                    ));
+                    let _ = self.ui.set_pack_fonts(None, None);
+                }
+                Some(body) => {
+                    // The titles' font: its own file, or (none named, or not handed over
+                    // yet) the body's.
+                    let mut title = None;
+                    if let Some(title_path) = &title_path {
+                        match files.get(title_path) {
+                            Some(bytes) => title = Some((title_path.as_str(), bytes.as_slice())),
+                            None => problems.push(format!(
+                                "The title font `{title_path}` was not handed over: the body's \
+                                 font is used for the titles until its file is"
+                            )),
+                        }
+                    }
+                    // The notes name a font by its id (`aileron-bold`), as its pack does.
+                    let id =
+                        |path: &str| gamecraft_project::font_id(path).unwrap_or(path).to_string();
+                    let title_id = title.as_ref().map(|(path, bytes)| (id(path), *bytes));
+                    let title = title_id.as_ref().map(|(id, bytes)| (id.as_str(), *bytes));
+                    let body_id = id(&body_path);
+                    if let Err(why) = self
+                        .ui
+                        .set_pack_fonts(Some((body_id.as_str(), body.as_slice())), title)
+                    {
+                        problems.push(why);
+                    }
+                }
+            }
+        } else {
+            let _ = self.ui.set_pack_fonts(None, None);
+        }
+        self.fonts_installed = self.fonts.clone();
+        self.fonts_at = self.assets_revision;
+        self.font_problems = problems;
+        self.font_notes.clear();
     }
 
     /// What to draw of the HUD over every live frame ([`WorldRenderer::draw`]) and every
@@ -3254,6 +3412,18 @@ impl WorldRenderer {
     /// pixels, with the sentences of the images that cannot be shown; `None` when there is
     /// nothing to paint (no HUD, only screen effects, or the map screen is open).
     fn ui_frame_on(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
+        let (built, problems) = self.ui_frame_built(width, height)?;
+        // The characters of this frame the pack's fonts lacked, each once.
+        self.font_notes.extend(built.notes.iter().cloned());
+        Some((built, problems))
+    }
+
+    /// [`WorldRenderer::ui_frame_on`] without the fonts' notes.
+    fn ui_frame_built(
         &mut self,
         width: u32,
         height: u32,
@@ -3994,6 +4164,14 @@ impl WorldRenderer {
             self.far_cache.file(path, bytes);
         }
         self.assets_revision += 1;
+        // A font file of the interface: the fonts are looked at again.
+        if self
+            .fonts
+            .as_ref()
+            .is_some_and(|(body, title)| body == path || title.as_deref() == Some(path))
+        {
+            self.sync_fonts();
+        }
         let stale: Vec<String> = self
             .models
             .iter()
@@ -4142,16 +4320,20 @@ impl WorldRenderer {
         let format = Blit::check_target(&self.device, target)?;
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         let cascades = live_quality(self.quality, self.shadow_filter).cascades;
-        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, self.lod_scale, cascades);
+        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
+        let field = Self::view_field_scale(camera_view);
+        self.renderer.set_view_distance(field);
+        let lod_scale = self.lod_scale * field;
+        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
         self.restore_poses();
         self.place_held(camera, time_s);
         self.place_tracers();
         let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(time_s, lod_distance, self.lod_scale);
+        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
         self.pose(time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
-        self.place_far_cells(lod_distance, self.lod_scale, false);
+        self.place_far_cells(lod_distance, lod_scale, false);
         self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
         self.set_stars();
         self.adapt_exposure(DVec3::from_array(camera.position), time_s);
@@ -4232,9 +4414,10 @@ impl WorldRenderer {
     /// Shadows and the clock for a view from `camera`; its matrices and eye. Shadows reach
     /// twice the distance to the point looked at, and the far levels are told again from which
     /// cascade they cast when the splits move ([`shadows::Cascades`]): a frame divides the
-    /// far levels' distances by `lod_scale` and draws `cascades` of them. The renderer draws
-    /// every cascade again as the distance is set, so each frame shows the cascades as they
-    /// were last told.
+    /// far levels' distances by `lod_scale` (the quality's share times the view's field,
+    /// [`Self::view_field_scale`]) and draws `cascades` of them. The renderer draws every
+    /// cascade again as the distance is set, so each frame shows the cascades as they were
+    /// last told.
     fn aim(
         &mut self,
         camera: &CameraView,
@@ -4293,7 +4476,8 @@ impl WorldRenderer {
     /// Gives every far item its instance, or takes it, for a frame from `eye`. An item has
     /// its instance only where its merged meshes take over, by the renderer's rule for a level
     /// ([`culling::level_from`]): the box farther than its take-over distance and no farther
-    /// than [`FAR_M`], at `lod_scale` (the share of a live frame; 1 for a picture). A cell's
+    /// than [`FAR_M`], at `lod_scale` (the share of a live frame times the view's field; the
+    /// field alone for a picture). A cell's
     /// merged meshes take over from the cell's own items; where its block is beyond
     /// [`HORIZON_M`] the block's take over from its cells' (a block without a level leaves
     /// theirs until the far plane). Without its instance the renderer draws nothing of the
@@ -4637,15 +4821,16 @@ impl WorldRenderer {
         request.validate_options()?;
         camera.validate()?;
         let aspect = f64::from(request.width) / f64::from(request.height);
+        let field = Self::view_field_scale(camera);
         let (_, proj, eye) = self.aim(
             camera,
             aspect,
             request.time_s,
-            1.0,
+            field,
             vc::Quality::HIGH.cascades,
         );
         let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(request.time_s, lod_distance, 1.0);
+        let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.restore_bone_frames(bone_frames);
         Ok(())
     }
@@ -5424,6 +5609,9 @@ impl WorldRenderer {
         // where a flash of this frame shows.
         self.held_muzzle = None;
         self.held_frame = None;
+        // Nor looked through: the eyepiece of a lens is the view's own that looks through it
+        // ([`Self::scope_frame`]), never the one the frame or picture before looked through.
+        self.scope = None;
         let Some(mut held) = self.held else {
             return;
         };
@@ -5436,7 +5624,6 @@ impl WorldRenderer {
             held.switching = held.switching.max(hands.lower());
         }
         let Some(carried) = self.carried.clone() else {
-            self.scope = None;
             return;
         };
         let eye = DVec3::from_array(camera.position);
@@ -5448,7 +5635,6 @@ impl WorldRenderer {
             ..carried.hold
         };
         let Some(root) = held::root_frame(eye, ahead, held, &sight) else {
-            self.scope = None;
             return;
         };
         // The eyepiece of a telescopic sight the eye is on the line of, if any: what is
@@ -6511,24 +6697,27 @@ impl WorldRenderer {
         camera.validate()?;
         let (width, height) = (request.width, request.height);
         let aspect = f64::from(width) / f64::from(height);
-        // A picture is drawn at the highest quality, with four cascades.
+        // A picture is drawn at the highest quality, with four cascades. The field of the view
+        // scales every distance of detail ([`Self::view_field_scale`]).
+        let field = Self::view_field_scale(camera);
+        self.renderer.set_view_distance(field);
         let (view, proj, eye) = self.aim(
             camera,
             aspect,
             request.time_s,
-            1.0,
+            field,
             vc::Quality::HIGH.cascades,
         );
         self.restore_poses();
         self.place_held(&camera.camera, request.time_s);
         self.place_tracers();
         let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(request.time_s, lod_distance, 1.0);
+        let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(request.time_s, view, eye);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
-        self.place_far_cells(lod_distance, 1.0, true);
+        self.place_far_cells(lod_distance, field, true);
         self.place_reticle_dots(camera, aspect, height, request.time_s);
         self.place_overlay_lines(view, proj, [width, height], &[]);
         // The stars of the world at the time of the last sync, as a frame has them.
@@ -6561,10 +6750,11 @@ impl WorldRenderer {
             )));
         }
         let stats = self.renderer.stats();
-        // A picture starts settled and is drawn at the highest quality: the metres as written.
+        // A picture starts settled and is drawn at the highest quality: the metres as written,
+        // as the view's field scales them.
         let forward_triangles = forward_triangles(&stats);
-        let models = self.account(proj * view, lod_distance, 1.0);
-        let hlod = self.account_hlod(proj * view, lod_distance, 1.0);
+        let models = self.account(proj * view, lod_distance, field);
+        let hlod = self.account_hlod(proj * view, lod_distance, field);
         let water = self.water_stats_of(&stats);
         Ok(Picture {
             width,
@@ -6659,11 +6849,28 @@ impl WorldRenderer {
     /// the renderer's settled rule on the CPU ([`culling`]) at the live quality's share of
     /// the distances. For a live view that shows its numbers. Exact for a picture, which
     /// starts settled. A live frame may differ where a cell sits within about a metre of a
-    /// threshold (1 m divided by the quality's share): the renderer keeps such a cell at the
-    /// level of the frame before, by the side the camera came from.
+    /// threshold (1 m divided by the quality's share and by what the view's field scales the
+    /// distances): the renderer keeps such a cell at the level of the frame before, by the
+    /// side the camera came from.
     pub fn count_models(&self, camera: &Camera, aspect: f64) -> Vec<ModelStats> {
         let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
-        self.account(proj * view, eye.into(), self.lod_scale)
+        let field = Self::view_field_scale(&CameraView::from(*camera));
+        self.account(proj * view, eye.into(), self.lod_scale * field)
+    }
+
+    /// What the field of view of `camera` does to every distance of detail
+    /// ([`culling::field_scale`]): a perspective view's vertical field scales the distances as
+    /// it magnifies, from the rule's reference view (60 degrees), so a lens shows at 300 m
+    /// what the eye shows at 300 m divided by its magnification; a plan or an elevation
+    /// (orthographic) keeps the reference view's distances. Told to VisionCraft for every
+    /// frame and picture (`set_view_distance`), and multiplied into the share of the quality
+    /// for what this renderer chooses itself: skinned bodies and the far levels of cells.
+    pub(crate) fn view_field_scale(camera: &CameraView) -> f32 {
+        if camera.orthographic_height().is_some() {
+            1.0
+        } else {
+            culling::field_scale(camera.camera.fov_y_deg)
+        }
     }
 
     /// Counts of the last live frame ([`WorldRenderer::draw`]): the instances the view drew
@@ -7026,6 +7233,7 @@ impl WorldRenderer {
             scene.shapes(world, units, &plan);
             scene.cables(world, units.tube);
         }
+        scene.prisms(world, &plan);
         if let Some(wheel) = self.wheel_meshes {
             scene.wheels(world, wheel);
         }
@@ -8213,7 +8421,9 @@ pub(crate) fn still_quality(filter: ShadowFilter) -> vc::Quality {
     }
 }
 
-/// `lod_scale` figures it, for a view distance GameCraft never changes from 1.
+/// `lod_scale` figures it; the view distance (a multiple of every distance, as the quality's
+/// share is) is set for each view from its field instead
+/// ([`WorldRenderer::view_field_scale`]).
 fn quality_lod_scale(quality: &vc::Quality) -> f32 {
     quality.lod_distance_percent.max(1) as f32 / 100.0
 }
@@ -8320,6 +8530,8 @@ fn mesh_of<'a>(
         uvs: Some(&prim.uvs),
         wind: None,
         skin,
+        // The file's `TANGENT` when the whole list came with one: the normal map's frame.
+        tangents: (!prim.tangents.is_empty()).then_some(prim.tangents.as_slice()),
     })
 }
 
@@ -8332,6 +8544,9 @@ fn upload_mesh(r: &mut vc::Renderer, m: &MeshData) -> Result<vc::MeshId, String>
         uvs: m.uvs.as_deref(),
         wind: None,
         skin: None,
+        // No file's tangents here: the mesh's normal map (if any) is shaded in a frame built
+        // per pixel from screen-space derivatives.
+        tangents: None,
     })
 }
 
@@ -8348,6 +8563,8 @@ enum Role {
     Orm,
     /// Occlusion in red: linear.
     Occlusion,
+    /// Emissive map (glTF's `emissiveTexture`): sRGB.
+    Emissive,
 }
 
 /// The textures of the models on the GPU, each uploaded once: the same encoded image, used
@@ -8409,7 +8626,7 @@ impl TextureCache {
             width: img.width,
             height: img.height,
             rgba8: &img.pixels,
-            color_space: if role == Role::Base {
+            color_space: if matches!(role, Role::Base | Role::Emissive) {
                 vc::ColorSpace::Srgb
             } else {
                 vc::ColorSpace::Linear
@@ -8727,6 +8944,7 @@ fn upload_model(
             } else {
                 texture(r, &mut out, m.occlusion_image, Role::Occlusion)
             },
+            emissive: texture(r, &mut out, m.emissive_image, Role::Emissive),
         };
         let made = model_material(m, maps);
         out.cpu_materials.push(made);
@@ -8844,6 +9062,7 @@ struct MaterialMaps {
     normal: Option<vc::TextureId>,
     orm: Option<vc::TextureId>,
     occlusion: Option<vc::TextureId>,
+    emissive: Option<vc::TextureId>,
 }
 
 /// The renderer material of a glTF material. Ported from `model_material` of VisionCraft's
@@ -8897,6 +9116,8 @@ fn model_material(m: &ModelMaterial, maps: MaterialMaps) -> vc::Material {
     out.occlusion_strength = m.occlusion_strength;
     out.emissive = m.emissive;
     out.emissive_strength = m.emissive_strength * GLTF_EMISSIVE_CD_M2;
+    // The file's `emissiveTexture`: the surface emits `emissive * strength * texel` (sRGB).
+    out.emissive_map = maps.emissive;
     match m.alpha {
         Alpha::Opaque => {}
         Alpha::Mask(t) => {
@@ -8985,7 +9206,54 @@ pub(crate) fn shape_size(e: &Entity, shape: &Shape) -> [f64; 3] {
         ShapeKind::Box => e.scale.times(shape.size),
         ShapeKind::Cylinder => [round, shape.size[1] * e.scale.y, round],
         ShapeKind::Sphere => [round; 3],
+        // A prism's mesh is in metres already: it is placed unscaled.
+        ShapeKind::Prism => [1.0; 3],
     }
+}
+
+/// The walls and roof of `e`'s prism, in metres in the entity's own frame (its rings scaled by
+/// its scale, its height by the scale along y), and how far it reaches along its own axes,
+/// which the far levels inset it by. `None` for rings the document should have refused.
+fn prism_surface(e: &Entity, shape: &Shape) -> Option<(MeshData, [f32; 3])> {
+    let surface = gamecraft_world::prism::PrismMesh::build_surface(
+        &shape.prism_rings(e.scale),
+        shape.height_m.unwrap_or(0.0) * e.scale.y,
+    )
+    .ok()?;
+    let positions: Vec<[f32; 3]> = surface
+        .positions
+        .iter()
+        .map(|p| p.map(|v| v as f32))
+        .collect();
+    let normals: Vec<[f32; 3]> = surface
+        .normals
+        .iter()
+        .map(|n| n.map(|v| v as f32))
+        .collect();
+    let indices: Vec<u32> = surface.indices;
+    if positions.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let size = e.scale.times(shape.extent());
+    Some((
+        MeshData {
+            positions,
+            normals,
+            indices,
+            uvs: None,
+        },
+        size.map(|v| v as f32),
+    ))
+}
+
+/// Why `e`'s prism has no walls: the sentence of the surface that could not be made.
+fn prism_problem(e: &Entity, shape: &Shape) -> String {
+    gamecraft_world::prism::PrismMesh::build_surface(
+        &shape.prism_rings(e.scale),
+        shape.height_m.unwrap_or(0.0) * e.scale.y,
+    )
+    .err()
+    .unwrap_or_else(|| "its rings are not finite".to_owned())
 }
 
 /// What a model draws as along the entity's own axes: the model's own scale times the entity's,
@@ -9223,10 +9491,15 @@ impl Scene<'_> {
         let mut groups: ShapeGroups = BTreeMap::new();
         for e in world.entities() {
             let Some(s) = e.visible_shape() else { continue };
+            // A prism has no unit mesh: `prisms` draws it.
+            if s.kind == ShapeKind::Prism {
+                continue;
+            }
             let order = match s.kind {
                 ShapeKind::Box => 0,
                 ShapeKind::Sphere => 1,
                 ShapeKind::Cylinder => 2,
+                ShapeKind::Prism => 3,
             };
             // One item per take-over distance too: only where a cell's merged mesh takes
             // over does the item end, a cell's diagonal past it.
@@ -9256,6 +9529,87 @@ impl Scene<'_> {
                 self.built.items.push(item);
             } else {
                 self.add_item(&[(units.of(kind), material)], &instances);
+            }
+        }
+    }
+
+    /// Prisms: one item per cell and colour, the walls and roofs of the cell's prisms merged
+    /// in world coordinates ([`prism_surface`]), as a far level merges them: a prism has no
+    /// unit mesh to instance. Where the cell's far level takes over, the item draws until a
+    /// cell's diagonal past that; otherwise never. A mesh that could not take everything says
+    /// so, and the prisms over it are missing.
+    fn prisms(&mut self, world: &World, plan: &HlodPlan) {
+        let mut groups: BTreeMap<(hlod::Cell, [u32; 3], u64), hlod::Merged> = BTreeMap::new();
+        let mut counts: BTreeMap<(hlod::Cell, [u32; 3], u64), (f64, usize)> = BTreeMap::new();
+        for e in world.entities() {
+            let Some(s) = e.visible_shape() else {
+                continue;
+            };
+            if s.kind != ShapeKind::Prism {
+                continue;
+            }
+            let Some((mesh, size)) = prism_surface(e, s) else {
+                self.problems.push(format!(
+                    "Entity {} (\"{}\") is a prism whose walls could not be made, so it is \
+                     not drawn: {}.",
+                    e.id,
+                    e.name,
+                    prism_problem(e, s)
+                ));
+                continue;
+            };
+            let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
+            let until = if near.is_finite() {
+                until_of(near)
+            } else {
+                0.0
+            };
+            let key = (
+                hlod::Cell::of(e.position[0], e.position[2]),
+                s.color.map(f32::to_bits),
+                until.to_bits(),
+            );
+            let merged = groups.entry(key).or_default();
+            if !merged.push_mesh_sized(&mesh, placement_of(e, [1.0; 3]), size) {
+                let over = counts.entry(key).or_insert((until, 0));
+                over.1 += 1;
+            }
+        }
+        for ((cell, color, until_bits), merged) in groups {
+            if merged.positions.is_empty() {
+                continue;
+            }
+            let data = MeshData {
+                positions: merged.positions,
+                normals: merged.normals,
+                indices: merged.indices,
+                uvs: None,
+            };
+            let what = format!("the prisms of cell ({}, {})", cell.x, cell.z);
+            let Some(mesh) = self.add_mesh(&data, &what) else {
+                continue;
+            };
+            let material = self.color(color.map(f32::from_bits));
+            let until = f64::from_bits(until_bits);
+            let item = if until > 0.0 {
+                let item = self
+                    .r
+                    .add_lod_item(&[(mesh, material, until as f32)], &[Mat4::IDENTITY]);
+                self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                item
+            } else {
+                self.r
+                    .add_lod_item(&[(mesh, material, f32::INFINITY)], &[Mat4::IDENTITY])
+            };
+            self.built.items.push(item);
+            if let Some((_, over)) = counts.get(&(cell, color, until_bits)) {
+                self.problems.push(format!(
+                    "The prisms of cell ({}, {}) with one colour hold more than {} vertices \
+                     together: {over} of them are missing from the picture.",
+                    cell.x,
+                    cell.z,
+                    hlod::MAX_CELL_VERTICES
+                ));
             }
         }
     }
@@ -10326,6 +10680,7 @@ impl Scene<'_> {
                     uvs: Some(&part.uvs),
                     wind: Some(&part.wind),
                     skin: None,
+                    tangents: None,
                 });
                 match uploaded {
                     Ok(id) => {
@@ -10894,6 +11249,7 @@ mod tests {
                 color: [0.5, 0.5, 0.5],
                 solid: true,
                 visible: true,
+                ..Shape::default()
             }),
         ]);
         world.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
@@ -11258,6 +11614,7 @@ mod tests {
                         size: [4.0, 3.0, 4.0],
                         color,
                         solid: false,
+                        ..Shape::default()
                     })],
                     ..EntityDraft::default()
                 })
@@ -11365,6 +11722,7 @@ mod tests {
                             size: [4.0, 3.0, 4.0],
                             color: colours[i % 2],
                             solid: false,
+                            ..Shape::default()
                         })],
                         ..EntityDraft::default()
                     })
@@ -11587,6 +11945,7 @@ mod tests {
             normal: None,
             orm: None,
             occlusion: None,
+            emissive: None,
         };
         let mut m = ModelMaterial {
             base_color: [0.6, 0.9, 0.8, 1.0],

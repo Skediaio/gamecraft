@@ -13,6 +13,10 @@
     ],
     "default": "skyllop"
   },
+  "fonts": {
+    "body": "aileron-regular",
+    "title": "aileron-bold"
+  },
   "sounds": {
     "events": {
       "skyllop.token": {

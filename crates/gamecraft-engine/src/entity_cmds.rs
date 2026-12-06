@@ -288,8 +288,9 @@ fn add_spec() -> CommandSpec {
                 "components",
                 T::Array,
                 "Components as in the file format, at most one of each type: {\"type\": \
-                 \"shape\", \"kind\": \"box\"|\"sphere\"|\"cylinder\", \"size\", \"color\", \
-                 \"solid\", \"visible\"}, {\"type\": \"plant\", \"species\", \"seed\", \"growth\"}, \
+                 \"shape\", \"kind\": \"box\"|\"sphere\"|\"cylinder\"|\"prism\", \"size\", \"color\", \
+                 \"solid\", \"visible\", and for a prism \"outline\", \"holes\", \"height_m\"}, \
+                 {\"type\": \"plant\", \"species\", \"seed\", \"growth\"}, \
                  {\"type\": \"character\", \"height_m\", ...}, {\"type\": \"water\", \
                  \"level_m\", \"outline\"} (water.add takes world points), {\"type\": \"cable\", \
                  \"from_entity\", \"from\", \"to_entity\", \"to\", \"sag_m\", \"radius_m\", \
@@ -297,7 +298,7 @@ fn add_spec() -> CommandSpec {
             )
             .default(json!([])),
         ],
-        "{id, position, span?}: with `span`, what it placed: {from, to, length_m, scale, ends: \
+        "{id, position, span?, notes?}: with `span`, what it placed: {from, to, length_m, scale, ends: \
          [{point, ground_m, gap_m}, {point, ground_m, gap_m}]}: where each end of the deck \
          stands, the ground under it and how far above it (0 on level ground)",
         json!({
@@ -306,6 +307,32 @@ fn add_spec() -> CommandSpec {
             "components": [{"type": "shape", "kind": "sphere", "size": [1.5, 1.5, 1.5]}]
         }),
     )
+}
+
+/// What is said of the prism rings of `components` that were given the other way round (the
+/// outline clockwise, a hole counter-clockwise): the document stores every ring one way
+/// round, so they are stored reversed.
+fn winding_notes(components: &[Component]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for component in components {
+        let Component::Shape(shape) = component else {
+            continue;
+        };
+        if shape.kind != gamecraft_world::ShapeKind::Prism {
+            continue;
+        }
+        if gamecraft_world::prism::is_clockwise(&shape.outline) {
+            notes.push("the prism's outline ran clockwise: it is stored reversed".to_owned());
+        }
+        for (h, hole) in shape.holes.iter().enumerate() {
+            if !gamecraft_world::prism::is_clockwise(hole) {
+                notes.push(format!(
+                    "holes[{h}] of the prism ran counter-clockwise: it is stored reversed"
+                ));
+            }
+        }
+    }
+    notes
 }
 
 /// The components of the `components` parameter (`components[i]` in errors).
@@ -367,6 +394,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             None,
         )
     };
+    let notes = winding_notes(&components);
     let draft = EntityDraft {
         name: p.str("name")?.unwrap_or("").to_string(),
         position,
@@ -386,6 +414,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     out.insert("position".into(), json!(position));
     if let Some(report) = span {
         out.insert("span".into(), report);
+    }
+    if !notes.is_empty() {
+        out.insert("notes".into(), json!(notes));
     }
     Ok(Value::Object(out))
 }
@@ -624,8 +655,7 @@ fn set_component(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandErr
         .ok_or_else(|| bad("missing `component`"))?;
     let c = component(value, "component")?;
     let entity = entity_mut(edit, id)?;
-    entity.set_component(c);
-    entity.validate().map_err(|e| bad(e.to_string()))?;
+    entity.store_component(c).map_err(|e| bad(e.to_string()))?;
     Ok(Value::Null)
 }
 

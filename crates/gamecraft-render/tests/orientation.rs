@@ -61,6 +61,7 @@ fn plank(pitch_deg: f64, roll_deg: f64) -> (World, HeightField) {
                 size: [1.0, 0.5, 6.0],
                 color: [1.0, 0.05, 0.05],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

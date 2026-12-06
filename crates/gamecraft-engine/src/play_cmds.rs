@@ -1143,7 +1143,11 @@ fn input_spec() -> CommandSpec {
             ),
             param("treat", T::Object, TREAT_DOC),
         ],
-        &format!("{INPUT_DOC}: the stored input"),
+        &format!(
+            "{INPUT_DOC}: the stored input, with `note` when look fields are given that the \
+             world's camera does not take (design/camera.md, *Look*): they move the character, \
+             its head and its aim, never the view"
+        ),
         json!({"entity": "Scout", "forward": 1, "face": [0, -60], "run": true}),
     )
     .play()
@@ -1524,7 +1528,52 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         sim.treat(id, treat).map_err(failed)?;
     }
     let stored = sim.input(id).cloned().unwrap_or(record);
-    Ok(input_json(id.0, &stored))
+    let mut answer = input_json(id.0, &stored);
+    // Input as data: the record is stored whole, whatever the camera. Where the world's camera
+    // takes none (or only the heading) of the look, the answer says so for the look fields
+    // this call gave: they move the character, its head and its aim, never the view.
+    if let Some(note) = look_note(sim.world(), &p)
+        && let Some(map) = answer.as_object_mut()
+    {
+        map.insert("note".into(), Value::String(note));
+    }
+    Ok(answer)
+}
+
+/// The note of `sim.input` when `p` gives look fields the camera of `world` does not take
+/// (`docs/design/camera.md`, *Look*); `None` when it takes them all or none was given. The
+/// values are stored as ever: the character, its head and its aim follow them, the view of a
+/// camera the world places does not.
+fn look_note(world: &World, p: &Params<'_>) -> Option<String> {
+    let camera = world.view.camera.as_ref()?;
+    let look = camera.look();
+    let (untaken, does): (&[&str], &str) = match look {
+        gamecraft_world::CameraLook::Free => return None,
+        gamecraft_world::CameraLook::Yaw => (
+            &["pitch_deg", "head_pitch_deg"],
+            "tilts the character's aim or its head, never the view; only the heading turns \
+             what the camera follows, and the view does not look up or down",
+        ),
+        gamecraft_world::CameraLook::None => (
+            &["yaw_deg", "pitch_deg", "head_yaw_deg", "head_pitch_deg"],
+            "moves the character, its head and its aim, never the view",
+        ),
+    };
+    let given: Vec<String> = untaken
+        .iter()
+        .filter(|field| p.has(field))
+        .map(|field| format!("`{field}`"))
+        .collect();
+    if given.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the camera of this world is `{}` and takes look `{}`: the look given here ({}) {does} \
+         (design/camera.md, Look)",
+        camera.mode_name(),
+        look.name(),
+        given.join(", ")
+    ))
 }
 
 /// The input of a vehicle (`docs/design/physics.md`, *Vehicles*): `throttle`, `steer` and
@@ -1678,7 +1727,11 @@ fn state_spec() -> CommandSpec {
          stored \
          inputs, objectives, timers \
          with how long they have left, the messages showing, the last 20 rule errors, the \
-         script operation budget and \
+         script operation budget, \
+         the work of the last tick (`work`: the solids the characters' steps tested, the \
+         characters the projectiles tested, and the physics': the bodies awake and asleep, \
+         the contact pairs and those touching, the joints and the wheel casts: counts, the \
+         same on every target, where a clock cannot be read) and \
          the clock: the date, the time of day and the rate it runs at while the world plays \
          (`clock.set`, design/clock.md). With `for`, the messages are those that character \
          sees: the ones for everyone, for it, or for a tag it has.",
@@ -1699,7 +1752,9 @@ fn state_spec() -> CommandSpec {
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger or script, tick, error}}], \
-             script_budget: {{limit, used, remaining}}, clock: {{date, time_of_day_h, \
+             script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
+             physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
+             wheel_casts}}}}, clock: {{date, time_of_day_h, \
              time_scale}}}}"
         ),
         json!({}),
@@ -1745,10 +1800,33 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
         "script_budget": {"limit": limit, "used": used, "remaining": limit.saturating_sub(used)},
+        "work": work_json(sim),
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         put_hash(map, sim, &p)?;
         put_problems(map, sim);
     }
     Ok(answer)
+}
+
+/// What the simulation did in its last tick, as counts (AGENTS.md rule 18): the solids the
+/// characters' steps tested, the characters the projectiles tested, and the physics' own work
+/// (`gamecraft_sim::physics::Work`): the dynamic bodies awake and asleep as the step left
+/// them, the contact pairs the narrow phase holds and those that touch, the joints solved and
+/// the wheel casts made. `sim.state` lists it, so an agent sees what a tick costs without a
+/// clock.
+pub(crate) fn work_json(sim: &Sim) -> Value {
+    let work = sim.tick_work();
+    json!({
+        "solid_tests": work.solid_tests,
+        "character_tests": work.character_tests,
+        "physics": {
+            "awake_bodies": work.physics.awake_bodies,
+            "sleeping_bodies": work.physics.sleeping_bodies,
+            "contact_pairs": work.physics.contact_pairs,
+            "touching_pairs": work.physics.touching_pairs,
+            "joints": work.physics.joints,
+            "wheel_casts": work.physics.wheel_casts,
+        },
+    })
 }

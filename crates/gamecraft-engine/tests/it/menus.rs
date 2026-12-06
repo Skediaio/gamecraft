@@ -391,3 +391,62 @@ fn every_row_of_the_settings_carries_the_act_a_click_sends() {
     );
     assert_eq!(state["foot"][0]["act"], json!({"op": "back"}));
 }
+
+#[test]
+fn the_controls_rows_leave_out_the_look_the_world_camera_does_not_take() {
+    // A game's controls list is what the game uses (`design/decisions.md`, 2026-12-05), and
+    // since 2026-12-06 the camera says whether the look is used (`design/camera.md`, *Look*):
+    // a game no longer unbinds `look_x`, `look_y` and `free_look` to keep its view still.
+    let ids = |s: &Session| {
+        s.menu_rows(&ActionMap::defaults())
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<String>>()
+    };
+    let mut s = common::example();
+    let all = ids(&s);
+    for id in ["look_x", "look_y", "free_look"] {
+        assert!(
+            all.iter().any(|row| row == id),
+            "no camera block: {id} is listed"
+        );
+    }
+    // A camera the world places takes no look: the three are not the game's.
+    for block in [
+        json!({"mode": "fixed"}),
+        json!({"mode": "follow", "target": "Scout"}),
+        json!({"mode": "top_down", "target": "Scout"}),
+        json!({"mode": "third_person", "look": "none"}),
+    ] {
+        run(&mut s, "camera.set", block.clone());
+        let rows = ids(&s);
+        for id in ["look_x", "look_y", "free_look"] {
+            assert!(!rows.iter().any(|row| row == id), "{block}: {id} is listed");
+        }
+        assert_eq!(
+            rows.len(),
+            all.len() - 3,
+            "{block}: nothing else is left out"
+        );
+    }
+    // Only the heading is taken: the horizontal look and the free look are the game's.
+    run(
+        &mut s,
+        "camera.set",
+        json!({"mode": "follow", "target": "Scout", "turn_with_entity": true, "look": "yaw"}),
+    );
+    let rows = ids(&s);
+    assert!(rows.iter().any(|row| row == "look_x"));
+    assert!(rows.iter().any(|row| row == "free_look"));
+    assert!(!rows.iter().any(|row| row == "look_y"));
+    assert_eq!(rows.len(), all.len() - 1);
+    // Opted in, or the block gone: every row again.
+    run(
+        &mut s,
+        "camera.set",
+        json!({"mode": "fixed", "look": "free"}),
+    );
+    assert_eq!(ids(&s), all);
+    run(&mut s, "camera.clear", json!({}));
+    assert_eq!(ids(&s), all);
+}

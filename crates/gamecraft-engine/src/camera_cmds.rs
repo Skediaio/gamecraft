@@ -60,6 +60,8 @@ fn camera_set_spec() -> CommandSpec {
             param("follow_height_m", T::Number, "Height added to the offset, 0.001 to 1,000,000 metres. Default 4 for follow and 20 for top_down.")
                 .unit("m"),
             param("turn_with_entity", T::Boolean, "Rotate the offset and top-down heading with the entity. Default false."),
+            param("look", T::String, "How much look input (the mouse's motion, the stick's look axes) turns. `free`: the view of a player camera, the character's facing and its aim's tilt; `yaw`: the character's heading only, or the head's while free look is held, the aim's tilt untouched; `none`: nothing, and the window leaves the pointer free. Default free for first_person and third_person, none for fixed, follow and top_down.")
+                .allowed(&["free", "yaw", "none"]),
         ],
         RESULT,
         json!({"mode": "fixed", "position": [0, 5, 10], "look_at": [0, 0, 0]}),

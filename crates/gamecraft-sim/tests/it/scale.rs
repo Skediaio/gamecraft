@@ -38,6 +38,7 @@ fn solid(
                 size,
                 color: [0.5, 0.5, 0.5],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

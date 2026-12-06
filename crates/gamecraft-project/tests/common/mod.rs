@@ -22,6 +22,7 @@ pub fn pack(location: &str, files: &[(&str, &str)]) -> PackSource {
             .map(|(p, t)| ((*p).to_string(), (*t).to_string()))
             .collect(),
         assets: BTreeMap::new(),
+        binary: BTreeMap::new(),
     }
 }
 
@@ -31,6 +32,7 @@ pub fn pack_of(location: &str, plan: &SavePlan) -> PackSource {
         location: location.to_string(),
         files: plan.writes.clone(),
         assets: BTreeMap::new(),
+        binary: BTreeMap::new(),
     }
 }
 

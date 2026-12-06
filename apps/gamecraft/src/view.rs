@@ -74,6 +74,9 @@ pub struct GameView {
     far_cache: Option<(PathBuf, bool)>,
     /// What the renderer could not draw of the held view at the last frame, told once.
     held_view_told: Option<String>,
+    /// The sentences told so far of the interface's fonts: a file not handed over or refused,
+    /// and the characters the pack's fonts lacked (`design/ui.md`, *Fonts*), each once.
+    font_told: std::collections::BTreeSet<String>,
     /// What the renderer could not draw of the map screen at the last frame, told once.
     map_told: Option<String>,
 }
@@ -99,6 +102,7 @@ impl GameView {
             timings: (0.0, 0.0),
             far_cache: None,
             held_view_told: None,
+            font_told: std::collections::BTreeSet::new(),
             map_told: None,
         }
     }
@@ -293,8 +297,9 @@ impl GameView {
         self.renderer
             .set_held_view(game.held_view_frame(width, height));
         // The interface's palette, text size and language, when the player's settings changed
-        // (`design/locale.md`).
+        // (`design/locale.md`), and its fonts (`design/ui.md`, *Fonts*).
         game.apply_ui(&mut self.renderer);
+        game.apply_fonts(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
         let hud = game.hud_frame();
         self.renderer.set_hud(hud);
@@ -325,6 +330,18 @@ impl GameView {
             }
         } else {
             self.map_told = None;
+        }
+        // The interface's fonts (`design/ui.md`, *Fonts*), each sentence once: a file not
+        // handed over or refused, and a character the pack's font lacked.
+        for sentence in self
+            .renderer
+            .font_problems()
+            .iter()
+            .chain(self.renderer.font_notes())
+        {
+            if self.font_told.insert(sentence.clone()) {
+                fresh.push(sentence.clone());
+            }
         }
         self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);
         Ok(fresh)

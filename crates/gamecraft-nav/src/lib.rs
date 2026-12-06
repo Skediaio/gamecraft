@@ -467,7 +467,7 @@ pub fn steppable(h: i32, swim: bool, other: i32, other_swim: bool, climb: i64, f
 
 /// A solid of the world as the raster sees it: a footprint on the ground plane and a span
 /// from `bottom` to `top`, metres.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Solid {
     /// Where it is on the ground plane.
     pub footprint: solid::Footprint,
@@ -550,6 +550,28 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
                     round,
                     false,
                 ),
+                // A prism stands upright (the document refuses a tilt): its rings in world
+                // axes, and its flat roof a surface to stand on.
+                ShapeKind::Prism => {
+                    let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
+                    let rings = shape
+                        .prism_rings(s)
+                        .iter()
+                        .map(|ring| {
+                            ring.iter()
+                                .map(|&[lx, lz]| {
+                                    // The rectangle's world from its own frame, as `Rect` turns it.
+                                    [px + lx * cos + lz * sin, pz - lx * sin + lz * cos]
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    (
+                        solid::Footprint::prism(rings),
+                        shape.height_m.unwrap_or(0.0) * s.y,
+                        true,
+                    )
+                }
             };
             out.push(Solid {
                 footprint,

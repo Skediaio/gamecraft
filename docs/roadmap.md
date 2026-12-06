@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-04. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-06. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -31,7 +31,7 @@ milestone below has a *Done when*. The order:
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
 3. **M9, many players**: a design first, then the server and replication, proven by the
    networked example.
-4. **What is open in M3, M6, M7, M8, M10 and M11**, in the order the examples run into it,
+4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
 The two decisions that blocked general use are taken: physics is Rapier behind one module
@@ -45,14 +45,14 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), and step 2, tyre forces from slip (2026-12-04); a character picks up, charges and throws a body (2026-12-05) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 3: the drivetrain, soft ground with ruts, and the self-aligning moment of step 2; the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), and step 2, tyre forces from slip (2026-12-04); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 3: the drivetrain, soft ground with ruts, and the self-aligning moment of step 2; the later steps of `design/physics.md`, and the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) built | retargeted mocap for the clips and `anim.*`; the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done | pack fonts |
-| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done | |
+| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
 A comparison of GameCraft with general engines (about 80 features scored must, should or later)
@@ -68,11 +68,12 @@ found these gaps, now part of the milestones named:
   licence under `other`. This repository's own records are checked by a test to be CC0-1.0,
   CC-BY-4.0 or OFL-1.1 (`decisions.md`, *A game's own assets*; `design/assets.md`).
 - **2D** (*Versatile engine*): cameras as data are done (2026-12-04), including orthographic,
-  fixed side and top-down follow views ([world cameras](design/camera.md)). Sprites in the
-  world and tile maps still need VisionCraft support. Open (asked for 2026-12-06): a camera
-  that the world places (`fixed`, `follow`, `top_down`) is not turned by the mouse or a stick's
-  look; the camera says whether look input turns it, so a pack no longer has to unbind
-  `look_x`, `look_y` and `free_look` to keep a fixed view still.
+  fixed side and top-down follow views ([world cameras](design/camera.md)). A camera that the
+  world places (`fixed`, `follow`, `top_down`) is not turned by the mouse or by a stick's look
+  (**done 2026-12-06**): the camera's block says how much look it takes (`look`: `none`, `yaw`
+  or `free`, `none` for a placed camera by default; `decisions.md`, 2026-12-06), so a pack no
+  longer unbinds `look_x`, `look_y` and `free_look` to keep a fixed view still. Sprites in the
+  world and tile maps still need VisionCraft support.
 - **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
@@ -101,9 +102,10 @@ found these gaps, now part of the milestones named:
 - **Exports** (M11): **done 2026-12-04** as `cargo xtask export --project <dir> --world <id>
   --target <web|linux|windows> --out <dir>` (`releasing.md`, *Exporting a game*): one checked
   bundle (a marker that names the game, the credits, only the files the world uses), wrapped
-  as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. Open under M11:
-  the Windows target on a build machine with its linker (the pool has none), and an export of
-  every example in the release workflow.
+  as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. What was open
+  under M11 is built: every example is exported in the release workflow (2026-12-05), and the
+  Windows zips are made on a Windows runner with its linker (`build-windows`, 2026-12-06;
+  untested until a release ran it).
 - **Vehicle dynamics** (M4, the developer, 2026-12-05): vehicles that drive like real ones,
   with the body still rigid. Our own wheel model at a faster substep inside the tick, so springs
   and dampers take real numbers (bump and rebound, bump stops, anti-roll bars); tyres that hold
@@ -138,7 +140,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight but `skinned_clips`, which is said why) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -306,7 +308,8 @@ A road that starts or stops flattening, in a running world too, marks the tiles 
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
-(a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as boxes,
+(a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
+over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
 water and a record of each source under the licence the user gives; `geodata.to_world`
 projects longitude and latitude into that world (`design/geodata.md`).
 
@@ -490,11 +493,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    the game.~~ Done 2026-12-05: `geodata.import` (a command of the host) and
    `gamecraft-cli project import-geodata` make a new project of cells from a projected GeoTIFF
    in WGS 84 / UTM and an `.osm` extract: the terrain from a window of the DEM, roads by class,
-   buildings as oriented boxes standing on the ground, water at the median height of its shore,
+   buildings standing on the ground (oriented boxes until 2026-12-06, prisms over their own
+   outline with their holes since: item 22), water at the median height of its shore,
    each element named by its `name` tag, and a record of each source beside the licence the user
    gives (`design/geodata.md`, `decisions.md`). `geodata.to_world` projects longitude and
-   latitude into that world. Open: footprints as polygons (no shape carries one; holes are
-   dropped), OSM PBF, other projections.
+   latitude into that world. Open: OSM PBF, other projections.
 6. ~~**A ground-height query while building**, and spans (decks) whose ends snap to the
    ground,~~ done 2026-11-25: `query.ground {points}` gives the ground (height, normal, slope)
    at up to 65 536 points in one call, from the document as it is being built; `at` takes an
@@ -561,7 +564,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     with `visible: false`: a collision helper drawn nowhere; and (2026-11-26, after a game found
     it refused) a model with `visible: false`, by `entity.set {visible}` on an entity whose only
     component is a model, on a running world too. Open: convex parts (a turned mesh
-    gets the box around it), trimesh colliders, a default collider in the file.
+    gets the box around it), trimesh colliders (a prism is one since 2026-12-06, item 22), a
+    default collider in the file.
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
@@ -765,6 +769,38 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     albedo VisionCraft's `set_bounce_albedo` gets, so shade takes the colour of sand instead of
     only the sky's blue (`design/clock.md`, *The bounce*;
     `crates/gamecraft-render/tests/ground_bounce.rs`). Worlds without it draw as before.
+22. ~~**What a lens shows far away, and the eyepiece that stayed over the view**~~ done
+    2026-12-06, from a look through a 4x sight: a character 300 m away was drawn at 78 % of its
+    height because its worn items were culled at a draw distance in metres (trousers at 271 m,
+    a head wrap at 161 m), and a third-person picture after a look through the scope had the
+    scope's black disc over it. A view's field of view now scales every distance of detail as
+    it magnifies, from the rule's reference view of 60 degrees (`culling::field_scale`, told to
+    VisionCraft as its view distance and multiplied into what the renderer chooses itself;
+    `decisions.md`, 2026-12-06): through a 4x lens a character 300 m away wears what it wears
+    75 m away through the aimed eye, and beyond the lens's reach the cap stays. The lens frame
+    belongs to the view that looks through it alone. Checked on the GPU
+    (`crates/gamecraft-render/tests/lens_lod.rs`, pictures `lenslod-*.png`;
+    `apps/gamecraft-cli/tests/sights.rs` through the protocol). Open: the distances of plants
+    (VisionCraft's own rule) do not follow the field.
+23. ~~**Buildings keep their footprint**~~ done 2026-12-06: the `shape` kind `prism`, an
+    outline with holes extruded over `height_m` (`entity.add`, `entity.set`,
+    `entity.set_component`, prefab children; `decisions.md`, *A prism keeps a building's
+    footprint*). The rings are checked with named limits (3 to 256 points a ring, 16 holes, 512
+    points together, 0.01 m between points, 0.01 m2 of area; a ring that crosses, touches or
+    holds another is refused naming its field), read whichever way round they are written and
+    stored the one way round (one given the other way is reversed; `entity.add` says so in
+    `notes`), and a prism stands upright and is never a `body`. Characters are pushed out by its walls and
+    round its inner corners, a ray is cut through its walls, roof and floor (wall by wall, so a
+    courtyard measures the wall it is in), a line of sight and a projectile meet it, the
+    physics holds its surface as a fixed triangle mesh a body rests on, the navigation raster
+    takes its rings as spans, and the renderer draws its walls and flat roof (near: merged per
+    cell and colour; far: into the levels of a cell). `geodata.import` places a building as a
+    prism over its own outline with its courtyards as holes, a box only where the outline is
+    refused. A world without a prism keeps every hash: the kind is the last of the enum, the
+    three fields are written only when set, the far levels write a prism's rings only for a
+    prism, and the physics inserts its collider only for one (`prism-footprint` is the
+    wasmcheck oracle; no hash moved). Open: a prism that is a rigid body, a prism tilted or
+    swept along a slope.
 
 **Done when:** an agent builds a world of at least 4 km from commands alone (edited terrain,
 forests, roads, a town of prefabs), saves it as a project with a mod layered over it, loads it
@@ -891,6 +927,28 @@ distance, the sag, a change while playing equal to the whole take-over. The
 in wasm; no earlier pinned hash moved. `docs/design/physics.md`, *Vehicles*; `decisions.md`,
 2026-12-05. **What is left of step 8** is the rest of this list, built as the example games
 ask for it.
+
+Step 9, performance and limits, is done (2026-12-06). What a tick did is counted, as
+`Sim::solid_tests` counts pushes, and `sim.state` reports it as `work`: awake and sleeping
+bodies, contact and touching pairs, joints and the wheel casts of the tick, taken from the
+library's own state after the step, the same on every run and in no hash (`decisions.md`,
+2026-12-06: there is no `sim.stats` command). The budget is the plan's start, 1,000 awake boxes
+at 60 ticks a second headlessly on the build server, and it holds with a margin of two at the
+least: the pile of 1,000 boxes costs 3.6 to 5.3 ms a tick while it lands and 6 to 8 ms while
+it lies awake, 0.15 ms asleep, against 16.7. The gate is the count (a lattice of 1,000 boxes is
+counted tick by tick, the same in two runs); the clock is an ignored release test that prints
+the table, and `cargo xtask wasm-hash --time` says what each scenario costs natively and in
+Node. A profile of the pile says the library is a quarter to a third of a tick and the engine's
+bookkeeping of a moving body the rest; a cheap way out was measured to nothing and dropped.
+The caps are 8,192 bodies, 4,096 joints and 256 vehicles, refused by the validation of the
+world with the entity that tipped the count and the limit. The scenario `physics-pile` (the
+pile through the simulation, the counts in the labels of its hashes) is pinned natively and
+compared in wasm; no earlier pinned hash moved. `docs/design/physics.md`, *Performance and
+limits*.
+
+Step 10, the documents, is done (2026-12-06): `architecture.md` (the order of a tick, the
+hash, the boundary, the counts and the caps), `control-protocol.md`, `agent.md` (what a tick
+did, and a second worked example, the crate yard, that the tests run) and this file.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:
@@ -1150,7 +1208,7 @@ Open, in this order:
   2026-12-03: `tools/characters/mannequin.py` (headless Blender 5.2 LTS, the same bytes on
   every run) makes `examples/characters/mannequin.glb` on the base body's joints (the table's
   `rest`) with the 16 regions, the sockets, the stance clips and the locomotion clips; the body
-  tests read it (`crates/gamecraft-render/tests/base_body.rs`, `skinned.rs`,
+  tests read it (`crates/gamecraft-render/tests/base_body.rs`, the `skinned_*` tests,
   `apps/gamecraft/tests/frame_bench.rs`) with their thresholds unchanged,
   `the_committed_file_is_what_the_script_makes` regenerates it where `GAMECRAFT_BLENDER` names
   a Blender (never in CI), and `the_mannequin_stands_where_the_base_body_stood` prints the
@@ -1163,13 +1221,19 @@ Open, in this order:
   MikkTSpace tangents when it is missing; a warning that names the file, the mesh and the
   feature for anything left out (an unread extension, a `data:` URI, WebP/KTX2, Draco or
   meshopt), never a silent grey or placeholder result.
-  Done 2026-12-05, but for two pieces: the conventions stated and tested (`design/projects.md`,
+  Done 2026-12-05, with the last two pieces on 2026-12-06: the conventions stated and tested
+  (`design/projects.md`,
   *What a glTF file may assume*), `KHR_texture_transform` applied, `KHR_materials_transmission`
   drawn as thin glass, and one pass over a file (`gamecraft_project::features`) that `model.check`,
   `asset.list` and a picture's `problems` share, naming the mesh, material, texture and feature
-  left out or approximated. Open: emissive textures and the file's tangents need VisionCraft
-  first (an emissive map on a material, a tangent per vertex on a mesh); until then each is a
-  note per material, never silent.
+  left out or approximated. The last two pieces, 2026-12-06, on VisionCraft's emissive map
+  and its tangents per vertex (`decisions.md`, *VisionCraft's emissive map and tangents are
+  pinned*): a material's `emissiveTexture` is its emissive map and a primitive's `TANGENT` is
+  the frame of its normal map where the set is whole (`design/projects.md`, *What a glTF file
+  may assume*); `model.check` reports both as read (the `emissive` texture of the material, its
+  `tangents`), each has a picture test on a GPU, and no existing picture or hash moved.
+  MikkTSpace tangents are not generated where a file has none: the renderer builds that frame
+  per pixel.
 - ~~**A model check command**~~ done 2026-12-03: `model.check {path, picture?}` (a host
   command, native only) and `gamecraft-cli model check FILE [--picture PNG]` load a single
   model file headlessly and report what the engine will do with it: nodes, sockets, clips,
@@ -1380,9 +1444,21 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   Escape, or when the other goes out of reach, is gone or may no longer be taken from; the character
   stands still meanwhile and the simulation runs on. Magazines show by feel (the HUD profile's
   bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
-  **Open:** pack fonts (egui's default font is used), scrolling a long slot (the rest is
-  counted, "+N more"), egui-winit (the window feeds the screen through its own pointer path,
-  `design/ui.md`), a split of a stack on the screen.
+  **Open:** scrolling a long slot (the rest is counted, "+N more"), egui-winit (the window feeds
+  the screen through its own pointer path, `design/ui.md`), a split of a stack on the screen.
+- ~~**Pack fonts**~~: done 2026-12-05 (`design/ui.md`, *Fonts*; `decisions.md`, 2026-12-05). A
+  pack names two fonts by id in `pack.json` (`fonts: {body, title?}`), TrueType or OpenType
+  files under `assets/fonts/` with their licence records (CC0 or CC-BY in this repository), and
+  the window's egui layer draws its HUD, its menus and its inventory screen in them: the body's
+  font in front of egui's, the titles' in a family of their own. A font is checked whole at the
+  open (`gamecraft_project::fonts::check`: the SFNT structure and a Unicode character map, 4 MiB
+  at most), since epaint panics on a file it cannot parse; an error names the pack and the file.
+  A character the pack's font lacks is drawn by egui's own per glyph and told once, a box when
+  no font has it: the localisation keeps working. `asset.list` gives them `kind` `font`,
+  `project.info` lists them with their licence and use, `project.export` with `with_assets`
+  and `cargo xtask export` carry them, and a web export's marker names them for the page. The
+  Skyllop example uses Aileron (Sora Sagano, CC0): regular and bold. **Open:** `asset.import`
+  of a font file, a third place (a HUD's numbers), right-to-left layout.
 - ~~**Localisation and accessibility**~~: done 2026-12-04 (`design/locale.md`). A pack gives
   `lang/<bcp47>.json`: a flat map from a key to its text, with named placeholders and a plural
   form (a small ICU-like subset, the categories of CLDR); the engine ships its own strings as
@@ -1398,8 +1474,8 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   warning, objective, health), which a palette remaps; the palettes keep 3:1 between friend and
   foe and between warning and health under the Machado 2009 simulation. Commands:
   `locale.list`, `locale.get`, `locale.check`, `ui.setting`; `ui.state` and `hud.state` report
-  the language, the settings and the words by key. **Open:** pack fonts for scripts egui's
-  default font lacks, right-to-left layout.
+  the language, the settings and the words by key. **Open:** right-to-left layout (a script
+  egui's default font lacks is covered by a pack's own font since 2026-12-05, *Pack fonts*).
 
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 
@@ -1427,8 +1503,12 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   first metre free, so a character in a bush sees out and is seen only near; a moving target is
   seen 1.5 to 2 times as far, a prone one in grass less; a shot shows the shooter for two
   seconds within 300 m. `query.line_of_sight` says `visibility`, `gm.sight` and `gm.overview`
-  say `revealed`. Nothing in the state hash. **Open:** a density per plant, the season (a
-  crown out of leaf), `query.raycast` reporting the leaves along its way.
+  say `revealed`. Nothing in the state hash. The three points left open then are closed
+  2026-12-06: a plant's own `leaf_density_per_m`; the season, as `environment.set`'s
+  `leaf_fraction` (a crown out of leaf keeps a tenth of its density, an evergreen keeps its
+  leaves, a grass is not thinned; `decisions.md`, 2026-12-06); and `query.raycast` with
+  `leaves: true`, which lists the crowns along its way and the visibility left. **Open:** the
+  picture, which draws every plant in full leaf.
 - **Tiled map images** (2026-12-03): a sheet can span multiple textures while keeping
   its calibration, grid and player tools in one pixel space.
 - **Map detail at every zoom** (2026-12-03, `design/map.md`): mipmapped sheet images,
@@ -1654,10 +1734,21 @@ which gives the game its name, version and icon from the root pack), `credits.tx
 in load order, so a mod's relative paths still resolve; for the Web the world as one file
 with its assets and its ground. The bundle is opened again from inside itself and compared
 with the project before a target wraps it: a static folder (WebGPU in the browser), the
-engine's AppImage with the game in it, or a zip with `gamecraft.exe` cross-built for
-`x86_64-pc-windows-gnu` (which needs that target's linker where the export runs; the pool has
-none, so the Windows target is not exercised there yet). Open under M11: an export of every
-example in the release workflow, and a Windows build on a runner with its linker.
+engine's AppImage with the game in it, or a zip with `gamecraft.exe`: on Windows built
+there for the host's toolchain (`x86_64-pc-windows-msvc`), elsewhere cross-built for
+`x86_64-pc-windows-gnu`, which needs that target's linker where the export runs.
+
+**A Windows build on a runner with its linker (2026-12-06):** the release workflow has a sixth
+job, `build-windows`, on a Windows runner: it builds `gamecraft-cli` and the window for the
+runner's own toolchain and zips every game of the list around that window; `export-games`
+takes the zips in before `SHA256SUMS` is written and `publish` needs it, so a release ships the
+Windows zip of every game or is not published. The mingw cross-build, allowed to fail, is gone.
+`ci.yml` checks the programs and xtask for `x86_64-pc-windows-msvc` on every run
+(`check-windows`). Two paths that the file system of Windows refuses were found by reading and
+fixed with a test each: a dependency's `..` behind the verbatim path of `canonicalize`
+(`read_packs` of the automation, `select::packs` of xtask), and `--out` compared by spelling
+with the project. The job is complete but untested: no release has run it. Open under M11: the
+browser place.
 
 **Done when:** a game and a mod are packaged, a release ships the binaries, an AppImage and a web
 export of every example, every reader carries a format version, and a person in the browser

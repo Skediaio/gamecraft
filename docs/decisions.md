@@ -8,6 +8,164 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
+
+The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse
+feels wrong. Until now Courier, Skyllop and Stackfall unbound `look_x`, `look_y` and
+`free_look` in their `controls.json` to stop it: a workaround every pack had to know (and a
+refused controls file undid, so the mouse turned again: 2026-12-05, *A game's controls list
+names what the game uses*). Most engines let the camera decide. Decisions (`design/camera.md`,
+*Look*):
+
+- **A field on the world camera, `look`, with three values, over a boolean.** `none` turns
+  nothing; `yaw` takes the heading only (the character's facing, and a `follow` or `top_down`
+  camera that `turn_with_entity`; the head's while free look is held) and drops the tilt, so
+  the aim is not touched; `free` is every look, as the player cameras always took it. A boolean
+  would have made a pack choose between a chase camera that tilts the aim with every vertical
+  mouse motion and one that cannot be steered at all: the heading-only camera is the common
+  one (a game seen from behind or from above, aimed with keys or not at all), and `free` stays
+  for a placed camera that wants the player's whole look. Written only where supplied, as
+  `turn_with_entity` is; null in a layer takes a pack's off.
+- **The defaults are by mode, so no file and no hash moves for a world that says nothing:**
+  `free` for `first_person` and `third_person`, `none` for `fixed`, `follow` and `top_down`.
+  (A block that sets `look` is document text, hashed as every camera field is.) A pack opts a
+  placed camera in and a player rig out with the same field.
+- **The window applies it before anything else hears the look.** What the camera does not take
+  is dropped where the mouse and the stick's look axes are read: it turns no view, no body, no
+  head and no aim, whether or not `free_look` is held. The pointer is not locked when no look
+  applies (the keys and the mouse's buttons work as ever). The camera in use decides: the game
+  master's free camera takes every look, else the block of the player's seat, else the world's
+  camera, else (no block) the player's rig.
+- **Where it takes no look, the window does not own the facing.** Its record carries the facing
+  the simulation keeps the character at, so nothing the window sends turns the character back
+  after a script or a seat turned it; the record sent before is brought in line, so this alone
+  stores nothing.
+- **Input as data is unchanged.** `sim.input` takes `yaw_deg`, `pitch_deg`, `head_yaw_deg` and
+  `head_pitch_deg` as ever, they move the character, its head and its aim, and every hash stays
+  where it was. The answer adds a `note` when the look fields it was given are ones the world's
+  camera does not take (never an error), so an agent that wonders why its picture did not turn
+  is told. Chosen over ignoring the values: an agent may well want a character to face somewhere
+  in a fixed-camera game.
+- **A top-down game whose character faces the mouse changes nothing here.** The window gives no
+  cursor position to the simulation today and cursor aiming is not built; a pack turns its
+  character with `sim.input` as before, and the look does not get in its way.
+- **A menu's controls list follows the camera.** A list that says `bound_only` leaves out
+  `look_x` and `free_look` when the camera takes no heading and `look_y` when it takes no tilt,
+  though the mouse stays bound (`input.actions` says so): the list is what the game uses, as
+  decided on 2026-12-05, and the camera now says whether the look is used.
+- **The three examples drop their unbindings** of `look_x`, `look_y` and `free_look`, and
+  `projects.rs` checks that the look is bound in each and left out of each pause menu's list.
+
+### 2026-12-06: VisionCraft's emissive map and tangents are pinned: a glTF material's emissive texture and a primitive's `TANGENT` go through the adapter
+
+Both `visioncraft-*` entries of the root `Cargo.toml` move from the tag `v0.2.6` to the commit
+`f173fb0` of VisionCraft's main (five commits on v0.2.6: `Material::emissive_map` and
+`Mesh::tangents`, with VisionCraft's decision of 5 December 2026). A commit, not a tag: the
+branch waits for VisionCraft's release, and what is merged into `main` pins the tag
+(2026-11-29). The last two pieces of the M6 import guarantees follow.
+
+- **What broke:** nothing. `vc::Mesh` gained `tangents` (`None` by default; the three literals
+  of `gamecraft-render` name it) and `vc::Material` gained `emissive_map` (`None` by default;
+  every literal spreads `Default`). Besides the two crates the lock moved four Windows-only
+  `windows-sys` edges (errno, rustix, tempfile and winapi-util to 0.59.0): a relabel by
+  `cargo update`, as at the earlier moves, not a bump (561 packages before and after).
+- **An emissive texture is the material's emissive map** (`Role::Emissive`: sRGB, its
+  sampler's repeat as every texture, uploaded once and shared as they are): the surface emits
+  `emissiveFactor * emissiveStrength * texel`, in cd/m2 as the factor alone did. glTF's default
+  factor is black, so a texture over no factor shows nothing: a note of `model.check`, never a
+  problem. An entity's `emissive` override replaces the colour and the strength and **keeps
+  the file's map**, so the entity glows with the override's colour where the file glows; chosen
+  over dropping the map, which would turn a model of lit windows into a block that glows
+  everywhere under an override. Glass takes no glow, as before: its emissive texture is left
+  out with its glow, a problem.
+- **A primitive's `TANGENT` is the frame of its normal map** where the set is whole: an
+  accessor with a vertex each and finite values. `xyz` goes through the node's matrix as a
+  position difference does (a tangent lies on the surface, where a normal takes the inverse
+  transpose), `w` is turned where the node mirrors (as the winding is), and a skinned primitive
+  keeps them in bind space as the file has them. A list of triangles keeps its tangents only
+  where every triangle of it came with a whole set, the rule VisionCraft's own loader follows;
+  a set that is not whole counts as none and is said, and the file still loads (chosen over
+  refusing it: without the file's frame a normal map is drawn as every normal map was until
+  today). No MikkTSpace tangents are generated where a file has none: the frame the renderer
+  builds per pixel from screen-space derivatives is that frame.
+- **`model.check` reports both as read**: the material's `emissive` texture (listed since
+  2026-12-05, drawn since today) and, for a normal-mapped material, `tangents: {file,
+  derivatives}`, the meshes whose `TANGENT` it reads and those it leaves to the frame built per
+  pixel. The sentences that called them left out are gone; `asset.list` and a picture's
+  `problems` agree, as they share the pass.
+- **Known, and left:** beyond an entity's own draw distances the merged far level of its cell
+  shades a normal-mapped model in the frame built per pixel (the merged meshes carry no
+  tangents), as an impostor does in VisionCraft: at that size nothing of it shows.
+
+**Checked** (the branch `feat/emissive-tangents`, 2026-12-06): on a GPU (the laptop's Intel
+Iris Xe, Mesa) and on llvmpipe, `gamecraft-render`'s `import` tests read their pictures: at
+midnight a cube with an emissive texture shows its white stripe as bright as the same factor
+alone and its black as dark as a cube without a glow; a normal-mapped quad with the file's
+`TANGENT` gives the picture it gives without them (byte-identical on the GPU, one level apart
+at most on llvmpipe), while the frame turned, mirrored or reversed moves its leaned half by 22
+to 53 levels of 255 and leaves the flat half within 0.7. Before the change the same tests
+failed: the texture "not read", every frame the same picture. The other picture tests (`gpu`,
+`offscreen`, `glow`, `emissive`, the CLI's `gpu`) keep their counts and, but for the lamp's
+night picture that now glows through its texture, their bytes; the native hash report of the
+52 scenarios is the baseline's, entry for entry (1829); `cargo xtask ci --no-gpu-tests` and
+`panic_hunt` pass.
+
+### 2026-12-06: A prism keeps a building's footprint: a `shape` kind, a fixed triangle mesh, cut by slabs
+
+Roadmap M3, *Open: found by building a large real-place map*, item 22; the open point of
+2026-12-05 (*a footprint shape*). A building from OpenStreetMap is an L, a U or a ring round a
+courtyard, and the least rectangle around it filled the corner again. Decisions:
+
+- **A prism is a kind of `shape`, not a component of its own.** `kind: "prism"` with
+  `outline`, `holes` and `height_m`: it is a simple solid standing on the entity's position
+  like the box, drawn with the colour, `solid` and `visible` of the shape, scaled by the
+  entity's scale (x and z by their own, the height by y) and placed by every command that
+  places a shape. Chosen over a `polygon` component (one more thing for every reader,
+  command, the far levels and the GM to know) and over a model (a file for what is three
+  numbers). The three fields are written only when set and the kind is the last of the enum,
+  so no file or hash of a world without a prism moved.
+- **The rings are checked once, in `gamecraft-world`, with named limits**: 3 to 256 points a
+  ring, 16 holes, 512 points together, 0.01 m between consecutive points, 0.01 m2 of area,
+  within ±10000 m; no edge crosses or touches another of its own ring, a hole lies inside the
+  outline and touches neither it nor another hole. A fault names its field
+  (`shape.outline[3]`, `shape.holes[1][2]`, `shape.holes`), the value and the nearest valid
+  thing, as every refusal does. A ring written the other way round is not refused
+  (OpenStreetMap has both): it is validated as given, so that an error names the point as
+  written, and then stored the one way round (the outline counter-clockwise as the algebra
+  counts it in (x, z), every hole clockwise), so the document of a prism is the same however
+  it was drawn and diffs and merges; `entity.add` says in `notes` when it reversed a ring. A
+  prism stands upright (a pitch or a roll is refused) and is never a `body`.
+- **It is a fixed triangle mesh in the physics, never a convex decomposition.** Rapier's
+  `trimesh` collider takes the surface (walls, roof, floor) as the renderer draws it; a body
+  rests on the roof, a projectile and a swept shape meet the walls. Chosen over convex
+  decomposition (a solver and a dependency for what Rapier already collides with exactly,
+  and a decomposition is derived data that has to be rebuilt and kept) and over one convex
+  hull (which fills the courtyard and the missing quadrant). A prism with a `body` is refused
+  by the document: a dynamic trimesh is not a shape the engine has a use for yet (open).
+- **The caps are cut into triangles by slabs, not by ear clipping.** The outline and its holes
+  are cut into trapezoids, one slab from each distinct x to the next, the crossings of the
+  rings with the slab's middle paired even-odd, and each trapezoid closed by a sweep over the
+  corners of its two sides. Ear clipping needs a bridge from every hole to the outline, and
+  a bridged ring of two holes that share a bridge corner is weakly simple: it has no valid
+  ear to cut (found with a probe, 2026-12-06), so the cut stalled. The slabs
+  always end, in O(n² log n) at worst for n points, give triangles inside the material only
+  (checked: every triangle's middle lies in the solid, the areas add up to the ring's), and
+  need no library. The surface is derived data, built where it is read (the physics, the
+  renderer), never stored.
+- **Characters are pushed by the walls, rays are cut wall by wall.** A character's circle is
+  pushed off the nearest wall, a push a wall for a corner (at most eight passes); a ray is cut
+  by every wall, the roof and the floor, and its exit is the first surface ahead of its entry,
+  so a ray through a courtyard measures the wall it is in, not the building. The navigation
+  raster takes the rings themselves (a courtyard is walkable), and the index keeps the box
+  around them. The floor is drawn nowhere (it is under the ground); the walls and the roof are
+  merged per cell and colour near, into the far levels of a cell as the other shapes are.
+- **The importer places the outline itself.** The ring is thinned to what the engine takes
+  (Douglas–Peucker to 256 points), the 16 largest holes of a multipolygon are kept, the
+  engine's check decides, and where it refuses the outline the least rectangle is placed as a
+  box, counted by reason (`buildings_as_boxes_crosses`, `..._points`, ...) and said in a
+  warning for that building. Chosen over refusing the building (a map loses a
+  house for a knot in the data) and over always placing a box (the thing this closes).
+
 ### 2026-12-04: A door closes by itself on its own time, a behaviour closes it behind itself on its own habit, and a key holder is planned through its locked door
 
 Roadmap M7, *doors that close* (`design/navigation.md`, *Closing by itself* and *Closing
@@ -134,6 +292,8 @@ Roadmap *Open: found by building a large real-place map*, item 5 (`design/geodat
   standing on the lowest ground under its corners. No component carries a polygon today (a
   `shape` is a box, a sphere or a cylinder), and a new component is the developer's to decide.
   Open: a footprint shape; the importer then places it and keeps the holes of a multipolygon.
+  Closed 2026-12-06: the `shape` kind `prism` (*A prism keeps a building's footprint*); the
+  importer places it and keeps the holes, the box only where the outline is refused.
 - **Water is one flat surface at the median height of its shore** (the `water` component is
   flat): robust against one wrong shore sample; a lake on a slope is a step at one side.
 - **The licences are parameters; the importer assumes none.** A record of each source goes
@@ -937,7 +1097,8 @@ against, on the canonical skeleton. Decided:
   writes the inverse bind matrices, hangs the sockets under their joints, orders the nodes as
   the base body's file did (joints, sockets, meshes) and writes the clips as the base body's
   writer does. The file is the same bytes on every run.
-- **The tests read the mannequin.** `base_body.rs`, `skinned.rs` and `frame_bench.rs` point at
+- **The tests read the mannequin.** `base_body.rs`, the `skinned_*` tests (`skinned_parse.rs`
+  and the picture tests beside it) and `frame_bench.rs` point at
   `mannequin.glb`; a test makes the file again and compares the bytes, but only where
   `GAMECRAFT_BLENDER` names a Blender (the build server's), never in CI.
 - **The base body stays, for now.** `base-body.glb` and `base_body.py` remain in the repository
@@ -6032,6 +6193,77 @@ and its alertness*; `design/ballistics.md`, *Cover in vegetation*):
   wary and has not left its route, a guard without hard cover is in the bush and the enemy
   that would have spotted it in the open has not; it stops unless both hold.
 
+### 2026-12-06: A picture test file is split by subject before it outweighs a shard, and the weight of a split is its parent's time by its share of the pictures
+
+The gate runs the picture tests in twelve shards, and three test files of `gamecraft-render`
+each filled a shard on their own: `skinned` (5791 s on a hosted runner), `pose_gear` (2838 s)
+and `first_person_arms` (2709 s), against a mean of 1950 s. They are split by subject into
+eleven files, ten of them in the GPU list and `skinned_parse` (the reader's numbers, no
+picture) in the CPU list: tests and helpers moved unchanged, the helpers the files shared into
+`tests/common/skinned.rs`, `soldier.rs` and `first_person.rs`, and every picture is
+byte-identical before and after. A unit test of `xtask` now refuses a GPU binary over 1500 s
+(25 minutes) unless it is named with why. One is: `skinned_clips` (5001 s), whose single test
+advances the renderer's clock by rendering, a picture a frame.
+
+- **Why that is not faster as well:** the floor of the GPU phase is that one test now (about
+  84 minutes, from 97). It renders 366 pictures at 320x240 and four stills to reach five
+  moments of clip time. Making it cheap is a renderer question (a clock that advances without
+  a picture, or a picture a few pixels wide to advance it), left open.
+- **The weight of a split** is the parent's measured seconds by the share of its pictures (a
+  1280x720 picture is 17.8 s on a hosted runner and a small one 13.5 s: the three parents'
+  times fit those two, with nothing over for the renderers their tests build). A development
+  machine's own times were not used: it ran the same binary in 209 s and in 498 s within ten
+  minutes (other work on its cores), and on it a fresh renderer costs about thirty pictures,
+  which a hosted runner does not show. The first gate replaces the ten weights with what it
+  measures.
+- **Twelve shards stay.** More shorten nothing while `skinned_clips` fills one alone, and
+  twenty hosted jobs are the free plan's: five gate jobs, twelve shards, `build` and
+  `export-games`.
+
+### 2026-12-06: A view's field of view scales every distance of detail, and the eyepiece of a lens belongs to the view that looks through it
+
+Found through a magnified lens: a character 300 m away, seen through a 4x sight, was drawn at
+78 % of its height, because its worn items were culled by a draw distance in metres (a pair of
+trousers at 271 m, a head wrap at 161 m), as if the eye looked at them from 300 m, while the
+lens showed them four times as large. Built on `fix/lens-lod`.
+
+- **The distances are the reference view's, and a view's field scales them.** On 2026-11-25
+  (*Models change level per ground cell...*) the rule was made a screen-size rule at a
+  reference view of 1080 pixels and 60 degrees, and distances that follow the picture's size
+  and field were set aside, because the renderer took one distance per level per item. What
+  VisionCraft selects by is now a multiple of them, set per frame and per picture without a
+  rebuild of the scene (`Renderer::set_view_distance`), so the field of the view counts
+  (`gamecraft-render/src/culling.rs`, `field_scale`): the tangent of half the reference field
+  over the tangent of half the view's. A model covers as many pixels of the picture's height
+  at `d` metres in the view as at `d / scale` in the reference view, and changes level and
+  stops drawing there.
+- **What that comes to.** The reference view itself, a third-person camera, keeps every
+  distance: 1.0. A first-person view (70 degrees) 0.82: a model is a fifth shorter there than
+  in the reference view, and its switches are a fifth nearer. A 4x lens over the aimed eye
+  (61.6 degrees narrowed to 16.95) exactly 4.0, as its magnification is defined, so what a
+  lens shows at 300 m is what the eye shows at 75 m; a lens that declares its true field
+  scales by what that field comes to. A framing camera (40 degrees) 1.59. The size of the
+  picture in pixels still does not count: an agent's numbers do not change with the size of
+  its pictures, as before. A plan or an elevation (orthographic) keeps the reference view's
+  distances.
+- **Everywhere a distance chooses.** VisionCraft's rigid items (the view distance), the
+  skinned bodies' levels, the far levels of cells (their take-over, and the cascades they cast
+  into), and the counts of `stats.models` and `count_models`, which follow the rule on the CPU,
+  all have the field multiplied in beside the quality's share. The cap stays: an item is still
+  culled beyond its own draw distance, at `d / scale` metres; only the lens's reach moved.
+- **Clamped** to what VisionCraft takes for a view distance, 0.05 to 20: the narrowest field a
+  camera takes (5 degrees, 13.2) and the widest (150 degrees, 0.15) are inside it.
+- **Not scaled:** the distances of plants, which VisionCraft keeps by their own rule; the
+  shadow distance, which follows what the camera looks at; the terrain's detail.
+- **Why not scale by the lens alone:** the same picture is had from a camera of a narrow field
+  (`camera.fov_y_deg`, a `camera` component, a photo), and the field is the one number every
+  view has. The magnification of a lens is over the aimed eye's field, so the pair "a lens at
+  300 m, the aimed eye at 75 m" is the lens's own definition.
+- **The eyepiece belongs to the view.** `WorldRenderer::place_held` clears the lens frame of
+  the view before it places anything. Before, the frame stayed on the renderer until a
+  view looked through a lens again, so a third-person picture after a look through a scope
+  had the scope's black disc over it, in a still and in the window alike.
+
 ## Open
 
 ### Brakes and tyres: the default brake locks the rear wheels
@@ -6144,9 +6376,41 @@ call. `design/clips.md`, *Open*.
 
 The developer decided that the rule for assets (AGENTS.md rule 15) holds for fonts too: no
 exception for the SIL Open Font Licence in this repository. A pack may name a font of its own
-for its interface; a pack outside this repository records whatever licence its font has. The
-examples keep the engine's font until a font with a clear CC0 or CC-BY licence is found. Why: one
+for its interface; a pack outside this repository records whatever licence its font has. Why: one
 rule for every committed asset, and the licence records stay simple.
+
+### 2026-12-05: A pack names two fonts by id, the body's and the titles'; a font is checked whole before egui reads it
+
+Roadmap M10, *pack fonts* (`design/ui.md`, *Fonts*). The developer's decision above left how a
+pack names its fonts to the build. Decisions:
+
+- **`fonts: {body, title?}` in `pack.json`, by id.** An id is the name of the file under
+  `assets/fonts/` without its extension, as a menu's id is the name of its file: the same rule
+  as the rest of a pack, and a sentence can name a font (`aileron-regular`) without a path. The
+  last pack in load order that names fonts gives them all, as the inventory layout does: a mod
+  replaces the game's look whole, it does not mix two typefaces.
+- **Two places, no more: the body's font and the titles'.** The body's writes every word of the
+  body (HUD lines, menu rows and headings, the inventory's texts), the titles' writes a screen's
+  title; without a second font the body's does both. Chosen over the engine's one font for
+  everything (a title set apart by its weight is what every free family offers as two files)
+  and over a font per widget or a style sheet (the HUD profile and the menu files hold content
+  and layout, not typography; a third place comes when a screen needs one). One family in two
+  weights is what a free foundry publishes as a matter of course.
+- **A font is checked whole, purely, before the renderer sees it** (`gamecraft_project::fonts::
+  check`: the SFNT structure, the tables every font has, a Unicode character map, 4 MiB at
+  most). epaint panics on a font it cannot parse, and the engine never crashes on a file
+  (AGENTS.md, *Never crash*): so what reaches epaint was read first by a reader that refuses
+  with a sentence naming the pack and the file. The renderer tries the file on a context of its
+  own as a last guard. Chosen over letting epaint's panic be caught by the last-resort guard.
+- **The pack's font goes in front of egui's, never in place of them.** A character the pack's
+  font lacks is drawn by egui's own per glyph: a pack localised in a language its font does not
+  cover keeps working, and each lacking character is told once (a box, when no font has it, is
+  told as the box it is). Chosen over tofu for a missing glyph and over a chain of pack fonts.
+- **The Skyllop example uses Aileron** by Sora Sagano (dotcolon.net; CC0 1.0 Universal, as its
+  README and the fontain.org distribution state, and "No Rights Reserved" in the file's own
+  name table): regular for the body, bold for the titles, 38 KB each, Latin-1 and the
+  punctuation of the screens covered. The example records author, source URL and licence as
+  every asset does.
 
 ### 2026-12-05: A release is made faster without being made less strict
 
@@ -6209,3 +6473,138 @@ day, so there is no locale file; graphs and music are fields of `world.json`.
 - **The unknown-key hint is not added** to the refusals of the journal, a layer file and a
   controls file in this change (rule 5 of `design/formats.md`): their sentences stay as they
   are. Open.
+
+### 2026-12-06: The Windows export is built on a Windows runner, and a release needs it
+
+The roadmap's M11 item "a Windows build on a runner with its linker". Until now the Windows
+zip of a game was cross-built on Linux for `x86_64-pc-windows-gnu`, with a mingw step of the
+release workflow that was allowed to fail: a release without its Windows zips was still a
+release, and the zips were never made on a Windows system. Decisions:
+
+- **A sixth job of the release, `build-windows`, on a Windows runner.** It builds
+  `gamecraft-cli` and the window for the runner's own toolchain (`x86_64-pc-windows-msvc`: the
+  linker of Visual Studio's build tools, and `rc.exe` of the Windows SDK for the build script
+  of a dependency), and zips every game of the list around that window with
+  `cargo xtask export --target windows`. `export-games` takes the zips in before `SHA256SUMS`
+  is written and `publish` needs it: a release ships the Windows zip of every game that lists
+  the target, or is not published. The mingw cross-build is gone from the workflow; the export
+  keeps it for a machine that is not Windows. Not chosen: a mingw cross-build on Linux made
+  strict (the zips would still never have run on the system they are for), and a Windows job
+  allowed to fail (a release would still be half a release).
+- **The export names the toolchain of its machine.** On Windows the window of a Windows export
+  is the host's own build, beside the CLI; elsewhere it is the cross-build's, under
+  `target/x86_64-pc-windows-gnu/`. The program of a build is `gamecraft-cli.exe` there.
+- **`ci.yml` checks the programs for Windows on every run** (`check-windows`): a `cargo check`
+  for `x86_64-pc-windows-msvc` of `gamecraft-cli`, the window and xtask, with the window's
+  sound, linked to nothing. A change that breaks Windows is seen before a release builds it.
+- **Paths the file system of Windows refuses are fixed in the crates.** `canonicalize` answers
+  on Windows with a verbatim path (`\\?\D:\...`), and the file system refuses `..` behind
+  that prefix. A pack's folder is such an answer, so a mod's `../skirmish/project` could not be
+  looked up: the folder of a dependency is now resolved by its components before the file
+  system sees it (`read_packs` in the automation, the same walk of xtask's export). An `--out`
+  is compared with the project as the file system spells both, not by their spelling.
+
+Why: the build hosts have no linker for Windows, and a cross-build on mingw was never tried
+on the system it is for; GitHub's Windows runner has the toolchain, and the export is one
+command that runs there as on Linux. The job is complete but untested: no release has run it.
+
+
+### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
+
+Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents of step 10.
+
+- **The counts of a tick go into `sim.state`, as `work`; there is no `sim.stats` command.**
+  `sim.state` is what an agent reads after a step to see the tick and the hash, and "what did
+  this tick do" belongs to that answer: a second command would describe a later tick, or need
+  the same snapshot kept. Rule 1 holds as ever (`sim.state` is the command; its spec names the
+  fields) and rule 4 too (nothing of it is only on a screen). `work` is `{solid_tests,
+  character_tests, physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs,
+  joints, wheel_casts}}`: the two counters `Sim` kept all along, per tick, and the physics'
+  counts taken from the library's own islands and narrow phase after the step. They are
+  ordered by nothing, so they are the same on every run of the same ticks, natively and in
+  wasm, and they are in no hash: they describe the work, not the state. No pinned hash moved.
+- **The step's time is not in `sim.state`.** Nothing below L4 reads a clock, and a time would
+  be the one number of that answer that differs between two runs of the same ticks. The plan's
+  "the physics step's time next to the rest of the tick" is read where a clock is allowed: the
+  ignored release test steps the same boxes in the library alone next to the simulation (2 ms
+  against 4 to 8 ms a tick), and `cargo xtask wasm-hash --time` prints each scenario's time on
+  both sides. The profile behind the table was taken with temporary timers, which are not in
+  the tree.
+- **The budget is a gate on counts; the clock is looked at, never asserted tightly.**
+  `a_pile_of_a_thousand_boxes_is_counted_the_same_way_in_two_runs` runs in every build and
+  asserts awake and sleeping bodies and contact pairs tick by tick for a lattice of 1,000
+  boxes, the same in two runs. The wall clock is read by one ignored release test
+  (`a_thousand_awake_boxes_step_within_the_budget_in_a_release_build`), which prints the table
+  of the design document and holds itself to ten times the budget, and by `cargo xtask
+  wasm-hash --time` (new: the per-scenario time on both sides, beside the report it always
+  printed, compared by nothing). Why: a shared build server fails any tight clock assertion
+  now and then (the same pile measured 3.6 to 5.3 ms a tick over a dozen runs), and a test
+  that fails without a regression teaches everyone to rerun it.
+- **The caps are 8,192 rigid bodies, 4,096 joints and 256 vehicles** (`gamecraft_world::limits`),
+  checked by the validation of the world: whole for a document, and for a change only when an
+  entity of the change gained the component, so a world at the cap edits as any other. Why
+  these: 8,192 is eight times the budget's 1,000 awake bodies, and measured it is still a world
+  that starts in 80 ms and steps in 1.4 to 2.4 ms once asleep (31 to 45 ms with every body
+  awake); a joint needs a body of its own, and a vehicle casts a ray per wheel and stays awake.
+  The adapter's cap (65,536 in the library's world, fixed colliders included) stays behind it.
+  A change names the entity that tipped the count and the limit; a whole validation, which
+  cannot know which came last, names the count and the limit.
+- **What the profile said, and what was not changed.** A tick of the pile landed and still
+  awake (6 to 8 ms) is a quarter to a third library and the rest the engine's bookkeeping of a
+  moving body: the pose written into its entity, its moving solid and its index cells made
+  again, about 3 µs a body. Not entering a body again in the index while it stays in its cells
+  was tried, interleaved with the old code in one process: no difference (6.6 against 7.0 ms a
+  tick, inside the noise), so it was dropped. The solver's defaults were not touched (every
+  hash would move); the pile of 1,000 boxes sleeps by itself at tick 194.
+- **A second worked example in `agent.md`** (the crate yard) reads the counts; its block is
+  tagged like the first, and `gamecraft-automation`'s test runs both.
+
+### 2026-12-06: A plant says its own leaf density, the season is a share of leaves, and a bare crown hides a tenth
+
+The task: close the three points the decision of 2026-11-28 left open, a density per plant,
+the season and `query.raycast` reporting the leaves along its way. The model is in
+`design/ballistics.md`, *Cover in vegetation*.
+
+- **A density per plant is a field of the `plant` component**, `leaf_density_per_m`, 0 to 100
+  per metre (`LEAF_DENSITY_MAX_PER_M`), written only when set; null is the species' own. A
+  number rather than a few named kinds, because a hedge clipped thin and a see-through bush are
+  the same species at different densities; 100 per metre (half the visibility gone after 7 mm)
+  is thicker than any leaves the library has (a hedge is 6), and it hides nothing at 0.
+- **The season is a share of leaves, not a named season.** `environment.leaf_fraction`, 0 to 1,
+  null (the default, written only when set): in full leaf. Chosen over `season: "winter"` or a
+  date, because the simulation needs a share, not a name: a world in April can be bare or in
+  leaf, and a game ties the share to its own calendar (`clock.set`) or weather if it wants
+  one. Which plants drop their leaves says the plant library (`species.list`'s `deciduous`:
+  the library's own word, so a grass, which keeps its blades, is not thinned, and an evergreen
+  is not either).
+- **A crown out of leaf keeps a tenth of its density** (`BARE_CROWN_SHARE`), a tenth more of
+  the rest for every tenth of leaves, all of it at 1. The design doc asks that a crown out of
+  leaf take away little. The tenth is an estimate, not measured here (a search for the wood
+  area index of leafless crowns found nothing to quote on the day): it puts a bare shrub at
+  0.4 per metre, under every kind in leaf but a palm (0.5), so a character half a metre
+  inside it is seen at 246 m of a 300 m range instead of 41 m. The constant is the one number
+  to change when a measured one is wanted. At full leaf the density is the plant's or the
+  species' own number, to the bit, so no state hash of a world that says nothing about the
+  season moves.
+- **A share the document refuses is not used as it is**: the simulation counts one outside
+  0 to 1 as its nearest end, and one that is not a number as full leaf.
+- **`query.raycast {leaves: true}`** lists the crowns along the way up to the hit (or
+  `max_m`), in id order: where the ray enters each, the length inside it that is counted, the
+  density it was taken at and the visibility left after it, and `visibility` at the end. It is
+  the sum `query.line_of_sight` makes over the same way, in the same order, so both give the
+  same number to the bit. Opt-in: the answer of a plain raycast is what it was.
+- **The share is a field of the document, so it is in the world's text and its static hash**,
+  as the time of day is; what it does to a line of sight is hashed by nothing of its own
+  (computed from the world each time, as before). So the season changes what characters
+  decide, and a hash moves only because the document did. The `leaves-and-season` scenario of
+  `gamecraft-wasmcheck` runs a guard that engages a character in a bush once the leaves fall,
+  natively and as wasm.
+- **Not yet: the picture**, which draws every plant in full leaf: GameCraft asks VisionCraft's
+  flora for its peak display and hands it no season. Flora's `generate_in_season` takes a
+  calendar month (bare from December to March, 0.55 in April, 1 from May to September, 0.9 in
+  October, 0.3 in November, with autumn tints and flowers in bloom; `SeasonState`, which holds
+  the share, is not public), not a share of leaves: only 0 and 1 have a month, and a month
+  brings colours and bloom the share does not mean. **Open, for the developer:** draw `leaf_fraction`
+  0 as a bare January and the rest as the peak (honest for winter, blind to a spring or an
+  autumn share), or pick the month with the nearest share (which tints and blooms), or wait
+  for flora to grow a plant at a share. No flora code is copied here.

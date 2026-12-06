@@ -13,7 +13,14 @@
 //! dissolves over, and where a camera lingers on a threshold. A live frame at a lower quality
 //! divides every distance by the quality's share (40 % low, 50 % medium; a picture is drawn at
 //! the highest, 100 %): the count of a live view does the same.
+//!
+//! The field of the view divides them too, by [`field_scale`] (since 2026-12-06): a view's
+//! distances are metres of the rule's reference view (60 degrees), and a lens that magnifies
+//! keeps the detail as far as it magnifies. The renderer is told the scale of the field for
+//! every frame and picture (`visioncraft_render::Renderer::set_view_distance`), and what it
+//! chooses itself is given the quality's share times it.
 
+use gamecraft_math::deg_to_rad;
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::BTreeMap;
 
@@ -54,6 +61,34 @@ impl LodDistance {
 /// last.
 pub(crate) fn select(d: f32, until: &[f32]) -> Option<usize> {
     until.iter().position(|&end| d <= end)
+}
+
+/// What VisionCraft takes for a view distance, at the least and the most
+/// (`Renderer::set_view_distance` clamps to it).
+pub(crate) const FIELD_SCALE_RANGE: (f32, f32) = (0.05, 20.0);
+
+/// How far a perspective view of the vertical field `fov_y_deg` keeps a model's detail, as a
+/// multiple of the distances of the rule's reference view
+/// ([`gamecraft_project::lod::REFERENCE_FOV_Y_DEG`], 60 degrees): the tangent of half the
+/// reference field over the tangent of half the view's. A model `d` metres away covers as
+/// many pixels of the picture's height as one `d / scale` metres away in the reference view,
+/// so its levels end and it stops drawing there: a 4x lens, whose field has a quarter of the
+/// tangent, keeps a model's detail four times as far as the eye does, and a wider field less
+/// far. The picture's size in pixels does not count. `1` for a field that is not a finite
+/// number of degrees between 0 and 180, and never outside [`FIELD_SCALE_RANGE`].
+pub(crate) fn field_scale(fov_y_deg: f64) -> f32 {
+    if !(fov_y_deg.is_finite() && fov_y_deg > 0.0 && fov_y_deg < 180.0) {
+        return 1.0;
+    }
+    let half = deg_to_rad(fov_y_deg / 2.0).tan();
+    if !(half.is_finite() && half > 0.0) {
+        return 1.0;
+    }
+    let scale = deg_to_rad(gamecraft_project::lod::REFERENCE_FOV_Y_DEG / 2.0).tan() / half;
+    if !(scale.is_finite() && scale > 0.0) {
+        return 1.0;
+    }
+    (scale as f32).clamp(FIELD_SCALE_RANGE.0, FIELD_SCALE_RANGE.1)
 }
 
 /// The box holding two boxes.
@@ -215,6 +250,7 @@ pub(crate) fn count(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_math::rad_to_deg;
 
     /// An instance at `x` on the ground: a unit box.
     fn at(x: f32) -> Mat4 {
@@ -395,6 +431,101 @@ mod tests {
         assert_eq!(level_from(over(303.0), bounds, &until, 1.0, Some(7)), 0);
         // A list without ends: nothing draws.
         assert_eq!(level_from(over(303.0), bounds, &[], 1.0, None), 0);
+    }
+
+    /// A view-projection looking down -z from the origin, 90 degrees, 0.1 to 2 km.
+    fn looking_down_z_far() -> Mat4 {
+        let view = Mat4::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 2000.0) * view
+    }
+
+    #[test]
+    fn the_field_of_a_view_scales_the_distances_as_it_magnifies() {
+        // The reference view is the rule's: nothing changes there.
+        assert!(
+            (field_scale(60.0) - 1.0).abs() < 1e-6,
+            "{}",
+            field_scale(60.0)
+        );
+        // A 4x lens over the aimed eye at 61.6 degrees: a quarter of the tangent, so four
+        // times the distances, exactly as the lens's magnification is defined.
+        let aimed = 61.6_f64;
+        let lens = 2.0 * rad_to_deg((deg_to_rad(aimed / 2.0).tan() / 4.0).atan());
+        let ratio = field_scale(lens) / field_scale(aimed);
+        assert!((ratio - 4.0).abs() < 1e-4, "{ratio}");
+        // A wider field than the reference keeps less far, a narrower one further.
+        assert!(
+            (field_scale(70.0) - 0.8245).abs() < 1e-3,
+            "{}",
+            field_scale(70.0)
+        );
+        assert!(
+            (field_scale(40.0) - 1.5863).abs() < 1e-3,
+            "{}",
+            field_scale(40.0)
+        );
+        // The narrowest and the widest fields a camera takes (5 and 150 degrees) are inside
+        // what the renderer takes.
+        assert!(
+            (field_scale(5.0) - 13.2235).abs() < 1e-3,
+            "{}",
+            field_scale(5.0)
+        );
+        assert!(
+            (field_scale(150.0) - 0.1547).abs() < 1e-4,
+            "{}",
+            field_scale(150.0)
+        );
+        // Not a field of view: the reference view's distances.
+        for field in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            180.0,
+            -60.0,
+        ] {
+            assert_eq!(field_scale(field), 1.0, "{field}");
+        }
+    }
+
+    #[test]
+    fn a_lens_draws_as_far_as_the_aimed_eye_does_four_times_nearer() {
+        let view_proj = looking_down_z_far();
+        let eye = Vec3::ZERO;
+        let at = |d: f32| [Mat4::from_translation(Vec3::new(0.0, 0.0, -d))];
+        let bounds = (Vec3::splat(-0.5), Vec3::splat(0.5));
+        let until = [100.0_f64];
+        let aimed = 61.6_f64;
+        let lens = 2.0 * rad_to_deg((deg_to_rad(aimed / 2.0).tan() / 4.0).atan());
+        let (eye_field, lens_field) = (field_scale(aimed), field_scale(lens));
+        // 75 m to the aimed eye and 300 m through the lens are the same distance of the
+        // reference view: both drawn.
+        let near = count(&at(75.0), &[12], bounds, &until, view_proj, eye, eye_field);
+        let far = count(
+            &at(300.0),
+            &[12],
+            bounds,
+            &until,
+            view_proj,
+            eye,
+            lens_field,
+        );
+        assert_eq!((near.drawn, far.drawn), (1, 1));
+        // The cap stays: 450 m through the lens is beyond the draw distance, and 300 m to
+        // the eye without the lens was always beyond it.
+        let beyond = count(
+            &at(450.0),
+            &[12],
+            bounds,
+            &until,
+            view_proj,
+            eye,
+            lens_field,
+        );
+        assert_eq!((beyond.drawn, beyond.culled), (0, 1));
+        let naked = count(&at(300.0), &[12], bounds, &until, view_proj, eye, eye_field);
+        assert_eq!((naked.drawn, naked.culled), (0, 1));
     }
 
     #[test]

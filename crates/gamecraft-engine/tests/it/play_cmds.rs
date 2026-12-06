@@ -159,6 +159,115 @@ fn input_merges_fields_and_starts_from_rest_and_the_current_rotation() {
 }
 
 #[test]
+fn input_notes_the_look_a_world_camera_does_not_take() {
+    // Input as data: the record is stored whole whatever the camera, and the answer says so
+    // when a look the agent gives does not turn the view (`design/camera.md`, *Look*), never
+    // as an error.
+    let mut s = playing();
+    let r = s
+        .run(
+            "sim.input",
+            &json!({"entity": "Scout", "yaw_deg": 90, "pitch_deg": 10}),
+        )
+        .unwrap();
+    assert!(r.get("note").is_none(), "no camera block: {r}");
+    s.run("camera.set", &json!({"mode": "third_person"}))
+        .unwrap();
+    let r = s
+        .run("sim.input", &json!({"entity": "Scout", "yaw_deg": 90}))
+        .unwrap();
+    assert!(r.get("note").is_none(), "a player rig takes the look: {r}");
+    // A camera the world places takes no look: the values still turn the character, its
+    // head and its aim, and the note names the camera, its look and the fields given.
+    s.run(
+        "camera.set",
+        &json!({"mode": "fixed", "position": [1, 5, 10], "look_at": [0, 0, 0]}),
+    )
+    .unwrap();
+    let r = s
+        .run(
+            "sim.input",
+            &json!({"entity": "Scout", "yaw_deg": 90, "pitch_deg": 10}),
+        )
+        .unwrap();
+    assert_eq!(
+        (r["yaw_deg"].clone(), r["pitch_deg"].clone()),
+        (json!(90.0), json!(10.0))
+    );
+    let note = r["note"].as_str().unwrap_or_default().to_string();
+    assert!(
+        note.contains("`fixed`")
+            && note.contains("`none`")
+            && note.contains("`yaw_deg`")
+            && note.contains("`pitch_deg`")
+            && !note.contains("`head_yaw_deg`"),
+        "{note}"
+    );
+    let note = s
+        .run(
+            "sim.input",
+            &json!({"entity": "Scout", "head_yaw_deg": 30, "forward": 1}),
+        )
+        .unwrap()["note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        note.contains("`head_yaw_deg`") && !note.contains("`yaw_deg`"),
+        "{note}"
+    );
+    // Only the heading is taken: the tilt is noted, the heading is not.
+    s.run(
+        "camera.set",
+        &json!({"mode": "follow", "target": "Scout", "turn_with_entity": true, "look": "yaw"}),
+    )
+    .unwrap();
+    let r = s
+        .run("sim.input", &json!({"entity": "Scout", "yaw_deg": 90}))
+        .unwrap();
+    assert!(r.get("note").is_none(), "the heading is taken: {r}");
+    let note = s
+        .run("sim.input", &json!({"entity": "Scout", "pitch_deg": 10}))
+        .unwrap()["note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        note.contains("`yaw`") && note.contains("`pitch_deg`") && !note.contains("`yaw_deg`"),
+        "{note}"
+    );
+    // Opted in, a camera the world places takes every look: no note.
+    s.run(
+        "camera.set",
+        &json!({"mode": "top_down", "target": "Scout", "look": "free"}),
+    )
+    .unwrap();
+    let r = s
+        .run(
+            "sim.input",
+            &json!({"entity": "Scout", "pitch_deg": 10, "yaw_deg": 90, "head_yaw_deg": 20}),
+        )
+        .unwrap();
+    assert!(r.get("note").is_none(), "every look is taken: {r}");
+    // The note is the answer's alone: what is stored, and what `sim.state` lists, is the record
+    // as ever (a camera block is document text, hashed as every camera field is; a world that
+    // says nothing of `look` writes nothing of it, so no pinned hash moves).
+    s.run(
+        "camera.set",
+        &json!({"mode": "fixed", "position": [1, 5, 10], "look_at": [0, 0, 0]}),
+    )
+    .unwrap();
+    let r = s
+        .run("sim.input", &json!({"entity": "Scout", "pitch_deg": 5}))
+        .unwrap();
+    assert!(r.get("note").is_some(), "{r}");
+    let mut stored = r.clone();
+    stored.as_object_mut().unwrap().remove("note");
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(state["inputs"], json!([stored]));
+}
+
+#[test]
 fn face_turns_towards_the_four_compass_points() {
     let mut s = playing();
     let pos = s

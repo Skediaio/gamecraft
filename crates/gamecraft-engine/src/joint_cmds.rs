@@ -357,16 +357,20 @@ fn add_spec() -> CommandSpec {
     spec(
         "joint.add",
         "Add Joint",
-        "Gives the entity a `joint` component: from the next tick, or from the start of the \
-         simulation, the physics holds its `body` to the `body` of `other`, or to the world \
-         when `other` is left out. The joint is made satisfied where the two bodies stand \
-         then: a hinge's angle, a slider's offset and a cone's swing are counted from that \
-         pose, and `other_anchor` left out is the point that meets `anchor`. The entity \
-         needs a `body` (body.add), and so does `other`. To swing a hinged body, push it \
-         with body.impulse at a point off the hinge; a body set spinning about its own \
-         centre loses most of its spin to the pin in the first step, as a real pin takes \
-         it. The two bodies collide as their layers say. Every number is checked and \
-         refused by name with the nearest valid value.",
+        &format!(
+            "Gives the entity a `joint` component: from the next tick, or from the start of the \
+             simulation, the physics holds its `body` to the `body` of `other`, or to the world \
+             when `other` is left out. The joint is made satisfied where the two bodies stand \
+             then: a hinge's angle, a slider's offset and a cone's swing are counted from that \
+             pose, and `other_anchor` left out is the point that meets `anchor`. The entity \
+             needs a `body` (body.add), and so does `other`. A world holds at most {} joints: one \
+             more is refused, naming the entity and the limit. To swing a hinged body, push it \
+             with body.impulse at a point off the hinge; a body set spinning about its own \
+             centre loses most of its spin to the pin in the first step, as a real pin takes \
+             it. The two bodies collide as their layers say. Every number is checked and \
+             refused by name with the nearest valid value.",
+            gamecraft_world::limits::MAX_PHYSICS_JOINTS
+        ),
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param("kind", T::String, KIND_DOC)

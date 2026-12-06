@@ -48,6 +48,10 @@
 //!   for that step so that it comes out where the copy did ([`crate::vehicle_dynamics::landing`]).
 //!   The adapter adds the rolling resistance and the drag of the air, and keeps a body on its
 //!   springs awake.
+//! - **The work** ([`Work`], [`Physics::last_work`]): what the last step did, counted where a
+//!   clock cannot be read (AGENTS.md rule 18): the dynamic bodies awake and asleep, the contact
+//!   pairs the narrow phase holds and those that touch, the joints solved and the wheel casts
+//!   made.
 //!
 //! # The fence
 //!
@@ -409,6 +413,15 @@ impl Standing {
         }
     }
 
+    /// The surface of a prism, the triangles of `mesh` in the frame of `pose`; `None` for a
+    /// mesh the library refuses (one without a triangle).
+    pub(crate) fn prism(pose: Pose, mesh: &gamecraft_world::prism::PrismMesh) -> Standing {
+        Standing::One {
+            shape: mesh_shared(mesh),
+            at: library_pose(pose),
+        }
+    }
+
     /// The cuboids of a model's collider, each with its centre at its `pose` and its half
     /// extents.
     pub(crate) fn boxes(boxes: &[(Pose, [f64; 3])]) -> Standing {
@@ -432,6 +445,27 @@ impl Standing {
             Standing::Boxes(boxes) => boxes.iter().map(|(shape, at)| (&**shape, *at)).collect(),
         }
     }
+}
+
+/// The library's shape of a prism's surface, at its own origin.
+fn mesh_shared(mesh: &gamecraft_world::prism::PrismMesh) -> SharedShape {
+    mesh_collider(mesh)
+        .map(|collider| collider.shared_shape().clone())
+        // The library refused the mesh: a ball of no radius meets nothing.
+        .unwrap_or_else(|_| SharedShape::ball(0.0))
+}
+
+/// The library's collider of a prism's surface, at its own origin; `Err` with the sentence
+/// when the library refuses it.
+fn mesh_collider(mesh: &gamecraft_world::prism::PrismMesh) -> Result<Collider, SimError> {
+    let points: Vec<Vector> = mesh.positions.iter().map(|v| vector(*v)).collect();
+    let mut triangles = Vec::with_capacity(mesh.indices.len() / 3);
+    for [a, b, c] in mesh.indices.as_chunks::<3>().0 {
+        triangles.push([*a, *b, *c]);
+    }
+    ColliderBuilder::trimesh(points, triangles)
+        .map(|collider| collider.build())
+        .map_err(|e| SimError::BadInput(format!("the surface was refused: {e}")))
 }
 
 /// Where a ray or a swept shape first meets a collider.
@@ -1347,6 +1381,54 @@ fn hinge_angle(world1: LibraryPose, world2: LibraryPose) -> f64 {
     2.0 * x.clamp(-1.0, 1.0).pasin()
 }
 
+/// The work of one step of the physics, counted (AGENTS.md rule 18): what a tick cost the
+/// library and the wheel model, as numbers a machine can check on every target, since the
+/// simulation reads no clock. [`Physics::last_work`] holds the step's own; the simulation sums
+/// them ([`Sim::physics_work`](crate::Sim::physics_work)) and lists the last in `sim.state`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    /// Dynamic bodies awake when the step was over: the ones the next step moves. As many as
+    /// the bodies `sim.state` lists without `sleeping`.
+    pub awake_bodies: u64,
+    /// Dynamic bodies asleep when the step was over: the library leaves them alone until
+    /// something touches them, and they cost the next step nothing.
+    pub sleeping_bodies: u64,
+    /// Contact pairs the narrow phase holds after the step: every pair it keeps a manifold
+    /// for, touching or within its prediction distance, the capsules of characters included.
+    pub contact_pairs: u64,
+    /// Of those, the pairs with a contact that touches: the ones the solver worked on.
+    pub touching_pairs: u64,
+    /// Joints the step solved: one per entity with a `joint` component.
+    pub joints: u64,
+    /// Wheel casts the vehicles' step made ([`Physics::step_vehicles`]): one per wheel of
+    /// every vehicle it stepped.
+    pub wheel_casts: u64,
+}
+
+impl Work {
+    /// The work of a world that stepped nothing.
+    pub const ZERO: Work = Work {
+        awake_bodies: 0,
+        sleeping_bodies: 0,
+        contact_pairs: 0,
+        touching_pairs: 0,
+        joints: 0,
+        wheel_casts: 0,
+    };
+
+    /// This and `other` added, count by count (saturating): the work of two steps together.
+    pub fn plus(self, other: Work) -> Work {
+        Work {
+            awake_bodies: self.awake_bodies.saturating_add(other.awake_bodies),
+            sleeping_bodies: self.sleeping_bodies.saturating_add(other.sleeping_bodies),
+            contact_pairs: self.contact_pairs.saturating_add(other.contact_pairs),
+            touching_pairs: self.touching_pairs.saturating_add(other.touching_pairs),
+            joints: self.joints.saturating_add(other.joints),
+            wheel_casts: self.wheel_casts.saturating_add(other.wheel_casts),
+        }
+    }
+}
+
 /// A rigid-body world: the library's sets behind entity ids.
 pub struct Physics {
     world: PhysicsWorld,
@@ -1376,6 +1458,8 @@ pub struct Physics {
     held: Vec<Held>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
+    /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
+    work: Work,
     /// For the tests of the simulation's fence around the terrain
     /// ([`Physics::refuse_next_terrain`]).
     #[cfg(test)]
@@ -1435,6 +1519,12 @@ fn squared(v: Vector) -> f64 {
     v.x * v.x + v.y * v.y + v.z * v.z
 }
 
+/// A count of the library's sets as the work counts it: saturating, since a `usize` beyond
+/// `u64` is not a count anything had.
+fn counted(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
 /// Whether a body is at rest by [`REST_SPEED_MPS`] and [`REST_TURN_RAD_S`].
 fn at_rest(body: &RigidBody) -> bool {
     let linear = body.linvel();
@@ -1473,6 +1563,7 @@ impl Clone for Physics {
             parked: self.parked.clone(),
             held: Vec::new(),
             dynamic: self.dynamic,
+            work: self.work,
             #[cfg(test)]
             refuse_terrain: self.refuse_terrain,
         }
@@ -1499,6 +1590,7 @@ impl Physics {
             parked: BTreeMap::new(),
             held: Vec::new(),
             dynamic: 0,
+            work: Work::ZERO,
             #[cfg(test)]
             refuse_terrain: false,
         }
@@ -1570,6 +1662,78 @@ impl Physics {
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
+        self.bodies.insert(id, handle);
+        Ok(())
+    }
+
+    /// A fixed triangle mesh for entity `id` in the frame `pose` puts: the surface of a
+    /// prism, its walls, roof and floor, standing on the base of the pose. Never moves; a
+    /// body, a ray and a swept shape meet its triangles as they meet a box's faces. Nothing
+    /// is inserted until the mesh checked out.
+    pub fn add_fixed_prism(
+        &mut self,
+        id: EntityId,
+        pose: Pose,
+        mesh: &gamecraft_world::prism::PrismMesh,
+        material: Material,
+    ) -> Result<(), SimError> {
+        self.check_new(id)?;
+        let material = check_material(id, material)?;
+        let pose = check_pose(id, pose)?;
+        if mesh.triangle_count() == 0 {
+            return Err(SimError::BadInput(format!(
+                "the surface of entity {id} has no triangles; a prism needs at least one"
+            )));
+        }
+        if mesh.triangle_count() > MAX_MESH_TRIANGLES {
+            return Err(SimError::BadInput(format!(
+                "the surface of entity {id} has {} triangles, and the most is \
+                 {MAX_MESH_TRIANGLES}; give the prism fewer points or fewer holes",
+                mesh.triangle_count()
+            )));
+        }
+        if mesh.positions.len() > MAX_MESH_VERTICES {
+            return Err(SimError::BadInput(format!(
+                "the surface of entity {id} has {} vertices, and the most is \
+                 {MAX_MESH_VERTICES}; give the prism fewer points or fewer holes",
+                mesh.positions.len()
+            )));
+        }
+        for (n, vertex) in mesh.positions.iter().enumerate() {
+            for (component, value) in COMPONENTS.into_iter().zip(*vertex) {
+                if !value.is_finite() {
+                    return Err(SimError::BadInput(format!(
+                        "vertex {n} of the surface of entity {id} is not a finite number \
+                         ({component} is {value}); give metres"
+                    )));
+                }
+            }
+        }
+        let last = u32::try_from(mesh.positions.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        for (n, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            for vertex in triangle {
+                if *vertex > last {
+                    return Err(SimError::BadInput(format!(
+                        "triangle {n} of the surface of entity {id} names vertex {vertex}, \
+                         which does not exist: the surface has {} vertices, 0 to {last}",
+                        mesh.positions.len()
+                    )));
+                }
+            }
+        }
+        let mut collider = mesh_collider(mesh).map_err(|e| match e {
+            SimError::BadInput(why) => {
+                SimError::BadInput(format!("the surface of entity {id} {why}"))
+            }
+            other => other,
+        })?;
+        collider.set_translation(vector(pose.position));
+        collider.set_rotation(rotation(pose.rotation));
+        collider.set_friction(material.friction);
+        collider.set_restitution(material.restitution);
+        // One fixed body at the origin of the world: the surface is where its pose puts it.
+        let handle = self.world.insert_body(fixed_body(rest()));
+        self.world.insert_collider(collider, Some(handle));
         self.bodies.insert(id, handle);
         Ok(())
     }
@@ -2043,6 +2207,47 @@ impl Physics {
         // it, is at rest: the wheel step of the tick puts its body back where it was.
         self.held
             .retain(|held| self.world.bodies.get(held.chassis).is_some_and(at_rest));
+        // What the step did, counted ([`Work`]); the wheel casts of the tick add themselves in
+        // `step_vehicles`.
+        self.work = self.counted();
+    }
+
+    /// The work of the last step ([`Physics::step`] and the wheel casts of
+    /// [`Physics::step_vehicles`] after it): the work of nothing before the first step.
+    pub fn last_work(&self) -> Work {
+        self.work
+    }
+
+    /// A tick that stepped nothing (a world without a dynamic body): the work of the physics
+    /// is none from now on, whatever the last step it made did.
+    pub(crate) fn stepped_nothing(&mut self) {
+        self.work = Work::ZERO;
+    }
+
+    /// Counts the work of the step just made: the dynamic bodies awake and asleep as the
+    /// library's islands left them, the contact pairs its narrow phase holds and those that
+    /// touch, and the joints it solved. One look at each awake body and each pair; a world of
+    /// sleeping bodies costs nothing to count.
+    fn counted(&self) -> Work {
+        let (islands, bodies) = (&self.world.islands, &self.world.bodies);
+        let awake = islands
+            .active_bodies()
+            .filter(|handle| bodies.get(*handle).is_some_and(RigidBody::is_dynamic))
+            .count();
+        let (mut pairs, mut touching) = (0usize, 0usize);
+        for pair in self.world.narrow_phase.contact_pairs() {
+            pairs = pairs.saturating_add(1);
+            touching = touching.saturating_add(usize::from(pair.has_any_active_contact()));
+        }
+        Work {
+            awake_bodies: counted(awake),
+            sleeping_bodies: counted(self.dynamic.saturating_sub(awake)),
+            contact_pairs: counted(pairs),
+            touching_pairs: counted(touching),
+            joints: counted(self.joints.len()),
+            // The wheel casts of this tick are made after the step, in `step_vehicles`.
+            wheel_casts: 0,
+        }
     }
 
     /// Steps every vehicle's wheels ([`Physics::sync_vehicle`]) with the input its entity
@@ -2115,6 +2320,8 @@ impl Physics {
                     &mut ends,
                 );
             }
+            // One cast a wheel, this tick: the work of the vehicles ([`Work`]).
+            self.work.wheel_casts = self.work.wheel_casts.saturating_add(counted(frames.len()));
             // A wheel may stand on a body that moves: the grip is relative to it.
             let grounds: Vec<Option<Chassis>> = planes
                 .iter()

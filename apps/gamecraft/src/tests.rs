@@ -1605,6 +1605,65 @@ fn the_stance_buttons_the_lean_and_the_free_look_reach_the_simulation_s_fields()
     assert!(close(c.view_yaw_deg(), c.yaw_deg(), 1e-9));
 }
 
+#[test]
+fn the_controls_take_the_look_as_the_camera_says() {
+    // `docs/design/camera.md`, *Look*: the camera in use says how much of the look is taken.
+    use gamecraft_world::CameraLook;
+    let mut c = Controls::new(0.0);
+    assert_eq!(
+        c.look_taken(),
+        CameraLook::Free,
+        "a player's rig, until the window says otherwise"
+    );
+    c.set_look(CameraLook::None);
+    c.look(100.0, -50.0);
+    c.pad_look(10.0, 5.0);
+    assert!(
+        (c.yaw_deg(), c.pitch_deg()) == (0.0, 0.0),
+        "the mouse and the stick turn nothing"
+    );
+    // Free look held: the head does not turn either.
+    c.input(Input::AltLeft, true);
+    c.advance_ms(250.0);
+    c.look(100.0, -50.0);
+    let r = c.record();
+    assert!(
+        c.held("free_look") && r.head_yaw_deg == 0.0 && r.head_pitch_deg == 0.0,
+        "{r:?}"
+    );
+    // The keys are not the look's.
+    c.key(Key::Forward, true);
+    assert_eq!(c.record().forward, 1.0);
+    c.key(Key::Forward, false);
+    // A camera that takes the heading only: the head's yaw turns (free look is held), its
+    // pitch does not.
+    c.set_look(CameraLook::Yaw);
+    c.look(100.0, -50.0);
+    let r = c.record();
+    assert!(
+        close(r.head_yaw_deg, -12.0, 1e-9) && r.head_pitch_deg == 0.0,
+        "{r:?}"
+    );
+    assert!(
+        (c.yaw_deg(), c.pitch_deg()) == (0.0, 0.0),
+        "free look: the body stays"
+    );
+    // Let go of free look: the heading is the body's, and the tilt is still dropped.
+    c.input(Input::AltLeft, false);
+    c.ticked();
+    c.look(-100.0, -50.0);
+    assert!(
+        close(c.yaw_deg(), 12.0, 1e-9) && c.pitch_deg() == 0.0,
+        "{} {}",
+        c.yaw_deg(),
+        c.pitch_deg()
+    );
+    // Every look again: the tilt returns with it.
+    c.set_look(CameraLook::Free);
+    c.look(0.0, -50.0);
+    assert!(close(c.pitch_deg(), 6.0, 1e-9), "{}", c.pitch_deg());
+}
+
 /// A key event of `code` as the window's own handler takes it ([`crate::keys::key_event`]):
 /// the code the event loop runs, without a window.
 fn window_key(game: &mut Game, code: KeyCode, pressed: bool) -> bool {
@@ -5605,6 +5664,226 @@ fn a_perspective_follow_camera_inherits_the_world_fov() {
     }));
     game.set_fov(Some(100.0));
     assert_eq!(game.camera(1.0).fov_y_deg, 85.0);
+}
+
+// ---- the look a camera takes ---------------------------------------------------------------------------
+
+/// The patrol world seen through the camera block `block` (`design/camera.md`, *Look*).
+fn patrol_with_camera(block: Value) -> World {
+    let mut world = patrol(View::default());
+    world.view.camera = Some(gamecraft_world::WorldCamera::read(&block).unwrap());
+    world
+}
+
+/// A fixed camera over the patrol, and a top-down one on Scout.
+fn placed_cameras() -> [(Value, &'static str); 2] {
+    [
+        (
+            json!({"mode": "fixed", "position": [0, 8, 3], "look_at": [0, 0, 0]}),
+            "fixed",
+        ),
+        (json!({"mode": "top_down", "target": "Scout"}), "top_down"),
+    ]
+}
+
+#[test]
+fn the_mouse_turns_the_third_person_view_and_not_a_fixed_or_top_down_camera() {
+    // Third person, no camera block: the mouse turns the view and the character with it.
+    let mut game = Game::new(patrol(View::default()));
+    assert!(
+        !game.pointer_is_free(),
+        "the pointer is grabbed for the look"
+    );
+    let before = game.camera(16.0 / 9.0);
+    game.look(100.0, -50.0);
+    let after = game.camera(16.0 / 9.0);
+    assert_ne!(after.position, before.position, "the boom swung round");
+    let record = game.controls().record();
+    assert!(
+        close(record.yaw_deg, 348.0, 1e-9) && close(record.pitch_deg, 6.0, 1e-9),
+        "right turns right, up looks up: {} {}",
+        record.yaw_deg,
+        record.pitch_deg
+    );
+
+    // A camera the world places: the mouse turns nothing, and the pointer is not grabbed.
+    for (block, mode) in placed_cameras() {
+        let mut game = Game::new(patrol_with_camera(block.clone()));
+        assert!(
+            game.pointer_is_free(),
+            "{mode}: the pointer is not grabbed when no look applies"
+        );
+        let before = game.camera(1.0);
+        game.look(100.0, -50.0);
+        let after = game.camera(1.0);
+        assert_eq!(after.position, before.position, "{mode}: the view stays");
+        assert_eq!(after.target, before.target, "{mode}: the view stays");
+        let record = game.controls().record();
+        assert_eq!(
+            (record.yaw_deg, record.pitch_deg),
+            (0.0, 0.0),
+            "{mode}: the character is not turned and its aim is not tilted"
+        );
+        // The stick's look axes neither.
+        game.pad(
+            &crate::pad::PadState {
+                right_x: 1.0,
+                right_y: 1.0,
+                ..Default::default()
+            },
+            0.5,
+        );
+        let record = game.controls().record();
+        assert_eq!(
+            (record.yaw_deg, record.pitch_deg),
+            (0.0, 0.0),
+            "{mode}: the stick turns nothing"
+        );
+        // Free look held, the head does not turn either.
+        game.frame(DT);
+        window_key(&mut game, KeyCode::AltLeft, true);
+        held_a_while(&mut game);
+        game.look(100.0, -50.0);
+        game.frame(DT);
+        assert_eq!(
+            stored_head_yaw(&mut game),
+            0.0,
+            "{mode}: no look reaches the head"
+        );
+        assert!(
+            game.controls().held("free_look"),
+            "{mode}: the button is held; the camera takes none of it"
+        );
+        window_key(&mut game, KeyCode::AltLeft, false);
+        game.frame(DT);
+        // The walking keys still reach the character.
+        game.key(Key::Forward, true);
+        frames(&mut game, 2);
+        assert_eq!(stored_input(&mut game)["forward"], json!(1.0), "{mode}");
+    }
+}
+
+#[test]
+fn a_camera_block_says_how_much_look_the_window_takes() {
+    // A chase camera the pack opts in (`look: "yaw"`): the mouse turns the heading, and the
+    // camera with the entity; the aim's tilt is not touched.
+    let mut game = Game::new(patrol_with_camera(
+        json!({"mode": "follow", "target": "Scout", "turn_with_entity": true, "look": "yaw"}),
+    ));
+    assert!(
+        !game.pointer_is_free(),
+        "the heading is turned: the pointer is grabbed"
+    );
+    let before = game.camera(1.0);
+    game.look(100.0, -50.0);
+    let record = game.controls().record();
+    assert!(
+        close(record.yaw_deg, 348.0, 1e-9) && record.pitch_deg == 0.0,
+        "the heading turns, the tilt does not: {} {}",
+        record.yaw_deg,
+        record.pitch_deg
+    );
+    // The simulation turns the body, and the camera with it, a tick later.
+    assert_eq!(
+        game.camera(1.0).position,
+        before.position,
+        "nothing turned before the body did"
+    );
+    frames(&mut game, 2);
+    assert_ne!(
+        game.camera(1.0).position,
+        before.position,
+        "the camera turns with the entity"
+    );
+
+    // Every look from a camera the world places (`look: "free"`): the tilt is the aim's too,
+    // and the camera stays where it was placed.
+    let mut game = Game::new(patrol_with_camera(
+        json!({"mode": "fixed", "position": [0, 8, 3], "look_at": [0, 0, 0], "look": "free"}),
+    ));
+    assert!(!game.pointer_is_free());
+    let before = game.camera(1.0);
+    game.look(100.0, -50.0);
+    let record = game.controls().record();
+    assert!(
+        close(record.yaw_deg, 348.0, 1e-9) && close(record.pitch_deg, 6.0, 1e-9),
+        "{} {}",
+        record.yaw_deg,
+        record.pitch_deg
+    );
+    assert_eq!(game.camera(1.0).position, before.position);
+    // Free look turns the head here, as in the third person.
+    game.frame(DT);
+    window_key(&mut game, KeyCode::AltLeft, true);
+    held_a_while(&mut game);
+    game.look(100.0, 0.0);
+    game.frame(DT);
+    assert!(close(stored_head_yaw(&mut game), -12.0, 1e-9));
+    // The camera stops taking the look while the head is turned: it looks forward again.
+    game.session_mut()
+        .run(
+            "camera.set",
+            &json!({"mode": "fixed", "position": [0, 8, 3], "look_at": [0, 0, 0]}),
+        )
+        .unwrap();
+    frames(&mut game, 2);
+    assert!(game.pointer_is_free(), "no look applies from now on");
+    assert_eq!(
+        stored_head_yaw(&mut game),
+        0.0,
+        "the head looks forward again"
+    );
+
+    // A player rig the pack opts out (`look: "none"`): the mouse turns nothing.
+    for mode in ["first_person", "third_person"] {
+        let mut game = Game::new(patrol_with_camera(json!({"mode": mode, "look": "none"})));
+        assert_eq!(game.view().name(), mode);
+        assert!(game.pointer_is_free(), "{mode}");
+        let before = game.camera(1.0);
+        game.look(100.0, -50.0);
+        let after = game.camera(1.0);
+        assert_eq!(after.position, before.position, "{mode}: the rig stays");
+        assert_eq!(after.target, before.target, "{mode}: the rig stays");
+        let record = game.controls().record();
+        assert_eq!((record.yaw_deg, record.pitch_deg), (0.0, 0.0), "{mode}");
+    }
+}
+
+#[test]
+fn a_camera_that_takes_no_look_leaves_the_facing_to_the_simulation() {
+    // The window does not own the facing where it cannot turn it: a script that turns the
+    // player is not undone by the player's next key.
+    let (block, _) = placed_cameras()[0].clone();
+    let mut game = Game::new(patrol_with_camera(block));
+    frames(&mut game, 2);
+    let scout = game.player().unwrap();
+    let facing = |game: &Game| {
+        game.session()
+            .current_world()
+            .entity(scout)
+            .unwrap()
+            .rotation_y_deg
+    };
+    assert_eq!(facing(&game), 0.0);
+    game.session_mut()
+        .run("sim.input", &json!({"entity": scout.0, "yaw_deg": 90.0}))
+        .unwrap();
+    frames(&mut game, 3);
+    assert_eq!(facing(&game), 90.0, "the script turned the character");
+    assert_eq!(
+        stored_input(&mut game)["yaw_deg"],
+        json!(90.0),
+        "nothing of the window replaced the script's input meanwhile"
+    );
+    game.key(Key::Forward, true);
+    frames(&mut game, 2);
+    assert_eq!(
+        stored_input(&mut game)["yaw_deg"],
+        json!(90.0),
+        "the window's record keeps the facing the simulation gave"
+    );
+    assert_eq!(facing(&game), 90.0);
+    assert_eq!(stored_input(&mut game)["forward"], json!(1.0));
 }
 
 // ---- the pause menu (`game/pause.rs`) ---------------------------------------------------------------

@@ -157,6 +157,20 @@ impl Entity {
                  of the two",
             ));
         }
+        if self
+            .shape()
+            .is_some_and(|shape| shape.kind == crate::ShapeKind::Prism)
+        {
+            // The physics meets a prism as the triangles of its surface, which have no
+            // inside for a body to be: it is a fixed collider, as a building is.
+            return Err(ctx.invalid(
+                "components",
+                "{\"type\": \"body\"}",
+                "a prism is a fixed collider, never a rigid body: a body is the `shape` of its \
+                 entity when that is a box, a sphere or a cylinder, or its `model`'s box; give \
+                 the entity one of those, or take the `body` off",
+            ));
+        }
         if body.mass_kg.is_none()
             && let Some(volume) = self.body_volume_m3()
         {
@@ -763,6 +777,29 @@ impl Entity {
         }
     }
 
+    /// Puts `component` in the entity's list as [`Entity::set_component`] does, then
+    /// validates the entity as it stands (an error names the field as the component was
+    /// given) and, when it is valid, stores the rings of every prism the way the document
+    /// keeps them ([`Shape::wind_rings`]). After an error the component is in place as it
+    /// was given, as `set_component` leaves it.
+    pub fn store_component(&mut self, component: Component) -> Result<(), WorldError> {
+        self.set_component(component);
+        self.validate()?;
+        self.wind_prisms();
+        Ok(())
+    }
+
+    /// Stores the rings of every prism the way the document keeps them
+    /// ([`Shape::wind_rings`]): what an entity is made with, once it is validated, so that
+    /// an error names the points as they were given.
+    pub fn wind_prisms(&mut self) {
+        for component in &mut self.components {
+            if let Component::Shape(shape) = component {
+                shape.wind_rings();
+            }
+        }
+    }
+
     /// Removes and returns the component of type `kind` (one of [`Component::KINDS`]).
     pub fn remove_component(&mut self, kind: &str) -> Option<Component> {
         let index = self.components.iter().position(|c| c.kind() == kind)?;
@@ -863,6 +900,21 @@ impl Entity {
                 if pitch { self.pitch_deg } else { self.roll_deg },
                 "a character stands upright: its pitch and its roll are 0 (a shape or a model \
                  can be tilted)",
+            ));
+        }
+        // A prism stands upright too: its walls are met and drawn as vertical planes over
+        // its outline. A box, a sphere or a cylinder can be tilted.
+        if self
+            .shape()
+            .is_some_and(|shape| shape.kind == crate::ShapeKind::Prism)
+            && !self.orientation().is_upright()
+        {
+            let pitch = self.pitch_deg != 0.0;
+            return Err(ctx.invalid(
+                if pitch { "pitch_deg" } else { "roll_deg" },
+                if pitch { self.pitch_deg } else { self.roll_deg },
+                "a prism stands upright: its pitch and its roll are 0 (a box, a sphere or a \
+                 cylinder can be tilted)",
             ));
         }
         self.scale.validate(ctx)?;

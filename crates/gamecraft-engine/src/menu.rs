@@ -16,7 +16,7 @@
 use crate::controls::{ActionMap, Binding, Listed, Owner, Source};
 use crate::session::Session;
 use gamecraft_project::menu::{ActionRow, Catalog, MixRow, ProfileRow, Values};
-use gamecraft_world::Condition;
+use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
 
 /// Most rows a menu's list is scrolled past: one less than the longest list a host may
@@ -394,9 +394,27 @@ impl Session {
     }
 
     /// The controls' rows for a menu, the engine's actions named by their key in the
-    /// language in use and a pack's by their label.
+    /// language in use and a pack's by their label, less the look the camera of the world
+    /// does not take (`docs/design/camera.md`, *Look*): a game's list is what the game uses
+    /// (`docs/decisions.md`, 2026-12-05), and since 2026-12-06 the camera says whether the
+    /// look is used, where a pack used to unbind it. `look_x` and `free_look` are left out
+    /// when the camera takes no heading, `look_y` when it takes no tilt.
     pub fn menu_rows(&self, map: &ActionMap) -> Vec<ActionRow> {
-        action_rows(map, &|key, _| self.locale_text(key, &[]).0)
+        let look = self
+            .current_world()
+            .view
+            .camera
+            .as_ref()
+            .map_or(CameraLook::Free, WorldCamera::look);
+        let mut rows = action_rows(map, &|key, _| self.locale_text(key, &[]).0);
+        if look != CameraLook::Free {
+            rows.retain(|row| match row.id.as_str() {
+                "look_x" | "free_look" => look.takes_yaw(),
+                "look_y" => look.takes_pitch(),
+                _ => true,
+            });
+        }
+        rows
     }
 }
 

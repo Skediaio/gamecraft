@@ -32,11 +32,16 @@
 //! it, zeros included, and nothing of them is sent on foot. The view turns with the seat: the
 //! mouse turns the head apart from the body, as far round as it likes, and the body's facing
 //! follows the seat ([`Controls::face`] each frame).
+//!
+//! How much of the look is taken is the camera's to say ([`Controls::set_look`],
+//! `docs/design/camera.md`, *Look*): a player camera takes it all; a camera the world places
+//! (`fixed`, `follow`, `top_down`) takes none unless its block opts it in, and then the mouse
+//! and the stick's look axes turn nothing at all, the head included.
 
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{ACTIONS, ActionMap, Input, Kind, Output, Resolver, action_of};
 use gamecraft_math::wrap_deg;
-use gamecraft_world::EntityId;
+use gamecraft_world::{CameraLook, EntityId};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -538,7 +543,8 @@ impl InputRecord {
 
 /// The controls of a window: device events go in by their [`Input`], the actions come out.
 /// The map is the host's (the defaults, a pack's, the user's overrides), read again whenever
-/// it moves; the time is the window's, in milliseconds since it started.
+/// it moves; the time is the window's, in milliseconds since it started. How much look the
+/// controls take is the camera's ([`Controls::set_look`]).
 #[derive(Clone, Debug)]
 pub struct Controls {
     map: Arc<ActionMap>,
@@ -550,6 +556,9 @@ pub struct Controls {
     /// ([`InputRecord::head_yaw_deg`], [`InputRecord::head_pitch_deg`]); 0 once it is let go.
     head_yaw_deg: f64,
     head_pitch_deg: f64,
+    /// How much of the look the camera in use takes ([`Controls::set_look`]); every look until
+    /// the window says otherwise.
+    look: CameraLook,
     /// The stance steps asked for and not given yet, beyond the one of the tick they were
     /// asked in (a wheel turned fast): one a tick more ([`InputRecord::stance_adjust`]).
     stance_steps: i32,
@@ -614,6 +623,7 @@ impl Controls {
             pitch_deg: 0.0,
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
+            look: CameraLook::Free,
             stance_steps: 0,
             pace_steps: 0,
             before: StanceLevels::default(),
@@ -660,6 +670,27 @@ impl Controls {
     /// Whether the character sits in a driver's seat ([`Controls::set_driving`]).
     pub fn driving(&self) -> bool {
         self.driving
+    }
+
+    /// How much of the look the camera in use takes, from now on
+    /// (`docs/design/camera.md`, *Look*): the window says it each time the camera may have
+    /// moved. `CameraLook::None` turns nothing: the mouse and the stick's look axes reach no
+    /// view, no body, no head and no aim, and a head that free look had turned looks forward
+    /// again; `CameraLook::Yaw` takes the heading only; `CameraLook::Free` is every look.
+    pub fn set_look(&mut self, look: CameraLook) {
+        if look == self.look {
+            return;
+        }
+        self.look = look;
+        if look == CameraLook::None {
+            self.head_yaw_deg = 0.0;
+            self.head_pitch_deg = 0.0;
+        }
+    }
+
+    /// How much of the look the controls take ([`Controls::set_look`]).
+    pub fn look_taken(&self) -> CameraLook {
+        self.look
     }
 
     /// `ms` milliseconds passed: the holds and the long presses that are due turn on, and
@@ -733,10 +764,17 @@ impl Controls {
         self.turn_view();
     }
 
-    /// Applies what the look actions gathered since the last call.
+    /// Applies what the look actions gathered since the last call, as far as the camera takes
+    /// it ([`Controls::set_look`]): what it does not take is let go of here, so it reaches no
+    /// view, no body, no head and no aim.
     fn turn_view(&mut self) {
         let dx = self.resolver.take_relative("look_x");
         let dy = self.resolver.take_relative("look_y");
+        let (dx, dy) = match self.look {
+            CameraLook::None => return,
+            CameraLook::Yaw => (dx, 0.0),
+            CameraLook::Free => (dx, dy),
+        };
         if self.resolver.level("free_look") {
             // The head turns apart from the body; the muzzle and the feet stay where they were.
             self.head_yaw_deg = (self.head_yaw_deg - dx * LOOK_DEG_PER_PIXEL)

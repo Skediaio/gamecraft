@@ -89,6 +89,7 @@ fn stand(time_of_day_h: f64) -> (World, HeightField) {
                     size,
                     color,
                     solid: true,
+                    ..Shape::default()
                 })],
                 ..EntityDraft::default()
             })

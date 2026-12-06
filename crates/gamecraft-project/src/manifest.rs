@@ -1,8 +1,10 @@
 //! `pack.json`, the manifest of a pack, and the order packs load in. The sound samples a pack
 //! gives are named in it (`Sounds`: `docs/design/sound.md`, *The samples a pack gives*), and
-//! so are its map sheets (`maps`: [`MapSheet`], `docs/design/map.md`).
+//! so are its map sheets (`maps`: [`MapSheet`], `docs/design/map.md`) and the fonts of its
+//! interface (`fonts`: [`FontSpec`], `docs/design/ui.md`, *Fonts*).
 
 use crate::ProjectError;
+use crate::fonts::FontSpec;
 use crate::hud::HudSpec;
 use crate::map::MapSheet;
 use crate::paths::is_plain_name;
@@ -84,6 +86,11 @@ pub struct Manifest {
     /// export, `docs/releasing.md`, *Exporting a game*). Default none: the engine's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// The fonts of the pack's interface (`docs/design/ui.md`, *Fonts*): the body's and the
+    /// titles', by the id of a font file under its `assets/fonts/`
+    /// (`{"body": "round", "title": "round-bold"}`). Default none: the engine's fonts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fonts: Option<FontSpec>,
 }
 
 /// Reads `hud` through [`HudSpec::from_value`], whose errors name the field.
@@ -378,6 +385,7 @@ impl Manifest {
             maps: Vec::new(),
             hud: None,
             icon: None,
+            fonts: None,
         }
     }
 
@@ -461,6 +469,11 @@ impl Manifest {
                     format!("icon is {icon:?}: an icon is a PNG inside assets/"),
                 ));
             }
+        }
+        if let Some(fonts) = &self.fonts {
+            fonts
+                .validate()
+                .map_err(|what| ProjectError::in_file(file, what))?;
         }
         self.sounds
             .validate()

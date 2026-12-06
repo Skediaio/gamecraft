@@ -650,7 +650,9 @@ impl ApplicationHandler for App {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
                     let (mut world, game_name) = crate::web::load_world().await?;
-                    let files = crate::web::load_assets(&mut world).await;
+                    let mut files = crate::web::load_assets(&mut world).await;
+                    // The bundled game's fonts, beside its models (`design/ui.md`, *Fonts*).
+                    files.extend(crate::web::load_bundle_fonts().await);
                     // The world's music tracks, fetched like the models, and the samples of
                     // `?sounds=` (a pack.json).
                     let music_files = crate::web::load_music(&world).await;
@@ -669,6 +671,7 @@ impl ApplicationHandler for App {
                         Some(name) => Game::open(world, &start)?.titled(name),
                         None => Game::open(world, &start)?,
                     };
+                    game.set_bundle_fonts(crate::web::bundle_fonts());
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.

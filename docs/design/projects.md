@@ -24,6 +24,7 @@ skirmish/                      a pack (a game is a pack too)
     soldier.json               one prefab per file
     house.json
   assets/                      models, textures, sounds, each with a .license.json beside it
+    fonts/                     the fonts of its interface (fonts/<id>.ttf or .otf), when it names any
   scripts/                     (M5)
 ```
 
@@ -230,12 +231,15 @@ What the files are, where it differs from the method above or adds to it:
 - **Prefab files** are named after the prefab's id (`prefabs/<id>.json`, the id ASCII letters,
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
-  "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?}` (`sounds`: the samples a
+  "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?,
+  "fonts"?}` (`sounds`: the samples a
   pack gives: one sample per blast band, crack miss distance, step and impact, and its sound
   events as layers, `design/sound.md`, *The samples a pack gives* and *Layers*, 2026-11-30;
   written only when there are any; `icon`: a PNG inside `assets/`, an asset with its licence
   record like any other, which `cargo xtask export` gives the game's AppImage and desktop
-  entry, 2026-12-04) (the version key may be left out:
+  entry, 2026-12-04; `fonts`: `{"body": "<id>", "title"?: "<id>"}`, the font files under
+  `assets/fonts/` its screens are written in, assets with their records like any other,
+  checked whole at the open, `design/ui.md`, *Fonts*, 2026-12-05) (the version key may be left out:
   it is version 1, `design/formats.md`). The search path: a dependency's
   `path` relative to the pack that names it, else `packs/<id>` in the project. There are no
   built-in packs yet. Versions are not checked (*Open*).
@@ -546,7 +550,8 @@ the store in place*).
   the store and any file elsewhere (`../sounds/x.ogg`) need one, how a model came to name it. A later pack's asset replaces an earlier one's of the same path (`Project::assets`).
   The host lists `assets/` recursively (16 folders deep at most, links out of the pack refused)
   and reads for the gate the records, the `.gltf` documents and the JSON chunks of the `.glb`
-  files (only the chunk, `glb_json_len`) as text; the binary files are read when measured and
+  files (only the chunk, `glb_json_len`) as text, and the font files (`assets/fonts/`) whole
+  (the project checks them at the open); the other binary files are read when measured and
   when a renderer needs them.
 - **Map sheets.** A pack's `maps[].image` accepts a licensed PNG or JPEG path or an object
   with `tiles` (rows of those paths) and `tile_px` (the nominal tile width and height).
@@ -651,14 +656,15 @@ the store in place*).
   model shows it (`decisions.md`, *An image is one GPU texture*). glTF
   PBR maps onto VisionCraft's material: base colour (sRGB), metallic-roughness as the packed
   occlusion-roughness-metallic map (red set to 1 unless the occlusion texture is the same
-  image), a separate occlusion map, the normal map with its scale, emissive (a glTF emissive of
-  1 is 1000 cd/m2; glTF has no unit), alpha modes (mask cut out, and lit as leaves when
+  image), a separate occlusion map, the normal map with its scale (in the frame of the file's
+  `TANGENT` where the mesh carries a whole set, else in one built per pixel from screen-space
+  derivatives), emissive (a glTF emissive of 1 is 1000 cd/m2; glTF has no unit; the material's
+  emissive texture multiplies it), alpha modes (mask cut out, and lit as leaves when
   double-sided, as VisionCraft does; blend blended), double-sided; a material named like glass
   is the renderer's thin glass. What a file may rely on, what is approximated and what is left
   out with a sentence is the next item, *What a glTF file may assume*; a texture transform and a
-  transmission are read since 2026-12-04, emissive textures and `data:` URIs are not (the
-  renderer's material has no emissive map; an import turns data: images into files of the
-  store). A missing or broken model, or one whose buffer or texture was not handed, is a
+  transmission are read since 2026-12-04, an emissive texture and the file's tangents since
+  2026-12-06, `data:` URIs are not (an import turns data: images into files of the store). A missing or broken model, or one whose buffer or texture was not handed, is a
   small magenta box (0.5 m times the scales) at each entity and one problem line naming the
   asset, the file and the entities; it is read again when a file it waited for arrives.
 - **What a glTF file may assume** (2026-12-04). What a model exported by a general 3D tool may
@@ -676,8 +682,9 @@ the store in place*).
     `tests/it/features.rs` and `tests/import.rs`). A Blender glTF export with its defaults
     (+Y up) needs no setting changed; an export in Z up or in centimetres is drawn on its back
     and a hundred times too big, as any glTF viewer draws it.
-  - **Read as they are**: `KHR_materials_emissive_strength` (with the emissive factor) and
-    `MSFT_lod`. A file may *require* `KHR_materials_emissive_strength`,
+  - **Read as they are**: `KHR_materials_emissive_strength` (with the emissive factor and the
+    emissive texture, 2026-12-06), `MSFT_lod`, and a primitive's `TANGENT` (below). A file may
+    *require* `KHR_materials_emissive_strength`,
     `KHR_texture_transform` and `KHR_materials_transmission`, the three the `gltf` crate is
     built with; a file that requires any other extension, `MSFT_lod` included, the crate
     refuses as not glTF, before the engine reads it.
@@ -701,9 +708,15 @@ the store in place*).
       transmission texture is not read (a problem: the whole material is glass of the factor),
       and glass's textures and glow are left out, a problem. Its `alphaMode` stays; a `MASK`
       on glass is left out, a problem.
-  - **Left out, a problem that says so**: an emissive texture (the renderer's material has no
-    emissive map: the material glows with its emissive factor and strength alone); morph
-    targets (not played); a primitive drawn as points or lines (triangle lists, strips and
+  - **An emissive texture** (2026-12-06) is the material's emissive map: the light a surface
+    emits is `emissiveFactor * emissiveStrength * texel`, the texel read as sRGB with the
+    material's texture coordinates (one set, transformed as every texture of the material is).
+    glTF's default factor is black, so a texture over no factor shows nothing: a note of
+    `model.check` says so and nothing is a problem. Glass takes no glow, as before: its
+    emissive texture is left out with its glow, a problem. An entity's `emissive` override
+    replaces the colour and the strength and keeps the file's map, so the entity glows with the
+    override's colour where the file glows.
+  - **Left out, a problem that says so**: morph targets (not played); a primitive drawn as points or lines (triangle lists, strips and
     fans are drawn); an image that is not PNG or JPEG (WebP, KTX2: drawn without it; its
     format is read from its bytes, its MIME type and its file name's extension); every other
     extension in `extensionsUsed`, by name, with what it loses where the engine knows it
@@ -714,10 +727,21 @@ the store in place*).
     is in `KHR_draco_mesh_compression` or `EXT_meshopt_compression` (the meshes are named:
     export without compression); an image is a `data:` URI (save as `.glb`, with its images as
     files beside it, or import the model into a pack: its texture store takes such images).
-  - **Tangents.** The file's `TANGENT` is not read: the renderer builds a normal map's frame
-    per pixel from screen-space derivatives, so the file's tangents change nothing, there or
-    not. A note per normal-mapped material says so. Generating MikkTSpace tangents where a file
-    has none would change nothing either until VisionCraft's mesh takes tangents (*Open*).
+  - **Tangents** (2026-12-06). A primitive's `TANGENT` is read where it is whole: an accessor
+    with a vertex each and finite values. Its normal map is then shaded in the frame it gives,
+    as glTF 2.0 defines it (`xyz` the tangent along +u, `w` the bitangent's sign:
+    `cross(normal, tangent) * w`), through the node's matrix as a position difference is, the
+    sign turned where the node mirrors (as the winding is), in bind space for a skinned
+    primitive. Where a mesh has none the frame is built per pixel from screen-space derivatives,
+    as it always was: plants, terrain and most library meshes need none. A set that is not
+    whole counts as none, said with its reason, and the file still loads. A list of triangles
+    keeps its tangents only where every triangle of it came with a whole set (a material's
+    triangles of one node merge into one list). `model.check` reports it per normal-mapped
+    material (`tangents`: the meshes whose `TANGENT` it reads under `file`, the others under
+    `derivatives`) and says it once in `notes`. MikkTSpace tangents are not generated where a
+    file has none: the frame from the derivatives is that frame. Beyond an entity's own draw
+    distances the merged far level of its cell draws the model as a mesh without tangents (the
+    frame per pixel), as an impostor does in VisionCraft: at that size nothing of it shows.
 - **Levels of detail** (2026-11-25; `decisions.md`, *Models change level per ground cell*). A
   glTF model may carry lower-detail versions, read by `gamecraft_project::lod` from the file
   itself: by names ending in `_LOD0`, `_LOD1`, ... (a node's or its mesh's, anywhere in the
@@ -745,7 +769,12 @@ the store in place*).
   rule from the model's extent across, at a reference view 1080 pixels high at 60 degrees:
   level `k` ends where the extent spans a quarter of the height to the power `k + 1` (3.5, 14,
   55, ... times the extent) and the model is drawn while it spans 4 pixels (234 times: a
-  crate 0.9 m on a side to 364 m, a house 15 m across to 3.5 km). The extent is the finest
+  crate 0.9 m on a side to 364 m, a house 15 m across to 3.5 km). Those are the reference
+  view's metres: a view of another field keeps the detail as far as it magnifies, by the
+  tangent of half the reference field over the tangent of half its own
+  (`gamecraft-render/src/culling.rs`, `field_scale`; `decisions.md`, 2026-12-06), so through
+  a 4x sight a model changes level and stops drawing four times as far away as the eye would
+  draw it, and beyond that the cap stays. The extent is the finest
   level's, over every vertex, strips and fans included; it counts the model's scale and the
   entity's, and the coverage follows it as the rule does. A model mounted as an attachment
   changes level at the switch distances of its root entity's model, and is drawn to its own
@@ -772,11 +801,13 @@ the store in place*).
   read: material-level `MSFT_lod`; no mesh is simplified.
 - **Emissive** (2026-11-27). A glTF material glows by `emissiveFactor` (a linear colour) times
   `KHR_materials_emissive_strength` (1 when absent); glTF gives no unit, and the renderer takes
-  a colour of 1 at strength 1 as 1000 cd/m2 (a lit window a few units, a lamp tens). Emissive
-  textures are not read. So a pack lights a model in the asset itself. To light one placed
+  a colour of 1 at strength 1 as 1000 cd/m2 (a lit window a few units, a lamp tens). Since
+  2026-12-06 its `emissiveTexture` multiplies them too (*What a glTF file may assume*). So a
+  pack lights a model in the asset itself, where its texture is bright. To light one placed
   model without a variant asset, the `model` component has `emissive: {color, strength}`:
   every material of that one entity then glows with that colour and strength in place of the
-  file's (glass included), so a window, a lamp or a shopfront is lit where it stands and the
+  file's (glass included; the file's emissive texture stays, so the entity glows where the
+  file glows), so a window, a lamp or a shopfront is lit where it stands and the
   same asset on the entity beside it stays dark. The entity has an item of its own for it (a
   variant of each of the asset's materials, made per build): a hundred entities that glow
   alike share one item, a hundred that glow each their way are a hundred. Its attachments keep
@@ -826,10 +857,11 @@ the store in place*).
 
 - A room behind a pane (2026-12-05): the `interior` of a `glow` is complete data (`depth_m`,
   `seed`; `decisions.md`, *A room behind a `glow`*), but VisionCraft v0.2.6 offers nothing an
-  item can draw a room with: `Material` has no custom fragment path and no emissive map (an
-  emissive is one colour and one strength, so a textured pane cannot be lit), its parallax
-  occlusion runs on upward-facing triplanar surfaces only (a relief of the ground; `Mesh`
-  carries no tangents), and there is no projective texturing. What the renderer must offer is a
+  item can draw a room with: `Material` has no custom fragment path (its emissive is a colour
+  and a strength times, since 2026-12-06, a map in the surface's own texture coordinates: a
+  room needs a ray cast into a box behind the pane, and the glow's quad has no texture
+  coordinates), its parallax occlusion runs on upward-facing triplanar surfaces only (a relief
+  of the ground), and there is no projective texturing. What the renderer must offer is a
   surface model in the spirit of `Glass` and `Water`, say `Surface::Interior { depth_m }`: per
   fragment, in the frame of the mesh's texture coordinates, the eye's ray is cast from the
   fragment into the box that spans the quad and `depth_m` behind it; the face met (a side wall,
@@ -843,14 +875,6 @@ the store in place*).
   walls' tint, a lit or a dark room, a ceiling lamp), and the two numbers; the ignored test of
   `gamecraft-render/tests/glow.rs` is the gate. Until then an interior glow is a plain glow and
   a problem line.
-
-- An emissive texture and the file's tangents (2026-12-04): VisionCraft v0.2.6's `Material`
-  has no emissive map slot and its `Mesh` takes no tangents, so both stay behind the adapter,
-  said per material (`gamecraft-render` is the one crate that names VisionCraft). The first
-  needs VisionCraft to add an emissive map (sampled with the material's texture coordinates,
-  times the emissive factor and strength); the second a tangent per vertex or a normal map read
-  in a frame of the file's tangents, with MikkTSpace tangents generated here where a file has
-  none.
 
 - Asset kinds beyond models (textures for terrain layers, sounds); assets in the project index.
 - Version ranges and conflicts between two mods that change the same thing (last one wins, with a

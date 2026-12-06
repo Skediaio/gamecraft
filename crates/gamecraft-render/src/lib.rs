@@ -347,9 +347,10 @@ pub struct HlodStats {
 
 /// What one model (an asset as entities with the same distances and scale show it) drew in
 /// the view of a frame, counted by the renderer's settled rule on the CPU (`culling`) at the
-/// quality's share of the distances: exact for a picture, which starts settled. A live frame
-/// may differ where a cell lies within about a metre of a threshold, which the renderer keeps
-/// at the level of the frame before.
+/// quality's share of the distances, as the view's field scales them (a lens keeps a model's
+/// detail as far as it magnifies; `decisions.md`, 2026-12-06): exact for a picture, which
+/// starts settled. A live frame may differ where a cell lies within about a metre of a
+/// threshold, which the renderer keeps at the level of the frame before.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelStats {
     /// The asset, by its path inside a pack's `assets/` folder.

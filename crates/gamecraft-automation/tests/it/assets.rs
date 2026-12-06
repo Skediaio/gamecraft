@@ -2092,7 +2092,8 @@ fn ofl_bitmap_fonts_are_credited_and_restricted_to_font_fields() {
 
 /// `asset.list`'s `warnings` say what a model's file leaves out, in the words of `model.check`
 /// (`design/projects.md`, *What a glTF file may assume*): an extension the engine does not
-/// read, an emissive texture. Nothing is left out silently.
+/// read. Nothing is left out silently. The file's emissive texture is read (2026-12-06): it
+/// is `model.check`'s `emissive` texture of the material and no warning.
 #[test]
 fn asset_list_says_what_a_model_s_file_leaves_out() {
     let dir = TempDir::new("assets-features");
@@ -2133,9 +2134,7 @@ fn asset_list_says_what_a_model_s_file_leaves_out() {
     assert_eq!(lamp["problem"], json!(null), "{lamp}");
     let unlit = "the file uses the extension `KHR_materials_unlit`, which the engine does not \
                 read: an unlit material is drawn as a lit one; export without it";
-    let emissive = "material `lamp` has an emissive texture, which the engine does not read: it \
-                    glows with its emissive factor and strength alone";
-    assert_eq!(lamp["warnings"], json!([unlit, emissive]), "{lamp}");
+    assert_eq!(lamp["warnings"], json!([unlit]), "{lamp}");
     // `model.check` says the same of the file, with the file named.
     let report = ok(
         &mut h,
@@ -2147,14 +2146,15 @@ fn asset_list_says_what_a_model_s_file_leaves_out() {
         report["extensions"]["left_out"],
         json!(["KHR_materials_unlit"])
     );
+    // The emissive texture is read: reported among the material's textures, no problem.
     assert_eq!(
         report["materials"][0]["textures"]["emissive"],
         json!("image 0")
     );
     assert_eq!(report["materials"][0]["name"], json!("lamp"));
     let problems = report["problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    for (problem, warning) in problems.iter().zip([unlit, emissive]) {
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    for (problem, warning) in problems.iter().zip([unlit]) {
         let problem = problem.as_str().unwrap();
         assert!(
             problem.ends_with(warning) && problem.starts_with("demo/assets/models/lamp.glb: "),

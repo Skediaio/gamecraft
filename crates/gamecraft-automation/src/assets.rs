@@ -24,6 +24,7 @@ use crate::files::{Direction, MAX_ASSET_BYTES, resolve, write_whole};
 use crate::host::Host;
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
 use gamecraft_project::assets::{check_font_uses, font_only_error};
+use gamecraft_project::fonts;
 use gamecraft_project::lod::LodDistances;
 use gamecraft_project::model::{folder_of, references, resolve_uri, split_glb};
 use gamecraft_project::textures::{self, Imported, is_texture};
@@ -60,6 +61,9 @@ pub(crate) struct HostAsset {
     pub asset: PackAsset,
     /// For a model, what reading it found, or why it could not be read.
     pub summary: Option<Result<ModelSummary, String>>,
+    /// For a font file, what [`fonts::check`] read of it, or why it is no font a screen can
+    /// be written in (`docs/design/ui.md`, *Fonts*).
+    pub font: Option<Result<fonts::FontInfo, String>>,
 }
 
 /// Every asset of the open project, by path inside `assets/`.
@@ -88,6 +92,12 @@ pub(crate) fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, Stri
     fs::read(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))
 }
 
+/// Reads and checks the font file `path` (inside `assets/`) of the pack in `dir`.
+fn read_font(dir: &Path, path: &str) -> Result<fonts::FontInfo, String> {
+    let bytes = read_pack_file(dir, &format!("{ASSETS_DIR}/{path}"))?;
+    fonts::check(&bytes)
+}
+
 /// Reads and measures the model `path` (inside `assets/`) of the pack in `dir`.
 fn measure(dir: &Path, path: &str) -> Result<ModelSummary, String> {
     let bytes = read_pack_file(dir, &format!("{ASSETS_DIR}/{path}"))?;
@@ -113,6 +123,7 @@ pub(crate) fn catalog_of(assets: &BTreeMap<String, gamecraft_project::ProjectAss
         .map(|(path, a)| {
             let dir = PathBuf::from(&a.location);
             let summary = a.asset.is_model().then(|| measure(&dir, path));
+            let font = a.asset.is_font().then(|| read_font(&dir, path));
             (
                 path.clone(),
                 HostAsset {
@@ -120,6 +131,7 @@ pub(crate) fn catalog_of(assets: &BTreeMap<String, gamecraft_project::ProjectAss
                     dir,
                     asset: a.asset.clone(),
                     summary,
+                    font,
                 },
             )
         })
@@ -414,8 +426,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              refers to beside it), or a PNG or JPEG image, from the read root into the open \
              project's root pack as assets/<to> and writes its licence record \
              assets/<to>.license.json. The licence is any SPDX id, a `LicenseRef-<id>` of the \
-             game's own or `proprietary`, kept as the record writes it; OFL-1.1 is for bitmap \
-             font images only. The record gives the author and source (a proprietary asset may \
+             game's own or `proprietary`, kept as the record writes it; OFL-1.1 is for fonts \
+             only (a bitmap font image, or a font file of the interface). The record gives the author and source (a proprietary asset may \
              have no source). The model is read first: a broken file is refused and \
              nothing is written; so is a `to` that exists. A model's images go into the pack's \
              texture store, assets/textures/<content-hash>.<png | jpg>: an image the pack has \
@@ -447,8 +459,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                     "license",
                     T::String,
                     "Its licence: an SPDX id (`CC0-1.0`, `CC-BY-4.0`, `MIT`, ...), a \
-                     `LicenseRef-<id>` of the game's own, or `proprietary`; `OFL-1.1` is for bitmap \
-                     font images only.",
+                     `LicenseRef-<id>` of the game's own, or `proprietary`; `OFL-1.1` is for fonts \
+                     only.",
                 )
                 .required(),
                 param(
@@ -529,14 +541,19 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              many entities of the world shown use it (an entity's attachments' models are the \
              entity's use too, and so are the roads whose material and the decals that name an \
              image). An image (a road material's, a decal's) is an asset of its own: `kind` \
-             `image`. The \
+             `image`. A font file of the interface (`.ttf`, `.otf`; `design/ui.md`, *Fonts*) is \
+             `kind` `font`, with what `font` reads of it (its glyph count, the characters its \
+             character map covers, its units per em and where its outlines come from) or, for \
+             a file that is no font, that as its `problem` (a font a pack's manifest names was \
+             refused when the project opened). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
              models that refer to it and the roads that name it (`used_by_roads`). And the \
              assets the world refers to (its models, its roads' images and its decal images) \
              that no pack has.",
             vec![],
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
-             files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
+             files, font: {glyphs, characters, units_per_em, outlines: \"truetype\" | \
+             \"postscript\", tables} | null, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
               [names], hides: {socket: [names]}, covers: {socket: [names]}, held: {hold: {hip_m, \
               hip_deg, eye_relief_m, sight_m, focus_zoom, focus_steady} | null, lens_m: [x, y, z] | \
@@ -653,6 +670,24 @@ pub(crate) fn needed_sources(
         }
     }
     (files, missing)
+}
+
+/// The files of the project's fonts ([`Project::fonts`]) with their licence records, as an
+/// export copies them beside a world file: the pack-relative path to the folder of the pack
+/// that has each.
+pub(crate) fn font_sources(fonts: &fonts::Fonts, catalog: &Catalog) -> BTreeMap<String, PathBuf> {
+    let mut files = BTreeMap::new();
+    let mut add = |font: &fonts::FontFile| {
+        if let Some(asset) = catalog.get(&font.path) {
+            files.insert(format!("{ASSETS_DIR}/{}", font.path), asset.dir.clone());
+            files.insert(record_path(&font.path), asset.dir.clone());
+        }
+    };
+    add(&fonts.body);
+    if let Some(title) = &fonts.title {
+        add(title);
+    }
+    files
 }
 
 /// Checks edited or standalone worlds against the catalog, before an asset command uses it.
@@ -826,6 +861,17 @@ impl Host {
                 }
             }
         }
+        // The font files of the interface, once (`docs/design/ui.md`, *Fonts*): the renderer
+        // is told which they are by [`Host::font_paths`], through [`Pictures::set_fonts`] and
+        // the window.
+        if let Some((project, _)) = self.project()
+            && let Some(fonts) = project.fonts()
+        {
+            wanted.push(fonts.body.path.clone());
+            if let Some(title) = &fonts.title {
+                wanted.push(title.path.clone());
+            }
+        }
         // The images of the HUD profiles, once.
         wanted.extend(self.session.hud_images());
         // And the inventory screen's: its layout's backgrounds and the items' icons.
@@ -876,9 +922,23 @@ impl Host {
 
     /// [`Host::hand_over_assets`] to the host's pictures, if it has any, and where the cooked
     /// far levels of the open project are kept.
+    /// The fonts of the open project's interface, as paths inside `assets/` (the body's and
+    /// the titles'), or `None` without a project or when no pack names any: the engine's fonts
+    /// then. What a renderer and the window are told with [`crate::Pictures::set_fonts`].
+    pub fn font_paths(&self) -> Option<(String, Option<String>)> {
+        let fonts = self.project()?.0.fonts()?;
+        Some((
+            fonts.body.path.clone(),
+            fonts.title.as_ref().map(|t| t.path.clone()),
+        ))
+    }
+
     pub(crate) fn provide_assets(&mut self) {
+        let fonts = self.font_paths();
         if let Some(mut pictures) = self.pictures.take() {
             self.hand_over_assets(&mut |path, bytes| pictures.provide_asset(path, bytes));
+            let (body, title) = fonts.map_or((None, None), |(b, t)| (Some(b), t));
+            pictures.set_fonts(body.as_deref(), title.as_deref());
             let (folder, writable) = match self.far_level_cache() {
                 Some((dir, writable)) => (Some(dir), writable),
                 None => (None, false),
@@ -936,10 +996,20 @@ impl Host {
                 }));
                 continue;
             }
-            let (triangles, bounds, problem) = match &a.summary {
+            let (triangles, bounds, mut problem) = match &a.summary {
                 Some(Ok(s)) => (json!(s.triangles), bounds_json(&s.bounds), Value::Null),
                 Some(Err(e)) => (Value::Null, Value::Null, json!(e)),
                 None => (Value::Null, Value::Null, Value::Null),
+            };
+            // A font file: what it says of itself, or why it is no font (a font the manifest
+            // names was already refused when the project opened; this is one it does not).
+            let font = match &a.font {
+                Some(Ok(info)) => json!(info),
+                Some(Err(e)) => {
+                    problem = json!(e);
+                    Value::Null
+                }
+                None => Value::Null,
             };
             let (lods, draw_distance_m, lod_source, lod_warnings) = match &a.summary {
                 Some(Ok(s)) => lods_json(s),
@@ -966,6 +1036,7 @@ impl Host {
                 "changes": r.changes,
                 "bytes": a.asset.bytes,
                 "files": a.asset.files,
+                "font": font,
                 "triangles": triangles,
                 "bounds": bounds,
                 "collider": collider,
@@ -1138,6 +1209,7 @@ impl Host {
                     bytes: size,
                 },
                 summary: None,
+                font: None,
             },
         );
         self.provided.remove(to);
@@ -1435,6 +1507,7 @@ impl Host {
                         bytes,
                     },
                     summary: None,
+                    font: None,
                 },
             );
         }
@@ -1450,6 +1523,7 @@ impl Host {
                     bytes: total,
                 },
                 summary: Some(Ok(summary)),
+                font: None,
             },
         );
         self.provided.remove(to);

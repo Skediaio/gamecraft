@@ -18,8 +18,10 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
                 default features (an extension off)
-  wasm-hash     the determinism scenarios natively and as wasm in Node, every hash compared
-                (needs Node and the wasm-bindgen CLI 0.2.130, on PATH or in GAMECRAFT_WASM_BINDGEN)
+  wasm-hash [--time]
+                the determinism scenarios natively and as wasm in Node, every hash compared
+                (needs Node and the wasm-bindgen CLI 0.2.130, on PATH or in GAMECRAFT_WASM_BINDGEN);
+                --time also prints how long each scenario took on either side (never compared)
   check         T0: fmt (applied) and clippy, after every edit round
   ci-fast       T1: the gate without GPU binaries, before a commit
   ci-gpu [--only <binary>...]
@@ -59,7 +61,12 @@ fn main() -> ExitCode {
     let result = match (command.as_deref(), extra) {
         (Some("layers"), None) => run_layers(),
         (Some("wasm"), None) => run_wasm(),
-        (Some("wasm-hash"), None) => wasm_hash::run(&cargo()),
+        (Some("wasm-hash"), None) => wasm_hash::run(&cargo(), false),
+        (Some("wasm-hash"), Some((first, mut rest))) => {
+            no_extra((first != "--time").then_some(first.as_str()))
+                .and_then(|()| no_extra(rest.next().as_deref()))
+                .and_then(|()| wasm_hash::run(&cargo(), true))
+        }
         (Some("check"), extra) => {
             no_extra(extra.as_ref().map(|(arg, _)| arg.as_str())).and_then(|()| run_check())
         }

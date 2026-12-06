@@ -68,6 +68,7 @@ fn add(world: &mut World, position: [f64; 3], size: [f64; 3], color: [f32; 3]) {
                 color,
                 solid: true,
                 visible: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

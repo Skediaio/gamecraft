@@ -210,6 +210,23 @@ pub struct Features {
     pub uv_transforms: Vec<Option<UvTransform>>,
     /// Per material: its `KHR_materials_transmission` factor (0 without the extension).
     pub transmission: Vec<f32>,
+    /// Per material: the `TANGENT` of the meshes that draw with it ([`Tangents`]), filled for
+    /// every material; said in `notes` for a normal-mapped one.
+    pub tangents: Vec<Tangents>,
+}
+
+/// The `TANGENT` of the meshes that draw with a material: the file's tangents a normal map is
+/// shaded in, and the meshes left to a frame built per pixel. A tangent is read when its
+/// accessor is well formed, with a vertex each and finite; the last is seen when the file is
+/// read, and said there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Tangents {
+    /// The meshes whose `TANGENT` is read, by name: their normal map is shaded in the frame it
+    /// gives.
+    pub file: Vec<String>,
+    /// The meshes that have no `TANGENT`, or none that is whole, by name: their normal map is
+    /// shaded in a frame built per pixel from screen-space derivatives.
+    pub derivatives: Vec<String>,
 }
 
 /// Why the engine cannot draw the model at all, if it cannot: it requires an extension the
@@ -442,13 +459,12 @@ pub fn read(doc: &gltf::Document, root: &Value) -> Features {
         let found = material_features(doc, i, &name, &json, &mut out);
         out.uv_transforms.push(found.uv_transform);
         out.transmission.push(found.transmission);
-        if doc
+        let normal_mapped = doc
             .materials()
             .nth(i)
-            .is_some_and(|m| m.normal_texture().is_some())
-        {
-            tangents_note(doc, i, &name, &mut out);
-        }
+            .is_some_and(|m| m.normal_texture().is_some());
+        let found = tangents(doc, i, &name, normal_mapped, &mut out);
+        out.tangents.push(found);
     }
     out
 }
@@ -528,14 +544,21 @@ fn material_features(
         }
         applied
     };
-    // The glow: the factor and the strength are read; a texture is not.
+    // The glow: the factor, the strength and the texture are read; the texture multiplies
+    // them, so a factor that is black (glTF's default, where a file leaves it out) shows none
+    // of it.
     let emissive_texture = material
         .as_ref()
         .is_some_and(|m| m.emissive_texture().is_some());
-    if emissive_texture {
-        out.problems.push(format!(
-            "material `{name}` has an emissive texture, which the engine does not read: it \
-             glows with its emissive factor and strength alone"
+    if emissive_texture
+        && material
+            .as_ref()
+            .is_some_and(|m| m.emissive_factor().iter().all(|&e| e == 0.0))
+    {
+        out.notes.push(format!(
+            "material `{name}` has an emissive texture and an emissive factor of black (glTF's \
+             default where the file leaves it out): nothing glows; set an emissive factor of 1 \
+             to show the texture"
         ));
     }
     // Transmission: thin glass of the factor.
@@ -573,22 +596,27 @@ fn material_features(
             .as_ref()
             .is_some_and(|m| is_glass(m.name().unwrap_or("")));
     if glass {
-        let mut left: Vec<&str> = Vec::new();
+        // What is left out, each with its own verb (one item keeps its own number).
+        let mut left: Vec<(&str, &str)> = Vec::new();
         if !own.is_empty() {
-            left.push("its textures");
+            left.push(("its textures", "are"));
         }
         let glows = material.as_ref().is_some_and(|m| {
             m.emissive_texture().is_some() || m.emissive_factor().iter().any(|&e| e != 0.0)
         });
         if glows {
-            left.push("its glow");
+            left.push(("its glow", "is"));
         }
         if !left.is_empty() {
+            let verb = if left.len() == 1 {
+                left.first().map_or("are", |(_, verb)| *verb)
+            } else {
+                "are"
+            };
             out.problems.push(format!(
                 "material `{name}` is glass: the renderer's glass takes one tint and does not \
-                 glow, so {} {} left out",
-                list(left.iter().map(|s| s.to_string())),
-                if left.len() == 1 { "is" } else { "are" }
+                 glow, so {} {verb} left out",
+                list(left.iter().map(|(what, _)| what.to_string()))
             ));
         }
         if json.get("alphaMode").and_then(Value::as_str) == Some("MASK") {
@@ -604,13 +632,18 @@ fn material_features(
     }
 }
 
-/// The tangents of the meshes that draw with the normal-mapped material `i`: said once, as
-/// information. The renderer takes no tangents: a normal map is shaded in a frame built per
-/// pixel from screen-space derivatives, so the file's `TANGENT` changes nothing, there or not.
-/// A `TANGENT` accessor that is not well formed is said too.
-fn tangents_note(doc: &gltf::Document, material: usize, name: &str, out: &mut Features) {
-    use gltf::accessor::{DataType as D, Dimensions as V};
-    let (mut with, mut without): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+/// The `TANGENT` of the meshes that draw with material `i`: which are read (a well formed
+/// accessor, a vertex each) and which leave the normal map to a frame built per pixel from
+/// screen-space derivatives. Said once for a normal-mapped material (`normal_mapped`), as
+/// information; a `TANGENT` accessor that is not well formed is said too, with its reason.
+fn tangents(
+    doc: &gltf::Document,
+    material: usize,
+    name: &str,
+    normal_mapped: bool,
+    out: &mut Features,
+) -> Tangents {
+    let (mut file, mut without): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let mut broken: Vec<(String, String)> = Vec::new();
     for m in doc.meshes() {
         let mesh = mesh_name(m.index(), m.name());
@@ -618,45 +651,85 @@ fn tangents_note(doc: &gltf::Document, material: usize, name: &str, out: &mut Fe
             .primitives()
             .filter(|p| p.material().index() == Some(material))
         {
-            match p.get(&gltf::Semantic::Tangents) {
-                None => push_once(&mut without, mesh.clone()),
-                Some(accessor) => {
-                    match crate::model::check_accessor(&accessor, "TANGENT", &[V::Vec4], &[D::F32])
-                    {
-                        Ok(()) => push_once(&mut with, mesh.clone()),
-                        Err(why) => {
-                            if !broken.iter().any(|(m, _)| *m == mesh) {
-                                broken.push((mesh.clone(), why));
-                            }
-                        }
+            let whole = match p.get(&gltf::Semantic::Tangents) {
+                None => Err(None),
+                Some(accessor) => check_tangents(
+                    &accessor,
+                    p.get(&gltf::Semantic::Positions).map(|a| a.count()),
+                ),
+            };
+            match whole {
+                Ok(()) => push_once(&mut file, mesh.clone()),
+                Err(None) => push_once(&mut without, mesh.clone()),
+                Err(Some(why)) => {
+                    if !broken.iter().any(|(m, _)| *m == mesh) {
+                        broken.push((mesh.clone(), why));
                     }
                 }
             }
         }
     }
-    let mut said = format!(
-        "the normal map of material `{name}` is shaded in a frame built per pixel from \
-         screen-space derivatives (the renderer takes no tangents)"
-    );
-    if !with.is_empty() {
-        said.push_str(&format!(
-            "; the `TANGENT` of {} {} not read",
-            list(with.iter().map(|m| format!("`{m}`"))),
-            if with.len() == 1 { "is" } else { "are" }
-        ));
-    }
-    if !without.is_empty() {
-        said.push_str(&format!(
-            "; {} {} no `TANGENT`, and need none",
-            list(without.iter().map(|m| format!("`{m}`"))),
-            if without.len() == 1 { "has" } else { "have" }
-        ));
-    }
-    out.notes.push(said);
+    let mut derivatives = without.clone();
     for (mesh, why) in broken {
+        if !derivatives.contains(&mesh) {
+            derivatives.push(mesh.clone());
+        }
         out.notes.push(format!(
-            "mesh `{mesh}`: {why}; the `TANGENT` is not read either"
+            "mesh `{mesh}`: {why}; the `TANGENT` is not read, and its normal map is shaded in a \
+             frame built per pixel from screen-space derivatives"
         ));
+    }
+    if normal_mapped {
+        let frame = "a frame built per pixel from screen-space derivatives";
+        let said = if file.is_empty() {
+            let mut said = format!("the normal map of material `{name}` is shaded in {frame}");
+            if !without.is_empty() {
+                said.push_str(&format!(
+                    ": {} {} no `TANGENT`",
+                    list(without.iter().map(|m| format!("`{m}`"))),
+                    if without.len() == 1 { "has" } else { "have" }
+                ));
+            }
+            said
+        } else if derivatives.is_empty() {
+            format!(
+                "the normal map of material `{name}` is shaded in the frame of the file's \
+                 `TANGENT` ({})",
+                list(file.iter().map(|m| format!("`{m}`")))
+            )
+        } else {
+            format!(
+                "the normal map of material `{name}` is shaded in the frame of the file's \
+                 `TANGENT` where the mesh carries a whole one ({}), and in {frame} where it \
+                 does not ({})",
+                list(file.iter().map(|m| format!("`{m}`"))),
+                list(derivatives.iter().map(|m| format!("`{m}`")))
+            )
+        };
+        out.notes.push(said);
+    }
+    Tangents { file, derivatives }
+}
+
+/// Whether the `TANGENT` accessor of a primitive can be read: Vec4 of f32, not sparse, not
+/// empty, inside its view and its buffer, with as many elements as the primitive has vertices
+/// (`positions`, the count of its `POSITION`). `Err(None)` without a `TANGENT` at all.
+fn check_tangents(
+    tangents: &gltf::Accessor,
+    positions: Option<usize>,
+) -> Result<(), Option<String>> {
+    use gltf::accessor::{DataType as D, Dimensions as V};
+    if let Err(why) = crate::model::check_accessor(tangents, "TANGENT", &[V::Vec4], &[D::F32]) {
+        return Err(Some(why));
+    }
+    match positions {
+        Some(count) if count == tangents.count() => Ok(()),
+        Some(count) => Err(Some(format!(
+            "the TANGENT accessor {} has {} values for {count} vertices",
+            tangents.index(),
+            tangents.count()
+        ))),
+        None => Ok(()),
     }
 }
 

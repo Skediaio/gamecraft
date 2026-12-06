@@ -1894,6 +1894,7 @@ fn scoped(optic: &'static str) -> (World, gamecraft_world::HeightField) {
                 size: [1.0; 3],
                 color: TARGET.map(|v| v as f32),
                 solid: false,
+                ..gamecraft_world::Shape::default()
             })],
             ..EntityDraft::default()
         })

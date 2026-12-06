@@ -1,6 +1,7 @@
 //! Boxes for a GLB built in code: accessors appended to a file's binary chunk, and a box
 //! mesh with or without a skin's weights (every vertex bound to one joint), as the gear tests
-//! dress the mannequin with (`tests/pose_gear.rs`, `tests/first_person_arms.rs`).
+//! dress the mannequin with (`common/skinned.rs`, `common/soldier.rs` and
+//! `common/first_person.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 

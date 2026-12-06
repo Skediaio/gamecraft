@@ -57,6 +57,7 @@ fn plain(name: &str, at: [f64; 3]) -> EntityDraft {
             size: [1.0, 2.0, 3.0],
             color: [0.5; 3],
             solid: true,
+            ..crate::Shape::default()
         })],
         ..EntityDraft::default()
     }

@@ -34,6 +34,7 @@ use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
 };
+use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
@@ -46,8 +47,8 @@ use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{
-    CameraMode, CameraTarget, Character, Entity, EntityId, FireMode, HeightField, World,
-    WorldCamera,
+    CameraLook, CameraMode, CameraTarget, Character, Entity, EntityId, FireMode, HeightField,
+    World, WorldCamera,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -587,6 +588,10 @@ pub struct Game {
     keeps_settings: bool,
     /// The settings and the language the renderer was last given ([`Game::apply_ui`]), with
     /// the translator that goes with them.
+    /// The fonts of a bundle, as its marker names them ([`Game::set_bundle_fonts`]).
+    bundle_fonts: Option<(String, Option<String>)>,
+    /// The fonts the renderer was last given ([`Game::apply_fonts`]).
+    fonts_given: Option<(String, Option<String>)>,
     ui_given: Option<(
         Settings,
         String,
@@ -761,7 +766,16 @@ impl Game {
             (Some(project), _) => {
                 Game::from_project_world(&folder().join(project), game.world.as_deref(), start)
             }
-            (None, Some(file)) => Game::from_world_file(&folder().join(file), None, start),
+            (None, Some(file)) => {
+                // The interface's fonts beside the world file (`assets/fonts/`), as a web
+                // export's page fetches them.
+                let fonts = game.fonts();
+                let path = folder().join(file);
+                Game::from_world_file(&path, None, start).map(|mut opened| {
+                    opened.bundle_font_files(&path, fonts);
+                    opened
+                })
+            }
             (None, None) => {
                 return Err(format!(
                     "{}: the game bundle names neither a project nor a file",
@@ -962,6 +976,8 @@ impl Game {
             settings_saved: Settings::default(),
             keeps_settings: false,
             ui_given: None,
+            bundle_fonts: None,
+            fonts_given: None,
             mix_saved: 0,
             gm,
             aspect: Cell::new(16.0 / 9.0),
@@ -1025,6 +1041,55 @@ impl Game {
     /// a pack's `assets/` folder.
     pub fn provide_assets(&mut self, files: Vec<(String, Vec<u8>)>) {
         self.assets.extend(files);
+    }
+
+    /// The fonts of the interface, by their paths inside a pack's `assets/` folder
+    /// (`fonts/round.ttf`; `design/ui.md`, *Fonts*): the body's and the titles'. A bundled
+    /// game names them in its marker ([`Game::set_bundle_fonts`]); else they are the open
+    /// project's ([`Host::font_paths`]). The view gives them to the renderer
+    /// ([`gamecraft_render::WorldRenderer::set_fonts`]) with their files
+    /// ([`Game::take_assets`]).
+    pub fn font_paths(&self) -> Option<(String, Option<String>)> {
+        if let Some(fonts) = &self.bundle_fonts {
+            return Some(fonts.clone());
+        }
+        // A project's fonts are the host's to name; natively only (the browser opens no project).
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.host.font_paths();
+        #[cfg(target_arch = "wasm32")]
+        None
+    }
+
+    /// The fonts of a bundled game's interface, as its marker names them: paths beside its
+    /// world file (`assets/fonts/<file>`; `crate::bundled`), here without that folder
+    /// (`fonts/<file>`, as [`Game::provide_assets`] hands files over).
+    pub fn set_bundle_fonts(&mut self, fonts: Option<(String, Option<String>)>) {
+        self.bundle_fonts = fonts;
+    }
+
+    /// Reads the fonts a bundled world file's marker names beside the file (`assets/`), for
+    /// the view; a file that cannot be read is told on the console and left out.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bundle_font_files(
+        &mut self,
+        file: &std::path::Path,
+        fonts: Option<(String, Option<String>)>,
+    ) {
+        let Some(assets) = file.parent().map(|p| p.join("assets")) else {
+            return;
+        };
+        let Some((body, title)) = &fonts else {
+            return;
+        };
+        for path in std::iter::once(body).chain(title.iter()) {
+            match std::fs::read(assets.join(path)) {
+                Ok(bytes) => self.assets.push((path.clone(), bytes)),
+                Err(e) => {
+                    eprintln!("GameCraft: the font {path} of the bundled game cannot be read: {e}")
+                }
+            }
+        }
+        self.bundle_fonts = fonts;
     }
 
     /// The asset files the view has not been given yet: those handed over, and (natively) the
@@ -1166,6 +1231,31 @@ impl Game {
                     CameraMode::Fixed | CameraMode::Follow | CameraMode::TopDown
                 )
             })
+    }
+
+    /// How much of the look the camera in use takes (`docs/design/camera.md`, *Look*): the
+    /// game master's free camera takes it all; else the block of the seat the player sits in,
+    /// else the world's camera, each by its mode where it says nothing; a world without a
+    /// camera block is the player's rig, which takes it all.
+    fn camera_look(&self) -> CameraLook {
+        if self.gm_camera().is_some() {
+            return CameraLook::Free;
+        }
+        let session = self.session();
+        let seat_block = session.live().and_then(|sim| {
+            let seated = sim.seated(self.player()?)?;
+            sim.seat_of(seated)?.1.camera.as_ref()
+        });
+        seat_block
+            .or(session.current_world().view.camera.as_ref())
+            .map_or(CameraLook::Free, WorldCamera::look)
+    }
+
+    /// Keeps the controls in step with the camera in use ([`Game::camera_look`]): called
+    /// wherever the camera may have moved since the look was last read.
+    fn sync_look(&mut self) {
+        let look = self.camera_look();
+        self.controls.set_look(look);
     }
 
     /// Whether the first person draws a crosshair: the rule of the world shown, read as it
@@ -1439,6 +1529,24 @@ impl Game {
         self.ui_given = Some((settings, lang, texts));
     }
 
+    /// Gives the renderer the interface's fonts when they changed since the last call
+    /// ([`Game::font_paths`]), and the menu's hit test the renderer's context, with the fonts
+    /// the picture lays the rows out with.
+    pub fn apply_fonts(&mut self, renderer: &mut gamecraft_render::WorldRenderer) {
+        let fonts = self.font_paths();
+        if fonts != self.fonts_given {
+            self.fonts_given = fonts.clone();
+            renderer.set_fonts(
+                fonts.as_ref().map(|(body, _)| body.as_str()),
+                fonts.as_ref().and_then(|(_, title)| title.as_deref()),
+            );
+        }
+        let context = renderer.ui_context();
+        if self.menu_measure().0 != context {
+            self.set_menu_measure(EguiMeasure(context));
+        }
+    }
+
     /// From now on the window keeps the user's own settings whenever they change
     /// ([`Game::keep_controls`], [`Game::keep_player_mix`]): natively in the config folder,
     /// in the browser in the page's local storage. A game that is not a window (a test, a
@@ -1623,6 +1731,7 @@ impl Game {
     /// same controls as the keys, and the map says what each does (by default start pauses
     /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
+        self.sync_look();
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
         }
@@ -1741,6 +1850,7 @@ impl Game {
     /// up looks up. With the game master's camera looking (its right button held) the camera
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
+        self.sync_look();
         if !self.gm_look(dx, dy) {
             self.controls.look(dx, dy);
         }
@@ -2266,6 +2376,7 @@ impl Game {
     /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
+        self.sync_look();
         self.session_mut().sync_menus();
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
@@ -3282,6 +3393,24 @@ impl Game {
         let Some(player) = self.player() else {
             return;
         };
+        // A camera that takes no look: the window does not own the facing, for it cannot turn
+        // it. Its record carries the facing the simulation keeps the character at, so nothing
+        // it sends turns the character back (`docs/design/camera.md`, *Look*); the record
+        // sent before is brought in line, so this alone stores nothing (a held `face` a
+        // script gave stands until the player's own input replaces it, as ever).
+        if self.controls.look_taken() == CameraLook::None
+            && let Some(yaw_deg) = self
+                .player()
+                .and_then(|id| self.poses.at(id, self.step.alpha()))
+                .map(|pose| pose.yaw_deg)
+        {
+            self.controls.face(yaw_deg);
+            if let Some((id, sent)) = self.sent.as_mut()
+                && *id == player
+            {
+                sent.yaw_deg = self.controls.yaw_deg();
+            }
+        }
         if let Some(stance) = self.host.session().live().map(|sim| {
             sim.input(player)
                 .map(|input| input.stance)

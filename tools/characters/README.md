@@ -16,7 +16,8 @@ never CI's).
 `mannequin.py` is the engine's mannequin, the body every item of gear is made on
 (`docs/design/skeleton.md`): neutral, smooth, without anatomical detail, as if in a shirt,
 trousers, gloves and shoes. It replaces the generated base body as the body the tests read
-(`crates/gamecraft-render/tests/base_body.rs`, `skinned.rs`, `apps/gamecraft/tests/frame_bench.rs`),
+(`crates/gamecraft-render/tests/base_body.rs`, the `skinned_*` tests there,
+`apps/gamecraft/tests/frame_bench.rs`),
 and it keeps everything a test or the engine relied on in that body: the 74 joints in palette
 order under the table's parents, each where the base body had it (the table's `rest`) and at
 rest with the identity rotation; the 16 body regions by name; the 8 bone sockets under their

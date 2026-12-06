@@ -7,7 +7,10 @@
 //! The rules are a table in data ([`ImportRules`]): the width of a road by its `highway`
 //! class, the height of a building from its `height` or `building:levels` tags or a default,
 //! and the names of the three layers. What a building *is* in a game stays out: the importer
-//! places a box that stands on the ground, nothing more ([`Decision`]).
+//! places a solid that stands on the ground and keeps the building's footprint, a prism over
+//! its own outline with its courtyards as holes, nothing more ([`Decision`]). Where the
+//! engine refuses that outline (it crosses itself, is too thin, or its holes do not fit) the
+//! least rectangle around it is placed as a box.
 //!
 //! Every count of the plan is in file order and sorted by name, so two runs over the same
 //! files give the same plan and the same answer ([`Plan`]).
@@ -18,7 +21,10 @@ pub mod provenance;
 
 use crate::geotiff::GeoFrame;
 use gamecraft_math::yaw_of;
-use gamecraft_world::limits::MAX_NAME_CHARS;
+use gamecraft_world::limits::{
+    MAX_NAME_CHARS, PRISM_HOLES_MAX, PRISM_POINTS_MAX, PRISM_POINTS_TOTAL_MAX,
+};
+use gamecraft_world::prism;
 use geometry::{MAX_OUTLINE_POINTS, Point};
 use osm::{MemberKind, OsmData, OsmRelation, OsmWay};
 use serde::{Deserialize, Serialize};
@@ -260,21 +266,30 @@ pub struct PlannedRoad {
     pub name: String,
 }
 
-/// A building the plan places: a box standing on the ground, turned to its footprint's
-/// least rectangle.
+/// A building the plan places: a prism over its own outline and holes when the engine takes
+/// them, else a box: the least rectangle around them. Both stand on the lowest ground under
+/// them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedBuilding {
     /// The way's or relation's id.
     pub id: i64,
-    /// The box's base centre `[x, y, z]`: the rectangle's centre, at the lowest ground under
-    /// its corners.
+    /// The entity's position `[x, y, z]`: the mean of the outline's points (the rectangle's
+    /// centre for a box), at the lowest ground under them.
     pub position: [f64; 3],
-    /// Turn about +Y, degrees.
+    /// Turn about +Y, degrees: 0 for a prism, whose outline is on the world axes; the box's
+    /// for a box.
     pub rotation_y_deg: f64,
-    /// The box's extent `[x, y, z]`: the rectangle's length, the height, the rectangle's width.
+    /// How far the building reaches `[x, y, z]`: around its outline (the rectangle's length
+    /// and width for a box), and its height.
     pub size_m: [f64; 3],
     /// The element's `name` tag, at most 200 characters; empty without one.
     pub name: String,
+    /// The building's own outline, `[x, z]` offsets from the position on the world axes, and
+    /// its holes: the prism the host places. `None` where the engine refused the outline: the
+    /// box of `size_m` is placed then.
+    pub outline: Option<Vec<Point>>,
+    /// The holes of `outline`, each `[x, z]` offsets from the position; empty for a box.
+    pub holes: Vec<Vec<Point>>,
 }
 
 /// Water the plan places: a flat surface over an outline.
@@ -308,6 +323,12 @@ pub struct Plan {
 impl Plan {
     fn count(&mut self, what: &str) {
         *self.counts.entry(what.to_string()).or_insert(0) += 1;
+    }
+
+    fn count_more(&mut self, what: &str, by: usize) {
+        if by > 0 {
+            *self.counts.entry(what.to_string()).or_insert(0) += by as u64;
+        }
     }
 
     fn skip(&mut self, key: &str) {
@@ -402,6 +423,29 @@ struct Rings {
     inners: Vec<Ring>,
 }
 
+/// Why a building's outline is no prism ([`Planner::prism_form`]): the key its count is named
+/// by, `buildings_as_boxes_<key>`, and the sentence said of the building.
+struct Refused {
+    key: &'static str,
+    text: String,
+}
+
+/// A building as a prism: its outline and its holes, on the world axes.
+struct Form {
+    outline: Vec<Point>,
+    holes: Vec<Vec<Point>>,
+}
+
+/// A closed ring without its closing point (a ring that does not close is taken as it is).
+fn open_ring(points: &[Point]) -> Vec<Point> {
+    match (points.first(), points.last()) {
+        (Some(&first), Some(&last)) if points.len() > 1 && first == last => {
+            points.get(..points.len() - 1).unwrap_or(&[]).to_vec()
+        }
+        _ => points.to_vec(),
+    }
+}
+
 /// A closed ring as the file's node indices, first and last the same.
 type Ring = Vec<u32>;
 
@@ -478,10 +522,9 @@ impl<'a> Planner<'a> {
             match classify(&relation.tags) {
                 Decision::Building => {
                     if let Some(rings) = self.assemble(relation, &mut in_relations) {
-                        self.holes_dropped(&rings, "building");
                         for i in 0..rings.outers.len() {
                             let outer = rings.outers.get(i).cloned().unwrap_or_default();
-                            self.building(relation.id, &outer, &relation.tags);
+                            self.building(relation.id, &outer, &rings.inners, &relation.tags);
                         }
                         self.plan.count("relations_buildings");
                     }
@@ -521,7 +564,7 @@ impl<'a> Planner<'a> {
                 Decision::Road { class } => self.road(way, &class),
                 Decision::Building if way.is_closed() => {
                     let ring: Ring = way.nodes.clone();
-                    self.building(way.id, &ring, &way.tags);
+                    self.building(way.id, &ring, &[], &way.tags);
                 }
                 Decision::Water if way.is_closed() => {
                     let ring: Ring = way.nodes.clone();
@@ -542,8 +585,8 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// Counts the holes of a multipolygon the importer cannot keep (a box has none, and the
-    /// engine's water is one outline).
+    /// Counts the holes of a multipolygon the importer cannot keep: an area of water is one
+    /// outline. (A building keeps its holes: they are the holes of its prism.)
     fn holes_dropped(&mut self, rings: &Rings, what: &str) {
         if !rings.inners.is_empty() {
             let key = format!("{what}_holes_dropped");
@@ -614,9 +657,11 @@ impl<'a> Planner<'a> {
         })
     }
 
-    /// A building from a closed ring: the least rectangle around it, standing on the lowest
-    /// ground under its corners.
-    fn building(&mut self, id: i64, ring: &[u32], tags: &[(String, String)]) {
+    /// A building from a closed ring and the inner rings of its multipolygon: a prism over
+    /// its own outline and holes when the engine takes them ([`PlannedBuilding::outline`]),
+    /// else the least rectangle around the ring as a box. Both stand on the lowest ground
+    /// under them.
+    fn building(&mut self, id: i64, ring: &[u32], inners: &[Ring], tags: &[(String, String)]) {
         let Some(points) = self.positions(ring) else {
             self.plan.count("nodes_unprojected");
             return;
@@ -645,6 +690,62 @@ impl<'a> Planner<'a> {
                 "building {id}: {problem}; the default height is used"
             ));
         }
+        match self.prism_form(&points, inners) {
+            Ok(Form { outline, holes }) => {
+                let Some(about) = geometry::centroid(&outline) else {
+                    self.plan.count("buildings_degenerate");
+                    return;
+                };
+                // A point over a hole in the raster has no ground: the others decide.
+                let ground = outline
+                    .iter()
+                    .chain(holes.iter().flatten())
+                    .filter_map(|p| self.ground_at(p[0], p[1]));
+                let Some(ground_y) = ground.reduce(f64::min) else {
+                    self.plan.count("buildings_without_ground");
+                    return;
+                };
+                let first = outline.first().copied().unwrap_or([0.0; 2]);
+                let (mut lo, mut hi) = (first, first);
+                for p in &outline {
+                    lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                    hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+                }
+                self.plan.count("buildings_as_prisms");
+                self.plan.buildings.push(PlannedBuilding {
+                    id,
+                    position: [about[0], ground_y, about[1]],
+                    rotation_y_deg: 0.0,
+                    size_m: [hi[0] - lo[0], height_m, hi[1] - lo[1]],
+                    name: entity_name(tags),
+                    outline: Some(
+                        outline
+                            .iter()
+                            .map(|p| [p[0] - about[0], p[1] - about[1]])
+                            .collect(),
+                    ),
+                    holes: holes
+                        .iter()
+                        .map(|hole| {
+                            hole.iter()
+                                .map(|p| [p[0] - about[0], p[1] - about[1]])
+                                .collect()
+                        })
+                        .collect(),
+                });
+                return;
+            }
+            Err(refused) => {
+                // Said for the building, and counted by reason.
+                self.plan
+                    .count(&format!("buildings_as_boxes_{}", refused.key));
+                self.plan.warn(format!(
+                    "building {id}: its outline is no prism ({}); the least rectangle around \
+                     it is placed as a box",
+                    refused.text
+                ));
+            }
+        }
         // A corner over a hole in the raster has no ground: the others decide.
         let Some(ground_y) = rect
             .corners()
@@ -655,6 +756,7 @@ impl<'a> Planner<'a> {
             self.plan.count("buildings_without_ground");
             return;
         };
+        self.plan.count("buildings_as_boxes");
         // The box's x runs along the rectangle's axis: the yaw whose local +X is `axis`.
         let yaw = yaw_of(rect.axis[1], -rect.axis[0]).unwrap_or(0.0);
         self.plan.buildings.push(PlannedBuilding {
@@ -663,7 +765,76 @@ impl<'a> Planner<'a> {
             rotation_y_deg: yaw,
             size_m: [rect.length_m, height_m, rect.width_m],
             name: entity_name(tags),
+            outline: None,
+            holes: Vec::new(),
         });
+    }
+
+    /// The building's own shape on the world axes: its outline thinned to what the engine
+    /// takes (at most [`PRISM_POINTS_MAX`] points, none two closer than [`POINT_GAP_MIN_M`])
+    /// with the holes of its multipolygon (the [`PRISM_HOLES_MAX`] largest, each thinned the
+    /// same way), as long as the engine's check takes them ([`prism::check`]). A hole the
+    /// check refuses is left out and counted; an outline it refuses is no prism: [`Err`] says
+    /// why, and the caller places the box around it.
+    fn prism_form(&mut self, points: &[Point], inners: &[Ring]) -> Result<Form, Refused> {
+        let open = open_ring(points);
+        let mut holes: Vec<Vec<Point>> = Vec::new();
+        for inner in inners {
+            let Some(points) = self.positions(inner) else {
+                self.plan.count("nodes_unprojected");
+                continue;
+            };
+            let hole = geometry::thin_gaps(
+                &geometry::thin_ring(&open_ring(&points), MAX_OUTLINE_POINTS),
+                POINT_GAP_MIN_M,
+                true,
+            );
+            if hole.len() >= 3 {
+                holes.push(hole);
+            }
+        }
+        // The largest holes first, as many as a prism holds.
+        holes.sort_by(|a, b| {
+            let area = |ring: &[Point]| geometry::area(ring).unwrap_or(0.0);
+            area(b).total_cmp(&area(a))
+        });
+        let kept = holes.len().min(PRISM_HOLES_MAX);
+        self.plan
+            .count_more("building_holes_dropped", holes.len() - kept);
+        holes.truncate(kept);
+        let budget = PRISM_POINTS_TOTAL_MAX.saturating_sub(holes.iter().map(Vec::len).sum());
+        let outline = geometry::thin_gaps(
+            &geometry::thin_ring(&open, budget.min(PRISM_POINTS_MAX)),
+            POINT_GAP_MIN_M,
+            true,
+        );
+        if outline.len() < 3 {
+            return Err(Refused {
+                key: "points",
+                text: format!(
+                    "{}, fewer than 3 points are left once the ring is thinned",
+                    outline.len()
+                ),
+            });
+        }
+        loop {
+            match prism::check(&outline, &holes) {
+                Ok(()) => return Ok(Form { outline, holes }),
+                Err(fault) if (fault.holes || fault.ring.is_some()) && !holes.is_empty() => {
+                    // A hole: the first the check names goes (the list's fault is one hole
+                    // too many as well).
+                    let at = fault.ring.unwrap_or(0).min(holes.len().saturating_sub(1));
+                    self.plan.count_more("building_holes_dropped", 1);
+                    holes.remove(at);
+                }
+                Err(fault) => {
+                    return Err(Refused {
+                        key: fault.reason.key(),
+                        text: format!("{} is {}; {}", fault.field(), fault.value, fault.expected),
+                    });
+                }
+            }
+        }
     }
 
     /// Water from a closed ring: the outline thinned to 64 points, the surface at the median
@@ -985,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_puts_a_road_a_box_and_water_where_the_file_has_them() {
+    fn the_plan_puts_a_road_a_prism_and_water_where_the_file_has_them() {
         let frame = frame();
         let flat = |_: f64, _: f64| Some(5.0);
         let data = file();
@@ -1013,7 +1184,8 @@ mod tests {
         assert_eq!(plan.roads[0].name, "Station Road");
         assert_eq!(plan.buildings[0].name, "", "no `name` tag");
         assert_eq!(plan.counts.get("roads_outside_frame"), Some(&1));
-        // One building: 2.5 levels of 3 m, a box around the 10 m by 10 m footprint.
+        // One building: 2.5 levels of 3 m, a prism over its own outline (a way of four
+        // nodes: four points), which reaches about 10 m by 10 m.
         assert_eq!(
             plan.buildings.len(),
             1,
@@ -1030,15 +1202,28 @@ mod tests {
             building.size_m
         );
         assert_eq!(building.position[1], 5.0);
-        // The footprint's edges lie nearly along x and z (a square of latitude and
-        // longitude is not exactly a square of metres): the yaw is a multiple of 90 degrees
-        // to a hundredth of a degree.
-        let yaw = building.rotation_y_deg % 90.0;
+        assert_eq!(building.rotation_y_deg, 0.0, "a prism is on the world axes");
+        let outline = building.outline.as_ref().expect("the building is a prism");
+        assert_eq!(outline.len(), 4, "{outline:?}");
+        assert!(building.holes.is_empty());
+        // The outline is where the way's nodes are, about the entity's position.
+        let reach = |ring: &[[f64; 2]]| {
+            ring.iter().fold(
+                [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+                |[mut lo, mut hi], p| {
+                    lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                    hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+                    [lo, hi]
+                },
+            )
+        };
+        let [lo, hi] = reach(outline);
         assert!(
-            yaw < 0.01 || (90.0 - yaw) < 0.01,
-            "{}",
-            building.rotation_y_deg
+            (hi[0] - lo[0] - 10.0).abs() < 1.0 && (hi[1] - lo[1] - 10.0).abs() < 1.0,
+            "{outline:?}"
         );
+        assert_eq!(plan.counts.get("buildings_as_prisms"), Some(&1));
+        assert_eq!(plan.counts.get("buildings_as_boxes"), None);
         assert_eq!(plan.counts.get("building_height_levels"), Some(&1));
         assert_eq!(plan.counts.get("open_ways"), Some(&1));
         // The lake: at the flat ground's level, with few enough points.
@@ -1059,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn a_multipolygon_is_one_building_over_its_outer_ring() {
+    fn a_multipolygon_is_one_prism_with_its_inner_ring_as_a_hole() {
         let frame = frame();
         let flat = |_: f64, _: f64| Some(2.0);
         let text = "<osm>\
@@ -1094,9 +1279,109 @@ mod tests {
             "{:?}",
             plan.buildings[0].size_m
         );
-        assert_eq!(plan.counts.get("building_holes_dropped"), Some(&1));
+        // The inner ring is the prism's hole: nothing is dropped.
+        assert_eq!(plan.buildings[0].outline.as_ref().map(Vec::len), Some(4));
+        assert_eq!(plan.buildings[0].holes.len(), 1, "the courtyard is kept");
+        assert_eq!(plan.buildings[0].holes[0].len(), 4);
+        assert_eq!(plan.counts.get("building_holes_dropped"), None);
+        assert_eq!(plan.counts.get("buildings_as_prisms"), Some(&1));
         assert_eq!(plan.counts.get("ways_in_relations"), Some(&3));
         assert_eq!(plan.counts.get("relations_buildings"), Some(&1));
+        // The hole lies inside the outline and takes about its own place: 7 m by 3 m.
+        let building = &plan.buildings[0];
+        let inside = |p: &[f64; 2], ring: &[[f64; 2]]| {
+            let mut cross = 0;
+            for (i, a) in ring.iter().enumerate() {
+                let b = ring.get((i + 1) % ring.len()).unwrap_or(a);
+                if (a[1] > p[1]) != (b[1] > p[1])
+                    && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+                {
+                    cross += 1;
+                }
+            }
+            cross % 2 == 1
+        };
+        assert!(
+            building.holes[0]
+                .iter()
+                .all(|p| inside(p, building.outline.as_ref().unwrap_or(&Vec::new()))),
+            "the hole is inside the outline"
+        );
+        assert!(
+            geometry::area(&building.holes[0]).is_some_and(|a| (a - 21.0).abs() < 4.0),
+            "{:?}",
+            building.holes[0]
+        );
+    }
+
+    #[test]
+    fn an_outline_that_crosses_itself_becomes_a_box_and_is_counted() {
+        let frame = frame();
+        let flat = |_: f64, _: f64| Some(1.0);
+        // Four corners visited in a bow-tie: the ring crosses itself.
+        let text = "<osm>\
+            <node id=\"1\" lat=\"51.0\" lon=\"3.0\"/><node id=\"2\" lat=\"51.00018\" lon=\"3.00043\"/>\
+            <node id=\"3\" lat=\"51.0\" lon=\"3.00043\"/><node id=\"4\" lat=\"51.00018\" lon=\"3.0\"/>\
+            <way id=\"120\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/><nd ref=\"4\"/><nd ref=\"1\"/>\
+              <tag k=\"building\" v=\"yes\"/></way>\
+        </osm>";
+        let data = osm::read_osm(text.as_bytes(), "test.osm", &osm::OsmLimits::default()).unwrap();
+        let plan = plan(&data, &frame, &ImportRules::default(), &flat);
+        assert_eq!(plan.buildings.len(), 1, "{:?}", plan.counts);
+        let building = &plan.buildings[0];
+        assert_eq!(building.id, 120);
+        assert!(building.outline.is_none(), "a box: the outline is refused");
+        assert!(building.holes.is_empty());
+        // The least rectangle around the four corners: about 30 m by 20 m.
+        assert!(
+            (building.size_m[0] - 30.0).abs() < 2.0 && (building.size_m[2] - 20.0).abs() < 2.0,
+            "{:?}",
+            building.size_m
+        );
+        assert_eq!(plan.counts.get("buildings_as_boxes_crosses"), Some(&1));
+        assert_eq!(plan.counts.get("buildings_as_prisms"), None);
+        // Said for the building, as the count is by reason.
+        assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+        let warning = &plan.warnings[0];
+        assert!(
+            warning.starts_with("building 120: its outline is no prism (outline")
+                && warning.ends_with("the least rectangle around it is placed as a box"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("crosses") || warning.contains("meets"),
+            "{warning}"
+        );
+    }
+
+    #[test]
+    fn a_hole_the_engine_refuses_is_left_out_and_counted() {
+        let frame = frame();
+        let flat = |_: f64, _: f64| Some(3.0);
+        // The inner ring lies north of the outer one, outside it: the engine refuses the
+        // hole, and the outline stays a prism.
+        let text = "<osm>\
+            <node id=\"1\" lat=\"50.99988\" lon=\"3.0000\"/><node id=\"2\" lat=\"50.99988\" lon=\"3.0003\"/>\
+            <node id=\"3\" lat=\"51.0000\" lon=\"3.0003\"/><node id=\"4\" lat=\"51.0000\" lon=\"3.0000\"/>\
+            <node id=\"10\" lat=\"51.0001\" lon=\"3.0001\"/><node id=\"11\" lat=\"51.0001\" lon=\"3.0002\"/>\
+            <node id=\"12\" lat=\"51.00013\" lon=\"3.0002\"/><node id=\"13\" lat=\"51.00013\" lon=\"3.0001\"/>\
+            <way id=\"110\"><nd ref=\"1\"/><nd ref=\"2\"/></way>\
+            <way id=\"111\"><nd ref=\"2\"/><nd ref=\"3\"/><nd ref=\"4\"/><nd ref=\"1\"/></way>\
+            <way id=\"112\"><nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/></way>\
+            <relation id=\"200\"><member type=\"way\" ref=\"110\" role=\"outer\"/><member type=\"way\" ref=\"111\" role=\"outer\"/>\
+              <member type=\"way\" ref=\"112\" role=\"inner\"/><tag k=\"type\" v=\"multipolygon\"/><tag k=\"building\" v=\"yes\"/></relation>\
+        </osm>";
+        let data = osm::read_osm(text.as_bytes(), "test.osm", &osm::OsmLimits::default()).unwrap();
+        let plan = plan(&data, &frame, &ImportRules::default(), &flat);
+        assert_eq!(plan.buildings.len(), 1, "{:?}", plan.counts);
+        let building = &plan.buildings[0];
+        assert!(
+            building.outline.is_some(),
+            "the outline is a prism without the hole"
+        );
+        assert!(building.holes.is_empty(), "{:?}", building.holes);
+        assert_eq!(plan.counts.get("building_holes_dropped"), Some(&1));
+        assert_eq!(plan.counts.get("buildings_as_prisms"), Some(&1));
     }
 
     #[test]

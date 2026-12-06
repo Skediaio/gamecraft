@@ -3,13 +3,15 @@
 How a world is made from real places: a digital elevation model (a projected GeoTIFF) and an
 OpenStreetMap extract become a new project of cells with the terrain, roads, buildings and
 water, and a record of where both came from under the licence the user gives.
-Status: built 2026-12-05 (roadmap, *Open: found by building a large real-place map*, item 5).
-Decisions in `decisions.md` (*A geodata importer reads WGS 84 / UTM only, its rules are a
-table in data, and a building is a box until a shape carries a footprint*).
+Status: built 2026-12-05 (roadmap, *Open: found by building a large real-place map*, item 5);
+buildings keep their footprint since 2026-12-06 (item 22). Decisions in `decisions.md` (*A
+geodata importer reads WGS 84 / UTM only, its rules are a table in data, and a building is a
+box until a shape carries a footprint*, then *A prism keeps a building's footprint*).
 
 The mechanism belongs in the engine because a game built an 8 km map from such data with
 scripts of its own (roadmap, the same section). What a building *is* in a game (its prefab,
-its material, whether it can be entered) stays in the game: the importer places boxes.
+its material, whether it can be entered) stays in the game: the importer places solids that
+keep the footprint, nothing more.
 
 ## The command
 
@@ -126,14 +128,20 @@ from the paper; `ATTRIBUTION.md` names it.
   a long way is two entities), of the class's width, standing on the ground at its
   first point. The tiers are given as `road.set` `retier_all` gives them, so overlapping roads
   are never coplanar. The surface is draped on the terrain by the renderer as for any road.
-- **A building** is an oriented box: the least rectangle around the convex hull of the
-  footprint (rotating calipers over Andrew's monotone chain; `geometry::min_area_rect`), of
-  the rectangle's length and width, turned by its axis, standing on the lowest ground under
-  its four corners, as high as `height` says (a number of metres, `12`, `12.5` or `12 m`), else
-  `building:levels` times 3 m, else the default; a footprint with a side under 0.5 m is
-  skipped. **This is the gap**: no component carries a polygon footprint today, so an L-shaped
-  building becomes its bounding box; the holes of a multipolygon are dropped and counted
-  (`building_holes_dropped`).
+- **A building** is a prism over its own outline (`shape` of kind `prism`): the closed way's
+  or the multipolygon's outer ring thinned to at most 256 points (Douglas–Peucker,
+  `geometry::thin_ring`), its points at least 0.01 m apart, the holes of a multipolygon kept
+  (the 16 largest, each thinned to 64 points), as offsets from the mean of the outline's
+  points, where the entity stands on the lowest ground under them, as high as `height` says (a
+  number of metres, `12`, `12.5` or `12 m`), else `building:levels` times 3 m, else the
+  default; a footprint with a side under 0.5 m is skipped. The engine's own check
+  (`gamecraft_world::prism::check`) decides: a hole it refuses is left out and counted
+  (`building_holes_dropped`), and an outline it refuses (it crosses itself, is too thin, or
+  holds no area) is no prism: the least rectangle around the convex hull of the footprint
+  (rotating calipers over Andrew's monotone chain; `geometry::min_area_rect`) is placed as an
+  oriented box instead, counted by the reason in `buildings_as_boxes_<reason>` (`crosses`,
+  `points`, `gap`, `area`, ...; prisms in `buildings_as_prisms`) and said in a warning that
+  names the building.
 - **Water** is an entity with a `water` component: the outline thinned to 64 points
   (Douglas–Peucker), its surface at the median height of the ground under up to 256 samples
   of its shore.

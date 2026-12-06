@@ -71,6 +71,8 @@ pub struct PackInfo {
     pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
     /// The pack's menus (`menus/<id>.json`), parsed.
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
+    /// The fonts its manifest names for its interface, checked ([`crate::fonts`]).
+    pub fonts: Option<crate::fonts::Fonts>,
 }
 
 impl PackInfo {
@@ -391,6 +393,7 @@ impl Project {
                     locale: p.locale.clone(),
                     graphs: p.graphs.clone(),
                     menus: p.menus.clone(),
+                    fonts: p.fonts.clone(),
                 })
                 .collect(),
             worlds,
@@ -509,6 +512,7 @@ impl Project {
                 locale: BTreeMap::new(),
                 graphs: BTreeMap::new(),
                 menus: Vec::new(),
+                fonts: None,
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),
@@ -637,6 +641,19 @@ impl Project {
             .or_else(|| {
                 (id == crate::graphs::LOCOMOTION_ID).then(crate::graphs::builtin_locomotion)
             })
+    }
+
+    /// The fonts of the interface: those of the last pack in load order whose manifest names
+    /// any (`fonts` in its `pack.json`; a mod's fonts replace the game's whole, as its layout
+    /// of the inventory screen does; `docs/design/ui.md`, *Fonts*). `None`: the engine's fonts.
+    pub fn fonts(&self) -> Option<&crate::fonts::Fonts> {
+        self.packs.iter().rev().find_map(|p| p.fonts.as_ref())
+    }
+
+    /// Every font file of the project's packs, a later pack's asset of the same path
+    /// replacing an earlier one's, in path order: the ones its interface uses among them.
+    pub fn font_assets(&self) -> Vec<&ProjectAsset> {
+        self.assets.values().filter(|a| a.asset.is_font()).collect()
     }
 
     /// The layout of the inventory screen: the last pack's in load order that has a
@@ -1272,6 +1289,32 @@ impl Project {
                     .map(|p| p.id.as_str()),
             )
             .collect();
+        // The font files of the packs (`docs/design/ui.md`, *Fonts*): each with its licence, and
+        // which of them the interface is written in (`use`: `body`, `title`, or null).
+        let used = self.fonts();
+        let fonts: Vec<Value> = self
+            .font_assets()
+            .iter()
+            .map(|a| {
+                let path = format!("assets/{}", a.asset.path);
+                let is = |f: &crate::fonts::FontFile| format!("assets/{}", f.path) == path;
+                let use_ = match used {
+                    Some(fonts) if is(&fonts.body) => "body",
+                    Some(fonts) if fonts.title_or_body().path == a.asset.path => "title",
+                    _ => "",
+                };
+                json!({
+                    "path": a.asset.path,
+                    "pack": a.pack,
+                    "license": a.asset.record.license,
+                    "author": a.asset.record.author,
+                    "source_url": a.asset.record.source_url,
+                    "title": a.asset.record.title,
+                    "bytes": a.asset.bytes,
+                    "use": if use_.is_empty() { Value::Null } else { json!(use_) },
+                })
+            })
+            .collect();
         Ok(json!({
             "root": self.root,
             "world": self.world,
@@ -1280,6 +1323,7 @@ impl Project {
             "packs": packs,
             "layers": layers,
             "prefabs": prefabs,
+            "fonts": fonts,
             "entities": world.entity_count(),
             "changes": {
                 "entities_added": added,
@@ -1540,6 +1584,7 @@ mod tests {
             location: location.to_string(),
             files: files.clone(),
             assets: BTreeMap::new(),
+            binary: BTreeMap::new(),
         }
     }
 
@@ -1754,6 +1799,7 @@ mod tests {
                 location: "packs/probe".to_string(),
                 files: saving.plan.writes.clone(),
                 assets: BTreeMap::new(),
+                binary: BTreeMap::new(),
             },
         )]);
         project.finish_save(saving);

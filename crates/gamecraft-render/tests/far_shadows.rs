@@ -49,6 +49,7 @@ fn cell() -> World {
                 size: [4.0, 3.0, 4.0],
                 color: ONE_COLOUR[0],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

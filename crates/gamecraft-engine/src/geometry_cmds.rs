@@ -353,17 +353,26 @@ fn raycast_spec() -> CommandSpec {
         "Raycast",
         &format!(
             "Casts a ray in the current world and reports the nearest hit: the terrain, the \
-             shape of an entity (solid or not; a box turned by the entity's rotation, a sphere \
-             or a capped cylinder, sized by size times scale; `solid` says whether it blocks), a \
+             shape of an entity (solid or not; a box turned by the entity's rotation, a sphere, \
+             a capped cylinder, or the walls, roof and floor of an upright prism, sized by size \
+             and outline times scale; a ray that leaves a prism's courtyard meets the far wall \
+             of the hole it is in; `solid` says whether it blocks), a \
              rigid body at the pose of the tick (kind body, through the physics, while a \
              simulation runs) or a character's capsule (kind character, while a simulation \
              runs). With plants: true a plant is hit too, as an upright cylinder standing on its \
              position: its trunk where the species has one (a tree's or a conifer's stem up to \
              its crown base, a palm's up to its crown), else the cylinder around the whole \
              plant; both sized by the plant's growth and the entity's scale, and the answer's \
-             plant says which it was. With layers, only what is on those collision layers is \
-             hit (physics.set names them; an entity is on a layer by its collision component, \
-             else on default). A ray that starts inside a shape hits it at distance 0. {NOT_HIT}"
+             plant says which it was. With leaves: true the answer also lists the leaves along \
+             the way: every crown the ray passes through up to its hit (or max_m), in id \
+             order, with where it enters, the length inside it, the leaf density it was taken \
+             at (the plant's own or its species', thinned when it is out of leaf: \
+             environment.set, leaf_fraction) and the visibility left after each; visibility \
+             is what is left at the end, the number query.line_of_sight gives over the same \
+             way (design/ballistics.md, Cover in vegetation). With layers, only what is on \
+             those collision layers is hit (physics.set names them; an entity is on a layer by \
+             its collision component, else on default). A ray that starts inside a shape hits \
+             it at distance 0. {NOT_HIT}"
         ),
         vec![
             param(
@@ -393,6 +402,16 @@ fn raycast_spec() -> CommandSpec {
             )
             .default(json!(false)),
             param(
+                "leaves",
+                T::Boolean,
+                "List the leaves along the way too (query.line_of_sight's visibility, crown \
+                 by crown): each crown the ray passes through up to its hit or max_m, with \
+                 where it enters and how long it is inside, the leaf density it was taken at \
+                 and the visibility left after it. A ray that starts inside a crown enters it \
+                 at 0 and does not count its first metre in it.",
+            )
+            .default(json!(false)),
+            param(
                 "layers",
                 T::Array,
                 "The collision layers to look at, by name: only what is on one of them is hit. \
@@ -403,7 +422,9 @@ fn raycast_spec() -> CommandSpec {
          entity (id, for anything but the terrain), name, solid (whether it blocks: an \
          entity's or a body's shape does, a character does not), plant (for a plant): {species, \
          cylinder: \"trunk\" | \"bounding cylinder\"}, \
-         point: [x, y, z], normal: [x, y, z], distance_m}",
+         point: [x, y, z], normal: [x, y, z], distance_m}; with leaves: true also \
+         leaves: [{entity, name, species, enter_m, length_m, leaf_density_per_m, visibility}] \
+         (in id order) and visibility (0 to 1, what is left at the end)}",
         json!({"origin": [0, 30, 0], "direction": [0, -1, 0.2]}),
     )
     .query()
@@ -448,6 +469,7 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         )));
     }
     let plants = p.bool("plants")?.unwrap_or(false);
+    let leaves = p.bool("leaves")?.unwrap_or(false);
     let debug = p.bool("debug")?.unwrap_or(false);
     let layers = layers_of(session, &p)?;
     if debug {
@@ -501,8 +523,52 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             std::iter::once(ray).chain(hit),
         )?;
     }
+    // The leaves along the way up to the hit, when asked: each crown with the visibility left
+    // after it, and what is left at the end, as query.line_of_sight counts the same way.
+    let extra = if leaves {
+        let world = session.current_world();
+        let table = session.plant_species();
+        let reach = nearest.as_ref().map_or(max_m, Nearest::distance_m);
+        let (crowns, visibility) = session.with_index(|index| {
+            (
+                vegetation::leaves_along(world, Some(index), &table, origin, dir, reach),
+                vegetation::visibility_along(world, Some(index), &table, origin, dir, reach),
+            )
+        });
+        let mut depth_so_far = 0.0;
+        let list: Vec<Value> = crowns
+            .iter()
+            .map(|leaf| {
+                let entity = world.entity(leaf.entity);
+                let name = entity.map_or("", |e| e.name.as_str()).to_owned();
+                let species = entity
+                    .and_then(Entity::plant)
+                    .map_or("", |p| p.species.as_str())
+                    .to_owned();
+                depth_so_far += leaf.depth;
+                json!({
+                    "entity": leaf.entity.0,
+                    "name": name,
+                    "species": species,
+                    "enter_m": leaf.enter_m,
+                    "length_m": leaf.length_m,
+                    "leaf_density_per_m": leaf.density_per_m,
+                    "visibility": (-depth_so_far).pexp(),
+                })
+            })
+            .collect();
+        let mut extra = Map::new();
+        extra.insert("leaves".into(), Value::Array(list));
+        extra.insert("visibility".into(), json!(visibility));
+        extra
+    } else {
+        Map::new()
+    };
     let Some(nearest) = nearest else {
-        return Ok(json!({"hit": false}));
+        let mut v = Map::new();
+        v.insert("hit".into(), json!(false));
+        v.extend(extra);
+        return Ok(Value::Object(v));
     };
     let mut v = Map::new();
     v.insert("hit".into(), json!(true));
@@ -533,6 +599,7 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             }
         }
     }
+    v.extend(extra);
     Ok(Value::Object(v))
 }
 
@@ -548,7 +615,9 @@ fn line_of_sight_spec() -> CommandSpec {
              can be seen. A `from` inside a shape is blocked at distance 0. `visibility` is \
              what the leaves of the plants along the line leave of it, 0 to 1, as a \
              character's sight counts them (design/ballistics.md, Perception): 1 with none, \
-             exp(-sum of a plant's leaf density times the length inside its crown); a line \
+             exp(-sum of a plant's leaf density times the length inside its crown), the \
+             plant's own density where it has one (the plant component's leaf_density_per_m), \
+             thinned when its crown is out of leaf (environment.set, leaf_fraction); a line \
              that starts inside a crown does not count its first metre in it, so a character \
              in a bush sees out. What a character sees is its range times this, farther for a \
              moving target. {NOT_HIT}"

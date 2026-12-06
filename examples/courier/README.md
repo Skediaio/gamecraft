@@ -111,8 +111,10 @@ The window opens on the start menu; **Play** starts the shift. WASD walks, Shift
 is delivered by walking onto its doorstep), F6 restarts, Esc opens the pause menu
 (`project/menus/pause.json`: resume, the settings, the controls the game binds and their keys,
 *Play again*), P pauses, Ctrl+M mutes. The pack unbinds what a courier has no use for (the
-weapons and their slots, the light, the view toggle, the mouse look of its fixed camera, the
-map the pack has no sheet for), so the menus list only the actions the game uses. The HUD shows the score, the lives, the time left in the
+weapons and their slots, the light, the view toggle, the map the pack has no sheet for), and
+its top-down camera is a camera the world places, which takes no look (`design/camera.md`,
+*Look*): the mouse turns nothing and the pointer stays free, so the menus list only the
+actions the game uses. The HUD shows the score, the lives, the time left in the
 shift, the parcel's timer while you carry one, and what to fetch or deliver.
 
 ## Screens

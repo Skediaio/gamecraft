@@ -36,6 +36,15 @@ pub enum Missing {
     Unreadable(PathBuf, String),
 }
 
+/// The file of a program of a build: with `.exe` on Windows, without it elsewhere.
+pub fn program(name: &str, windows: bool) -> String {
+    if windows {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
 impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -92,13 +101,30 @@ fn ago(d: Duration) -> String {
 
 impl Engine {
     /// The `gamecraft-cli` of the target directory's `profile` folder (`release` is what
-    /// `cargo xtask export` builds, `debug` what the tests find), when it is there and no
-    /// older than the newest file of the workspace it is built from ([`sources`]): a build
-    /// folder shared between checkouts (the warm slots of a build host) holds the CLI of
-    /// whichever tree built there last, and that one opens this tree's games with another
-    /// tree's engine. The error says how it is built.
+    /// `cargo xtask export` builds, `debug` what the tests find), named as the system names a
+    /// program ([`program`]), when it is there and no older than the newest file of the
+    /// workspace it is built from ([`sources`]): a build folder shared between checkouts (the
+    /// warm slots of a build host) holds the CLI of whichever tree built there last, and that
+    /// one opens this tree's games with another tree's engine. The error says how it is built.
     pub fn find(target: &Path, profile: &str, workspace: &Path) -> Result<Engine, Missing> {
-        let cli = target.join(profile).join("gamecraft-cli");
+        Self::find_named(target, profile, workspace, cfg!(windows))
+    }
+
+    /// [`Engine::find`] with the program named as on Windows (`windows`: `gamecraft-cli.exe`)
+    /// or as elsewhere, whatever the system this runs on.
+    pub fn find_named(
+        target: &Path,
+        profile: &str,
+        workspace: &Path,
+        windows: bool,
+    ) -> Result<Engine, Missing> {
+        let cli = target.join(profile).join(program("gamecraft-cli", windows));
+        Self::check(cli, workspace)
+    }
+
+    /// The engine at `cli`, when it is there and no older than the newest file of the
+    /// workspace it is built from.
+    fn check(cli: PathBuf, workspace: &Path) -> Result<Engine, Missing> {
         if !cli.is_file() {
             return Err(Missing::NotBuilt(cli));
         }
@@ -357,7 +383,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            Missing::NotBuilt(PathBuf::from("/nowhere/at/all/release/gamecraft-cli"))
+            Missing::NotBuilt(
+                PathBuf::from("/nowhere/at/all/release")
+                    .join(program("gamecraft-cli", cfg!(windows)))
+            )
         );
         assert!(err.to_string().contains("gamecraft-cli"), "{err}");
         assert!(
@@ -458,5 +487,27 @@ mod tests {
         std::fs::remove_file(&cli).unwrap();
         at(&release, now - Duration::from_secs(10));
         assert!(stale(&Engine::latest(&target, &workspace).unwrap_err()));
+    }
+
+    /// On Windows a program of a build is `gamecraft-cli.exe`; the export runs there on a
+    /// runner of the release (docs/releasing.md, *The games of a release*).
+    #[test]
+    fn on_windows_the_cli_is_the_program_with_exe() {
+        assert_eq!(program("gamecraft-cli", false), "gamecraft-cli");
+        assert_eq!(program("gamecraft-cli", true), "gamecraft-cli.exe");
+        let temp = Temp::new("exe");
+        let target = temp.path().join("target");
+        let workspace = temp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        put(&target, "release/gamecraft-cli.exe", "#!/bin/sh\nexit 1\n");
+        assert!(matches!(
+            Engine::find_named(&target, "release", &workspace, false),
+            Err(Missing::NotBuilt(_))
+        ));
+        assert!(Engine::find_named(&target, "release", &workspace, true).is_ok());
+        assert!(
+            Engine::find(&target, "release", &workspace).is_ok() == cfg!(windows),
+            "find names the program as this system does"
+        );
     }
 }

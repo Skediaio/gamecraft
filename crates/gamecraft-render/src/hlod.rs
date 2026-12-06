@@ -193,6 +193,18 @@ impl Content {
         for c in s.color {
             self.hasher.write_f32(c);
         }
+        // A prism's outline is written only for a prism, so a cell without one keeps its hash.
+        if s.kind == gamecraft_world::ShapeKind::Prism {
+            self.hasher.write_f64(s.height_m.unwrap_or(0.0));
+            for ring in std::iter::once(&s.outline).chain(s.holes.iter()) {
+                self.hasher.write_u64(ring.len() as u64);
+                for point in ring {
+                    for v in point {
+                        self.hasher.write_f64(*v);
+                    }
+                }
+            }
+        }
     }
 
     /// A model entity (the asset's own geometry is covered by the assets revision). Its
@@ -267,6 +279,26 @@ impl Merged {
         indices: &[u32],
         matrix: Mat4,
     ) -> bool {
+        let size = [
+            matrix.x_axis.truncate().length(),
+            matrix.y_axis.truncate().length(),
+            matrix.z_axis.truncate().length(),
+        ];
+        self.push_sized(positions, normals, uvs, indices, matrix, size)
+    }
+
+    /// [`Merged::push`] of a mesh that is in metres, not a unit mesh: its vertices are pulled
+    /// as a unit mesh's are when the entity is `size` metres long along an axis ([`push`]
+    /// gives the unit mesh's transform for `size`).
+    pub fn push_sized(
+        &mut self,
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        uvs: Option<&[[f32; 2]]>,
+        indices: &[u32],
+        matrix: Mat4,
+        size: [f32; 3],
+    ) -> bool {
         let count = positions.len();
         if self.positions.len().saturating_add(count) > MAX_CELL_VERTICES {
             return false;
@@ -278,9 +310,9 @@ impl Merged {
             * (1.0 / matrix.x_axis.truncate().length().max(1e-9));
         let pull = |p: Vec3| {
             Vec3::new(
-                p.x * inset_factor(matrix.x_axis.truncate().length()),
-                p.y * inset_factor(matrix.y_axis.truncate().length()),
-                p.z * inset_factor(matrix.z_axis.truncate().length()),
+                p.x * inset_factor(size[0]),
+                p.y * inset_factor(size[1]),
+                p.z * inset_factor(size[2]),
             )
         };
         for (v, at) in positions.iter().zip(normals.iter()) {
@@ -307,6 +339,18 @@ impl Merged {
             mesh.uvs.as_deref(),
             &mesh.indices,
             matrix,
+        )
+    }
+
+    /// [`Merged::push_sized`] of a plain mesh in metres.
+    pub fn push_mesh_sized(&mut self, mesh: &MeshData, matrix: Mat4, size: [f32; 3]) -> bool {
+        self.push_sized(
+            &mesh.positions,
+            &mesh.normals,
+            mesh.uvs.as_deref(),
+            &mesh.indices,
+            matrix,
+            size,
         )
     }
 
@@ -486,6 +530,7 @@ mod tests {
             size: [1.0, 2.0, 3.0],
             color: [0.5, 0.5, 0.5],
             solid: false,
+            ..gamecraft_world::Shape::default()
         };
         let id = w
             .add_entity(gamecraft_world::EntityDraft {
@@ -520,6 +565,72 @@ mod tests {
                 ..shape
             }));
         assert_ne!(hash(&w, id, 1), before, "another size");
+        // A prism's outline, holes and height are part of the content, and a shape that is
+        // not a prism writes none of them: its hash does not move for the fields a prism
+        // alone reads.
+        let resized = w.entity(id).unwrap().shape().unwrap().clone();
+        let box_hash = hash(&w, id, 1);
+        let prism = |outline: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>, height_m: f64| {
+            gamecraft_world::Shape {
+                kind: gamecraft_world::ShapeKind::Prism,
+                outline,
+                holes,
+                height_m: Some(height_m),
+                ..resized.clone()
+            }
+        };
+        let square = || vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(gamecraft_world::Component::Shape(prism(
+                square(),
+                vec![],
+                3.0,
+            )));
+        let first = hash(&w, id, 1);
+        assert_ne!(first, box_hash, "a prism");
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(gamecraft_world::Component::Shape(prism(
+                vec![[0.0, 0.0], [5.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
+                vec![],
+                3.0,
+            )));
+        assert_ne!(hash(&w, id, 1), first, "another outline");
+        let courtyard = vec![vec![[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]]];
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(gamecraft_world::Component::Shape(prism(
+                square(),
+                courtyard.clone(),
+                3.0,
+            )));
+        let with_hole = hash(&w, id, 1);
+        assert_ne!(with_hole, first, "a hole");
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(gamecraft_world::Component::Shape(prism(
+                square(),
+                vec![vec![[1.0, 1.0], [2.0, 1.0], [2.0, 3.0], [1.0, 3.0]]],
+                3.0,
+            )));
+        assert_ne!(hash(&w, id, 1), with_hole, "another hole");
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(gamecraft_world::Component::Shape(prism(
+                square(),
+                courtyard,
+                4.0,
+            )));
+        assert_ne!(hash(&w, id, 1), with_hole, "another height");
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(gamecraft_world::Component::Shape(resized));
+        assert_eq!(
+            hash(&w, id, 1),
+            box_hash,
+            "the box again: the hash as it was"
+        );
         let model = gamecraft_world::Model::of("models/crate.glb");
         let mut c = Content::new(Cell::of(0.0, 0.0), 1);
         c.model(w.entity(id).unwrap(), &model);

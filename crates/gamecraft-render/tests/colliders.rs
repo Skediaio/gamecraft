@@ -229,6 +229,7 @@ fn a_hidden_shape_adds_no_item_no_pixels_and_no_far_level() {
             color: [0.9, 0.1, 0.1],
             solid: true,
             visible,
+            ..Shape::default()
         })
     };
     // A visible box in front of the camera: one item more, red at the centre.

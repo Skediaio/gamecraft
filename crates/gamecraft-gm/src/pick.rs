@@ -699,6 +699,7 @@ mod tests {
                 species: "quercus-robur".into(),
                 seed: 1,
                 growth: 0.5,
+                leaf_density_per_m: None,
             })],
         );
         let v = volume(&world, world.entity(oak).unwrap(), &mut plants).unwrap();
@@ -719,6 +720,7 @@ mod tests {
                 species: "no-such-plant".into(),
                 seed: 1,
                 growth: 1.0,
+                leaf_density_per_m: None,
             })],
         );
         assert!(volume(&world, world.entity(unknown).unwrap(), &mut plants).is_some());

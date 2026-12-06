@@ -148,6 +148,22 @@ root of an AppImage's AppDir two up from its `usr/bin`; the nearest marker wins)
 }
 ```
 
+A web export's marker, which opens a `file`, also names the fonts of the game's interface
+(2026-12-05, `design/ui.md`, *Fonts*):
+
+```json
+{
+  "gamecraft_game": 1,
+  "name": "Skyllop",
+  "file": "climb.gamecraft",
+  "engine": "0.1.0",
+  "fonts": {
+    "body": "fonts/aileron-regular.ttf",
+    "title": "fonts/aileron-bold.ttf"
+  }
+}
+```
+
 `name` is shown in the title; `project` is the game's project folder relative to the marker's
 own, which `project.open` reads with world `world` (natively the packs are mirrored, each
 where it was relative to the others: an AppImage keeps them under `game/` and its marker at
@@ -156,4 +172,9 @@ zip keeps everything in `game/`, `gamecraft.exe` beside the marker, so its `proj
 or the mod's folder); or `file` is a world file relative to the marker (a web export:
 `<world>.gamecraft` with its `assets/` and its ground beside it, which the page opens as
 `?world=`). `engine` is the version that exported it; it is information, not a check. A marker
-without `project` and without `file` is refused, naming the file.
+without `project` and without `file` is refused, naming the file. `fonts` goes with a `file`
+only: the paths of the font files the pack names, inside the `assets/` beside the world file,
+where the export copied them with their records; the page fetches them and the window draws
+its screens in them (the engine's fonts without the key). A path that is not a font file of a
+pack (`fonts/<name>.ttf` or `.otf`), a key other than `body` and `title`, or `fonts` beside a
+`project` is refused, naming the file.

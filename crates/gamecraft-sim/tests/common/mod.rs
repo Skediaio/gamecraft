@@ -11,7 +11,8 @@
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_sim::{Input, Sim};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainSource, World,
+    Character, Component, Entity, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainSource,
+    World,
 };
 
 /// A world with flat terrain at `height_m`, 256 m square, cells of 4 m.
@@ -81,10 +82,72 @@ pub fn add_shape(
                 size,
                 color: [0.5, 0.5, 0.5],
                 solid,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })
         .unwrap()
+}
+
+/// Adds a solid prism: `outline` and `holes` in the entity's own frame (x, z), `height_m`
+/// high, standing on `position`, turned by `rotation_y_deg`.
+pub fn add_prism(
+    world: &mut World,
+    outline: Vec<[f64; 2]>,
+    holes: Vec<Vec<[f64; 2]>>,
+    height_m: f64,
+    position: [f64; 3],
+    rotation_y_deg: f64,
+) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "prism".to_string(),
+            position,
+            rotation_y_deg,
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Prism,
+                outline,
+                holes,
+                height_m: Some(height_m),
+                solid: true,
+                visible: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// The rings of `entity`'s prism on the world axes, turned by its yaw and placed at its
+/// position.
+pub fn world_rings(entity: &Entity) -> Vec<Vec<[f64; 2]>> {
+    let orientation = entity.orientation();
+    entity
+        .shape()
+        .expect("a prism")
+        .prism_rings(entity.scale)
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .map(|&[lx, lz]| {
+                    let c = orientation.turn([lx, 0.0, lz]);
+                    [entity.position[0] + c[0], entity.position[2] + c[2]]
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Horizontal distance from point `p` (x, z) to the walls of a prism's `rings` on the world
+/// axes; negative inside the solid.
+pub fn prism_distance(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> f64 {
+    use gamecraft_world::prism::{contains, nearest_on_rings};
+    let distance = nearest_on_rings(rings, p).map_or(f64::NAN, |(_, d2)| d2.sqrt());
+    if contains(rings, p) {
+        -distance
+    } else {
+        distance
+    }
 }
 
 /// An input walking along the facing `yaw_deg`.

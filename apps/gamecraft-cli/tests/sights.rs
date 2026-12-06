@@ -313,29 +313,35 @@ fn target_spans(rgba: &[u8], width: usize, x: usize, y: usize) -> (usize, usize)
     (column, row)
 }
 
-/// Copies the evidence pictures to `out/t114-scope-evidence/` at the workspace root.
-fn plates(dir: &Temp, names: &[&str]) {
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/t114-scope-evidence");
+/// Copies the evidence pictures to `out/t114-scope-evidence/<folder>/` at the workspace
+/// root (the root of that folder for an empty `folder`).
+fn plates(dir: &Temp, folder: &str, names: &[&str]) {
+    let out = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../out/t114-scope-evidence")
+        .join(folder);
     std::fs::create_dir_all(&out).unwrap();
     for name in names {
         let _ = std::fs::copy(dir.path(name), out.join(format!("cli-scope-{name}")));
     }
 }
 
-#[test]
-fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_field() {
-    let dir = Temp::new("sights");
-    let root = dir.0.display().to_string();
-    let mut s = Server::start(
-        "serve",
-        &[
-            "--automation-read-root",
-            &root,
-            "--automation-write-root",
-            &root,
-        ],
-        &dir.0,
-    );
+/// A pack: a red box of 30 cm, to mount on a body's `socket_rifle` (the chest). By the rule
+/// from its size it is drawn to 182 m of the reference view (`asset.list` says so, and the
+/// test reads it from there).
+fn pack() -> Vec<u8> {
+    glb(&[Part::cube(
+        "pack",
+        [0.0, 0.0, 0.0],
+        [0.3, 0.3, 0.3],
+        [0.8, 0.1, 0.1],
+    )])
+}
+
+/// The project of these tests in `dir`, open in `s`: a flat terrain 64 m across, the Scout at
+/// the origin with the example soldier's body, a blue cube of 1 m standing 10 m ahead of it
+/// (its centre at the eye's height) and the rifle in its hands. The reticle image of the
+/// test's scope: none (the lens declares no image), so nothing is handed over for it.
+fn scene(dir: &Temp, s: &mut Server) {
     let made = run_in(
         &dir.0,
         &["project", "new", "game", "--id", "game", "--name", "Game"],
@@ -348,13 +354,12 @@ fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_f
         ("rifle.glb", rifle()),
         ("optic_1x.glb", optic_1x()),
         ("optic_4x.glb", optic_4x()),
+        ("pack.glb", pack()),
     ] {
         std::fs::write(models.join(name), bytes).unwrap();
         std::fs::write(models.join(format!("{name}.license.json")), RECORD).unwrap();
     }
     s.ok("project.open", json!({"path": "game"}));
-    // The reticle image of the test's scope: none here (the lens declares no image), so
-    // nothing is handed over for it.
     s.ok(
         "terrain.set",
         json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
@@ -364,7 +369,6 @@ fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_f
         json!({"name": "Scout", "at": [0, 0], "components": [
             {"type": "character"}, {"type": "model", "asset": "models/soldier.glb"}]}),
     );
-    // A blue cube of 1 m standing 10 m ahead, its centre at the eye's height.
     s.ok(
         "entity.add",
         json!({"name": "Target", "position": [0, 1.15, -10],
@@ -374,6 +378,50 @@ fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_f
         "attachment.add",
         json!({"entity": "Scout", "socket": "rifle", "asset": "models/rifle.glb"}),
     );
+}
+
+/// A server with the automation roots in `dir`.
+fn serve(dir: &Temp) -> Server {
+    let root = dir.0.display().to_string();
+    Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    )
+}
+
+/// A warm-up picture through the Scout's eyes, as the other GPU tests take one: `false` when
+/// this machine has no GPU adapter (the server is finished then, and the test returns).
+fn warmed(mut s: Server) -> Option<Server> {
+    let warm = shot(&mut s, "warm.png", None);
+    if warm["ok"] != true
+        && warm["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no GPU was found"))
+    {
+        assert!(
+            std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() != Ok("1"),
+            "GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {}",
+            warm["error"]
+        );
+        println!("skipped: no GPU adapter on this machine");
+        assert!(s.finish());
+        return None;
+    }
+    assert_eq!(warm["ok"], true, "{warm}");
+    Some(s)
+}
+
+#[test]
+fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_field() {
+    let dir = Temp::new("sights");
+    let mut s = serve(&dir);
+    scene(&dir, &mut s);
     // What the hosts measure of the optics, as `asset.list` says it.
     let list = s.ok("asset.list", json!({}));
     let asset = |path: &str| {
@@ -402,22 +450,9 @@ fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_f
     assert!(four["reticles"][0].get("reticle_image").is_none());
 
     // A warm-up picture first, as the other GPU tests take one.
-    let warm = shot(&mut s, "warm.png", None);
-    if warm["ok"] != true
-        && warm["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("no GPU was found"))
-    {
-        assert!(
-            std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() != Ok("1"),
-            "GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {}",
-            warm["error"]
-        );
-        println!("skipped: no GPU adapter on this machine");
-        assert!(s.finish());
+    let Some(mut s) = warmed(s) else {
         return;
-    }
-    assert_eq!(warm["ok"], true, "{warm}");
+    };
 
     let plain = gamecraft_world::Focus::default();
     let tangent = |deg: f64| (deg / 2.0).to_radians().tan();
@@ -525,7 +560,7 @@ fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_f
     assert!(s.finish());
 
     // The plates before any count is judged: a failed count has them to look at.
-    plates(&dir, &names);
+    plates(&dir, "", &names);
     // The target spans four times the pixels through the scope: 60 pixels at 1x, 242 at 4x
     // over 720 lines (its front face 10 m ahead, half a metre either side of the line).
     let (one_h, one_w) = {
@@ -603,4 +638,303 @@ fn a_telescopic_sight_magnifies_the_first_person_view_and_view_render_says_the_f
         !is_black(at(2, 2)) && !is_black(at(WIDTH - 3, HEIGHT - 3)),
         "the hip picture has no eyepiece"
     );
+}
+
+/// One picture of the Scout in the third person at the clock's 0; the whole reply.
+fn third(s: &mut Server, name: &str) -> Value {
+    s.reply(
+        "view.render",
+        json!({"width": WIDTH, "height": HEIGHT, "path": name, "time_s": 0,
+               "follow": {"entity": "Scout", "view": "third_person"}}),
+    )
+}
+
+/// One picture through the Scout's eyes at the clock's 0; the whole reply.
+fn shot_at_zero(s: &mut Server, name: &str) -> Value {
+    s.reply(
+        "view.render",
+        json!({"width": WIDTH, "height": HEIGHT, "path": name, "time_s": 0,
+               "follow": {"entity": "Scout", "view": "first_person"}}),
+    )
+}
+
+/// The mean luma (0 to 255) of a picture: the whole of it, or the square of half-width
+/// `half` round (`cx`, `cy`).
+fn mean_luma(rgba: &[u8], window: Option<(usize, usize, usize)>) -> f64 {
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        if let Some((cx, cy, half)) = window {
+            let (x, y) = (i % WIDTH, i / WIDTH);
+            if x < cx - half || x > cx + half || y < cy - half || y > cy + half {
+                continue;
+            }
+        }
+        sum += u64::from(px[0]) + u64::from(px[1]) + u64::from(px[2]);
+        n += 1;
+    }
+    sum as f64 / (3.0 * n.max(1) as f64)
+}
+
+/// How many pixels of two pictures differ by more than a little.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+        .count()
+}
+
+/// How many pixels of a picture are black.
+fn black(rgba: &[u8]) -> usize {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| is_black([px[0], px[1], px[2]]))
+        .count()
+}
+
+fn at(rgba: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let i = (y * WIDTH + x) * 4;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+const CORNERS: [(usize, usize); 4] = [
+    (2, 2),
+    (WIDTH - 3, 2),
+    (2, HEIGHT - 3),
+    (WIDTH - 3, HEIGHT - 3),
+];
+
+/// The eyepiece of a telescopic sight belongs to the view that looks through it alone: after
+/// a picture through the scope, a third-person picture of the same character, still aiming
+/// its scoped rifle, has no black disc over it (it is the picture taken before the scope was
+/// looked through), and neither has one with nothing left in its hands. Before 2026-12-06
+/// the frame of the lens stayed over every later picture of the renderer that did not look
+/// through it.
+#[test]
+fn the_eyepiece_is_drawn_by_the_view_that_looks_through_it_alone() {
+    let dir = Temp::new("sights-frame");
+    let mut s = serve(&dir);
+    scene(&dir, &mut s);
+    let Some(mut s) = warmed(s) else {
+        return;
+    };
+    let mounted = s.ok(
+        "attachment.add",
+        json!({"entity": "Scout", "path": ["rifle"], "socket": "rail_top",
+               "asset": "models/optic_4x.glb"}),
+    );
+    assert!(
+        mounted["path"].as_array().is_some_and(|p| p.len() == 2),
+        "the optic is mounted on the rifle: {mounted}"
+    );
+    s.ok("sim.start", json!({}));
+    s.ok("sim.input", json!({"entity": "Scout", "aiming": true}));
+    // The reference: the Scout in the third person, aiming its rifle, before any lens was
+    // looked through.
+    let before = third(&mut s, "third-before.png");
+    assert_eq!(before["ok"], true, "{before}");
+    // Through the scope: the eyepiece's black over the picture.
+    let scoped = shot_at_zero(&mut s, "scoped.png");
+    assert_eq!(scoped["ok"], true, "{scoped}");
+    // The third person again, the rifle still in its hands: no eyepiece.
+    let after = third(&mut s, "third-after.png");
+    assert_eq!(after["ok"], true, "{after}");
+    assert_eq!(
+        after["result"]["problems"],
+        json!([]),
+        "{}",
+        after["result"]["problems"]
+    );
+    // With nothing in its hands any more (the optic on the rifle goes with it): no eyepiece
+    // either.
+    s.ok(
+        "attachment.remove",
+        json!({"entity": "Scout", "path": ["rifle"], "cascade": true}),
+    );
+    let empty_handed = third(&mut s, "third-empty-handed.png");
+    assert_eq!(empty_handed["ok"], true, "{empty_handed}");
+    s.ok("sim.stop", json!({}));
+    assert!(s.finish());
+    // The plates before any count is judged: a failed count has them to look at.
+    plates(
+        &dir,
+        "lenslod",
+        &[
+            "scoped.png",
+            "third-before.png",
+            "third-after.png",
+            "third-empty-handed.png",
+        ],
+    );
+
+    // The picture through the scope: black outside the eyepiece.
+    let (_, _, through) = pixels(&dir, "scoped.png");
+    for (x, y) in CORNERS {
+        assert!(
+            is_black(at(&through, x, y)),
+            "through the scope the corner {x}, {y} is not black: {:?}",
+            at(&through, x, y)
+        );
+    }
+    // The third person after it: the picture taken before the scope was looked through.
+    let (_, _, reference) = pixels(&dir, "third-before.png");
+    let (_, _, then) = pixels(&dir, "third-after.png");
+    for (x, y) in CORNERS {
+        assert!(
+            !is_black(at(&then, x, y)),
+            "the third person after the scope has a black corner {x}, {y}: the eyepiece \
+             stayed over the picture ({:?})",
+            at(&then, x, y)
+        );
+    }
+    let centre = Some((WIDTH / 2, HEIGHT / 2, 64));
+    let (was, is) = (mean_luma(&reference, centre), mean_luma(&then, centre));
+    assert!(
+        (was - is).abs() <= 2.0,
+        "the centre of the third person: luma {is} after the scope, {was} before"
+    );
+    let (was, is) = (mean_luma(&reference, None), mean_luma(&then, None));
+    assert!(
+        (was - is).abs() <= 2.0,
+        "the whole of the third person: luma {is} after the scope, {was} before"
+    );
+    let changed = differing(&reference, &then);
+    assert!(
+        changed * 200 <= WIDTH * HEIGHT,
+        "{changed} pixels of the third person changed after the scope was looked through"
+    );
+    // With nothing in its hands: no black over the picture.
+    let (_, _, bare) = pixels(&dir, "third-empty-handed.png");
+    for (x, y) in CORNERS {
+        assert!(
+            !is_black(at(&bare, x, y)),
+            "the third person with nothing held has a black corner {x}, {y}"
+        );
+    }
+    let black = black(&bare);
+    assert!(
+        black * 200 < WIDTH * HEIGHT,
+        "{black} black pixels with nothing held and no lens looked through"
+    );
+}
+
+/// The row of `asset` in the models a `view.render` reply reports.
+fn model_row<'a>(reply: &'a Value, asset: &str) -> &'a Value {
+    reply["result"]["stats"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["asset"] == asset)
+        .unwrap_or_else(|| {
+            panic!(
+                "{asset} is not among the models: {}",
+                reply["result"]["stats"]
+            )
+        })
+}
+
+/// What a lens shows far away is what the aimed eye shows as many times nearer
+/// (`docs/decisions.md`, *2026-12-06: A view's field of view scales every distance of
+/// detail*): through the protocol, three men with a red pack on the chest stand 75, 300 and
+/// 800 m ahead. To the aimed eye at 1x (61.6 degrees) only the nearest pack is within its
+/// draw distance (182 m of the rule's reference view). Through the 4x scope (16.9 degrees, a
+/// quarter of the tangent) the pack 300 m away is drawn too, as it is 75 m away to the eye;
+/// the one 800 m away is not, beyond the lens's reach: the cap stays. Before 2026-12-06 the
+/// distances were metres of every view, and the pack 300 m away was not drawn through the
+/// scope.
+#[test]
+fn a_lens_shows_at_300_m_what_the_aimed_eye_shows_at_75_m() {
+    let dir = Temp::new("sights-lens");
+    let mut s = serve(&dir);
+    scene(&dir, &mut s);
+    let Some(mut s) = warmed(s) else {
+        return;
+    };
+    // A larger flat ground than the other tests': the men stand to 800 m away. Without the
+    // blue cube, which would cover them through the scope; the three stand a little apart, so
+    // that in the pictures each is its own figure.
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 2048, "cell_m": 8}),
+    );
+    s.ok("entity.remove", json!({"id": "Target"}));
+    for (name, x, z) in [("Near", 0, -75), ("Far", 3, -300), ("Beyond", -8, -800)] {
+        s.ok(
+            "entity.add",
+            json!({"name": name, "at": [x, z], "components": [
+                {"type": "model", "asset": "models/soldier.glb"}]}),
+        );
+        s.ok(
+            "attachment.add",
+            json!({"entity": name, "socket": "rifle", "asset": "models/pack.glb"}),
+        );
+    }
+    let list = s.ok("asset.list", json!({}));
+    let draw_m = list["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"] == "models/pack.glb")
+        .unwrap()["draw_distance_m"]
+        .as_f64()
+        .unwrap();
+    println!("the pack draws to {draw_m} m of the reference view");
+    assert!((170.0..195.0).contains(&draw_m), "{draw_m}");
+    // What a view of `field` degrees shows at `metres` is what the reference view shows at
+    // `metres` times the tangent of half its field over the tangent of half the reference's.
+    let reference = |deg: f64| (deg / 2.0).to_radians().tan() / 30.0f64.to_radians().tan();
+    for (metres, field) in [(75.0, 61.6), (300.0, 16.95)] {
+        let as_far = metres * reference(field);
+        println!("{metres} m at {field} degrees are {as_far} m of the reference view");
+        assert!(as_far < draw_m, "{as_far} against {draw_m}");
+    }
+    // ... and both caps stay: the pack 300 m away is beyond the eye's reach, the one 800 m
+    // away beyond the lens's.
+    assert!(300.0 * reference(61.6) > draw_m && 800.0 * reference(16.95) > draw_m);
+
+    // The aimed eye at 1x: nothing in hand.
+    s.ok(
+        "attachment.remove",
+        json!({"entity": "Scout", "path": ["rifle"]}),
+    );
+    s.ok("sim.start", json!({}));
+    s.ok("sim.input", json!({"entity": "Scout", "aiming": true}));
+    let bare = shot(&mut s, "men-bare.png", None);
+    assert_eq!(bare["ok"], true, "{bare}");
+    let pack = model_row(&bare, "models/pack.glb");
+    println!("to the eye at 1x: {pack}");
+    assert_eq!(pack["instances"], 3);
+    assert_eq!(
+        (pack["drawn"].as_u64(), pack["culled"].as_u64()),
+        (Some(1), Some(2)),
+        "to the aimed eye only the nearest pack is drawn: {pack}"
+    );
+    // Through the 4x scope.
+    s.ok(
+        "attachment.add",
+        json!({"entity": "Scout", "socket": "rifle", "asset": "models/rifle.glb"}),
+    );
+    s.ok(
+        "attachment.add",
+        json!({"entity": "Scout", "path": ["rifle"], "socket": "rail_top",
+               "asset": "models/optic_4x.glb"}),
+    );
+    let scoped = shot(&mut s, "men-scoped.png", None);
+    assert_eq!(scoped["ok"], true, "{scoped}");
+    let fov = scoped["result"]["camera"]["fov_y_deg"].as_f64().unwrap();
+    assert!((fov - 16.95).abs() < 0.01, "the field is {fov}");
+    let pack = model_row(&scoped, "models/pack.glb");
+    println!("through the 4x scope: {pack}");
+    assert_eq!(pack["instances"], 3);
+    assert_eq!(
+        (pack["drawn"].as_u64(), pack["culled"].as_u64()),
+        (Some(2), Some(1)),
+        "through the scope the packs 75 m and 300 m away are drawn, the one 800 m away is not: {pack}"
+    );
+    s.ok("sim.stop", json!({}));
+    assert!(s.finish());
+    plates(&dir, "lenslod", &["men-bare.png", "men-scoped.png"]);
 }

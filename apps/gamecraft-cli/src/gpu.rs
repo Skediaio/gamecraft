@@ -35,6 +35,8 @@ pub struct GpuPictures {
     /// Where the host keeps the cooked far levels of the open project, and whether it may
     /// write there; given to the renderer when it changes.
     far_cache: Option<(PathBuf, bool)>,
+    /// The fonts of the interface the host named, given to the renderer at the next picture.
+    fonts: Option<(Option<String>, Option<String>)>,
 }
 
 /// The cooked far levels of the open project as the command line keeps them: the folder the
@@ -130,6 +132,10 @@ impl Pictures for GpuPictures {
         self.far_cache = cache.map(|dir| (dir.to_path_buf(), writable));
     }
 
+    fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
+        self.fonts = Some((body.map(str::to_string), title.map(str::to_string)));
+    }
+
     fn render(
         &mut self,
         world: &World,
@@ -143,6 +149,11 @@ impl Pictures for GpuPictures {
         };
         for (path, bytes) in self.pending.drain(..) {
             gpu.renderer.provide_asset(&path, bytes);
+        }
+        // The fonts of the interface the host named, after the files: the renderer installs
+        // what arrived and says what did not.
+        if let Some((body, title)) = self.fonts.take() {
+            gpu.renderer.set_fonts(body.as_deref(), title.as_deref());
         }
         // Another project, or the first picture of one: its folder of cooked far levels.
         if gpu.far_cache != self.far_cache {

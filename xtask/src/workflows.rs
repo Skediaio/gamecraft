@@ -91,10 +91,14 @@ fn gpu_matrix_is_the_shard_count() {
 fn a_release_publishes_only_after_the_gate() {
     let mut publish = needs(block(RELEASE, 2, "publish"));
     publish.sort();
-    assert_eq!(publish, ["build", "export-games", "gate"]);
-    // Beside the gate: the binaries need the verified tag only, the games the binaries.
+    assert_eq!(publish, ["build", "build-windows", "export-games", "gate"]);
+    // Beside the gate: the binaries need the verified tag only, the Linux ones and the
+    // Windows zips both; the games need both, since the sums cover both.
     assert_eq!(needs(block(RELEASE, 2, "build")), ["verify"]);
-    assert_eq!(needs(block(RELEASE, 2, "export-games")), ["build"]);
+    assert_eq!(needs(block(RELEASE, 2, "build-windows")), ["verify"]);
+    let mut games = needs(block(RELEASE, 2, "export-games"));
+    games.sort();
+    assert_eq!(games, ["build", "build-windows"]);
     assert_eq!(needs(block(RELEASE, 2, "gate")), ["verify"]);
     // The gate is the ci workflow, on the tag verify checked, without build caches.
     let gate = block(RELEASE, 2, "gate");
@@ -102,7 +106,7 @@ fn a_release_publishes_only_after_the_gate() {
     assert!(gate.contains("ref: ${{ needs.verify.outputs.tag }}"));
     assert!(gate.contains("no_cache: true"));
     // The binaries and the games are made of that same commit.
-    for job in ["build", "export-games"] {
+    for job in ["build", "build-windows", "export-games"] {
         assert!(
             block(RELEASE, 2, job).contains("ref: ${{ env.RELEASE_TAG }}"),
             "{job} does not check out the tag"
@@ -118,13 +122,91 @@ fn a_release_publishes_only_after_the_gate() {
         );
     }
     // Only publish writes to the repository.
-    for job in ["verify", "gate", "build", "export-games"] {
+    for job in ["verify", "gate", "build", "build-windows", "export-games"] {
         assert!(
             !block(RELEASE, 2, job).contains("contents: write"),
             "{job} may write"
         );
     }
     assert!(publish.contains("contents: write"));
+}
+
+/// The Windows export is made where a linker is (roadmap, M11): a Windows runner, whose
+/// toolchain is x86_64-pc-windows-msvc. Nothing is cross-built any more and no step is
+/// allowed to fail: a release ships the Windows zip of every game or is not published.
+#[test]
+fn the_windows_export_is_made_on_a_windows_runner_and_nothing_is_cross_built() {
+    let job = block(RELEASE, 2, "build-windows");
+    assert!(job.contains("runs-on: windows-latest"), "{job}");
+    // Both programs of the release for the runner's own toolchain, with the window's sound as
+    // on Linux (`build`).
+    let build = "cargo build --locked --release -p gamecraft-cli -p gamecraft --features gamecraft/native-audio";
+    assert!(job.contains(build), "{job}");
+    // Every game of the list as a Windows zip around the window it built, named as the
+    // release names them (docs/releasing.md, The games of a release).
+    assert!(job.contains("cargo xtask export --list"), "{job}");
+    let export =
+        "cargo xtask export --no-build --project \"$project\" --world \"$world\" --target windows";
+    assert!(job.contains(export), "{job}");
+    assert!(job.contains("${game}-${RELEASE_TAG}-windows.zip"), "{job}");
+    // Its zips are one artefact, which export-games takes in before the sums are written, so
+    // SHA256SUMS covers them; export-games needs it, and publish needs export-games.
+    assert!(
+        job.contains("name: gamecraft-${{ env.RELEASE_TAG }}-windows"),
+        "{job}"
+    );
+    assert!(
+        block(RELEASE, 2, "export-games")
+            .contains("name: gamecraft-${{ env.RELEASE_TAG }}-windows"),
+        "export-games does not take the Windows zips"
+    );
+    assert!(
+        !RELEASE.contains("x86_64-pc-windows-gnu") && !RELEASE.contains("mingw"),
+        "a Windows cross-build is back"
+    );
+    assert!(
+        !RELEASE.contains("continue-on-error"),
+        "a step of the release may fail unnoticed"
+    );
+    // ci.yml checks the programs for Windows on every run, so a change that breaks Windows is
+    // seen before a release builds it: checked, not linked, no tests and no pictures. xtask
+    // too, since `build-windows` runs `cargo xtask export` there.
+    let check = block(CI, 2, "check-windows");
+    assert!(check.contains("runs-on: windows-latest"), "{check}");
+    let check_command = "cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p gamecraft -p xtask --features gamecraft/native-audio";
+    assert!(check.contains(check_command), "{check}");
+    assert!(check.contains("ref: ${{ inputs.ref || '' }}"), "{check}");
+    assert!(check.contains("if: inputs.no_cache != true"), "{check}");
+    assert!(!check.contains("contents: write"), "{check}");
+}
+
+/// Every action the release uses is pinned to the commit its version resolves to
+/// (docs/releasing.md): a release is built by the actions the developer read.
+#[test]
+fn every_action_of_the_release_is_pinned_to_a_commit() {
+    let mut used = 0;
+    for line in RELEASE.lines() {
+        let Some(at) = line.find("uses: ") else {
+            continue;
+        };
+        let action = line[at + "uses: ".len()..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        // The workflow of this repository is called by its path, not by a version.
+        if action.starts_with("./") {
+            continue;
+        }
+        let Some((name, pin)) = action.rsplit_once('@') else {
+            panic!("`{action}` is not pinned: {line}");
+        };
+        assert!(
+            pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+            "`{name}` is pinned to `{pin}`, not a commit: {line}"
+        );
+        used += 1;
+    }
+    assert!(used >= 10, "the release uses {used} actions");
 }
 
 #[test]

@@ -637,6 +637,7 @@ fn a_frame_with_a_play_draws_what_a_frame_at_rest_draws() {
                 size: [4.0, 3.0, 4.0],
                 color: [0.7, 0.6, 0.5],
                 solid: true,
+                ..gamecraft_world::Shape::default()
             })],
             ..EntityDraft::default()
         })

@@ -3,7 +3,7 @@
 //! numbers a machine can check: the right hand's `socket_hand_r` on the weapon's
 //! `socket_grip_r`, the left palm on `socket_handguard`, the bore on the aim's pitch, the
 //! weapon clear of the torso at the hip, nothing not finite, the same bits twice. The
-//! pictures are `tests/pose_gear.rs`.
+//! pictures are `tests/weapon_pose.rs` and `tests/weapon_pose_switch.rs`.
 
 #![allow(
     clippy::unwrap_used,

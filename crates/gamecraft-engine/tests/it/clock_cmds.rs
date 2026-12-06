@@ -529,6 +529,51 @@ fn environment_set_takes_a_ground_albedo_and_null_clears_it() {
 }
 
 #[test]
+fn environment_set_takes_a_leaf_fraction_and_null_clears_it() {
+    let mut s = example();
+    assert_eq!(s.document().environment.leaf_fraction, None);
+    let before = s.document().to_json().unwrap();
+    let r = run(&mut s, "environment.set", json!({"leaf_fraction": 0.0}));
+    assert_eq!(s.document().environment.leaf_fraction, Some(0.0));
+    assert_eq!(r["environment"]["leaf_fraction"], json!(0.0));
+    let text = s.document().to_json().unwrap();
+    assert_ne!(text, before);
+    assert!(text.contains("\"leaf_fraction\": 0.0"), "{text}");
+    assert_eq!(
+        World::from_json(&text).unwrap().environment.leaf_fraction,
+        Some(0.0)
+    );
+    // On a running world too.
+    let mut p = playing();
+    run(&mut p, "environment.set", json!({"leaf_fraction": 0.25}));
+    assert_eq!(p.current_world().environment.leaf_fraction, Some(0.25));
+    let r = run(&mut s, "environment.set", json!({"leaf_fraction": null}));
+    assert_eq!(s.document().environment.leaf_fraction, None);
+    assert_eq!(r["environment"]["leaf_fraction"], Value::Null);
+    assert!(!s.document().to_json().unwrap().contains("leaf_fraction"));
+    // Out of range or not a number: refused, naming the parameter, nothing changes.
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"leaf_fraction": 1.5}),
+        &["environment.leaf_fraction", "0 to 1"],
+    );
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"leaf_fraction": -0.5}),
+        &["environment.leaf_fraction"],
+    );
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"leaf_fraction": "winter"}),
+        &["leaf_fraction"],
+    );
+    assert_eq!(s.document().environment.leaf_fraction, None);
+}
+
+#[test]
 fn environment_set_takes_a_turbidity_and_null_clears_it() {
     let mut s = example();
     assert_eq!(s.document().environment.turbidity, None);

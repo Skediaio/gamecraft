@@ -347,6 +347,151 @@ fn raycast_refuses_bad_parameters_naming_them() {
     assert_eq!(r["kind"], json!("terrain"));
 }
 
+/// The dogwood: a shrub of the library 2.5 m wide and tall, its leaves 4 per metre.
+const BUSH: &str = "cornus-alba";
+
+/// Adds a plant of `BUSH` at `x` on the ground, with a density of its own where `density` is
+/// given.
+fn add_bush(s: &mut Session, name: &str, x: f64, density: Option<f64>) -> u64 {
+    let mut plant = json!({"type": "plant", "species": BUSH});
+    if let Some(density) = density {
+        plant["leaf_density_per_m"] = json!(density);
+    }
+    s.run(
+        "entity.add",
+        &json!({"name": name, "position": [x, 0.0, 0.0], "components": [plant]}),
+    )
+    .unwrap()["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// `query.raycast` west to east at the height of the crowns' middle (1.25 m), from `x`, with
+/// `leaves: true` and the rest of the parameters given.
+fn ray_leaves(s: &mut Session, x: f64, extra: Value) -> Value {
+    let mut p = json!({"origin": [x, 1.25, 0.0], "direction": [1.0, 0.0, 0.0], "leaves": true});
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        p[k] = v.clone();
+    }
+    s.run("query.raycast", &p).unwrap()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+/// `query.raycast {leaves: true}` reports the leaves along its way: every crown the ray
+/// passes through up to its hit (or `max_m`), in id order, with where it enters, the length
+/// inside it, the density used and the visibility left after each; and the visibility left at
+/// the end, the number `query.line_of_sight` gives over the same way (`docs/design/ballistics.md`,
+/// *Cover in vegetation*).
+#[test]
+fn raycast_lists_the_leaves_along_its_way() {
+    let mut s = flat();
+    let bush = add_bush(&mut s, "Bush", 0.0, None);
+    let sparse = add_bush(&mut s, "Sparse", 10.0, Some(1.0));
+    // From x = -10, as far as x = 20: both crowns, in id order (here also along the ray).
+    let r = ray_leaves(&mut s, -10.0, json!({"max_m": 30}));
+    assert_eq!(r["hit"], json!(false), "{r}");
+    let leaves = r["leaves"].as_array().unwrap();
+    assert_eq!(leaves.len(), 2, "{r}");
+    assert_eq!(leaves[0]["entity"], json!(bush));
+    assert_eq!(leaves[0]["name"], json!("Bush"));
+    assert_eq!(leaves[0]["species"], json!(BUSH));
+    assert!(near(num(&leaves[0]["enter_m"]), 8.75), "{r}");
+    assert!(near(num(&leaves[0]["length_m"]), 2.5), "{r}");
+    assert_eq!(leaves[0]["leaf_density_per_m"], json!(4.0));
+    assert!(
+        (num(&leaves[0]["visibility"]) - (-10.0f64).pexp()).abs() < 1e-12,
+        "{r}"
+    );
+    assert_eq!(leaves[1]["entity"], json!(sparse));
+    assert!(near(num(&leaves[1]["enter_m"]), 18.75), "{r}");
+    assert!(near(num(&leaves[1]["length_m"]), 2.5), "{r}");
+    assert_eq!(leaves[1]["leaf_density_per_m"], json!(1.0));
+    let both = (-12.5f64).pexp();
+    assert!((num(&leaves[1]["visibility"]) - both).abs() < 1e-12, "{r}");
+    // The visibility left at the end is what query.line_of_sight says over the same way.
+    assert!((num(&r["visibility"]) - both).abs() < 1e-12, "{r}");
+    let los = s
+        .run(
+            "query.line_of_sight",
+            &json!({"from": [-10.0, 1.25, 0.0], "to": [20.0, 1.25, 0.0]}),
+        )
+        .unwrap();
+    assert_eq!(r["visibility"], los["visibility"], "{r} vs {los}");
+    // A shorter way: up to x = -10 + 9: a quarter metre of the first crown.
+    let r = ray_leaves(&mut s, -10.0, json!({"max_m": 9}));
+    let leaves = r["leaves"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1, "{r}");
+    assert!(near(num(&leaves[0]["length_m"]), 0.25), "{r}");
+    assert!(
+        (num(&r["visibility"]) - (-1.0f64).pexp()).abs() < 1e-12,
+        "{r}"
+    );
+    // Nothing on the way: an empty list and a visibility of 1.
+    let r = ray_leaves(&mut s, -10.0, json!({"max_m": 8}));
+    assert_eq!(
+        r,
+        json!({"hit": false, "leaves": [], "visibility": 1.0}),
+        "{r}"
+    );
+    // A hit ends the way: a wall at x = 5, the sparse bush lies beyond it.
+    add_shape(
+        &mut s,
+        "Wall",
+        [5.0, 0.0, 0.0],
+        0.0,
+        json!({"kind": "box", "size": [1, 3, 6]}),
+    );
+    let r = ray_leaves(&mut s, -10.0, json!({}));
+    assert_eq!(r["hit"], json!(true), "{r}");
+    assert_eq!(r["name"], json!("Wall"));
+    let leaves = r["leaves"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1, "{r}");
+    assert_eq!(leaves[0]["entity"], json!(bush));
+    assert!(
+        (num(&r["visibility"]) - (-10.0f64).pexp()).abs() < 1e-12,
+        "{r}"
+    );
+    // Starting inside the first crown: entered at 0, its first metre free.
+    let r = ray_leaves(&mut s, 0.0, json!({"max_m": 5}));
+    let leaves = r["leaves"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1, "{r}");
+    assert!(near(num(&leaves[0]["enter_m"]), 0.0), "{r}");
+    assert!(near(num(&leaves[0]["length_m"]), 0.25), "{r}");
+    assert!(
+        (num(&r["visibility"]) - (-1.0f64).pexp()).abs() < 1e-12,
+        "{r}"
+    );
+    // A crown out of leaf (the world's leaf_fraction 0): a tenth of the density, said with it.
+    ok_env(&mut s);
+    let r = ray_leaves(&mut s, -10.0, json!({"max_m": 12}));
+    let leaves = r["leaves"].as_array().unwrap();
+    assert_eq!(leaves[0]["leaf_density_per_m"], json!(0.4), "{r}");
+    assert!(
+        (num(&leaves[0]["visibility"]) - (-1.0f64).pexp()).abs() < 1e-12,
+        "{r}"
+    );
+    // Without the flag, the answer is what it was: no leaves, no visibility.
+    let r = ray(&mut s, [-10.0, 1.25, 0.0], [1.0, 0.0, 0.0]);
+    assert!(
+        r.get("leaves").is_none() && r.get("visibility").is_none(),
+        "{r}"
+    );
+    // The flag is a boolean.
+    for bad in [json!("yes"), json!(1), json!([true])] {
+        let mut p = json!({"origin": [-10.0, 1.25, 0.0], "direction": [1.0, 0.0, 0.0]});
+        p["leaves"] = bad;
+        refuse(&mut s, "query.raycast", p, &["`leaves`"]);
+    }
+}
+
+fn ok_env(s: &mut Session) {
+    s.run("environment.set", &json!({"leaf_fraction": 0.0}))
+        .unwrap();
+}
+
 // ---------------------------------------------------------------------------------------------
 // query.line_of_sight
 
@@ -842,6 +987,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
     assert_eq!(field(0, "solid")["default"], json!(true));
     assert_eq!(field(0, "kind")["default"], json!(null));
     assert_eq!(field(1, "growth")["default"], json!(1.0));
+    assert_eq!(field(1, "leaf_density_per_m")["default"], json!(null));
+    assert_eq!(field(1, "leaf_density_per_m")["unit"], json!("1/m"));
     assert_eq!(field(1, "seed")["default"], json!(0));
     assert_eq!(field(2, "height_m")["default"], json!(1.8));
     assert_eq!(field(2, "height_m")["unit"], json!("m"));

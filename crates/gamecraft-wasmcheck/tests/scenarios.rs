@@ -81,6 +81,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "steer-offmesh",
             "loot-and-load",
             "physics-600-ticks",
+            "physics-pile",
             "scatter-slope",
             "zeroed-shot",
             "penetration-burst",
@@ -111,11 +112,22 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "treat-wounds",
             "ai-teams",
             "ai-vegetation",
+            "leaves-and-season",
             "revive-downed",
             "behaviour-graph",
+            "prism-footprint",
             "save-resume",
         ]
     );
+}
+
+/// The prism scenario (`prism-footprint`) hashes every second for ten seconds, then where
+/// its four walkers stopped and its three rays hit, each checked against the outlines.
+#[test]
+fn the_prism_scenario_hashes_each_second_the_stops_and_the_rays() {
+    let mut expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    expected.extend(["where they stopped".to_owned(), "the rays".to_owned()]);
+    assert_eq!(labels(&outcome("prism-footprint")), expected);
 }
 
 /// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance
@@ -179,6 +191,46 @@ fn the_ai_vegetation_scenario_hashes_each_thirty_ticks_the_patrol_the_cover_and_
         "the tick blue reacted to the exposed guard".to_owned(),
     ]);
     assert_eq!(labels(&outcome("ai-vegetation")), expected);
+}
+
+/// The leaves and the season (`leaves-and-season`): the answers of a line of sight and of a ray
+/// through a bush of its species' density, one of its own and an evergreen yew, in leaf, bare
+/// and at half; then every 30 ticks of eight seconds in which the leaves fall after four, the
+/// guard's state at tick 120 (guard) and at tick 180 (engage), its state and its sight at the
+/// end.
+#[test]
+fn the_leaves_and_season_scenario_hashes_the_answers_the_ticks_and_the_guard() {
+    let o = outcome("leaves-and-season");
+    let mut expected: Vec<String> = ["in leaf", "bare", "half"]
+        .iter()
+        .flat_map(|season| {
+            [
+                format!("{season}: through the dogwoods"),
+                format!("{season}: through the yew"),
+                format!("{season}: the ray's leaves"),
+            ]
+        })
+        .collect();
+    expected.extend((0..=4).map(|i| format!("tick {}", i * 30)));
+    expected.push("guard at tick 120".to_owned());
+    expected.extend((5..=6).map(|i| format!("tick {}", i * 30)));
+    expected.push("guard at tick 180".to_owned());
+    expected.extend((7..=16).map(|i| format!("tick {}", i * 30)));
+    expected.extend([
+        "guard at tick 480".to_owned(),
+        "the guard's sight at tick 480".to_owned(),
+    ]);
+    assert_eq!(labels(&o), expected, "{o:?}");
+    // In leaf the character in the bush is hidden; once the leaves are gone the guard engages.
+    let at = |label: &str| {
+        o.hashes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_default()
+    };
+    assert_eq!(at("guard at tick 120"), "guard", "{o:?}");
+    assert_eq!(at("guard at tick 180"), "engage", "{o:?}");
 }
 
 /// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what
@@ -657,6 +709,45 @@ fn the_physics_scene_hashes_are_pinned() {
     let o = outcome("physics-600-ticks");
     let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(got, PHYSICS_HASHES, "golden hash changed");
+}
+
+/// The native hashes of the pile of the budget (`physics-pile`: 1,000 rigid bodies through the
+/// simulation on flat ground, five seconds, every second a checkpoint), pinned on 2026-12-04
+/// with Rapier 0.36.1. Each label after the first carries the work of its tick, so the targets
+/// compare the counts too. They move when the Rapier version moves, or when the physics of a
+/// body changes on purpose (`docs/decisions.md`): re-pin them then, natively and in CI's
+/// `wasm-hash` job.
+const PILE_HASHES: [&str; 6] = [
+    "c4a6b87a1a561ea4",
+    "1c024f392928b890",
+    "7d7c9a833fe5c14f",
+    "c02bc80eaab6a7a2",
+    "05ce415386aade74",
+    "723980cd87ad63b3",
+];
+
+#[test]
+fn the_pile_scenario_hashes_are_pinned_and_the_pile_slept_within_five_seconds() {
+    let o = outcome("physics-pile");
+    assert_eq!(o.hashes.len(), 6, "{o:?}");
+    assert_eq!(o.hashes[0].0, "tick 0");
+    // After its first second every box is still awake: nothing sleeps before half a second
+    // under what it moved.
+    assert!(
+        o.hashes[1].0.starts_with("tick 60: 1000 awake, 0 asleep, "),
+        "{:?}",
+        o.hashes[1].0
+    );
+    // By the fifth the pile has landed, settled and gone to sleep.
+    assert!(
+        o.hashes[5]
+            .0
+            .starts_with("tick 300: 0 awake, 1000 asleep, "),
+        "{:?}",
+        o.hashes[5].0
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, PILE_HASHES, "golden hash changed: {o:?}");
 }
 
 #[test]

@@ -5,7 +5,10 @@
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Orientation, Portable, deg_to_rad};
-use gamecraft_world::{Entity, EntityId, ModelBox, ShapeKind, World};
+use gamecraft_world::{
+    Entity, EntityId, ModelBox, ShapeKind, World,
+    prism::{contains, nearest_edge},
+};
 
 use crate::STEP_HEIGHT_M;
 
@@ -20,6 +23,19 @@ const CEILING_TOLERANCE_M: f64 = 0.01;
 /// its circle overlaps that top ([`Solid::is_ledge`]). The simulation puts feet on a top
 /// exactly, so this only tells a top from any other height.
 const ON_THE_TOP_M: f64 = 1e-9;
+
+/// How far apart, metres, the samples lie that find where a line enters a prism grown by a
+/// circle ([`Prism::along`]); halved while the circle is smaller than twice this. A prism's
+/// walls are at least a step apart once grown by a character's circle.
+const ALONG_STEP_M: f64 = 0.1;
+
+/// How many times the stretch between a sample outside a prism and one inside it is halved
+/// to place the entry ([`Prism::along`]).
+const ALONG_BISECTIONS: u32 = 24;
+
+/// How many times a circle is pushed off a prism's walls in one go: a corner takes two, a
+/// notch between three walls three.
+const PRISM_PUSH_PASSES: usize = 8;
 
 /// The horizontal outline of a solid, in its own frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +54,23 @@ enum Footprint {
     /// A box tipped by a pitch or a roll: where it is drawn is where it is solid, by its
     /// corners.
     Tilted(Box<Tilted>),
+    /// A prism standing upright: solid between its outline and its holes, from its bottom to
+    /// its top, met as a box is met.
+    Prism(Box<Prism>),
+}
+
+/// A prism in the world ([`gamecraft_world::ShapeKind::Prism`]): its rings as world x and z,
+/// the outline counter-clockwise as the algebra counts it and each hole clockwise, and what
+/// follows from them for the queries. The last footprint: the ones before keep their number,
+/// as a state hash writes it.
+#[derive(Clone, Debug, PartialEq)]
+struct Prism {
+    /// The rings: the outline, then each hole.
+    rings: Vec<Vec<[f64; 2]>>,
+    /// The smallest box around the rings, world x and z: `(min, max)`.
+    bounds: ([f64; 2], [f64; 2]),
+    /// How far the farthest point of the rings lies from the centre of the footprint.
+    reach: f64,
 }
 
 /// A tipped box in the world: its eight corners, and the outline they leave on the ground
@@ -297,6 +330,31 @@ impl Solid {
         let round = s.middle() * shape.size[0];
         let [px, py, pz] = entity.position;
         let orientation = entity.orientation();
+        if shape.kind == ShapeKind::Prism {
+            // The document refuses a prism that is tilted: its walls are met as vertical
+            // planes over its outline, scaled along the entity's own axes and turned by its
+            // yaw. It reads no size: the height is its own, by the y scale.
+            let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
+            let rings = shape
+                .prism_rings(s)
+                .iter()
+                .map(|ring| {
+                    ring.iter()
+                        .map(|&[lx, lz]| {
+                            let (wx, wz) = Self::to_world(sin, cos, lx, lz);
+                            [px + wx, pz + wz]
+                        })
+                        .collect()
+                })
+                .collect();
+            let solid = Solid {
+                centre: [px, pz],
+                bottom: py,
+                top: py + shape.height_m.unwrap_or(0.0) * s.y,
+                footprint: Footprint::Prism(Box::new(Prism::new(rings, [px, pz]))),
+            };
+            return solid.finite().then_some(solid);
+        }
         if !orientation.is_upright() {
             return Solid::tipped(entity, orientation, shape.kind, [sx, sy, sz], round);
         }
@@ -325,6 +383,8 @@ impl Solid {
                 },
                 round,
             ),
+            // Met above, by its rings.
+            ShapeKind::Prism => return None,
         };
         let solid = Solid {
             centre: [px, pz],
@@ -465,6 +525,8 @@ impl Solid {
             }
             Footprint::Circle { radius } => dx * dx + dz * dz <= radius * radius,
             Footprint::Ball { .. } => false,
+            // Solid between the outline and its holes.
+            Footprint::Prism(prism) => prism.contains([x, z]),
             // What stands on a tipped box is its surface right there, not its highest point.
             Footprint::Tilted(tipped) => {
                 return tipped.column([x, z]).map(|(_, top)| top);
@@ -494,6 +556,7 @@ impl Solid {
                     (dx * dx + dz * dz).sqrt()
                 })
                 .fold(0.0, f64::max),
+            Footprint::Prism(prism) => prism.reach,
         };
         if reach.is_finite() {
             reach.max(0.0)
@@ -553,7 +616,10 @@ impl Solid {
     pub(crate) fn span(&self) -> Option<(f64, f64)> {
         matches!(
             self.footprint,
-            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. }
+            Footprint::Rect { .. }
+                | Footprint::Circle { .. }
+                | Footprint::Ball { .. }
+                | Footprint::Prism { .. }
         )
         .then_some((self.bottom, self.top))
     }
@@ -568,7 +634,7 @@ impl Solid {
     pub(crate) fn standable(&self) -> bool {
         matches!(
             self.footprint,
-            Footprint::Rect { .. } | Footprint::Circle { .. }
+            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Prism { .. }
         )
     }
 
@@ -603,9 +669,10 @@ impl Solid {
                 let touching = tipped.nearest(p).0;
                 tipped.column(p).or_else(|| tipped.column(touching))
             }
-            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. } => {
-                Some((self.bottom, self.top))
-            }
+            Footprint::Rect { .. }
+            | Footprint::Circle { .. }
+            | Footprint::Ball { .. }
+            | Footprint::Prism { .. } => Some((self.bottom, self.top)),
         }
     }
 
@@ -650,6 +717,7 @@ impl Solid {
             Footprint::Circle { radius } | Footprint::Ball { radius } => {
                 ([cx - radius, cz - radius], [cx + radius, cz + radius])
             }
+            Footprint::Prism(prism) => prism.bounds,
             Footprint::Tilted(tipped) => tipped
                 .hull
                 .iter()
@@ -698,6 +766,7 @@ impl Solid {
     fn footprint_push(&self, p: [f64; 2], radius: f64, feet: f64, head: f64) -> Option<[f64; 2]> {
         let out = match &self.footprint {
             Footprint::Tilted(tipped) => tipped.push_out_of(p, radius)?,
+            Footprint::Prism(prism) => prism.push_out_of(p, radius)?,
             upright => {
                 let [cx, cz] = self.centre;
                 let [px, pz] = p;
@@ -723,7 +792,7 @@ impl Solid {
                         let (wx, wz) = push_from_circle(dx, dz, section + radius)?;
                         [cx + wx, cz + wz]
                     }
-                    Footprint::Tilted(_) => return None,
+                    Footprint::Tilted(_) | Footprint::Prism(_) => return None,
                 }
             }
         };
@@ -755,6 +824,7 @@ impl Solid {
             }
             // A tipped box is met as a push would meet it: by its outline on the ground.
             Footprint::Tilted(tipped) => return tipped.push_out_of(p, radius).is_some(),
+            Footprint::Prism(prism) => return prism.meets(p, radius),
         };
         dist.is_finite() && dist <= reach
     }
@@ -763,8 +833,13 @@ impl Solid {
     /// enters and leaves this solid's footprint grown by `radius` (a circle of that radius
     /// slid along the line): the distances from `from`, negative when it starts inside. The
     /// entry is at most the exit, and the exit is ahead (`from` is not past it all). `None`
-    /// for a tipped box or a ball, a line that misses, or one that starts past it.
+    /// for a tipped box or a ball, a line that misses, or one that starts past it. A prism by
+    /// samples along the line within the box around it, the entry and the exit placed by
+    /// halving the stretch between the last sample outside and the first inside.
     pub(crate) fn along(&self, from: [f64; 2], dir: [f64; 2], radius: f64) -> Option<(f64, f64)> {
+        if let Footprint::Prism(prism) = &self.footprint {
+            return prism.along(from, dir, radius);
+        }
         let [cx, cz] = self.centre;
         let (ox, oz) = (from[0] - cx, from[1] - cz);
         let (near, far) = match &self.footprint {
@@ -802,7 +877,7 @@ impl Solid {
                 let root = disc.sqrt();
                 ((-b - root) / 2.0, (-b + root) / 2.0)
             }
-            Footprint::Ball { .. } | Footprint::Tilted(_) => return None,
+            Footprint::Ball { .. } | Footprint::Tilted(_) | Footprint::Prism(_) => return None,
         };
         let hit = near.is_finite() && far.is_finite() && near <= far && far > 0.0;
         hit.then_some((near, far))
@@ -828,7 +903,10 @@ impl Solid {
                     .column(over)
                     .is_some_and(|(low, high)| spans(low, high))
             }
-            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. } => {
+            Footprint::Rect { .. }
+            | Footprint::Circle { .. }
+            | Footprint::Ball { .. }
+            | Footprint::Prism { .. } => {
                 spans(self.bottom, self.top) && self.meets_circle(eye, radius)
             }
         }
@@ -843,7 +921,10 @@ impl Solid {
         self.bottom.is_finite()
             && matches!(
                 self.footprint,
-                Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. }
+                Footprint::Rect { .. }
+                    | Footprint::Circle { .. }
+                    | Footprint::Ball { .. }
+                    | Footprint::Prism { .. }
             )
             && self.bottom >= head_y
             && self.meets_circle(p, radius)
@@ -1064,6 +1145,179 @@ impl Tilted {
         };
         let out = [q[0] + nx * radius, q[1] + nz * radius];
         out.iter().all(|v| v.is_finite()).then_some(out)
+    }
+}
+
+impl Prism {
+    /// The prism of world `rings` whose footprint is centred on `centre` (the entity's
+    /// position): its box around them and its reach.
+    fn new(rings: Vec<Vec<[f64; 2]>>, centre: [f64; 2]) -> Prism {
+        let mut bounds: Option<([f64; 2], [f64; 2])> = None;
+        let mut reach = 0.0f64;
+        for p in rings.iter().flatten() {
+            if !p.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            bounds = Some(match bounds {
+                Some((lo, hi)) => (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                ),
+                None => (*p, *p),
+            });
+            let (dx, dz) = (p[0] - centre[0], p[1] - centre[1]);
+            reach = reach.max((dx * dx + dz * dz).sqrt());
+        }
+        Prism {
+            rings,
+            bounds: bounds.unwrap_or((centre, centre)),
+            reach,
+        }
+    }
+
+    /// Whether world `p` lies in the solid: within the outline and outside every hole.
+    fn contains(&self, p: [f64; 2]) -> bool {
+        contains(&self.rings, p)
+    }
+
+    /// Whether the circle of `radius` at `p` comes within the footprint: its centre in the
+    /// solid, or within the radius of a wall. The box around the rings, grown by the radius,
+    /// ends most questions at once.
+    fn meets(&self, p: [f64; 2], radius: f64) -> bool {
+        let (lo, hi) = self.bounds;
+        if p.iter().any(|v| !v.is_finite())
+            || p[0] < lo[0] - radius
+            || p[0] > hi[0] + radius
+            || p[1] < lo[1] - radius
+            || p[1] > hi[1] + radius
+        {
+            return false;
+        }
+        self.contains(p)
+            || nearest_edge(&self.rings, p).is_some_and(|(_, d2, _)| d2 <= radius * radius)
+    }
+
+    /// Where a character's circle of `radius` centred at `p` must go to leave the prism:
+    /// from outside, away from the nearest point of a wall up to the radius; from inside, to
+    /// that point and on by the radius (into a courtyard when the nearest wall is a hole's).
+    /// A corner takes a push a wall: off one, the circle still overlaps the other, so the
+    /// push is taken again, at most [`PRISM_PUSH_PASSES`] times. `None` when the circle is
+    /// clear of it.
+    fn push_out_of(&self, p: [f64; 2], radius: f64) -> Option<[f64; 2]> {
+        let mut at = p;
+        let mut pushed = false;
+        for _ in 0..PRISM_PUSH_PASSES {
+            let Some(next) = self.push_once(at, radius) else {
+                break;
+            };
+            if next == at {
+                break;
+            }
+            at = next;
+            pushed = true;
+        }
+        pushed.then_some(at)
+    }
+
+    /// One push of the circle at `p`, off the nearest wall ([`Prism::push_out_of`]).
+    fn push_once(&self, p: [f64; 2], radius: f64) -> Option<[f64; 2]> {
+        let inside = self.contains(p);
+        let (q, _, outward) = nearest_edge(&self.rings, p)?;
+        let (dx, dz) = (p[0] - q[0], p[1] - q[1]);
+        let d = (dx * dx + dz * dz).sqrt();
+        if !inside && (d.is_nan() || d >= radius) {
+            return None;
+        }
+        // From outside, away from the nearest point; from inside, towards it and on; on a
+        // wall itself, straight out of it.
+        let [nx, nz] = if d < MIN_PUSH_DISTANCE_M {
+            outward
+        } else {
+            let k = if inside { -1.0 / d } else { 1.0 / d };
+            [dx * k, dz * k]
+        };
+        let out = [q[0] + nx * radius, q[1] + nz * radius];
+        out.iter().all(|v| v.is_finite()).then_some(out)
+    }
+
+    /// [`Solid::along`] for the prism: the stretch of the line within the box around the
+    /// rings grown by `radius` is walked in steps of at most [`ALONG_STEP_M`], the radius
+    /// over two, whatever is smaller; the entry and the exit are placed where the circle
+    /// first meets a wall and last does, each halved down [`ALONG_BISECTIONS`] times. A
+    /// stretch that begins behind `from` has its entry found backwards from there.
+    fn along(&self, from: [f64; 2], dir: [f64; 2], radius: f64) -> Option<(f64, f64)> {
+        let ([lox, loz], [hix, hiz]) = self.bounds;
+        let mut near = f64::NEG_INFINITY;
+        let mut far = f64::INFINITY;
+        for (o, d, low, high) in [
+            (from[0], dir[0], lox - radius, hix + radius),
+            (from[1], dir[1], loz - radius, hiz + radius),
+        ] {
+            if d.abs() <= 1e-12 {
+                // Along this axis the line stays within the strip or misses for good.
+                if !(low <= o && o <= high) {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((low - o) / d, (high - o) / d);
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        }
+        // A line without a direction, a miss, or one that starts past it all.
+        if !(near.is_finite() && far.is_finite() && near <= far) || far <= 0.0 {
+            return None;
+        }
+        let at = |s: f64| [from[0] + dir[0] * s, from[1] + dir[1] * s];
+        let meets = |s: f64| self.meets(at(s), radius);
+        let step = ALONG_STEP_M.min(radius / 2.0).max(1e-3);
+        let place = |mut outside: f64, mut inside: f64| {
+            for _ in 0..ALONG_BISECTIONS {
+                let middle = outside + (inside - outside) / 2.0;
+                if meets(middle) {
+                    inside = middle;
+                } else {
+                    outside = middle;
+                }
+            }
+            inside
+        };
+        // The entry: from the start of the stretch forwards, or backwards when `from` is in.
+        let mut entry = near.max(0.0);
+        if meets(entry) {
+            if entry > near {
+                let mut s = entry;
+                while s - step > near && meets(s - step) {
+                    s -= step;
+                }
+                entry = if s - step <= near {
+                    near
+                } else {
+                    place(s - step, s)
+                };
+            }
+        } else {
+            let mut s = entry;
+            while s + step < far && !meets(s + step) {
+                s += step;
+            }
+            // A graze shorter than a step may be stepped over; what lasts to the end is found.
+            if s + step >= far {
+                return meets(far).then(|| (place(s, far), far));
+            }
+            entry = place(s, s + step);
+        }
+        // The exit: from the entry forwards to the last sample that meets.
+        let mut s = entry.max(0.0);
+        while s + step < far && meets(s + step) {
+            s += step;
+        }
+        let exit = if s + step >= far {
+            if meets(far) { far } else { place(far, s) }
+        } else {
+            place(s + step, s)
+        };
+        Some((entry, exit))
     }
 }
 
@@ -1405,6 +1659,125 @@ mod tests {
             roll_deg: 0.0,
         })
         .unwrap()
+    }
+
+    /// The solid of an L-shaped prism 3 m high standing on the origin: its long arm along x
+    /// from z = 0 to 2, its short one along z from x = 0 to 2, its missing quadrant at
+    /// x > 2 and z > 2; `yaw` turns it about its `at`.
+    fn ell_solid(at: [f64; 3], yaw: f64) -> Solid {
+        let mut world = gamecraft_world::World::new("prism", 7);
+        let id = world
+            .add_entity(gamecraft_world::EntityDraft {
+                name: "ell".to_owned(),
+                position: at,
+                rotation_y_deg: yaw,
+                components: vec![gamecraft_world::Component::Shape(gamecraft_world::Shape {
+                    kind: gamecraft_world::ShapeKind::Prism,
+                    solid: true,
+                    height_m: Some(3.0),
+                    outline: vec![
+                        [0.0, 0.0],
+                        [4.0, 0.0],
+                        [4.0, 2.0],
+                        [2.0, 2.0],
+                        [2.0, 4.0],
+                        [0.0, 4.0],
+                    ],
+                    ..gamecraft_world::Shape::default()
+                })],
+                ..gamecraft_world::EntityDraft::default()
+            })
+            .expect("a prism the document takes");
+        Solid::from_entity(world.entity(id).expect("added")).expect("a solid prism")
+    }
+
+    #[test]
+    fn a_prism_is_met_by_its_rings_not_by_the_box_around_them() {
+        let ell = ell_solid([0.0; 3], 0.0);
+        assert_eq!(ell.span(), Some((0.0, 3.0)));
+        assert!(ell.standable());
+        assert!(ell.meets_circle([1.0, 1.0], 0.3), "in the long arm");
+        // The missing quadrant of the box around the prism meets nothing.
+        assert!(!ell.meets_circle([3.5, 3.5], 0.3), "{ell:?}");
+        assert!(
+            ell.meets_circle([3.0, 2.1], 0.3),
+            "within the radius of a wall"
+        );
+        assert!(!ell.meets_circle([3.0, 2.4], 0.3));
+        assert!(!ell.meets_circle([f64::NAN, 1.0], 0.3));
+        // The roof is where the rings are, the ground is not.
+        assert_eq!(ell.support_top(1.0, 1.0), Some(3.0));
+        assert_eq!(ell.support_top(3.5, 3.5), None);
+        assert_eq!(ell.support_top(1.0, 3.5), Some(3.0), "the short arm");
+    }
+
+    #[test]
+    fn a_circle_is_pushed_out_of_a_prism_to_its_walls_and_its_inner_corner() {
+        let ell = ell_solid([0.0; 3], 0.0);
+        // Into the long arm's south wall: out to the radius.
+        assert_eq!(ell.push([3.0, 0.1], 0.3, 0.0, 1.7), Some([3.0, -0.3]));
+        // Into the wall of the missing quadrant.
+        assert_eq!(ell.push([3.0, 2.1], 0.3, 0.0, 1.7), Some([3.0, 2.3]));
+        // Round the inner corner: off both walls about the corner.
+        let [x, z] = ell.push([2.1, 2.1], 0.3, 0.0, 1.7).expect("pushed");
+        assert!((x - 2.3).abs() < 1e-9 && (z - 2.3).abs() < 1e-9, "{x} {z}");
+        // From inside: out through the nearest wall.
+        assert_eq!(ell.push([1.0, 0.2], 0.3, 0.0, 1.7), Some([1.0, -0.3]));
+        assert_eq!(ell.push([1.0, 3.8], 0.3, 0.0, 1.7), Some([1.0, 4.3]));
+        // A low prism is a step, not a wall; clear of it, nothing.
+        let mut low = ell_solid([0.0; 3], 0.0);
+        low.top = 0.2;
+        assert_eq!(low.push([2.0, 1.9], 0.3, 0.0, 1.7), None);
+        assert_eq!(ell.push([3.5, 3.5], 0.3, 0.0, 1.7), None);
+        // Turned by a quarter: the long arm now lies along z, west of `at`.
+        let turned = ell_solid([10.0, 0.0, -5.0], 90.0);
+        assert!(turned.meets_circle([11.0, -7.0], 0.0), "the long arm");
+        assert!(
+            !turned.meets_circle([13.0, -8.0], 0.0),
+            "the missing quadrant"
+        );
+        assert!(turned.meets_circle([13.0, -6.0], 0.0), "the short arm");
+        assert_eq!(turned.push([11.0, -5.1], 0.3, 0.0, 1.7), Some([11.0, -4.7]));
+    }
+
+    #[test]
+    fn a_line_along_a_prism_is_met_where_its_rings_are() {
+        let ell = ell_solid([0.0; 3], 0.0);
+        // East along z = 1 from x = -5: in at x = -0.3, out at x = 4.3 (the radius counted).
+        let (near, far) = ell
+            .along([-5.0, 1.0], [1.0, 0.0], 0.3)
+            .expect("through the long arm");
+        assert!(
+            (near - 4.7).abs() < 1e-6 && (far - 9.3).abs() < 1e-6,
+            "{near} {far}"
+        );
+        // Along z = 3: the long arm is not there; the short one ends at x = 2.
+        let (near, far) = ell
+            .along([-5.0, 3.0], [1.0, 0.0], 0.3)
+            .expect("through the short arm");
+        assert!(
+            (near - 4.7).abs() < 1e-6 && (far - 7.3).abs() < 1e-6,
+            "{near} {far}"
+        );
+        // South over the missing quadrant, on into the long arm: in at z = 2, out at z = 0.
+        let (near, far) = ell
+            .along([3.5, 10.0], [0.0, -1.0], 0.0)
+            .expect("over the missing quadrant into the arm");
+        assert!(
+            (near - 8.0).abs() < 1e-5 && (far - 10.0).abs() < 1e-5,
+            "{near} {far}"
+        );
+        // East through the missing quadrant: nothing.
+        assert_eq!(ell.along([3.0, 3.5], [1.0, 0.0], 0.0), None);
+        // From inside, negative to the wall it leaves through.
+        // The entry 3.3 m behind, the exit 1.3 m ahead.
+        let (near, far) = ell
+            .along([1.0, 1.0], [-1.0, 0.0], 0.3)
+            .expect("from inside");
+        assert!(
+            (near - (-3.3)).abs() < 1e-5 && (far - 1.3).abs() < 1e-5,
+            "{near} {far}"
+        );
     }
 
     #[test]

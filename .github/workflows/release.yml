@@ -1,24 +1,30 @@
 name: release
 
-# A pushed tag `v*` is a release (docs/releasing.md), in five jobs:
+# A pushed tag `v*` is a release (docs/releasing.md), in six jobs:
 #   verify  `cargo xtask release-check`: the tag is `v` and the manifest's version (or a
 #           pre-release of it), it is annotated, a release is on main; it writes the notes.
-#   gate    the gate of ci.yml (check, gpu-tests shards, wasm-hash, deny), on the tagged commit
-#           and without build caches; the job is done when all of those passed.
+#   gate    the gate of ci.yml (check, check-windows, gpu-tests shards, wasm-hash, deny), on the
+#           tagged commit and without build caches; the job is done when all of those passed.
 #   build   gamecraft-cli and the gamecraft window for Linux x86_64, their AppImage, and
 #           SHA256SUMS over all of them. It runs beside the gate, not after it: it needs the
 #           verified tag only. Nothing it makes leaves the workflow before the gate passed.
+#   build-windows
+#           gamecraft-cli and the gamecraft window for Windows (the runner's own toolchain,
+#           x86_64-pc-windows-msvc, with its linker), and every game of examples/exports.json
+#           as a Windows zip around the window it built. Beside the gate too, for the same
+#           reason.
 #   export-games
 #           every game of examples/exports.json around the binaries `build` made: a web zip
-#           and a Linux AppImage, a Windows zip when the cross-build works, and SHA256SUMS
-#           written again over all of it.
+#           and a Linux AppImage, the Windows zips of build-windows taken in, and SHA256SUMS
+#           written over all of it.
 #   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It needs
-#           the gate, the binaries and the games, so it runs only when the gate passed and
-#           everything before it was made: a tag never yields half a release, and a failed gate
-#           publishes nothing although the binaries were built.
+#           the gate, the binaries of both systems and the games, so it runs only when the gate
+#           passed and everything before it was made: a tag never yields half a release, and a
+#           failed gate publishes nothing although the binaries were built.
 #
-# The graph: verify -> gate; verify -> build -> export-games; gate, build and export-games ->
-# publish. The gate and the two jobs after build run at the same time.
+# The graph: verify -> gate; verify -> build; verify -> build-windows; build and build-windows
+# -> export-games; gate and export-games -> publish. The gate and the two builds run at the
+# same time.
 # A dispatch does the same on a pushed tag and, with the default `dry_run`, stops before
 # publishing: the binaries, the AppImage, the games and the notes are workflow artefacts then.
 on:
@@ -130,8 +136,62 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-windows:
+    # Beside the gate, like `build`: this job needs the verified tag only; export-games needs
+    # its zips and publish needs export-games.
+    needs: [verify]
+    runs-on: windows-latest
+    defaults:
+      # The steps are shell, with the loops of export-games: bash (the runner's image has
+      # Git Bash).
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # No build cache here either. The runner's toolchain is x86_64-pc-windows-msvc, with the
+      # linker of Visual Studio's build tools and rc.exe of the Windows SDK (the build script
+      # of a dependency runs it): a Windows build where a linker is (docs/roadmap.md, M11).
+      # With the window's sound, as `build` has it.
+      - name: Build
+        run: cargo build --locked --release -p gamecraft-cli -p gamecraft --features gamecraft/native-audio
+      - name: The games of the release
+        # The list (examples/exports.json), each opened and checked with the engine of this
+        # build, as export-games checks it on Linux. The lines are the id, the project, the
+        # world and the targets, tabs between.
+        run: |
+          cargo xtask export --list > games.tsv
+          cat games.tsv
+      - name: The exports for Windows
+        # Every game of the list that has the windows target, as a zip around the window built
+        # above, named `<game>-<tag>-windows` (docs/releasing.md, The games of a release). The
+        # window is read where the build put it and checked as a 64-bit Windows program; a
+        # game whose `targets` do not list windows has no zip.
+        run: |
+          mkdir -p dist exports
+          while IFS=$'\t' read -r game project world targets; do
+            case ",$targets," in
+              *,windows,*) ;;
+              *) continue ;;
+            esac
+            cargo xtask export --no-build --project "$project" --world "$world" --target windows --out "exports/${game}-windows" < /dev/null
+            mv "exports/${game}-windows/"*.zip "dist/${game}-${RELEASE_TAG}-windows.zip"
+          done < games.tsv
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}-windows
+          path: dist/*
+          if-no-files-found: error
+
   export-games:
-    needs: build
+    # The binaries of `build` and the Windows zips of `build-windows`: the sums are written
+    # over both, so it waits for both.
+    needs: [build, build-windows]
     runs-on: ubuntu-latest
     env:
       # The CLI must be the version of the `wasm-bindgen` crate the workspace pins (ci.yml,
@@ -145,11 +205,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-          # The window for the Web, and for Windows (cross-built).
-          targets: wasm32-unknown-unknown,x86_64-pc-windows-gnu
+          # The window for the Web. Windows is built on a Windows runner (build-windows).
+          targets: wasm32-unknown-unknown
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: gamecraft-${{ env.RELEASE_TAG }}
+          path: dist
+      # The Windows zips, into the same folder: the sums below cover them, and the one
+      # artefact publish downloads holds them.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}-windows
           path: dist
       - name: The binaries, where an export finds them
         # A game's AppImage holds the window and the CLI of this release, built once in `build`
@@ -197,24 +263,8 @@ jobs:
               esac
             done
           done < games.tsv
-      - name: The exports for Windows
-        # Cross-built with mingw-w64, the linker of x86_64-pc-windows-gnu. A runner without it,
-        # or a build that fails, leaves the release without the Windows zips that were not
-        # made: the step is allowed to fail, and a zip is attached only when it was built.
-        continue-on-error: true
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
-          cargo build --locked --release --target x86_64-pc-windows-gnu -p gamecraft
-          mkdir -p exports
-          while IFS=$'\t' read -r game project world targets; do
-            case ",$targets," in
-              *,windows,*) ;;
-              *) continue ;;
-            esac
-            cargo xtask export --no-build --project "$project" --world "$world" --target windows --out "exports/${game}-windows" < /dev/null
-            mv "exports/${game}-windows/"*.zip "dist/${game}-${RELEASE_TAG}-windows.zip"
-          done < games.tsv
       - name: Checksums
+        # Over everything in dist: the binaries, the AppImage, the games of the three targets.
         run: |
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -224,7 +274,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [gate, build, export-games]
+    needs: [gate, build, build-windows, export-games]
     # A pushed tag publishes. A dispatch publishes only with dry_run false.
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     permissions:
@@ -232,7 +282,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Everything the release publishes, in one artefact: the binaries, the AppImage, the
-      # games and the sums over all of them (made by export-games).
+      # games for web, linux and windows, and the sums over all of them (made by export-games,
+      # over what build and build-windows made too).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: gamecraft-${{ env.RELEASE_TAG }}-release

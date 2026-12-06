@@ -91,10 +91,19 @@ fn hide_and_seek(guard_x: f64) -> (Session, u64, u64) {
 /// 2.5 m wide and tall, its centre 1.25 m up, 4 per metre) to a character 0.5 m inside its
 /// edge at x = 0.75: the closed form.
 fn left_at(y: f64) -> f64 {
+    left_at_density(y, 4.0)
+}
+
+/// [`left_at`] for leaves of `density` per metre: the plant's own, or its species' thinned by
+/// the season.
+fn left_at_density(y: f64, density: f64) -> f64 {
     let across = ((y - 1.25) / 1.25) * ((y - 1.25) / 1.25);
     let edge = 1.25 * (1.0 - across).sqrt();
-    (-(4.0 * (edge - 0.75))).pexp()
+    (-(density * (edge - 0.75))).pexp()
 }
+
+/// The yew: an evergreen conifer of the library, 10 m tall and 8 m wide.
+const YEW: &str = "taxus-baccata";
 
 /// The characters `gm.sight` lists, as the array it answers.
 fn seen(s: &mut Session, from: &str) -> Vec<Value> {
@@ -237,6 +246,121 @@ fn sight_says_how_visible_a_character_is_and_hides_it_in_a_bush() {
     let (_, visibility) = the_seen(&mut s, "Guard").unwrap();
     assert!(visibility == left, "{visibility} vs {left}");
     let (mut s, _, _) = hide_and_seek(80.0);
+    assert!(seen(&mut s, "Guard").is_empty());
+}
+
+/// A plant with a density of its own, and a crown out of leaf (`docs/design/ballistics.md`,
+/// *Cover in vegetation*): `query.line_of_sight` gives the closed form with the plant's
+/// density; the world's `leaf_fraction` thins what drops its leaves to a tenth and leaves an
+/// evergreen alone; the same while editing as while playing; a character in the bare bush is
+/// seen, and engaged, from where it was hidden. Bad values are refused, naming the field.
+#[test]
+fn a_plant_with_a_density_of_its_own_and_a_crown_out_of_leaf() {
+    let mut s = field();
+    add_bush(&mut s, [0.0, 0.0]);
+    ok(
+        &mut s,
+        "entity.add",
+        &json!({"name": "Sparse", "at": [40.0, 0.0], "components": [
+            {"type": "plant", "species": BUSH, "leaf_density_per_m": 1.0}]}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        &json!({"name": "Yew", "at": [80.0, 0.0], "components": [
+            {"type": "plant", "species": YEW}]}),
+    );
+    // What the library says of the yew: evergreen, its crown above its trunk.
+    let list = ok(&mut s, "species.list", &json!({"filter": "taxus-baccata"}));
+    let yew = &list["species"][0];
+    assert_eq!(yew["evergreen"], json!(true), "{yew}");
+    assert_eq!(yew["deciduous"], json!(false), "{yew}");
+    let base = num(&yew["crown_base_m"]);
+    let mid = base + (num(&yew["mature_height_m"]) - base) / 2.0;
+    // The visibility left on a line 20 m long through the middle of the plant at `x`.
+    let through = |s: &mut Session, x: f64, y: f64| {
+        num(&ok(
+            s,
+            "query.line_of_sight",
+            &json!({"from": [x - 10.0, y, 0.0], "to": [x + 10.0, y, 0.0]}),
+        )["visibility"])
+    };
+    // The world says nothing about the season: the numbers as they always were.
+    assert!((through(&mut s, 0.0, 1.25) - (-10.0f64).pexp()).abs() < 1e-12);
+    assert!((through(&mut s, 40.0, 1.25) - (-2.5f64).pexp()).abs() < 1e-12);
+    assert!(
+        (through(&mut s, 80.0, mid) - (-12.0f64).pexp()).abs() < 1e-9,
+        "the yew: 8 m at 1.5 per metre"
+    );
+    // The leaves fall: a deciduous crown keeps a tenth (the species' and the plant's own
+    // density alike), the evergreen keeps its leaves.
+    ok(&mut s, "environment.set", &json!({"leaf_fraction": 0.0}));
+    assert_eq!(
+        ok(&mut s, "world.inspect", &json!({}))["environment"]["leaf_fraction"],
+        json!(0.0)
+    );
+    assert!((through(&mut s, 0.0, 1.25) - (-1.0f64).pexp()).abs() < 1e-12);
+    assert!((through(&mut s, 40.0, 1.25) - (-0.25f64).pexp()).abs() < 1e-12);
+    assert!((through(&mut s, 80.0, mid) - (-12.0f64).pexp()).abs() < 1e-9);
+    // Half: a tenth and half of the rest.
+    ok(&mut s, "environment.set", &json!({"leaf_fraction": 0.5}));
+    assert!((through(&mut s, 0.0, 1.25) - (-5.5f64).pexp()).abs() < 1e-12);
+    // null: in full leaf again.
+    ok(&mut s, "environment.set", &json!({"leaf_fraction": null}));
+    assert!((through(&mut s, 0.0, 1.25) - (-10.0f64).pexp()).abs() < 1e-12);
+    // Out of range or not a number: refused, naming the parameter, nothing changes.
+    for (bad, needles) in [
+        (json!(1.5), &["environment.leaf_fraction", "0 to 1"][..]),
+        (json!(-0.1), &["environment.leaf_fraction"][..]),
+        (json!("bare"), &["leaf_fraction"][..]),
+    ] {
+        let before = s.document().to_json().unwrap();
+        refuse(
+            &mut s,
+            "environment.set",
+            json!({"leaf_fraction": bad}),
+            needles,
+        );
+        assert_eq!(s.document().to_json().unwrap(), before);
+    }
+    // A plant's own density: 0 to 100 per metre, by name.
+    for (bad, needles) in [
+        (json!(-1.0), &["leaf_density_per_m", "0 to 100"][..]),
+        (json!(100.5), &["leaf_density_per_m", "100"][..]),
+    ] {
+        refuse(
+            &mut s,
+            "entity.add",
+            json!({"name": "Bad", "at": [0.0, 40.0], "components": [
+                {"type": "plant", "species": BUSH, "leaf_density_per_m": bad}]}),
+            needles,
+        );
+    }
+    assert!(s.current_world().find("Bad").is_err());
+    // While playing: the season is the running world's at once.
+    ok(&mut s, "sim.start", &json!({}));
+    assert!((through(&mut s, 0.0, 1.25) - (-10.0f64).pexp()).abs() < 1e-12);
+    ok(&mut s, "environment.set", &json!({"leaf_fraction": 0.0}));
+    assert_eq!(s.current_world().environment.leaf_fraction, Some(0.0));
+    assert!((through(&mut s, 0.0, 1.25) - (-1.0f64).pexp()).abs() < 1e-12);
+    // A character half a metre inside the dogwood: hidden from a guard 80 m away while the
+    // bush is in leaf, seen (with the closed form) and engaged once the leaves are gone.
+    let (mut s, hider, guard) = hide_and_seek(80.0);
+    ok(&mut s, "sim.start", &json!({}));
+    assert!(seen(&mut s, "Guard").is_empty());
+    ok(&mut s, "sim.step", &json!({"ticks": 120}));
+    let state =
+        |s: &mut Session| character(&ok(s, "gm.overview", &json!({})), guard)["state"].clone();
+    assert_eq!(state(&mut s), json!("guard"));
+    ok(&mut s, "environment.set", &json!({"leaf_fraction": 0.0}));
+    let left = left_at_density(1.65, 0.4).max(left_at_density(1.17, 0.4));
+    let (id, visibility) = the_seen(&mut s, "Guard").unwrap();
+    assert_eq!(id, hider);
+    assert!((visibility - left).abs() < 1e-3, "{visibility} vs {left}");
+    ok(&mut s, "sim.step", &json!({"ticks": 60}));
+    assert_eq!(state(&mut s), json!("engage"), "seen through the bare bush");
+    // The leaves back: hidden again.
+    ok(&mut s, "environment.set", &json!({"leaf_fraction": null}));
     assert!(seen(&mut s, "Guard").is_empty());
 }
 
