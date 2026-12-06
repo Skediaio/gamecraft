@@ -1143,7 +1143,11 @@ fn input_spec() -> CommandSpec {
             ),
             param("treat", T::Object, TREAT_DOC),
         ],
-        &format!("{INPUT_DOC}: the stored input"),
+        &format!(
+            "{INPUT_DOC}: the stored input, with `note` when look fields are given that the \
+             world's camera does not take (design/camera.md, *Look*): they move the character, \
+             its head and its aim, never the view"
+        ),
         json!({"entity": "Scout", "forward": 1, "face": [0, -60], "run": true}),
     )
     .play()
@@ -1524,7 +1528,52 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         sim.treat(id, treat).map_err(failed)?;
     }
     let stored = sim.input(id).cloned().unwrap_or(record);
-    Ok(input_json(id.0, &stored))
+    let mut answer = input_json(id.0, &stored);
+    // Input as data: the record is stored whole, whatever the camera. Where the world's camera
+    // takes none (or only the heading) of the look, the answer says so for the look fields
+    // this call gave: they move the character, its head and its aim, never the view.
+    if let Some(note) = look_note(sim.world(), &p)
+        && let Some(map) = answer.as_object_mut()
+    {
+        map.insert("note".into(), Value::String(note));
+    }
+    Ok(answer)
+}
+
+/// The note of `sim.input` when `p` gives look fields the camera of `world` does not take
+/// (`docs/design/camera.md`, *Look*); `None` when it takes them all or none was given. The
+/// values are stored as ever: the character, its head and its aim follow them, the view of a
+/// camera the world places does not.
+fn look_note(world: &World, p: &Params<'_>) -> Option<String> {
+    let camera = world.view.camera.as_ref()?;
+    let look = camera.look();
+    let (untaken, does): (&[&str], &str) = match look {
+        gamecraft_world::CameraLook::Free => return None,
+        gamecraft_world::CameraLook::Yaw => (
+            &["pitch_deg", "head_pitch_deg"],
+            "tilts the character's aim or its head, never the view; only the heading turns \
+             what the camera follows, and the view does not look up or down",
+        ),
+        gamecraft_world::CameraLook::None => (
+            &["yaw_deg", "pitch_deg", "head_yaw_deg", "head_pitch_deg"],
+            "moves the character, its head and its aim, never the view",
+        ),
+    };
+    let given: Vec<String> = untaken
+        .iter()
+        .filter(|field| p.has(field))
+        .map(|field| format!("`{field}`"))
+        .collect();
+    if given.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the camera of this world is `{}` and takes look `{}`: the look given here ({}) {does} \
+         (design/camera.md, Look)",
+        camera.mode_name(),
+        look.name(),
+        given.join(", ")
+    ))
 }
 
 /// The input of a vehicle (`docs/design/physics.md`, *Vehicles*): `throttle`, `steer` and

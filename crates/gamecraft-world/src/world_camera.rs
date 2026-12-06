@@ -48,6 +48,44 @@ pub enum CameraProjection {
     Orthographic,
 }
 
+/// How much of the look input (the mouse's motion, the stick's look axes) the camera takes
+/// (`docs/design/camera.md`, *Look*; `docs/decisions.md`, 2026-12-06).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraLook {
+    /// Nothing: the look turns neither the view, nor the character, nor its head, nor its
+    /// aim. The default for `fixed`, `follow` and `top_down`.
+    None,
+    /// The heading only: it turns the character's facing (and so a `follow` or `top_down`
+    /// camera that `turn_with_entity`), or the head's while `free_look` is held. The vertical
+    /// look is dropped: the aim's tilt is not touched.
+    Yaw,
+    /// Every look: the heading and the tilt, as the player cameras always took them. The
+    /// default for `first_person` and `third_person`.
+    Free,
+}
+
+impl CameraLook {
+    /// The look as a file names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CameraLook::None => "none",
+            CameraLook::Yaw => "yaw",
+            CameraLook::Free => "free",
+        }
+    }
+
+    /// Whether the horizontal look (`look_x`, and `free_look` with it) is taken.
+    pub fn takes_yaw(self) -> bool {
+        self != CameraLook::None
+    }
+
+    /// Whether the vertical look (`look_y`) is taken.
+    pub fn takes_pitch(self) -> bool {
+        self == CameraLook::Free
+    }
+}
+
 /// An entity reference in a camera recipe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -76,6 +114,7 @@ const CAMERA_FIELDS: &[&str] = &[
     "offset",
     "follow_height_m",
     "turn_with_entity",
+    "look",
 ];
 
 /// How to obtain a view of the world. The file writes optional values only when supplied.
@@ -129,6 +168,11 @@ pub struct WorldCamera {
     /// Rotate the offset and top-down heading with the entity. Default false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_with_entity: Option<bool>,
+    /// How much look input the camera takes; absent when the file says nothing, and then by
+    /// mode ([`WorldCamera::look`]): every look for a player camera, none for a camera the
+    /// world places.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<CameraLook>,
 }
 
 fn default_mode(mode: &CameraMode) -> bool {
@@ -195,6 +239,17 @@ impl WorldCamera {
             offset: field(object, "offset")?,
             follow_height_m: field(object, "follow_height_m")?,
             turn_with_entity: field(object, "turn_with_entity")?,
+            look: field(object, "look")?,
+        })
+    }
+
+    /// How much look input the camera takes: what its `look` says, else the default of its
+    /// mode: every look for `first_person` and `third_person`, none for `fixed`, `follow` and
+    /// `top_down`. A window, a controls list and `sim.input`'s note go by this.
+    pub fn look(&self) -> CameraLook {
+        self.look.unwrap_or(match self.mode {
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => CameraLook::Free,
+            CameraMode::Fixed | CameraMode::Follow | CameraMode::TopDown => CameraLook::None,
         })
     }
 

@@ -88,7 +88,7 @@ storage. The default map:
 | `map_erase` | Delete, direction pad left | while the map is open: erase the last line or marker put on the map |
 | `mute` | Ctrl+M | mute or unmute the sound (the plain M is the map's) |
 | `reload` | nothing by default | reload (`reload`, not yet in `sim.input`) |
-| `look_x`, `look_y` | the mouse's movement, the right stick | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |
+| `look_x`, `look_y` | the mouse's movement, the right stick | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer. As far as the camera in use takes it (`docs/design/camera.md`, *Look*: a camera the world places (`fixed`, `follow`, `top_down`) takes none unless its block says `look: "yaw"` or `"free"`, and then the pointer stays free |
 | `free_look` | Alt held (200 ms), or Alt double-tapped (300 ms) | free look: the mouse turns the head, not the body (`head_yaw_deg`, `head_pitch_deg`); the view follows the head |
 | `crouch`, `prone` | nothing by default | the stance (`stance`: `crouch`, `prone`, and `stand` when let go) |
 | `stance_up`, `stance_down` | nothing by default | one stance notch up or down on the press (`stance_adjust`) |
@@ -215,8 +215,9 @@ trunk build --release                 # or a static build in apps/gamecraft/dist
 
 The page takes these query parameters: `?world=<url>` fetches a `.gamecraft` file (same origin,
 or one that allows it), otherwise the example world opens; `?quality=low|medium|high`; `?invert_look=1` inverts a gamepad's look; `?fov=DEG` is the player's own field of view, 30 to 120. Click
-the canvas to look around with the mouse; the keys are the same as natively, and messages go
-to the browser's console. When the browser offers no WebGPU, the page says so and how to turn
+the canvas to look around with the mouse (not where the world's camera takes no look:
+`docs/design/camera.md`, *Look*); the keys are the same as natively, and messages go to the
+browser's console. When the browser offers no WebGPU, the page says so and how to turn
 it on.
 
 **What the page loads beside the world file.** A world file keeps its models and its ground

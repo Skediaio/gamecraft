@@ -395,6 +395,55 @@ fn world_camera_refuses_invalid_fields_atomically() {
 }
 
 #[test]
+fn a_world_camera_says_how_much_look_it_takes() {
+    let mut s = playing();
+    // Left out, the block says nothing: each mode keeps its default (a player rig turns with
+    // the look, a camera the world places does not), and the default mode is not written.
+    let set = s
+        .run("camera.set", &json!({"mode": "third_person"}))
+        .unwrap();
+    assert_eq!(set, json!({"camera": {}}));
+    // A pack opts a placed camera in, by name; the target is stored as its stable id.
+    let set = s
+        .run(
+            "camera.set",
+            &json!({"mode": "follow", "target": "Scout", "turn_with_entity": true, "look": "yaw"}),
+        )
+        .unwrap();
+    assert_eq!(
+        set,
+        json!({"camera": {"mode": "follow", "target": 3, "turn_with_entity": true, "look": "yaw"}})
+    );
+    assert_eq!(s.run("camera.get", &json!({})).unwrap(), set);
+    // Null is the default again: a layer takes a pack's look off with it.
+    let set = s
+        .run("camera.set", &json!({"mode": "fixed", "look": null}))
+        .unwrap();
+    assert_eq!(set, json!({"camera": {"mode": "fixed"}}));
+    // A value that is not one of the three, or not a string, is refused by name, and the
+    // block stands as it was.
+    refuse(
+        &mut s,
+        "camera.set",
+        json!({"mode": "fixed", "look": "mouse"}),
+        &[
+            "`look` must be one of",
+            "\"free\"",
+            "\"yaw\"",
+            "\"none\"",
+            "\"mouse\"",
+        ],
+    );
+    refuse(
+        &mut s,
+        "camera.set",
+        json!({"mode": "fixed", "look": true}),
+        &["`look`"],
+    );
+    assert_eq!(s.run("camera.get", &json!({})).unwrap(), set);
+}
+
+#[test]
 fn world_camera_tracks_the_stable_target_id_and_can_be_undone() {
     let mut s = example();
     let original = s.document().to_json().unwrap();

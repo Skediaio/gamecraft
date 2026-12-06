@@ -1167,6 +1167,7 @@ impl Host {
                             "offset",
                             "follow_height_m",
                             "turn_with_entity",
+                            "look",
                         ]
                         .iter()
                         .any(|key| fields.contains_key(*key))

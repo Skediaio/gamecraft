@@ -54,6 +54,13 @@ screen's (`design/map.md`): the window's own, and while the screen is open the r
 no `fire`, no `aiming` and no `run` either. The weapon presses (*Carried weapons*) are a field
 of the record's own too: one `weapon` ask a tick, a slot's press first.
 
+**The camera says how much of the look is taken** (`design/camera.md`, *Look*;
+`decisions.md`, 2026-12-06). `look_x`, `look_y` and `free_look` stay bound as the engine binds
+them; a camera the world places (`fixed`, `follow`, `top_down`) takes none of the look unless
+its block opts it in, and a player rig takes every look unless it opts out. What the camera
+does not take reaches no view, no body, no head and no aim, the pointer is not locked for it,
+and a menu's list leaves it out. A pack no longer unbinds the three to keep its view still.
+
 | Action | Kind | Acts on | Group | Default bindings |
 |---|---|---|---|---|
 | `move_forward` | held axis | `sim.input` (`forward`) | Movement | `KeyW` +1, `KeyS` -1, `PadLeftStickY` +1 |

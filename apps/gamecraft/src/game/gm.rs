@@ -14,7 +14,7 @@ use gamecraft_engine::controls::Input;
 use gamecraft_gm::{Command, Ctx, Effect, Event, Flight, Gm, MODE, State, actions, install};
 use gamecraft_math::DVec3;
 use gamecraft_render::{Camera, Tracer};
-use gamecraft_world::{EntityId, World};
+use gamecraft_world::{CameraLook, EntityId, World};
 
 /// A camera the mode reads nothing of: where a context is needed and the window's view is not
 /// (a frame, a mouse button). The mode puts its own camera up from the window's view only on
@@ -376,10 +376,15 @@ impl Game {
         self.gm_told();
     }
 
-    /// Whether the pointer is the mode's to click the world with (the free camera is up): the
-    /// window then does not lock it on a click.
+    /// Whether the pointer is the mode's to click the world with (the free camera is up), or
+    /// nobody's to turn a view with: a camera that takes no look leaves it free
+    /// ([`Game::camera_look`]). The window then does not lock it on a click.
     pub fn pointer_is_free(&self) -> bool {
-        self.map_open() || self.inventory_open() || self.menu_open() || self.gm.gm.pointer_is_free()
+        self.map_open()
+            || self.inventory_open()
+            || self.menu_open()
+            || self.gm.gm.pointer_is_free()
+            || self.camera_look() == CameraLook::None
     }
 
     /// Whether the mode looks with the mouse now (the right button is held in the free

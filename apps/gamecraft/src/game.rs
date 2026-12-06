@@ -47,8 +47,8 @@ use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{
-    CameraMode, CameraTarget, Character, Entity, EntityId, FireMode, HeightField, World,
-    WorldCamera,
+    CameraLook, CameraMode, CameraTarget, Character, Entity, EntityId, FireMode, HeightField,
+    World, WorldCamera,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -1233,6 +1233,31 @@ impl Game {
             })
     }
 
+    /// How much of the look the camera in use takes (`docs/design/camera.md`, *Look*): the
+    /// game master's free camera takes it all; else the block of the seat the player sits in,
+    /// else the world's camera, each by its mode where it says nothing; a world without a
+    /// camera block is the player's rig, which takes it all.
+    fn camera_look(&self) -> CameraLook {
+        if self.gm_camera().is_some() {
+            return CameraLook::Free;
+        }
+        let session = self.session();
+        let seat_block = session.live().and_then(|sim| {
+            let seated = sim.seated(self.player()?)?;
+            sim.seat_of(seated)?.1.camera.as_ref()
+        });
+        seat_block
+            .or(session.current_world().view.camera.as_ref())
+            .map_or(CameraLook::Free, WorldCamera::look)
+    }
+
+    /// Keeps the controls in step with the camera in use ([`Game::camera_look`]): called
+    /// wherever the camera may have moved since the look was last read.
+    fn sync_look(&mut self) {
+        let look = self.camera_look();
+        self.controls.set_look(look);
+    }
+
     /// Whether the first person draws a crosshair: the rule of the world shown, read as it
     /// stands now (a `view.set` over a control line applies at once); not in the game master's
     /// camera, whose centre is no aim.
@@ -1706,6 +1731,7 @@ impl Game {
     /// same controls as the keys, and the map says what each does (by default start pauses
     /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
+        self.sync_look();
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
         }
@@ -1824,6 +1850,7 @@ impl Game {
     /// up looks up. With the game master's camera looking (its right button held) the camera
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
+        self.sync_look();
         if !self.gm_look(dx, dy) {
             self.controls.look(dx, dy);
         }
@@ -2349,6 +2376,7 @@ impl Game {
     /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
+        self.sync_look();
         self.session_mut().sync_menus();
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
@@ -3365,6 +3393,24 @@ impl Game {
         let Some(player) = self.player() else {
             return;
         };
+        // A camera that takes no look: the window does not own the facing, for it cannot turn
+        // it. Its record carries the facing the simulation keeps the character at, so nothing
+        // it sends turns the character back (`docs/design/camera.md`, *Look*); the record
+        // sent before is brought in line, so this alone stores nothing (a held `face` a
+        // script gave stands until the player's own input replaces it, as ever).
+        if self.controls.look_taken() == CameraLook::None
+            && let Some(yaw_deg) = self
+                .player()
+                .and_then(|id| self.poses.at(id, self.step.alpha()))
+                .map(|pose| pose.yaw_deg)
+        {
+            self.controls.face(yaw_deg);
+            if let Some((id, sent)) = self.sent.as_mut()
+                && *id == player
+            {
+                sent.yaw_deg = self.controls.yaw_deg();
+            }
+        }
         if let Some(stance) = self.host.session().live().map(|sim| {
             sim.input(player)
                 .map(|input| input.stance)

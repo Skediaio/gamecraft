@@ -8,6 +8,54 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
+
+The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse
+feels wrong. Until now Courier, Skyllop and Stackfall unbound `look_x`, `look_y` and
+`free_look` in their `controls.json` to stop it: a workaround every pack had to know (and a
+refused controls file undid, so the mouse turned again: 2026-12-05, *A game's controls list
+names what the game uses*). Most engines let the camera decide. Decisions (`design/camera.md`,
+*Look*):
+
+- **A field on the world camera, `look`, with three values, over a boolean.** `none` turns
+  nothing; `yaw` takes the heading only (the character's facing, and a `follow` or `top_down`
+  camera that `turn_with_entity`; the head's while free look is held) and drops the tilt, so
+  the aim is not touched; `free` is every look, as the player cameras always took it. A boolean
+  would have made a pack choose between a chase camera that tilts the aim with every vertical
+  mouse motion and one that cannot be steered at all: the heading-only camera is the common
+  one (a game seen from behind or from above, aimed with keys or not at all), and `free` stays
+  for a placed camera that wants the player's whole look. Written only where supplied, as
+  `turn_with_entity` is; null in a layer takes a pack's off.
+- **The defaults are by mode, so no file and no hash moves for a world that says nothing:**
+  `free` for `first_person` and `third_person`, `none` for `fixed`, `follow` and `top_down`.
+  (A block that sets `look` is document text, hashed as every camera field is.) A pack opts a
+  placed camera in and a player rig out with the same field.
+- **The window applies it before anything else hears the look.** What the camera does not take
+  is dropped where the mouse and the stick's look axes are read: it turns no view, no body, no
+  head and no aim, whether or not `free_look` is held. The pointer is not locked when no look
+  applies (the keys and the mouse's buttons work as ever). The camera in use decides: the game
+  master's free camera takes every look, else the block of the player's seat, else the world's
+  camera, else (no block) the player's rig.
+- **Where it takes no look, the window does not own the facing.** Its record carries the facing
+  the simulation keeps the character at, so nothing the window sends turns the character back
+  after a script or a seat turned it; the record sent before is brought in line, so this alone
+  stores nothing.
+- **Input as data is unchanged.** `sim.input` takes `yaw_deg`, `pitch_deg`, `head_yaw_deg` and
+  `head_pitch_deg` as ever, they move the character, its head and its aim, and every hash stays
+  where it was. The answer adds a `note` when the look fields it was given are ones the world's
+  camera does not take (never an error), so an agent that wonders why its picture did not turn
+  is told. Chosen over ignoring the values: an agent may well want a character to face somewhere
+  in a fixed-camera game.
+- **A top-down game whose character faces the mouse changes nothing here.** The window gives no
+  cursor position to the simulation today and cursor aiming is not built; a pack turns its
+  character with `sim.input` as before, and the look does not get in its way.
+- **A menu's controls list follows the camera.** A list that says `bound_only` leaves out
+  `look_x` and `free_look` when the camera takes no heading and `look_y` when it takes no tilt,
+  though the mouse stays bound (`input.actions` says so): the list is what the game uses, as
+  decided on 2026-12-05, and the camera now says whether the look is used.
+- **The three examples drop their unbindings** of `look_x`, `look_y` and `free_look`, and
+  `projects.rs` checks that the look is bound in each and left out of each pause menu's list.
+
 ### 2026-12-04: A door closes by itself on its own time, a behaviour closes it behind itself on its own habit, and a key holder is planned through its locked door
 
 Roadmap M7, *doors that close* (`design/navigation.md`, *Closing by itself* and *Closing

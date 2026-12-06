@@ -43,7 +43,9 @@ A first play takes two to four minutes. The planned, perfect run takes 34.4 s.
 | Escape | Pause menu |
 
 They are data, `project/controls.json`; the start screen shows them and the pause menu's
-settings rebind them. The mouse does not turn the camera.
+settings rebind them. The mouse does not turn the camera: it is a camera the world places,
+which takes no look (`docs/design/camera.md`, *Look*), so the controls list leaves the look
+out.
 
 ## Screens
 
