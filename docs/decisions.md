@@ -6569,7 +6569,8 @@ roughness, and lanes without ruts. Decisions:
   host hands them to the renderer. No entity uses them, so `asset.list` says which layers do
   (`used_by_layers`), a missing one is listed with no entities, and the hand-over that walks
   the entities changed since the last picture also looks at the terrain when its layers
-  changed (found by the test: an image named after a picture was never handed over).
+  changed: without that, the test is red (an image a layer names after a picture was never
+  handed over, since a layer is no entity).
 - **Ruts are data, sunk by the drape.** `Road.ruts` `{depth_m, width_m}`: two tracks a quarter
   of the width in from each edge, where `wear` darkens too. `drape` cuts the road's polygons
   along each track's edges, sinks their vertices to the depth at the centre of a track and
