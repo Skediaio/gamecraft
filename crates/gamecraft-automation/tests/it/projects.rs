@@ -103,6 +103,69 @@ fn project_open_reads_the_pack_ammo_catalog() {
     );
 }
 
+#[test]
+fn project_open_hands_the_pack_s_markings_to_the_session() {
+    let dir = TempDir::new("project-markings");
+    let mut h = game(&dir);
+    fs::write(
+        dir.join("game/markings.json"),
+        r#"{"markings":[{"id": "bus-lane", "color": [0.9, 0.3, 0.1], "pattern": {"dash_m": 1.0, "gap_m": 2.0}}, {"id": "centre", "color": [0.9, 0.75, 0.1]}]}"#,
+    )
+    .unwrap();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let listed = ok(&mut h, "marking.list", json!({}));
+    let kinds: Vec<(String, String)> = listed["markings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            (
+                k["id"].as_str().unwrap().to_string(),
+                k["source"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("bus-lane".into(), "pack".into()),
+            ("centre".into(), "pack".into()),
+            ("centre-dashed".into(), "engine".into()),
+            ("lane-dashed".into(), "engine".into()),
+            ("edge-left".into(), "engine".into()),
+            ("edge-right".into(), "engine".into()),
+        ]
+    );
+    // A road may name the pack's kind; it is kept when the project is saved and opened again.
+    let added = ok(
+        &mut h,
+        "road.add",
+        json!({"name": "Marked road", "points": [[0, 0], [40, 0]], "markings": [{"kind": "bus-lane"}, {"kind": "centre"}]}),
+    );
+    assert!(added["id"].is_u64(), "{added}");
+
+    ok(&mut h, "project.save", json!({}));
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let road = ok(&mut h, "entity.get", json!({"id": "Marked road"}));
+    assert_eq!(
+        road["components"][0]["markings"],
+        json!([{"kind": "bus-lane"}, {"kind": "centre"}]),
+        "{road}"
+    );
+    // A broken catalog refuses the open, naming the file and the kind's field.
+    fs::write(
+        dir.join("game/markings.json"),
+        r#"{"markings":[{"id": "wide", "width_m": 9.0}]}"#,
+    )
+    .unwrap();
+    let error = err(&mut h, "project.open", json!({"path": "game"}));
+    let text = error.to_string();
+    assert!(
+        text.contains("markings.json") && text.contains("markings[0]") && text.contains("width_m"),
+        "{text}"
+    );
+}
+
 /// The names of the layers of an `audio.ambience.state` answer, and one layer by name.
 fn layers_of(state: &Value) -> (Vec<&str>, Option<&Value>) {
     let layers = state["layers"].as_array().unwrap();

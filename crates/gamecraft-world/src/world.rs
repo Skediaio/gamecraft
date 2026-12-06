@@ -743,6 +743,12 @@ impl World {
         )
     }
 
+    /// The ids of the marking kinds the packs gave or replaced ([`Self::set_marking_catalog`]),
+    /// in order of id.
+    pub fn pack_marking_ids(&self) -> Vec<String> {
+        self.markings.keys().cloned().collect()
+    }
+
     /// Hands over the marking kinds a road's `markings` name (the packs' `markings.json`,
     /// layered by id; `docs/design/projects.md`). Data of the pack, not of the document: it is
     /// not written to the file and does not change the document's text. A kind that is not

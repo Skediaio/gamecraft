@@ -539,3 +539,291 @@ fn a_material_is_set_on_a_running_world_without_moving_the_document() {
     );
     assert_eq!(s.document().to_json().unwrap(), before);
 }
+
+#[test]
+fn a_road_takes_markings_by_kind_and_keeps_them_in_its_file() {
+    let mut s = example();
+    let r = s
+        .run(
+            "road.add",
+            &json!({
+                "name": "High Street",
+                "points": [[-30, 20], [0, 18], [24, 36]],
+                "width_m": 7,
+                "markings": [
+                    {"kind": "centre-dashed"},
+                    {"kind": "lane-dashed", "offset_m": -1.75, "from_m": 10, "to_m": 40},
+                    {"kind": "edge-left"},
+                    {"kind": "edge-right"}
+                ],
+            }),
+        )
+        .unwrap();
+    let id = r["id"].as_u64().unwrap();
+    let markings = road(&s, id).markings;
+    assert_eq!(markings.len(), 4);
+    assert_eq!(markings[0].kind, "centre-dashed");
+    assert_eq!(
+        (
+            markings[1].kind.as_str(),
+            markings[1].offset_m,
+            markings[1].from_m,
+            markings[1].to_m
+        ),
+        ("lane-dashed", Some(-1.75), Some(10.0), Some(40.0))
+    );
+    assert_eq!(markings[3].kind, "edge-right");
+    // In the file: what was given, nothing else.
+    let text = s.document().to_json().unwrap();
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let written = document["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|e| e["components"].as_array().into_iter().flatten())
+        .find(|c| c["type"] == "road")
+        .unwrap();
+    assert_eq!(
+        written["markings"],
+        json!([
+            {"kind": "centre-dashed"},
+            {"kind": "lane-dashed", "offset_m": -1.75, "from_m": 10.0, "to_m": 40.0},
+            {"kind": "edge-left"},
+            {"kind": "edge-right"}
+        ])
+    );
+    // A road without markings writes none.
+    s.run("road.add", &json!({"points": [[0, 60], [30, 60]]}))
+        .unwrap();
+    assert!(!text.contains("\"markings\": []"), "{text}");
+    // road.set replaces the whole list; [] and null remove it; left out, it stays.
+    s.run(
+        "road.set",
+        &json!({"id": id, "markings": [{"kind": "centre", "to_m": 20}]}),
+    )
+    .unwrap();
+    assert_eq!(road(&s, id).markings.len(), 1);
+    s.run("road.set", &json!({"id": id, "width_m": 7.5}))
+        .unwrap();
+    assert_eq!(road(&s, id).markings.len(), 1);
+    s.run("road.set", &json!({"id": id, "markings": []}))
+        .unwrap();
+    assert!(road(&s, id).markings.is_empty());
+    s.run(
+        "road.set",
+        &json!({"id": id, "markings": [{"kind": "centre"}]}),
+    )
+    .unwrap();
+    s.run("road.set", &json!({"id": id, "markings": null}))
+        .unwrap();
+    assert!(road(&s, id).markings.is_empty());
+    let plain = s.document().to_json().unwrap();
+    assert!(!plain.contains("\"markings\""), "{plain}");
+    // One undo step each: one back, the list is back; two, it is empty again.
+    s.undo().unwrap();
+    assert_eq!(road(&s, id).markings.len(), 1);
+    assert_eq!(road(&s, id).markings[0].kind, "centre");
+    s.undo().unwrap();
+    assert!(road(&s, id).markings.is_empty());
+    // entity.set_component takes them as given, a kind the world does not know included
+    // (it paints nothing, and is no error: the pack that has it may not be open).
+    s.run(
+        "entity.set_component",
+        &json!({"id": id, "component": {"type": "road", "points": [[0, 0], [10, 0]],
+            "markings": [{"kind": "zebra"}]}}),
+    )
+    .unwrap();
+    assert_eq!(road(&s, id).markings[0].kind, "zebra");
+}
+
+#[test]
+fn bad_markings_are_refused_naming_the_entry_the_kind_and_the_field() {
+    let mut s = example();
+    let n = s.document().entities().count();
+    let points = json!([[-30, 20], [24, 36]]);
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "centr"}]}),
+        &["markings[0].kind", "\"centr\"", "centre"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "edge-lefts"}]}),
+        &["markings[0].kind", "edge-left"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "nope"}]}),
+        &["markings[0].kind", "centre, ", "markings.json"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"offset_m": 1}]}),
+        &["markings[0].kind"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": ["centre"]}),
+        &["markings[0]", "object"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": "centre"}),
+        &["markings", "array"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "centre", "colour": [1, 1, 1]}]}),
+        &["markings[0]", "colour"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "centre", "offset_m": "left"}]}),
+        &["markings[0]", "offset_m"],
+    );
+    // The numbers are checked with the road, naming the entry's field and the nearest valid
+    // value.
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "centre", "to_m": -5}]}),
+        &["road.markings[0].to_m", "-5"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "centre", "from_m": 2, "to_m": 1}]}),
+        &["road.markings[0].to_m"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "centre", "offset_m": 1e30}]}),
+        &["road.markings[0].offset_m"],
+    );
+    // Beyond the road's end: the road's length is the nearest valid value.
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": [[0, 0], [10, 0]], "markings": [{"kind": "centre", "from_m": 12}]}),
+        &["road.markings[0].from_m", "10"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": [{"kind": "centre", "from_m": 500}]}),
+        &["road.markings[0].from_m"],
+    );
+    // Too many.
+    let many: Vec<Value> = (0..17).map(|_| json!({"kind": "centre"})).collect();
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": points, "markings": many}),
+        &["markings", "17", "16"],
+    );
+    assert_eq!(s.document().entities().count(), n);
+    // The same on road.set, and nothing changes.
+    let id = s.run("road.add", &json!({"points": points})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    refuse(
+        &mut s,
+        "road.set",
+        json!({"id": id, "markings": [{"kind": "centreline"}]}),
+        &["markings[0].kind", "centre"],
+    );
+    assert!(road(&s, id).markings.is_empty());
+}
+
+#[test]
+fn a_pack_s_kinds_are_named_like_the_engine_s_and_stand_in_their_place() {
+    let mut s = example();
+    let mut yellow = gamecraft_world::MarkingKind::new("yellow-line");
+    yellow.color = [0.9, 0.75, 0.1];
+    let mut centre = gamecraft_world::MarkingKind::new("centre");
+    centre.color = [0.9, 0.75, 0.1];
+    s.set_marking_catalog(vec![yellow, centre]);
+    // A pack's kind by id; a replaced engine kind by the same id.
+    let id = s
+        .run(
+            "road.add",
+            &json!({"points": [[0, 0], [40, 0]], "markings": [{"kind": "yellow-line"}, {"kind": "centre"}]}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(road(&s, id).markings.len(), 2);
+    // The engine's kinds no pack replaced are still there.
+    s.run(
+        "road.set",
+        &json!({"id": id, "markings": [{"kind": "edge-right"}]}),
+    )
+    .unwrap();
+    // Undo brings the list back, with the catalog intact.
+    s.undo().unwrap();
+    assert_eq!(road(&s, id).markings.len(), 2);
+    assert_eq!(
+        s.current_world().marking_kind("centre").map(|k| k.color),
+        Some([0.9, 0.75, 0.1])
+    );
+    // The catalog is not in the document: the road names its kind, but nothing of the kind's
+    // data is written.
+    let text = s.document().to_json().unwrap();
+    assert!(text.contains("\"yellow-line\""), "the road names the kind");
+    assert!(
+        !text.contains("0.75") && !text.contains("\"pattern\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn markings_are_set_on_a_running_world_without_moving_the_document() {
+    let mut s = playing();
+    let id = s
+        .run("road.add", &json!({"points": [[-30, 20], [24, 36]]}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let before = s.document().to_json().unwrap();
+    s.run(
+        "road.set",
+        &json!({"id": id, "markings": [{"kind": "centre-dashed"}]}),
+    )
+    .unwrap();
+    let current = s.current_world();
+    assert_eq!(
+        current
+            .entity(EntityId(id))
+            .unwrap()
+            .road()
+            .unwrap()
+            .markings
+            .len(),
+        1
+    );
+    assert_eq!(s.document().to_json().unwrap(), before);
+    // A pack's catalog handed over while playing reaches the running world: the state hash
+    // does not move by it (paint is not state).
+    let state = s.run("sim.state", &json!({})).unwrap()["hash"].clone();
+    let mut bus = gamecraft_world::MarkingKind::new("bus-lane");
+    bus.color = [0.9, 0.3, 0.1];
+    s.set_marking_catalog(vec![bus]);
+    assert_eq!(
+        s.current_world().marking_kind("bus-lane").map(|k| k.color),
+        Some([0.9, 0.3, 0.1])
+    );
+    assert_eq!(
+        s.run("sim.state", &json!({})).unwrap()["hash"],
+        state,
+        "the catalog is not state"
+    );
+}

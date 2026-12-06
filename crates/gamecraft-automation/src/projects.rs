@@ -509,6 +509,16 @@ fn read_pack(
     if worlds && dir.join(gamecraft_project::AMMO_FILE).exists() {
         read_pack_text(dir, cap, gamecraft_project::AMMO_FILE, &mut source, budget)?;
     }
+    // The pack's kinds of road marking (`markings.json`), checked when the project is read.
+    if worlds && dir.join(gamecraft_project::MARKINGS_FILE).exists() {
+        read_pack_text(
+            dir,
+            cap,
+            gamecraft_project::MARKINGS_FILE,
+            &mut source,
+            budget,
+        )?;
+    }
     // The pack's controls, when it has them (`crate::controls`): small, and read with the rest.
     if dir
         .join(gamecraft_engine::controls::CONTROLS_FILE)
@@ -1567,8 +1577,10 @@ impl Host {
         } = loaded;
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
+        let markings = project.marking_catalog();
         self.session.set_hud_catalog(project.hud_catalog());
         self.session.set_graphs(project.graphs());
+        self.session.set_marking_catalog(markings.clone());
         // The root pack's ambience layers are the session's to report from now on, as the
         // window hands them over from its bank (`Session::set_ambience`).
         self.session.set_ambience(
@@ -1582,6 +1594,7 @@ impl Host {
         self.session.set_menus(project.menu_catalog());
         let mut world = world;
         world.set_ammo_catalog(ammo);
+        world.set_marking_catalog(markings);
         world.set_model_bounds(crate::assets::bounds(&assets));
         world.set_model_parts(
             crate::assets::parts(&assets),
