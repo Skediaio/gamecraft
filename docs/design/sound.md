@@ -345,6 +345,20 @@ A file that cannot be read is told once and the window's own sample sounds in it
 Samples are assets like any other: each has its licence, author and source in a
 `<file>.license.json` beside it (`projects.md`, *Assets*).
 
+**Through a project's packs** (2026-12-06; `projects.md`, *Layering*): a project's sounds are
+those of its packs layered in load order. An event, an ambience layer, a blast (by `model`)
+and a crack calibre are overridden by id, whole; the step and the impact by being named; a
+file's gain by its path; what a later pack does not name stays, in the order of first
+appearance. Every file is read from the pack that has it last in load order, as a model is,
+and a pack may name only a file it has or one a pack it depends on has: one in none is an
+error of `project.open` naming the file, the field that names it and the packs searched
+(`` `assets/sounds/amb_rain.wav` (sounds.ambience[0].files[0]) is in none of the packs: map,
+scenario ``). What the packs name together is held to what one pack may (32 ambience layers,
+128 events, 64 blasts, 64 crack calibres). `project.info`'s `sounds` says what they hold, with
+the pack that declared each ambience layer. The window makes its bank of the whole
+(`Host::sound_files`), and an export carries every pack's sound files (`projects.md`,
+*Loading and saving*).
+
 ## Layers: the sound events of a pack
 
 A shot is not one file: what Wwise and FMOD call random containers, blend by distance, switch
@@ -595,6 +609,22 @@ window plays them; the session says which sound at what share. Built 2026-12-05 
   world's default outside them (`open` unless the world says other): a layer tagged `open` and
   `street` falls when the listener enters a zone tagged `interior_small`. The zone is the one
   the listener stands in, by the rule of *Zones*.
+- **How it sounds in a place** (`by_environment`, 2026-12-06): per environment tag, the
+  volume and the low-pass the layer has where the listener stands in a zone of that
+  environment, standing in for the layer's own `volume_db` and for the file as it is:
+
+  ```json
+  {"name": "birds", "files": ["assets/sounds/amb_birds_a.wav"], "environment": ["open", "street"],
+   "by_environment": {
+     "open": {"lowpass_hz": 8000},
+     "street": {"volume_db": -9, "lowpass_hz": 2500}
+   }}
+  ```
+
+  Each tag is one of the layer's `environment` (at most 16 tags); a place names
+  `volume_db` (-80 to +12) and/or `lowpass_hz` (20 to 20000), and one naming neither is
+  refused. A layer heard outside every zone takes the world's default environment (`open`
+  unless it says other), so a place for `open` is the outdoors.
 - **The share** of a layer is its conditions' shares one times the other. It is crossfaded:
   a share that changes starts a straight crossfade from where it was over `fade_s`, so the
   rain comes up over two seconds and the birds go out over four as the listener steps indoors.
@@ -602,15 +632,21 @@ window plays them; the session says which sound at what share. Built 2026-12-05 
   ambience comes up when it opens).
 - **The session reports**: `audio.ambience.state {at?}` is
   `{time_s, at, environment, weather: {rain, wind_speed_mps, time_of_day_h}, layers: [{name,
-  gain, target, bus, volume_db, fade_s, fade}], why?}` on the mixer's clock: `gain` the share
-  now, `target` where it goes, `fade` the crossfade under way (`elapsed_s`, `duration_s`,
-  `remaining_s`; null when none is). `at` is where the listener is; left out it is the host's
+  gain, target, bus, volume_db, lowpass_hz, fade_s, fade}], why?}` on the mixer's clock:
+  `gain` the share now, `target` where it goes, `fade` the crossfade under way
+  (`elapsed_s`, `duration_s`, `remaining_s`; null when none is). `volume_db` is how loud the
+  layer is now and `lowpass_hz` the cutoff of its low-pass (null: none): the place's where
+  the listener stands (`by_environment`), else the layer's own; they move over `fade_s` with
+  the share when the listener crosses into a place, the volume straight in decibels and the
+  cutoff in octaves. `at` is where the listener is; left out it is the host's
   ear while that is set (`sim.listen`), else no point is known and the environment is the one
   outside every zone. `why` says so when the host handed over no layer (no pack is open, or
   its `sounds` names no `ambience`).
 - **The window plays** each layer whose share is above 0 or on its way up as a bed: a voice
-  looping its files on its bus, its gain the layer's volume times its share, following the state
-  every frame; at 0 and going nowhere the voice stops. A file that cannot be read is told once.
+  looping its files on its bus, its gain the volume the state gives times the share and
+  through the low-pass it gives (a music voice's filter, retuned as it sweeps), following the
+  state every frame; at 0 and going nowhere the voice stops. A file that cannot be read is
+  told once.
   The window hands the listener's environment over with the point (from its own grid of zones,
   *The lookup*): a frame never walks the world's entities for it, as a command's ask does.
 - **Not simulation state.** The layers are the pack's and what sounds is the listener's ears':
@@ -618,10 +654,14 @@ window plays them; the session says which sound at what share. Built 2026-12-05 
   crossfades are the session's mixer's, no state hash moves, no journal holds it, and
   `ui.state` does not report it (it has the player's volumes).
 - **Every host hands them over** (2026-12-05): the window from its bank when its sound is
-  set, the control protocol and MCP from the pack they open (`project.open`: the project's
-  root pack; `file.open`: the world file's pack; a world without a pack: none), the file the
-  window reads its bank from. So `audio.ambience.state` answers the same over `gamecraft-cli
-  serve` and `mcp` as in a window, and an agent hears the weather change the same way.
+  set, the control protocol and MCP from the packs they open (`project.open`: the project's
+  packs, layered, so a dependency's layer plays when the root pack does not override it
+  (2026-12-06); `file.open`: the chain of the world file's pack, or the manifest an export
+  wrote beside it; a world without a pack: none), the sounds the window makes its bank of
+  (`Host::sound_files`, each file read from the pack that has it). So `audio.ambience.state`
+  answers the same over `gamecraft-cli serve` and `mcp` as in a window, and an agent hears
+  the weather change the same way. The page of a web export reads the layered sounds from
+  the `pack.json` its marker names (`formats.md`, *A bundled game*).
 - Out: a blend of more than one file of a layer at once, and a layer per game state or
   screen. A window that opens another project over its control channel keeps the bank it
   started with: the session then reports the new project's layers and the window tells once

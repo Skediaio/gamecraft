@@ -582,7 +582,9 @@ and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.e
 static folder whose page opens the world file in the browser. The game's name and version are
 its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
 `assets/`), and `fonts` in it the game's fonts, which the export copies with their records and
-a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The marker
+a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The sounds of every
+pack are copied with their records, and a web export's `pack.json` beside the world file
+names them layered for the page (the marker's `sounds`). The marker
 `game.gamecraft.json` beside the program, or beside the page (which names it in
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
@@ -634,7 +636,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `sim.listen {at}` puts an ear of your own at a point (its events have no `who`), and
   `sound.audible {at, at_tick?}` lists what reaches a point and when (a window of 60 ticks
   either side of `at_tick`, by arrival); `audio.ambience.state {at}` says which ambience layers
-  of the pack sound for a listener, by the weather and the audio zone it stands in. What
+  of the project's packs sound for a listener, by the weather and the audio zone it stands
+  in, and how loud and how dull each is there (`volume_db`, `lowpass_hz`: a layer's
+  `by_environment` may give them per environment). A pack's sound files come from its own
+  `assets/` or from a pack it depends on, like its models. What
   the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
   the `audio_zone` the listener or the sound is in, and by whether the listener is the
