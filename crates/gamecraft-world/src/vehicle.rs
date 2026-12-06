@@ -1091,7 +1091,7 @@ impl Vehicle {
             drivetrain.validate(ctx, &self.wheels)?;
         }
         if let Some(brakes) = &self.brakes {
-            brakes.validate(ctx, self.wheels.len())?;
+            brakes.validate(ctx, &self.wheels)?;
         }
         Ok(())
     }

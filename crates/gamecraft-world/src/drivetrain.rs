@@ -756,8 +756,8 @@ pub struct Brakes {
     /// out: none. Written only when given.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub front_wheels: Vec<usize>,
-    /// The wheels the handbrake holds, by their places in `wheels`. Left out: none, and the
-    /// `handbrake` input does nothing. Written only when given.
+    /// The wheels the handbrake holds, by their places in `wheels`. Left out: the wheels
+    /// furthest back, as they are without the block. Written only when given.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub handbrake_wheels: Vec<usize>,
     /// The handbrake's torque on each of its wheels at `handbrake` 1, newton-metres, 0 to
@@ -784,28 +784,72 @@ impl Brakes {
             .unwrap_or_else(|| BRAKE_HANDBRAKE_SHARE * self.torque_nm_or_default())
     }
 
-    /// The brake torque of wheel `index` at `brake` 1, newton-metres: a front wheel's is
-    /// the torque, each of the others gets the rest of the whole split evenly between them,
-    /// so the front takes its share. With no front wheels named every wheel gets the same.
-    pub fn torque_at(&self, index: usize, wheels: usize) -> f64 {
+    /// The front wheels, by their places: those the block names or, named none, those that
+    /// steer among `steers` (each wheel's `steer`); none where neither says.
+    pub fn front_over<'a>(&'a self, steers: &[bool]) -> std::borrow::Cow<'a, [usize]> {
+        if !self.front_wheels.is_empty() {
+            return std::borrow::Cow::Borrowed(self.front_wheels.as_slice());
+        }
+        if !steers.iter().any(|steer| *steer) {
+            return std::borrow::Cow::Borrowed(&[]);
+        }
+        std::borrow::Cow::Owned(
+            steers
+                .iter()
+                .enumerate()
+                .filter(|(_, steer)| **steer)
+                .map(|(index, _)| index)
+                .collect(),
+        )
+    }
+
+    /// The wheels the handbrake holds, by their places: those the block names or, named
+    /// none, those furthest back among `zs` (each wheel's z), as the handbrake acts without
+    /// the block. Two at the same z are both furthest back.
+    pub fn handbrake_over<'a>(&'a self, zs: &[f64]) -> std::borrow::Cow<'a, [usize]> {
+        if !self.handbrake_wheels.is_empty() {
+            return std::borrow::Cow::Borrowed(self.handbrake_wheels.as_slice());
+        }
+        let back = zs.iter().copied().fold(None::<f64>, |most, z| {
+            Some(match most {
+                Some(most) if most > z => most,
+                _ => z,
+            })
+        });
+        std::borrow::Cow::Owned(
+            zs.iter()
+                .enumerate()
+                .filter(|(_, z)| back.is_some_and(|most| **z == most))
+                .map(|(index, _)| index)
+                .collect(),
+        )
+    }
+
+    /// The brake torque of wheel `index` at `brake` 1, newton-metres, among `wheels` wheels
+    /// whose front ones are `front` ([`Brakes::front_over`]): a front wheel's is the torque,
+    /// each of the others gets the rest of the whole split evenly between them, so the front
+    /// takes its share. With no front wheels every wheel gets the same.
+    pub fn torque_at(&self, index: usize, wheels: usize, front: &[usize]) -> f64 {
         let torque = self.torque_nm_or_default();
-        let front = self.front_wheels.len();
-        if front == 0 || front >= wheels {
+        let count = front.len();
+        if count == 0 || count >= wheels {
             return torque;
         }
-        if self.front_wheels.contains(&index) {
+        if front.contains(&index) {
             torque
         } else {
             let bias = self.bias_or_default().clamp(BRAKE_BIAS_MIN, BRAKE_BIAS_MAX);
             // The front takes `bias` of the whole; with a front torque of `torque` each
             // the whole is `torque x front / bias`.
-            torque * ((1.0 - bias) / bias) * (front as f64 / (wheels - front) as f64)
+            torque * ((1.0 - bias) / bias) * (count as f64 / (wheels - count) as f64)
         }
     }
 
     /// Its own numbers, each within its range, and its wheels places in a vehicle of
-    /// `wheels` wheels, none twice.
-    pub(crate) fn validate(&self, ctx: Ctx, wheels: usize) -> Result<(), WorldError> {
+    /// `wheels`, none twice.
+    pub(crate) fn validate(&self, ctx: Ctx, wheels: &[Wheel]) -> Result<(), WorldError> {
+        let steers: Vec<bool> = wheels.iter().map(|wheel| wheel.steer).collect();
+        let wheels = wheels.len();
         if let Some(v) = self.torque_nm {
             ctx.range(
                 || "vehicle.brakes.torque_nm".to_string(),
@@ -825,13 +869,14 @@ impl Brakes {
                 " (the front's share of the whole)",
             )?;
         }
-        if (bias - BRAKE_BIAS_DEFAULT).abs() > 1.0e-12 && self.front_wheels.is_empty() {
+        if (bias - 0.5).abs() > 1.0e-12 && self.front_over(&steers).is_empty() {
             return Err(ctx.invalid(
                 "vehicle.brakes.front_wheels",
                 "none",
                 format!(
                     "a bias of {bias} needs the front wheels: give their places in wheels, \
-                     such as [0, 1], or leave the bias at 0.5 for brakes split evenly"
+                     such as [0, 1], or steer them, or leave the bias at 0.5 for brakes split \
+                     evenly"
                 ),
             ));
         }

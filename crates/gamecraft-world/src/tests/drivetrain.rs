@@ -467,11 +467,16 @@ fn the_axles_come_from_the_driven_wheels_or_are_named_and_checked() {
 
 #[test]
 fn the_brakes_split_their_torque_by_the_bias_and_are_checked_by_name() {
-    // Even by default: every wheel the same torque.
+    // A block left to its defaults: the front wheels are those that steer, and the bias is
+    // 0.65. With no steering wheels every wheel gets the same torque.
+    let steered = [true, true, false, false];
     let even = Brakes::default();
     assert_eq!(even.torque_nm_or_default(), BRAKE_TORQUE_DEFAULT_NM);
-    assert_eq!(even.torque_at(0, 4), BRAKE_TORQUE_DEFAULT_NM);
-    assert_eq!(even.torque_at(3, 4), BRAKE_TORQUE_DEFAULT_NM);
+    assert_eq!(even.front_over(&steered).as_ref(), [0, 1]);
+    assert_eq!(even.front_over(&[false; 4]).as_ref(), [] as [usize; 0]);
+    assert_eq!(even.torque_at(0, 4, &[0, 1]), BRAKE_TORQUE_DEFAULT_NM);
+    assert!((even.torque_at(3, 4, &[0, 1]) - 900.0 * 0.35 / 0.65).abs() < 1.0e-9);
+    assert_eq!(even.torque_at(3, 4, &[]), BRAKE_TORQUE_DEFAULT_NM);
     // A front share of 0.65 with two front wheels: the front keeps the torque, the rear
     // gets 0.35 over 0.65 of it.
     let biased = Brakes {
@@ -480,9 +485,21 @@ fn the_brakes_split_their_torque_by_the_bias_and_are_checked_by_name() {
         handbrake_wheels: vec![2, 3],
         ..Brakes::default()
     };
-    assert!((biased.torque_at(0, 4) - 900.0).abs() < 1.0e-9);
-    assert!((biased.torque_at(2, 4) - 900.0 * 0.35 / 0.65).abs() < 1.0e-9);
-    assert!((biased.torque_at(3, 4) - 900.0 * 0.35 / 0.65).abs() < 1.0e-9);
+    assert_eq!(biased.front_over(&[false; 4]).as_ref(), [0, 1]);
+    // The handbrake: the wheels the block names, or those furthest back.
+    assert_eq!(
+        biased.handbrake_over(&[-1.3, -1.3, 1.3, 1.3]).as_ref(),
+        [2, 3]
+    );
+    assert_eq!(
+        even.handbrake_over(&[-1.3, -1.3, 1.3, 1.3]).as_ref(),
+        [2, 3]
+    );
+    assert_eq!(even.handbrake_over(&[-1.3, -1.3, 1.3, 2.6]).as_ref(), [3]);
+    assert_eq!(even.handbrake_over(&[]).as_ref(), [] as [usize; 0]);
+    assert!((biased.torque_at(0, 4, &[0, 1]) - 900.0).abs() < 1.0e-9);
+    assert!((biased.torque_at(2, 4, &[0, 1]) - 900.0 * 0.35 / 0.65).abs() < 1.0e-9);
+    assert!((biased.torque_at(3, 4, &[0, 1]) - 900.0 * 0.35 / 0.65).abs() < 1.0e-9);
     assert_eq!(biased.handbrake_torque_nm_or_default(), 1800.0);
     let mut with = car();
     with.brakes = Some(biased);
@@ -492,16 +509,31 @@ fn the_brakes_split_their_torque_by_the_bias_and_are_checked_by_name() {
         text,
         r#"{"bias":0.65,"front_wheels":[0,1],"handbrake_wheels":[2,3]}"#
     );
-    // A bias without the front wheels, a wheel that is not there, a wheel twice and a
-    // torque out of range: refused by name.
+    // A block left to its defaults is the default car's brakes: valid, split by the
+    // steering wheels.
+    let mut defaulted = car();
+    defaulted.brakes = Some(Brakes::default());
+    world_with(defaulted).unwrap().validate().unwrap();
+    // A bias without front wheels to go by (none steers here), a wheel that is not there, a
+    // wheel twice and a torque out of range: refused by name.
+    let mut cart = car();
+    for wheel in &mut cart.wheels {
+        wheel.steer = false;
+    }
     let e = refused(Vehicle {
         brakes: Some(Brakes {
             bias: Some(0.7),
             ..Brakes::default()
         }),
-        ..car()
+        ..cart.clone()
     });
     assert!(e.contains("vehicle.brakes.front_wheels"), "{e}");
+    // Even, it needs none.
+    cart.brakes = Some(Brakes {
+        bias: Some(0.5),
+        ..Brakes::default()
+    });
+    world_with(cart).unwrap().validate().unwrap();
     let e = refused(Vehicle {
         brakes: Some(Brakes {
             front_wheels: vec![0, 4],

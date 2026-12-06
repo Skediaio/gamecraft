@@ -1146,24 +1146,41 @@ impl Vehicle {
         let share = |force: f64, over: usize| {
             if over == 0 { 0.0 } else { force / over as f64 }
         };
-        // Without a `brakes` block: the wheels furthest back, where a handbrake acts.
-        let back =
-            self.spec
-                .wheels
-                .iter()
-                .map(|wheel| wheel.position[2])
-                .fold(None::<f64>, |most, z| {
-                    Some(match most {
-                        Some(most) if most > z => most,
-                        _ => z,
-                    })
-                });
-        let rearmost = self
+        // The wheels furthest back, where a handbrake acts without a `brakes` block.
+        let zs: Vec<f64> = self
             .spec
             .wheels
             .iter()
-            .filter(|wheel| back.is_some_and(|most| wheel.position[2] == most))
+            .map(|wheel| wheel.position[2])
+            .collect();
+        let back = zs.iter().copied().fold(None::<f64>, |most, z| {
+            Some(match most {
+                Some(most) if most > z => most,
+                _ => z,
+            })
+        });
+        let rearmost = zs
+            .iter()
+            .filter(|z| back.is_some_and(|most| **z == most))
             .count();
+        // With a `brakes` block each wheel's brake torque at a full brake: the front's is the
+        // block's torque and the rest share what is left by the bias. The front wheels are
+        // those the block names, or those that steer.
+        let brake_at: Vec<f64> = match &self.spec.brakes {
+            Some(brakes) => {
+                let steers: Vec<bool> = self.spec.wheels.iter().map(|wheel| wheel.steer).collect();
+                let front = brakes.front_over(&steers);
+                (0..wheels)
+                    .map(|index| brakes.torque_at(index, wheels, &front))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let handbrake_at = self
+            .spec
+            .brakes
+            .as_ref()
+            .map(|brakes| brakes.handbrake_over(&zs));
         let zipped = self
             .spec
             .wheels
@@ -1184,11 +1201,15 @@ impl Vehicle {
                 0.0
             };
             let handbrake = back.is_some_and(|most| spec.position[2] == most);
+            let handbrake_block = handbrake_at
+                .as_ref()
+                .is_some_and(|held| held.contains(&index));
             match &self.spec.brakes {
                 Some(brakes) => {
                     asked.brake_force_n = 0.0;
-                    asked.brake_torque_nm = input.brake * brakes.torque_at(index, wheels);
-                    if brakes.handbrake_wheels.contains(&index) {
+                    asked.brake_torque_nm =
+                        input.brake * brake_at.get(index).copied().unwrap_or(0.0);
+                    if handbrake_block {
                         asked.brake_torque_nm +=
                             input.handbrake * brakes.handbrake_torque_nm_or_default();
                     }
@@ -4798,7 +4819,7 @@ fn check_vehicle(id: EntityId, spec: &VehicleSpec) -> Result<(), SimError> {
         "newtons per (m/s)^2",
     )?;
     if let Some(brakes) = &spec.brakes {
-        check_brakes(id, brakes, spec.wheels.len())?;
+        check_brakes(id, brakes, &spec.wheels)?;
     }
     Ok(())
 }
@@ -4808,8 +4829,10 @@ fn check_vehicle(id: EntityId, spec: &VehicleSpec) -> Result<(), SimError> {
 fn check_brakes(
     id: EntityId,
     brakes: &gamecraft_world::Brakes,
-    wheels: usize,
+    wheels: &[WheelSpec],
 ) -> Result<(), SimError> {
+    let steers: Vec<bool> = wheels.iter().map(|wheel| wheel.steer).collect();
+    let wheels = wheels.len();
     use gamecraft_world::limits::{
         BRAKE_BIAS_MAX, BRAKE_BIAS_MIN, BRAKE_TORQUE_MAX_NM, BRAKE_TORQUE_MIN_NM,
     };
@@ -4837,7 +4860,8 @@ fn check_brakes(
         BRAKE_TORQUE_MAX_NM,
         "newton-metres",
     )?;
-    let front = brakes.front_wheels.len();
+    let front = brakes.front_over(&steers);
+    let front = front.len();
     if front >= wheels {
         return Err(SimError::BadInput(format!(
             "the vehicle of entity {id} names {front} front wheels in its brakes and has \
@@ -4847,7 +4871,8 @@ fn check_brakes(
     if front == 0 && (brakes.bias_or_default() - 0.5).abs() > 1.0e-9 {
         return Err(SimError::BadInput(format!(
             "the brakes of the vehicle of entity {id} split their torque {} to the front and \
-             name no front wheels: give front_wheels, or a bias of 0.5",
+             have no front wheels to go by: give front_wheels or steer the front wheels, or \
+             give a bias of 0.5",
             brakes.bias_or_default()
         )));
     }
