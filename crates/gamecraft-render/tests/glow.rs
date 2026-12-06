@@ -220,8 +220,12 @@ fn pane() -> Glow {
 }
 
 /// The dusk wall with three windows alike in colour and strength: the west one a plain pane,
-/// the middle one with a room 4 m deep of seed 2, the east one one of seed 9. The height field
-/// too, to sync a world of it again.
+/// the middle one with a room 4 m deep of seed 2 (rose walls, a bookcase against the back
+/// wall's right), the east one one of seed 5 (pale green walls, a bookcase too, another paint
+/// and floor). Both rooms are lit and have something against the back wall: a dark room shows
+/// no lit side wall to shift, and with VisionCraft at 43cf448 a bare one is the same colour
+/// from every side (measured: seed 2's side wall from 40 degrees reads within 0.1 of 255 of
+/// itself across the window). The height field too, to sync a world of it again.
 fn wall_with_rooms() -> (World, gamecraft_world::HeightField) {
     let (mut world, hf) = yard(DUSK_H);
     add(&mut world, "Wall", [0.0, 0.0, 4.0], vec![wall()]);
@@ -233,22 +237,29 @@ fn wall_with_rooms() -> (World, gamecraft_world::HeightField) {
         1.5,
         pane().interior(4.0, 2),
     );
-    window_at(&mut world, "East window", 3.5, 1.5, pane().interior(4.0, 9));
+    window_at(&mut world, "East window", 3.5, 1.5, pane().interior(4.0, 5));
     (world, hf)
 }
 
-/// Two cameras on the middle window: straight on from the south, 9 m from the face, and from
-/// 40 degrees to the side, the eye 9 m from the window, east of its normal.
-fn front_and_side() -> (Camera, Camera) {
+/// The mean colour of the middle of the window centred at `x` (a square of 5 px clear of its
+/// edges) in the picture of `camera`.
+fn colour(p: &Picture, camera: &Camera, x: f64) -> [f64; 3] {
+    let (cx, cy) = project(camera, [x, 1.5, 4.25]);
+    mean_around(p, cx.round() as usize, cy.round() as usize, 5)
+}
+
+/// Two cameras on the window centred at `x` on the wall: straight on from the south, 9 m from
+/// its face, and from 40 degrees to the side, the eye 9 m from the window, east of its normal.
+fn front_and_side(x: f64) -> (Camera, Camera) {
     let front = Camera {
-        position: [0.0, 1.5, 13.25],
-        target: [0.0, 1.5, 4.25],
+        position: [x, 1.5, 13.25],
+        target: [x, 1.5, 4.25],
         fov_y_deg: 50.0,
     };
     let a = 40f64.to_radians();
     let side = Camera {
-        position: [9.0 * a.sin(), 1.5, 4.25 + 9.0 * a.cos()],
-        target: [0.0, 1.5, 4.25],
+        position: [x + 9.0 * a.sin(), 1.5, 4.25 + 9.0 * a.cos()],
+        target: [x, 1.5, 4.25],
         fov_y_deg: 50.0,
     };
     (front, side)
@@ -311,42 +322,61 @@ fn an_interior_window_shifts_with_the_view_and_a_plain_one_does_not() {
         Vec::<String>::new(),
         "the rooms are drawn"
     );
-    let (front, side) = front_and_side();
-    let p = picture(&mut r, front);
-    let q = picture(&mut r, side);
-    assert!(p.problems.is_empty(), "{:?}", p.problems);
-    save("interior-draw-front.png", &p);
-    save("interior-draw-side.png", &q);
-    println!(
-        "front: draws {}, triangles {}, forward {}, instances {}",
-        p.stats.draws, p.stats.triangles, p.stats.forward_triangles, p.stats.instances
-    );
+    // Every window straight on and from 40 degrees, each from the same two distances, so that
+    // a window's two pictures differ by what they show and not by how far away it is.
+    let mut plain = 0.0;
+    let mut straight_on: [Option<[f64; 3]>; 2] = [None, None];
+    let mut middle: Option<(Picture, Picture)> = None;
     for (name, x) in [("west", -3.5), ("middle", 0.0), ("east", 3.5)] {
-        let (f, s) = (halves(&p, &front, x), halves(&q, &side, x));
-        println!("{name} window: front halves {f:?}, side halves {s:?}",);
-    }
-    // From the side a room shows a side wall where the front shows its back wall: its halves
-    // differ by more between the two pictures than the plain pane's do, three times and 8 of
-    // 255 at least.
-    let plain = shift(halves(&p, &front, -3.5), halves(&q, &side, -3.5));
-    for (name, x) in [("middle", 0.0), ("east", 3.5)] {
-        let s = shift(halves(&p, &front, x), halves(&q, &side, x));
-        println!("{name} window: shift {s}, the plain pane's {plain}");
-        assert!(
-            s > 3.0 * plain + 8.0,
-            "{name} room shifts by {s}, the pane by {plain}"
+        let (front, side) = front_and_side(x);
+        let (p, q) = (picture(&mut r, front), picture(&mut r, side));
+        assert!(p.problems.is_empty(), "{:?}", p.problems);
+        println!(
+            "{name} window straight on: draws {}, triangles {}, instances {}",
+            p.stats.draws, p.stats.triangles, p.stats.instances
         );
+        // From the side a room shows a side wall where straight on it shows its back wall:
+        // what its two halves differ by changes between the two pictures, by more than three
+        // times the plain pane's change and 8 of 255. Straight on, a room shows what stands
+        // against its back wall: both rooms here have a bookcase, to one side of it. From 40
+        // degrees each shows its left wall, the back wall's own paint. With VisionCraft at
+        // 43cf448 that is one colour across the window (its `room_hit` kept every side wall on
+        // the far edge of its cell), so what changes is the bookcase leaving (measured: 16 and
+        // 24); with that fixed, the wall's own light gradient adds to it (28 and 38). A room
+        // with nothing against its back wall keeps halves that agree from both sides at that
+        // pin, as the pane does: there this oracle is about a furnished room.
+        let (f, s) = (halves(&p, &front, x), halves(&q, &side, x));
+        let change = shift(f, s);
+        println!("{name} window: front halves {f:?}, side halves {s:?}, shift {change}");
+        if x < 0.0 {
+            plain = change;
+        } else {
+            assert!(
+                change > 3.0 * plain + 8.0,
+                "{name} room shifts by {change}, the pane by {plain}"
+            );
+            let place = if name == "middle" { 0 } else { 1 };
+            straight_on[place] = Some(colour(&p, &front, x));
+        }
+        if name == "middle" {
+            save("interior-draw-front.png", &p);
+            save("interior-draw-side.png", &q);
+            middle = Some((p, q));
+        }
     }
-    // Another seed is another room: the two differ straight on.
-    let (m, e) = (halves(&p, &front, 0.0), halves(&p, &front, 3.5));
-    let d = ((m.0 + m.1) - (e.0 + e.1)).abs() / 2.0;
-    println!("seeds 2 and 9 straight on: {m:?} against {e:?}, {d}");
-    assert!(d > 8.0, "seeds 2 and 9 read alike: {d}");
+    // Another seed is another room: the two differ straight on, in the channel they differ
+    // most in (two lit rooms are close in brightness; their paints are not).
+    let [m, e] = straight_on.map(|c| c.expect("two rooms were drawn"));
+    let d = (0..3).map(|k| (m[k] - e[k]).abs()).fold(0.0, f64::max);
+    println!("seeds 2 and 5 straight on: {m:?} against {e:?}, {d}");
+    assert!(d > 8.0, "seeds 2 and 5 read alike: {d}");
     // The same seed is the same picture: another seed on the middle window changes it (with
-    // no upload: seed 9's atlas was already there), and the first seed back gives the same
+    // no upload: seed 5's atlas was already there), and the first seed back gives the same
     // bytes again.
+    let (front, _) = front_and_side(0.0);
+    let (p, _) = middle.expect("the middle window's pictures");
     let mut other = world.clone();
-    reseed(&mut other, "Middle window", 9);
+    reseed(&mut other, "Middle window", 5);
     assert_eq!(r.sync(&other, Some(&hf)), Vec::<String>::new());
     let changed_pixels = changed(&p, &picture(&mut r, front), 0);
     println!("another seed on the middle window: {changed_pixels} pixels differ");
@@ -375,7 +405,7 @@ fn facade() -> (World, gamecraft_world::HeightField) {
     world
         .add_entity(EntityDraft {
             name: "Facade".into(),
-            position: [0.0, 3.5, 4.0],
+            position: [0.0, 0.0, 4.0],
             components: vec![shape],
             ..EntityDraft::default()
         })
