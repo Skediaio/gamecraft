@@ -661,7 +661,7 @@ fn the_physics_scene_hashes_are_pinned() {
 }
 
 /// The native hashes of the pile of the budget (`physics-pile`: 1,000 rigid bodies through the
-/// simulation on flat ground, five seconds, every second a checkpoint), pinned on 2026-12-06
+/// simulation on flat ground, five seconds, every second a checkpoint), pinned on 2026-12-04
 /// with Rapier 0.36.1. Each label after the first carries the work of its tick, so the targets
 /// compare the counts too. They move when the Rapier version moves, or when the physics of a
 /// body changes on purpose (`docs/decisions.md`): re-pin them then, natively and in CI's

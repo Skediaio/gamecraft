@@ -45,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 2: tyre forces from slip, the drivetrain, soft ground with ruts; the rest of step 8 as the example games ask for it |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-04); step 10, the documents (2026-12-04) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 2: tyre forces from slip, the drivetrain, soft ground with ruts; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
@@ -881,11 +881,11 @@ in wasm; no earlier pinned hash moved. `docs/design/physics.md`, *Vehicles*; `de
 2026-12-05. **What is left of step 8** is the rest of this list, built as the example games
 ask for it.
 
-Step 9, performance and limits, is done (2026-12-06). What a tick did is counted, as
+Step 9, performance and limits, is done (2026-12-04). What a tick did is counted, as
 `Sim::solid_tests` counts pushes, and `sim.state` reports it as `work`: awake and sleeping
 bodies, contact and touching pairs, joints and the wheel casts of the tick, taken from the
 library's own state after the step, the same on every run and in no hash (`decisions.md`,
-2026-12-06: there is no `sim.stats` command). The budget is the plan's start, 1,000 awake boxes
+2026-12-04: there is no `sim.stats` command). The budget is the plan's start, 1,000 awake boxes
 at 60 ticks a second headlessly on the build server, and it holds with a margin of two at the
 least: the pile of 1,000 boxes costs 3.6 to 5.3 ms a tick while it lands and 6 to 8 ms while
 it lies awake, 0.15 ms asleep, against 16.7. The gate is the count (a lattice of 1,000 boxes is
@@ -899,7 +899,7 @@ pile through the simulation, the counts in the labels of its hashes) is pinned n
 compared in wasm; no earlier pinned hash moved. `docs/design/physics.md`, *Performance and
 limits*.
 
-Step 10, the documents, is done (2026-12-06): `architecture.md` (the order of a tick, the
+Step 10, the documents, is done (2026-12-04): `architecture.md` (the order of a tick, the
 hash, the boundary, the counts and the caps), `control-protocol.md`, `agent.md` (what a tick
 did, and a second worked example, the crate yard, that the tests run) and this file.
 

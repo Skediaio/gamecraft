@@ -7,7 +7,7 @@ adapter `gamecraft-sim/src/physics.rs` and the oracle scenario of `gamecraft-was
 2 on 2026-11-28 (the orientation in the document) and steps 3 and 4 on 2026-11-29 (the static
 colliders and the dynamic bodies: the `body` component and the `body.*` commands); steps 5 to 8
 between 2026-12-04 and 2026-12-05 (`roadmap.md`), step 9 and the documents of step 10 on
-2026-12-06 (*Performance and limits*). The evidence remains the spike in `spikes/physics/`,
+2026-12-04 (*Performance and limits*). The evidence remains the spike in `spikes/physics/`,
 outside the workspace, whose scene the oracle scenario repeats.
 
 ## The recommendation
@@ -977,10 +977,10 @@ physics' own step (four substeps of semi-implicit Euler a tick, gravity as the w
 every 0.3 m up to 128 points and 5 s, ended where the body's centre comes to the ground. It
 lands within 2 cm of the closed form and of where a thrown body lands in the simulation.
 
-### Performance and limits (2026-12-06)
+### Performance and limits (2026-12-04)
 
 **What a tick did is counted, as `Sim::solid_tests` counts pushes**, and `sim.state` reports it
-as `work` (there is no `sim.stats` command: `decisions.md`, 2026-12-06):
+as `work` (there is no `sim.stats` command: `decisions.md`, 2026-12-04):
 
 ```json
 "work": {"solid_tests": 0, "character_tests": 0,
@@ -1004,7 +1004,7 @@ the state, and no pinned hash moved when they were added.
 
 **The budget** is the start the plan named: 1,000 awake boxes step at 60 ticks a second
 headlessly on the build server (16.7 ms a tick), and faster than real time in the browser's
-engine. What a release build does on the build server (2026-12-06; a shared machine, so the
+engine. What a release build does on the build server (2026-12-04; a shared machine, so the
 native figures are ranges over a dozen runs; the wasm ones are of a single run):
 
 | | ms a tick |
@@ -1151,7 +1151,7 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
    line at the closed-form speed, a turn of the bicycle radius, a stop within the predicted
    distance, the sag of its springs, all as tests; the `vehicles-straight-turn-stop` scenario
    hashes a drive, a turn, a narrowing and a removal natively and in wasm (*Vehicles*).
-9. **Performance and limits: done 2026-12-06.** The work of a tick is counted as
+9. **Performance and limits: done 2026-12-04.** The work of a tick is counted as
    `Sim::solid_tests` counts pushes and reported by `sim.state` as `work`: awake and sleeping
    bodies, contact and touching pairs, joints and wheel casts from the library's own state,
    the same on every run, in no hash. The budget is as named here (1,000 awake boxes at 60
@@ -1160,7 +1160,7 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
    `cargo xtask wasm-hash --time`. The counts are capped in validation: 8,192 bodies, 4,096
    joints, 256 vehicles, refused with the limit. The scenario `physics-pile` is pinned.
    *Performance and limits*, above.
-10. **The documents: done 2026-12-06.** `architecture.md` (the order of a tick, the hash, the
+10. **The documents: done 2026-12-04.** `architecture.md` (the order of a tick, the hash, the
     boundary, the counts and the caps), `control-protocol.md` (`sim.state`'s `work`, the caps
     in the rows of `body.add`, `joint.add` and `vehicle.add`), `agent.md` (what a tick did,
     and a second worked example, the crate yard, that the tests run) and `roadmap.md`.
@@ -1188,7 +1188,7 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
   crates: 2.5 MB of wasm against 0.7 MB for Box3D's port, before compression.
 - **Settling.** Out of the box, Rapier left the spike's deep pile creeping where Box3D put it
   to sleep. That is tuning (solver iterations, contact softness, sleep thresholds). Measured
-  for step 9 (2026-12-06), nothing tuned: the lattice of 1,000 boxes on flat ground is wholly
+  for step 9 (2026-12-04), nothing tuned: the lattice of 1,000 boxes on flat ground is wholly
   asleep by tick 194 (3.2 s), and 362 crates scattered on the ground within a second; the spike's
   2,000 tumbling boxes on bumpy ground remain the worse case, and a game of scattered props
   never sees it.

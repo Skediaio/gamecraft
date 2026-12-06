@@ -6136,7 +6136,7 @@ day, so there is no locale file; graphs and music are fields of `world.json`.
   controls file in this change (rule 5 of `design/formats.md`): their sentences stay as they
   are. Open.
 
-### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
+### 2026-12-04: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
 
 Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents of step 10.
 
@@ -6150,6 +6150,13 @@ Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents
   counts taken from the library's own islands and narrow phase after the step. They are
   ordered by nothing, so they are the same on every run of the same ticks, natively and in
   wasm, and they are in no hash: they describe the work, not the state. No pinned hash moved.
+- **The step's time is not in `sim.state`.** Nothing below L4 reads a clock, and a time would
+  be the one number of that answer that differs between two runs of the same ticks. The plan's
+  "the physics step's time next to the rest of the tick" is read where a clock is allowed: the
+  ignored release test steps the same boxes in the library alone next to the simulation (2 ms
+  against 4 to 8 ms a tick), and `cargo xtask wasm-hash --time` prints each scenario's time on
+  both sides. The profile behind the table was taken with temporary timers, which are not in
+  the tree.
 - **The budget is a gate on counts; the clock is looked at, never asserted tightly.**
   `a_pile_of_a_thousand_boxes_is_counted_the_same_way_in_two_runs` runs in every build and
   asserts awake and sleeping bodies and contact pairs tick by tick for a lattice of 1,000

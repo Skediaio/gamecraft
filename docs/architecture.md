@@ -278,7 +278,7 @@ unit quaternion, a step is a tick (`DT` in four substeps), every number is check
 before it enters and every refusal is a `SimError` sentence; a triangle mesh is checked before
 the library indexes it, and bodies, triangles and speeds have named caps. The plan is
 `design/physics.md`: step 1 (2026-11-28) brought the dependency, the adapter and the oracle;
-steps 3 and 4 (2026-11-29) the colliders and the bodies; step 9 (2026-12-06) the limits and
+steps 3 and 4 (2026-11-29) the colliders and the bodies; step 9 (2026-12-04) the limits and
 the counts: a world holds at most 8,192 rigid bodies, 4,096 joints and 256 vehicles
 (`gamecraft_world::limits`), which the validation of the world refuses, whole and for a
 change, naming the entity that tipped the count and the limit. A `body` component makes an entity's
