@@ -59,6 +59,7 @@ fn boxes(n: usize, spacing: f64, colours: &[[f32; 3]]) -> World {
                 size: [4.0, 3.0, 4.0],
                 color: colours[i % colours.len()],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })
@@ -119,6 +120,7 @@ fn a_cell_of_models_and_shapes_has_one_part_per_colour_then_per_material() {
                 size: [6.0, 1.0, 6.0],
                 color,
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

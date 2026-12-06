@@ -74,6 +74,7 @@ pub fn town(boxes: usize, lots: usize, roads: usize) -> (World, Vec<EntityId>) {
                     size: [6.0, 4.0 + i as f64, 6.0],
                     color: [0.7, 0.6, 0.5],
                     solid: true,
+                    ..Shape::default()
                 })],
             })
             .collect(),
@@ -104,6 +105,7 @@ pub fn town(boxes: usize, lots: usize, roads: usize) -> (World, Vec<EntityId>) {
                     size: [size, size / 2.0, size],
                     color: [0.5, 0.5, 0.55],
                     solid: true,
+                    ..Shape::default()
                 })],
                 ..EntityDraft::default()
             })

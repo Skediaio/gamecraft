@@ -268,6 +268,7 @@ mod tests {
                 size: [1.0; 3],
                 color: [0.5; 3],
                 solid: true,
+                ..Shape::default()
             }),
         );
         assert_eq!(crown(w.entity(shape).unwrap(), &species["bush"]), None);

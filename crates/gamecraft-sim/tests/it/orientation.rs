@@ -48,6 +48,7 @@ fn box_entity(
                 size,
                 color: [0.5; 3],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

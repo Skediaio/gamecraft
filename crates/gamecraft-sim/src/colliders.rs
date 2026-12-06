@@ -5,7 +5,8 @@
 //! by the entity's yaw, pitch and roll; a round shape is as wide along z as along x, as the
 //! solids the characters meet are. A `model` is its asset's bounding box, scaled the same
 //! way. A solid shape or model without a `body` component is a fixed collider; an entity with
-//! a `body` is a dynamic body: its shape's, or without a shape its model's box.
+//! a `body` is a dynamic body: its shape's, or without a shape its model's box. A prism is
+//! met as the triangles of its surface are ([`Fixed::Prism`]), a fixed collider only.
 
 use crate::SimError;
 use crate::physics::{Material, Pose, Shape};
@@ -43,6 +44,15 @@ pub(crate) enum Fixed {
     /// Its model's boxes (its asset's bounding box, or each part of its own geometry with the
     /// `mesh` collider), each where its pose puts it on the world axes.
     Boxes(Vec<(Pose, [f64; 3])>),
+    /// A prism: the triangles of its surface in the entity's own frame, standing on the base
+    /// of its `pose`. The library meets them as a fixed triangle mesh: what a wall, a roof
+    /// and a floor are to a ray, a projectile and a body, as a box's faces are.
+    Prism {
+        /// The entity's pose.
+        pose: Pose,
+        /// The surface: walls, roof and floor.
+        mesh: gamecraft_world::prism::PrismMesh,
+    },
 }
 
 /// The pose of an entity as the physics takes it: its base and its orientation as a unit
@@ -62,6 +72,19 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
     let body = entity
         .body()
         .ok_or_else(|| SimError::BadInput(no_shape(entity)))?;
+    if entity
+        .shape()
+        .is_some_and(|shape| shape.kind == gamecraft_world::ShapeKind::Prism)
+    {
+        // The document refuses one; this is the simulation's own fence.
+        return Err(SimError::BadInput(format!(
+            "entity {} (\"{}\") has a `body` component and a prism for its shape; a prism is \
+             a fixed collider, never a rigid body (the physics meets it as the triangles of \
+             its surface). Take the `body` off, or give the entity a box, a sphere or a \
+             cylinder",
+            entity.id, entity.name
+        )));
+    }
     let (shape, at) = match shaped(entity) {
         Some(found) => found,
         None => {
@@ -104,14 +127,27 @@ pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
     if entity.character().is_some() || entity.body().is_some() {
         return None;
     }
-    if entity.shape().is_some_and(|s| s.solid)
-        && let Some((collider, at)) = shaped(entity)
-    {
-        return Some(Fixed::Shape {
-            pose: pose_of(entity),
-            shape: collider,
-            at,
-        });
+    if let Some(shape) = entity.shape().filter(|s| s.solid) {
+        if shape.kind == gamecraft_world::ShapeKind::Prism {
+            // The surface of the prism, as the renderer draws it. `Err` only for rings the
+            // document refuses; those then meet nothing in the physics (the characters'
+            // solids still meet them).
+            let height = shape.height_m.unwrap_or(0.0) * entity.scale.y;
+            let rings = shape.prism_rings(entity.scale);
+            return gamecraft_world::prism::PrismMesh::build(&rings, height)
+                .ok()
+                .map(|mesh| Fixed::Prism {
+                    pose: pose_of(entity),
+                    mesh,
+                });
+        }
+        if let Some((collider, at)) = shaped(entity) {
+            return Some(Fixed::Shape {
+                pose: pose_of(entity),
+                shape: collider,
+                at,
+            });
+        }
     }
     let model = entity.model()?;
     if !model.solid || model.collider == ModelCollider::None {
@@ -148,6 +184,8 @@ fn shaped(entity: &Entity) -> Option<(Shape, [f64; 3])> {
                 half_height,
                 radius,
             },
+            // A prism is no body's shape: the physics meets it as a fixed mesh.
+            ShapeCollider::Prism { .. } => return None,
         },
         at,
     ))

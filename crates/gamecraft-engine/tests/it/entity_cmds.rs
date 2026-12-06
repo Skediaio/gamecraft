@@ -53,7 +53,8 @@ fn add_with_position_and_components_with_defaults() {
                 kind: ShapeKind::Cylinder,
                 size: [2.0, 6.0, 2.0],
                 color: [0.8, 0.8, 0.8],
-                solid: true
+                solid: true,
+                ..Shape::default()
             }),
             Component::Character(Character {
                 run_speed_mps: 7.0,
@@ -183,6 +184,109 @@ fn add_refuses_wrong_components_by_type_and_field() {
         json!({"position": [0, 0, 0], "components": [{"type": "character"}, {"type": "character"}]}),
         &["more than one `character`"],
     );
+    // A prism: what is wrong with its rings names the ring and the point.
+    refuse(
+        &mut s,
+        "entity.add",
+        at(
+            json!({"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [0, 4], [4, 4]]}),
+        ),
+        &["shape.outline", "meets"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        at(json!({"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0]]})),
+        &["shape.outline", "3 to 256"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        at(
+            json!({"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [4, 4], [0, 4]],
+                  "holes": [[[10, 10], [11, 10], [11, 11]]]}),
+        ),
+        &["shape.holes[0]", "inside"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        at(json!({"type": "shape", "kind": "prism", "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]})),
+        &["shape.height_m"],
+    );
+    // It stands upright, and is never a rigid body.
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"position": [0, 0, 0], "pitch_deg": 10, "components": [
+            {"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]}
+        ]}),
+        &["pitch_deg", "upright"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"position": [0, 0, 0], "components": [
+            {"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]},
+            {"type": "body"}
+        ]}),
+        &["body", "fixed"],
+    );
+}
+
+#[test]
+fn a_prism_is_stored_one_way_round_whatever_way_it_was_given() {
+    let mut s = example();
+    let ell = json!([
+        [0.0, 0.0],
+        [6.0, 0.0],
+        [6.0, 2.0],
+        [2.0, 2.0],
+        [2.0, 6.0],
+        [0.0, 6.0]
+    ]);
+    let mut back = ell.clone();
+    back.as_array_mut().unwrap().reverse();
+    let hole = json!([[3, 0.5], [3, 1.5], [5, 1.5], [5, 0.5]]);
+    let mut hole_back = hole.clone();
+    hole_back.as_array_mut().unwrap().reverse();
+    let add = |s: &mut Session, outline: serde_json::Value, holes: serde_json::Value| {
+        s.run(
+            "entity.add",
+            &json!({"name": "Wing", "position": [10, 0, 10], "components": [
+                {"type": "shape", "kind": "prism", "height_m": 3, "outline": outline, "holes": holes}
+            ]}),
+        )
+        .unwrap()
+    };
+    // Given the way the document keeps them: nothing to say.
+    let r = add(&mut s, ell.clone(), json!([hole.clone()]));
+    assert_eq!(r, json!({"id": 4, "position": [10.0, 0.0, 10.0]}), "{r}");
+    // The other way round: both rings are reversed, and the answer says so.
+    let r = add(&mut s, back, json!([hole_back]));
+    let notes = r["notes"].as_array().expect("notes");
+    assert_eq!(notes.len(), 2, "{r}");
+    assert!(
+        notes[0].as_str().unwrap().contains("outline ran clockwise"),
+        "{r}"
+    );
+    assert!(notes[1].as_str().unwrap().contains("holes[0]"), "{r}");
+    // The two documents are the same shape.
+    let shape_of =
+        |s: &Session, id: EntityId| match s.document().entity(id).unwrap().components.first() {
+            Some(Component::Shape(shape)) => shape.clone(),
+            _ => panic!("no shape"),
+        };
+    let a = shape_of(&s, EntityId(4));
+    let b = shape_of(&s, EntityId(5));
+    assert_eq!(a, b);
+    assert_eq!(
+        (a.outline.len(), a.holes.len(), a.holes[0].len(), a.height_m),
+        (6, 1, 4, Some(3.0))
+    );
+    // The file of the second has no way round but the one it keeps.
+    let file = serde_json::to_value(&b).unwrap();
+    assert_eq!(file["outline"], ell, "{file}");
 }
 
 #[test]

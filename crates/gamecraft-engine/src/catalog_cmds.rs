@@ -145,16 +145,41 @@ struct Kind {
 const SHAPE_FIELDS: &[Field] = &[
     field(
         "kind",
-        "\"box\"|\"sphere\"|\"cylinder\"",
+        "\"box\"|\"sphere\"|\"cylinder\"|\"prism\"",
         None,
-        "Required. A box (turned with the entity), a sphere, or an upright cylinder.",
+        "Required. A box (turned with the entity), a sphere, an upright cylinder, or a prism: an \
+         outline extruded over height_m, upright, a fixed collider never a rigid body.",
     ),
     field(
         "size",
         "[x, y, z]",
         Some("m"),
         "Extent before the entity's scale, 0.001 to 10000 each. A sphere needs all three equal \
-         (its diameter); a cylinder needs x == z (its diameter), y is its height.",
+         (its diameter); a cylinder needs x == z (its diameter), y is its height; a prism reads \
+         none of it (its width is its outline's).",
+    ),
+    field(
+        "height_m",
+        "number",
+        Some("m"),
+        "A prism's height, 0.001 to 10000, before the entity's y scale: it stands on the \
+         entity's position. Only a prism has it.",
+    ),
+    field(
+        "outline",
+        "[[x, z], ...]",
+        Some("m"),
+        "A prism's outline: 3 to 256 points in the entity's own frame, a simple closed ring of \
+         at least 0.01 m2 whose consecutive points are at least 0.01 m apart, running \
+         counter-clockwise as the algebra counts it in (x, z) (one given the other way round is \
+         stored reversed).",
+    ),
+    field(
+        "holes",
+        "[[[x, z], ...], ...]",
+        Some("m"),
+        "A prism's holes (its courtyards), each an outline inside it, clockwise, not touching it \
+         or another hole; at most 16, and 512 points in the outline and the holes together.",
     ),
     field(
         "color",
@@ -2011,10 +2036,22 @@ const KINDS: &[Kind] = &[
 type Example = fn() -> Value;
 
 /// More examples of a component, by kind: for one whose fields exclude one another, so
-/// that no single valid example shows them all (a treatment's effect belongs to its kind),
-/// one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
+/// that no single valid example shows them all (a treatment's effect belongs to its kind, a
+/// prism's outline and height to its kind), one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    (
+        "shape",
+        &[|| {
+            json!({
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 3,
+                "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+                "holes": [[[2.0, 2.0], [2.0, 4.0], [6.0, 4.0], [6.0, 2.0]]],
+            })
+        }],
+    ),
     (
         "treatment",
         &[

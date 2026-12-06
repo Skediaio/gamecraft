@@ -223,6 +223,7 @@ fn a_character_entity_with_its_own_shape_is_not_blocked_by_it() {
             size: [0.6, 1.8, 0.6],
             color: [1.0, 0.0, 0.0],
             solid: true,
+            ..gamecraft_world::Shape::default()
         }));
     let mut sim = Sim::new(world).unwrap();
     sim.set_input(a, walk(0.0)).unwrap();

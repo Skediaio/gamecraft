@@ -353,8 +353,10 @@ fn raycast_spec() -> CommandSpec {
         "Raycast",
         &format!(
             "Casts a ray in the current world and reports the nearest hit: the terrain, the \
-             shape of an entity (solid or not; a box turned by the entity's rotation, a sphere \
-             or a capped cylinder, sized by size times scale; `solid` says whether it blocks), a \
+             shape of an entity (solid or not; a box turned by the entity's rotation, a sphere, \
+             a capped cylinder, or the walls, roof and floor of an upright prism, sized by size \
+             and outline times scale; a ray that leaves a prism's courtyard meets the far wall \
+             of the hole it is in; `solid` says whether it blocks), a \
              rigid body at the pose of the tick (kind body, through the physics, while a \
              simulation runs) or a character's capsule (kind character, while a simulation \
              runs). With plants: true a plant is hit too, as an upright cylinder standing on its \

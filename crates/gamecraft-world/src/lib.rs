@@ -122,6 +122,7 @@ mod model;
 pub mod nav_link;
 mod placement;
 mod prefab;
+pub mod prism;
 pub mod road;
 mod scale;
 mod scenario;

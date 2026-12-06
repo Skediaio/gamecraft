@@ -326,6 +326,7 @@ fn a_shot_reveals_the_shooter_for_two_seconds_within_the_range() {
             size: [1.0, 4.0, 40.0],
             color: [0.5; 3],
             solid: true,
+            ..Shape::default()
         })],
     );
     sim.replace_world(next).unwrap();

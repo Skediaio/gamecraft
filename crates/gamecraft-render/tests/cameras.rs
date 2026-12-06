@@ -59,6 +59,7 @@ fn cube(world: &mut World, position: [f64; 3], color: [f32; 3]) {
                 size: [1.0; 3],
                 color,
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

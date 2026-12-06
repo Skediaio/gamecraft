@@ -7239,3 +7239,135 @@ pub fn vehicle_slope(hashes: &mut Hashes) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A prism keeps its footprint (`prism-footprint`): an L 3 m high with two characters walking
+/// into it, one over its missing quadrant up to the wall of its long arm and one along that
+/// wall that ends in its inner corner, a radius from each; a square with a courtyard, one
+/// character kept out of it and one kept in; a ray into a wall and one through the missing
+/// quadrant. The hash every second for ten seconds; where each one stopped, the rays, checked
+/// against what the outlines say, and hashed.
+pub fn prism_footprint(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("prism", 43));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Wing",
+            "position": [0, 0, 0],
+            "components": [{
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 3,
+                "outline": [[0, 0], [4, 0], [4, 2], [2, 2], [2, 4], [0, 4]],
+            }],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Quad",
+            "position": [10, 0, 0],
+            "components": [{
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 3,
+                "outline": [[0, 0], [6, 0], [6, 6], [0, 6]],
+                "holes": [[[2, 2], [4, 2], [4, 4], [2, 4]]],
+            }],
+        }),
+    )?;
+    // Who walks, from where, along which yaw, and where the walls leave them: a default
+    // character's circle has a radius of 0.3 m.
+    let walkers = [
+        ("North", [3.0, 0.0, 5.0], 0.0, [3.0, 0.0, 2.3]),
+        ("West", [3.5, 0.0, 2.1], 90.0, [2.3, 0.0, 2.3]),
+        ("Caller", [13.0, 0.0, 8.0], 0.0, [13.0, 0.0, 6.3]),
+        ("Guest", [13.0, 0.0, 3.0], 0.0, [13.0, 0.0, 2.3]),
+    ];
+    for (name, position, _, _) in walkers {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": position, "components": [{"type": "character"}]}),
+        )?;
+    }
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    for (name, _, yaw, _) in walkers {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": name, "forward": 1, "yaw_deg": yaw}),
+        )?;
+    }
+    play.step(10 * CHECKPOINT_TICKS)?;
+    let mut stopped = Vec::new();
+    for (name, _, _, expected) in walkers {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        let position = entity
+            .get("position")
+            .cloned()
+            .ok_or_else(|| format!("{name} has no position"))?;
+        let at: Vec<f64> =
+            serde_json::from_value(position).map_err(|_| format!("{name} has no position"))?;
+        if at.iter().zip(expected).any(|(a, e)| (a - e).abs() > 1e-6) {
+            return Err(format!(
+                "{name} ended at {at:?}, not at {expected:?}: the prism did not keep its \
+                 footprint"
+            ));
+        }
+        stopped.push(json!([name, at]));
+    }
+    // Three rays, over the walkers' heads (a character is 1.8 m tall, the prisms 3 m): one
+    // east into the long arm's west wall, one north over the missing quadrant up to the long
+    // arm's north wall, and one north from the courtyard onto its own north wall (the hole's,
+    // facing south into the courtyard). Each says where it met and which way the wall faces.
+    let mut rays = Vec::new();
+    for (origin, direction, distance, normal) in [
+        ([-5.0, 2.5, 1.0], [1.0, 0.0, 0.0], 5.0, [-1.0, 0.0, 0.0]),
+        ([3.0, 2.5, 10.0], [0.0, 0.0, -1.0], 8.0, [0.0, 0.0, 1.0]),
+        ([13.0, 2.5, 3.0], [0.0, 0.0, -1.0], 1.0, [0.0, 0.0, 1.0]),
+    ] {
+        let hit = run(
+            &mut play.session,
+            "query.raycast",
+            &json!({"origin": origin, "direction": direction, "max_m": 20}),
+        )?;
+        let found = (
+            hit.get("name").and_then(Value::as_str).map(str::to_owned),
+            hit.get("distance_m").and_then(Value::as_f64),
+            hit.get("normal")
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()),
+        );
+        // The third ray starts in the courtyard; the first two meet the L.
+        let wanted = if origin[0] > 5.0 { "Quad" } else { "Wing" };
+        let (at, distance_found, normal_found) = found;
+        let normal_good = normal_found
+            .as_ref()
+            .is_some_and(|n| n.iter().zip(normal).all(|(a, e)| (a - e).abs() <= 1e-9));
+        if at.as_deref() != Some(wanted)
+            || distance_found.is_none_or(|d| (d - distance).abs() > 1e-9)
+            || !normal_good
+        {
+            return Err(format!(
+                "the ray from {origin:?} along {direction:?} met {hit}, not {wanted} at \
+                 {distance} m facing {normal:?}"
+            ));
+        }
+        rays.push(json!([at, distance_found, normal_found]));
+    }
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    hashes.push((
+        "where they stopped".to_owned(),
+        hash_text(&json!(stopped).to_string()),
+    ));
+    hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
+    Ok(())
+}

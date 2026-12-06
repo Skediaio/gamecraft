@@ -1245,6 +1245,7 @@ fn boxes(n: usize, spacing: f64) -> World {
                 size: [4.0, 3.0, 4.0],
                 color: [0.6, 0.5, 0.4],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })
@@ -1435,6 +1436,7 @@ fn a_model_is_merged_at_its_coarsest_level_and_a_reupload_builds_its_cells_again
             size: [8.0, 1.0, 8.0],
             color: [0.9, 0.1, 0.1],
             solid: false,
+            ..Shape::default()
         })],
         ..EntityDraft::default()
     })

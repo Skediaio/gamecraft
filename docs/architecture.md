@@ -63,8 +63,11 @@ is read first, an older document is brought up and a newer one refused: `design/
   point it stands on), a rotation about the vertical axis, a scale (one number when it is the
   same on every axis, else one along each of its own axes; `design/journal.md`), and components, at
   most one of each type. Component types today: `shape` (a box, sphere or cylinder to block out
-  a world with, optionally solid), `plant` (a species of the plant library, a seed and a growth
-  stage) and `character` (a body that an input can move).
+  a world with, optionally solid; or a prism, an outline with holes extruded over a height, a
+  building that keeps its footprint: `gamecraft-world`'s `prism` module checks the rings, cuts
+  the caps into triangles and gives the surface, and every other crate reads them through
+  `Shape::prism_rings`), `plant` (a species of the plant library, a seed and a growth stage)
+  and `character` (a body that an input can move).
 
 Since then: scenario data (zones, objectives, timers, triggers; `design/scenarios.md`), combat
 (`design/ballistics.md`) with materials (a `materials` table of the document, a `material`
@@ -164,8 +167,9 @@ and the steps with their ticks and hashes, so a directed session replays to the 
 **Picture.** `view.render` is a host command: the automation asks its `Pictures` implementation
 (the CLI's is `gamecraft-render` on a headless wgpu device) to draw the world of the running
 simulation, or else the document. The adapter turns the height field into terrain chunks, each
-plant into meshes and textures from VisionCraft's generator, each shape into a mesh, and the
-environment into sun, sky, the moon and the stars of its clock, clouds, mist, wind and
+plant into meshes and textures from VisionCraft's generator, each shape into a mesh (a prism:
+its walls and roof, merged per cell and colour near, into the far levels as the other shapes),
+and the environment into sun, sky, the moon and the stars of its clock, clouds, mist, wind and
 exposure (the automatic exposure, which follows the sun and in a dark night the moon and the
 lamps at the eye, and the environment's `exposure` in stops, unless the picture has one of its
 own), each attachment at
@@ -274,8 +278,9 @@ steps 3 and 4 (2026-11-29) the colliders and the bodies. A `body` component make
 shape, or its model's bounding box, a dynamic body: every tick with a body in the world the
 physics steps once after the characters have moved and each body's pose is written into its
 entity; while there is one, the terrain and the solid shapes and models are fixed colliders
-(the terrain as the library's height field, cut along the engine's own diagonal), and a world
-without one has no physics in its tick at all. The state hash covers the bodies from the
+(the terrain as the library's height field, cut along the engine's own diagonal; a prism as a
+fixed triangle mesh, its checked surface), and a world without one has no physics in its tick
+at all. The state hash covers the bodies from the
 library's own state, under their own mark, only when there is one.
 
 ## Extensions: a feature a game turns on
