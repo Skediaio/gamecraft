@@ -1283,7 +1283,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3994,7 +3994,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4411,7 +4411,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5032,7 +5032,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "visioncraft-core"
 version = "0.2.7"
-source = "git+https://github.com/Skediaio/visioncraft?tag=v0.2.7#a0b020114b48351208c32f396b551895a4a1b00d"
+source = "git+https://github.com/Skediaio/visioncraft?rev=fe256f735b59675122a9c59666ed5c230935d681#fe256f735b59675122a9c59666ed5c230935d681"
 dependencies = [
  "craft3d-doc",
  "craft3d-engine",
@@ -5052,12 +5052,12 @@ dependencies = [
 [[package]]
 name = "visioncraft-flora"
 version = "0.2.7"
-source = "git+https://github.com/Skediaio/visioncraft?tag=v0.2.7#a0b020114b48351208c32f396b551895a4a1b00d"
+source = "git+https://github.com/Skediaio/visioncraft?rev=fe256f735b59675122a9c59666ed5c230935d681#fe256f735b59675122a9c59666ed5c230935d681"
 
 [[package]]
 name = "visioncraft-render"
 version = "0.2.7"
-source = "git+https://github.com/Skediaio/visioncraft?tag=v0.2.7#a0b020114b48351208c32f396b551895a4a1b00d"
+source = "git+https://github.com/Skediaio/visioncraft?rev=fe256f735b59675122a9c59666ed5c230935d681#fe256f735b59675122a9c59666ed5c230935d681"
 dependencies = [
  "glam 0.30.10",
  "wgpu",
@@ -5473,7 +5473,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
