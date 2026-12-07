@@ -24,7 +24,9 @@
 //! in the shot*). It is taken when the journal starts, written as `ammo` when there is one (a
 //! journal of a host that handed none is written as before) and handed to the bare session of
 //! [`Journal::replay`], so a shot from a magazine that names catalog rounds replays from the
-//! file (2026-12-04, request 41 of the game built on the engine). The measured models and
+//! file (2026-12-04, request 41 of the game built on the engine). The effect presets the packs
+//! give are kept the same way (`presets`, since 2026-12-07), so an `effect.emit` or
+//! `effect.burst` that names one replays too. The measured models and
 //! sockets are still the host's to hand again ([`Journal::replay_in`]).
 
 use crate::error::CommandError;
@@ -135,6 +137,10 @@ pub struct Journal {
     /// The ammunition catalog the host handed the simulation ([`World::set_ammo_catalog`]), by
     /// id: the cards the shots of the entries fly with. Empty when the host handed none.
     pub ammo: Vec<Ammo>,
+    /// The effect presets the host handed over ([`World::set_effect_presets`]): those the
+    /// `effect.emit` and `effect.burst` of the entries may name. Empty when the host handed
+    /// none.
+    pub presets: Vec<gamecraft_world::EffectPreset>,
     /// The recorded commands, in order.
     pub entries: Vec<JournalEntry>,
     /// The tick and hash after the last entry (after `sim.start` when there is none).
@@ -162,6 +168,9 @@ struct JournalFile {
     #[serde(default)]
     started_from: Option<JournalStart>,
     world: Value,
+    /// The effect presets the host handed over; absent when the host handed none.
+    #[serde(default)]
+    presets: Vec<gamecraft_world::EffectPreset>,
     /// The ammunition catalog the host handed the simulation; absent in a journal written
     /// before it was embedded, and in one of a host that handed no catalog.
     #[serde(default)]
@@ -228,19 +237,21 @@ impl Journal {
     /// catalog the host handed that world.
     pub fn new(world: World) -> Journal {
         let ammo = world.ammo_catalog().values().cloned().collect();
+        let presets = world.pack_effect_presets();
         Journal {
             started_from: None,
             world,
             ammo,
+            presets,
             entries: Vec::new(),
             end: None,
             truncated: false,
         }
     }
 
-    /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, ammo?: [...], entries: [...],
-    /// final: {tick, hash}, truncated?}`, with the world, the catalog and every entry on a
-    /// line of their own; `ammo` only when the host handed a catalog.
+    /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, ammo?: [...], presets?: [...],
+    /// entries: [...], final: {tick, hash}, truncated?}`, with the world, the catalogs and
+    /// every entry on a line of their own; `ammo` and `presets` only when the host handed them.
     pub fn to_json(&self) -> Result<String, String> {
         self.to_json_with_end(self.end.as_ref())
     }
@@ -264,6 +275,11 @@ impl Journal {
             let ammo = serde_json::to_string(&self.ammo)
                 .map_err(|e| format!("the journal's ammunition cannot be written: {e}"))?;
             out.push_str(&format!("\"ammo\": {ammo},\n"));
+        }
+        if !self.presets.is_empty() {
+            let presets = serde_json::to_string(&self.presets)
+                .map_err(|e| format!("the journal's effect presets cannot be written: {e}"))?;
+            out.push_str(&format!("\"presets\": {presets},\n"));
         }
         out.push_str("\"entries\": [");
         for (i, entry) in self.entries.iter().enumerate() {
@@ -328,6 +344,7 @@ impl Journal {
             started_from: file.started_from,
             world,
             ammo: file.ammo,
+            presets: file.presets,
             entries: file.entries,
             end: file.end,
             truncated: file.truncated,
@@ -397,11 +414,13 @@ impl Journal {
     /// replay goes on after it, so the session ends where the journal ends. An error only
     /// when the simulation cannot start at all.
     ///
-    /// The bare session gets the journal's ammunition catalog handed over first
-    /// ([`Session::set_ammo_catalog`]), so the shots fly their recorded rounds.
+    /// The bare session gets the journal's ammunition catalog and effect presets handed over
+    /// first ([`Session::set_ammo_catalog`], [`Session::set_effect_presets`]), so the shots fly
+    /// their recorded rounds and an effect names the preset it named.
     pub fn replay(&self, to_tick: Option<u64>) -> Result<Replay, CommandError> {
         let mut session = Session::new(self.world.clone());
         session.set_ammo_catalog(self.ammo.clone());
+        session.set_effect_presets(self.presets.clone());
         self.replay_in(session, to_tick)
     }
 

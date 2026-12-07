@@ -40,6 +40,18 @@ pub const EFFECT_DEFAULT_BURST: u32 = 64;
 pub const IMPACT_DUST_COUNT: u32 = 36;
 /// Particles in the burst a hit on a hard material raises where the material names none.
 pub const IMPACT_SPARKS_COUNT: u32 = 24;
+/// Particles in the splash a round raises where it meets the surface of a water area whose
+/// material names none (`splash`, a crown of droplets).
+pub const IMPACT_SPLASH_COUNT: u32 = 48;
+/// Particles in the splash a character's landing raises in a water area whose material names
+/// none: a body makes more of a splash than a round.
+pub const LANDING_SPLASH_COUNT: u32 = 160;
+/// The share of a hit's burst that a ricochet raises (a glancing round throws less than one
+/// that stops), and the least it raises whatever the hit's.
+pub const RICOCHET_SHARE: f64 = 1.0 / 3.0;
+pub const RICOCHET_COUNT_MIN: u32 = 8;
+/// The share of a hit's lifetimes a ricochet's particles live: a short burst.
+pub const RICOCHET_LIFETIME_SHARE: f64 = 0.6;
 /// Particles a second a rolling wheel raises on soft ground, where the ground's material
 /// names none.
 pub const WHEEL_DUST_PER_S: f64 = 14.0;
@@ -83,6 +95,11 @@ pub enum Source {
     Standing(EntityId),
     /// A projectile's hit.
     Impact,
+    /// A round met the surface of a water area, or a character landed in one: the water
+    /// area's entity.
+    Splash(EntityId),
+    /// A round glanced off a surface.
+    Ricochet,
     /// The wheel `wheel` of `vehicle` rolling on the ground.
     Wheels(EntityId, usize),
 }
@@ -94,6 +111,8 @@ impl Source {
             Self::Command => "command",
             Self::Standing(_) => "standing",
             Self::Impact => "impact",
+            Self::Splash(_) => "splash",
+            Self::Ricochet => "ricochet",
             Self::Wheels(..) => "wheels",
         }
     }
@@ -467,33 +486,20 @@ impl Raised {
         let Some(effect) = entry.and_then(|m| m.effect.as_ref()) else {
             return if hard {
                 Raised {
-                    hit: Some(impact_sparks()),
+                    hit: Some(impact_sparks(world)),
                     wheels: None,
                 }
             } else {
                 Raised {
-                    hit: Some(impact_dust()),
-                    wheels: Some(wheel_dust()),
+                    hit: Some(impact_dust(world)),
+                    wheels: Some(wheel_dust(world)),
                 }
             };
         };
-        let Some(emitter) = effect.resolve().ok().flatten() else {
+        let Some(emitter) = world.resolve_effect(effect).ok().flatten() else {
             return Raised::default();
         };
-        let hit = match emitter.emission {
-            Emission::Burst { count } if count > 0 => Some(Emitter {
-                emission: Emission::Burst { count },
-                duration_s: None,
-                ..emitter.clone()
-            }),
-            _ => Some(Emitter {
-                emission: Emission::Burst {
-                    count: IMPACT_DUST_COUNT,
-                },
-                duration_s: None,
-                ..emitter.clone()
-            }),
-        };
+        let hit = hit_of(emitter.clone(), IMPACT_DUST_COUNT);
         let wheels = if hard {
             None
         } else {
@@ -509,48 +515,134 @@ impl Raised {
         };
         Raised { hit, wheels }
     }
+
+    /// What a surface of the water area `entity` raises when something meets its surface
+    /// going down: the burst its material's `effect` says of a hit (as [`Self::of`] reads
+    /// it, with `count` for a material whose emitter is a rate or names no count), else the
+    /// `splash` preset with `count` particles. `None` when the material turns it off, or
+    /// when the splash preset was overridden by an emitter that is no burst to make.
+    pub fn splash(world: &World, entity: EntityId, count: u32) -> Option<Emitter> {
+        let material = world
+            .entity(entity)
+            .and_then(|e| e.made_of())
+            .map(|made_of| made_of.material.as_str());
+        let own = material
+            .and_then(|m| world.materials.get(m))
+            .and_then(|m| m.effect.as_ref());
+        match own {
+            Some(effect) => world
+                .resolve_effect(effect)
+                .ok()
+                .flatten()
+                .map(|emitter| hit_of(emitter, count)),
+            None => Some(splash_of(world, count)),
+        }
+    }
 }
 
-/// The burst a hit raises where the material names none and is not hard: a low cloud of dust.
-pub fn impact_dust() -> Emitter {
-    resolved(&Effect::new("dust").with(&Effect {
-        count: Some(IMPACT_DUST_COUNT),
-        lifetime_s: Some([0.5, 1.1]),
-        speed_mps: Some([1.0, 3.0]),
-        size_m: Some([0.08, 0.4]),
+/// The burst a hit makes of an emitter: its own count when it is a burst of some, else
+/// `count` (a rate is no burst; a hit is one).
+fn hit_of(emitter: Emitter, count: u32) -> Emitter {
+    Emitter {
+        emission: match emitter.emission {
+            Emission::Burst { count: own } if own > 0 => Emission::Burst { count: own },
+            _ => Emission::Burst { count },
+        },
+        duration_s: None,
+        ..emitter
+    }
+}
+
+/// The `splash` preset as the world has it (a pack's of the same id stands in for the
+/// engine's) as a burst of `count` droplets.
+fn splash_of(world: &World, count: u32) -> Emitter {
+    let effect = Effect::new("splash").with(&Effect {
+        count: Some(count),
         ..Effect::default()
-    }))
+    });
+    world
+        .resolve_effect(&effect)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
-/// The burst a hit raises where the material names none and is hard: a shower of sparks.
-pub fn impact_sparks() -> Emitter {
-    resolved(&Effect::new("sparks").with(&Effect {
-        count: Some(IMPACT_SPARKS_COUNT),
-        speed_mps: Some([2.0, 6.0]),
-        ..Effect::default()
-    }))
+/// The burst a hit raises where the material names none and is not hard: a low cloud of
+/// dust, over the `dust` preset as the world has it.
+pub fn impact_dust(world: &World) -> Emitter {
+    resolved(
+        world,
+        Effect::new("dust").with(&Effect {
+            count: Some(IMPACT_DUST_COUNT),
+            lifetime_s: Some([0.5, 1.1]),
+            speed_mps: Some([1.0, 3.0]),
+            size_m: Some([0.08, 0.4]),
+        }),
+    )
 }
 
-/// The rate a rolling wheel raises on soft ground where the material names none.
-pub fn wheel_dust() -> Emitter {
-    resolved(&Effect::new("dust").with(&Effect {
-        per_s: Some(WHEEL_DUST_PER_S),
-        lifetime_s: Some([0.8, 1.8]),
-        speed_mps: Some([0.5, 1.5]),
-        size_m: Some([0.15, 0.8]),
-        ..Effect::default()
-    }))
+/// The burst a hit raises where the material names none and is hard: a shower of sparks,
+/// over the `sparks` preset as the world has it.
+pub fn impact_sparks(world: &World) -> Emitter {
+    resolved(
+        world,
+        Effect::new("sparks").with(&Effect {
+            count: Some(IMPACT_SPARKS_COUNT),
+            speed_mps: Some([2.0, 6.0]),
+        }),
+    )
 }
 
-/// The emitter of an effect that is known to resolve (a preset with fields in range).
-fn resolved(effect: &Effect) -> Emitter {
-    effect.resolve().ok().flatten().unwrap_or_else(|| {
-        Effect::new("dust")
-            .resolve()
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+/// The rate a rolling wheel raises on soft ground where the material names none, over the
+/// `dust` preset as the world has it.
+pub fn wheel_dust(world: &World) -> Emitter {
+    resolved(
+        world,
+        Effect::new("dust").with(&Effect {
+            per_s: Some(WHEEL_DUST_PER_S),
+            lifetime_s: Some([0.8, 1.8]),
+            speed_mps: Some([0.5, 1.5]),
+            size_m: Some([0.15, 0.8]),
+        }),
+    )
+}
+
+/// The burst a ricochet raises: what a hit on the same material raises, made short (a third
+/// of its count, at least [`RICOCHET_COUNT_MIN`], and [`RICOCHET_LIFETIME_SHARE`] of its
+/// life). `None` when the material's effect turns it off.
+pub fn ricochet(world: &World, material: Option<&str>) -> Option<Emitter> {
+    let emitter = Raised::of(world, material).hit?;
+    let count = match emitter.emission {
+        Emission::Burst { count } => count,
+        Emission::Rate { per_s } => per_s as u32,
+    };
+    let short = ((count as f64 * RICOCHET_SHARE).ceil() as u32).max(RICOCHET_COUNT_MIN);
+    let life = RICOCHET_LIFETIME_SHARE;
+    Some(Emitter {
+        emission: Emission::Burst { count: short },
+        lifetime_s: [
+            (emitter.lifetime_s[0] * life).max(gamecraft_world::limits::EFFECT_LIFETIME_MIN_S),
+            (emitter.lifetime_s[1] * life).max(gamecraft_world::limits::EFFECT_LIFETIME_MIN_S),
+        ],
+        ..emitter
     })
+}
+
+/// The emitter of an effect that is known to resolve (a preset with fields in range), over
+/// the presets the world has.
+fn resolved(world: &World, effect: Effect) -> Emitter {
+    world
+        .resolve_effect(&effect)
+        .ok()
+        .flatten()
+        .filter(|emitter| emitter.in_range())
+        .unwrap_or_else(|| {
+            Effect::new("dust")
+                .resolve()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        })
 }
 
 fn world_terrain_material(world: &World) -> Option<&str> {
@@ -620,7 +712,7 @@ pub fn document_effects(world: &World, time_s: f64) -> Vec<EffectRun> {
         .entities()
         .filter_map(|e| {
             let effect = e.effect()?;
-            let emitter = effect.resolve().ok().flatten()?;
+            let emitter = world.resolve_effect(effect).ok().flatten()?;
             let rotation = e.orientation().quaternion();
             let at = DVec3::from_array(e.position) + rotation * DVec3::from_array(emitter.offset_m);
             Some(EffectRun {
@@ -685,12 +777,12 @@ pub(crate) fn sync_standing(session: &mut Session, tick: u64) {
     if !std::mem::take(&mut session.play_mut().standing_dirty) {
         return;
     }
-    let wanted: Vec<(EntityId, Emitter)> = session
-        .current_world()
+    let world = session.current_world();
+    let wanted: Vec<(EntityId, Emitter)> = world
         .entities()
         .filter_map(|e| {
             let effect = e.effect()?;
-            let emitter = effect.resolve().ok().flatten()?;
+            let emitter = world.resolve_effect(effect).ok().flatten()?;
             Some((e.id, emitter))
         })
         .collect();
@@ -735,12 +827,17 @@ pub(crate) fn sync_standing(session: &mut Session, tick: u64) {
 
 /// What the hits of a tick raise ([`crate::effects::note`]): a burst where each projectile
 /// struck something that is not a body, of what the material says or its hardness does; a
-/// round that went through a wall raises one where it went in and one where it came out.
+/// round that went through a wall raises one where it went in and one where it came out; a
+/// round that glanced off a surface raises a short one along its new way; and what meets the
+/// surface of a water area, a round or a landing, raises the water's splash there.
 fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
     let Some(world) = session.live().map(Sim::world) else {
         return;
     };
-    let mut bursts: Vec<(Emitter, [f64; 3], [f64; 4])> = Vec::new();
+    /// A burst to start: its emitter, where it stands and how it is turned, and what started
+    /// it (the water area's entity for a splash).
+    type Burst = (Emitter, [f64; 3], [f64; 4], Source);
+    let mut bursts: Vec<Burst> = Vec::new();
     let is_body = |target: EntityId| {
         world
             .entity(target)
@@ -748,7 +845,7 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
     };
     let mut raise = |material: &Option<String>, point: [f64; 3], normal: [f64; 3]| {
         if let Some(emitter) = Raised::of(world, material.as_deref()).hit {
-            bursts.push((emitter, point, frame_up(normal)));
+            bursts.push((emitter, point, frame_up(normal), Source::Impact));
         }
     };
     for event in events {
@@ -784,17 +881,50 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
                 raise(material, *point, *normal);
                 raise(material, *exit, [-normal[0], -normal[1], -normal[2]]);
             }
+            // A round that glanced off: a short burst at the glancing point, along the way it
+            // flies on (a direction that is not usable is up).
+            EventKind::Ricochet {
+                point,
+                material,
+                direction,
+                ..
+            } => {
+                if let Some(emitter) = ricochet(world, Some(material.as_str())) {
+                    bursts.push((emitter, *point, frame(*direction, 0.0), Source::Ricochet));
+                }
+            }
+            // A round or a landing met the surface of a water area: its splash there, up.
+            EventKind::Splash {
+                target,
+                point,
+                projectile,
+                ..
+            } => {
+                let count = if projectile.is_some() {
+                    IMPACT_SPLASH_COUNT
+                } else {
+                    LANDING_SPLASH_COUNT
+                };
+                if let Some(emitter) = Raised::splash(world, *target, count) {
+                    bursts.push((
+                        emitter,
+                        *point,
+                        frame_up([0.0, 1.0, 0.0]),
+                        Source::Splash(*target),
+                    ));
+                }
+            }
             _ => continue,
         }
     }
     let ring = &mut session.play_mut().effects;
-    for (emitter, position, rotation) in bursts {
+    for (emitter, position, rotation, source) in bursts {
         let _ = ring.push(
             Run {
                 id: 0,
                 emitter,
                 anchor: Anchor::Free { position, rotation },
-                source: Source::Impact,
+                source,
                 start_tick: tick,
                 stop_tick: None,
                 origins: vec![Origin {

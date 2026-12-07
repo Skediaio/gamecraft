@@ -751,3 +751,604 @@ fn a_wheel_rolling_on_soft_ground_raises_dust_and_stops_when_it_stops() {
         json!({"kind": "rate", "params": {"per_s": 30.0}})
     );
 }
+
+fn preset_of(id: &str, pack: &str, base: &str, fields: Effect) -> gamecraft_world::EffectPreset {
+    gamecraft_world::EffectPreset::new(
+        id,
+        pack,
+        Effect::new(base).with(&fields).resolve().unwrap().unwrap(),
+    )
+}
+
+#[test]
+fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_commands() {
+    let mut w = range();
+    w.set_effect_presets(vec![
+        preset_of(
+            "campfire",
+            "my-pack",
+            "smoke",
+            Effect {
+                per_s: Some(30.0),
+                size_m: Some([0.4, 1.6]),
+                ..Effect::default()
+            },
+        ),
+        preset_of(
+            "embers",
+            "my-pack",
+            "sparks",
+            Effect {
+                count: Some(20),
+                color: Some(vec![[1.0, 0.1, 0.0, 1.0]]),
+                ..Effect::default()
+            },
+        ),
+        // The pack's `sparks` stands in for the engine's.
+        preset_of(
+            "sparks",
+            "my-mod",
+            "sparks",
+            Effect {
+                color: Some(vec![[1.0, 0.0, 1.0, 1.0]]),
+                ..Effect::default()
+            },
+        ),
+    ]);
+    w.add_entity(gamecraft_world::EntityDraft {
+        name: "Fire".into(),
+        position: [1.0, 0.0, 2.0],
+        components: vec![Component::Effect(Effect::new("campfire").with(&Effect {
+            per_s: Some(12.0),
+            ..Effect::default()
+        }))],
+        ..gamecraft_world::EntityDraft::default()
+    })
+    .unwrap();
+    w.materials.insert(
+        "tinder".into(),
+        material(Some(Effect::new("embers")), false),
+    );
+    w.materials.insert(
+        "sheet".into(),
+        Material {
+            ricochet_deg: 20.0,
+            ..material(None, true)
+        },
+    );
+    let mut s = Session::new(w);
+
+    // The listing: the engine's four in their order, the mod's `sparks` in its place, then
+    // the pack's own by id, each with its origin and its emitter whole.
+    let listed = run(&mut s, "effect.presets", json!({}));
+    let rows: Vec<(&str, &str)> = listed["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].as_str().unwrap(), p["origin"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("smoke", "engine"),
+            ("dust", "engine"),
+            ("sparks", "my-mod"),
+            ("splash", "engine"),
+            ("campfire", "my-pack"),
+            ("embers", "my-pack"),
+        ]
+    );
+    let embers = &listed["presets"].as_array().unwrap()[5];
+    assert_eq!(
+        embers["emitter"]["emission"],
+        json!({"kind": "burst", "params": {"count": 20}})
+    );
+    let one = run_query(&mut s, json!({"preset": "embers"}));
+    assert_eq!(one["origin"], "my-pack");
+    let steel = run_query(&mut s, json!({"preset": "sparks", "emitter": {"count": 3}}));
+    assert_eq!(steel["origin"], "my-mod");
+    assert_eq!(steel["emitter"]["emission"]["params"]["count"], 3);
+
+    // The commands name a pack's preset as they name the engine's.
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "fire"}, "at": [0, 0, 0]}),
+        "not playing",
+    );
+    run(&mut s, "sim.start", json!({}));
+    let standing = s.effect_runs();
+    assert_eq!(standing.len(), 1, "the fire plays: {standing:?}");
+    assert_eq!(
+        standing[0].emitter.emission,
+        gamecraft_world::Emission::Rate { per_s: 12.0 }
+    );
+    assert_eq!(
+        standing[0].emitter.size_m,
+        [0.4, 1.6],
+        "campfire's fields under it"
+    );
+    let v = run(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "campfire"}, "at": [6, 0, -4]}),
+    );
+    assert_eq!(v["emission"], json!({"per_s": 30.0}));
+    let v = run(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "embers", "count": 7}, "at": [6, 0.5, -4]}),
+    );
+    assert_eq!(v["emission"], json!({"count": 7}));
+    // A burst of the pack's burst preset, as it is.
+    let v = run(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "embers"}, "at": [6, 0.5, -4]}),
+    );
+    assert_eq!(v["emission"], json!({"count": 20}));
+    // Bad parameters name the parameter, and the presets there are.
+    let e = refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "fire"}, "at": [0, 0, 0]}),
+        "`emitter.preset` is \"fire\"",
+    );
+    assert!(e.contains("campfire") && e.contains("\"sparks\""), "{e}");
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "embers", "count": 0}, "at": [0, 0, 0]}),
+        "`emitter.count` is 0",
+    );
+    refused(
+        &mut s,
+        "effect.burst",
+        json!({"emitter": {"preset": "embers", "count": 5, "colour": 1}, "at": [0, 0, 0]}),
+        "colour",
+    );
+    refused(
+        &mut s,
+        "effect.emit",
+        json!({"emitter": {"preset": "embers"}, "at": [0, 0, 0]}),
+        "give `per_s`",
+    );
+    let e = s
+        .run(
+            "query.particles",
+            &json!({"preset": "fire", "emitter": {"size_m": [0.001, 0.2]}}),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("query.particles: ") && e.contains("`emitter.size_m[0]` is 0.001"),
+        "{e}"
+    );
+    let e = s
+        .run("query.particles", &json!({"preset": "fire"}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("`emitter.preset` is \"fire\"") && e.contains("embers"),
+        "{e}"
+    );
+
+    // A component added while the world plays: a pack's burst preset needs a rate, as the
+    // engine's does, naming the preset; with one, it plays.
+    let e = s
+        .run(
+            "entity.add",
+            &json!({"name": "Embers", "position": [2, 0, 2], "components": [
+                {"type": "effect", "preset": "embers"}]}),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("effect.per_s") && e.contains("\"embers\" is a burst of 20 particles"),
+        "{e}"
+    );
+    let e = s
+        .run(
+            "entity.add",
+            &json!({"name": "Embers", "position": [2, 0, 2], "components": [
+                {"type": "effect", "preset": "fire"}]}),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("effect.preset is \"fire\"") && e.contains("campfire"),
+        "{e}"
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Embers", "position": [2, 0, 2], "components": [
+            {"type": "effect", "preset": "embers", "per_s": 4}]}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let rate = s
+        .effect_runs()
+        .into_iter()
+        .find(|r| r.emitter.emission == gamecraft_world::Emission::Rate { per_s: 4.0 })
+        .expect("the emitters of the new fire");
+    assert_eq!(rate.emitter.color, vec![[1.0, 0.1, 0.0, 1.0]]);
+
+    // A hit raises what the material says, a pack's preset: tinder's `embers`; and on steel,
+    // where the material names none, the engine's default sparks, in the mod's colour.
+    for (name, x, mat) in [("Tinder", -9.0, "tinder"), ("Steel", 9.0, "steel")] {
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": name, "position": [x, 0, -10.006], "components": [
+                {"type": "shape", "kind": "box", "size": [4.0, 3.0, 0.012]},
+                {"type": "material", "material": mat}]}),
+        );
+    }
+    let gun = fire(&mut s);
+    for (x, count, color) in [
+        (-9.0, 20, json!([1.0, 0.1, 0.0, 1.0])),
+        (9.0, 24, json!([1.0, 0.0, 1.0, 1.0])),
+    ] {
+        run(
+            &mut s,
+            "entity.set",
+            json!({"id": gun, "position": [x, 0, 0]}),
+        );
+        run(&mut s, "sim.step", json!({"ticks": 2}));
+        run(&mut s, "effect.clear", json!({}));
+        run(&mut s, "sim.fire", json!({"entity": gun}));
+        run(&mut s, "sim.step", json!({"ticks": 45}));
+        let impacts: Vec<&Value> = runs_of(&mut s)
+            .iter()
+            .filter(|r| r["source"] == "impact")
+            .collect();
+        assert!(
+            !impacts.is_empty(),
+            "the hit raises something: {:?}",
+            runs_of(&mut s)
+        );
+        for r in impacts {
+            assert_eq!(
+                r["emitter"]["emission"]["params"]["count"],
+                json!(count),
+                "{r}"
+            );
+            assert_eq!(r["emitter"]["color"][0], color, "{r}");
+            // The row says where it is.
+            let at = r["at"].as_array().unwrap();
+            assert_eq!(at.len(), 3);
+        }
+    }
+
+    // The journal keeps the presets, so a replay names what the entries name.
+    let journal = s.journal().expect("a journal");
+    let text = journal.to_json().unwrap();
+    assert!(text.contains("\"presets\": ["), "the presets are written");
+    assert!(text.contains("\"id\":\"campfire\"") || text.contains("\"id\": \"campfire\""));
+    let read = gamecraft_engine::Journal::from_json(&text).unwrap();
+    assert_eq!(read.presets.len(), 3);
+    let replay = read.replay(None).unwrap();
+    assert!(replay.divergence.is_none(), "{:?}", replay.divergence);
+    let runs = replay.session.effect_runs();
+    assert!(
+        runs.iter().any(|r| r.emitter.size_m == [0.4, 1.6]),
+        "the fire over campfire plays again: {runs:?}"
+    );
+}
+
+/// A pond 1 m deep from x = 2 to 12, around the z axis, with the material `material` when it
+/// names one.
+fn pond(w: &mut World, material: Option<&str>) -> u64 {
+    let mut components = vec![Component::Water(gamecraft_world::Water::new(
+        0.0,
+        vec![[-5.0, -20.0], [5.0, -20.0], [5.0, 20.0], [-5.0, 20.0]],
+    ))];
+    if let Some(name) = material {
+        components.push(Component::Material(gamecraft_world::MadeOf {
+            material: name.into(),
+        }));
+    }
+    w.add_entity(gamecraft_world::EntityDraft {
+        name: "Pond".into(),
+        position: [7.0, 1.0, 0.0],
+        components,
+        ..gamecraft_world::EntityDraft::default()
+    })
+    .unwrap()
+    .get()
+    .unwrap()
+}
+
+/// Fires the gun east and 10 degrees down into the pond and steps until the round is gone:
+/// the splash event, if any, and the runs of the answer.
+fn shoot_into(s: &mut Session, gun: u64) -> (Option<Value>, Vec<Value>) {
+    run(
+        &mut *s,
+        "sim.input",
+        json!({"entity": gun, "yaw_deg": -90, "pitch_deg": -10}),
+    );
+    run(&mut *s, "sim.step", json!({"ticks": 2}));
+    run(&mut *s, "effect.clear", json!({}));
+    run(&mut *s, "sim.fire", json!({"entity": gun}));
+    let answer = run(&mut *s, "sim.step", json!({"ticks": 60}));
+    let splash = answer["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"] == "splash")
+        .cloned();
+    (splash, runs_of(s))
+}
+
+#[test]
+fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
+    let mut w = range();
+    let pond = pond(&mut w, None);
+    let mut s = Session::new(w);
+    let gun = fire(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    let (splash, runs) = shoot_into(&mut s, gun);
+    let splash = splash.expect("the round met the surface");
+    assert_eq!(splash["who"], json!(gun));
+    assert_eq!(splash["target"], json!(pond));
+    assert_eq!(splash["projectile"].is_number(), true);
+    let point = splash["point"].as_array().unwrap();
+    let (x, y) = (point[0].as_f64().unwrap(), point[1].as_f64().unwrap());
+    assert!((y - 1.0).abs() < 1e-9 && x > 2.0 && x < 12.0, "{splash}");
+    assert!(splash["speed_mps"].as_f64().unwrap() > 900.0);
+
+    // One run, the pond's: the engine's `splash` as a burst of 48, where the round met the
+    // surface, up, seen by `query.particles` with where it is.
+    let splashes: Vec<&Value> = runs.iter().filter(|r| r["source"] == "splash").collect();
+    assert_eq!(splashes.len(), 1, "{runs:?}");
+    let run = splashes[0];
+    assert_eq!(run["entity"], json!(pond));
+    let at = run["at"].as_array().unwrap();
+    assert!((at[1].as_f64().unwrap() - 1.0).abs() < 1e-9, "{run}");
+    assert!((at[0].as_f64().unwrap() - x).abs() < 1e-9, "{run}");
+    assert_eq!(
+        run["emitter"]["emission"],
+        json!({"kind": "burst", "params": {"count": 48}})
+    );
+    assert_eq!(
+        run["emitter"]["lifetime_s"],
+        json!(gamecraft_world::preset("splash").unwrap().lifetime_s)
+    );
+    let full = s.effect_runs();
+    let ours = full
+        .iter()
+        .find(|r| r.emitter.emission == gamecraft_world::Emission::Burst { count: 48 })
+        .expect("the run");
+    assert_eq!(ours.origins.len(), 1);
+    let up = gamecraft_math::DQuat::from_array(ours.origins[0].rotation) * gamecraft_math::DVec3::Y;
+    assert!(
+        (up - gamecraft_math::DVec3::Y).length() < 1e-9,
+        "up: {up:?}"
+    );
+    // The bed under the water is still a hit, with its own burst.
+    assert!(runs.iter().any(|r| r["source"] == "impact"), "{runs:?}");
+
+    // A material's `effect` on the water says what it raises instead.
+    let with = |effect: Option<Effect>, pack: Option<Vec<gamecraft_world::EffectPreset>>| {
+        let mut w = range();
+        w.set_effect_presets(pack.unwrap_or_default());
+        w.materials.insert("lake".into(), material(effect, false));
+        let pond = pond(&mut w, Some("lake"));
+        let mut s = Session::new(w);
+        let gun = fire(&mut s);
+        run(&mut s, "sim.start", json!({}));
+        let (splash, runs) = shoot_into(&mut s, gun);
+        assert!(splash.is_some());
+        runs
+    };
+    let runs = with(
+        Some(Effect::new("sparks").with(&Effect {
+            count: Some(12),
+            color: Some(vec![[0.0, 0.0, 1.0, 1.0]]),
+            ..Effect::default()
+        })),
+        None,
+    );
+    let splash: Vec<&Value> = runs.iter().filter(|r| r["source"] == "splash").collect();
+    assert_eq!(splash.len(), 1, "{runs:?}");
+    assert_eq!(splash[0]["emitter"]["emission"]["params"]["count"], 12);
+    assert_eq!(
+        splash[0]["emitter"]["color"][0],
+        json!([0.0, 0.0, 1.0, 1.0])
+    );
+    // A pack's preset, named by the material: its burst.
+    let runs = with(
+        Some(Effect::new("embers")),
+        Some(vec![preset_of(
+            "embers",
+            "my-pack",
+            "sparks",
+            Effect {
+                count: Some(20),
+                ..Effect::default()
+            },
+        )]),
+    );
+    let splash: Vec<&Value> = runs.iter().filter(|r| r["source"] == "splash").collect();
+    assert_eq!(splash.len(), 1, "{runs:?}");
+    assert_eq!(splash[0]["emitter"]["emission"]["params"]["count"], 20);
+    // Off: `none` raises nothing, and no event is lost by it.
+    let runs = with(Some(Effect::new("none")), None);
+    assert!(runs.iter().all(|r| r["source"] != "splash"), "{runs:?}");
+
+    // A landing in water splashes too: bigger, where the feet went in, of the one who landed.
+    let mut w = range();
+    let pond = pond(&mut w, None);
+    let mut s = Session::new(w);
+    let diver = run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Diver", "position": [7, 3, 0], "components": [
+            {"type": "character"}, {"type": "health"}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let _ = diver;
+    run(&mut s, "sim.start", json!({}));
+    let answer = run(&mut s, "sim.step", json!({"ticks": 60}));
+    let splash = answer["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"] == "splash")
+        .cloned()
+        .expect("the landing met the surface");
+    assert_eq!(splash["who"], json!(diver));
+    assert_eq!(splash["target"], json!(pond));
+    assert!(splash["projectile"].is_null(), "{splash}");
+    assert!(splash["speed_mps"].as_f64().unwrap() > 7.0, "{splash}");
+    let runs = runs_of(&mut s);
+    let splashes: Vec<&Value> = runs.iter().filter(|r| r["source"] == "splash").collect();
+    assert_eq!(splashes.len(), 1, "{runs:?}");
+    assert_eq!(
+        splashes[0]["emitter"]["emission"],
+        json!({"kind": "burst", "params": {"count": 160}})
+    );
+    let at = splashes[0]["at"].as_array().unwrap();
+    assert!((at[0].as_f64().unwrap() - 7.0).abs() < 0.05, "{splash:?}");
+    assert!((at[1].as_f64().unwrap() - 1.0).abs() < 1e-9);
+    // Dry land: no splash.
+    let mut s = Session::new(range());
+    let gun = fire(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    let (splash, runs) = shoot_into(&mut s, gun);
+    assert!(splash.is_none() && runs.iter().all(|r| r["source"] != "splash"));
+}
+
+#[test]
+fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way() {
+    // A sheet of hard steel 20 m wide at z = -10 that bounces a round below 20 degrees, and
+    // the gun 1 m in front of it, firing east and a little into it: 5 degrees.
+    let shots = |material: Option<&str>| {
+        let mut w = range();
+        w.materials.insert(
+            "sheet".into(),
+            Material {
+                ricochet_deg: 20.0,
+                effect: material.and_then(|_| {
+                    Some(Effect::new("sparks").with(&Effect {
+                        count: Some(60),
+                        ..Effect::default()
+                    }))
+                }),
+                ..material(None, true)
+            },
+        );
+        w.materials.insert(
+            "flat".into(),
+            Material {
+                ricochet_deg: 20.0,
+                ..material(None, true)
+            },
+        );
+        w.add_entity(gamecraft_world::EntityDraft {
+            name: "Sheet".into(),
+            position: [0.0, 0.0, -10.006],
+            components: vec![
+                Component::Shape(gamecraft_world::Shape {
+                    kind: gamecraft_world::ShapeKind::Box,
+                    size: [20.0, 3.0, 0.012],
+                    ..gamecraft_world::Shape::default()
+                }),
+                Component::Material(gamecraft_world::MadeOf {
+                    material: "sheet".into(),
+                }),
+            ],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+        let mut s = Session::new(w);
+        let gun = fire(&mut s);
+        run(
+            &mut s,
+            "entity.set",
+            json!({"id": gun, "position": [-9, 0, -9]}),
+        );
+        run(&mut s, "sim.start", json!({}));
+        run(
+            &mut s,
+            "sim.input",
+            json!({"entity": gun, "yaw_deg": -85, "pitch_deg": 0}),
+        );
+        run(&mut s, "sim.step", json!({"ticks": 2}));
+        run(&mut s, "sim.fire", json!({"entity": gun}));
+        let answer = run(&mut s, "sim.step", json!({"ticks": 60}));
+        let ricochet = answer["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["event"] == "ricochet")
+            .cloned()
+            .expect("it glanced off");
+        (s, ricochet)
+    };
+    let (mut s, event) = shots(None);
+    let point = event["point"].clone();
+    let direction = event["direction"].clone();
+    assert!(direction.is_array(), "{event}");
+    // Where the material names none, a hit on hard steel raises the engine's sparks (24):
+    // the glancing round a third of them, 8, with 60 % of their life.
+    let runs = runs_of(&mut s);
+    let glancing: Vec<&Value> = runs.iter().filter(|r| r["source"] == "ricochet").collect();
+    assert_eq!(glancing.len(), 1, "{runs:?}");
+    let run = glancing[0];
+    assert_eq!(
+        run["emitter"]["emission"],
+        json!({"kind": "burst", "params": {"count": 8}})
+    );
+    assert!(
+        run["entity"].is_null(),
+        "no entity: the ground's plate: {run}"
+    );
+    assert_eq!(run["at"], point, "{run}");
+    let sparks = gamecraft_engine::impact_sparks(s.current_world());
+    let short = gamecraft_engine::ricochet(s.current_world(), Some("sheet")).unwrap();
+    assert_eq!(
+        short.emission,
+        gamecraft_world::Emission::Burst { count: 8 }
+    );
+    assert_eq!(
+        short.lifetime_s[1],
+        sparks.lifetime_s[1] * 0.6,
+        "60 % of the sparks' life"
+    );
+    // Its up is the way the round flies on.
+    let full = s.effect_runs();
+    let ours = full
+        .iter()
+        .find(|r| {
+            r.emitter.emission == gamecraft_world::Emission::Burst { count: 8 }
+                && r.emitter.color == gamecraft_engine::impact_sparks(s.current_world()).color
+        })
+        .expect("the run");
+    let up = gamecraft_math::DQuat::from_array(ours.origins[0].rotation) * gamecraft_math::DVec3::Y;
+    let want = gamecraft_math::DVec3::new(
+        direction[0].as_f64().unwrap(),
+        direction[1].as_f64().unwrap(),
+        direction[2].as_f64().unwrap(),
+    );
+    assert!((up - want).length() < 1e-9, "{up:?} vs {want:?}");
+    assert!(
+        (ours.origins[0].position[2] + 10.0).abs() < 0.02,
+        "at the glancing point"
+    );
+
+    // A material's effect with a count of its own keeps it, short as well.
+    let (mut s, _) = shots(Some("sheet"));
+    let runs = runs_of(&mut s);
+    let glancing: Vec<&Value> = runs.iter().filter(|r| r["source"] == "ricochet").collect();
+    assert_eq!(glancing.len(), 1, "{runs:?}");
+    assert_eq!(
+        glancing[0]["emitter"]["emission"]["params"]["count"], 20,
+        "60 of the material's, a third"
+    );
+}
