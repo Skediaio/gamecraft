@@ -355,6 +355,34 @@ fn a_bad_action_input_or_trigger_is_an_error_that_names_it() {
     assert_eq!(h.controls().revision(), 0);
 }
 
+/// A pack's rules hold: `input.actions` lists the rule of the pack's `controls.json`. Before
+/// the fix the packs' files were merged without their rules, so the list was empty.
+#[test]
+fn a_packs_controls_rules_hold() {
+    let dir = TempDir::new("controls-pack-rules");
+    let mut h = host_in(&dir);
+    ok(&mut h, "file.new", json!({"name": "Game", "seed": 3}));
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    let root = dir.path().join("game");
+    fs::write(
+        root.join("controls.json"),
+        r#"{"gamecraft_controls": 1, "rules": [{"while": "aiming", "action": "run", "means": "hold_breath"}]}"#,
+    )
+    .unwrap();
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(opened["warnings"], json!([]), "{opened}");
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(
+        listed["rules"],
+        json!([{"while": "aiming", "action": "run", "means": "hold_breath"}]),
+        "{listed}"
+    );
+}
+
 #[test]
 fn a_packs_controls_json_is_the_pack_layer_and_a_bad_one_a_warning() {
     let dir = TempDir::new("controls-pack");
