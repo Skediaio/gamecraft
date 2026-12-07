@@ -482,6 +482,77 @@ pub fn sample_relations() -> Vec<Relation> {
     ]
 }
 
+/// The nodes of the host's and the CLI's extract (a road, a building, a lake, a way with a
+/// missing node, a road far outside and an area of grass, around 3 degrees east, 45 north).
+pub fn hill_nodes() -> Vec<Node> {
+    [
+        (1, 45.0, 3.0),
+        (2, 45.0, 3.000254),
+        (3, 45.0, 3.000508),
+        (10, 44.999865, 3.00019),
+        (11, 44.999865, 3.000318),
+        (12, 44.999955, 3.000318),
+        (13, 44.999955, 3.00019),
+        (20, 45.000135, 3.000382),
+        (21, 45.000135, 3.000508),
+        (22, 45.000045, 3.000508),
+        (23, 45.000045, 3.000382),
+        (30, 46.0, 3.0),
+        (31, 46.0, 3.001),
+    ]
+    .into_iter()
+    .map(|(id, lat, lon)| Node {
+        id,
+        lat,
+        lon,
+        tags: Vec::new(),
+    })
+    .collect()
+}
+
+/// The ways of the host's and the CLI's extract.
+pub fn hill_ways() -> Vec<Way> {
+    vec![
+        Way {
+            id: 100,
+            refs: vec![1, 2, 3],
+            tags: tags(&[("highway", "secondary")]),
+        },
+        Way {
+            id: 101,
+            refs: vec![10, 11, 12, 13, 10],
+            tags: tags(&[("building", "yes"), ("building:levels", "2")]),
+        },
+        Way {
+            id: 102,
+            refs: vec![20, 21, 22, 23, 20],
+            tags: tags(&[("natural", "water"), ("name", "Mill Pond")]),
+        },
+        Way {
+            id: 103,
+            refs: vec![1, 99, 3],
+            tags: tags(&[("highway", "track")]),
+        },
+        Way {
+            id: 104,
+            refs: vec![30, 31],
+            tags: tags(&[("highway", "residential")]),
+        },
+        Way {
+            id: 105,
+            refs: vec![1, 2],
+            tags: tags(&[("landuse", "grass")]),
+        },
+    ]
+}
+
+/// That extract as a `.osm.pbf` file, with the bounds of its `.osm` twin.
+pub fn hill_pbf(writer: &Writer) -> Vec<u8> {
+    let mut writer = writer.clone();
+    writer.bbox = Some([2_999_000_000, 3_001_000_000, 45_001_000_000, 44_999_000_000]);
+    writer.write(&hill_nodes(), &hill_ways(), &[])
+}
+
 /// The string table of a block: the empty string at 0, then every string once.
 #[derive(Default)]
 struct Strings {

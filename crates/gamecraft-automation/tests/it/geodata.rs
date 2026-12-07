@@ -29,7 +29,7 @@ use gamecraft_math::utm::{UtmZone, WGS84};
 mod pbf;
 use gamecraft_project::geodata::provenance::GeoSource;
 use gamecraft_project::geotiff::GeoFrame;
-use pbf::{Compression, Node, Way, Writer};
+use pbf::{Compression, Writer};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -770,74 +770,6 @@ fn an_extract_that_cannot_be_read_is_refused_with_its_place() {
     assert_eq!(error_free["osm"]["dropped"]["ways_unusable"], 1);
 }
 
-/// The extract of `OSM` as a `.osm.pbf` file written by the fixture's writer: the same
-/// thirteen nodes, six ways and no relation, in the same order.
-fn pbf_of_osm(writer: &Writer) -> Vec<u8> {
-    let nodes: Vec<Node> = [
-        (1, 45.0, 3.0),
-        (2, 45.0, 3.000254),
-        (3, 45.0, 3.000508),
-        (10, 44.999865, 3.00019),
-        (11, 44.999865, 3.000318),
-        (12, 44.999955, 3.000318),
-        (13, 44.999955, 3.00019),
-        (20, 45.000135, 3.000382),
-        (21, 45.000135, 3.000508),
-        (22, 45.000045, 3.000508),
-        (23, 45.000045, 3.000382),
-        (30, 46.0, 3.0),
-        (31, 46.0, 3.001),
-    ]
-    .into_iter()
-    .map(|(id, lat, lon)| Node {
-        id,
-        lat,
-        lon,
-        tags: Vec::new(),
-    })
-    .collect();
-    let tags = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-        list.iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect()
-    };
-    let ways = vec![
-        Way {
-            id: 100,
-            refs: vec![1, 2, 3],
-            tags: tags(&[("highway", "secondary")]),
-        },
-        Way {
-            id: 101,
-            refs: vec![10, 11, 12, 13, 10],
-            tags: tags(&[("building", "yes"), ("building:levels", "2")]),
-        },
-        Way {
-            id: 102,
-            refs: vec![20, 21, 22, 23, 20],
-            tags: tags(&[("natural", "water"), ("name", "Mill Pond")]),
-        },
-        Way {
-            id: 103,
-            refs: vec![1, 99, 3],
-            tags: tags(&[("highway", "track")]),
-        },
-        Way {
-            id: 104,
-            refs: vec![30, 31],
-            tags: tags(&[("highway", "residential")]),
-        },
-        Way {
-            id: 105,
-            refs: vec![1, 2],
-            tags: tags(&[("landuse", "grass")]),
-        },
-    ];
-    let mut writer = writer.clone();
-    writer.bbox = Some([2_999_000_000, 3_001_000_000, 45_001_000_000, 44_999_000_000]);
-    writer.write(&nodes, &ways, &[])
-}
-
 /// The files of a project under `relative`, by name and content.
 fn tree(dir: &Path, relative: &str) -> Vec<(String, Vec<u8>)> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
@@ -872,7 +804,7 @@ fn a_pbf_extract_imports_the_same_project_as_the_xml_extract() {
     let dir = TempDir::new("geodata-pbf");
     fs::write(dir.join("hill.tif"), dem(true, 32631, 9)).unwrap();
     fs::write(dir.join("hill.osm"), OSM).unwrap();
-    let file = pbf_of_osm(&Writer::new());
+    let file = pbf::hill_pbf(&Writer::new());
     fs::write(dir.join("hill.osm.pbf"), &file).unwrap();
     let mut h = host_in(&dir);
     let mut xml = params();
@@ -955,7 +887,7 @@ fn a_pbf_extract_imports_the_same_project_as_the_xml_extract() {
     let mut n = 0;
     for (name, writer) in &variants {
         n += 1;
-        let file = pbf_of_osm(writer);
+        let file = pbf::hill_pbf(writer);
         fs::write(dir.join(name), &file).unwrap();
         let mut p = xml.clone();
         p["osm"] = json!(name);
@@ -1053,7 +985,7 @@ fn a_pbf_extract_that_cannot_be_read_is_refused_with_its_place() {
         "{error}"
     );
     // Cut short, empty, a corrupt checksum, data before the header, a way's node missing.
-    let file = pbf_of_osm(&Writer::new());
+    let file = pbf::hill_pbf(&Writer::new());
     let error = bad("cut.osm.pbf", &file[..file.len() / 2], &mut h);
     assert!(
         error.contains("cut.osm.pbf: the file ends inside the blob of block 2 (OSMData)"),
