@@ -1178,7 +1178,10 @@ fn act_spec() -> CommandSpec {
          window does so at its next frame, a host without one at once); `open` with `menu` \
          (a menu's id) and `screen` (one of its screens) opens it in place of this one, as its \
          button does; `command` with `command` and `params` sends a command as an agent would \
-         (what a button of a pack's menu does); `back` returns to the menu this one was opened \
+         (what a button of a pack's menu does), and with `move` true sends `sim.step {ticks: 1, \
+         move: true}` after it when it went through: the move of the button in a world played in \
+         turns (design/turns.md), which also runs the rules of what the command changed; \
+         `back` returns to the menu this one was opened \
          from, or closes it. Each change is the command, answered under `sent`.",
         vec![
             param(
@@ -1305,6 +1308,15 @@ fn act_spec() -> CommandSpec {
                 T::Object,
                 "For command: its parameters, as an agent sends them.",
             ),
+            param(
+                "move",
+                T::Boolean,
+                "For command: true makes the button's command a move of a world played in turns \
+                 (design/turns.md): after the command went through, `sim.step {ticks: 1, move: \
+                 true}` is sent as an agent would, so the rules of what it changed run and the \
+                 tick comes without a player's control. Default false.",
+            )
+            .default(json!(false)),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
          | null, scroll: {own, other}, folded: [id]}; on a menu {sent, rebinding, refusal, scroll}",

@@ -7986,3 +7986,212 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         camera.position
     );
 }
+
+// ---- worlds played in turns: the window's frame loop (docs/design/turns.md) ----
+
+/// The tick of the window's simulation.
+fn tick_of(game: &mut Game) -> u64 {
+    execute(game, "sim.state", json!({"hash": false}))["tick"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A game of the example world that steps on its input, playing, seen from the world's view.
+fn turn_game() -> Game {
+    let mut game = Game::open(example_world(), &play()).unwrap();
+    execute(&mut game, "view.set", json!({"turn_based": true}));
+    game
+}
+
+/// The window asks the session for a step once a frame in a world played in turns, and the
+/// session ticks for a move only: no tick while nothing is pressed, one for a press (also
+/// when the key is held through many frames), none for a release or a look, one for a press
+/// made again, one for a key that acts once, and one for a turn a script asked for, which
+/// the next frame gives without a key.
+#[test]
+fn a_world_played_in_turns_ticks_for_a_move_only_and_once_a_move() {
+    let mut game = turn_game();
+    assert_eq!(tick_of(&mut game), 0);
+    // Frames alone give no tick.
+    assert_eq!(frames(&mut game, 30), 0, "no move, no tick");
+    assert_eq!(tick_of(&mut game), 0);
+    // A press is one move: the frame that sends the record ticks once, and the frames the key
+    // is held through give no more (the window sends a record when it changes).
+    game.key(Key::Forward, true);
+    assert_eq!(frames(&mut game, 1), 1);
+    assert_eq!(tick_of(&mut game), 1);
+    assert_eq!(frames(&mut game, 20), 0, "a held key is no new move");
+    assert_eq!(tick_of(&mut game), 1);
+    // Letting go is no move, and a look alone is free.
+    game.key(Key::Forward, false);
+    assert_eq!(frames(&mut game, 5), 0, "a release is no move");
+    game.look(40.0, -10.0);
+    assert_eq!(frames(&mut game, 5), 0, "a look is no move");
+    assert_eq!(tick_of(&mut game), 1);
+    // Pressed again: a new move, though the record is one the simulation saw before.
+    game.key(Key::Forward, true);
+    assert_eq!(frames(&mut game, 1), 1);
+    assert_eq!(tick_of(&mut game), 2);
+    game.key(Key::Forward, false);
+    assert_eq!(frames(&mut game, 3), 0);
+    // A tap of a key that acts once is held until a tick saw it: one tick, then none.
+    game.key(Key::Interact, true);
+    game.key(Key::Interact, false);
+    assert_eq!(frames(&mut game, 1), 1);
+    assert_eq!(tick_of(&mut game), 3);
+    assert_eq!(frames(&mut game, 10), 0);
+    // A turn a script asked for (`request_turn()`): the next frame gives it, with no key.
+    execute(
+        &mut game,
+        "script.add",
+        json!({"id": "ask", "when": {"event": "var", "name": "again"},
+               "source": "request_turn();"}),
+    );
+    execute(&mut game, "var.set", json!({"name": "again", "value": 1}));
+    assert_eq!(tick_of(&mut game), 3, "a command alone is no tick");
+    assert_eq!(frames(&mut game, 1), 1);
+    assert_eq!(tick_of(&mut game), 4);
+    assert_eq!(frames(&mut game, 5), 0);
+    // The tick the window ran is seen by the presentation: the poses moved with it.
+    let scout = game.player().unwrap();
+    let shown = game.display_world();
+    assert!(shown.entity(scout).is_some(), "the player is still shown");
+}
+
+/// A menu button whose `act` says `move: true` is the move of the world: while the screen
+/// waits no frame steps, the click sends its command and the step of the move, the rule of
+/// the command ends the screen, one tick came, and the frames after it give none.
+#[test]
+fn a_menu_button_s_move_gives_one_tick_and_ends_the_screen_it_was_on() {
+    use std::sync::Arc;
+    let mut game = turn_game();
+    let text = json!({"gamecraft_menu": 1, "id": "won", "pause": true,
+    "opens": {"var": "phase", "op": "==", "value": 2},
+    "screens": [{"id": "won", "title": "Lit", "columns": [{"items": []}],
+        "foot": {"refusal": true, "items": [
+            {"kind": "button", "id": "next", "text": "Next level",
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "next", "value": 1}, "move": true}}
+        ]}}]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "won.json").unwrap(),
+        )],
+    );
+    game.host_mut().session_mut().set_menus(catalog);
+    execute(
+        &mut game,
+        "script.add",
+        json!({"id": "leave", "when": {"event": "var", "name": "next"},
+               "source": "if variable(\"next\") == 1 { emit(\"var.set\", #{name: \"phase\", value: 1}); }"}),
+    );
+    execute(&mut game, "var.set", json!({"name": "phase", "value": 2}));
+    assert!(game.menu_open(), "the screen opened by its condition");
+    assert!(game.menu_waits(), "and the game waits behind it");
+    let _ = game.menu_frame(1280, 720);
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert_eq!(frame.view.menu, "won");
+    // While it waits no frame steps, and a key under it is no tick.
+    game.key(Key::Forward, true);
+    assert_eq!(frames(&mut game, 10), 0);
+    game.key(Key::Forward, false);
+    assert_eq!(tick_of(&mut game), 0);
+    // The button: its command, then the step of its move, as the host sends them.
+    let placed = game.menu_placed().unwrap();
+    let answer = answered(game.menu_click(at(placed.row("next").unwrap().area.centre())));
+    let sent = answer["sent"].as_array().unwrap();
+    assert_eq!(sent.len(), 2, "{answer}");
+    assert_eq!(sent[0]["command"], json!("var.set"), "{answer}");
+    assert_eq!(sent[0]["ok"], json!(true));
+    assert_eq!(sent[1]["command"], json!("sim.step"), "{answer}");
+    assert_eq!(sent[1]["params"], json!({"ticks": 1, "move": true}));
+    assert_eq!(sent[1]["result"]["tick"], json!(1), "{answer}");
+    // The rule of the command ran on that step: the screen's condition no longer holds.
+    assert_eq!(answer["open"], json!(false), "{answer}");
+    assert!(!game.menu_open(), "the screen is gone");
+    assert!(!game.menu_waits());
+    assert_eq!(tick_of(&mut game), 1, "one tick, the move's");
+    // The frames after it step for nothing: no move waits.
+    assert_eq!(frames(&mut game, 10), 0);
+    assert_eq!(tick_of(&mut game), 1);
+    // The loop goes on as before: a press is a move.
+    game.key(Key::Forward, true);
+    assert_eq!(frames(&mut game, 1), 1);
+    assert_eq!(tick_of(&mut game), 2);
+}
+
+/// A pack's own start menu, whose Play is a command (`var.set` for the phase the menu
+/// opens on) and whose Quit is the engine's.
+fn pack_start_catalog() -> gamecraft_project::menu::Catalog {
+    use std::sync::Arc;
+    let text = json!({"gamecraft_menu": 1, "id": "start", "pause": true,
+    "opens": {"var": "phase", "op": "==", "value": 0},
+    "screens": [{"id": "main", "title": "A game", "columns": [{"items": [
+        {"kind": "button", "id": "play", "text": "Play",
+         "act": {"op": "command", "command": "var.set", "params": {"name": "phase", "value": 1}}}
+    ]}], "foot": {"items": [
+        {"kind": "button", "id": "quit", "text": "Quit", "act": {"op": "quit"}}
+    ]}}]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "start.json").unwrap(),
+        )],
+    );
+    catalog
+}
+
+/// A pack's own start menu has a Play that is a command (`var.set` for the phase it opens
+/// on): the screen closes when the command changed the world, and the game begins then;
+/// until now the window began the game for `resume` only, so such a game stayed stopped.
+#[test]
+fn a_pack_s_start_menu_plays_by_its_play_s_command() {
+    let mut game = Game::open(example_world(), &Start::default()).unwrap();
+    assert!(game.at_start_menu() && !game.session().is_playing());
+    // The pack's menu replaces the engine's, as a project's does.
+    game.session_mut().ui_close();
+    game.host_mut()
+        .session_mut()
+        .set_menus(pack_start_catalog());
+    execute(&mut game, "var.set", json!({"name": "phase", "value": 0}));
+    assert_eq!(
+        game.session().open_menu(),
+        Some(("start", "main")),
+        "the pack's start screen opened by its condition"
+    );
+    assert!(game.at_start_menu());
+    assert_eq!(frames(&mut game, 5), 0, "nothing plays yet");
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let answer = answered(game.menu_click(at(placed.row("play").unwrap().area.centre())));
+    assert_eq!(answer["sent"][0]["command"], json!("var.set"), "{answer}");
+    assert_eq!(answer["sent"][0]["ok"], json!(true));
+    assert!(
+        !game.menu_open(),
+        "Play's command left the start screen: {answer}"
+    );
+    assert!(
+        game.session().is_playing(),
+        "and the game began: {}",
+        game.title()
+    );
+    assert!(!game.title().contains("stopped"), "{}", game.title());
+    assert!(frames(&mut game, 30) > 0, "the world steps by its clock");
+    // Quit on it asks the window to close and starts nothing.
+    let mut game = Game::open(example_world(), &Start::default()).unwrap();
+    game.session_mut().ui_close();
+    game.host_mut()
+        .session_mut()
+        .set_menus(pack_start_catalog());
+    execute(&mut game, "var.set", json!({"name": "phase", "value": 0}));
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let _ = answered(game.menu_click(at(placed.row("quit").unwrap().area.centre())));
+    assert!(game.take_quit(), "quit was asked");
+    assert!(!game.session().is_playing(), "and nothing was started");
+}

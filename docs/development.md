@@ -37,7 +37,7 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 `ci --no-gpu-tests` is an alias for T1. `ci-gpu` runs all picture binaries by default;
 `--only` selects one or more names, repeated or space-separated. Use `package::binary` to
 disambiguate; a bare name selects all matching binaries. CI runs T1, the GPU shards (`SHARD_COUNT`
-of `xtask/src/gpu_tests.rs`, twelve now), with
+of `xtask/src/gpu_tests.rs`, sixteen now), with
 `RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner, and a
 `cargo check` of the programs for Windows (`check-windows`).
 Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
@@ -51,10 +51,10 @@ the check runs. If Cargo reports a stale lockfile, run `cargo metadata` or a bui
 and commit `Cargo.lock`.
 
 ```sh
-cargo xtask gpu-tests --shard 1/12   # a twelfth of the picture tests (CI's `gpu-tests` job)
-cargo xtask gpu-tests --shard 1/12 --dry-run   # its binaries and the seconds expected per shard
+cargo xtask gpu-tests --shard 1/16   # a sixteenth of the picture tests (CI's `gpu-tests` job)
+cargo xtask gpu-tests --shard 1/16 --dry-run   # its binaries and the seconds expected per shard
 cargo xtask gpu-build gpu-artifacts   # build once into a new directory
-./gpu-artifacts/xtask gpu-tests --shard 1/12 --prebuilt gpu-artifacts   # run without Cargo
+./gpu-artifacts/xtask gpu-tests --shard 1/16 --prebuilt gpu-artifacts   # run without Cargo
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
 cargo xtask wasm-hash [--time]   # the determinism scenarios natively and as wasm in Node, every hash compared; --time also prints each one's time

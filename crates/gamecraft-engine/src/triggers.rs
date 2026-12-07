@@ -634,6 +634,7 @@ fn run_scripts(
                     tick,
                     happening,
                     Err(ScriptError::Runtime(error)),
+                    false,
                 );
                 continue;
             }
@@ -649,12 +650,13 @@ fn run_scripts(
                 tick,
                 happening,
                 Err(ScriptError::Runtime(error)),
+                false,
             );
             continue;
         }
         let used = script_operations(session.play(), tick);
         let remaining = MAX_SCRIPT_OPERATIONS_PER_TICK.saturating_sub(used);
-        let (spent, result) = crate::expr::evaluate_script(
+        let run = crate::expr::evaluate_script(
             session,
             &script.source,
             happening.to_json(tick),
@@ -662,8 +664,8 @@ fn run_scripts(
             target,
             remaining,
         );
-        session.play_mut().script_operations = Some((tick, used.saturating_add(spent)));
-        let outcome = result.and_then(|steps| {
+        session.play_mut().script_operations = Some((tick, used.saturating_add(run.spent)));
+        let outcome = run.result.and_then(|steps| {
             if steps.is_empty() {
                 return Ok(Vec::new());
             }
@@ -672,14 +674,23 @@ fn run_scripts(
         });
         match outcome {
             Ok(changed) => {
-                record_script(session, &id, tick, happening, Ok(()));
+                record_script(session, &id, tick, happening, Ok(()), run.asked_turn);
                 chain.push(id);
                 for name in changed {
                     run_triggers(session, tick, &Happening::Var(name), depth + 1, chain);
                 }
                 chain.pop();
+                // A script that ran whole and asked for a turn (`request_turn()`) makes a move
+                // of the world's own: in a world that steps on its input the next step gives
+                // the tick (`Sim::note_move`, `docs/design/turns.md`). Deterministic, as the
+                // script is, so a replay asks at the same tick.
+                if run.asked_turn
+                    && let Some(sim) = session.live_mut()
+                {
+                    sim.note_move();
+                }
             }
-            Err(error) => record_script(session, &id, tick, happening, Err(error)),
+            Err(error) => record_script(session, &id, tick, happening, Err(error), false),
         }
     }
 }
@@ -690,6 +701,7 @@ fn record_script(
     tick: u64,
     happening: &Happening,
     outcome: Result<(), ScriptError>,
+    asked_turn: bool,
 ) {
     let play = session.play_mut();
     let mut fired = json!({
@@ -698,6 +710,10 @@ fn record_script(
         "event": happening.name(),
         "ok": outcome.is_ok(),
     });
+    // The script asked for a turn: said under `turn`, so a host sees why a tick came.
+    if asked_turn && let Value::Object(map) = &mut fired {
+        map.insert("turn".into(), json!(true));
+    }
     if let Err(error) = outcome {
         let why = match error {
             ScriptError::Budget(why) => {

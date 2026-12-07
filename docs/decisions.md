@@ -8,6 +8,110 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: A test runs the renderer's clock without drawing
+
+`skinned_clips` drew a picture every 1/60 s only to move the animation clock, which made it the
+floor of the CI gate (5001 s by weight, over two hours on a hosted runner).
+`WorldRenderer::advance(camera, time_s)` now poses the scene at a time exactly as a picture
+would (the clips, the bodies, what they hold) and draws nothing; a test draws only the stills it
+looks at. The entries above that keep twelve shards because of `skinned_clips` hold for other
+reasons now: no picture binary is over the 25-minute target.
+
+The same day the runners were measured again and the gate moved:
+
+- **The weights are that day's hosted times** (runs 47785629405 and 47790062849). Most
+  binaries took about 1.7 times their weight of 2026-12-05; a few had grown far more
+  (`gear_worn` 383 to 4965 s, `offscreen` 285 to 1977 s). With the old weights shard 3 took
+  111 minutes against 31 planned.
+- **Sixteen shards, not twelve.** The tests are some 40 000 s on a hosted runner; the shards
+  start only when `gpu-build` ends, by when the short gate jobs are done, so sixteen fit in the
+  twenty jobs a free plan runs at once.
+- **The binaries travel stripped and packed with zstd.** The plain tar was 5.8 GB: eight
+  minutes to upload and six in every shard to fetch and unpack. A failing test still names
+  its file and line without debug sections.
+- **Five binaries are over the 25-minute target** and named in the test that keeps that list
+  (`gear_worn`, `gamecraft-cli`'s `gpu`, `first_person_stills`, `skinned_poses`, `offscreen`):
+  they are the floor of the gate until each draws less.
+
+### 2026-12-07: Linux release binaries need glibc 2.35, built on the oldest hosted image, and a failed start without a terminal is shown in a dialog
+
+A player on a current Fedora could not start a game's AppImage of v0.1.0-showcase.29: the
+binaries, built on `ubuntu-latest`, asked for `GLIBC_2.43`, newer than the player's system. And
+started from the file manager, nothing at all was shown. An AppImage holds no C library, so the
+glibc the binaries were linked against is the oldest one they run on.
+
+- **The floor is glibc 2.35**, the glibc of Ubuntu 22.04, the oldest image GitHub still hosts;
+  Debian 12 and Fedora 36 have it or newer. The release's `build` job runs there; it builds
+  every Linux binary of the release, and the games' AppImages take the same binaries. A step
+  reads the newest `GLIBC_` symbol version each binary needs (`objdump -T`) and fails the
+  release above the floor. Chosen over a container with an older glibc or `cargo zigbuild`
+  (a new tool) because it needs nothing new: when GitHub retires the image, the floor moves to
+  the next oldest image, or to a container then.
+- **Every AppRun shows a failed start.** Without a terminal on stderr, the window's messages go
+  to `$XDG_STATE_HOME/gamecraft/last-run.log`, and an exit other than 0 (127 is the loader's,
+  for a missing library or symbol) shows the end of the log in `zenity`, else `kdialog`, else
+  `notify-send`. From a terminal the window runs in the script's place, as before.
+
+### 2026-12-07: In a world played in turns a move is also a host's step, a menu button's command and a turn a script asked for; `sim.undo` takes each back as a turn
+
+The example game's won screen showed a gap of the day before: after *Next level* the next board
+was grown and stood empty until the player pressed a key. A tick came only after a move, a move
+was only a `sim.input` naming a control, a menu button cannot send one (a screen's operation
+is a command, `design/ui.md`) and a script may not (`sim.input` is refused from a script). A
+game's own rules and its screens had no way to make a move. Three were added, each where its
+maker is (`design/turns.md`, *A move that is no player's control*), all in the engine's general
+form (AGENTS.md rule 16: to pass a turn is a capability, not a thing of a game).
+
+- **`sim.step {move: true}` is a host's move**: the tick comes though no record has a control
+  on. One parameter on the command every host already sends, rather than a new command
+  (`sim.pass`, `sim.turn`): a step *is* how a tick is asked for, and in a world that steps by
+  the clock it means nothing, so a host need not know which world it drives. A game master and
+  a host that lets the rules run on use it as it is.
+- **A menu button makes a move by `"move": true` in its `act`, next to `op`, `command` and
+  `params`** (not an operation of its own, and not a field of the item). The host sends the
+  command and, once it went through, `sim.step {ticks: 1, move: true}`. Chosen so because a
+  click sends its row's `act` to `ui.act` as it is (`ui.state` gives it, the window sends it):
+  the flag travels with the command and nothing in the window knows of turns. In the `act`
+  and not on the item: an item has one door, its operation; a second field that changes what
+  a click does would be a second. The step is sent by the host, not asked of the window as
+  `restart` is: a step needs no presentation reset, and a host without a window (the CLI, the
+  MCP server) must give the same tick. Two things come with it that the game needed: the
+  rules of the command run on that step (so the rule that leaves the won screen runs, and the
+  screen closes while it holds the window's ticks), and the tick comes under a screen that
+  makes the game wait. A refused command sends no step.
+- **A script asks for a turn with `request_turn()`**, a statement beside `emit`; not in an
+  expression (the `if` of a trigger has no side effects). Chosen over letting a script
+  `emit("sim.input", ...)`, which stays refused: input is a player's or a host's record, with
+  everything a record means (a character taken over, a behaviour stopped). Chosen over an
+  `emit` the script marks as a move (`emit(..., move: true)`): the request is not tied to a
+  command, a script may ask and change nothing (the example game's last growth script asks,
+  then its draw rule runs), and one function reads as one thing. **The next tick that has not
+  begun is the turn**: a rule of what changed since the last tick runs before the tick of a
+  step, so its request is in time for that step; a rule of a tick's events runs after its tick
+  began, so its request is for the next step. Nothing is queued or counted: one flag, set or
+  not (`Sim::move_pending`, as for a record). A script that failed or was stopped by the
+  budget asks nothing, since its commands were not applied either: a half-made move is no
+  move. The step's answer says it under the script's `fired` entry (`turn: true`), so an agent
+  sees why a tick came (rule 4).
+- **All three are a turn, and `sim.undo` takes each back as one.** The alternative, to keep
+  only the player's turns and let a host's or a script's tick stand, was not taken: the
+  session keeps the simulation as it stood at the end of a tick, whoever asked for the tick,
+  and a turn that cannot be taken back would break "the same move made again from there gives
+  the same hash". The request a turn's own rules made is in the kept state (`move_pending` is
+  part of the simulation, never of the state hash), so after an undo the next step gives that
+  turn again, to the same hash. What a turn *means* is the pack's: the example game counts a
+  turn in `moves` only when a piece was turned.
+- **Determinism is kept** because nothing of this reads a clock or a host's timing: the host's
+  step is in the journal with its parameters, and a replay derives a script's request as it
+  derives its commands. `cargo xtask wasm-hash` pins the scenarios natively and as wasm.
+- **A window begins the game when a pack's own start menu closes and nothing plays.** Found on
+  the way: the window began it for `resume` only, so the four example games whose Play is a
+  `command` (`var.set` for the phase the screen opens on) stayed stopped until F6. Now the
+  condition is the menu's, not the operation's.
+- **Not built:** a button that closes its menu and sends a command (two operations in one
+  `act`), so a pause menu's *Play this level again* rebuilds the level under the menu and the
+  player resumes; and a key of the window's own for undo.
+
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
 Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted

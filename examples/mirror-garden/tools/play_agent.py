@@ -84,7 +84,8 @@ class Engine:
         return self.ask("world.inspect", {"limit": 1000})["vars"]
 
     def settle(self, limit=8):
-        """Steps until the level is built; a press brings the tick one still owed."""
+        """Steps until the level is built: its rules ask for the ticks they still need, and a
+        press brings one the budget cut short (the script that would ask was refused)."""
         for _ in range(limit):
             self.ask("sim.step", {"ticks": 1})
             self.state()
@@ -154,7 +155,7 @@ def main():
         e.ask("var.set", {"name": "phase", "value": 1})
         e.ask("sim.start", {})
         for n in range(1, LEVELS + 1):
-            # The step after a level starts grows it; presses bring the ticks that light it.
+            # The step after a level starts grows it; the rules ask for the ticks that light it.
             e.ask("sim.step", {"ticks": 1})
             e.max_used = 0
             e.state()

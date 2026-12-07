@@ -46,7 +46,8 @@
               "params": {
                 "name": "next",
                 "value": 1
-              }
+              },
+              "move": true
             }
           },
           {
@@ -61,7 +62,8 @@
               "params": {
                 "name": "again",
                 "value": 1
-              }
+              },
+              "move": true
             }
           },
           {

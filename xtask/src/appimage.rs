@@ -55,7 +55,9 @@ const PROGRAMS: [(&str, &str); 3] = [
 
 /// `AppRun`, the entry point of the AppImage: `cli` as the first argument runs the command line
 /// beside the window, anything else runs the window (docs/releasing.md, *The AppImage*).
-const APPRUN: &str = "\
+fn engine_app_run() -> String {
+    let mut run = String::from(
+        "\
 #!/bin/sh
 # AppRun of the GameCraft AppImage: the window and the command line in one file.
 #   ./gamecraft-<tag>-x86_64.AppImage                   the window, the engine's example world
@@ -67,8 +69,53 @@ if [ \"${1-}\" = cli ]; then
   shift
   exec \"$here/usr/bin/gamecraft-cli\" \"$@\"
 fi
-exec \"$here/usr/bin/gamecraft\" \"$@\"
-";
+",
+    );
+    run.push_str(&window_start("GameCraft"));
+    run
+}
+
+/// The end of every `AppRun`: it starts the window. From a terminal the window runs in its
+/// place, as it always did. Started without one (from a file manager), the window's messages
+/// would go nowhere, so they go to `last-run.log` in `$XDG_STATE_HOME/gamecraft`; when it ends
+/// with an error (a library the system lacks is exit 127 of the loader, before any code of
+/// ours runs), the end of that log is shown in a dialog: `zenity`, else `kdialog`, else
+/// `notify-send`, whichever the desktop has. `name` is what the dialog calls the program.
+pub(crate) fn window_start(name: &str) -> String {
+    format!(
+        "\
+title={title}
+if [ -t 2 ]; then
+  exec \"$here/usr/bin/gamecraft\" \"$@\"
+fi
+log_dir=\"${{XDG_STATE_HOME:-${{HOME:-/tmp}}/.local/state}}/gamecraft\"
+mkdir -p \"$log_dir\" 2>/dev/null || log_dir=\"${{TMPDIR:-/tmp}}\"
+log=\"$log_dir/last-run.log\"
+\"$here/usr/bin/gamecraft\" \"$@\" 2>\"$log\"
+status=$?
+if [ \"$status\" -ne 0 ]; then
+  message=\"$title could not run (exit code $status). The end of $log:
+
+$(tail -n 15 \"$log\")\"
+  if command -v zenity >/dev/null 2>&1; then
+    zenity --error --no-markup --title \"$title\" --text \"$message\"
+  elif command -v kdialog >/dev/null 2>&1; then
+    kdialog --title \"$title\" --error \"$message\"
+  elif command -v notify-send >/dev/null 2>&1; then
+    notify-send \"$title could not run\" \"$message\"
+  fi
+fi
+exit \"$status\"
+",
+        title = sh_quote(name)
+    )
+}
+
+/// `text` as one word of a POSIX shell, in single quotes (a `'` inside closes the quotes,
+/// is escaped and opens them again).
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
 
 /// The engine's own desktop entry: what a desktop environment shows and runs for the
 /// engine's AppImage.
@@ -200,7 +247,7 @@ fn engine_desktop() -> Desktop {
         name: "GameCraft".to_string(),
         comment: "Build, walk through and play game worlds".to_string(),
         icon: ICON.to_vec(),
-        app_run: APPRUN.to_string(),
+        app_run: engine_app_run(),
         files: Vec::new(),
     }
 }
@@ -706,6 +753,117 @@ mod tests {
     /// The command line, as the binary gets it.
     fn cli(args: &[&str]) -> Result<(), String> {
         main(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    /// Writes an executable shell script.
+    fn script(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Runs `command`, again while the system says the file is busy: another test thread that
+    /// forks while a script is open for writing holds it open in its child for a moment
+    /// (ETXTBSY).
+    fn output(command: &mut std::process::Command) -> std::process::Output {
+        let mut tries = 0;
+        loop {
+            match command.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result.unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_that_cannot_start_without_a_terminal_says_so_in_a_dialog() {
+        // The AppImage as a file manager starts it: no terminal on stderr. The window is a
+        // stand-in that fails as the loader does when the system's glibc is too old, and
+        // `zenity` a stand-in that writes down what it was asked to show.
+        let temp = Temp::new("dialog");
+        let here = temp.0.join("AppDir");
+        let bin = temp.0.join("bin");
+        fs::create_dir_all(here.join("usr/bin")).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        script(
+            &here.join("usr/bin/gamecraft"),
+            "#!/bin/sh\necho \"gamecraft: /lib64/libm.so.6: version GLIBC_2.43 not found\" >&2\nexit 127\n",
+        );
+        script(
+            &bin.join("zenity"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                temp.0.join("dialog.txt").display()
+            ),
+        );
+        let run = here.join("AppRun");
+        script(&run, &engine_app_run());
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = output(
+            std::process::Command::new(&run)
+                .env("PATH", path)
+                .env("XDG_STATE_HOME", temp.0.join("state")),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(127),
+            "the window's exit code is kept"
+        );
+        let dialog = fs::read_to_string(temp.0.join("dialog.txt")).unwrap();
+        assert!(dialog.contains("--error"), "{dialog}");
+        assert!(
+            dialog.contains("GameCraft could not run (exit code 127)"),
+            "{dialog}"
+        );
+        assert!(dialog.contains("GLIBC_2.43 not found"), "{dialog}");
+        let log = fs::read_to_string(temp.0.join("state/gamecraft/last-run.log")).unwrap();
+        assert!(log.contains("GLIBC_2.43 not found"), "{log}");
+    }
+
+    #[test]
+    fn a_window_that_ends_well_shows_no_dialog_and_a_name_is_quoted() {
+        let temp = Temp::new("no-dialog");
+        let here = temp.0.join("AppDir");
+        let bin = temp.0.join("bin");
+        fs::create_dir_all(here.join("usr/bin")).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        script(&here.join("usr/bin/gamecraft"), "#!/bin/sh\nexit 0\n");
+        script(
+            &bin.join("zenity"),
+            &format!(
+                "#!/bin/sh\ntouch '{}'\n",
+                temp.0.join("dialog.txt").display()
+            ),
+        );
+        let run = here.join("AppRun");
+        let text = format!(
+            "#!/bin/sh\nhere=$(dirname \"$0\")\n{}",
+            window_start("It's \"$HOME\"; `x`")
+        );
+        assert!(text.contains("title='It'\\''s \"$HOME\"; `x`'"), "{text}");
+        script(&run, &text);
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = output(
+            std::process::Command::new(&run)
+                .env("PATH", path)
+                .env("XDG_STATE_HOME", temp.0.join("state")),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!temp.0.join("dialog.txt").exists());
     }
 
     /// A folder of its own under the temporary folder, removed when dropped.
