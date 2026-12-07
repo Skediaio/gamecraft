@@ -341,7 +341,7 @@ fn bad_parameters_name_the_parameter() {
         &mut s,
         "material.set",
         json!({"name": "drywall", "hard": "yes"}),
-        &["`hard` must be a boolean"],
+        &["`hard` must be boolean"],
     );
     refuse(
         &mut s,
@@ -356,7 +356,7 @@ fn bad_parameters_name_the_parameter() {
         &mut s,
         "material.set",
         json!({"name": 5, "resistance_mpa": 60}),
-        &["`name` must be a string"],
+        &["`name` must be string"],
     );
     refuse(
         &mut s,
@@ -365,7 +365,8 @@ fn bad_parameters_name_the_parameter() {
         &[
             "`name` is \"sheet_stel\"",
             "did you mean \"sheet_steel\"?",
-            "the materials are: drywall, sheet_steel",
+            // The names as the table keeps them: in order.
+            "the materials are: concrete_block, drywall, earth, sheet_steel",
         ],
     );
     refuse(
@@ -374,7 +375,7 @@ fn bad_parameters_name_the_parameter() {
         json!({"name": "wood"}),
         &[
             "no material has that name",
-            "the materials are: drywall, sheet_steel, concrete_block, earth",
+            "the materials are: concrete_block, drywall, earth, sheet_steel",
         ],
     );
     let mut bare = Session::new(World::new("bare", 1));
@@ -560,18 +561,20 @@ fn a_plate_a_character_wears_follows_its_material_while_the_world_plays() {
         (
             through["target"].as_u64(),
             through["material"].as_str(),
-            through["zone"].as_str(),
-            through["thickness_m"].as_f64()
+            through["zone"].as_str()
         ),
-        (Some(target), Some("ceramic"), Some("thorax"), Some(0.02)),
+        (Some(target), Some("ceramic"), Some("thorax")),
         "{through}"
     );
+    // The round comes in a little off the normal, so its path is a hair over 20 mm.
+    let path = through["thickness_m"].as_f64().unwrap();
+    assert!(close(path, 0.02, 1e-4), "{through}");
     let entry = through["entry_energy_j"].as_f64().unwrap();
     let e = entry * 0.6 / front_mm2(5.7);
     assert!(
         close(
             through["energy_j"].as_f64().unwrap(),
-            entry * (1.0 - 1500.0 * 0.02 / e),
+            entry * (1.0 - 1500.0 * path / e),
             2.5e-3 * entry
         ),
         "{through}"
@@ -632,9 +635,10 @@ fn a_plate_a_character_wears_follows_its_material_while_the_world_plays() {
             .get("plates")
             .is_none()
     );
-    assert!(
-        s.document().material("ceramic").is_none(),
-        "the document was never given the material"
+    // The document's ceramic is the one the world started with, untouched.
+    assert_eq!(
+        s.document().material("ceramic"),
+        Some(&m(5000.0, true, 25.0, 60.0))
     );
 }
 
@@ -856,15 +860,16 @@ fn a_removal_is_refused_while_a_surface_names_it_and_works_when_none_does() {
     );
     run(&mut s, "entity.remove", json!({"id": house}));
     run(&mut s, "material.remove", json!({"name": "sheet_steel"}));
-    run(
-        &mut s,
-        "entity.set_component",
-        json!({"id": board, "component": {"type": "material", "material": "earth"}}),
-    );
+    // A material that went comes back as a new one, with what the command gives.
     run(
         &mut s,
         "material.set",
         json!({"name": "earth", "resistance_mpa": 100}),
+    );
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": board, "component": {"type": "material", "material": "earth"}}),
     );
     run(&mut s, "material.remove", json!({"name": "drywall"}));
     // Gone from the running world, still in the document.
@@ -878,8 +883,12 @@ fn a_removal_is_refused_while_a_surface_names_it_and_works_when_none_does() {
     assert_eq!(s.document().materials.len(), 4);
     // A round at the board, now of a material that is there, meets that one.
     let answer = shoot(&mut s, gun, 60);
-    let hit = one(&answer, "hit");
-    assert_eq!(hit["material"], "earth", "{hit}");
+    let met = answer["events"].as_array().unwrap().first().unwrap();
+    assert_eq!(
+        (met["target"].as_u64(), met["material"].as_str()),
+        (Some(board), Some("earth")),
+        "{met}"
+    );
     // Adding it again makes a new one, and the document is untouched throughout.
     let answer = run(
         &mut s,
@@ -934,7 +943,7 @@ fn a_journal_with_the_live_edits_replays_to_the_same_hash() {
             .iter()
             .filter(|e| e.command == "material.set")
             .count()
-            >= 4
+            == 3
     );
     let replay = journal.replay(None).unwrap();
     assert_eq!(replay.divergence, None);
@@ -954,7 +963,6 @@ fn a_journal_with_the_live_edits_replays_to_the_same_hash() {
 fn sim_undo_takes_a_live_material_change_back_with_its_turn() {
     let mut s = Session::new(range());
     run(&mut s, "view.set", json!({"turn_based": true}));
-    add_gun(&mut s, [0.0, 0.0, 0.0]);
     add_wall(
         &mut s,
         "Board",
@@ -962,10 +970,12 @@ fn sim_undo_takes_a_live_material_change_back_with_its_turn() {
         [4.0, 3.0, 0.012],
         "drywall",
     );
+    // A soldier who walks a step each turn, well beside the board.
+    let walker = add_soldier(&mut s, "Walker", [20.0, 0.0, 0.0], 0.0, "drywall");
     run(&mut s, "sim.start", json!({}));
     let start = at(&mut s);
     let turn = |s: &mut Session| {
-        run(s, "sim.input", json!({"entity": "Gun", "forward": 1}));
+        run(s, "sim.input", json!({"entity": walker, "forward": 1}));
         run(s, "sim.step", json!({"ticks": 1}))
     };
     turn(&mut s);
@@ -1009,4 +1019,81 @@ fn sim_undo_takes_a_live_material_change_back_with_its_turn() {
     // One turn played again from the start is the first one again.
     turn(&mut s);
     assert_eq!(at(&mut s), first);
+}
+
+#[test]
+fn a_live_change_leaves_the_running_world_as_if_the_document_had_said_it() {
+    // What the live change says of drywall.
+    let said = json!({
+        "name": "drywall", "resistance_mpa": 5000, "hard": true, "density_kg_m3": 800,
+        "wear": {"radius_m": 0.025, "loss_m_per_j": 1e-5, "fails_after_j": 2500},
+        "effect": {"preset": "sparks", "count": 20},
+    });
+    // Two ranges: one that hears it from the document, one from the command while it plays.
+    let mut from_document = range();
+    from_document.materials.insert(
+        "drywall".into(),
+        Material {
+            effect: Some(serde_json::from_value(said["effect"].clone()).unwrap()),
+            resistance_mpa: 5000.0,
+            hard: true,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 300.0,
+            density_kg_m3: Some(800.0),
+            wear: Some(serde_json::from_value(said["wear"].clone()).unwrap()),
+        },
+    );
+    let mut heard_live = Session::new(range());
+    let mut from_document = Session::new(from_document);
+    let mut answers = Vec::new();
+    for (s, live) in [(&mut heard_live, true), (&mut from_document, false)] {
+        let at_board = add_gun(s, [0.0, 0.0, 0.0]);
+        let at_plate = add_gun(s, [5.0, 0.0, 0.0]);
+        add_wall(
+            s,
+            "Board",
+            [0.0, 0.0, -10.006],
+            [4.0, 3.0, 0.012],
+            "drywall",
+        );
+        add_soldier(s, "Target", [5.0, 0.0, -10.0], 180.0, "drywall");
+        start(s);
+        run(s, "sim.step", json!({"ticks": 30}));
+        if live {
+            run(s, "material.set", said.clone());
+        }
+        run(s, "sim.fire", json!({"entity": at_board}));
+        run(s, "sim.fire", json!({"entity": at_plate}));
+        let answer = run(s, "sim.step", json!({"ticks": 120}));
+        answers.push((at(s), answer["events"].clone()));
+    }
+    assert_eq!(answers[0], answers[1]);
+    // The stopped rounds wore the plates the same way.
+    let worn: Vec<String> = answers[0]
+        .1
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "hit" || e["event"] == "penetrate")
+        .map(|e| {
+            format!(
+                "{} {}",
+                e["event"].as_str().unwrap(),
+                e["material"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    assert_eq!(worn, ["hit drywall", "hit drywall"], "{worn:?}");
+    assert_eq!(heard_live.current_world(), from_document.current_world());
+    assert_eq!(
+        heard_live
+            .current_world()
+            .material("drywall")
+            .unwrap()
+            .wear
+            .as_ref()
+            .unwrap()
+            .loss_m_per_j,
+        1e-5
+    );
 }

@@ -108,7 +108,6 @@ pub(crate) fn material_json(m: &Material) -> Value {
         "density_kg_m3": m.density_kg_m3,
     });
     // Only a material that says so has these, as the file does.
-    // Only a material that says so has these, as the file does.
     if let Value::Object(fields) = &mut json {
         if let Some(wear) = &m.wear {
             fields.insert("wear".to_owned(), json!(wear));
