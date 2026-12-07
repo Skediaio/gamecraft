@@ -558,6 +558,14 @@ always did, keeps its hash, and every round stops at the first thing it meets.
   | `ceramic_plate` (a rifle plate of ceramic tiles in a composite, 20 mm) | 5000 | yes | 25 | 60 | 1900 | the reference round of level III body armour (a 7.62 ball round at 847 m/s: 72 J/mm2) stopped by 20 mm, with a margin |
   | `flesh` (a placeholder) | 250 | no | 0 | 100 | 1050 | kept for a pack that wants a wall of it: a body does not take a material, a round goes through tissue by its own depth (*Bodies*) |
 
+- **The commands** (2026-12-07, *As built: the table while the world plays*): `material.set
+  {name, resistance_mpa?, hard?, ricochet_deg?, deflect_mrad_per_m?, density_kg_m3?, wear?,
+  effect?}` adds a material by name or changes the one that has it (only the fields given change;
+  a null takes `density_kg_m3`, `wear` or `effect` off; `resistance_mpa` is required for a
+  material the world does not have), and `material.remove {name}` takes one out, refused while
+  the ground, an entity's `material` component, a plate or a model's collider part still names
+  it. Both work on a running world: from the next tick a round meets the new numbers.
+
 - **On an entity**: a `material` component, `{"type": "material", "material": "concrete_block"}`,
   naming an entry of the table (one that must exist: a name the world does not have is an error
   that lists the ones it has, on a file and through `entity.add`, `entity.set_component` and
@@ -1598,9 +1606,9 @@ is the source of what a helmet and a plate cover.
 
 ## Open
 
-- Commands to add, change and remove a material of the table while playing (the table is
-  document data today: a pack's `world.json` brings it, merged by name across packs;
-  `world.inspect` lists it).
+- ~~Commands to add, change and remove a material of the table while playing~~ (done
+  2026-12-07: `material.set` and `material.remove`, *As built: the table while the world plays*).
+  A pack's `world.json` still brings the table, merged by name across packs.
 - Characters in a cell list for projectiles: the one walk per substep that remains (M5 step 4).
 - Spall of a steel plate that a round goes through or stops in (fragments forward of the
   plate into the zone behind it), and a trigger on `plate_failed`: the brief's fourth wear
@@ -2008,3 +2016,40 @@ hash did not change.
   shooters a sight line in a rest (`common::at_rest`): they measure their own mechanism. The
   pinned hashes of a fight, of the fixed scenario and of the loose parts changed, as every
   firing world's does: its rounds leave along a sight line that wanders by default.
+
+## As built: the table while the world plays (2026-12-07)
+
+`material.set` and `material.remove` (*The data*, the commands; `decisions.md` of that day).
+Both are World commands, so on a running world they do what every world command does (AGENTS.md
+rule 6): the session takes the changed copy over, and from the next tick a round meets the new
+numbers. Nothing is cached: the simulation looks a material up by name where a round meets it
+(`penetrate`, the zones of a body, a plate that wears) and the engine where a hit raises its
+burst. The table is part of the running world's text, so the state hash moves with a
+`material.set` with no tick; the journal records the command and a replay ends on the same hash;
+`sim.undo` gives a turn back with the change in it; `sim.stop` without `keep` throws it away,
+with `keep` it is the document.
+
+- **`material.set` changes only the fields given.** A material the world does not have needs
+  `resistance_mpa`; one that is there keeps whatever is left out, and a null `density_kg_m3`,
+  `wear` or `effect` takes the field off. The answer is the material with every field and
+  `created`.
+- **`material.remove` refuses while a surface names the material**, and names each: the ground,
+  an entity's `material` component, a plate with its zones, a collider part of a model asset
+  that an entity shows with the `mesh` collider (the asset's node says it, which the document's
+  validation cannot check: without this a command would make a round stop in that part as no
+  material would, on a running world, with nothing said).
+- **Oracles** (`gamecraft-engine`'s `material_live`): a board of drywall 12 mm thick lets a
+  round through and it loses `R · s · A` (the event's own `entry_energy_j`, path and front);
+  after `material.set {name: "drywall", resistance_mpa: 5400, hard: true}` the next round
+  stops at `e / R`, with `e = E · k / A`; back at 270 it goes through with the energy of the
+  first. A plate a soldier wears stops a round at 5000 MPa and, at 1500, lets it into the
+  thorax by the closed form. The ground bounces a round at five degrees once its material has
+  `ricochet_deg`. A hit raises the burst of the material's `effect` as it stands. A removal is
+  refused naming each surface, and works when none names the material, while the world plays.
+- **A changed table costs what it changed**: `World::changes_since` lists a material that came
+  or changed as a change that touched no entity; only a material that went is looked at as a
+  whole, since only it can leave a reference dangling.
+- The wasmcheck scenario `material-live`: the range with a board of drywall, a soldier in a
+  plate of ceramic beside it and ground of earth; the board, the plate and the ground are
+  shot, the table is changed between the shots through the commands, and a removal is
+  refused and one goes through; hashed after each.

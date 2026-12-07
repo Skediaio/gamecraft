@@ -135,6 +135,8 @@ degrees, times seconds; an entity is its id or its name.
 | `sheet.remove` | `{name}` | `null`; refused while a sprite or a tile map shows the sheet, naming them |
 | `sheet.list` | `{}` | `{sheets: [{name, image, grid, frames, users: [{id, name}]}]}`; by name |
 | `sheet.get` | `{name}` | one sheet as `sheet.set` answers; a name the world has not is an error naming the nearest |
+| `material.set` | `{name, resistance_mpa?, hard?, ricochet_deg?, deflect_mrad_per_m?, density_kg_m3?, wear?, effect?}` | `{name, resistance_mpa, hard, ricochet_deg, deflect_mrad_per_m, density_kg_m3, wear?, effect?, created}`; adds a material to the world's `materials` by name or changes the one that has it (`design/ballistics.md`, *Materials*): only the fields given change, a null `density_kg_m3`, `wear` ({radius_m, loss_m_per_j, fails_after_j?}) or `effect` (a preset with its overrides, or `{preset: "none"}`) takes the field off, and `resistance_mpa` is required for a material the world does not have; `created` says whether it came; works on a running world: from the next tick a round meets the new numbers, the change is in the state hash and the journal, and the document is untouched until the session keeps the result |
+| `material.remove` | `{name}` | `null`; takes a material out of the world's `materials`; refused while a surface still names it (the ground, a `material` component, a plate, a collider part of a model), naming them; works on a running world |
 
 ### Entities
 
