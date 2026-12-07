@@ -10,8 +10,9 @@ use gamecraft_sim::{BrainState, TICK_HZ};
 use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Body, Character, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Seat,
-    Shape, ShapeKind, Terrain, TerrainSource, Vehicle, Wheel, World,
+    Attachment, AttachmentCollider, Body, Character, Component, EntityDraft, EntityId, Joint,
+    JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider, Seat, Shape, ShapeKind, Socket,
+    Terrain, TerrainSource, Vehicle, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -154,6 +155,11 @@ impl<'a> Play<'a> {
         let (tick, hash) = self.state()?;
         self.hashes.push((format!("tick {tick}"), hex(hash)));
         Ok(())
+    }
+
+    /// Records the hash of a text (an answer as JSON) under a name of its own.
+    fn note(&mut self, label: &str, text: &str) {
+        self.hashes.push((label.to_owned(), hash_text(text)));
     }
 
     /// Records the hash now under a name of its own (after a press, a turn).
@@ -8689,4 +8695,285 @@ pub fn prism_footprint(hashes: &mut Hashes) -> Result<(), String> {
     ));
     hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
     Ok(())
+}
+
+/// The bounds of the rifle and the car of [`attachment_body`]: 1 m long and 0.1 m high, and
+/// a cube, their base at the origin.
+fn attachment_body_assets() -> (
+    std::collections::BTreeMap<String, ModelBounds>,
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, Socket>>,
+) {
+    let bounds = std::collections::BTreeMap::from([
+        (
+            "models/rifle.glb".to_owned(),
+            ModelBounds {
+                min: [-0.03, 0.0, -0.5],
+                max: [0.03, 0.1, 0.5],
+            },
+        ),
+        (
+            "models/car.glb".to_owned(),
+            ModelBounds {
+                min: [-0.5, 0.0, -0.5],
+                max: [0.5, 1.0, 0.5],
+            },
+        ),
+    ]);
+    let socket = |position: [f64; 3]| Socket {
+        position,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        hides: Vec::new(),
+        joint: None,
+        local: Default::default(),
+        covers: Vec::new(),
+    };
+    let sockets = std::collections::BTreeMap::from([
+        (
+            "models/rifle.glb".to_owned(),
+            std::collections::BTreeMap::from([("muzzle".to_owned(), socket([0.0, 0.05, -0.5]))]),
+        ),
+        (
+            "models/car.glb".to_owned(),
+            std::collections::BTreeMap::from([("rack".to_owned(), socket([0.0, 1.0, 0.0]))]),
+        ),
+        // Measured without sockets: attachment.set takes it in place of the mounted one.
+        (
+            "models/bayonet.glb".to_owned(),
+            std::collections::BTreeMap::new(),
+        ),
+    ]);
+    (bounds, sockets)
+}
+
+/// A solid model of `asset` with one mount on `socket` whose collider is `size` about `offset`
+/// from the socket and weighs `mass_kg`.
+fn model_with_mount(
+    asset: &str,
+    socket: &str,
+    mount: &str,
+    size: [f64; 3],
+    offset: [f64; 3],
+    mass_kg: Option<f64>,
+) -> Model {
+    Model {
+        asset: asset.to_owned(),
+        scale: 1.0,
+        solid: true,
+        collider: ModelCollider::Box,
+        visible: true,
+        lod_distances_m: None,
+        draw_distance_m: None,
+        attachments: vec![Attachment {
+            collider: Some(AttachmentCollider::at(size, offset)),
+            mass_kg,
+            ..Attachment::new(socket, mount)
+        }],
+        wears: Vec::new(),
+        emissive: None,
+    }
+}
+
+/// An attachment with a collider and a mass of its own (`attachment-body`,
+/// `docs/design/attachments.md`). A rifle at chest height carries a bayonet whose collider
+/// reaches 0.4 m in front of the muzzle; a character walks south into it and stops at the
+/// tip. Two cars stand on a slope of 35 degrees: a box tips on a slope steeper than the angle
+/// from its bottom edge to its centre of mass, and the 200 kg rack on one car's roof lowers
+/// that angle from 45 to 29 degrees, so the bare car stands and the loaded one falls over.
+/// Hashed every 60 ticks for 8 s; then the ray from
+/// above the bayonet as `query.raycast` answers it, the collider taken off the mount with
+/// `attachment.set` while the world runs and the same ray at once (to the ground now), 2 s
+/// more, in which the walker reaches the muzzle, the bodies as `sim.state` lists them and
+/// where the three ended.
+pub fn attachment_body(hashes: &mut Hashes) -> Result<(), String> {
+    const SEED: u64 = 0xA77A_C400;
+    const SLOPE_DEG: f64 = 35.0;
+    const CAR_Z: f64 = 85.0;
+    let mut world = World::new("attachment body", SEED);
+    // Flat under the rifle and the walker (north of z = 42.7), then a slope rising south at
+    // 35 degrees from z = 42.7 to the edge at 128: 85.3 x tan 35 = 59.7 m up.
+    let (s35, c35) = Portable::psin_cos(deg_to_rad(SLOPE_DEG));
+    let rise = (128.0 - 128.0 / 3.0) * s35 / c35;
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 8.0,
+        source: TerrainSource::Grid {
+            cols: 2,
+            rows: 4,
+            heights: gamecraft_world::GridHeights::from(vec![
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, rise, rise,
+            ]),
+        },
+        ..Terrain::default()
+    });
+    // The ground under the cars: the share of the way up the slope.
+    let car_ground = ((CAR_Z - 128.0 / 3.0) / (128.0 - 128.0 / 3.0) * rise) + 0.02;
+    let rifle = world
+        .add_entity(EntityDraft {
+            name: "Rifle".into(),
+            position: [0.0, 1.0, 0.0],
+            components: vec![Component::Model(model_with_mount(
+                "models/rifle.glb",
+                "muzzle",
+                "models/bayonet.glb",
+                [0.02, 0.02, 0.4],
+                [0.0, 0.0, -0.2],
+                Some(0.3),
+            ))],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the rifle is not a valid entity: {e}"))?;
+    let walker = world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [0.0, 0.0, -4.0],
+            components: vec![Component::Character(Default::default())],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the walker is not a valid entity: {e}"))?;
+    // On the slope, facing uphill, lying parallel to it as the bare car does.
+    let mut cars = Vec::new();
+    for (x, name, rack_kg) in [(-3.0, "Bare", None), (3.0, "Loaded", Some(200.0))] {
+        cars.push(
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: [x, car_ground, CAR_Z],
+                    rotation_y_deg: 180.0,
+                    pitch_deg: SLOPE_DEG,
+                    components: vec![
+                        Component::Model(model_with_mount(
+                            "models/car.glb",
+                            "rack",
+                            "models/rack.glb",
+                            [0.8, 0.2, 0.8],
+                            [0.0, 0.1, 0.0],
+                            rack_kg,
+                        )),
+                        Component::Body(Body {
+                            mass_kg: Some(100.0),
+                            friction: Some(1.0),
+                            ..Body::default()
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .map_err(|e| format!("the {name} car is not a valid entity: {e}"))?,
+        );
+    }
+    let bare = cars
+        .first()
+        .copied()
+        .ok_or_else(|| "no bare car".to_owned())?;
+    let loaded = cars
+        .get(1)
+        .copied()
+        .ok_or_else(|| "no loaded car".to_owned())?;
+    world
+        .validate()
+        .map_err(|e| format!("the scene is not a valid world: {e}"))?;
+    let mut session = Session::new(world);
+    let (bounds, sockets) = attachment_body_assets();
+    session.set_model_bounds(bounds);
+    session.set_model_sockets(sockets);
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": walker, "forward": 1, "yaw_deg": 180}),
+    )?;
+    play.step(480)?;
+    // The walker stopped a radius in front of the tip, 0.9 m in front of the rifle's base.
+    let radius = Character::default().radius_m;
+    let stopped = walker_z(&play.session, walker)?;
+    if (stopped - (-0.9 - radius)).abs() > 1e-3 {
+        return Err(format!(
+            "the walker stopped at z {stopped}, not at the bayonet's tip {}",
+            -0.9 - radius
+        ));
+    }
+    let (bare_pitch, loaded_pitch) = (
+        pitch_of(&play.session, bare)?,
+        pitch_of(&play.session, loaded)?,
+    );
+    if (bare_pitch - SLOPE_DEG).abs() > 3.0 || loaded_pitch >= 0.0 {
+        return Err(format!(
+            "the bare car stands at {bare_pitch} degrees and the loaded one lies at \
+             {loaded_pitch}: the rack's mass is not the body's"
+        ));
+    }
+    let ray_from_above = |play: &mut Play| -> Result<Value, String> {
+        run(
+            &mut play.session,
+            "query.raycast",
+            &json!({"origin": [0.0, 5.0, -0.7], "direction": [0, -1, 0]}),
+        )
+    };
+    let ray = ray_from_above(&mut play)?;
+    if ray.get("attachment") != Some(&json!(["muzzle"])) {
+        return Err(format!("the ray does not name the bayonet: {ray}"));
+    }
+    play.note("the ray at the bayonet", &ray.to_string());
+    run(
+        &mut play.session,
+        "attachment.set",
+        &json!({"entity": rifle, "path": ["muzzle"], "asset": "models/bayonet.glb",
+                 "collider": null}),
+    )?;
+    // The same ray at once: the walker still stands at the tip, out of its way, and the ray
+    // goes down to the ground, 0.06 m lower.
+    let ray = ray_from_above(&mut play)?;
+    if ray.get("kind") != Some(&json!("terrain")) {
+        return Err(format!("the bayonet still stops the ray: {ray}"));
+    }
+    play.note("the ray without the collider", &ray.to_string());
+    play.step(120)?;
+    let walked_on = walker_z(&play.session, walker)?;
+    if (walked_on - (-0.5 - radius)).abs() > 1e-3 {
+        return Err(format!(
+            "without the collider the walker stopped at z {walked_on}, not at the muzzle {}",
+            -0.5 - radius
+        ));
+    }
+    let state = run(&mut play.session, "sim.state", &json!({}))?;
+    let masses: Vec<Value> = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("`sim.state` lists no bodies: {state}"))?
+        .iter()
+        .map(|b| json!([b.get("name"), b.get("mass_kg")]))
+        .collect();
+    if masses != [json!(["Bare", 100.0]), json!(["Loaded", 300.0])] {
+        return Err(format!("the bodies do not weigh their mounts: {masses:?}"));
+    }
+    play.note("the bodies", &Value::Array(masses).to_string());
+    play.note(
+        "where they ended",
+        &json!([
+            pitch_of(&play.session, bare)?,
+            pitch_of(&play.session, loaded)?,
+            walked_on
+        ])
+        .to_string(),
+    );
+    Ok(())
+}
+
+/// Where the character `id` stands north-south in the running world.
+fn walker_z(session: &Session, id: EntityId) -> Result<f64, String> {
+    session
+        .live()
+        .and_then(|sim| sim.world().entity(id))
+        .map(|e| e.position[2])
+        .ok_or_else(|| "the walker left the running world".to_owned())
+}
+
+/// The pitch of the entity `id` in the running world.
+fn pitch_of(session: &Session, id: EntityId) -> Result<f64, String> {
+    session
+        .live()
+        .and_then(|sim| sim.world().entity(id))
+        .map(|e| e.pitch_deg)
+        .ok_or_else(|| "the car left the running world".to_owned())
 }

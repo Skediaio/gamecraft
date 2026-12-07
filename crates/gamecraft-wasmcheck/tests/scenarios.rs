@@ -127,8 +127,25 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "behaviour-graph",
             "prism-footprint",
             "save-resume",
+            "attachment-body",
         ]
     );
+}
+
+/// The attachment with a collider and a mass (`attachment-body`, 2026-12-07) hashes every
+/// second for 10 s and then what its rays, its bodies and its three actors say. Pinned the
+/// day the scenario was written, natively and as wasm; when the commands, the colliders or
+/// the physics change on purpose, re-pin them then, natively and in CI's `wasm-hash` job.
+#[test]
+fn the_attachment_body_scenario_hashes_its_ticks_and_names_its_mount() {
+    let o = outcome("attachment-body");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = (0..=8).map(|i| format!("tick {}", i * 60)).collect();
+    expected.extend(["the ray at the bayonet", "the ray without the collider"].map(String::from));
+    expected.extend((9..=10).map(|i| format!("tick {}", i * 60)));
+    expected.extend(["the bodies", "where they ended"].map(String::from));
+    assert_eq!(labels, expected);
+    assert_ne!(o.hashes[0].1, o.hashes[8].1, "the world moved");
 }
 
 /// The prism scenario (`prism-footprint`) hashes every second for ten seconds, then where

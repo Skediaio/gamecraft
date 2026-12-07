@@ -381,6 +381,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "save-resume",
         run: save_resume::scenario,
     },
+    Scenario {
+        name: "attachment-body",
+        run: scenarios::attachment_body,
+    },
 ];
 
 /// Plays one scenario.
