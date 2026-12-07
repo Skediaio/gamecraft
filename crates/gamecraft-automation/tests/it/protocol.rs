@@ -525,8 +525,19 @@ fn every_listed_example_runs() {
         if id == "sound.emit" {
             ok(&mut fresh, "sound.set", json!({}));
         }
+        // The undo example needs a world played in turns, with a move and its tick behind it.
+        if id == "sim.undo" {
+            ok(&mut fresh, "view.set", json!({"turn_based": true}));
+            ok(&mut fresh, "sim.start", json!({}));
+            ok(
+                &mut fresh,
+                "sim.input",
+                json!({"entity": "Scout", "forward": 1}),
+            );
+            ok(&mut fresh, "sim.step", json!({"ticks": 1}));
+        }
         // Play commands other than sim.start need a running simulation.
-        if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state")
+        if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state" && id != "sim.undo")
             || id == "message.show"
             || id == "hud.check"
             || id == "timer.start"

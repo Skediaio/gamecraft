@@ -27,6 +27,7 @@ fn strict() -> View {
         hud_profiles: Vec::new(),
         camera: None,
         fov_y_deg: VIEW_FOV_DEFAULT_DEG,
+        turn_based: false,
     }
 }
 
@@ -91,6 +92,7 @@ fn a_mod_changes_the_view_with_the_keys_it_names() {
         hud_profiles: Vec::new(),
         camera: None,
         fov_y_deg: VIEW_FOV_DEFAULT_DEG,
+        turn_based: false,
     };
     let (mut project, saving) = Project::create("game", "Game", "village", &world).unwrap();
     let game = pack_of("game", &saving.plan);
@@ -305,6 +307,7 @@ fn a_world_that_forbids_the_third_person_yet_starts_in_it_is_refused() {
             hud_profiles: Vec::new(),
             camera: None,
             fov_y_deg: VIEW_FOV_DEFAULT_DEG,
+            turn_based: false,
         }
     );
 }

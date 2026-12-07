@@ -6,9 +6,10 @@
 //! roads, so junctions never show two coplanar surfaces. A road is removed with
 //! `entity.remove` (or its component with `entity.remove_component`); `entity.add` and
 //! `entity.set_component` take a road component as given, tier included. Its `material`
-//! (images of the pack's assets, in tiles, with a tint) and its `wear` are objects the world
-//! checks, field by field. Its `markings` name kinds of road marking by id (`marking.list`):
-//! the paint is derived on the road, never stored (`docs/decisions.md`, 2026-12-06).
+//! (images of the pack's assets, in tiles, with a tint), its `wear` and its `ruts` are objects
+//! the world checks, field by field. Its `markings` name kinds of road marking by id
+//! (`marking.list`): the paint is derived on the road, never stored (`docs/decisions.md`,
+//! 2026-12-06).
 
 use crate::entity_cmds::{layer_of, layer_param};
 use crate::error::{CommandError, bad, failed};
@@ -22,7 +23,7 @@ use gamecraft_world::limits::{
 };
 use gamecraft_world::{
     Component, Entity, EntityDraft, EntityId, Road, RoadEnds, RoadFlatten, RoadMarking,
-    RoadMaterial, RoadWear, World, free_road_tier, retier_roads,
+    RoadMaterial, RoadRuts, RoadWear, World, free_road_tier, retier_roads,
 };
 use serde_json::{Value, json};
 
@@ -50,6 +51,8 @@ const WEAR_DOC: &str = "Wear along the wheel tracks: {strength: 0 to 1 (how dark
  the tracks get), scale_m: the size of its patches, 0.05 to 1000}. Two bands a quarter of the \
  width from each edge, nothing at the edges; the same on every run.";
 
+const RUTS_DOC: &str = "Ruts along the wheel tracks: {depth_m: how deep the surface is sunk on  the tracks' centres, 0.001 to 0.5, width_m: the width of each track, 0.02 to 100 (at most  half the road's width: a wider one fills it)}. Two tracks a quarter of the width from each  edge, as the wear's: the surface sinks to the depth at the centre of each and rises to its  edges, and is darker the deeper they are; rays meet the sunk surface, and the road's  markings follow it. The look only: nothing sinks into a rut. `null` (road.set) removes them.";
+
 const FLATTEN_DOC: &str = "Level the ground under the road: {shoulder_m: metres beyond each \
  edge over which the ground blends back to the terrain, 0 to 1000, max_cut_m?: the most the \
  ground may be raised or lowered, metres, 0 to 1000 (left out: no limit)}. Across the road \
@@ -64,8 +67,8 @@ const MARKINGS_DOC: &str = "Road markings, [{kind, offset_m?, from_m?, to_m?}, .
  drawn. `offset_m` moves the line across the road from where the kind measures it (metres \
  from the centre line, or from the left or right edge as the kind says); `from_m` and `to_m` \
  are where along the road it runs, metres from the first point (the whole road when left \
- out). The paint is derived on the road: on its surface, a lift above it, and it stops where a \
- road of a higher tier lies on top. [] (road.set) removes them.";
+ out). The paint is derived on the road: on its surface (in its ruts too), a lift above it, \
+ and it stops where a road of a higher tier lies on top. [] (road.set) removes them.";
 
 fn points_param(doc: &str) -> crate::spec::ParamSpec {
     param("points", T::Array, doc).unit("m")
@@ -119,6 +122,7 @@ fn shape_params(defaults: bool) -> Vec<crate::spec::ParamSpec> {
         param("wear", T::Object, WEAR_DOC),
         param("markings", T::Array, MARKINGS_DOC),
         param("flatten", T::Object, FLATTEN_DOC),
+        param("ruts", T::Object, RUTS_DOC),
     ]
 }
 
@@ -208,21 +212,23 @@ fn set_spec() -> CommandSpec {
         "road.set",
         "Edit Road",
         "Changes the road of an entity, or gives one to an entity without: only the fields \
-         given change (`widths_m: []` goes back to one width; `material: null`, `wear: null` \
-         and `flatten: null` remove them; a `material` or `flatten` replaces the whole of the \
-         old one). A road that gets new points or widths keeps its tier unless `tier` says \
-         otherwise. The ground is rebuilt where a flattening road changed. `markings` replaces \
-         the whole list ([] removes them); `entity.get` shows them.",
+         given change (`widths_m: []` goes back to one width; `material: null`, `wear: null`, \
+         `flatten: null` and `ruts: null` remove them; a `material` or `flatten` replaces the \
+         whole of the old one). A road that gets new points or widths keeps its tier unless \
+         `tier` says otherwise. The ground is rebuilt where a flattening road changed. \
+         `markings` replaces the whole list ([] removes them); `entity.get` shows them.",
         params,
         "{id, tier, length_m, changed_tiers (with retier_all)}",
-        json!({"id": "Crate", "points": [[-6, 4], [12, 4]], "width_m": 4, "tier": "auto"}),
+        json!({"id": "Crate", "points": [[-6, 4], [12, 4]], "width_m": 4, "lift_m": 0.05,
+               "ruts": {"depth_m": 0.04, "width_m": 0.5},
+               "markings": [{"kind": "centre"}, {"kind": "centre", "offset_m": 1}]}),
     )
 }
 
 /// `v` as a `T` (an object of fields); an error names the field: serde's own sentence for an
 /// unknown field, else the first field that alone breaks an object that is otherwise valid
 /// (`valid`: a value of every field), else serde's sentence (a missing field names itself).
-fn parse_object<T: serde::de::DeserializeOwned>(
+pub(crate) fn parse_object<T: serde::de::DeserializeOwned>(
     v: &Value,
     name: &str,
     valid: &[(&str, Value)],
@@ -277,6 +283,18 @@ fn wear(p: Params<'_>) -> Result<Option<Option<RoadWear>>, CommandError> {
     };
     let valid = [("strength", json!(0.3)), ("scale_m", json!(2.0))];
     parse_object(v, "wear", &valid).map(|w| Some(Some(w)))
+}
+
+/// `ruts` as the component takes it: as [`material`]. The world checks its ranges.
+fn ruts(p: Params<'_>) -> Result<Option<Option<RoadRuts>>, CommandError> {
+    if p.is_null("ruts") {
+        return Ok(Some(None));
+    }
+    let Some(v) = p.value("ruts") else {
+        return Ok(None);
+    };
+    let valid = [("depth_m", json!(0.05)), ("width_m", json!(0.6))];
+    parse_object(v, "ruts", &valid).map(|r| Some(Some(r)))
 }
 
 /// `markings` as the component takes it: `None` when left out, `Some([])` for `null`. Each
@@ -515,6 +533,9 @@ fn apply(
     }
     if let Some(f) = flatten(p)? {
         road.flatten = f;
+    }
+    if let Some(r) = ruts(p)? {
+        road.ruts = r;
     }
     Ok(())
 }

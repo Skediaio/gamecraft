@@ -425,6 +425,16 @@ pub const ROAD_WEAR_STRENGTH_MAX: f64 = 1.0;
 pub const ROAD_WEAR_SCALE_MIN_M: f64 = 0.05;
 /// Largest patch of a road's wear, metres.
 pub const ROAD_WEAR_SCALE_MAX_M: f64 = 1000.0;
+/// Least depth of the ruts along a road's wheel tracks, metres (`road.ruts.depth_m`): the
+/// surface is sunk this much on the tracks' centres.
+pub const ROAD_RUT_DEPTH_MIN_M: f64 = 0.001;
+/// Deepest ruts of a road, metres.
+pub const ROAD_RUT_DEPTH_MAX_M: f64 = 0.5;
+/// Least width of each of a road's two rutted tracks, metres (`road.ruts.width_m`).
+pub const ROAD_RUT_WIDTH_MIN_M: f64 = 0.02;
+/// Widest rutted track of a road, metres (at most a quarter of the road's width is drawn on each
+/// side of a track's centre: wider ruts fill the road).
+pub const ROAD_RUT_WIDTH_MAX_M: f64 = 100.0;
 /// Smallest shoulder of a road that flattens the ground, metres (`road.flatten.shoulder_m`):
 /// how far beyond each edge the ground blends back to the terrain. 0: a step at the edge.
 pub const ROAD_SHOULDER_MIN_M: f64 = 0.0;
@@ -443,6 +453,16 @@ pub const ROAD_FLATTEN_SMOOTH_STATIONS: usize = 4;
 /// segments' boxes (with the shoulder), plus its profile's stations. About a second of work;
 /// like [`ROAD_DRAPE_WORK_MAX`] it is checked before anything is built.
 pub const ROAD_FLATTEN_WORK_MAX: u64 = 1 << 24;
+
+/// Least metres one tile of a terrain layer's images covers (`terrain.layers[].material.tile_m`).
+pub const LAYER_TILE_MIN_M: f64 = 0.05;
+/// Largest side of a tile of a terrain layer's images, metres.
+pub const LAYER_TILE_MAX_M: f64 = 1000.0;
+/// Nearest distance to the eye at which a terrain layer's images have faded out completely,
+/// metres (`terrain.layers[].material.fade_m`).
+pub const LAYER_FADE_MIN_M: f64 = 1.0;
+/// Farthest distance at which they have faded out, metres.
+pub const LAYER_FADE_MAX_M: f64 = 10_000.0;
 
 /// Most markings one `road` carries (`road.markings`).
 pub const ROAD_MARKINGS_MAX: usize = 16;

@@ -62,6 +62,15 @@ const TUMBLE_PERSON_PLAYTHROUGH: &str =
     include_str!("../../../examples/tumble/playthrough-person.json");
 /// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
 const TUMBLE_END_S: u64 = 30;
+/// The Mirror Garden example, as committed: a game played in turns.
+const MIRROR_GARDEN_WORLD: &str = include_str!("../../../examples/mirror-garden/world.gamecraft");
+/// The playthrough that wins Mirror Garden's first three generated levels.
+const MIRROR_GARDEN_PLAYTHROUGH: &str =
+    include_str!("../../../examples/mirror-garden/playthrough.json");
+/// The presses that win its first 24 levels, one `next` between two levels.
+const MIRROR_GARDEN_PLAYTHROUGH_24: &str =
+    include_str!("../../../examples/mirror-garden/playthrough-24.json");
+
 /// The Stackfall example, as committed.
 const STACKFALL_WORLD: &str = include_str!("../../../examples/stackfall/world.gamecraft");
 /// The playthrough that wins the Stackfall example: its scripts read the keys, pack the well
@@ -171,17 +180,23 @@ impl<'a> Play<'a> {
     /// Runs a script of `[id, params]` steps; `sim.step` is split at the checkpoints.
     fn script(&mut self, steps: &[(String, Value)]) -> Result<(), String> {
         for (index, (command, params)) in steps.iter().enumerate() {
-            if command == "sim.step" {
-                let ticks = params.get("ticks").and_then(Value::as_u64).ok_or_else(|| {
-                    format!("script step {index}: sim.step needs a whole number of `ticks`")
-                })?;
-                self.step(ticks)?;
-            } else {
-                run(&mut self.session, command, params)
-                    .map_err(|e| format!("script step {index}: {e}"))?;
-            }
+            self.script_step(index, command, params)?;
         }
         Ok(())
+    }
+
+    /// One step of a script: `script step {index}` names it in an error.
+    fn script_step(&mut self, index: usize, command: &str, params: &Value) -> Result<(), String> {
+        if command == "sim.step" {
+            let ticks = params.get("ticks").and_then(Value::as_u64).ok_or_else(|| {
+                format!("script step {index}: sim.step needs a whole number of `ticks`")
+            })?;
+            self.step(ticks)
+        } else {
+            run(&mut self.session, command, params)
+                .map(|_| ())
+                .map_err(|e| format!("script step {index}: {e}"))
+        }
     }
 
     /// Steps until `end` (a tick), recording the checkpoints.
@@ -343,6 +358,73 @@ pub fn stackfall(hashes: &mut Hashes) -> Result<(), String> {
         STACKFALL_END_S,
         "five",
     )
+}
+
+/// Mirror Garden won by its playthrough: three generated levels, the generator's whole-number
+/// arithmetic, its beam traces and one press and one tick at a time, the same natively and as
+/// wasm; the hash of its end, the last of its 24 turns, is compared too.
+pub fn mirror_garden(hashes: &mut Hashes) -> Result<(), String> {
+    let world = World::from_json(MIRROR_GARDEN_WORLD)
+        .map_err(|e| format!("the world does not load: {e}"))?;
+    let steps = playthrough(MIRROR_GARDEN_PLAYTHROUGH)?;
+    let mut play = Play::start(world, hashes)?;
+    play.script(&steps)?;
+    // The world steps on its input, so there is nothing to play on to by the clock: the end
+    // of the playthrough is where its last press stepped.
+    play.checkpoint()?;
+    play.objective("light")
+}
+
+/// Mirror Garden won 24 levels in a row by the presses its twin computes: the generator's
+/// growth, branches and scrambles over 24 boards, a press and a tick at a time, the same
+/// natively and as wasm. The hash of every level's end (its won screen) is recorded, and the
+/// one of the whole play.
+pub fn mirror_garden_long(hashes: &mut Hashes) -> Result<(), String> {
+    let world = World::from_json(MIRROR_GARDEN_WORLD)
+        .map_err(|e| format!("the world does not load: {e}"))?;
+    let steps = playthrough(MIRROR_GARDEN_PLAYTHROUGH_24)?;
+    let mut play = Play::start(world, hashes)?;
+    let mut levels = 0_u32;
+    for (index, (command, params)) in steps.iter().enumerate() {
+        if command == "var.set" && params.get("name").and_then(Value::as_str) == Some("next") {
+            play.mark(&format!("level {levels} won"))?;
+            levels += 1;
+        }
+        play.script_step(index, command, params)?;
+    }
+    play.mark(&format!("level {levels} won"))?;
+    play.checkpoint()?;
+    play.objective("light")
+}
+
+/// Mirror Garden's `sim.undo`: after a second move, taking one turn back gives the first
+/// move's state hash again, exactly, natively and as wasm.
+pub fn mirror_garden_undo(hashes: &mut Hashes) -> Result<(), String> {
+    let world = World::from_json(MIRROR_GARDEN_WORLD)
+        .map_err(|e| format!("the world does not load: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    run(
+        &mut play.session,
+        "var.set",
+        &json!({"name": "phase", "value": 1}),
+    )?;
+    for action in ["select_next", "turn_cw"] {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Player", "actions": {action: 1}}),
+        )?;
+        play.step(1)?;
+        if action == "select_next" {
+            play.mark("after the first move")?;
+        }
+    }
+    play.mark("after the second move")?;
+    let undone = run(&mut play.session, "sim.undo", &json!({}))?;
+    if undone.get("turns").and_then(Value::as_u64) != Some(1) {
+        return Err(format!("one turn should be kept after sim.undo: {undone}"));
+    }
+    play.mark("after sim.undo")
 }
 
 /// Skyllop won by its playthrough: a hopper's run east over the slabs, the lift and the ferry.

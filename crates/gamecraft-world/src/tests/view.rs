@@ -56,6 +56,7 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
         hud_profiles: Vec::new(),
         camera: None,
         fov_y_deg: VIEW_FOV_DEFAULT_DEG,
+        turn_based: false,
     };
     world.view = strict.clone();
     let text = world.to_json().unwrap();
@@ -94,6 +95,69 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
 }
 
 #[test]
+fn a_world_is_played_in_turns_only_where_its_view_says_so() {
+    // Off unless a file says so; then the only key written, read back the same.
+    let mut world = full_world();
+    assert!(!world.view.turn_based && world.view.is_default());
+    let board = World::from_json(&with_view("  \"view\": {\"turn_based\": true}")).unwrap();
+    assert!(board.view.turn_based);
+    assert_eq!(
+        board.view,
+        View {
+            turn_based: true,
+            ..View::default()
+        }
+    );
+    assert!(!board.view.is_default());
+    let text = board.to_json().unwrap();
+    assert!(
+        text.contains("\"view\": {\n    \"turn_based\": true\n  },"),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), board);
+    // Back to the default by a file, or by a merge patch's null: written by nothing again.
+    for view in [
+        "  \"view\": {\"turn_based\": false}",
+        "  \"view\": {\"turn_based\": null}",
+    ] {
+        let back = World::from_json(&with_view(view)).unwrap();
+        assert!(!back.view.turn_based, "{view}");
+        assert_eq!(back.to_json().unwrap(), EXAMPLE_PRETTY, "{view}");
+    }
+    // Through the API too, and beside the other keys in the order of the file's view.
+    world.view.turn_based = true;
+    world.view.start = ViewMode::FirstPerson;
+    assert!(world.validate().is_ok());
+    let text = world.to_json().unwrap();
+    assert!(
+        text.contains(
+            "\"view\": {\n    \"start\": \"first_person\",\n    \"turn_based\": true\n  },"
+        ),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap().view, world.view);
+    // Not a switch: refused, naming the field.
+    let e = World::from_json(&with_view("  \"view\": {\"turn_based\": \"yes\"}"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("view.turn_based must be `true` or `false`"),
+        "{e}"
+    );
+    assert_eq!(
+        View::read(&serde_json::json!({"turn_based": 1})).unwrap_err(),
+        "view.turn_based must be `true` or `false`, got 1"
+    );
+    assert_eq!(
+        View::read(&serde_json::json!({"turn_based": true})).unwrap(),
+        View {
+            turn_based: true,
+            ..View::default()
+        }
+    );
+}
+
+#[test]
 fn a_view_in_a_file_takes_the_defaults_for_what_it_leaves_out() {
     let world = World::from_json(&with_view("  \"view\": {\"crosshair\": false}")).unwrap();
     assert_eq!(
@@ -120,7 +184,7 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
     assert!(
         e.contains("unknown field `thrird_person`")
             && e.contains(
-                "the keys are `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg` and `camera`"
+                "the keys are `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg`, `camera` and `turn_based`"
             ),
         "{e}"
     );

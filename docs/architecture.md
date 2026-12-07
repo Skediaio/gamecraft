@@ -110,7 +110,8 @@ pose (`design/characters.md`; M6, begun), cables (`cable` components: two ends i
 by the renderer; `design/cables.md`), what a landing from a fall costs a character with health
 (by its impact speed: constants of the simulation, no document field; `design/falls.md`) and
 projects of packs layered by id are in
-(`design/projects.md`). Entities have their full orientation since 2026-11-28 (three angles,
+(`design/projects.md`), and worlds played in turns, whose moves are taken back by the session
+(`design/turns.md`). Entities have their full orientation since 2026-11-28 (three angles,
 `gamecraft_math::Orientation`). Planned: layers, generators (forests, roads, rivers) (M3);
 rigid bodies and colliders (M4); scripts (M5).
 
@@ -163,8 +164,12 @@ index puts it back in the cells its footprint touches. The answer carries the ti
 state hash; `sim.state` also counts what the last tick did
 (`work`): the pushes the characters' steps needed, and the physics' awake and sleeping bodies,
 contact pairs, joints and wheel casts, read from the library's own state after the step
-(`design/physics.md`, *Performance and limits*). `sim.stop` drops the
-simulation, or with `keep` makes the running world the document, as one undo step.
+(`design/physics.md`, *Performance and limits*). A world whose view says `turn_based` is
+played in turns: it steps a tick only for a move (an input record sent with a control on),
+the session keeps the simulation as it stood at the end of each of its turns and where the
+run started, and `sim.undo` gives an earlier turn back, to the state hash
+(`design/turns.md`). `sim.stop` drops
+the simulation, or with `keep` makes the running world the document, as one undo step.
 
 **Direct.** A world command that arrives while a simulation runs (`entity.add`,
 `environment.set`, `terrain.set`, …) is the same command with the same checks, run on a copy of
@@ -172,8 +177,9 @@ the running world. When it succeeds the simulation takes the new world over betw
 bodies are matched to the characters that exist now (a new character gets a body at rest, a
 removed one loses it, the others keep their motion), the lists and the solids are made again in
 one pass, the index is updated for the entities the change touched, and the static hash is taken
-again (the world's text: the cost of a command on a large world). There is no undo on a running
-world. The session's journal records these commands, the inputs
+again (the world's text: the cost of a command on a large world). There is no undo for a
+command sent to a running world, but a world played in turns takes its moves back
+(`sim.undo`, `design/turns.md`). The session's journal records these commands, the inputs
 and the steps with their ticks and hashes, so a directed session replays to the same hash
 (`docs/design/journal.md`).
 

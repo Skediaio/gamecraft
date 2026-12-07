@@ -57,6 +57,17 @@ fn assert_build_matches(name: &str, new: &str) {
     );
 }
 
+/// Plays the committed world with a script and no clock: a world that steps on its input gives
+/// a tick for each `sim.step` of the script that follows a press.
+fn play_turns(name: &str, script: Option<&str>) -> Value {
+    let dir = game(name);
+    let world = text(&dir.join("world.gamecraft"));
+    match script {
+        Some(script) => json_of(&["play", &world, "--script", script, "--ticks", "0"]),
+        None => json_of(&["play", &world, "--ticks", "0"]),
+    }
+}
+
 /// Plays the committed world with a script for `seconds`: the final state.
 fn play(name: &str, script: Option<&str>, seconds: &str) -> Value {
     let dir = game(name);
@@ -327,6 +338,317 @@ fn stackfall_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
     assert_eq!(first["hash"], STACKFALL_HASH, "golden hash changed");
     let second = play("stackfall", Some(&script), "10");
     assert_eq!(first["hash"], second["hash"]);
+}
+
+/// Mirror Garden's golden hashes: the state after the playthrough of its first three levels
+/// (24 presses, 24 turns) and after the playthrough of 24 levels (215 presses). A change means
+/// the simulation, the scripts or the example changed. Pinned 2026-12-06, with the pack's
+/// scripts growing every level as `tools/garden.py`'s Python twin grows it (four seeds, 24
+/// levels each: `levels.json`).
+const MIRROR_GARDEN_HASH: &str = "24297bbe6fc14752";
+const MIRROR_GARDEN_24_HASH: &str = "2ddb2bc276fc788b";
+
+#[test]
+fn mirror_garden_world_is_what_its_build_script_builds() {
+    assert_build_matches("mirror-garden", r#"{"name": "Mirror Garden", "seed": 11}"#);
+}
+
+#[test]
+fn mirror_garden_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("mirror-garden").join("playthrough.json"));
+    let first = play_turns("mirror-garden", Some(&script));
+    assert_eq!(status(&first, "light"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["tick"], json!(24), "{first}");
+    assert_eq!(first["turns"], json!(24), "{first}");
+    assert_eq!(first["hash"], MIRROR_GARDEN_HASH, "golden hash changed");
+    let second = play_turns("mirror-garden", Some(&script));
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+/// A variable of Mirror Garden's running world, by name.
+fn mirror_garden_variable(server: &mut Server, name: &str) -> Value {
+    for offset in [0, 1000] {
+        let page = server.ok("world.inspect", json!({"limit": 1000, "offset": offset}));
+        if let Some(value) = page["vars"].get(name) {
+            return value.clone();
+        }
+    }
+    panic!("no variable {name}")
+}
+
+#[test]
+fn mirror_garden_is_won_level_by_level() {
+    // The presses the twin computes win 24 levels of the shipped seed in a row: before the
+    // next one starts, each stands on its won screen (`phase` 3, which `next` leaves). The
+    // objective alone would not prove it: once done, it stays done.
+    let dir = game("mirror-garden");
+    let play: Vec<(String, Value)> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("playthrough-24.json")).unwrap())
+            .unwrap();
+    let mut server = Server::start(
+        "serve",
+        &["--file", &text(&dir.join("world.gamecraft"))],
+        &std::env::temp_dir(),
+    );
+    server.ok("sim.start", json!({}));
+    let mut levels = 0_i64;
+    for (command, params) in &play {
+        if command == "var.set" && params["name"] == "next" {
+            assert_eq!(
+                mirror_garden_variable(&mut server, "phase"),
+                json!(3.0),
+                "level {levels} was not left on its won screen"
+            );
+            levels += 1;
+        }
+        server.ok(command, params.clone());
+    }
+    assert_eq!(
+        mirror_garden_variable(&mut server, "phase"),
+        json!(3.0),
+        "the last level was not won"
+    );
+    levels += 1;
+    assert_eq!(levels, 24);
+    let state = server.ok("sim.state", json!({"hash": true}));
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(
+        state["hash"],
+        json!(MIRROR_GARDEN_24_HASH),
+        "golden hash changed"
+    );
+    assert!(server.finish());
+}
+
+/// The 61 cells of Mirror Garden's board, in the order its twin lists them: a hexagon of
+/// radius 4 on axial coordinates (q, r), the cell (q, r) at index `(q + 5) * 11 + (r + 5)`.
+fn mirror_garden_cells() -> Vec<usize> {
+    (-4_i64..=4)
+        .flat_map(|q| {
+            (-4_i64..=4).filter_map(move |r| {
+                ((q + r).abs() <= 4).then_some(((q + 5) * 11 + (r + 5)) as usize)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn mirror_garden_grows_its_levels_as_the_twin_grows_them() {
+    // `levels.json` holds what `tools/garden.py`'s twin grows for four seeds and 24 levels
+    // each: the codes of a board's 61 cells. The engine grows the same boards: a world of
+    // every seed is built from `build.json` with that seed, and every level is grown from a
+    // fresh simulation (its counter set to the one before, then `next`) and settled with the
+    // presses a player gives until it is built: a level's pieces are turned and lit on the tick
+    // of the first press, and one that opens lit is turned again or grown again.
+    let dir = game("mirror-garden");
+    let cells = mirror_garden_cells();
+    assert_eq!(cells.len(), 61);
+    let boards: std::collections::BTreeMap<String, Vec<Vec<i64>>> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("levels.json")).unwrap()).unwrap();
+    assert_eq!(boards.len(), 4);
+    let build: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("build.json")).unwrap()).unwrap();
+    for (seed, levels) in &boards {
+        assert_eq!(levels.len(), 24, "seed {seed}");
+        let temp = Temp::new(&format!("mirror-garden-{seed}"));
+        let with_seed: Vec<Value> = build
+            .iter()
+            .map(|step| {
+                let mut step = step.clone();
+                if step[0] == "var.set" && step[1]["name"] == "seed" {
+                    step[1]["value"] = json!(seed.parse::<i64>().unwrap());
+                }
+                step
+            })
+            .collect();
+        let script = temp.write("build.json", &serde_json::to_string(&with_seed).unwrap());
+        let world = temp.path("world.gamecraft");
+        let ran = run(&[
+            "run",
+            "--new",
+            r#"{"name": "Mirror Garden", "seed": 11}"#,
+            "--script",
+            &text(&script),
+            "--out",
+            &text(&world),
+        ]);
+        assert_eq!(ran.code, 0, "seed {seed}: {}{}", ran.out, ran.err);
+        let mut server = Server::start("serve", &["--file", &text(&world)], &std::env::temp_dir());
+        for (n, board) in levels.iter().enumerate() {
+            if n > 0 {
+                server.ok("sim.stop", json!({}));
+            }
+            server.ok("sim.start", json!({}));
+            if n > 0 {
+                server.ok("var.set", json!({"name": "level", "value": n}));
+                server.ok("var.set", json!({"name": "next", "value": 1}));
+            }
+            server.ok("sim.step", json!({"ticks": 1}));
+            // The tick of the first press places and turns the pieces and lights them. A level
+            // that opens lit is turned or grown again, a light pass the budget cut off waits
+            // for the next tick: presses bring both, as a player's do.
+            let mut settled = false;
+            for _ in 0..8 {
+                server.ok("sim.step", json!({"ticks": 1}));
+                if mirror_garden_variable(&mut server, "building") == json!(0.0) {
+                    settled = true;
+                    break;
+                }
+                server.ok(
+                    "sim.input",
+                    json!({"entity": "Player", "actions": {"select_next": 1}}),
+                );
+            }
+            assert!(settled, "seed {seed}, level {} was not built", n + 1);
+            let state = server.ok("sim.state", json!({"hash": false}));
+            assert_eq!(
+                state["trigger_errors"],
+                json!([]),
+                "seed {seed}, level {}",
+                n + 1
+            );
+            let mut vars = serde_json::Map::new();
+            for offset in [0, 1000] {
+                let page = server.ok("world.inspect", json!({"limit": 1000, "offset": offset}));
+                vars.extend(page["vars"].as_object().cloned().unwrap_or_default());
+            }
+            let grown: Vec<i64> = cells
+                .iter()
+                .map(|i| vars[&format!("c{i}")].as_f64().unwrap() as i64)
+                .collect();
+            assert_eq!(grown, *board, "seed {seed}, level {}", n + 1);
+        }
+        assert!(server.finish());
+    }
+}
+
+#[test]
+fn mirror_garden_waits_for_a_move_and_refuses_the_clock() {
+    // Started and left alone it stays on tick 0 with its level open: a world that steps on its
+    // input has no clock, and `play --seconds` says so instead of stepping.
+    let state = play_turns("mirror-garden", None);
+    assert_eq!(state["tick"], json!(0), "{state}");
+    assert_eq!(state["turns"], json!(0), "{state}");
+    assert_eq!(status(&state, "light"), "open", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    let world = text(&game("mirror-garden").join("world.gamecraft"));
+    let ran = run(&["play", &world, "--seconds", "1"]);
+    assert_ne!(ran.code, 0, "{}{}", ran.out, ran.err);
+    assert!(
+        ran.out.contains("steps on its input") || ran.err.contains("steps on its input"),
+        "{}{}",
+        ran.out,
+        ran.err
+    );
+}
+
+#[test]
+fn mirror_garden_takes_a_move_back_to_the_earlier_turn() {
+    // One press is one turn. A second press and `sim.undo` give back the first turn's state
+    // hash exactly, and one turn is still kept.
+    let dir = game("mirror-garden");
+    let first = play_turns("mirror-garden", Some(&text(&dir.join("first-move.json"))));
+    let undone = play_turns("mirror-garden", Some(&text(&dir.join("undo.json"))));
+    assert_eq!(first["turns"], json!(1), "{first}");
+    assert_eq!(undone["turns"], json!(1), "{undone}");
+    assert_eq!(undone["tick"], first["tick"], "{undone}");
+    assert_eq!(undone["hash"], first["hash"], "{first}");
+}
+
+/// Mirror Garden's variables after `sim.start` and the first `steps` steps of its playthrough:
+/// a `serve` session over the committed world.
+fn mirror_garden_vars(steps: usize) -> serde_json::Map<String, Value> {
+    let dir = game("mirror-garden");
+    let world = text(&dir.join("world.gamecraft"));
+    let play: Vec<(String, Value)> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("playthrough.json")).unwrap())
+            .unwrap();
+    let mut server = Server::start("serve", &["--file", &world], &std::env::temp_dir());
+    server.ok("sim.start", json!({}));
+    for (command, params) in &play[..steps] {
+        server.ok(command, params.clone());
+    }
+    let mut vars = serde_json::Map::new();
+    for offset in [0, 1000] {
+        let page = server.ok("world.inspect", json!({"limit": 1000, "offset": offset}));
+        if let Some(more) = page["vars"].as_object() {
+            vars.extend(more.clone());
+        }
+    }
+    assert!(server.finish());
+    vars
+}
+
+/// The light the rules of Mirror Garden stamped is the light that is drawn. The board is a
+/// hexagon of radius 4 on axial coordinates (q, r); cell (q, r) is index `(q + 5) * 11 + (r + 5)`
+/// and side `s` of a cell looks at the cell `DQ[s]`, `DR[s]` further. A trace leaves, on every
+/// cell it lights, a stamp `s{i}`: the trace counter and six sides of three bits each; an
+/// edge between cells is drawn from the variables `y{3 i + s}` (`s` below 3), one bit each
+/// for red, green and blue.
+fn assert_mirror_garden_light_is_drawn(vars: &serde_json::Map<String, Value>) {
+    const DQ: [i64; 6] = [1, 0, -1, -1, 0, 1];
+    const DR: [i64; 6] = [0, 1, 1, 0, -1, -1];
+    let number = |name: &str| vars.get(name).and_then(Value::as_f64).unwrap_or(0.0) as i64;
+    let cell = |q: i64, r: i64| {
+        let on_board =
+            (-4..=4).contains(&q) && (-4..=4).contains(&r) && (-4..=4).contains(&(q + r));
+        on_board.then_some(((q + 5) * 11 + (r + 5)) as usize)
+    };
+    let trace = number("tc");
+    // The colours a ray of the current trace stamped on side `side` of cell `i`.
+    let stamped = |i: usize, side: usize| {
+        let stamp = number(&format!("s{i}"));
+        if stamp / 262_144 == trace {
+            (stamp % 262_144) / 8_i64.pow(side as u32) % 8
+        } else {
+            0
+        }
+    };
+    let (mut edges, mut lit) = (0, 0);
+    for q in -4..=4 {
+        for r in -4..=4 {
+            let Some(c) = cell(q, r) else { continue };
+            for side in 0..3 {
+                let Some(m) = cell(q + DQ[side], r + DR[side]) else {
+                    continue;
+                };
+                let expected = stamped(c, side) | stamped(m, side + 3);
+                let drawn = number(&format!("y{}", c * 3 + side));
+                assert_eq!(drawn, expected, "the edge between cells {c} and {m}");
+                lit += usize::from(expected != 0);
+                edges += 1;
+            }
+        }
+    }
+    assert_eq!(edges, 156, "the board's edges");
+    assert!(lit > 0, "no lit edge: the variables were not read");
+}
+
+#[test]
+fn mirror_garden_draws_the_light_its_rules_stamped() {
+    // What is on screen is what the rules say: after two presses of the first level (a cell
+    // that stays lit while its edges change) and after the whole playthrough, every edge's
+    // bars are the colours the stamps of its two cells give it.
+    let play: Vec<Value> = serde_json::from_str(
+        &std::fs::read_to_string(game("mirror-garden").join("playthrough.json")).unwrap(),
+    )
+    .unwrap();
+    // (Choosing a piece is not a move: the third level takes eight turns and four choices.)
+    mirror_garden_light_steps(5, 2);
+    mirror_garden_light_steps(play.len(), 8);
+}
+
+/// `assert_mirror_garden_light_is_drawn` over the world after `steps` steps of the playthrough;
+/// `moves` is the number of moves the HUD shows there.
+fn mirror_garden_light_steps(steps: usize, moves: i64) {
+    let vars = mirror_garden_vars(steps);
+    assert_eq!(
+        vars.get("moves").and_then(Value::as_f64),
+        Some(moves as f64),
+        "the moves after {steps} steps"
+    );
+    assert_mirror_garden_light_is_drawn(&vars);
 }
 
 #[test]

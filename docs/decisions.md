@@ -288,6 +288,51 @@ a key (F5) and a host file, which a menu of a pack could not reach. Decided:
 - A block too tall for a column at 200 % (a text of many lines) is cut with its count, never
   shrunk: the text size is the player's.
 
+### 2026-12-06: A world played in turns steps on its input, and the session keeps its turns for `sim.undo`
+
+Example game 7 (a puzzle on a board) needs two things no command offered: nothing passes until
+a player acts, and the last moves are taken back one at a time. Both are capabilities, not
+things of a game (AGENTS.md rule 16: to play in turns, to take a move back), so they are built
+in their general form in the engine, and what a move does to the world stays in the pack's
+rules (`design/turns.md`).
+
+- **The rule is a key of the view, `turn_based`** (default false, written only when true). A
+  world that says nothing about it keeps its text, its answers and its hashes. Chosen over a
+  key of the document itself: the view already says how a world is played (through whose eyes,
+  with a crosshair or not, with the game master or not), a project's `world.json` patches it as
+  its other keys, and the change touches two files instead of the document, the format
+  readers and the project's field lists.
+- **A move is a `sim.input` that names a control and leaves a record that is not idle**
+  (`Input::is_idle`: a button pressed, an axis moved, an action of the pack on; a look alone is
+  none). `sim.step` gives such a world one tick at the most, and one only when a move is
+  pending; the window asks for a step once a frame instead of by the clock. A first draft
+  ticked for any change of the stored record. In the window that made a second tick when the
+  player let go (two turns a move), and after an undo the earlier turn's record was stored
+  again, so the same press was "no change". What a host sends is what counts: a host sends a
+  held button once (the window does), and sends it again for a new move. A command that names
+  no control keeps the held record (`sim.input` is a patch) and is no move.
+- **A turn is one tick.** The simulation's own motions that take ticks (a walk, a stance, a
+  reload) do not finish in one: a turn-based pack does such things in its rules, in the tick of
+  the move. A turn of several ticks, until the world is at rest, is open.
+- **The session keeps the simulation as it stood at the end of each turn, and where the run
+  started** (at most 256 ends, the oldest out; the start stays, so the whole limit leads back
+  to it). `sim.undo {turns}` makes one of them the running simulation: the state, the tick
+  and the state hash are those the earlier turn ended with, exactly. A first draft kept the
+  state *before* each tick: its hash was not the hash the earlier turn ended with, because the
+  state hash mixes every character's input record and the next move's record was stored
+  already. The end of a turn is what a player saw. One copy of a simulation a move: small for
+  a board, bounded by the limit.
+- **Exact by construction, not by running the simulation backwards**: it has no inverse
+  (friction, settling, a round's flight). And by the engine, not by a pack's script: the tick
+  is in the state hash, so no command that changes the world can give the earlier hash back.
+- **The journal records `sim.undo` as any play command**, so a replay and a save made after an
+  undo are exact, and a loaded run keeps the turns its replay rebuilt. A replay stopped at a
+  tick is not (the tick was reached twice): written in `design/turns.md`.
+- **What was changed since that turn without a step goes with the turns after it** (a menu's
+  `var.set` that waited for its rules): the state kept is the turn's.
+- **Not built:** an undo for commands sent to a clock-stepped world (as before), and a key of
+  the window's own for undo (a pack's menu sends `sim.undo`).
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse
@@ -7201,6 +7246,103 @@ engine's general form (rule 16). Not named here: the game, its world and its fil
   trigger the document had disabled from the start stays so), as it keeps nothing of the
   timers' running state. A save resumed is the same run going on: there the trigger stays
   spent. Test: `triggers.rs`, two starts in a row, a kept world, a resumed checkpoint.
+
+### 2026-12-06: A terrain layer's material is images of the pack as the layer's detail, and a road's ruts are data the drape sinks
+
+The roadmap's *Road and terrain surface detail* had left terrain layers a colour and a
+roughness, and lanes without ruts. Decisions:
+
+- **A layer's images are VisionCraft's terrain detail, through the adapter.** A layer gains
+  `material` `{base?, normal?, tile_m = 1, strength = 0.5, fade_m = 30}`. At the pinned rev
+  VisionCraft has a `TerrainDetail` per terrain layer (a colour map and a normal map, one tile
+  in metres, a strength and a fade distance), and its terrain shader fades it with
+  `strength x (1 - smoothstep(0.6 fade, fade, distance to the eye))`. So no shader was written
+  here (AGENTS.md rule 13): `gamecraft-render/src/terrain_surface.rs` decodes the two images
+  (averaged down to 512 px, repeated; sRGB for the colour, linear for the normal map) and
+  `set_terrain_layers` hands them over with the layers. Chosen over the layer's own texture
+  maps (VisionCraft's `TerrainLayer` has those too): they replace the layer's colour at every
+  distance, where the wish was a field that reads as grass at the eye's feet and is its flat
+  colour from afar, which is what a detail does. Nothing was blocked on VisionCraft.
+- **The image only modulates; the colour stays the layer's.** VisionCraft takes the map
+  relative to its own mean (the top mip), clamped to 0..4, so a bright image does not brighten
+  the layer (its lightest squares gain only what the picture's tone mapping leaves of them,
+  measured: the mean light of the checkered ground is the plain ground's to within a sixth)
+  and the weights, the heights and the hashes do not move. A layer without a
+  `material` is written without it and drawn as before, to the pixel (`terrain_detail`'s
+  pictures from 8, 24 and 160 m).
+- **The distances are said and tested.** Defaults: one tile a metre, strength a half, faded
+  out at 30 m, at full strength to 18 m. The picture test measures the luminance spread of one
+  ground from three heights: full at 8 m, half at 24 m (the middle of the fade), and at 160 m
+  the picture without a material, pixel for pixel; and from eye height every row farther than
+  30 m is the picture without one.
+- **The images are assets as a road material's are**: the same paths (inside a pack's
+  `assets/`, or a texture of the store), `asset.import`, `asset.credits`, the needs of an
+  export, the licence gate (an OFL image is refused outside fonts, as everywhere), and the
+  host hands them to the renderer. No entity uses them, so `asset.list` says which layers do
+  (`used_by_layers`), a missing one is listed with no entities, and the hand-over that walks
+  the entities changed since the last picture also looks at the terrain when its layers
+  changed: without that, the test is red (an image a layer names after a picture was never
+  handed over, since a layer is no entity).
+- **Ruts are data, sunk by the drape.** `Road.ruts` `{depth_m, width_m}`: two tracks a quarter
+  of the width in from each edge, where `wear` darkens too. `drape` cuts the road's polygons
+  along each track's edges, sinks their vertices to the depth at the centre of a track and
+  back to the lift at its edges, tilts the walls' normals, and the colour is darkened with the
+  depth (to 55 % at 10 cm). It is derived on every build and stored nowhere (rule 2), so no
+  texture is baked: a lane has no image, and a rut is geometry as much as shade. A road without
+  ruts keeps the mesh it always had (the digest test of `gamecraft-render`).
+- **A rut may not sink below the ground**: `depth_m` is at most `lift_m`. The surface lies
+  `lift_m` above the terrain and the terrain is drawn under it, so a deeper rut would show the
+  ground through its floor and a ray would hit the ground first (seen in the engine's test:
+  the ray answered `terrain`). The world refuses it, naming `road.ruts.depth_m` and `lift_m`;
+  a dirt lane with 8 cm ruts is lifted 10 cm.
+- **Rays follow the sunk surface.** `query.raycast` meets a rutted road where the surface is,
+  the deepest sinking of the roads that overlap there; a ray that points down by less than a
+  tenth is not followed into a groove (it would meet a wall, which the ray does not model).
+
+### 2026-12-06: Paint follows the ruts: a road's markings are cut out of the triangles of its own surface
+
+The merge of ruts (`feat/terrain-detail`) into the integration branch that had markings by id
+(`feat/road-markings`) raised what a line of paint does where it crosses a rut. Decisions:
+
+- **The paint is on the road, so it follows the sunk surface.** A marking that crosses a rut
+  goes down into it and up its far wall, as paint on a rutted road does. It is never drawn flat
+  over the groove (a bridge of paint across it, a band hanging in the air from a low camera),
+  and never under it (hidden by the road: the line breaking at every rut). A road keeps every
+  field of both branches, `material`, `wear`, `ruts` and `markings`, and `road.add` and
+  `road.set` take all of them: a default that is not given is not written, so no file text or
+  hash of a road without one moves.
+- **How: over a rutted road the paint is cut out of the road's own triangles.** Over a road
+  without ruts the paint is draped on the terrain's triangles as its road is
+  (`road::drape_pieces`): both are planes over the same triangle, so the paint lies exactly
+  [`MARKING_LIFT_M`] above the surface. Over a rutted road that no longer holds. The road's
+  pieces are cut into the ruts' bands, and on a round join a band is a flat polygon over a
+  surface that is really a cone (the sinking grows with the distance to the node): the road's
+  mesh is a fan of flat triangles, up to 9 mm off the cone in a 22.5-degree sector of a 7 m road
+  with 8 cm ruts (the slope, 0.08 m over 0.3 m, times a chord's sag, 1.75 m x (1 - cos 11.25
+  degrees)). Paint clipped by the band alone, with vertices of its own, approximates the same
+  cone differently: a vertex of paint in the middle of one of the join's chords (every cut of a
+  dashed line, every cell-long slice) sits on the cone, 9 mm under the road's triangle there,
+  where the road would hide it: a line clipped by the band alone would break at every bend. So
+  `road::paint_over_ruts` builds the road's surface as the
+  renderer gets it and clips every piece of paint against each of its triangles: every vertex
+  of paint lies on its triangle, with the height and the normal interpolated from the
+  triangle's own, a lift above it. The paint is parallel to the mesh it is drawn on, everywhere.
+- **What it costs.** The surface is draped a second time for the paint (the first draping made
+  the road's meshes), and a piece of paint becomes as many polygons as road triangles it
+  crosses: capped at [`MARKING_PIECES_MAX`] as the pieces are, with the same error, and
+  nothing is emitted on an error (the paint is kept until all of it is cut). A road with ruts
+  and no markings pays nothing; a road with markings and no ruts takes the path it had, to the
+  bit: the digest test of `gamecraft-render` does not move.
+- **Where two of a road's pieces overlap (the inside of a bend) the paint is handed twice**, as
+  the road's surface is: each over its own surface. The higher one is seen, as the higher road
+  is, since each lies the same lift above its own.
+- **Rays do not see the paint**: `query.raycast` meets the rutted surface of a road whether it
+  is marked or not (the engine's test).
+- **Proved** in geometry, on a rutted road that widens and bends: every vertex of paint lies
+  [`MARKING_LIFT_M`] above the triangle of its road's mesh under it (`gamecraft-world`), the
+  same of the meshes the renderer builds (`gamecraft-render`, `tests/roads.rs`), and on a GPU
+  the paint in a rut is seen from above nearly as bright as on the flat middle of its road
+  (`terrain_detail`, `terrain-detail-ruts-markings.png`).
 
 ### Retargeted mocap: which capture replaces the default walk and run (open since 2026-12-06)
 
