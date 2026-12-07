@@ -643,6 +643,8 @@ impl Pictures for GpuPictures {
                         "cells": picture.stats.hlod.cells,
                         "drawn": picture.stats.hlod.drawn,
                         "triangles": picture.stats.hlod.triangles,
+                        "plants": picture.stats.hlod.plants,
+                        "plant_triangles": picture.stats.hlod.plant_triangles,
                     },
                     // The cooked far levels of the project since it was opened: loaded from
                     // their files, merged (no file, or one of another content or damaged),

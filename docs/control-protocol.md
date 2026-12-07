@@ -671,9 +671,11 @@ their order, `default` first (`physics.set`).
   tier}`: `planar` (a mirrored pass about its plane), `screen_space` or `environment` (the
   sky's cube) is how it was reflected, as many planar passes as the quality allows; a pond is an
   item of the scene, matched by its item; `stats.water_areas` is how many areas the world holds.
-  `stats.hlod` is `{cells, drawn, triangles}`: the cells of 128 m of the ground whose static
-  shapes and models are merged into far levels of detail, how many of them drew (farther than
-  their own items' draw distances) and the triangles their merged meshes submitted.
+  `stats.hlod` is `{cells, drawn, triangles, plants, plant_triangles}`: the cells of 128 m of
+  the ground whose static shapes, models and plants are merged into far levels of detail, how
+  many of them drew (farther than their own items' draw distances), the triangles their merged
+  meshes submitted, and among them the plants (merged at their farthest level) with their
+  triangles.
   `stats.far_levels` is `{loaded, merged, written, damaged}`: of the project's cooked far levels
   since the renderer was given their folder, how many levels were loaded from a file, merged
   (no file, or one of another content), kept for the next open, and damaged (merged again and
