@@ -1302,7 +1302,7 @@ pub fn barrel_velocity(hashes: &mut Hashes) -> Result<(), String> {
     run(
         &mut session,
         "terrain.set",
-        &json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+        &json!({"kind": "flat", "size_m": 2048, "cell_m": 8}),
     )?;
     run(
         &mut session,
@@ -1377,7 +1377,7 @@ pub fn barrel_velocity(hashes: &mut Hashes) -> Result<(), String> {
             "entity.add",
             &json!({
                 "name": format!("Screen {name}"),
-                "position": [x, 15, -300.005],
+                "position": [x, 0, -300.005],
                 "components": [{"type": "shape", "kind": "box", "size": [8, 30, 0.01], "solid": true}],
             }),
         )?;

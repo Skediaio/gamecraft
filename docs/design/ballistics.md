@@ -220,8 +220,8 @@ until then every launcher fired a round at the number of its card, whatever its 
   bits without a barrel); the refusals naming the card and the field, from a weapon slot too.
   `gamecraft-sim` (`tests/barrel.rs`): the same round from two barrels leaves at the two speeds
   of its card; the drop at 300 m is as the flight time says (a dragless card is the vacuum
-  parabola at each speed); a launcher of before flies the same bits and hashes the same, with
-  a barrel alone and at the reference barrel; a round leaving at nothing is refused, once; the
+  parabola at each speed); a launcher of before flies the same bits, with a barrel alone and at
+  the reference barrel; a round leaving at nothing is refused, once; the
   zero of a launcher's own round at its barrel; the barrel of a `weapons` slot.
   `gamecraft-engine` (`tests/barrel_velocity.rs`): `query.aim` answers the speed and a shot
   fired as it says passes within 3 cm of the point aimed at, where the other barrel's speed

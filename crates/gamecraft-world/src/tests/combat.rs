@@ -1666,8 +1666,13 @@ fn a_rounds_speed_at_a_barrel_is_the_cards_and_the_slopes() {
         922.0f64.to_bits()
     );
     // The function itself.
+    // 100 + 200 * half a metre more, and nothing at all from a metre and a half.
     assert_eq!(
         crate::velocity_at_barrel(100.0, Some(1.0), Some(-200.0), Some(0.5)),
+        200.0
+    );
+    assert_eq!(
+        crate::velocity_at_barrel(100.0, Some(1.0), Some(-200.0), Some(1.5)),
         0.0
     );
     assert_eq!(
@@ -1812,15 +1817,16 @@ fn bad_barrel_values_name_the_card_and_the_field() {
     }))
     .unwrap();
     let mut world = World::new("slots", 1);
-    let id = world
+    // Refused as it is added.
+    let error = world
         .add_entity(EntityDraft {
             components: vec![bad, Component::Character(Character::default())],
             ..EntityDraft::default()
         })
-        .unwrap();
-    let error = world.validate().unwrap_err().to_string();
+        .unwrap_err()
+        .to_string();
     assert!(
-        error.contains("weapons.slots[0].launcher.barrel_m") && error.contains(&id.to_string()),
+        error.contains("weapons.slots[0].launcher.barrel_m") && error.contains("entity 1"),
         "{error}"
     );
 }
