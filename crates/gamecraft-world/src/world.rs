@@ -2,6 +2,7 @@
 
 use crate::attachments::{Socket, Sockets};
 use crate::audio::AudioEnvironment;
+use crate::deformation::Deformation;
 use crate::error::Ctx;
 use crate::format::{Format, Read};
 use crate::held::{HeldModel, HeldModels};
@@ -132,6 +133,10 @@ pub struct World {
     /// resistance. Empty: the engine's surfaces by name and full grip for any other, and the
     /// file writes none.
     pub surfaces: BTreeMap<String, Surface>,
+    /// The ruts the wheels of a run left in soft ground ([`crate::deformation`]): state of
+    /// the running world, which the document holds only where a session kept the result of a
+    /// run. `None`: no rut is kept, and the file writes none.
+    pub deformation: Option<Deformation>,
     /// The sheets of the world, by name: the images of its packs cut into frames, which the
     /// `sprite` and `tilemap` components show ([`crate::sprite`]). Empty: the file writes
     /// none.
@@ -243,6 +248,10 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub surfaces: BTreeMap<String, Surface>,
+    /// Absent when the document keeps no rut, so a world without a deformation layer writes
+    /// the text it always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deformation: Option<Deformation>,
     /// Absent when the world has no sheets, so it writes the text it always did
     /// (`docs/design/sprites.md`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -488,6 +497,7 @@ impl World {
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            deformation: None,
             sheets: BTreeMap::new(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
@@ -1615,6 +1625,9 @@ impl World {
         }
         self.check_materials()?;
         self.check_surfaces()?;
+        if let Some(deformation) = &self.deformation {
+            deformation.validate("deformation")?;
+        }
         self.check_sheets()?;
         self.environment.validate()?;
         self.view.validate()?;
@@ -2220,6 +2233,7 @@ impl World {
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             surfaces: self.surfaces.clone(),
+            deformation: self.deformation.clone(),
             sheets: self.sheets.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
@@ -2384,6 +2398,7 @@ impl World {
             prefabs: document.prefabs,
             materials: document.materials,
             surfaces: document.surfaces,
+            deformation: document.deformation,
             sheets: document.sheets,
             sound: document.sound,
             audio_environment: document.audio_environment,

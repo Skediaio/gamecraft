@@ -112,6 +112,7 @@ mod component;
 pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
+mod deformation;
 pub mod door;
 pub mod drivetrain;
 mod effect;
@@ -202,6 +203,7 @@ pub use component::{
     ZoneShape, cone_solid_angle,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
+pub use deformation::{Deformation, RutCell};
 pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
     sweep_meets_from, within_reach, within_reach_from,
@@ -283,7 +285,7 @@ pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_shee
 pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
-pub use surface::{RAIN_GRIP_LOSS, Surface};
+pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};
 pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
 pub use team::Team;

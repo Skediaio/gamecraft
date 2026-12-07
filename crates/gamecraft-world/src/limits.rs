@@ -284,6 +284,42 @@ pub const MAX_SURFACES: usize = 64;
 pub const SURFACE_FRICTION_MAX: f64 = 5.0;
 /// Largest `rolling_resistance` of a surface, a share of the weight (a ploughed field is 0.2).
 pub const SURFACE_ROLLING_RESISTANCE_MAX: f64 = 1.0;
+/// Least `n` of soft ground, the exponent of its pressure-sinkage relation
+/// (`docs/design/vehicle-dynamics.md`, *Step 4*): 0.1 for a saturated clay, 1.1 for dry sand.
+/// Above zero, so the pressure rises from the surface.
+pub const SOFT_SINKAGE_EXPONENT_MIN: f64 = 0.05;
+/// Largest `n` of soft ground: the tables of the literature end at 1.6.
+pub const SOFT_SINKAGE_EXPONENT_MAX: f64 = 3.0;
+/// Least `k_c` of soft ground, pascals per metre to the `n + 1` (Bekker's cohesive modulus):
+/// a fit may be small, never negative here.
+pub const SOFT_K_C_MIN_PA: f64 = 0.0;
+/// Least `k_phi` of soft ground, pascals per metre to the `n + 2` (Bekker's frictional
+/// modulus): `k_c / b + k_phi` is what sinks the wheel, so one of the two is at least this.
+pub const SOFT_K_PHI_MIN_PA: f64 = 1.0;
+/// Largest of either modulus of soft ground, pascals per metre to its power: firm ground
+/// sinks nothing and is not soft.
+pub const SOFT_MODULUS_MAX_PA: f64 = 1.0e12;
+/// Largest `cohesion_pa` of soft ground (Mohr-Coulomb): a heavy clay has 69 kPa.
+pub const SOFT_COHESION_MAX_PA: f64 = 200.0e3;
+/// Largest `friction_angle_deg` of soft ground (Mohr-Coulomb): dry sand has 28 to 35.
+pub const SOFT_FRICTION_ANGLE_MAX_DEG: f64 = 80.0;
+/// Largest `slip_sinkage_m` of soft ground, metres of extra sinkage per unit of slip.
+pub const SOFT_SLIP_SINKAGE_MAX_M: f64 = 0.5;
+/// Largest `recovery_mps` of soft ground, metres a rut springs back per second: a centimetre
+/// a second recovers a rut in seconds, which is not slow.
+pub const SOFT_RECOVERY_MAX_MPS: f64 = 0.01;
+/// The side of a cell of the deformation layer, metres (`crate::deformation`): the least
+/// spacing of a terrain's samples, so a rut is never finer than the ground it is in.
+pub const RUT_CELL_M: f64 = 0.25;
+/// Largest index of a cell of the deformation layer on either axis.
+pub const RUT_CELL_INDEX_MAX: i64 = 1 << 24;
+/// Deepest rut a cell keeps, metres.
+pub const RUT_DEPTH_MAX_M: f64 = 2.0;
+/// Largest ground pressure a cell keeps, pascals.
+pub const RUT_PRESSURE_MAX_PA: f64 = 20.0e6;
+/// Most cells the deformation layer keeps: the oldest rut is dropped for a new one past this
+/// (`docs/design/vehicle-dynamics.md`, *Step 4*). Two wheel tracks 0.5 m wide, 4 km long.
+pub const DEFORMATION_CELLS_MAX: usize = 65_536;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;

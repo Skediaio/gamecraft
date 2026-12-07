@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 21] = [
+pub(crate) const WORLD_KEYS: [&str; 22] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -45,6 +45,7 @@ pub(crate) const WORLD_KEYS: [&str; 21] = [
     "audio_environment",
     "audio",
     "physics",
+    "deformation",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -260,6 +261,12 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     if let Some(sound) = &world.sound {
         map.insert("sound".into(), to(serde_json::to_value(sound))?);
     }
+    // The ruts a kept run left in soft ground (`docs/design/vehicle-dynamics.md`, *Step 4*):
+    // state of a world that becomes a project, written only where it has any, so a world
+    // without keeps its file. A layer's list replaces the one below it, as any list does.
+    if let Some(deformation) = &world.deformation {
+        map.insert("deformation".into(), to(serde_json::to_value(deformation))?);
+    }
     // Where a sound is heard is written only where the world says it, so a world without
     // keeps its file.
     if let Some(audio) = &world.audio_environment {
@@ -283,6 +290,25 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
 mod surfaces_tests {
     use super::world_fields;
     use gamecraft_world::World;
+
+    #[test]
+    fn a_world_s_kept_ruts_are_written_to_its_world_json_only_where_it_has_any() {
+        let plain = World::new("T", 1);
+        assert!(!world_fields(&plain).unwrap().contains_key("deformation"));
+        let kept = World::from_json(
+            r#"{"gamecraft": 1, "name": "T", "seed": 1, "deformation": {"cells": [
+                {"cell": [0, 0], "depth_m": 0.05, "pressure_pa": 120000.0}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            kept.deformation.as_ref().map(|layer| layer.cells.len()),
+            Some(1)
+        );
+        assert_eq!(
+            world_fields(&kept).unwrap()["deformation"],
+            serde_json::json!({"cells": [{"cell": [0, 0], "depth_m": 0.05, "pressure_pa": 120000.0}]})
+        );
+    }
 
     #[test]
     fn a_world_s_surfaces_are_written_to_its_world_json_only_where_it_defines_any() {
