@@ -483,6 +483,9 @@ fn clear(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let id = p.u64("id")?;
     let cleared = session.play_mut().effects.clear(id);
+    // Every run forgotten: the standing emitters start again at the next tick, as the spec
+    // says (the dust of wheels does so on its own).
+    session.play_mut().standing_dirty |= id.is_none();
     let mut answer = Map::new();
     answer.insert("cleared".into(), json!(cleared));
     answer.insert("runs".into(), json!(session.effects().runs().len()));

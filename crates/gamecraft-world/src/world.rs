@@ -2446,15 +2446,27 @@ impl World {
     /// Optional fields take their defaults; without `next_entity_id` the next id is one more
     /// than the highest entity id.
     pub fn from_json(text: &str) -> Result<World, WorldError> {
+        World::from_json_with(text, &[])
+    }
+
+    /// [`World::from_json`] with the effect presets of the project's packs handed over first:
+    /// [`World::from_document_with`].
+    pub fn from_json_with(
+        text: &str,
+        presets: &[crate::effect::EffectPreset],
+    ) -> Result<World, WorldError> {
         let probe: VersionProbe = serde_json::from_str(text)?;
         let Read::Older(from) = DOCUMENT_FORMAT.check(probe.gamecraft.as_ref())? else {
-            return World::from_document(serde_json::from_str(text)?);
+            return World::from_document_with(serde_json::from_str(text)?, presets);
         };
         let serde_json::Value::Object(mut doc) = serde_json::from_str(text)? else {
             return Err(not_an_object());
         };
         DOCUMENT_FORMAT.migrate(&mut doc, from)?;
-        World::from_document(serde_json::from_value(serde_json::Value::Object(doc))?)
+        World::from_document_with(
+            serde_json::from_value(serde_json::Value::Object(doc))?,
+            presets,
+        )
     }
 
     /// [`World::from_json`] of a document that is already parsed as JSON (`serde_json::Value`):
@@ -2464,14 +2476,26 @@ impl World {
     /// [`World::from_document`] costs no JSON value per entity either: the other fields are
     /// read with this, and the entities put in.
     pub fn from_value(value: serde_json::Value) -> Result<World, WorldError> {
+        World::from_value_with(value, &[])
+    }
+
+    /// [`World::from_value`] with the effect presets of the project's packs handed over
+    /// first: [`World::from_document_with`].
+    pub fn from_value_with(
+        value: serde_json::Value,
+        presets: &[crate::effect::EffectPreset],
+    ) -> Result<World, WorldError> {
         let Read::Older(from) = DOCUMENT_FORMAT.check(value.get("gamecraft"))? else {
-            return World::from_document(serde_json::from_value(value)?);
+            return World::from_document_with(serde_json::from_value(value)?, presets);
         };
         let serde_json::Value::Object(mut doc) = value else {
             return Err(not_an_object());
         };
         DOCUMENT_FORMAT.migrate(&mut doc, from)?;
-        World::from_document(serde_json::from_value(serde_json::Value::Object(doc))?)
+        World::from_document_with(
+            serde_json::from_value(serde_json::Value::Object(doc))?,
+            presets,
+        )
     }
 
     /// The world of a document: its entities placed (the children of a prefab's instances
@@ -2481,6 +2505,17 @@ impl World {
     /// read once from the small JSON they come from ([`World::from_value`] of a document
     /// without its entities, then the entities put in).
     pub fn from_document(document: Document) -> Result<World, WorldError> {
+        Self::from_document_with(document, &[])
+    }
+
+    /// [`Self::from_document`] with the effect presets of the project's packs handed over
+    /// first ([`Self::set_effect_presets`]): an effect that names a pack's preset is valid
+    /// here, as it is in a session that was handed them, and one that no pack gives is refused
+    /// as it is without them.
+    pub fn from_document_with(
+        document: Document,
+        presets: &[crate::effect::EffectPreset],
+    ) -> Result<World, WorldError> {
         // A document handed over typed is of the version this engine reads: the steps that
         // bring an older one up run on the text ([`World::from_json`]), and a newer one is
         // refused by the format's own sentence.
@@ -2580,6 +2615,8 @@ impl World {
             markings: BTreeMap::new(),
             presets: BTreeMap::new(),
         };
+        let mut world = world;
+        world.set_effect_presets(presets.to_vec());
         world.validate()?;
         Ok(world)
     }

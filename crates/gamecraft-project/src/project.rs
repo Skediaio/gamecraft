@@ -428,9 +428,13 @@ impl Project {
                 })?,
         };
         let all: Vec<&Pack> = parsed.iter().collect();
+        // The effect presets, layered by id: each over what its `preset` names as it stands
+        // in load order (`docs/design/effects.md`). They are the world's before its entities
+        // are checked, so an effect may name its own pack's preset.
+        let presets = presets_of(&all)?;
         let mut resolved = resolve(&all, &chosen)?;
         let default_layer = resolved.default_layer();
-        let world = build_world(&mut resolved, &chosen, &default_layer)?;
+        let world = build_world(&mut resolved, &chosen, &default_layer, &presets)?;
         let Some((_, deps)) = all.split_last() else {
             return Err(ProjectError::new("the project has no packs"));
         };
@@ -449,19 +453,6 @@ impl Project {
             .map(|p| p.assets.iter().map(|a| a.path.clone()).collect())
             .collect();
         let sounds = SoundCatalog::layer(&sounds_of, &sound_files)?;
-        // The effect presets, layered by id: each over what its `preset` names as it stands
-        // in load order (`docs/design/effects.md`).
-        let preset_files: Vec<(String, String, EffectCatalog)> = parsed
-            .iter()
-            .map(|p| {
-                (
-                    p.manifest.id.clone(),
-                    p.file(crate::effects::EFFECTS_FILE),
-                    p.presets.clone(),
-                )
-            })
-            .collect();
-        let presets = crate::effects::layer(&preset_files)?;
         let mut project = Project {
             root: root.to_string(),
             world: chosen.clone(),
@@ -1551,6 +1542,23 @@ fn settled(raw: &LayerEntity, e: &Entity, world: &World) -> bool {
 /// `default_layer` is the default layer of the whole project (`base_of` is given the
 /// dependencies without the root pack, whose `world.json` may name it): the entities of the
 /// dependencies are on the default layer exactly where a save puts them back.
+/// The effect presets of the `effects.json` files of `packs`, in their order, layered by id
+/// ([`crate::effects::layer`]).
+fn presets_of(packs: &[&Pack]) -> Result<Vec<gamecraft_world::EffectPreset>, ProjectError> {
+    crate::effects::layer(
+        &packs
+            .iter()
+            .map(|p| {
+                (
+                    p.manifest.id.clone(),
+                    p.file(crate::effects::EFFECTS_FILE),
+                    p.presets.clone(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, ProjectError> {
     let mut resolved = resolve(deps, world)?;
     let mut base = Base {
@@ -1561,7 +1569,7 @@ fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, Pro
     if !resolved.has_world {
         return Ok(base);
     }
-    let built = build_world(&mut resolved, world, default_layer)?;
+    let built = build_world(&mut resolved, world, default_layer, &presets_of(deps)?)?;
     base.fields = world_fields(&built)?;
     base.edits = built
         .terrain

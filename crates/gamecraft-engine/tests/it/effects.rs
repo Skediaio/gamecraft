@@ -182,6 +182,50 @@ fn runs_of(s: &mut Session) -> Vec<Value> {
     v["runs"].as_array().unwrap().clone()
 }
 
+/// Steps one tick at a time until an answer carries an event of this `kind` (at most `max`
+/// ticks): a run a hit raised is over in under a second, so it is asked for right after.
+#[test]
+fn effect_clear_with_no_id_starts_the_standing_emitters_again_the_next_tick() {
+    let mut s = Session::new(range());
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire", "position": [0, 0, 0], "components": [
+            {"type": "effect", "preset": "smoke"}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    assert_eq!(runs_of(&mut s).len(), 1);
+    run(&mut s, "effect.clear", json!({}));
+    assert!(runs_of(&mut s).is_empty());
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let runs = runs_of(&mut s);
+    assert!(
+        runs.iter().any(|r| r["source"] == "standing"),
+        "the standing smoke starts again: {runs:?}"
+    );
+    // One run of it, not one more per tick.
+    run(&mut s, "sim.step", json!({"ticks": 5}));
+    let standing = runs_of(&mut s)
+        .into_iter()
+        .filter(|r| r["source"] == "standing")
+        .count();
+    assert_eq!(standing, 1);
+}
+
+fn step_until(s: &mut Session, kind: &str, max: u32) -> Option<Value> {
+    for _ in 0..max {
+        let answer = run(s, "sim.step", json!({"ticks": 1}));
+        if let Some(e) = answer["events"]
+            .as_array()
+            .and_then(|events| events.iter().find(|e| e["event"] == kind))
+        {
+            return Some(e.clone());
+        }
+    }
+    None
+}
+
 #[test]
 fn commands_emit_and_burst_and_the_caps_cut_or_refuse() {
     let mut s = Session::new(range());
@@ -854,7 +898,7 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
         &mut s,
         "effect.burst",
         json!({"emitter": {"preset": "fire"}, "at": [0, 0, 0]}),
-        "not playing",
+        "no simulation is running",
     );
     run(&mut s, "sim.start", json!({}));
     let standing = s.effect_runs();
@@ -989,8 +1033,9 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
         );
     }
     let gun = fire(&mut s);
+    // Colours are f32 at the GPU's boundary: the row shows them as such.
     for (x, count, color) in [
-        (-9.0, 20, json!([1.0, 0.1, 0.0, 1.0])),
+        (-9.0, 20, json!([1.0_f32, 0.1_f32, 0.0, 1.0])),
         (9.0, 24, json!([1.0, 0.0, 1.0, 1.0])),
     ] {
         run(
@@ -1073,13 +1118,7 @@ fn shoot_into(s: &mut Session, gun: u64) -> (Option<Value>, Vec<Value>) {
     run(&mut *s, "sim.step", json!({"ticks": 2}));
     run(&mut *s, "effect.clear", json!({}));
     run(&mut *s, "sim.fire", json!({"entity": gun}));
-    let answer = run(&mut *s, "sim.step", json!({"ticks": 60}));
-    let splash = answer["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["event"] == "splash")
-        .cloned();
+    let splash = step_until(s, "splash", 120);
     (splash, runs_of(s))
 }
 
@@ -1280,14 +1319,7 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
         );
         run(&mut s, "sim.step", json!({"ticks": 2}));
         run(&mut s, "sim.fire", json!({"entity": gun}));
-        let answer = run(&mut s, "sim.step", json!({"ticks": 60}));
-        let ricochet = answer["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["event"] == "ricochet")
-            .cloned()
-            .expect("it glanced off");
+        let ricochet = step_until(&mut s, "ricochet", 120).expect("it glanced off");
         (s, ricochet)
     };
     let (mut s, event) = shots(None);

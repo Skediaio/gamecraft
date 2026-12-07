@@ -981,10 +981,11 @@ pub(crate) fn fly(
         // that lies beyond where it did (a round that went on through something under water).
         let say_splash = |events: &mut Vec<EventKind>| {
             if let Some((area, point)) = splash {
-                let at = events[before..]
+                let said = events.get(before..).unwrap_or(&[]);
+                let at = said
                     .iter()
-                    .position(|e| point_of(&e.kind).is_some_and(|q| !nearer(point, q, origin)))
-                    .unwrap_or(events.len() - before)
+                    .position(|e| point_of(e).is_some_and(|q| !nearer(point, q, origin)))
+                    .unwrap_or(said.len())
                     + before;
                 events.insert(
                     at,

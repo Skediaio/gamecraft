@@ -331,7 +331,8 @@ impl Journal {
         }
         let world_text = serde_json::to_string(&file.world)
             .map_err(|e| format!("the journal's world is not valid: {e}"))?;
-        let world = World::from_json(&world_text)
+        // The presets are the world's before it is checked: an effect in it names them.
+        let world = World::from_json_with(&world_text, &file.presets)
             .map_err(|e| format!("the journal's world is not valid: {e}"))?;
         if file
             .started_from

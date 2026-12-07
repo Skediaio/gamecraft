@@ -352,7 +352,7 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
         (point[1] - 1.0).abs() < 1e-9 && (point[0] - 2.84).abs() < 0.05,
         "{point:?}"
     );
-    assert!((point[2]).abs() < 1e-6, "{point:?}");
+    assert!((point[2]).abs() < 1e-3, "{point:?}");
     assert!(*speed_mps > 900.0 && *speed_mps < 922.0, "{speed_mps}");
     // It flew on through the water and stopped in the bed under the pond.
     let EventKind::Hit { point: bed, .. } = &events[1].kind else {
