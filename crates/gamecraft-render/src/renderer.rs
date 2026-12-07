@@ -2001,15 +2001,15 @@ fn draws(e: &Entity) -> bool {
         || e.decal().is_some()
         // The wheels of a vehicle are drawn whatever else of it is.
         || e.vehicle().is_some_and(|v| !v.wheels.is_empty())
-        || e.glow().is_some()
-        || e.sprite().is_some()
-        || e.tile_map().is_some()
+        || e.visible_glow().is_some()
+        || e.visible_sprite().is_some()
+        || e.visible_tile_map().is_some()
 }
 
 /// Whether `e` draws a sprite or a tile map and nothing else: both are placed again at every
 /// sync from the entity's pose, so it moves without a rebuild.
 fn pictures_only(e: &Entity) -> bool {
-    (e.sprite().is_some() || e.tile_map().is_some())
+    (e.visible_sprite().is_some() || e.visible_tile_map().is_some())
         && e.visible_shape().is_none()
         && e.plant().is_none()
         && e.character().is_none()
@@ -2019,7 +2019,7 @@ fn pictures_only(e: &Entity) -> bool {
         && e.cable().is_none()
         && e.decal().is_none()
         && e.vehicle().is_none()
-        && e.glow().is_none()
+        && e.visible_glow().is_none()
 }
 
 impl DrawnEntity {
@@ -2056,9 +2056,9 @@ impl DrawnEntity {
             cable: cable.cloned(),
             decal: e.decal().cloned(),
             vehicle: e.vehicle().cloned(),
-            glow: e.glow().cloned(),
-            sprite: e.sprite().cloned(),
-            tilemap: e.tile_map().map(sheets::head),
+            glow: e.visible_glow().cloned(),
+            sprite: e.visible_sprite().cloned(),
+            tilemap: e.visible_tile_map().map(sheets::head),
         })
     }
 
@@ -2077,9 +2077,9 @@ impl DrawnEntity {
             && self.cable.as_ref() == e.cable()
             && self.decal.as_ref() == e.decal()
             && self.vehicle.as_ref() == e.vehicle()
-            && self.glow.as_ref() == e.glow()
-            && self.sprite.as_ref() == e.sprite()
-            && self.tilemap.as_ref() == e.tile_map().map(sheets::head).as_ref()
+            && self.glow.as_ref() == e.visible_glow()
+            && self.sprite.as_ref() == e.visible_sprite()
+            && self.tilemap.as_ref() == e.visible_tile_map().map(sheets::head).as_ref()
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -6805,7 +6805,10 @@ impl WorldRenderer {
     fn move_sprites(&mut self, world: &World) {
         let mut changed = false;
         for s in &mut self.built.sprites {
-            let Some((e, sprite)) = world.entity(s.id).and_then(|e| Some((e, e.sprite()?))) else {
+            let Some((e, sprite)) = world
+                .entity(s.id)
+                .and_then(|e| Some((e, e.visible_sprite()?)))
+            else {
                 continue;
             };
             if let Some(placed) = sheets::place(e, sprite) {
@@ -6875,7 +6878,7 @@ impl WorldRenderer {
             let Some(e) = world.entity(b.id) else {
                 continue;
             };
-            let Some(map) = e.tile_map() else {
+            let Some(map) = e.visible_tile_map() else {
                 continue;
             };
             let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
@@ -6966,7 +6969,7 @@ impl WorldRenderer {
             for (p, before) in group.placed.iter().zip(&group.instances) {
                 let now = world
                     .entity(p.id)
-                    .and_then(|e| e.glow().and_then(|g| glow::matrix(e, g)))
+                    .and_then(|e| e.visible_glow().and_then(|g| glow::matrix(e, g)))
                     .unwrap_or(*before);
                 changed |= now != *before;
                 instances.push(now);
@@ -11451,7 +11454,9 @@ impl Scene<'_> {
         };
         let mut sprites: Vec<BuiltSprite> = Vec::new();
         for e in world.entities() {
-            let Some(sprite) = e.sprite() else { continue };
+            let Some(sprite) = e.visible_sprite() else {
+                continue;
+            };
             let Some(texture) = lookups.texture(&sprite.sheet, e, SPRITE, problems) else {
                 continue;
             };
@@ -11487,7 +11492,9 @@ impl Scene<'_> {
         }
         let mut maps: Vec<BuiltTileMap> = Vec::new();
         for e in world.entities() {
-            let Some(map) = e.tile_map() else { continue };
+            let Some(map) = e.visible_tile_map() else {
+                continue;
+            };
             let Some(texture) = lookups.texture(&map.sheet, e, TILE_MAP, problems) else {
                 continue;
             };
@@ -11569,7 +11576,7 @@ impl Scene<'_> {
     fn glows(&mut self, world: &World, rooms: &mut RoomAtlases) {
         let mut groups: BTreeMap<glow::Key, GlowGroup> = BTreeMap::new();
         for e in world.entities() {
-            let Some(g) = e.glow() else { continue };
+            let Some(g) = e.visible_glow() else { continue };
             match glow::matrix(e, g) {
                 Some(at) => {
                     let group = groups.entry(glow::Key::of(g)).or_insert_with(|| GlowGroup {
@@ -11708,7 +11715,65 @@ fn plant_material(kind: PartKind, tex: PlantTextures, tint: [f32; 3]) -> vc::Mat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_world::{Component, EntityDraft, ModelCollider};
+    use gamecraft_world::{
+        Component, EntityDraft, Glow, ModelCollider, Sprite, TileMap, TilePlane,
+    };
+
+    /// A lamp: a sprite and a glow on one entity, both shown.
+    fn lamp() -> EntityDraft {
+        EntityDraft {
+            name: "Lamp".into(),
+            components: vec![
+                Component::Sprite(Sprite::new("lamp", 0, [1.0, 2.0])),
+                Component::Glow(Glow::new([2.0, 2.0], [1.0, 0.8, 0.5], 3.0)),
+            ],
+            ..EntityDraft::default()
+        }
+    }
+
+    #[test]
+    fn a_hidden_sprite_tile_map_or_glow_draws_nothing() {
+        let mut world = World::new("Lamps", 1);
+        let shown = world.add_entity(lamp()).unwrap();
+        let mapped = world
+            .add_entity(EntityDraft {
+                components: vec![Component::TileMap(TileMap::new(
+                    "town",
+                    TilePlane::Wall,
+                    [2, 1],
+                    [1.0, 1.0],
+                    vec![1, 2],
+                ))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let drawn = DrawnEntity::of(world.entity(shown).unwrap()).unwrap();
+        assert!(drawn.sprite.is_some() && drawn.glow.is_some());
+        assert!(pictures_only(world.entity(mapped).unwrap()));
+
+        // The lamp's pictures are hidden one by one: it draws nothing once all are.
+        world
+            .entity_mut(shown)
+            .unwrap()
+            .sprite_mut()
+            .unwrap()
+            .visible = false;
+        let drawn = DrawnEntity::of(world.entity(shown).unwrap()).unwrap();
+        assert!(drawn.sprite.is_none() && drawn.glow.is_some());
+        world.entity_mut(shown).unwrap().glow_mut().unwrap().visible = false;
+        assert!(!draws(world.entity(shown).unwrap()));
+        assert!(DrawnEntity::of(world.entity(shown).unwrap()).is_none());
+
+        // A hidden map is not a picture that moves without a rebuild: it is nothing.
+        world
+            .entity_mut(mapped)
+            .unwrap()
+            .tile_map_mut()
+            .unwrap()
+            .visible = false;
+        assert!(!pictures_only(world.entity(mapped).unwrap()));
+        assert!(DrawnEntity::of(world.entity(mapped).unwrap()).is_none());
+    }
 
     fn crate_model(scale: f64) -> Component {
         Component::Model(Model {

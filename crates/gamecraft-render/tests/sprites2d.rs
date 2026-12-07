@@ -460,6 +460,73 @@ fn a_wall_of_tiles_and_standing_sprites_are_seen_from_the_side_and_a_box_hides_a
 }
 
 #[test]
+fn a_hidden_sprite_or_map_leaves_the_picture_and_comes_back_without_a_rebuild() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    r.provide_asset(IMAGE, sheet_png());
+    let (mut world, hf) = street();
+    let cam = side();
+    let p = settled(&mut r, &world, &hf, cam);
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (2, 1));
+    shows(&p, &cam, [9.0, 1.0, 0.0], 2, "the sign");
+    shows(&p, &cam, [1.5, 2.5, 0.0], 1, "the wall's cell (1, 0)");
+
+    // Hidden (what entity.set with visible: false does): gone from the picture and the count,
+    // and nothing else is placed again.
+    let (facade, sign) = (world.find("Facade").unwrap(), world.find("Sign").unwrap());
+    world
+        .entity_mut(sign)
+        .unwrap()
+        .sprite_mut()
+        .unwrap()
+        .visible = false;
+    world
+        .entity_mut(facade)
+        .unwrap()
+        .tile_map_mut()
+        .unwrap()
+        .visible = false;
+    let builds = r.rebuild_count();
+    let (writes, _) = r.tile_uploads();
+    let q = settled(&mut r, &world, &hf, cam);
+    assert_eq!(
+        r.rebuild_count(),
+        builds,
+        "hiding a picture rebuilds nothing"
+    );
+    assert_eq!(r.tile_uploads().0, writes, "hiding a map writes no tiles");
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (1, 0));
+    hides_frame(&q, &cam, [9.0, 1.0, 0.0], 2, "the hidden sign");
+    hides_frame(
+        &q,
+        &cam,
+        [1.5, 2.5, 0.0],
+        1,
+        "the hidden wall's cell (1, 0)",
+    );
+    shows(&q, &cam, [6.0, 1.0, 0.0], 6, "the tree, still drawn");
+
+    // Shown again: both are back where they were.
+    world
+        .entity_mut(sign)
+        .unwrap()
+        .sprite_mut()
+        .unwrap()
+        .visible = true;
+    world
+        .entity_mut(facade)
+        .unwrap()
+        .tile_map_mut()
+        .unwrap()
+        .visible = true;
+    let q = settled(&mut r, &world, &hf, cam);
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (2, 1));
+    shows(&q, &cam, [9.0, 1.0, 0.0], 2, "the sign again");
+    shows(&q, &cam, [1.5, 2.5, 0.0], 1, "the wall's cell (1, 0) again");
+}
+
+#[test]
 fn a_changed_cell_costs_its_chunk_one_write_and_no_rebuild_and_a_sprite_follows_its_entity() {
     let Some((_gpu, mut r)) = renderer() else {
         return;

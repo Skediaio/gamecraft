@@ -52,11 +52,13 @@ An entity's `sprite` component (`gamecraft_world::Sprite`) shows one frame of a 
 | `alpha` | `blend`: blended over what is behind it, soft edges, drawn back to front. `cutout`: texels under half alpha are left out, the others drawn whole (a hard edge, for pixel art). | `blend` |
 | `filter` | `linear`: smooth, with the image's own mip chain. `nearest`: the nearest texel, crisp pixel art when magnified. | `linear` |
 | `flip_x`, `flip_y` | Mirror the frame about its pivot, along that axis. | false |
+| `visible` | Whether the sprite is drawn. `entity.set` with `visible` shows or hides it, with the entity's other pictures (its shape or model, a tile map, a glow). A hidden sprite draws nothing and costs no place; the component stays, so a script shows it again. | true |
 
 Fields left out take their defaults and are not written. The sprite goes on, changes and comes
 off with the component commands (`entity.add`, `entity.set_component`,
 `entity.remove_component`, `entity.find {component: "sprite"}`, `component.list`), as any
-component does; there is no `sprite.add`.
+component does; there is no `sprite.add`. A tile map and a glow have the same `visible` field, also
+written only when it is false.
 
 **The flip-book runs on the clock of the picture, never on the simulation's.** The frame shown
 is `frame + floor(clock * fps)` around the sheet (`Sheet::frame_at`), with the clock the picture
