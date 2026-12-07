@@ -358,6 +358,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::ai_teams,
     },
     Scenario {
+        name: "ai-bound-depth",
+        run: scenarios::ai_bound_depth,
+    },
+    Scenario {
         name: "ai-vegetation",
         run: scenarios::ai_vegetation,
     },

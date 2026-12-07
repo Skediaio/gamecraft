@@ -48,7 +48,7 @@ What is left, per milestone (the details are in each section):
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 5: a game that shows it; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); the weapon frame that follows the stance (the opens named in its items) |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06) built | |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done |
@@ -1452,6 +1452,34 @@ guard keeps its post when the team forms up; `team.add` and `team.set` give no b
 the leader given, to a character tagged `player` or to one an agent drives, and it still
 leads; a `once` trigger a run disabled is enabled again by a `sim.stop` with `keep`, as a new
 start from the document arms it (a resumed save keeps it spent).
+
+Bounding through cover in depth is done (2026-12-07, `design/ai.md`, *Teams*,
+`decisions.md` of that date): the cover query is asked for the covers that lie towards the
+threat (`CoverAsk::towards`), so the way to and the peek of a row ahead are looked for (by
+score alone the nearest covers took the budget, and a team could not bound through two rows);
+the next cover of a bound is chosen by what bounding needs (protection from at least half the
+threats known, a metre on at least, not where a team mate stands or is going nor whose peek
+is: the most progress in steps of 2 m on the bearing to the threat, then the shorter way),
+the taking of cover by what taking it needs (the nearest cover of the team that no team mate
+stands on or is going to, kept while it protects), and for a team a cover is a point sheltered
+by the solid it rings (`BOUND_BEHIND_M`), so that neither the taking of cover nor a bound
+ends in the shade of a far row, in front of a wall or beside its end; a mover keeps the cover of its bound while it
+still protects; a mover with nothing to peek from goes on, a member on its
+way when its half's step ends finishes its bound instead of stopping in the open, a member
+that knows no enemy yet is not settled in the open, a mover without a cover ahead holds behind
+the one it has, and the solids of the query are taken nearest first (the cap left out the
+ones made last; asked for a bound, a solid counts nearer by half of how far it lies towards
+the place to make progress towards, since from behind the second row the rows beside and
+behind took the whole cap). Nobody of a team fires while a team mate is within 5° of its line
+to the target and nearer along it (`HOLD_FIRE_ANGLE_DEG`) or beside its bore
+(`HOLD_FIRE_BESIDE_M`), and a character whose behaviour decides its input fires only when the
+behaviour pulls the trigger in that tick (a shot asked for while it ran was fired by the
+raise, beside the team mate it was holding its fire for); `query.cover` says
+which solid protects a candidate (`protected_by`). Oracles: `gamecraft-sim/tests/it/teams.rs` (three rows
+of walls, every soldier down behind a cover of each band in turn, all behind the last row
+within 50 s, no friendly hit, the same hash for the same run; a friend crossing the line) and
+the `ai-bound-depth` scenario, natively and in wasm. Open: a bound along the relief where
+there is no cover, crouching behind a low wall.
 
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an

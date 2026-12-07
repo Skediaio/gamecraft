@@ -231,6 +231,7 @@ fn ask(threats: &[gamecraft_sim::cover::Threat]) -> CoverAsk<'_> {
         threats,
         friends: &[],
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
+        towards: None,
     }
 }
 

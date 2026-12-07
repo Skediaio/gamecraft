@@ -121,6 +121,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-skill",
             "treat-wounds",
             "ai-teams",
+            "ai-bound-depth",
             "ai-vegetation",
             "leaves-and-season",
             "revive-downed",
@@ -175,6 +176,20 @@ fn the_ai_teams_scenario_hashes_the_file_the_overwatch_and_the_telling() {
         "blue led by at the end".to_owned(),
     ]);
     assert_eq!(labels, expected);
+}
+
+/// A team bounds through three rows of cover (`ai-bound-depth`): the hash every 30 ticks for
+/// 50 s, then for each soldier the rows it was down behind and the tick it first was down
+/// behind the last one, and that no round of a friend hit home.
+#[test]
+fn the_ai_bound_depth_scenario_hashes_each_bound_and_the_last_row() {
+    let mut expected: Vec<String> = (0..=100).map(|i| format!("tick {}", i * 30)).collect();
+    for i in 0..4 {
+        expected.push(format!("red {i} down behind the rows"));
+        expected.push(format!("red {i} behind the last row at tick"));
+    }
+    expected.push("no round of a friend hit home".to_owned());
+    assert_eq!(labels(&outcome("ai-bound-depth")), expected);
 }
 
 /// Concealment and a patrol's alertness (`ai-vegetation`) hash every 30 ticks for 15 s; the
