@@ -61,15 +61,14 @@ const fn gpu(package: &'static str, file: &'static str, weight: u32) -> Gpu {
 }
 
 /// The number of `gpu-tests` jobs of `ci.yml`, and the `M` of its `--shard N/M` (a test keeps the
-/// two equal). One binary fills a shard on its own ([`GPU`]: `skinned_clips` takes about an hour
-/// and a half), so it is the floor of the longest shard whatever the count; 12 brings every other
-/// shard under about half an hour by weight and still lets one release run start all of its jobs
+/// two equal). 12 brings every shard under about half an hour by weight and still lets one
+/// release run start all of its jobs
 /// at once on the twenty hosted jobs a free plan gives: five gate jobs, twelve shards, `build`
 /// and `export-games`. Until 2026-12-06 three binaries filled a shard each (`skinned`,
 /// `pose_gear` and `first_person_arms`); they are split by subject into eleven files, ten of
-/// them here, and every other binary is under 25 minutes by weight. More shards shorten
-/// nothing while `skinned_clips` is: it renders a picture a frame to advance the renderer's
-/// clock.
+/// them here, and every other binary is under 25 minutes by weight. Until 2026-12-07
+/// `skinned_clips` filled one too (an hour and a half and more: a picture a frame to run the
+/// renderer's clock); it runs the clock with `WorldRenderer::advance` now.
 pub const SHARD_COUNT: usize = 12;
 
 /// The GPU-heavy test files with their weight: the seconds the binary's tests take on a typical
@@ -148,7 +147,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "ssao", 364),
     gpu("gamecraft-render", "skinned_poses", 586),
     gpu("gamecraft-render", "skinned_gear", 204),
-    gpu("gamecraft-render", "skinned_clips", 5001),
+    // An estimate since 2026-12-07: it drew a picture a frame to run the clock (5001 s
+    // measured); it now advances the clock without drawing and draws its four stills only
+    // (515 s on a software adapter of the build server).
+    gpu("gamecraft-render", "skinned_clips", 600),
     gpu("gamecraft-render", "skinned_lod", 494),
     gpu("gamecraft-render", "slots", 665),
     gpu("gamecraft-render", "stowed_items", 48),
