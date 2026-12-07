@@ -96,6 +96,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-seats",
             "vehicle-slope",
             "vehicle-drivetrain",
+            "vehicle-soft-ground",
             "character-body-lanes",
             "vault-wall",
             "door-patrol",
@@ -1714,6 +1715,100 @@ const SLOPE_HASHES: [&str; 30] = [
     "1a953e182f4b2d32",
     "a7da46b353cb52bb",
 ];
+
+/// The soft-ground scene's (`vehicle-soft-ground`) hashes: tick 0, tick 60, the throttle,
+/// every 60 of the drive to tick 600 with a mark after each command, and the second run's
+/// tick 60.
+const SOFT_GROUND_HASHES: usize = 15;
+
+/// The native hashes of the soft-ground scene (`vehicle-soft-ground`).
+const SOFT_GROUND_PINS: [&str; SOFT_GROUND_HASHES] = [
+    "ed4da7649ee26569",
+    "6e5997605a59b8f5",
+    "c4ae95f6a54ef57d",
+    "c82361eca61c4e86",
+    "47cddb50273bfe21",
+    "8747e8ecd21d81c5",
+    "909f3b95de657cf9",
+    "7d6728ae1501d6a4",
+    "6f418d94a0cb2db8",
+    "f2a6a5b84c0eb330",
+    "095d15b1d3c8727d",
+    "01df4ffcfc2a9028",
+    "dcc3ce69ba01b741",
+    "d846aa692bbebded",
+    "241cb3f1c3a79ce5",
+];
+
+/// The soft-ground scene (`vehicle-soft-ground`, `docs/design/vehicle-dynamics.md`, *Step
+/// 4*): the car sinks 3 cm into mud standing still, drives slower than on a road while
+/// its wheels compact their ruts, reads a self-aligning moment out of its turn, stops in its
+/// own ruts compacting nothing, and the kept document has the layer for the next run.
+#[test]
+fn the_soft_ground_scene_hashes_are_pinned_and_the_car_sinks_drives_and_keeps_its_ruts() {
+    let o = outcome("vehicle-soft-ground");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(SOFT_GROUND_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "the sinkage of the third wheel after a second standing, thousandths of a metre",
+            "the pressure the third wheel puts on the mud, pascals",
+            "what the mud leaves of the third wheel's grip, thousandths",
+            "speed after three seconds at full throttle, thousandths of a metre per second",
+            "the self-aligning moment of the outer front wheel a second into the turn, thousandths of a newton-metre",
+            "the sinkage of the fourth wheel a second into the turn, thousandths of a metre",
+            "speed at the end of the braking, thousandths of a metre per second",
+            "the compaction of the third wheel standing in its rut, thousandths of a newton",
+            "the rut under the fourth wheel where it stopped, thousandths of a metre",
+            "the cells of the layer where the car stopped",
+            "the cells the kept document has",
+            "the rut under the ground where the car started, thousandths of a metre",
+            "the cells of the second run after a second",
+            "problems",
+        ],
+        "{readings:?}"
+    );
+    let expected: Vec<String> = [
+        "tick 0",
+        "tick 60",
+        "full throttle",
+        "tick 120",
+        "tick 180",
+        "tick 240",
+        "turning",
+        "tick 300",
+        "tick 360",
+        "braking",
+        "tick 420",
+        "tick 480",
+        "tick 540",
+        "tick 600",
+        "the kept document's second run, tick 60",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(labels, expected, "{labels:?}");
+    let got: Vec<&str> = o.hashes[..SOFT_GROUND_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, SOFT_GROUND_PINS, "golden hash changed: {got:#?}");
+    let values: Vec<&str> = o.hashes[SOFT_GROUND_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(values[0], "30", "{}", values[0]);
+    assert_eq!(values[1], "130516", "{}", values[1]);
+    assert_eq!(values[2], "567", "{}", values[2]);
+    assert_eq!(values[8], "29", "{}", values[8]);
+    // The kept document has the layer the run left, and the next run starts from it.
+    assert_eq!(values[9], values[10], "the kept document lost cells");
+    assert_eq!(values[12], values[10], "the second run lost cells");
+    assert_eq!(values[11], "30", "{}", values[11]);
+    assert_eq!(values[13], "", "{}", values[13]);
+}
 
 /// The drivetrain scene's (`vehicle-drivetrain`) checkpoints: each car's tick 0, tick 60,
 /// the throttle and every 60 of eight seconds of driving, a tick at a time.
