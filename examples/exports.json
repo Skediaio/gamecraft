@@ -60,6 +60,12 @@
       "project": "examples/skyllop/project",
       "world": "climb",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "lamplighter-drift",
+      "project": "examples/lamplighter-drift/project",
+      "world": "drift",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

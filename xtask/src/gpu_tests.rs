@@ -167,6 +167,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "geodata_picture", 20),
     gpu("gamecraft-cli", "gpu", 596),
     gpu("gamecraft-cli", "guide", 40),
+    gpu("gamecraft-cli", "lamplighter_pictures", 150),
     gpu("gamecraft-cli", "reimport", 120),
     gpu("gamecraft-cli", "skyllop_pictures", 25),
     gpu("gamecraft-cli", "sights", 140),

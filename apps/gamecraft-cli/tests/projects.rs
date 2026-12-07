@@ -307,6 +307,87 @@ fn the_stackfall_project_is_the_committed_world_and_plays_the_same() {
     assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
 }
 
+/// The state hash of the Lamplighter Drift project after the playthrough and 40 s in all. It is
+/// not the lone world's (`LAMPLIGHTER_WON_HASH` in `prototypes.rs`): a project's world.json
+/// names the camera's target (`Focus`) where the world file gives its id, and the camera is
+/// document text, hashed as every camera field is (`design/camera.md`, *Look*).
+const LAMPLIGHTER_PROJECT_HASH: &str = "be16337ee4f4ab96";
+
+/// Lamplighter Drift as a project: its sheets came along (a project's world.json keeps them,
+/// `worlds/drift/world.json` says all nine), its side-on camera too, it is the committed
+/// world and it plays the same game.
+#[test]
+fn the_lamplighter_drift_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("lamplighter-project");
+    let dir = examples().join("lamplighter-drift");
+    let project = exported(&dir.join("project"), &temp);
+    assert_eq!(project.sheets.len(), 9, "the project keeps its sheets");
+    assert!(project.sheet("town").is_some() && project.sheet("glider").is_some());
+    let camera = project
+        .view
+        .camera
+        .clone()
+        .expect("the project keeps its camera");
+    assert_eq!(
+        camera.projection,
+        gamecraft_world::CameraProjection::Orthographic,
+        "the project keeps the side-on camera of the world"
+    );
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    // The project names the camera's target (`Focus`), the committed file gives its id: the
+    // same entity, so the target is compared apart from the rest.
+    let (project_focus, committed_focus) = (
+        project
+            .view
+            .camera
+            .as_ref()
+            .and_then(|c| c.resolve_target(&project))
+            .map(|e| e.id),
+        committed
+            .view
+            .camera
+            .as_ref()
+            .and_then(|c| c.resolve_target(&committed))
+            .map(|e| e.id),
+    );
+    assert_eq!(
+        project_focus, committed_focus,
+        "the camera follows the same entity"
+    );
+    let as_json = |w: &World| {
+        let mut v: Value =
+            serde_json::from_str(&without_layers(w.clone()).to_json().unwrap()).unwrap();
+        v["view"]["camera"]["target"] = json!("apart");
+        v
+    };
+    assert_eq!(
+        as_json(&project),
+        as_json(&committed),
+        "the project is the committed world"
+    );
+    let args = [
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "40",
+    ];
+    let first = json_of(&args);
+    let second = json_of(&args);
+    assert_eq!(first["objectives"][0]["status"], json!("done"), "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(
+        first["hash"], second["hash"],
+        "the project plays the same twice"
+    );
+    assert_eq!(
+        first["hash"], LAMPLIGHTER_PROJECT_HASH,
+        "golden hash changed"
+    );
+}
+
 /// Every example's `controls.json` is used, and binds the keys its start screen names. A
 /// controls file with one wrong entry is refused as a whole, with a warning, and the engine's
 /// defaults play instead: Stackfall's and Skyllop's files named an engine action (`move_right`,
@@ -363,6 +444,18 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
                 ("jump", "Space", 1.0),
             ],
             vec!["fire", "map", "weapon_slot_1"],
+        ),
+        // Lamplighter Drift declares its own action, `pitch` (an axis): the arrow keys and W/S
+        // pull up and dive, and nothing of a walker's is bound.
+        (
+            "lamplighter-drift",
+            vec![
+                ("pitch", "ArrowUp", 1.0),
+                ("pitch", "KeyW", 1.0),
+                ("pitch", "ArrowDown", -1.0),
+                ("pitch", "KeyS", -1.0),
+            ],
+            vec!["move_forward", "jump", "fire", "map"],
         ),
         (
             "stackfall",
