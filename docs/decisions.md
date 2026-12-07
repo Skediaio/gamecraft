@@ -8,6 +8,36 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: An attachment's collider and mass are its root's, one collider per mount on the root's body, named by its path when hit
+
+Roadmap item 14 left open "a collider and a mass of its own" for an attachment. Decisions:
+
+- **Both are fields of the attachment, written only when set**: `collider: {size, offset?}` and
+  `mass_kg` (`collider.offset` only when it is not zero). Chosen over a separate component and
+  over deriving a collider from the mount's asset: the tree of the `model` component is where an
+  attachment already is, a world without them keeps its text and its hash, and the host measures
+  no second bounds for a mount (a pack declares the box it wants, which is also how a suppressor
+  longer than its model, or a roof rack around a load, is said).
+- **The root's collision is the union**, through the one place every model box already comes
+  from (`World::model_boxes_described`): own boxes first, then one per mount with a collider,
+  each with its path. Chosen over a collider of the attachment's own as a thing apart: an
+  attachment is part of its root entity (2026-11-26), it moves as the root moves, and the ray,
+  the navigation mesh, the sound and the index needed no rule of their own. The path is what a
+  hit names (`attachment` in `query.raycast`, `query.shape_cast` and the `hit` event).
+- **The mass rides on a collider of the root's rigid body.** The physics library sums the mass
+  properties of a body's colliders (checked in its source: `RigidBody::insert_collider` adds
+  them), so one extra collider per mounted box gives mass, centre of mass and the vehicle's
+  handling with no bookkeeping of our own and nothing to keep equal across platforms. A mount
+  with a mass and no collider weighs nothing on a body (a mass needs somewhere to hang); what a
+  character carries sums the masses regardless (`Model::carried_mass_kg`), through the load
+  curve that existed.
+- **A mount in a cell's far level is merged with its root only when it is still drawn where the
+  far level takes over.** An attachment keeps its own draw distance near (2026-11-26), so the
+  merged mesh shows what the picture showed just before: a mount that ended earlier is not put
+  back far away, and one drawn as far as its root (`draw_distance: "root"`) is in it. The cell's
+  content hash says the mounts it merged, so `attachment.add`, `.set` and `.remove` build the
+  level again.
+
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
 Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted

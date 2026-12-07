@@ -390,6 +390,19 @@ ticks (the test of `take_over` with bodies).
   the triangles of the `*_collider` nodes as derived data (`World::set_model_meshes`), as it
   hands over boxes now, and a fixed model collides as its geometry. A dynamic model takes the
   convex hull of those parts instead: a triangle mesh has no volume to give a mass.
+- **The colliders of a model's attachments are the model's (2026-12-06).** An attachment may
+  declare a box and a mass (`design/attachments.md`, *A mount's collider and mass*). A fixed
+  model is one fixed cuboid per box, its own first and then one per attachment that declares
+  one, each where its socket puts it. A dynamic model is one rigid body with one collider per
+  box: the library sums the mass properties of a body's colliders, so the body's mass and
+  centre of mass are the root's with every mount's `mass_kg` where its box lies, with no
+  second bookkeeping of our own; `Physics::mass_properties` hands them to `sim.state`. A mount
+  without a mass gives its collider none (it collides, it weighs nothing). The body is rebuilt
+  when a command changes the model's attachments while the world runs, as when its `shape`
+  changes. A ray or a sweep of the physics that meets a mounted collider says which: the
+  collider's handle is numbered per body (`Strike::mounted`, 0 for the first mount of the
+  model in the order the file lists them) and `Sim::attachment_path` names its path; a body
+  holds at most 64 (`MAX_MOUNTED`), more than a document allows an entity.
 - Water, plants and lights are no colliders, as they are no solids today.
 - Every count is capped by validation (a world of a million bodies is an error that names the
   limit, not an afternoon of stepping). **As built:** a solid beyond the library world's cap
