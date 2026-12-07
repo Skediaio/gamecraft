@@ -80,6 +80,13 @@
 //! tourniquet, unstabilises it, heals it and revives it through the commands, while the other
 //! dies of its clock: a hash after each, every event and the state of the revived and the dead.
 //!
+//! Recoil and the sway of the sight line (`recoil-and-sway`, 2026-12-06): a rifleman whose
+//! rifle kicks 2 mrad a shot, back over 0.25 s, fires fifteen rounds, a shot every six ticks,
+//! with the sight line every standing character has; the state hash and what `sim.state` reads
+//! of the kick and the wander every fifteen ticks, the kick checked against the closed form of
+//! the stacking, nothing a quarter of a second after the last shot; then the breath held on the
+//! sights for half a second and let go.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -257,6 +264,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "vault-wall",
         run: scenarios::vault,
+    },
+    Scenario {
+        name: "recoil-and-sway",
+        run: scenarios::recoil_and_sway,
     },
     Scenario {
         name: "door-patrol",

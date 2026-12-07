@@ -34,8 +34,10 @@ fn range(wind_mps: f64) -> Session {
     );
     run(
         "entity.add",
+        // A sight line in a rest: the rifle is without spread, and these tests are the
+        // sight's and the zero's (`docs/design/ballistics.md`, *The sway of the sight line*).
         json!({"name": "Shooter", "at": [0, 100], "components": [
-            {"type": "character"},
+            {"type": "character", "sway": {"stand_mrad": 0, "crouch_mrad": 0, "prone_mrad": 0}},
             {"type": "launcher", "dispersion_mrad": 0, "muzzle_velocity_mps": 800,
              "ballistic_coefficient": 199.6}]}),
     );
@@ -109,8 +111,10 @@ fn zeroed_range(wind_mps: f64) -> Session {
     );
     run(
         "entity.add",
+        // A sight line in a rest: the rifle is without spread, and these tests are the
+        // sight's and the zero's (`docs/design/ballistics.md`, *The sway of the sight line*).
         json!({"name": "Shooter", "at": [0, 100], "components": [
-            {"type": "character"},
+            {"type": "character", "sway": {"stand_mrad": 0, "crouch_mrad": 0, "prone_mrad": 0}},
             {"type": "launcher", "dispersion_mrad": 0, "muzzle_velocity_mps": 922,
              "ballistic_coefficient": 135, "sight_height_m": 0.065, "zero_m": 300}]}),
     );

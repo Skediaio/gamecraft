@@ -185,7 +185,13 @@ fn lantern_is_lost_by_standing_still() {
 /// is up (0.25 s after the run stops; `design/held-weapon.md`, *The run pose*), and the
 /// scripted player's fights fire for 30 ticks instead of 12, so its first shot at each enemy
 /// goes 15 ticks after it arrives. The player still clears the village and stays alive.
-const SKIRMISH_HASH: &str = "d5208cebf98281f4";
+///
+/// Moved on 2026-12-06 from d5208cebf98281f4: the sight line of every character wanders in the
+/// simulation since that day (`design/ballistics.md`, *The sway of the sight line*; 2 mrad
+/// standing by default), so the rounds of the player and of its enemies leave along other
+/// lines, and the player's run leaves a share of extra sway that is state. The player still
+/// clears the village and stays alive.
+const SKIRMISH_HASH: &str = "874045419b2b22f1";
 
 #[test]
 fn skirmish_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
@@ -223,7 +229,12 @@ fn skirmish_is_lost_by_walking_into_the_open_without_firing() {
 
 /// The state hash after the Hollow Bell playthrough and 50 s in all (its playthrough ends at
 /// 48 s). A change means the simulation, the triggers or the example changed.
-const HOLLOW_BELL_HASH: &str = "09710711580bd7d4";
+///
+/// Moved on 2026-12-06 from 09710711580bd7d4: the player runs, and the share of a run's extra
+/// sway of the sight line is state, hashed while it is not nothing and worn off over 10 s
+/// (`design/ballistics.md`, *The sway of the sight line*). Nobody fires in the Hollow Bell, so
+/// nothing else moved.
+const HOLLOW_BELL_HASH: &str = "9925a528958cf706";
 
 #[test]
 fn hollow_bell_world_is_what_its_build_script_builds() {
