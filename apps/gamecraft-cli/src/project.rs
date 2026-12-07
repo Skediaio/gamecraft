@@ -192,7 +192,7 @@ const GEODATA_FLAGS: &[&str] = &[
     "--osm-copyright",
 ];
 
-/// `project import-geodata --dem FILE [--osm FILE] --into DIR --id ID [--name NAME]
+/// `project import-geodata --dem FILE [--osm FILE.osm | FILE.osm.pbf] --into DIR --id ID [--name NAME]
 /// [--world W] [--cell-size-m M] [--window-m M] [--origin LON,LAT | --origin-utm E,N]
 /// [--building-height-m M] [--road-width CLASS=M ...] [--layer KIND=NAME ...]
 /// --dem-licence ID --dem-author TEXT --dem-source URL [--dem-title TEXT]
@@ -200,7 +200,8 @@ const GEODATA_FLAGS: &[&str] = &[
 /// --osm-source URL ...]`.
 ///
 /// Makes a new project from a digital elevation model (a GeoTIFF in WGS 84 / UTM) and an
-/// OpenStreetMap extract with `geodata.import`: the terrain, roads, buildings and water, and
+/// OpenStreetMap extract (`.osm` in XML or `.osm.pbf`) with `geodata.import`: the terrain,
+/// roads, buildings and water, and
 /// a record of each source beside the licence the user gives (the importer assumes none:
 /// OpenStreetMap's is ODbL-1.0, credited to OpenStreetMap contributors). Prints what the
 /// command answers, and the seconds it took.
