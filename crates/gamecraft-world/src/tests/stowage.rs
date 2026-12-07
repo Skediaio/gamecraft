@@ -222,3 +222,52 @@ fn placement_survives_the_file_format() {
     assert_eq!(back.inside(a), w.inside(a));
     assert_eq!(back.to_json().unwrap(), text);
 }
+
+#[test]
+fn what_is_mounted_on_an_item_s_model_weighs_with_it() {
+    // A rifle of 4 kg with a suppressor of 0.6 kg and, on the suppressor's model, nothing
+    // that weighs: the slot holds 4.6 kg of it, and a plain item of 1 kg beside it 5.6.
+    let mut w = World::new("w", 1);
+    let c = holder(&mut w, "c", vec![slot("a"), slot("b")]);
+    let rifle = add(
+        &mut w,
+        "rifle",
+        vec![
+            item(4.0, 0.0, &[]),
+            Component::Model(crate::Model {
+                attachments: vec![crate::attachments::Attachment::with_body(
+                    "muzzle",
+                    "models/suppressor.glb",
+                    crate::attachments::AttachmentCollider::of([0.04, 0.04, 0.3]),
+                    0.6,
+                )],
+                ..crate::Model::of("models/rifle.glb")
+            }),
+        ],
+    );
+    let plain = add(&mut w, "plain", vec![item(1.0, 0.0, &[])]);
+    w.stow(rifle, c, "a").unwrap();
+    w.stow(plain, c, "b").unwrap();
+    let mass = w.carried_mass_kg(c, &mut MassNotes::default());
+    assert!((mass - 5.6).abs() < 1e-12, "{mass}");
+    // A model whose attachments declare no mass weighs nothing more: the sum is what it was.
+    let bare = add(
+        &mut w,
+        "bare",
+        vec![
+            item(2.0, 0.0, &[]),
+            Component::Model(crate::Model {
+                attachments: vec![crate::attachments::Attachment::new(
+                    "muzzle",
+                    "models/suppressor.glb",
+                )],
+                ..crate::Model::of("models/rifle.glb")
+            }),
+        ],
+    );
+    assert_eq!(
+        w.carried_mass_kg(bare, &mut MassNotes::default()),
+        2.0,
+        "to the bit"
+    );
+}

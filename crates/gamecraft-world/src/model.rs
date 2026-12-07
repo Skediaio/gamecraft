@@ -223,6 +223,19 @@ impl Model {
         Some(at)
     }
 
+    /// What the attachments of this model weigh together, kilograms: every `mass_kg` the
+    /// mount tree declares ([`Attachment::mass_kg`]), depth first in the order the file
+    /// lists them. 0 for a model without attachments, and for one whose attachments declare
+    /// no mass. What a character carrying the entity counts, through its `load` curve.
+    pub fn carried_mass_kg(&self) -> f64 {
+        fn below(list: &[Attachment]) -> f64 {
+            list.iter()
+                .map(|a| a.mass_kg.unwrap_or(0.0) + below(&a.attachments))
+                .sum()
+        }
+        below(&self.attachments)
+    }
+
     /// The list of attachments that holds the one at `path`: the list of the attachment at
     /// `path` itself (what is mounted on it), the model's own list for an empty `path`.
     pub fn attachments_at_mut(&mut self, path: &[String]) -> Option<&mut Vec<Attachment>> {

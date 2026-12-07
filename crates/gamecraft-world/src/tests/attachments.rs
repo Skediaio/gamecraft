@@ -3,11 +3,11 @@
 //! the tree, the file format with and without attachments, and what gives no place.
 
 use crate::attachments::{
-    Attachment, Attachment as A, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS,
-    MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, entity_frame,
-    frame_below, hidden_nodes, hidden_nodes_in, in_the_way, is_node_name, is_socket_name,
-    list_sockets, place, shown, shown_in, socket_frame, socket_name_of, socket_place, visit_assets,
-    walk, walk_in,
+    Attachment, Attachment as A, AttachmentCollider, BOX_ANGLE_NOISE_DEG, DrawDistance,
+    MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX,
+    Socket, Sockets, collider, collider_below, collider_orientation, entity_frame, frame_below,
+    hidden_nodes, hidden_nodes_in, in_the_way, is_node_name, is_socket_name, list_sockets, place,
+    shown, shown_in, socket_frame, socket_name_of, socket_place, visit_assets, walk, walk_in,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -69,6 +69,8 @@ fn chain() -> Model {
             draw_distance: DrawDistance::Own,
             silences_db: None,
             held_view: None,
+            collider: None,
+            mass_kg: None,
             attachments: vec![Attachment {
                 socket: "top".to_string(),
                 asset: "models/optic.glb".to_string(),
@@ -77,6 +79,8 @@ fn chain() -> Model {
                 draw_distance: DrawDistance::Own,
                 silences_db: None,
                 held_view: None,
+                collider: None,
+                mass_kg: None,
             }],
         }],
         ..Model::of("models/base.glb")
@@ -805,3 +809,355 @@ fn a_socket_that_covers_another_is_in_its_way_whichever_is_filled_first() {
     assert_eq!(in_the_way(&mounts, &none, "rail_top"), None);
     assert_eq!(in_the_way(&mounts, &measured, "socket_not_there"), None);
 }
+
+/// A rifle at [10, 0, 20], turned 90 degrees (its left side towards -Z... see `turn` below),
+/// scale 1, with a box collider declared on the adapter on `rail_top` (on top, rolled 90
+/// degrees about the length axis) and a suppressor on `rail_left` (identity turn) whose box
+/// sticks out forward: the cases of the collider tests.
+fn colliding(world: &mut World) -> (crate::Entity, Model) {
+    let model = Model {
+        scale: 1.0,
+        attachments: vec![
+            Attachment::with_body(
+                "rail_top",
+                "models/adapter.glb",
+                AttachmentCollider::at([0.2, 0.1, 0.4], [0.0, 0.05, 0.1]),
+                0.3,
+            ),
+            Attachment::with_body(
+                "rail_left",
+                "models/suppressor.glb",
+                AttachmentCollider::of([0.04, 0.04, 0.3]),
+                0.6,
+            ),
+        ],
+        ..Model::of("models/base.glb")
+    };
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Rifle".into(),
+            position: [10.0, 0.0, 20.0],
+            rotation_y_deg: 90.0,
+            components: vec![Component::Model(model.clone())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.set_model_sockets(sockets());
+    world.set_model_bounds(
+        [(
+            "models/base.glb".to_string(),
+            crate::ModelBounds {
+                min: [-0.5, 0.0, -0.4],
+                max: [0.5, 0.3, 0.6],
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    (world.entity(id).unwrap().clone(), model)
+}
+
+/// `[x, y, z]` turned by a yaw about +Y (counter-clockwise seen from above, as
+/// [`crate::ModelBox`] is turned).
+fn turn(yaw_deg: f64, v: [f64; 3]) -> [f64; 3] {
+    gamecraft_math::Orientation::yaw(yaw_deg).turn(v)
+}
+
+fn close_to(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+}
+
+#[test]
+fn an_attachment_with_a_collider_is_a_box_of_its_root_where_it_lands() {
+    let mut world = World::new("w", 1);
+    let (rifle, _) = colliding(&mut world);
+    let mut boxes: Vec<(crate::ModelBox, Option<Vec<String>>)> = Vec::new();
+    let given = world.model_boxes_described(&rifle, &mut |b, _, path| {
+        boxes.push((b, path.map(<[String]>::to_vec)))
+    });
+    assert_eq!(given, 3);
+    let own = &boxes[0].0;
+    // The model's own box comes first, as it always did: the bounds' centre [0, 0.15, 0.1]
+    // turned by the entity's yaw of 90 degrees (+z goes to +x).
+    assert!(boxes[0].1.is_none());
+    assert!(close_to(own.center, [10.1, 0.15, 20.0]) && close_to(own.half, [0.5, 0.15, 0.5]));
+    // The adapter on `rail_top` (at [0, 1, 0], rolled 90 degrees about z): its box, 0.2 x 0.1
+    // x 0.4, centred 5 cm along the socket's up and 10 cm along its length, *in the socket's
+    // frame*; the roll of 90 degrees about z takes the frame's up (y) to -x and its x to +y.
+    // So the centre is at [0, 1, 0] + R * [0, 0.05, 0.1] = [-0.05, 1.0, 0.1] in the entity's
+    // frame, then the entity's yaw of 90 degrees (counter-clockwise seen from above).
+    let adapter = &boxes[1];
+    assert_eq!(adapter.1.as_deref(), Some(&["rail_top".to_string()][..]));
+    let local = [-0.05, 1.0, 0.1];
+    let expected = [10.0, 0.0, 20.0]
+        .iter()
+        .zip(turn(90.0, local))
+        .map(|(a, b)| a + b)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert!(close_to(adapter.0.center, expected), "{:?}", adapter.0);
+    // Its turn is the entity's yaw and the socket's roll, read back as the angles of a box.
+    assert!((adapter.0.yaw_deg - 90.0).abs() < 1e-9, "{:?}", adapter.0);
+    assert!((adapter.0.pitch_deg - 0.0).abs() < 1e-9, "{:?}", adapter.0);
+    assert!((adapter.0.roll_deg - 90.0).abs() < 1e-9, "{:?}", adapter.0);
+    assert!(close_to(adapter.0.half, [0.1, 0.05, 0.2]));
+    // The suppressor on `rail_left` (at [-0.3, 0.6, 0.1], turned by nothing), its box centred
+    // on the socket: an upright box turned by the entity's yaw alone.
+    let suppressor = &boxes[2];
+    assert_eq!(
+        suppressor.1.as_deref(),
+        Some(&["rail_left".to_string()][..])
+    );
+    assert!(close_to(
+        suppressor.0.center,
+        [
+            10.0 + turn(90.0, [-0.3, 0.6, 0.1])[0],
+            0.6,
+            20.0 + turn(90.0, [-0.3, 0.6, 0.1])[2]
+        ]
+    ));
+    assert!(close_to(suppressor.0.half, [0.02, 0.02, 0.15]));
+    assert!((suppressor.0.yaw_deg - 90.0).abs() < 1e-9);
+    assert_eq!(
+        (suppressor.0.pitch_deg, suppressor.0.roll_deg),
+        (0.0, 0.0),
+        "a socket that turns by nothing leaves the box upright, to the bit"
+    );
+    // The plain visitors see the same boxes, without the paths.
+    let mut plain = 0;
+    world.model_boxes(&rifle, &mut |_| plain += 1);
+    assert_eq!(plain, 3);
+    let mut with_materials = 0;
+    world.model_boxes_with_materials(&rifle, &mut |_, material| {
+        assert!(material.is_none());
+        with_materials += 1;
+    });
+    assert_eq!(with_materials, 3);
+    // The collider in the entity's own frame: unturned, where the socket puts it.
+    let model = rifle.model().unwrap();
+    let below = collider_below(
+        &rifle,
+        model,
+        world.all_model_sockets(),
+        &["rail_left".to_string()],
+    )
+    .unwrap();
+    assert!(close_to(below.center, [-0.3, 0.6, 0.1]));
+    assert!(close_to(below.half, [0.02, 0.02, 0.15]));
+    assert_eq!(below.rotation, IDENTITY);
+    let world_box = collider(
+        &rifle,
+        model,
+        world.all_model_sockets(),
+        &["rail_left".to_string()],
+    )
+    .unwrap();
+    assert!(close_to(
+        world_box.center,
+        [
+            10.0 + turn(90.0, [-0.3, 0.6, 0.1])[0],
+            0.6,
+            20.0 + turn(90.0, [-0.3, 0.6, 0.1])[2]
+        ]
+    ));
+    // The angles a box is turned by, read from a turn: no turn is upright to the bit (the
+    // reading's rounding of a hundredth of a billionth of a degree is no tilt), and a roll of
+    // 90 degrees is read as that.
+    let upright = collider_orientation(IDENTITY);
+    assert_eq!(
+        (upright.yaw_deg, upright.pitch_deg, upright.roll_deg),
+        (0.0, 0.0, 0.0)
+    );
+    assert!(BOX_ANGLE_NOISE_DEG > 0.0 && BOX_ANGLE_NOISE_DEG < 1e-6);
+    let rolled = collider_orientation(ROLL_Z);
+    assert!(
+        (rolled.roll_deg - 90.0).abs() < 1e-9 && rolled.pitch_deg == 0.0,
+        "{rolled:?}"
+    );
+    // No collider, no box; a mass alone is no box.
+    assert!(
+        collider(
+            &rifle,
+            model,
+            world.all_model_sockets(),
+            &["nope".to_string()]
+        )
+        .is_none()
+    );
+    let mut bare = model.clone();
+    bare.attachments[1].collider = None;
+    assert!(
+        collider(
+            &rifle,
+            &bare,
+            world.all_model_sockets(),
+            &["rail_left".to_string()]
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn a_collider_follows_the_scales_of_its_chain_and_the_root_s_own_collider_is_kept_apart() {
+    let mut world = World::new("w", 1);
+    let (rifle, _) = colliding(&mut world);
+    let model = rifle.model().unwrap();
+    // The adapter is scaled by nothing but the entity here; give the entity a scale of 2 on x
+    // and 3 on y and z, and the adapter a scale of 2: its box's half extents are its size's
+    // half times the model's scale (1), the attachment's own and the entity's, along the
+    // entity's axis each of the box's axes lies on: the socket's roll of 90 degrees puts the
+    // box's x along the entity's up (scale 3), its y along the entity's x (scale 2) and its
+    // z along the entity's z (scale 3).
+    let mut scaled = rifle.clone();
+    scaled.scale = crate::Scale {
+        x: 2.0,
+        y: 3.0,
+        z: 3.0,
+    };
+    let mut model = model.clone();
+    model.attachments[0].scale = 2.0;
+    let below = collider_below(
+        &scaled,
+        &model,
+        world.all_model_sockets(),
+        &["rail_top".to_string()],
+    )
+    .unwrap();
+    assert!(close_to(
+        below.half,
+        [0.1 * 2.0 * 3.0, 0.05 * 2.0 * 2.0, 0.2 * 2.0 * 3.0]
+    ));
+    // A socket nobody measured gives no place: no box.
+    let mut unmeasured = world.clone();
+    unmeasured.set_model_sockets(BTreeMap::new());
+    let mut boxes = 0;
+    unmeasured.model_boxes(&rifle, &mut |_| boxes += 1);
+    assert_eq!(boxes, 1, "only the model's own box");
+    // The root's own collider `none`: the union is what the attachments declare.
+    let mut none = rifle.clone();
+    let mut model = model.clone();
+    model.collider = crate::ModelCollider::None;
+    none.set_component(Component::Model(model.clone()));
+    let mut paths = Vec::new();
+    let given = world.model_boxes_described(&none, &mut |_, _, path| {
+        paths.push(path.map(|p| p.to_vec()))
+    });
+    assert_eq!(given, 2);
+    assert_eq!(
+        paths,
+        vec![
+            Some(vec!["rail_top".to_string()]),
+            Some(vec!["rail_left".to_string()])
+        ]
+    );
+}
+
+#[test]
+fn a_collider_and_a_mass_are_written_only_when_set_and_checked_by_name() {
+    // The file: the offset only when it is not the socket, the collider and the mass only
+    // when declared.
+    let text = r#"{"type":"model","asset":"models/base.glb","scale":1.0,"solid":false,"collider":"box","attachments":[{"socket":"muzzle","asset":"models/suppressor.glb","collider":{"size":[0.04,0.04,0.3]},"mass_kg":0.6},{"socket":"rail_top","asset":"models/adapter.glb","collider":{"size":[0.2,0.1,0.4],"offset":[0.0,0.05,0.1]}}]}"#;
+    let read: Component = serde_json::from_str(text).unwrap();
+    assert_eq!(serde_json::to_string(&read).unwrap(), text);
+    let Component::Model(model) = read else {
+        panic!()
+    };
+    assert_eq!(model.carried_mass_kg(), 0.6);
+    // The same, built.
+    let built = Model {
+        attachments: vec![
+            Attachment::with_body(
+                "muzzle",
+                "models/suppressor.glb",
+                AttachmentCollider::of([0.04, 0.04, 0.3]),
+                0.6,
+            ),
+            Attachment {
+                collider: Some(AttachmentCollider::at([0.2, 0.1, 0.4], [0.0, 0.05, 0.1])),
+                ..Attachment::new("rail_top", "models/adapter.glb")
+            },
+        ],
+        ..Model::of("models/base.glb")
+    };
+    assert_eq!(built, model);
+    // The weights of a tree: depth first, every `mass_kg`.
+    let mut tree = chain();
+    tree.attachments[0].mass_kg = Some(0.3);
+    tree.attachments[0].attachments[0].mass_kg = Some(0.1);
+    assert_eq!(tree.carried_mass_kg(), 0.4);
+    assert_eq!(Model::of("models/base.glb").carried_mass_kg(), 0.0);
+    // What is broken names the field.
+    let mut w = World::new("w", 1);
+    let model = |attachments: Vec<Attachment>| Model {
+        attachments,
+        ..Model::of("models/base.glb")
+    };
+    let cases: Vec<(Model, &str)> = vec![
+        (
+            model(vec![Attachment::with_body(
+                "muzzle",
+                "models/suppressor.glb",
+                AttachmentCollider::of([0.0, 0.04, 0.3]),
+                0.6,
+            )]),
+            "model.attachments[0].collider.size[0]",
+        ),
+        (
+            model(vec![Attachment::with_body(
+                "muzzle",
+                "models/suppressor.glb",
+                AttachmentCollider::at([0.04, 0.04, 0.3], [0.0, 2.0e6, 0.0]),
+                0.6,
+            )]),
+            "model.attachments[0].collider.offset[1]",
+        ),
+        (
+            model(vec![Attachment::with_body(
+                "muzzle",
+                "models/suppressor.glb",
+                AttachmentCollider::of([0.04, 0.04, 0.3]),
+                0.0,
+            )]),
+            "model.attachments[0].mass_kg",
+        ),
+        (
+            model(vec![Attachment::new("rail_top", "models/adapter.glb")]).tap(|m| {
+                m.attachments[0].attachments.push(Attachment::with_body(
+                    "top",
+                    "models/optic.glb",
+                    AttachmentCollider::of([0.1, 0.1, 0.1]),
+                    -1.0,
+                ))
+            }),
+            "model.attachments[0].attachments[0].mass_kg",
+        ),
+    ];
+    for (model, field) in cases {
+        let e = w
+            .add_entity(EntityDraft {
+                name: "Rifle".into(),
+                components: vec![Component::Model(model)],
+                ..EntityDraft::default()
+            })
+            .unwrap_err();
+        assert!(e.to_string().contains(field), "{e}");
+    }
+    // A collider's unknown key is refused by the file's reader.
+    assert!(
+        serde_json::from_str::<Component>(
+            r#"{"type":"model","asset":"models/a.glb","attachments":[{"socket":"a","asset":"models/b.glb","collider":{"size":[1,1,1],"kind":"sphere"}}]}"#
+        )
+        .is_err()
+    );
+}
+
+/// For a test's one step on a value.
+trait Tap: Sized {
+    fn tap(self, f: impl FnOnce(&mut Self)) -> Self {
+        let mut this = self;
+        f(&mut this);
+        this
+    }
+}
+impl<T> Tap for T {}
