@@ -856,6 +856,15 @@ pub(crate) fn impact<'f, 'c>(
     best
 }
 
+/// Where an event a round's way caused happened, when it says: where a round went through,
+/// bounced off or broke a plate.
+fn point_of(kind: &EventKind) -> Option<[f64; 3]> {
+    match kind {
+        EventKind::Penetrate { point, .. } | EventKind::Ricochet { point, .. } => Some(*point),
+        _ => None,
+    }
+}
+
 /// Whether `a` lies nearer to `from` than `b` does: on a substep's way, it came first.
 fn nearer(a: [f64; 3], b: [f64; 3], from: [f64; 3]) -> bool {
     let d = |p: [f64; 3]| {
@@ -963,6 +972,32 @@ pub(crate) fn fly(
         // that far.
         let splash = waters.crossing(p.position, next.position, heights);
         let before = events.len();
+        let (origin, speed_mps) = (
+            p.position,
+            next.velocity.iter().map(|c| c * c).sum::<f64>().sqrt(),
+        );
+        let (round, shooter) = (p.id, p.shooter);
+        // Says the splash, when the way met a surface, before the first event of this substep
+        // that lies beyond where it did (a round that went on through something under water).
+        let say_splash = |events: &mut Vec<EventKind>| {
+            if let Some((area, point)) = splash {
+                let at = events[before..]
+                    .iter()
+                    .position(|e| point_of(&e.kind).is_some_and(|q| !nearer(point, q, origin)))
+                    .unwrap_or(events.len() - before)
+                    + before;
+                events.insert(
+                    at,
+                    EventKind::Splash {
+                        projectile: Some(round),
+                        who: shooter,
+                        target: area,
+                        point,
+                        speed_mps,
+                    },
+                );
+            }
+        };
         let Some(mut struck) = penetrate::segment(
             &Field {
                 world,
@@ -995,26 +1030,18 @@ pub(crate) fn fly(
                     &mut events,
                 );
             }
+            // It flies on: the surface it met is said, and it goes on through the water.
+            say_splash(&mut events);
             p.age_s += SUBSTEP_S;
             if p.age_s >= p.max_flight_s || gone(heights, p.position) {
                 return (events, false);
             }
             continue;
         };
-        if let Some((area, point)) = splash
-            && nearer(point, struck.point, p.position)
-        {
-            let speed_mps = next.velocity.iter().map(|c| c * c).sum::<f64>().sqrt();
-            events.insert(
-                before,
-                EventKind::Splash {
-                    projectile: Some(p.id),
-                    who: p.shooter,
-                    target: area,
-                    point,
-                    speed_mps,
-                },
-            );
+        // It stopped in this substep: the surface is said only when the round came to it
+        // first, and then before all that happened further on.
+        if splash.is_some_and(|(_, point)| nearer(point, struck.point, origin)) {
+            say_splash(&mut events);
         }
         // What the bodies it went through lost comes first: it happened before this hit.
         for wound in wounds.drain(..) {
