@@ -829,12 +829,8 @@ mod tests {
 
     /// The GPU binaries over [`TARGET_S`], each with why it stays one binary: they are the floor
     /// of the gate, and nothing shorter can be promised while they are.
-    const OVER_TARGET: &[(&str, &str)] = &[(
-        "skinned_clips",
-        "its one test advances the renderer's clock by rendering, a picture a frame: 366 \
-             at 320x240 and four stills, to reach half a breath and a cycle and a half of the \
-             crawl",
-    )];
+    /// None since 2026-12-07, when `skinned_clips` stopped drawing a picture a frame.
+    const OVER_TARGET: &[(&str, &str)] = &[];
 
     /// No picture binary weighs more than [`TARGET_S`] on its own, but those said why: split a
     /// heavier file by subject (`skinned`, `pose_gear` and `first_person_arms` were, on
