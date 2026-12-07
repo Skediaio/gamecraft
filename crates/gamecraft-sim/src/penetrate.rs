@@ -220,6 +220,9 @@ pub(crate) fn upset(p: &mut Projectile) {
 pub(crate) struct Struck {
     /// The entity hit, `None` for the terrain.
     pub(crate) target: Option<EntityId>,
+    /// The attachment of the entity whose collider was hit, by its path; `None` when the
+    /// surface was not an attachment's.
+    pub(crate) attachment: Option<Vec<String>>,
     /// Where, world metres.
     pub(crate) point: [f64; 3],
     /// The surface's outward normal there.
@@ -306,6 +309,7 @@ pub(crate) fn segment<'c>(
         let name = strike.material;
         let struck = |depth_m: Option<f64>| Struck {
             target: strike.found.entity,
+            attachment: strike.found.attachment.clone(),
             point,
             normal: hit.normal,
             speed_mps: speed,

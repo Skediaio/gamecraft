@@ -17,6 +17,7 @@
 use crate::common;
 
 use common::{add_character, add_shape, flat_world, noise_world, pos, walk};
+use gamecraft_math::Portable as _;
 use gamecraft_sim::{DT, GRAVITY_MPS2, Sim, collisions_pass_over};
 use gamecraft_world::{
     Body, Collision, Component, EntityDraft, EntityId, Layers, Model, ModelBounds, Scale, Shape,
@@ -1627,4 +1628,206 @@ fn a_solid_left_out_for_want_of_room_is_tried_again_at_every_take_over() {
     listed.step(30);
     whole.step(30);
     agree(&listed, &whole, "30 ticks after");
+}
+
+// ---- What a body carries: the colliders of its model's attachments ----
+
+/// A car 1 x 1 x 1 m (its base the origin, its collider the asset's bounding box) with a
+/// `body` of `mass_kg` that grips (friction 1.0), and on its roof a rack: a 0.8 x 0.2 x 0.8 m
+/// box from the roof up (its middle 1.1 m up), that weighs `rack_kg` when given. Turned by
+/// the angles.
+fn with_rack(world: &mut World, mass_kg: f64, rack_kg: Option<f64>, angles: [f64; 3]) -> EntityId {
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.02, 0.0],
+            rotation_y_deg: angles[0],
+            pitch_deg: angles[1],
+            roll_deg: angles[2],
+            components: vec![
+                Component::Model(Model {
+                    asset: "models/car.glb".into(),
+                    scale: 1.0,
+                    solid: true,
+                    collider: gamecraft_world::ModelCollider::Box,
+                    visible: true,
+                    lod_distances_m: None,
+                    draw_distance_m: None,
+                    attachments: vec![gamecraft_world::Attachment {
+                        mass_kg: rack_kg,
+                        collider: Some(gamecraft_world::AttachmentCollider::at(
+                            [0.8, 0.2, 0.8],
+                            [0.0, 0.1, 0.0],
+                        )),
+                        ..gamecraft_world::Attachment::new("rack", "models/rack.glb")
+                    }],
+                    wears: Vec::new(),
+                    emissive: None,
+                }),
+                Component::Body(Body {
+                    mass_kg: Some(mass_kg),
+                    friction: Some(1.0),
+                    ..Body::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.set_model_bounds(BTreeMap::from([(
+        "models/car.glb".to_string(),
+        ModelBounds {
+            min: [-0.5, 0.0, -0.5],
+            max: [0.5, 1.0, 0.5],
+        },
+    )]));
+    world.set_model_sockets(BTreeMap::from([(
+        "models/car.glb".to_string(),
+        BTreeMap::from([(
+            "rack".to_string(),
+            gamecraft_world::Socket {
+                position: [0.0, 1.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                hides: Vec::new(),
+                joint: None,
+                local: Default::default(),
+                covers: Vec::new(),
+            },
+        )]),
+    )]));
+    id
+}
+
+/// A ground that rises to the north at `slope_deg`, over 256 m.
+fn rising(slope_deg: f64) -> World {
+    let half = 128.0 * slope_deg.to_radians().ptan();
+    let mut world = flat_world(0.0);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 256.0,
+        cell_m: 4.0,
+        source: TerrainSource::Grid {
+            cols: 3,
+            rows: 2,
+            heights: gamecraft_world::GridHeights::from(vec![
+                half, half, half, -half, -half, -half,
+            ]),
+        },
+        ..Default::default()
+    });
+    world
+}
+
+/// The car on level ground, at rest: its body in the simulation.
+fn resting(rack_kg: Option<f64>) -> (Sim, EntityId) {
+    let mut world = flat_world(0.0);
+    let car = with_rack(&mut world, 100.0, rack_kg, [0.0; 3]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(240);
+    (sim, car)
+}
+
+#[test]
+fn a_body_weighs_what_its_attachments_declare_and_its_centre_of_mass_is_where_that_lies() {
+    // 100 kg about its middle, 0.5 m up, without the rack's weight.
+    let (sim, car) = resting(None);
+    let bare = sim.rigid_body(car).unwrap();
+    assert!((bare.mass_kg - 100.0).abs() < 1e-9, "{bare:?}");
+    assert!(
+        (bare.centre_of_mass[1] - bare.position[1] - 0.5).abs() < 1e-6,
+        "{bare:?}"
+    );
+    // With 200 kg on the roof, its middle 1.1 m up: 300 kg, the centre of mass at (100 x 0.5 +
+    // 200 x 1.1) / 300 = 0.9 m, as computed.
+    let (sim, car) = resting(Some(200.0));
+    let loaded = sim.rigid_body(car).unwrap();
+    assert_eq!(loaded.mass_kg, 300.0, "{loaded:?}");
+    let expected = (100.0 * 0.5 + 200.0 * 1.1) / 300.0;
+    assert!(
+        (loaded.centre_of_mass[1] - loaded.position[1] - expected).abs() < 1e-6,
+        "{loaded:?} {expected}"
+    );
+    // The collider is the body's too: a ray from above meets the rack's top at 1.2 m, naming
+    // the mount.
+    let hit = sim
+        .raycast_moving(
+            [0.0, 5.0, 0.0],
+            [0.0, -1.0, 0.0],
+            10.0,
+            gamecraft_sim::Groups::EVERYWHERE,
+        )
+        .unwrap();
+    assert_eq!(hit.met, gamecraft_sim::Met::Body(car));
+    assert!((hit.point[1] - 1.2).abs() < 1e-4, "{hit:?}");
+    assert_eq!(hit.attachment.as_deref(), Some(&["rack".to_string()][..]));
+    // Taken off while the world runs: the body weighs 100 kg about its middle again, and the
+    // ray meets the roof.
+    let mut sim = sim;
+    let mut next = sim.world().clone();
+    next.entity_mut(car)
+        .unwrap()
+        .model_mut()
+        .unwrap()
+        .attachments
+        .clear();
+    sim.replace_world(next).unwrap();
+    sim.step(120);
+    let again = sim.rigid_body(car).unwrap();
+    assert_eq!(again.mass_kg, 100.0, "{again:?}");
+    assert!(
+        (again.centre_of_mass[1] - again.position[1] - 0.5).abs() < 1e-6,
+        "{again:?}"
+    );
+    let hit = sim
+        .raycast_moving(
+            [0.0, 5.0, 0.0],
+            [0.0, -1.0, 0.0],
+            10.0,
+            gamecraft_sim::Groups::EVERYWHERE,
+        )
+        .unwrap();
+    assert_eq!(hit.attachment, None);
+    assert!((hit.point[1] - 1.0).abs() < 1e-4, "{hit:?}");
+}
+
+#[test]
+fn a_car_with_a_heavy_rack_tips_on_a_slope_where_the_bare_one_stands() {
+    // The tilt test: a box tips on a slope steeper than the angle from its bottom edge up to
+    // its centre of mass. The bare car's is atan(0.5 / 0.5) = 45 degrees; with 200 kg on the
+    // roof atan(0.5 / 0.9) = 29 degrees. On a slope of 35 degrees the bare one stands,
+    // the loaded one falls onto its back. The ground grips enough for neither to slide
+    // (tan 35 = 0.70 against a friction of 0.75).
+    let slope: f64 = 35.0;
+    assert!(45.0_f64.to_radians().ptan() > slope.to_radians().ptan());
+    let loaded_tip = (0.5_f64 / 0.9).patan().to_degrees();
+    assert!(loaded_tip < slope - 5.0, "{loaded_tip}");
+    let run = |rack_kg: Option<f64>| {
+        let mut world = rising(slope);
+        let car = with_rack(&mut world, 100.0, rack_kg, [0.0, slope, 0.0]);
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(400);
+        sim.world().entity(car).unwrap().clone()
+    };
+    let bare = run(None);
+    assert!(
+        close(bare.pitch_deg, slope, 3.0) && bare.roll_deg.abs() < 3.0,
+        "the bare car stands on the slope: {} {} {}",
+        bare.rotation_y_deg,
+        bare.pitch_deg,
+        bare.roll_deg
+    );
+    assert!(
+        bare.position[0].abs() < 0.3 && bare.position[2].abs() < 8.0,
+        "{bare:?}"
+    );
+    let loaded = run(Some(200.0));
+    assert!(
+        loaded.pitch_deg < 0.0,
+        "the loaded car fell back: {} {} {}",
+        loaded.rotation_y_deg,
+        loaded.pitch_deg,
+        loaded.roll_deg
+    );
+    // A state hash follows the difference: the same world with another rack is another world.
+    let a = resting(None).0.state_hash();
+    let b = resting(Some(200.0)).0.state_hash();
+    assert_ne!(a, b);
 }

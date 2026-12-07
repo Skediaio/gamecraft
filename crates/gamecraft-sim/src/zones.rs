@@ -1109,6 +1109,7 @@ pub(crate) fn meet(
                         }
                         Met::Stops(Struck {
                             target: Some(id),
+                            attachment: None,
                             point,
                             normal,
                             speed_mps: speed,
@@ -1344,6 +1345,7 @@ pub(crate) fn meet(
                         wound.hit(zone, energy, depth, p.tissue_depth_m);
                         Met::Stops(Struck {
                             target: Some(id),
+                            attachment: None,
                             point,
                             normal,
                             speed_mps: speed,

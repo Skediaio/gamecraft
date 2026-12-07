@@ -219,3 +219,209 @@ fn the_distances_of_a_model_s_levels_are_no_part_of_the_state_hash() {
     assert_ne!(plain_text, lod_text, "the two worlds differ in their files");
     assert_eq!(plain, lod, "but not in what the simulation hashes");
 }
+
+// ---- An attachment's collider is its root's ----
+
+/// A rifle 1 m long lying along its z (the muzzle forward, -Z), 0.06 m wide and 0.1 m high,
+/// its base at the origin.
+const RIFLE: ModelBounds = ModelBounds {
+    min: [-0.03, 0.0, -0.5],
+    max: [0.03, 0.1, 0.5],
+};
+
+/// The rifle's one socket: its muzzle, the middle of the front face.
+fn rifle_sockets() -> BTreeMap<String, BTreeMap<String, gamecraft_world::Socket>> {
+    BTreeMap::from([(
+        "models/rifle.glb".to_string(),
+        BTreeMap::from([(
+            "muzzle".to_string(),
+            gamecraft_world::Socket {
+                position: [0.0, 0.05, -0.5],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                hides: Vec::new(),
+                joint: None,
+                local: Default::default(),
+                covers: Vec::new(),
+            },
+        )]),
+    )])
+}
+
+/// The rifle with a bayonet on its muzzle: a blade 0.4 m long forward of the muzzle and 0.02 m
+/// thick, centred 0.2 m in front of the muzzle, that collides when `collider`. The rifle
+/// stands with its base at `at`.
+fn with_bayonet(world: &mut World, at: [f64; 3], own: ModelCollider, collider: bool) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "Rifle".into(),
+            position: at,
+            components: vec![Component::Model(Model {
+                asset: "models/rifle.glb".into(),
+                scale: 1.0,
+                solid: true,
+                collider: own,
+                visible: true,
+                lod_distances_m: None,
+                draw_distance_m: None,
+                attachments: vec![gamecraft_world::Attachment {
+                    collider: collider.then(|| {
+                        gamecraft_world::AttachmentCollider::at([0.02, 0.02, 0.4], [0.0, 0.0, -0.2])
+                    }),
+                    ..gamecraft_world::Attachment::new("muzzle", "models/bayonet.glb")
+                }],
+                wears: Vec::new(),
+                emissive: None,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.set_model_bounds(BTreeMap::from([("models/rifle.glb".to_string(), RIFLE)]));
+    world.set_model_sockets(rifle_sockets());
+    world.entities().next().unwrap().id
+}
+
+/// A character walking south from 4 m north of the rifle at chest height: where it stops.
+fn walked_into_rifle(own: ModelCollider, collider: bool) -> [f64; 3] {
+    let mut world = flat_world(0.0);
+    with_bayonet(&mut world, [0.0, 1.0, 0.0], own, collider);
+    let id = add_character(&mut world, [0.0, 0.0, -4.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_input(id, walk(180.0)).unwrap();
+    sim.step(400);
+    pos(&sim, id)
+}
+
+#[test]
+fn a_character_stops_at_a_bayonet_s_tip_and_not_at_the_rifle_s_box() {
+    let radius = Character::default().radius_m;
+    // The rifle's own box alone: its muzzle at z = -0.5 stops the character a radius in
+    // front of it.
+    let plain = walked_into_rifle(ModelCollider::Box, false);
+    assert!((plain[2] - (-0.5 - radius)).abs() < 1e-4, "{plain:?}");
+    // With the bayonet's collider the tip is at z = -0.9: the character stops 0.4 m sooner.
+    let tipped = walked_into_rifle(ModelCollider::Box, true);
+    assert!((tipped[2] - (-0.9 - radius)).abs() < 1e-4, "{tipped:?}");
+    assert!(plain[2] - tipped[2] > 0.39, "{plain:?} {tipped:?}");
+    // The root's collision is the union: a rifle whose own collider is `none` is walked
+    // through, and stops the character at the blade all the same.
+    let union = walked_into_rifle(ModelCollider::None, true);
+    assert!((union[2] - tipped[2]).abs() < 1e-6, "{union:?} {tipped:?}");
+}
+
+#[test]
+fn a_shot_at_the_suppressor_hits_it_and_names_it() {
+    // The rifle lies across the way (turned 90 degrees, its muzzle towards -X) with its
+    // base at [0.7, 1.44, -3]: its own box is x 0.2 to 1.2, a suppressor on the muzzle
+    // (0.04 m thick, 0.3 m long, centred 0.2 m in front of it) is x -0.15 to 0.15.
+    let mut world = World::new("range", 11);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 2048.0,
+        cell_m: 8.0,
+        source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let rifle = with_bayonet(&mut world, [0.7, 1.44, -3.0], ModelCollider::Box, true);
+    world.entity_mut(rifle).unwrap().rotation_y_deg = 90.0;
+    // The suppressor's box is 1.48 to 1.50 m up and x -0.2 to 0.2, the rifle's own 1.44 to
+    // 1.54 and x 0.2 to 1.2. A ray from in front of the muzzle along the shot's way, at 1.49,
+    // meets the suppressor before the rifle, and names it by its path.
+    let strike = ray::strike_in(
+        &world,
+        None,
+        None,
+        [-5.0, 1.49, -3.0],
+        [1.0, 0.0, 0.0],
+        100.0,
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(strike.found.entity, Some(rifle));
+    assert_eq!(
+        strike.found.attachment.as_deref(),
+        Some(&["muzzle".to_string()][..])
+    );
+    assert!(
+        (strike.found.hit.distance_m - 4.8).abs() < TOL,
+        "{strike:?}"
+    );
+    // Its far side, and nothing of the rifle before its own box at 5.2 m.
+    let exit = strike.exit.unwrap();
+    assert!((exit.distance_m - 5.2).abs() < TOL, "{strike:?}");
+    for (found, want) in strike.found.hit.normal.into_iter().zip([-1.0, 0.0, 0.0]) {
+        assert!((found - want).abs() < TOL, "{strike:?}");
+    }
+    // A ray above the suppressor, through the rifle's own box, names no attachment.
+    let own = ray::cast(
+        &world,
+        None,
+        [-5.0, 1.52, -3.0],
+        [1.0, 0.0, 0.0],
+        100.0,
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(own.entity, Some(rifle));
+    assert_eq!(own.attachment, None);
+    assert!((own.hit.distance_m - 5.2).abs() < TOL, "{own:?}");
+
+    // A round fired along that way: its hit event names the suppressor too.
+    world.set_ammo_catalog(vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "ball", "name": "a ball round", "calibre": "standard",
+            "muzzle_velocity_mps": 800.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0
+        }))
+        .unwrap(),
+    ]);
+    let gun = world
+        .add_entity(EntityDraft {
+            name: "gun".into(),
+            position: [-5.0, 0.0, -3.0],
+            components: vec![Component::Launcher(gamecraft_world::Launcher {
+                muzzle_velocity_mps: 800.0,
+                mass_kg: 0.01,
+                ballistic_coefficient: 200.0,
+                dispersion_mrad: 0.0,
+                rate_s: 0.1,
+                magazine: 5,
+                reload_s: 1.0,
+                muzzle_height_m: 1.49,
+                max_flight_s: 60.0,
+                loadout: Some(vec![gamecraft_world::AmmoRun {
+                    ammo: "ball".into(),
+                    n: 1,
+                }]),
+                ..gamecraft_world::Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    // East, the way the ray went.
+    sim.fire(gun, Some(-90.0), Some(0.0)).unwrap().unwrap();
+    sim.step(60);
+    let hits: Vec<gamecraft_sim::EventKind> = sim
+        .take_events()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            gamecraft_sim::EventKind::Hit { .. } => Some(e.kind.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let gamecraft_sim::EventKind::Hit {
+        target,
+        attachment,
+        point,
+        ..
+    } = &hits[0]
+    else {
+        panic!("{hits:?}")
+    };
+    assert_eq!(*target, Some(rifle));
+    assert_eq!(attachment.as_deref(), Some(&["muzzle".to_string()][..]));
+    assert!(
+        (point[0] + 0.2).abs() < 1e-3 && (point[2] + 3.0).abs() < 0.05,
+        "{hits:?}"
+    );
+}

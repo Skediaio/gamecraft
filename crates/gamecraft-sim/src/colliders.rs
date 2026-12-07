@@ -4,13 +4,16 @@
 //! A `shape` component is a cuboid, a cylinder or a ball, sized by `size * scale` and turned
 //! by the entity's yaw, pitch and roll; a round shape is as wide along z as along x, as the
 //! solids the characters meet are. A `model` is its asset's bounding box, scaled the same
-//! way. A solid shape or model without a `body` component is a fixed collider; an entity with
-//! a `body` is a dynamic body: its shape's, or without a shape its model's box. A prism is
-//! met as the triangles of its surface are ([`Fixed::Prism`]), a fixed collider only.
+//! way, and the collider of each of its attachments that declares one, where the attachment
+//! lands ([`World::model_boxes`]): the root's collision is the union of its own and its
+//! attachments'. A solid shape or model without a `body` component is a fixed collider; an
+//! entity with a `body` is a dynamic body: its shape's, or without a shape its model's box,
+//! with the attachments' colliders mounted on it ([`Mounted`]), their mass its mass. A prism
+//! is met as the triangles of its surface are ([`Fixed::Prism`]), a fixed collider only.
 
 use crate::SimError;
-use crate::physics::{Material, Pose, Shape};
-use gamecraft_world::{Entity, ModelCollider, ShapeCollider, World};
+use crate::physics::{Material, Mounted, Pose, Shape};
+use gamecraft_world::{Attachment, Entity, ShapeCollider, World};
 
 /// Coulomb friction of a fixed collider (a solid shape, a solid model's boxes): the physics
 /// library's own default, as the ground of the physics spike.
@@ -28,6 +31,10 @@ pub(crate) struct BodySpec {
     pub mass_kg: f64,
     /// How its surface grips and bounces.
     pub material: Material,
+    /// The colliders of the model's attachments that declare one, in the body's frame, in the
+    /// order the file lists the attachments: mounted on the body. Nothing for a `shape`, and
+    /// for a model without such an attachment.
+    pub mounted: Vec<Mounted>,
 }
 
 /// What a solid entity is as fixed colliders.
@@ -42,8 +49,15 @@ pub(crate) enum Fixed {
         at: [f64; 3],
     },
     /// Its model's boxes (its asset's bounding box, or each part of its own geometry with the
-    /// `mesh` collider), each where its pose puts it on the world axes.
-    Boxes(Vec<(Pose, [f64; 3])>),
+    /// `mesh` collider), each where its pose puts it on the world axes, and after them the
+    /// collider of each of its attachments that declares one ([`Mounted`]): `own` is how
+    /// many of `boxes` are the model's own.
+    Boxes {
+        /// The boxes: the model's own first, then the mounted ones.
+        boxes: Vec<(Pose, [f64; 3])>,
+        /// How many of `boxes` are the model's own.
+        own: usize,
+    },
     /// A prism: the triangles of its surface in the entity's own frame, standing on the base
     /// of its `pose`. The library meets them as a fixed triangle mesh: what a wall, a roof
     /// and a floor are to a ray, a projectile and a body, as a box's faces are.
@@ -93,6 +107,25 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
         }
     };
     let mass_kg = body.mass_kg(shape.volume_m3());
+    let mut mounted = Vec::new();
+    if let Some(model) = entity.model() {
+        gamecraft_world::visit_colliders_below(
+            entity,
+            model,
+            world.all_model_sockets(),
+            &mut |path, b| {
+                let q = gamecraft_math::DQuat::from_array(b.rotation);
+                mounted.push(Mounted {
+                    pose: Pose {
+                        position: b.center,
+                        rotation: [q.x, q.y, q.z, q.w],
+                    },
+                    half: b.half,
+                    mass_kg: attachment_mass(&model.attachments, path).unwrap_or(0.0),
+                });
+            },
+        );
+    }
     Ok(BodySpec {
         pose: pose_of(entity),
         shape,
@@ -102,7 +135,21 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
             friction: body.friction_or_default(),
             restitution: body.restitution_or_default(),
         },
+        mounted,
     })
+}
+
+/// What the attachment at `path` below `mounts` declares it weighs
+/// ([`Attachment::mass_kg`]); `None` for one that declares no mass (its collider only
+/// collides) and for a path that names no attachment.
+fn attachment_mass(mounts: &[Attachment], path: &[&str]) -> Option<f64> {
+    let (first, rest) = path.split_first()?;
+    let found = mounts.iter().find(|a| a.socket == *first)?;
+    if rest.is_empty() {
+        found.mass_kg
+    } else {
+        attachment_mass(&found.attachments, rest)
+    }
 }
 
 /// The radius of the smallest ball round the centre of a collider's shape that holds the
@@ -150,11 +197,14 @@ pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
         }
     }
     let model = entity.model()?;
-    if !model.solid || model.collider == ModelCollider::None {
+    if !model.solid {
         return None;
     }
+    // Its own boxes (none when its collider is `none`) and those of its attachments, the
+    // model's own counted so a query can say which it met.
     let mut boxes = Vec::new();
-    world.model_boxes(entity, &mut |b| {
+    let mut own = 0;
+    world.model_boxes_described(entity, &mut |b, _, attachment| {
         let q = b.orientation().quaternion();
         boxes.push((
             Pose {
@@ -163,8 +213,11 @@ pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
             },
             b.half,
         ));
+        if attachment.is_none() {
+            own += 1;
+        }
     });
-    (!boxes.is_empty()).then_some(Fixed::Boxes(boxes))
+    (!boxes.is_empty()).then_some(Fixed::Boxes { boxes, own })
 }
 
 /// The collider of an entity's `shape` component with the centre of that shape in the

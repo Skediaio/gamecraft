@@ -143,6 +143,11 @@ pub enum EventKind {
         shooter: EntityId,
         /// The entity hit (`$target`); `None` for the terrain.
         target: Option<EntityId>,
+        /// The attachment of the entity whose collider was hit, by its path (its socket
+        /// names, from the entity's model down: `["rail_top", "top"]`); left out when the
+        /// hit was not on an attachment's collider.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attachment: Option<Vec<String>>,
         /// Where, world metres.
         point: [f64; 3],
         /// The surface's outward normal there.

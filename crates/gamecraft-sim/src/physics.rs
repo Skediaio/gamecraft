@@ -254,6 +254,26 @@ pub struct Dynamic {
     pub velocity: Velocity,
 }
 
+/// A collider mounted on a body besides its own ([`Physics::add_dynamic_mounted`],
+/// [`Physics::add_fixed_cuboids_mounted`]): what an attachment of the entity's model declares
+/// ([`gamecraft_world::AttachmentCollider`]), in the entity's frame. It collides as the body
+/// does, and on a dynamic body what it weighs is the body's: the library adds the mass
+/// properties of every collider to those of the body, so the body's mass and its centre of
+/// mass are those of the whole, and a body with a heavy rack on top tips as that rack makes
+/// it. A query that meets one says which it met ([`Strike::mounted`]): counted from 0 as
+/// they were given.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mounted {
+    /// Where the box's centre is and how it is turned: in the body's frame, a unit quaternion
+    /// `(x, y, z, w)`.
+    pub pose: Pose,
+    /// Half the box's extents along its own axes, metres.
+    pub half: [f64; 3],
+    /// How much it weighs, kilograms: from 0 (a box that only collides) to the most a body
+    /// weighs. A fixed collider's weighs nothing.
+    pub mass_kg: f64,
+}
+
 /// The surface of a collider: how it grips and how it bounces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
@@ -395,6 +415,40 @@ impl Probe {
 /// A collider as the queries test it: its shape and the place it stands at.
 type Part<'a> = (&'a dyn LibraryShape, LibraryPose);
 
+/// Most colliders a body carries besides its own ([`Physics::add_dynamic_mounted`]): what a
+/// [`Strike`] counts them by fits.
+const MAX_MOUNTED: usize = 64;
+
+/// The error of the mounted collider `n` of a body, saying which: counted from 0, as the
+/// body was given them.
+fn mounted_box(n: usize, e: SimError) -> SimError {
+    match e {
+        SimError::BadInput(sentence) => {
+            SimError::BadInput(format!("mounted collider {n}: {sentence}"))
+        }
+        other => other,
+    }
+}
+
+/// The mass of a collider mounted on a body: a finite number of kilograms, 0 (it only
+/// collides) up to the most a body weighs.
+fn check_mounted_mass(id: EntityId, mass_kg: f64) -> Result<f64, SimError> {
+    if !mass_kg.is_finite() {
+        return Err(not_finite(
+            id,
+            "mass",
+            mass_kg,
+            "the mounted collider's mass in kilograms",
+        ));
+    }
+    if !(0.0..=BODY_MASS_MAX_KG).contains(&mass_kg) {
+        return Err(SimError::BadInput(format!(
+            "the mass of a collider mounted on entity {id} is {mass_kg} kg, and such a collider has from 0 to {BODY_MASS_MAX_KG} kg; give its mass in kilograms within that range"
+        )));
+    }
+    Ok(mass_kg)
+}
+
 /// A solid entity's colliders as the document gives them, for a query in a world the physics
 /// holds no collider for (nothing moves in it yet): what [`Physics::add_fixed`] and
 /// [`Physics::add_fixed_cuboids`] would have inserted, to the bit.
@@ -407,8 +461,14 @@ pub(crate) enum Standing {
         /// Where it stands.
         at: LibraryPose,
     },
-    /// Cuboids, each with the place it stands at.
-    Boxes(Vec<(SharedShape, LibraryPose)>),
+    /// Cuboids, each with the place it stands at; the first `own` are the entity's own and
+    /// the rest those mounted on it ([`Mounted`]).
+    Boxes {
+        /// The shapes and where they stand.
+        boxes: Vec<(SharedShape, LibraryPose)>,
+        /// How many of them are the entity's own.
+        own: usize,
+    },
 }
 
 impl Standing {
@@ -432,9 +492,9 @@ impl Standing {
 
     /// The cuboids of a model's collider, each with its centre at its `pose` and its half
     /// extents.
-    pub(crate) fn boxes(boxes: &[(Pose, [f64; 3])]) -> Standing {
-        Standing::Boxes(
-            boxes
+    pub(crate) fn boxes(boxes: &[(Pose, [f64; 3])], own: usize) -> Standing {
+        Standing::Boxes {
+            boxes: boxes
                 .iter()
                 .map(|(pose, half)| {
                     (
@@ -443,14 +503,25 @@ impl Standing {
                     )
                 })
                 .collect(),
-        )
+            own: own.min(boxes.len()),
+        }
     }
 
-    /// The shapes with the places they stand at.
-    fn parts(&self) -> Vec<Part<'_>> {
+    /// The shapes with the places they stand at, each with the number of the mounted
+    /// collider it is ([`Strike::mounted`]), `None` for the entity's own.
+    fn parts(&self) -> Vec<(Part<'_>, Option<u16>)> {
         match self {
-            Standing::One { shape, at } => vec![(&**shape, *at)],
-            Standing::Boxes(boxes) => boxes.iter().map(|(shape, at)| (&**shape, *at)).collect(),
+            Standing::One { shape, at } => vec![((&**shape, *at), None)],
+            Standing::Boxes { boxes, own } => boxes
+                .iter()
+                .enumerate()
+                .map(|(n, (shape, at))| {
+                    (
+                        (&**shape, *at),
+                        (n >= *own).then_some(u16::try_from(n - *own).unwrap_or(u16::MAX)),
+                    )
+                })
+                .collect(),
         }
     }
 }
@@ -489,6 +560,11 @@ pub struct Strike {
     /// The time of impact is 0: the ray or the shape started inside the collider, or on its
     /// surface. The normal then points where its surface is nearest.
     pub inside: bool,
+    /// The collider met was one mounted on the entity besides its own ([`Mounted`]): which
+    /// one, counted from 0 as they were given, which is the order of the attachments of the
+    /// entity's model that declare a collider ([`crate::Sim::attachment_path`] names it).
+    /// `None` for the entity's own collider.
+    pub mounted: Option<u16>,
 }
 
 /// Two colliders that touch after a step, as the solver saw them.
@@ -1707,6 +1783,10 @@ pub struct Physics {
     world: PhysicsWorld,
     /// Every body, fixed and dynamic, by the entity it belongs to: id order when read.
     bodies: BTreeMap<EntityId, RigidBodyHandle>,
+    /// How many of each body's colliders are the entity's own: those after them are the
+    /// colliders mounted on it, in the order they were given, and a [`Strike`] counts them
+    /// from there ([`Strike::mounted`]).
+    own_colliders: BTreeMap<EntityId, usize>,
     /// Kinematic body, capsule and its dimensions by character id.
     characters: BTreeMap<EntityId, CharacterCollider>,
     /// Every ground, a fixed triangle mesh that is nobody's collider, by entity.
@@ -1760,6 +1840,7 @@ impl fmt::Debug for Physics {
         f.debug_struct("Physics")
             .field("bodies", &self.bodies.len())
             .field("dynamic", &self.dynamic)
+            .field("mounted", &self.mounted_count())
             .field("grounds", &self.grounds.len())
             .field("terrain", &self.terrain.is_some())
             .field("joints", &self.joints.len())
@@ -1832,6 +1913,7 @@ impl Clone for Physics {
         Self {
             world,
             bodies: self.bodies.clone(),
+            own_colliders: self.own_colliders.clone(),
             characters: self.characters.clone(),
             grounds: self.grounds.clone(),
             terrain: self.terrain,
@@ -1859,6 +1941,7 @@ impl Physics {
         Self {
             world,
             bodies: BTreeMap::new(),
+            own_colliders: BTreeMap::new(),
             characters: BTreeMap::new(),
             grounds: BTreeMap::new(),
             terrain: None,
@@ -1903,7 +1986,7 @@ impl Physics {
         material: Material,
     ) -> Result<(), SimError> {
         shape.check(id)?;
-        self.add_shape(id, pose, shape, at, None, material)
+        self.add_shape(id, pose, shape, at, None, false, material)
     }
 
     /// Fixed cuboids for entity `id`, one per box, each where its pose puts it on the world
@@ -1915,7 +1998,28 @@ impl Physics {
         boxes: &[(Pose, [f64; 3])],
         material: Material,
     ) -> Result<(), SimError> {
+        let own = boxes.len();
+        self.add_fixed_cuboids_mounted(id, boxes, own, material)
+    }
+
+    /// [`Physics::add_fixed_cuboids`] where the first `own` boxes are the entity's own and
+    /// the rest the colliders mounted on it ([`Mounted`]): a query that meets one of those
+    /// says which ([`Strike::mounted`], counted from 0).
+    pub fn add_fixed_cuboids_mounted(
+        &mut self,
+        id: EntityId,
+        boxes: &[(Pose, [f64; 3])],
+        own: usize,
+        material: Material,
+    ) -> Result<(), SimError> {
         self.check_new(id)?;
+        if own > boxes.len() {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has {} collider boxes and {own} of its own; the entity's own \
+                 boxes cannot be more than all of them",
+                boxes.len()
+            )));
+        }
         if boxes.is_empty() {
             return Err(SimError::BadInput(format!(
                 "entity {id} has no collider boxes; a fixed collider needs at least one"
@@ -1941,6 +2045,7 @@ impl Physics {
             self.world.insert_collider(collider, Some(handle));
         }
         self.bodies.insert(id, handle);
+        self.own_colliders.insert(id, own);
         Ok(())
     }
 
@@ -2078,15 +2183,105 @@ impl Physics {
         dynamic: Dynamic,
         material: Material,
     ) -> Result<(), SimError> {
+        self.add_dynamic_mounted(id, pose, shape, at, dynamic, material, &[])
+    }
+
+    /// The mass of a body and all it carries, kilograms: [`Physics::add_dynamic_mounted`].
+    pub(crate) fn carried(mass_kg: f64, mounted: &[Mounted]) -> f64 {
+        mounted.iter().fold(mass_kg, |total, m| total + m.mass_kg)
+    }
+
+    /// How many colliders are mounted on a body besides its own.
+    fn mounted_count(&self) -> usize {
+        self.bodies
+            .iter()
+            .filter_map(|(id, handle)| {
+                let colliders = self.world.bodies.get(*handle)?.colliders().len();
+                let own = self.own_colliders.get(id).copied().unwrap_or(colliders);
+                colliders.checked_sub(own)
+            })
+            .sum()
+    }
+
+    /// [`Physics::add_dynamic`] with colliders `mounted` on the body besides its own: one box
+    /// each, where its `pose` puts it in the body's frame, colliding as the body does. The
+    /// body weighs `dynamic.mass_kg` and what the boxes weigh: the library adds the mass
+    /// properties of every collider to the body's, so its centre of mass is that of the whole
+    /// and it tips, rolls and is pushed as what it carries makes it. A box that weighs 0 only
+    /// collides. The body is heavy for a character to push ([`CHARACTER_PUSH_MASS_KG`]) when
+    /// the whole of it is. Nothing is inserted until every box checked out.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_dynamic_mounted(
+        &mut self,
+        id: EntityId,
+        pose: Pose,
+        shape: Shape,
+        at: [f64; 3],
+        dynamic: Dynamic,
+        material: Material,
+        mounted: &[Mounted],
+    ) -> Result<(), SimError> {
         shape.check(id)?;
+        if mounted.len() > MAX_MOUNTED {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has {} colliders mounted on its body, and a body carries at most \
+                 {MAX_MOUNTED}; give the entity a model with fewer attachments that declare a \
+                 collider",
+                mounted.len()
+            )));
+        }
+        let material = check_material(id, material)?;
+        let mut boxes = Vec::with_capacity(mounted.len());
+        for (n, m) in mounted.iter().enumerate() {
+            let half = check_half_extents(id, m.half).map_err(|e| mounted_box(n, e))?;
+            let pose = check_pose(id, m.pose).map_err(|e| mounted_box(n, e))?;
+            let mass_kg = check_mounted_mass(id, m.mass_kg).map_err(|e| mounted_box(n, e))?;
+            boxes.push((pose, half, mass_kg));
+        }
+        let heavy = Self::carried(dynamic.mass_kg, mounted) > CHARACTER_PUSH_MASS_KG;
         self.add_shape(
             id,
             pose,
             shape,
             at,
             Some((dynamic.mass_kg, dynamic.velocity)),
+            heavy,
             material,
-        )
+        )?;
+        let Some(&handle) = self.bodies.get(&id) else {
+            return Err(SimError::NoBody(id));
+        };
+        self.own_colliders.insert(id, 1);
+        for ((pose, half, mass_kg), _) in boxes.into_iter().zip(mounted) {
+            let [hx, hy, hz] = half;
+            // What it meets: every layer, on the upper copy when the whole body is too heavy
+            // for a character to push ([`HIGH`]); [`Physics::set_groups`] gives it its own.
+            let everywhere = Groups {
+                on: LOW,
+                with: u32::MAX,
+            };
+            let mut collider = ColliderBuilder::cuboid(hx, hy, hz)
+                .translation(vector(pose.position))
+                .friction(material.friction)
+                .restitution(material.restitution)
+                .mass(mass_kg)
+                .collision_groups(everywhere.interaction(heavy))
+                .build();
+            collider.set_rotation(rotation(pose.rotation));
+            self.world.insert_collider(collider, Some(handle));
+        }
+        Ok(())
+    }
+
+    /// What the body of entity `id` weighs with all it carries, kilograms, and where its
+    /// centre of mass is, metres on the world axes: the library's own, after the last step
+    /// (a body at rest, exactly where it stands).
+    pub fn mass_properties(&self, id: EntityId) -> Result<(f64, [f64; 3]), SimError> {
+        let body = self.body(id)?;
+        let mass = body.mass();
+        let centre = body.center_of_mass();
+        let centre = [centre.x, centre.y, centre.z];
+        Ok((mass, centre))
     }
 
     /// A ground for entity `id`: a fixed triangle mesh that is nobody's collider. `vertices`
@@ -2222,6 +2417,7 @@ impl Physics {
             self.world.remove_body(handle);
             self.joints
                 .retain(|_, joint| self.world.impulse_joints.contains(*joint));
+            self.own_colliders.remove(&id);
             // A vehicle is the body: it goes with it, and how far its wheels have compressed
             // waits for the vehicle the next take-over makes on the body's successor.
             if let Some(vehicle) = self.vehicles.remove(&id) {
@@ -3109,7 +3305,13 @@ impl Physics {
             return None;
         };
         let colliders: Vec<ColliderHandle> = body.colliders().to_vec();
-        self.ray_parts(&self.parts(&colliders, groups), &ray, unit, origin, max_m)
+        self.ray_parts(
+            &self.body_parts(id, &colliders, groups),
+            &ray,
+            unit,
+            origin,
+            max_m,
+        )
     }
 
     /// [`Physics::ray_against`] for the capsule of character `id`.
@@ -3124,7 +3326,7 @@ impl Physics {
         let (ray, unit) = ray_of(origin, direction, max_m)?;
         let capsule = self.characters.get(&id)?;
         self.ray_parts(
-            &self.parts(std::slice::from_ref(&capsule.collider), groups),
+            &self.plain_parts(self.parts(std::slice::from_ref(&capsule.collider), groups)),
             &ray,
             unit,
             origin,
@@ -3159,17 +3361,52 @@ impl Physics {
             .collect()
     }
 
+    /// [`Physics::parts`] for the colliders of entity `id`, each with the number of the
+    /// mounted collider it is ([`Strike::mounted`]), `None` for the entity's own: the ones
+    /// the body holds after its own, in their order.
+    fn body_parts(
+        &self,
+        id: EntityId,
+        colliders: &[ColliderHandle],
+        groups: Groups,
+    ) -> Vec<(Part<'_>, Option<u16>)> {
+        let own = self
+            .own_colliders
+            .get(&id)
+            .copied()
+            .unwrap_or(colliders.len());
+        colliders
+            .iter()
+            .enumerate()
+            .filter_map(|(n, handle)| {
+                let collider = self.world.colliders.get(*handle)?;
+                on_layers(groups, groups_of(collider)).then(|| {
+                    (
+                        (collider.shape(), self.standing(collider)),
+                        // Lazy: the difference is not one to take for the entity's own.
+                        (n >= own).then(|| u16::try_from(n - own).unwrap_or(u16::MAX)),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// [`Physics::parts`] for colliders nobody mounted: none of them is numbered.
+    fn plain_parts<'a>(&self, parts: Vec<Part<'a>>) -> Vec<(Part<'a>, Option<u16>)> {
+        parts.into_iter().map(|part| (part, None)).collect()
+    }
+
     /// The first strike of `ray` among `parts`, in their order: the nearest.
     fn ray_parts(
         &self,
-        parts: &[Part<'_>],
+        parts: &[(Part<'_>, Option<u16>)],
         ray: &Ray,
         unit: [f64; 3],
         origin: [f64; 3],
         max_m: f64,
     ) -> Option<Strike> {
         let mut best: Option<Strike> = None;
-        for (shape, at) in parts {
+        for ((shape, at), mounted) in parts {
             let Some(hit) = shape.cast_ray_and_get_normal(at, ray, max_m, true) else {
                 continue;
             };
@@ -3191,6 +3428,7 @@ impl Physics {
                 point,
                 normal,
                 inside,
+                mounted: *mounted,
             };
             if best.is_none_or(|before| strike.at < before.at) {
                 best = Some(strike);
@@ -3215,7 +3453,12 @@ impl Physics {
         let (from, travel) = sweep_of(probe, pose, to)?;
         let body = self.body(id)?;
         let colliders: Vec<ColliderHandle> = body.colliders().to_vec();
-        self.sweep_parts(&self.parts(&colliders, groups), probe, &from, travel)
+        self.sweep_parts(
+            &self.body_parts(id, &colliders, groups),
+            probe,
+            &from,
+            travel,
+        )
     }
 
     /// [`Physics::sweep_against`] against the terrain.
@@ -3231,7 +3474,7 @@ impl Physics {
             return Ok(None);
         };
         self.sweep_parts(
-            &self.parts(std::slice::from_ref(&terrain), groups),
+            &self.plain_parts(self.parts(std::slice::from_ref(&terrain), groups)),
             probe,
             &from,
             travel,
@@ -3262,7 +3505,7 @@ impl Physics {
         let (from, travel) = sweep_of(probe, pose, to)?;
         let capsule = self.characters.get(&id).ok_or(SimError::NoBody(id))?;
         self.sweep_parts(
-            &self.parts(std::slice::from_ref(&capsule.collider), groups),
+            &self.plain_parts(self.parts(std::slice::from_ref(&capsule.collider), groups)),
             probe,
             &from,
             travel,
@@ -3272,16 +3515,17 @@ impl Physics {
     /// The first strike of the sweep among `parts`, in their order; at a tie the first.
     fn sweep_parts(
         &self,
-        parts: &[Part<'_>],
+        parts: &[(Part<'_>, Option<u16>)],
         probe: &Probe,
         from: &LibraryPose,
         travel: Vector,
     ) -> Result<Option<Strike>, SimError> {
         let mut best: Option<Strike> = None;
-        for (shape, at) in parts {
-            let Some(strike) = sweep_shape(probe, from, travel, *shape, at)? else {
+        for ((shape, at), mounted) in parts {
+            let Some(mut strike) = sweep_shape(probe, from, travel, *shape, at)? else {
                 continue;
             };
+            strike.mounted = *mounted;
             if best.is_none_or(|before| strike.at < before.at) {
                 best = Some(strike);
             }
@@ -3301,7 +3545,7 @@ impl Physics {
     ) -> Result<bool, SimError> {
         let body = self.body(id)?;
         let colliders: Vec<ColliderHandle> = body.colliders().to_vec();
-        self.overlaps_parts(&self.parts(&colliders, groups), probe, pose)
+        self.overlaps_parts(&self.body_parts(id, &colliders, groups), probe, pose)
     }
 
     /// [`Physics::overlaps`] against the terrain; `None` without a terrain.
@@ -3315,7 +3559,7 @@ impl Physics {
             return Ok(None);
         };
         self.overlaps_parts(
-            &self.parts(std::slice::from_ref(&terrain), groups),
+            &self.plain_parts(self.parts(std::slice::from_ref(&terrain), groups)),
             probe,
             pose,
         )
@@ -3344,7 +3588,7 @@ impl Physics {
             return Ok(None);
         };
         self.overlaps_parts(
-            &self.parts(std::slice::from_ref(&capsule.collider), groups),
+            &self.plain_parts(self.parts(std::slice::from_ref(&capsule.collider), groups)),
             probe,
             pose,
         )
@@ -3354,14 +3598,14 @@ impl Physics {
     /// Whether the probe overlaps any of `parts`.
     fn overlaps_parts(
         &self,
-        parts: &[Part<'_>],
+        parts: &[(Part<'_>, Option<u16>)],
         probe: &Probe,
         pose: Pose,
     ) -> Result<bool, SimError> {
         probe.check()?;
         let pose = check_probe_pose(pose)?;
         let shape = probe.shape();
-        for (other, at) in parts {
+        for ((other, at), _) in parts {
             if overlapping(&library_pose(pose), &*shape, at, *other)? {
                 return Ok(true);
             }
@@ -4154,6 +4398,7 @@ impl Physics {
     /// Checks everything about a new body, then inserts `collider` at `at` on a body for
     /// `id` at `pose`: a fixed one, or with `dynamic` a dynamic one of that mass, starting
     /// with that velocity. Nothing is inserted until everything checked out.
+    #[allow(clippy::too_many_arguments)]
     fn add_shape(
         &mut self,
         id: EntityId,
@@ -4161,6 +4406,7 @@ impl Physics {
         shape: Shape,
         at: [f64; 3],
         dynamic: Option<(f64, Velocity)>,
+        heavy: bool,
         material: Material,
     ) -> Result<(), SimError> {
         self.check_new(id)?;
@@ -4199,7 +4445,7 @@ impl Physics {
                 };
                 collider = collider
                     .density(density)
-                    .collision_groups(everywhere.interaction(mass_kg > CHARACTER_PUSH_MASS_KG));
+                    .collision_groups(everywhere.interaction(heavy));
                 dynamic_body(pose, velocity)
             }
         };
@@ -4289,6 +4535,7 @@ pub fn ray_character(
             unit_length([hit.normal.x, hit.normal.y, hit.normal.z])
         },
         inside,
+        mounted: None,
     })
 }
 
@@ -4357,6 +4604,7 @@ fn sweep_shape(
             point: [centre.x, centre.y, centre.z],
             normal: [-way[0], -way[1], -way[2]],
             inside: true,
+            mounted: None,
         }));
     }
     let options = ShapeCastOptions {
@@ -4396,6 +4644,7 @@ fn sweep_shape(
         point,
         normal: unit_length(normal),
         inside: false,
+        mounted: None,
     }))
 }
 

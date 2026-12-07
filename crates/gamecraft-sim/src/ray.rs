@@ -782,19 +782,42 @@ fn nobody(_: EntityId) -> bool {
 }
 
 /// What a [`cast`] hit.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     /// Where along the ray, and the surface's normal.
     pub hit: RayHit,
     /// The entity whose shape was hit, `None` for the terrain.
     pub entity: Option<EntityId>,
+    /// The attachment whose collider was hit, when it was one of the entity's
+    /// ([`World::model_boxes`]): its path, the socket names from the entity's model down, as
+    /// `hit.attachment` names it. `None` for the terrain and for the entity's own shape,
+    /// plant and model boxes.
+    pub attachment: Option<Vec<String>>,
+}
+
+impl Found {
+    /// [`Found`] for a hit on the entity's own surfaces: no attachment.
+    pub(crate) fn of(hit: RayHit, entity: Option<EntityId>) -> Found {
+        Found {
+            hit,
+            entity,
+            attachment: None,
+        }
+    }
+
+    /// The path `attachment` names this hit's attachment by (`hit.attachment`): kept when
+    /// the ray met an attachment's collider, as a copy of what the model lists.
+    pub(crate) fn on_attachment(mut self, attachment: Option<&[&str]>) -> Found {
+        self.attachment = attachment.map(|path| path.iter().map(|s| s.to_string()).collect());
+        self
+    }
 }
 
 /// What a ray met, as a projectile needs to know it: the hit ([`Found`]), where the ray leaves
 /// the solid it entered ([`Cut::exit`]; `None` for the terrain, a road's surface and a
 /// character's capsule, which have no far side to go through), and the name of the material the
 /// surface is made of, as the surface names it (`None` when it names none).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Strike<'w> {
     /// Where along the ray, the surface's normal, and whose surface.
     pub found: Found,
@@ -839,13 +862,13 @@ fn cast_among<'w>(
         let [x, _, z] = along(origin, dir, t);
         let normal = field.normal_at(x, z).unwrap_or([0.0, 1.0, 0.0]);
         best = Some(Strike {
-            found: Found {
-                hit: RayHit {
+            found: Found::of(
+                RayHit {
                     distance_m: t,
                     normal,
                 },
-                entity: None,
-            },
+                None,
+            ),
             exit: None,
             material: ground,
         });
@@ -872,6 +895,7 @@ fn cast_among<'w>(
         let own = e.made_of().map(|m| m.material.as_str());
         let consider = |met: Option<(RayHit, Option<RayHit>)>,
                         material: Option<&'w str>,
+                        attachment: Option<&[&str]>,
                         best: &mut Option<Strike<'w>>| {
             let Some((hit, exit)) = met else { return };
             if hit.distance_m > max_m {
@@ -886,10 +910,7 @@ fn cast_among<'w>(
             });
             if nearer {
                 *best = Some(Strike {
-                    found: Found {
-                        hit,
-                        entity: Some(e.id),
-                    },
+                    found: Found::of(hit, Some(e.id)).on_attachment(attachment),
                     exit,
                     material,
                 });
@@ -899,12 +920,15 @@ fn cast_among<'w>(
         consider(
             cut(e.shape().and_then(|shape| cut_shape(origin, dir, e, shape))),
             own,
+            None,
             &mut best,
         );
-        consider(plant.map(|hit| (hit, None)), None, &mut best);
+        consider(plant.map(|hit| (hit, None)), None, None, &mut best);
         // The model's collider: its bounding box, or each part of its own geometry with what
-        // the part is made of (else what the entity is).
-        world.model_boxes_with_materials(e, &mut |b, part| {
+        // the part is made of (else what the entity is); then the collider of each of its
+        // attachments that declares one, where it lands (named by its path), made of what
+        // the entity is.
+        world.model_boxes_described(e, &mut |b, part, attachment| {
             consider(
                 cut(cut_box_oriented(
                     origin,
@@ -914,6 +938,7 @@ fn cast_among<'w>(
                     b.orientation(),
                 )),
                 part.or(own),
+                attachment,
                 &mut best,
             )
         });
@@ -921,20 +946,20 @@ fn cast_among<'w>(
     if let Some(field) = heights
         && !roads.is_empty()
         && let Some((t, id)) = raycast_roads(field, &roads, origin, dir, max_m)
-        && best.is_none_or(|b| {
+        && best.as_ref().is_none_or(|b| {
             t < b.found.hit.distance_m
                 || (t == b.found.hit.distance_m && b.found.entity.is_some_and(|other| id < other))
         })
     {
         let [x, _, z] = along(origin, dir, t);
         best = Some(Strike {
-            found: Found {
-                hit: RayHit {
+            found: Found::of(
+                RayHit {
                     distance_m: t,
                     normal: field.normal_at(x, z).unwrap_or([0.0, 1.0, 0.0]),
                 },
-                entity: Some(id),
-            },
+                Some(id),
+            ),
             exit: None,
             material: ground,
         });
@@ -1109,7 +1134,7 @@ pub fn cast_counted_with_plants(
 pub const LINE_OF_SIGHT_END_TOLERANCE_M: f64 = 0.001;
 
 /// The answer of [`line_of_sight`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sight {
     /// Distance from `from` to `to`, metres.
     pub distance_m: f64,
