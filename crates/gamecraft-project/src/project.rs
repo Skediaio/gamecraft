@@ -3,6 +3,7 @@
 
 use crate::assets::{License, PackAsset, check_assets, check_font_uses, font_only_error};
 use crate::cells::{Cell, cell_path, check_cell_size};
+use crate::effects::EffectCatalog;
 use crate::fields::{PROJECT_KEYS, WORLD_FORMAT, WORLD_KEYS, diff, world_fields};
 use crate::layer::{Entry, Layer, LayerEntity, LayerFiles};
 use crate::manifest::{Manifest, dependency_order};
@@ -63,6 +64,8 @@ pub struct PackInfo {
     pub ammo_catalog: AmmoCatalog,
     /// The pack's kinds of road marking (`markings.json`).
     pub marking_catalog: crate::marking::MarkingCatalog,
+    /// The pack's effect presets (`effects.json`), in the order of its file.
+    pub effect_presets: EffectCatalog,
     /// The pack's HUD profiles, parsed ([`crate::hud`]).
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
@@ -185,6 +188,8 @@ pub struct Project {
     assets: BTreeMap<String, ProjectAsset>,
     /// The sounds of the packs, layered, and where each of their files is read from.
     sounds: SoundCatalog,
+    /// The effect presets of the packs, layered by id ([`crate::effects::layer`]).
+    presets: Vec<gamecraft_world::EffectPreset>,
     /// The side of the cells the root pack's layers are saved in; `None`: one file per layer.
     cell_size: Option<f64>,
     /// The cells it was loaded with, when only some were: such a project is not saved.
@@ -221,6 +226,9 @@ pub struct PacksLayered {
     /// The sounds of the packs, layered by id, and the pack each of their files is read from
     /// ([`SoundCatalog`]).
     pub sounds: SoundCatalog,
+    /// The effect presets of the packs' `effects.json` files, layered by id
+    /// ([`crate::effects::of_packs`]).
+    pub presets: Vec<gamecraft_world::EffectPreset>,
 }
 
 /// The assets of the project whose root pack is `root`, without loading any world
@@ -274,6 +282,7 @@ pub fn pack_layer(
     Ok(PacksLayered {
         assets,
         sounds: SoundCatalog::layer(&sounds, &paths)?,
+        presets: crate::effects::of_packs(packs, &order)?,
     })
 }
 
@@ -440,6 +449,19 @@ impl Project {
             .map(|p| p.assets.iter().map(|a| a.path.clone()).collect())
             .collect();
         let sounds = SoundCatalog::layer(&sounds_of, &sound_files)?;
+        // The effect presets, layered by id: each over what its `preset` names as it stands
+        // in load order (`docs/design/effects.md`).
+        let preset_files: Vec<(String, String, EffectCatalog)> = parsed
+            .iter()
+            .map(|p| {
+                (
+                    p.manifest.id.clone(),
+                    p.file(crate::effects::EFFECTS_FILE),
+                    p.presets.clone(),
+                )
+            })
+            .collect();
+        let presets = crate::effects::layer(&preset_files)?;
         let mut project = Project {
             root: root.to_string(),
             world: chosen.clone(),
@@ -450,6 +472,7 @@ impl Project {
                     location: p.location.clone(),
                     ammo_catalog: p.ammo.clone(),
                     marking_catalog: p.markings.clone(),
+                    effect_presets: p.presets.clone(),
                     hud: p.hud.clone(),
                     inventory_ui: p.inventory_ui.clone(),
                     locale: p.locale.clone(),
@@ -475,6 +498,7 @@ impl Project {
                     .map(|p| (p.manifest.id.as_str(), p.location.as_str(), p.assets.iter())),
             ),
             sounds,
+            presets,
         };
         check_map_images(parsed.iter().map(|p| &p.manifest), &project.assets)?;
         let hud = project.hud_catalog();
@@ -571,6 +595,7 @@ impl Project {
                 location: String::new(),
                 ammo_catalog: AmmoCatalog::default(),
                 marking_catalog: crate::marking::MarkingCatalog::default(),
+                effect_presets: EffectCatalog::default(),
                 hud: Vec::new(),
                 inventory_ui: None,
                 locale: BTreeMap::new(),
@@ -589,6 +614,7 @@ impl Project {
             warnings: Vec::new(),
             assets: BTreeMap::new(),
             sounds: SoundCatalog::layer(&[], &[])?,
+            presets: Vec::new(),
             cell_size: cell_size_m,
             partial: None,
         };
@@ -627,6 +653,14 @@ impl Project {
     /// and what an export carries.
     pub fn sound_catalog(&self) -> &SoundCatalog {
         &self.sounds
+    }
+
+    /// The effect presets of every pack, layered by id: a preset of a later pack stands in
+    /// for one of an earlier pack's with the same id, or for one of the engine's own
+    /// (`docs/design/effects.md`, *A pack's own presets*). What a session is handed as the
+    /// world's ([`gamecraft_world::World::set_effect_presets`]).
+    pub fn effect_presets(&self) -> &[gamecraft_world::EffectPreset] {
+        &self.presets
     }
 
     /// The packs, in load order (the root pack last).
