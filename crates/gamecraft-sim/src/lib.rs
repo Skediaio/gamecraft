@@ -4919,6 +4919,9 @@ impl Sim {
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
             let mut pushes = Vec::new();
+            // The loose items every character passes over are no obstacle for any walk in
+            // this loop, and nothing anybody stands on: out of the solids until it stepped.
+            let loose = self.take_out_loose();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -5155,6 +5158,7 @@ impl Sim {
                     self.solids.update_body(&self.world, *body);
                 }
             }
+            self.put_back_loose(&loose);
             // What the presses of the loop asked of a character's slots: the fire mode of the
             // one in the hands, then the switches, in id order of the characters.
             for id in modes {
@@ -6875,8 +6879,27 @@ impl Sim {
         merged
     }
 
+    /// Takes the loose items every character passes over out of the solids, for the whole
+    /// pass over the characters that follows: no obstacle for anybody's walk, and nothing
+    /// anybody stands on. [`Sim::put_back_loose`] makes them solids again when it is done.
+    fn take_out_loose(&mut self) -> Vec<EntityId> {
+        let passed = loose_passed_over(&self.world, &self.rigids, &self.solids);
+        for body in &passed {
+            self.solids.remove_body(*body);
+        }
+        passed
+    }
+
+    /// Makes the loose items [`Sim::take_out_loose`] took out solids again.
+    fn put_back_loose(&mut self, passed: &[EntityId]) {
+        for body in passed {
+            self.solids.update_body(&self.world, *body);
+        }
+    }
+
     /// Place the kinematic capsules and record the supports before the bodies move.
     fn place_character_colliders(&mut self) -> BTreeMap<EntityId, (EntityId, [f64; 3])> {
+        let loose = self.take_out_loose();
         let world = &self.world;
         // A seated character has no capsule of its own: it neither collides with its
         // vehicle nor stands on anything ([`seats`] docs).
@@ -6931,6 +6954,7 @@ impl Sim {
                 self.solids.update_body(&self.world, *body);
             }
         }
+        self.put_back_loose(&loose);
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
         riders
     }
@@ -6938,6 +6962,7 @@ impl Sim {
     /// Carry grounded characters by their support's translation, then make room for a
     /// solid that moved into anyone's movement footprint during the rigid-body step.
     fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
+        let loose = self.take_out_loose();
         let tests = Cell::new(0);
         for (&id, body) in &mut self.bodies {
             if body.seated.is_some() {
@@ -6992,6 +7017,7 @@ impl Sim {
                 self.solids.update_body(&self.world, *body);
             }
         }
+        self.put_back_loose(&loose);
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
     }
 
@@ -9234,10 +9260,14 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
     }
 }
 
-/// The bodies a character's walk takes no notice of, by the collision layers
-/// ([`collisions_pass_over`]): the rigid bodies it passes over. They are no obstacles for
-/// its circle: it neither stops at them nor pushes them, and the physics gives its capsule
-/// no pair with them either. Only bodies that are among the solids; in id order.
+/// The bodies a character's walk takes no notice of by the collision layers
+/// ([`collisions_pass_over`]): the rigid bodies the layers keep from it. They are no
+/// obstacles for its circle: it neither stops at them nor pushes them, and the physics gives
+/// its capsule no pair with them either. Only bodies that are among the solids; in id order.
+/// The loose items every character passes over are not among them: those are taken out of
+/// the solids once around a whole pass ([`Sim::take_out_loose`]), never once a character, or
+/// a world of many characters and many dropped items would make and unmake every item's
+/// solid for every character.
 fn walked_through(
     world: &World,
     layers: &LayerTable,
@@ -9253,8 +9283,25 @@ fn walked_through(
         .copied()
         .filter(|id| {
             solids.moving(*id).is_some()
-                && world.entity(*id).is_some()
+                && world
+                    .entity(*id)
+                    .is_some_and(|entity| !loose_item_passed_over(world, entity))
                 && collisions_pass_over(world, layers, character, *id)
+        })
+        .collect()
+}
+
+/// The loose items every character passes over, whatever the layers
+/// ([`loose_item_passed_over`]): among the solids, in id order.
+fn loose_passed_over(world: &World, rigids: &[EntityId], solids: &solid::Solids) -> Vec<EntityId> {
+    rigids
+        .iter()
+        .copied()
+        .filter(|id| {
+            solids.moving(*id).is_some()
+                && world
+                    .entity(*id)
+                    .is_some_and(|entity| loose_item_passed_over(world, entity))
         })
         .collect()
 }

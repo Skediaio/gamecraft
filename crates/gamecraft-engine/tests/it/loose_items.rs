@@ -1,7 +1,7 @@
 //! A dropped or thrown item falls, tumbles and rests as a rigid body (`docs/design/inventory.md`,
 //! *A dropped item falls*): the closed form of a fall, the rest on flat ground, on a table and
 //! on two slopes, the ballistic distance of a throw, a pick up out of the air, the weight a
-//! character passes a loose item under, the work of 200 loose items and the refusals of a
+//! character passes a loose item under, the work of 200 dropped items and the refusals of a
 //! throw. The ids are neutral (`Marine`, `Mag`, `Crate`).
 
 #![allow(
@@ -39,8 +39,6 @@ const FLAT_DEG: f64 = 2.0;
 /// The volume of the items' cubes, litres.
 const MAG_L: f64 = 0.25;
 const GRENADE_L: f64 = 0.4;
-const CRATE_L: f64 = 40.0;
-const BOX_L: f64 = 8.0;
 
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
     s.run(command, &params)
@@ -113,8 +111,7 @@ fn side(volume_l: f64) -> f64 {
 }
 
 /// The world, not playing yet: flat ground, the `Marine` at the origin facing north with a
-/// slot for one item in its hands and a pouch, and item prefabs: a magazine, a grenade, a
-/// crate of 20 kg and a box of 5 kg.
+/// slot for one item in its hands and a pouch, and two item prefabs: a magazine and a grenade.
 fn world() -> Session {
     let mut w = World::new("Loose items", 3);
     w.terrain = Some(Terrain {
@@ -129,13 +126,6 @@ fn world() -> Session {
             {"type": "item", "mass_kg": 0.5, "volume_l": MAG_L}]}),
         json!({"id": "grenade", "name": "Grenade", "components": [
             {"type": "item", "mass_kg": 0.4, "volume_l": GRENADE_L}]}),
-        json!({"id": "crate", "name": "Crate", "components": [
-            {"type": "item", "mass_kg": 20.0, "volume_l": CRATE_L}]}),
-        json!({"id": "box", "name": "Box", "components": [
-            {"type": "item", "mass_kg": 5.0, "volume_l": BOX_L}]}),
-        // A box that is a body from the start, as a document may make one.
-        json!({"id": "loose_box", "name": "Loose Box", "components": [
-            {"type": "item", "mass_kg": 5.0, "volume_l": BOX_L}, {"type": "body"}]}),
     ] {
         run(&mut s, "prefab.add", prefab);
     }
@@ -673,84 +663,96 @@ fn a_character_passes_a_light_item_over_and_meets_a_heavy_one() {
 }
 
 #[test]
-fn two_hundred_loose_items_are_counted_within_the_budget() {
-    // 200 boxes that are bodies fall from 1.5 m, a fifth of the pile the physics' budget names
-    // (`docs/design/physics.md`, *The budget*: the gate is the count, not the clock), beside
-    // eight items the Marine really drops.
+fn two_hundred_dropped_items_are_counted_within_the_budget() {
+    // Two hundred characters each drop a magazine, all let go on one tick (a character lands
+    // its transfers one after another, so one character cannot let go of eight at once):
+    // 200 loose items fall from the hands together, a fifth of the pile the physics' budget
+    // names (`docs/design/physics.md`, *The budget*: the gate is the count, not the clock).
+    let droppers = 200_u32;
+    let slots = json!([
+        {"name": "hands", "access_s": 0.2},
+        {"name": "pouch", "access_s": 0.2, "max_count": 1}]);
     let mut s = world();
-    let mut boxes = Vec::with_capacity(200);
-    for i in 0..200 {
-        let at = [(i % 20) as f64 * 0.6 - 6.0, 6.0 + (i / 20) as f64 * 0.6];
-        let id = run(
+    for n in 0..droppers {
+        let name = format!("Dropper {n}");
+        let at = [(n % 20) as f64 * 3.0 - 28.5, (n / 20) as f64 * 3.0 - 13.5];
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": name, "at": at, "components": [
+                {"type": "character"},
+                {"type": "container", "slots": slots}]}),
+        );
+        run(
             &mut s,
             "inventory.spawn",
-            json!({"prefab": "loose_box", "at": at}),
-        )["id"]
-            .clone();
-        run(
-            &mut s,
-            "entity.set",
-            json!({"id": id, "position": [at[0], 1.5, at[1]]}),
+            json!({"prefab": "mag", "into": {"container": name, "slot": "pouch"}}),
         );
-        boxes.push(id);
-    }
-    for _ in 0..8 {
-        spawn(&mut s, "mag");
     }
     run(&mut s, "sim.start", json!({}));
-    // Falling: every box awake, nothing touching.
-    step(&mut s, 2);
-    let work = run(&mut s, "sim.state", json!({}))["work"]["physics"].clone();
-    assert_eq!(work["awake_bodies"].as_u64().unwrap(), 200, "{work}");
-    assert_eq!(work["contact_pairs"].as_u64().unwrap(), 0, "{work}");
-    // Eight real drops, queued, then released one after the other.
-    let held = run(&mut s, "inventory.get", json!({"entity": "Marine"}));
-    let mags: Vec<Value> = held["slots"][1]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item["id"].clone())
-        .collect();
-    assert_eq!(mags.len(), 8);
-    for mag in &mags {
-        run(
-            &mut s,
-            "inventory.drop",
-            json!({"who": "Marine", "item": mag}),
-        );
+    let mut mags = Vec::new();
+    for n in 0..droppers {
+        let name = format!("Dropper {n}");
+        let held = run(&mut s, "inventory.get", json!({"entity": name}));
+        let item = held["slots"][1]["items"][0]["id"].clone();
+        run(&mut s, "inventory.drop", json!({"who": name, "item": item}));
+        mags.push(item);
     }
-    let mut events = step(&mut s, 10 * TICKS_PER_S as u64);
-    assert_eq!(named(&events, "item_dropped").len(), 8, "{}", events.len());
-    assert_eq!(named(&events, "item_landed").len(), 8);
-    events = step(&mut s, 5 * TICKS_PER_S as u64);
+    // The hand's access time is twelve ticks: on the thirteenth every item is loose, falling
+    // and awake, and none has come down.
+    let t = std::time::Instant::now();
+    let events = step(&mut s, 13);
+    eprintln!(
+        "200 loose items released: {:.3} ms a tick over 13 ticks, 201 characters (not a gate)",
+        t.elapsed().as_secs_f64() * 1000.0 / 13.0
+    );
+    assert_eq!(
+        named(&events, "item_dropped").len() as u32,
+        droppers,
+        "{}",
+        events.len()
+    );
     assert!(named(&events, "item_landed").is_empty(), "{events:?}");
-    assert_eq!(loose(&mut s), json!([]));
-    // At rest: every box asleep, four contacts a cube at the most, nothing awake but the
-    // Marine.
     let state = run(&mut s, "sim.state", json!({}));
     let work = state["work"]["physics"].clone();
-    let awake: Vec<&Value> = state["bodies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|b| b["sleeping"] == json!(false))
-        .collect();
+    assert_eq!(work["awake_bodies"].as_u64().unwrap(), 200, "{work}");
     assert_eq!(
-        work["awake_bodies"].as_u64().unwrap(),
-        0,
-        "{work}; awake: {awake:?}"
+        loose(&mut s).as_array().unwrap().len() as u32,
+        droppers,
+        "every one is loose"
     );
-    assert!(work["sleeping_bodies"].as_u64().unwrap() >= 200, "{work}");
-    assert!(work["contact_pairs"].as_u64().unwrap() <= 4 * 208, "{work}");
+    // Falling: the tick with 200 loose items in it, looked at and not asserted.
     let t = std::time::Instant::now();
-    step(&mut s, TICKS_PER_S as u64);
+    let mut events = step(&mut s, 12);
     eprintln!(
-        "200 loose items at rest: {:.3} ms a tick (not a gate)",
+        "200 loose items falling: {:.3} ms a tick (not a gate)",
+        t.elapsed().as_secs_f64() * 1000.0 / 12.0
+    );
+    // Within ten seconds every one lies still: said with `item_landed`, out of the loose
+    // items, its body gone, and nothing awake.
+    events.extend(step(&mut s, 10 * TICKS_PER_S as u64));
+    assert_eq!(
+        named(&events, "item_landed").len() as u32,
+        droppers,
+        "{}",
+        events.len()
+    );
+    assert_eq!(loose(&mut s), json!([]));
+    for mag in &mags {
+        assert!(!has(&mut s, mag, "body"), "{mag} is still a body");
+    }
+    let state = run(&mut s, "sim.state", json!({}));
+    let work = state["work"]["physics"].clone();
+    assert_eq!(work["awake_bodies"].as_u64().unwrap(), 0, "{work}");
+    no_problems(&mut s);
+    // Once they lie still a tick costs what a world without loose items does.
+    let t = std::time::Instant::now();
+    let events = step(&mut s, TICKS_PER_S as u64);
+    eprintln!(
+        "200 dropped items at rest: {:.3} ms a tick (not a gate)",
         t.elapsed().as_secs_f64() * 1000.0 / TICKS_PER_S
     );
-    for id in &boxes {
-        assert!(position(&mut s, id)[1].abs() <= REST_M, "{id}");
-    }
+    assert!(named(&events, "item_landed").is_empty(), "{events:?}");
 }
 
 #[test]
