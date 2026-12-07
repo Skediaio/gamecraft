@@ -38,15 +38,15 @@ anyway, which is what the lift does in metres.
   changes when it crosses a step and not with every frame the camera moves.
 - **There is no cap and no distance at which a decal is left out for its lift.** A decal 2 m
   away lies a micrometre off its surface, one 50 m away 32 micrometres, one 1 500 m away
-  0.7 mm, one 20 km away a centimetre; a pixel at 1 500 m is a metre and a half in a 60-degree
-  picture of 1080 lines. `NEAR_FLOOR_M`, `LIFT_MAX_M` and `DRAW_M` are gone.
+  0.7 mm, one 20 km away a centimetre; a pixel at 1 500 m is 1.6 metres in a 60-degree picture of
+  1080 lines. `NEAR_FLOOR_M`, `LIFT_MAX_M` and `DRAW_M` are gone.
 - **How far away a decal is drawn is a screen-size rule, the one a model's level of detail ends
   by**, so the limit is named and is data, not a number of metres: the decal's diagonal must
   span `DRAW_COVERAGE` of the view's height (four of 1080 lines,
   `gamecraft_project::lod::distance_for`), and the quality's share of the level distances and
   the view's field scale it as they scale every model (`draw_distance_m`). A decal a metre
   square is drawn until 331 m, one of 10 m until 3.3 km, a bullet pock of 3 cm until 10 m, a
-  tide mark 40 m long and 0.6 m tall until 9.3 km. Chosen over a fixed range in metres: it is
+  tide mark 40 m long and 0.6 m tall until 9.35 km. Chosen over a fixed range in metres: it is
   what the culling of everything else already does, nothing is drawn that is too small to see
   (which also keeps a sub-pixel blend from dotting), and a world's quality scales it. One item
   per image, blend, tint, opacity and repeat count is drawn until the distance of its largest

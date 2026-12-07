@@ -25,8 +25,8 @@
 //!   change only when a decal crosses a step, not with every frame the camera moves.
 //!
 //! So a decal 2 m away lies a micrometre off its surface, one 50 m away 32 micrometres, one
-//! 1 500 m away 0.7 mm and one 20 km away a centimetre: a pixel at 1 500 m is a metre and a
-//! half in a 60-degree picture of 1080 lines, so nothing of it is seen at any distance, and no
+//! 1 500 m away 0.7 mm and one 20 km away a centimetre: a pixel at 1 500 m is 1.6 metres in a
+//! 60-degree picture of 1080 lines, so nothing of it is seen at any distance, and no
 //! decal is left out for its lift. How far away a decal is drawn is another rule, a screen-size
 //! one like a model's ([`draw_distance_m`]).
 
