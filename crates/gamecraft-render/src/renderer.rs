@@ -63,6 +63,8 @@ use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
 
+use crate::picture_log;
+
 /// The output format: sRGB-encoded RGBA8.
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The size of the renderer's live targets until [`WorldRenderer::resize`]. Pictures are
@@ -141,6 +143,7 @@ const HELD_LENS_BELOW_M: f32 = 10_000.0;
 /// A device without a window (native), or an error that says why there is none.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let _timer = picture_log::scope("adapter", None);
     pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
 }
 
@@ -3040,6 +3043,7 @@ impl WorldRenderer {
     /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
     /// takes a moment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        let _timer = picture_log::scope("renderer", None);
         // The scene's pipelines are made for the quality the renderer starts with. Made for
         // another one, the `set_quality` below makes this set beside it and keeps that one for
         // a change back: every pipeline twice, for as long as the renderer lives (close to
@@ -3318,6 +3322,7 @@ impl WorldRenderer {
     /// a character that only walks or turns moves its instance, cheap enough for every frame,
     /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
+        let _timer = picture_log::scope("sync", None);
         // An item in a slot has no place in the world: it is not drawn. The scene is made of
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
@@ -4769,6 +4774,7 @@ impl WorldRenderer {
         target: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("frame", Some(self.size));
         let camera = &camera_view.camera;
         camera.validate()?;
         if !time_s.is_finite() {
@@ -5290,6 +5296,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("pose", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let aspect = f64::from(request.width) / f64::from(request.height);
@@ -7384,6 +7391,7 @@ impl WorldRenderer {
     /// adapter a picture costs seconds, this costs the posing alone.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn advance(&mut self, camera: Camera, time_s: f64) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("advance", None);
         let camera = CameraView::from(camera);
         camera.validate()?;
         if !time_s.is_finite() {
@@ -7416,6 +7424,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<Picture, RenderError> {
+        let _timer = picture_log::scope("picture", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let (width, height) = (request.width, request.height);

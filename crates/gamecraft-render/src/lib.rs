@@ -113,6 +113,7 @@ pub mod model;
 pub mod obstruct;
 pub mod particles;
 pub mod parts;
+mod picture_log;
 mod plants;
 pub mod playback;
 pub mod plays;

@@ -113,6 +113,18 @@ cost 5.5 GB a test and, four at a time, the 16.3 GB that shut a hosted runner do
 on the test executable, with `LP_NUM_THREADS=4` and `MESA_SHADER_CACHE_DISABLE=true` for a
 hosted runner's four cores and empty cache.
 
+What a test binary draws is counted, not guessed: `GAMECRAFT_PICTURE_LOG=<file>` makes every
+renderer of the process write one line per picture, live frame, world sync, clock advance and
+renderer made, with its size and the time it took in microseconds (`crates/gamecraft-render/src/picture_log.rs`).
+It is off unless the variable is set. The picture tests are nearly all of the time of the gate
+(`docs/releasing.md`), so a test draws only the pictures it looks at and runs the clock with
+`WorldRenderer::advance`; before and after such a change, count:
+
+```sh
+GAMECRAFT_REQUIRE_GPU=1 GAMECRAFT_PICTURE_LOG=out/picture.log \
+  cargo test -p gamecraft-render --test <file> -- --test-threads=1
+```
+
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`
