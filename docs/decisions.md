@@ -7566,7 +7566,10 @@ mechanism (`AGENTS.md`, rule 16): a card and a launcher say numbers, no weapon i
   it is right for the shot as it flies. Solving the zero from the named round's card would be
   truer and would move the hashes of packs that give such a launcher a zero; nothing in this
   repository does, and it is left to a request.
-- **Hashes.** None moves but through the new fields. The `query-aim` and `zeroed-shot`
-  scenarios hash `query.aim`'s whole answer, which gains `muzzle_velocity_mps`: both move, on
-  both targets alike (nothing pins them).
+- **Hashes.** No state hash moves: every pinned tick of the wasmcheck scenarios stands. What
+  moves is the text of two answers, hashed whole by two pinned tests of `gamecraft-wasmcheck`
+  (re-pinned natively on 2026-12-07): `query.aim`'s answer, which gains `muzzle_velocity_mps`
+  (`zeroed-shot`, and the `query-aim` scenario), and a character's `sim.state` entry, which
+  says it while a launcher acts (`recoil-and-sway`: its "kick and sway" checkpoints). The
+  other scenarios' checkpoints are state hashes and stand.
 
