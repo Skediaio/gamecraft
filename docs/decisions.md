@@ -17,6 +17,22 @@ would (the clips, the bodies, what they hold) and draws nothing; a test draws on
 looks at. The entries above that keep twelve shards because of `skinned_clips` hold for other
 reasons now: no picture binary is over the 25-minute target.
 
+The same day the runners were measured again and the gate moved:
+
+- **The weights are that day's hosted times** (runs 47785629405 and 47790062849). Most
+  binaries took about 1.7 times their weight of 2026-12-05; a few had grown far more
+  (`gear_worn` 383 to 4965 s, `offscreen` 285 to 1977 s). With the old weights shard 3 took
+  111 minutes against 31 planned.
+- **Sixteen shards, not twelve.** The tests are some 40 000 s on a hosted runner; the shards
+  start only when `gpu-build` ends, by when the short gate jobs are done, so sixteen fit in the
+  twenty jobs a free plan runs at once.
+- **The binaries travel stripped and packed with zstd.** The plain tar was 5.8 GB: eight
+  minutes to upload and six in every shard to fetch and unpack. A failing test still names
+  its file and line without debug sections.
+- **Five binaries are over the 25-minute target** and named in the test that keeps that list
+  (`gear_worn`, `gamecraft-cli`'s `gpu`, `first_person_stills`, `skinned_poses`, `offscreen`):
+  they are the floor of the gate until each draws less.
+
 ### 2026-12-07: Linux release binaries need glibc 2.35, built on the oldest hosted image, and a failed start without a terminal is shown in a dialog
 
 A player on a current Fedora could not start a game's AppImage of v0.1.0-showcase.29: the
