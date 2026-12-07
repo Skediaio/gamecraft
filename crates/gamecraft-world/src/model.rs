@@ -15,10 +15,11 @@
 use crate::attachments::Attachment;
 use crate::component::{default_true, is_true};
 use crate::error::Ctx;
+use crate::hull::ConvexHull;
 use crate::limits::{SCALE_MAX, SCALE_MIN};
 use crate::{Entity, WorldError};
 use gamecraft_math::Orientation;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 /// Longest asset path, in bytes.
@@ -71,12 +72,10 @@ pub fn is_image_path(path: &str) -> bool {
 }
 
 /// What a model collides as.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ModelCollider {
     /// Its asset's bounding box, turned by the entity's yaw: rays hit it, and with `solid`
     /// characters are blocked by it.
-    #[default]
     Box,
     /// Its asset's own geometry, as the host measured it ([`crate::World::set_model_parts`]):
     /// one box per `*_collider` node of the file, else one per mesh, in the entity's frame. So
@@ -84,23 +83,204 @@ pub enum ModelCollider {
     /// solid model blocks with each; until the parts arrive (or when the asset has more than
     /// [`MAX_MODEL_PARTS`]) the model collides as its bounding box, as `box` does.
     Mesh,
+    /// The convex hull of a mesh of its file ([`crate::hull`]): every collision part the `mesh`
+    /// collider has (a `*_collider` node, else a mesh of the finest level that draws) as one
+    /// hull, or with `from` the one mesh (or node) of that name alone. A rock, a turned wedge
+    /// or a car body is met by its shape, not by the box around it; what is hollow in the mesh
+    /// is solid in its hull. Until the hulls arrive (or when a mesh has none: it is flat, or
+    /// its hull has too many corners) the model collides as its bounding box, and the
+    /// simulation says why. Written `"convex"`, or `{"shape": "convex", "from": "<mesh>"}`.
+    Convex {
+        /// The name of the mesh (its node's name, else its mesh's) the hull is of; `None` for
+        /// every collision part of the file.
+        from: Option<String>,
+    },
     /// Nothing: rays pass and characters walk through, solid or not.
     None,
+    /// The asset's own default, as its file says it in `asset.extras.gamecraft.collider` (the
+    /// host hands it over with [`crate::World::set_model_defaults`]); [`ModelCollider::Box`]
+    /// when the file says nothing. The default of a model: what a component written without a
+    /// `collider` takes. The file may say `box`, `mesh`, `convex` or `none`, not `auto`.
+    Auto,
+}
+
+/// `ModelCollider::Box`, as a place to point at.
+static THE_BOX: ModelCollider = ModelCollider::Box;
+
+impl Default for ModelCollider {
+    /// [`ModelCollider::Auto`]: the asset's own default, else its bounding box.
+    fn default() -> Self {
+        ModelCollider::Auto
+    }
 }
 
 impl ModelCollider {
-    /// The name as in JSON.
-    pub fn name(self) -> &'static str {
+    /// Its name in JSON, for the ones that are a string.
+    pub fn name(&self) -> &'static str {
         match self {
             ModelCollider::Box => "box",
             ModelCollider::Mesh => "mesh",
+            ModelCollider::Convex { .. } => "convex",
             ModelCollider::None => "none",
+            ModelCollider::Auto => "auto",
         }
     }
 
-    /// Whether the model collides with anything at all (rays or characters).
-    pub fn collides(self) -> bool {
-        self != ModelCollider::None
+    /// Whether the model collides with anything at all (rays or characters). `true` for
+    /// [`ModelCollider::Auto`]: what its asset says is the world's to know
+    /// ([`crate::World::model_collider`]).
+    pub fn collides(&self) -> bool {
+        !matches!(self, ModelCollider::None)
+    }
+
+    /// The mesh a `convex` collider is the hull of, when it names one.
+    pub fn convex_from(&self) -> Option<&str> {
+        match self {
+            ModelCollider::Convex { from } => from.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for ModelCollider {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ModelCollider::Box => serializer.serialize_str("box"),
+            ModelCollider::Mesh => serializer.serialize_str("mesh"),
+            ModelCollider::None => serializer.serialize_str("none"),
+            ModelCollider::Auto => serializer.serialize_str("auto"),
+            ModelCollider::Convex { from: None } => serializer.serialize_str("convex"),
+            ModelCollider::Convex { from: Some(name) } => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("shape", "convex")?;
+                map.serialize_entry("from", name)?;
+                map.end()
+            }
+        }
+    }
+}
+
+/// The name of the mesh a `convex` collider is the hull of, as the object form gives it
+/// (read through [`serde::de::MapAccess::next_value_seed`], so that a wrong type is said to
+/// be the collider's `from`).
+struct MeshName;
+
+impl<'de> serde::de::DeserializeSeed<'de> for MeshName {
+    type Value = Option<String>;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        deserializer.deserialize_option(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for MeshName {
+    type Value = Option<String>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the collider's `from`: the name of a mesh of the asset, a string"
+        )
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Option<String>, E> {
+        Ok(Some(value.to_string()))
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<Option<String>, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<String>, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+/// Reads a collider: a string, or the object form of a `convex` one.
+struct ColliderVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
+    type Value = ModelCollider;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a collider: \"box\", \"mesh\", \"convex\", \"none\" or \"auto\", or \
+             {{\"shape\": \"convex\", \"from\": \"<a mesh of the asset>\"}}"
+        )
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<ModelCollider, E> {
+        match value {
+            "box" => Ok(ModelCollider::Box),
+            "mesh" => Ok(ModelCollider::Mesh),
+            "convex" => Ok(ModelCollider::Convex { from: None }),
+            "none" => Ok(ModelCollider::None),
+            "auto" => Ok(ModelCollider::Auto),
+            other => Err(E::unknown_variant(
+                other,
+                &["box", "mesh", "convex", "none", "auto"],
+            )),
+        }
+    }
+
+    // Read field by field, so that a sentence names the collider: the error of a component
+    // says which component it is, and this says what is wrong with its collider.
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> Result<ModelCollider, A::Error> {
+        let mut shape: Option<String> = None;
+        let mut from: Option<Option<String>> = None;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "shape" => {
+                    if shape.is_some() {
+                        return Err(<A::Error as serde::de::Error>::custom(
+                            "the collider says `shape` twice",
+                        ));
+                    }
+                    shape = Some(map.next_value()?);
+                }
+                "from" => {
+                    if from.is_some() {
+                        return Err(<A::Error as serde::de::Error>::custom(
+                            "the collider says `from` twice",
+                        ));
+                    }
+                    from = Some(map.next_value_seed(MeshName)?);
+                }
+                other => {
+                    return Err(<A::Error as serde::de::Error>::custom(format!(
+                        "unknown field `{other}` in the collider, expected `shape` or `from`"
+                    )));
+                }
+            }
+        }
+        let Some(shape) = shape else {
+            return Err(<A::Error as serde::de::Error>::custom(
+                "the collider says no `shape`: expected `{\"shape\": \"convex\"}`",
+            ));
+        };
+        match shape.as_str() {
+            "convex" => Ok(ModelCollider::Convex {
+                from: from.flatten(),
+            }),
+            other => Err(<A::Error as serde::de::Error>::custom(format!(
+                "unknown shape `{other}` in the collider, expected `convex`; a box, a mesh, \
+                 `none` or `auto` is written as a string, as `\"collider\": \"box\"`"
+            ))),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ModelCollider {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ColliderVisitor)
     }
 }
 
@@ -140,7 +320,10 @@ pub struct Model {
     #[serde(default)]
     pub solid: bool,
     /// `box` (the asset's bounding box), `mesh` (the asset's own geometry, a box per
-    /// `*_collider` node or per mesh of the file) or `none`. Default `box`.
+    /// `*_collider` node or per mesh of the file), `convex` (the convex hull of a mesh:
+    /// `"convex"`, or `{"shape": "convex", "from": "<mesh>"}` for one mesh by name), `none`,
+    /// or `auto` (the asset's own default, as its file says in `asset.extras.gamecraft.collider`;
+    /// `box` when the file says nothing). Default `auto`.
     #[serde(default)]
     pub collider: ModelCollider,
     /// Whether it is drawn, with its attachments. `false`: drawn nowhere (not by the
@@ -246,6 +429,21 @@ impl Model {
             ));
         }
         ctx.range("model.scale", self.scale, SCALE_MIN, SCALE_MAX, "")?;
+        if let ModelCollider::Convex { from: Some(from) } = &self.collider
+            && (from.trim().is_empty() || from.chars().count() > MAX_COLLIDER_NAME_CHARS)
+        {
+            return Err(ctx.invalid(
+                "model.collider.from",
+                from.chars()
+                    .take(MAX_COLLIDER_NAME_CHARS + 8)
+                    .collect::<String>(),
+                format!(
+                    "it must name a mesh (or a node) of the asset, 1 to {MAX_COLLIDER_NAME_CHARS} \
+                     characters, such as \"rock\"; leave it out for every collision mesh of the \
+                     asset"
+                ),
+            ));
+        }
         self.validate_lod(ctx)?;
         self.validate_emissive(ctx)?;
         crate::gear::validate(&self.wears, ctx)?;
@@ -361,6 +559,114 @@ pub(crate) fn check_siblings(ctx: Ctx, field: &str, list: &[Attachment]) -> Resu
         check_siblings(ctx, &format!("{field}[{i}].attachments"), &a.attachments)?;
     }
     Ok(())
+}
+
+/// Longest name of the mesh a `convex` collider's `from` gives, in characters: a node's or a
+/// mesh's name in the file.
+pub const MAX_COLLIDER_NAME_CHARS: usize = 200;
+
+/// A collider part of an entity's model, placed for the entity in the world
+/// ([`crate::World::model_parts_placed`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelPart {
+    /// A box: the asset's bounding box, or one of its collision parts.
+    Box(ModelBox),
+    /// The convex hull of a collision mesh of the asset, its corners on the world axes
+    /// ([`ConvexHull::placed`]).
+    Hull(ConvexHull),
+}
+
+impl ModelPart {
+    /// The box as it is, or for a hull the box around it in the entity's frame (turned as the
+    /// entity is): a conservative box, for what only meets boxes. `None` when the entity has
+    /// no model or a number is not finite.
+    pub fn box_around(&self, entity: &Entity) -> Option<ModelBox> {
+        match self {
+            ModelPart::Box(b) => Some(*b),
+            ModelPart::Hull(hull) => {
+                let model = entity.model()?;
+                let _ = model;
+                let orientation = entity.orientation();
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for point in hull.points() {
+                    let [px, py, pz] = entity.position;
+                    let local = orientation.unturn([point[0] - px, point[1] - py, point[2] - pz]);
+                    for k in 0..3 {
+                        if let (Some(low), Some(high), Some(value)) =
+                            (lo.get_mut(k), hi.get_mut(k), local.get(k).copied())
+                        {
+                            *low = low.min(value);
+                            *high = high.max(value);
+                        }
+                    }
+                }
+                let mut center = [0.0; 3];
+                let mut half = [0.0; 3];
+                for k in 0..3 {
+                    if let (Some(c), Some(h), Some(l), Some(hi_k)) =
+                        (center.get_mut(k), half.get_mut(k), lo.get(k), hi.get(k))
+                    {
+                        *c = (l + hi_k) / 2.0;
+                        *h = (hi_k - l) / 2.0;
+                    }
+                }
+                let [cx, cy, cz] = center;
+                let [wx, wy, wz] = orientation.turn([cx, cy, cz]);
+                let [px, py, pz] = entity.position;
+                let out = ModelBox {
+                    center: [px + wx, py + wy, pz + wz],
+                    half,
+                    yaw_deg: entity.rotation_y_deg,
+                    pitch_deg: entity.pitch_deg,
+                    roll_deg: entity.roll_deg,
+                };
+                let finite = out.center.iter().chain(&out.half).all(|v| v.is_finite());
+                finite.then_some(out)
+            }
+        }
+    }
+}
+
+/// [`ModelCollider::Box`], as a place to point at when a model has no default of its own.
+pub(crate) fn the_box() -> &'static ModelCollider {
+    &THE_BOX
+}
+
+/// The convex hull of one collision mesh of a model asset, in the asset's own axes (Y up; the
+/// origin is the entity's base): what the `convex` collider collides as
+/// ([`ModelCollider::Convex`]). Derived from the asset by the host ([`crate::hull`]), handed
+/// over with [`crate::World::set_model_hulls`], never written to the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelHull {
+    /// The name of the mesh it is the hull of: its node's name, else its mesh's (what
+    /// `from` names).
+    pub name: String,
+    /// What it is made of: the name its node declares in `extras.gamecraft.material` (an
+    /// entry of a world's `materials`); `None` where it declares none.
+    pub material: Option<String>,
+    /// The hull: its corners and its triangles.
+    pub hull: ConvexHull,
+}
+
+impl ModelHull {
+    /// Whether it can be used: a name of 1 to [`MAX_COLLIDER_NAME_CHARS`] characters and a
+    /// valid hull ([`ConvexHull::is_valid`]).
+    pub fn is_valid(&self) -> bool {
+        let name = self.name.trim();
+        !name.is_empty() && name.chars().count() <= MAX_COLLIDER_NAME_CHARS && self.hull.is_valid()
+    }
+}
+
+/// What the host measured of a model asset for the `convex` collider: a hull per collision
+/// mesh, and why a mesh has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelHulls {
+    /// The hulls, in the file's node order; at most [`MAX_MODEL_PARTS`].
+    pub hulls: Vec<ModelHull>,
+    /// Why a collision mesh has no hull, one sentence each, naming the mesh (it is flat, on a
+    /// line, or its hull has too many corners). Empty when nothing is wrong.
+    pub notes: Vec<String>,
 }
 
 /// The local bounding box of a model asset, metres, in the asset's own axes (Y up; the origin

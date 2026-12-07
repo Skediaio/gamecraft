@@ -128,6 +128,7 @@ pub mod ground;
 pub mod heightmap;
 pub mod held;
 pub mod held_view;
+pub mod hull;
 mod instance;
 pub mod inventory;
 pub mod joint;
@@ -240,6 +241,10 @@ pub use held_view::{
     HeldView, MAX_READOUTS, MILS_PER_TURN, Needle, Readout, ReadoutValue, TurnsWith, ZOOM_MAX,
     ZOOM_MIN, format_of, views_of,
 };
+pub use hull::{
+    ConvexHull, HULL_PLANE_TOLERANCE, HullError, MAX_HULL_FACES, MAX_HULL_POINTS, MAX_HULL_STEPS,
+    MAX_HULL_VERTICES,
+};
 pub use instance::ChildEdit;
 pub use inventory::{
     AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, ReloadEmpty,
@@ -266,9 +271,10 @@ pub use mixer::{
 };
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_CLIP_DURATION_S,
-    MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds,
-    ModelBox, ModelClip, ModelClips, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes,
-    is_asset_path, is_image_path, is_model_path,
+    MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES,
+    MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelClip, ModelClips, ModelCollider,
+    ModelHull, ModelHulls, ModelPart, NodeBounds, NodePart, NodeParts, Nodes, is_asset_path,
+    is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};

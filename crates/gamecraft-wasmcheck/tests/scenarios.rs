@@ -127,6 +127,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "revive-downed",
             "behaviour-graph",
             "prism-footprint",
+            "convex-hulls",
             "save-resume",
         ]
     );
@@ -139,6 +140,40 @@ fn the_prism_scenario_hashes_each_second_the_stops_and_the_rays() {
     let mut expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
     expected.extend(["where they stopped".to_owned(), "the rays".to_owned()]);
     assert_eq!(labels(&outcome("prism-footprint")), expected);
+}
+
+/// The native checkpoints of `convex-hulls`, pinned on 2026-12-07: a wedge and a ramp met at
+/// the hulls of their meshes, two walkers stopped at a face of the wedge, a ball rolled off
+/// the ramp. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm.
+const CONVEX_HASHES: [&str; 11] = [
+    "13d3fb96162a12f0",
+    "2004e38fd5657e04",
+    "d86a152d6bad411a",
+    "a51b791f12f0528f",
+    "385203e4ba1124b7",
+    "d468235053a50df5",
+    "f148edf5a2fc5d4c",
+    "f27eb22da9b1a5b7",
+    "a7f3092eb9669a59",
+    "c654707b847bbe81",
+    "28db7e4946d84660",
+];
+
+/// The hulls (`convex-hulls`) hash every second for ten seconds, then where its two walkers
+/// stopped, the ball and the three rays, each checked against the faces by the scenario.
+#[test]
+fn the_convex_scenario_hashes_each_second_the_stops_the_ball_and_the_rays() {
+    let o = outcome("convex-hulls");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        ["where they stopped", "the ball", "the rays"],
+        "{labels:?}"
+    );
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, CONVEX_HASHES, "golden hash changed");
 }
 
 /// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance

@@ -613,9 +613,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     of sight, projectiles and character collision use them (`decisions.md`). With it, a shape
     with `visible: false`: a collision helper drawn nowhere; and (2026-11-26, after a game found
     it refused) a model with `visible: false`, by `entity.set {visible}` on an entity whose only
-    component is a model, on a running world too. Open: convex parts (a turned mesh
-    gets the box around it), trimesh colliders (a prism is one since 2026-12-06, item 22), a
-    default collider in the file.
+    component is a model, on a running world too. The `convex` collider (2026-12-07): the
+    convex hull of each collision mesh, built by the engine's own quickhull from the vertices
+    where the node places them (a mesh turned in its file is met at its faces, not at the box
+    around it), for a character's circle, rays, projectiles, swept shapes and rigid bodies; a
+    model with `body` and one hull is a body of that hull. A collider left out is `auto`: the
+    default its file declares in `asset.extras.gamecraft.collider`, else `box`
+    (`decisions.md`). Open: convex decomposition (an L-shaped wall still fills its corner: use
+    the `mesh` collider with `*_collider` nodes for it), trimesh colliders for a model (a prism
+    is one since 2026-12-06, item 22).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`

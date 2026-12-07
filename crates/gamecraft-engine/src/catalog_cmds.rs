@@ -558,17 +558,22 @@ const MODEL_FIELDS: &[Field] = &[
         "solid",
         "boolean",
         None,
-        "Whether characters are blocked by its collider (the asset's bounding box, turned by \
-         the entity's yaw).",
+        "Whether characters are blocked by its collider (a `box`: the asset's bounding box, \
+         turned by the entity's yaw).",
     ),
     field(
         "collider",
-        "string",
+        "string | {shape, from?}",
         None,
-        "`box` (the asset's bounding box: rays hit it, and with `solid` characters are \
-         blocked), `mesh` (the asset's own geometry: a box per `*_collider` or `*-collider` node \
-         else per mesh, so a doorway is walked through and a balcony stood on; its bounding \
-         box until the host measured it) or `none`.",
+        "What the model meets as. `box`: the asset's bounding box (rays hit it, and with \
+         `solid` characters are blocked). `mesh`: the asset's own geometry, a box per \
+         `*_collider` or `*-collider` node else per mesh, so a doorway is walked through and a \
+         balcony stood on (its bounding box until the host measured it). `convex`, or \
+         {shape: convex, from: mesh}: the convex hull of every collision mesh of the asset, or \
+         of the one `from` names (a node's or mesh's name without its `_LOD<n>` suffix), so a \
+         ramp is met at its faces and not at the box around it (its bounding box until the \
+         host measured it, and for a mesh with no hull). `none`: nothing. Left out (`auto`): \
+         the collider the asset's file declares in asset.extras.gamecraft.collider, else `box`.",
     ),
     field(
         "lod_distances_m",

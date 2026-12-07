@@ -28,7 +28,7 @@
 //! ([`SpatialIndex::near_counted`] says how many it looked at).
 
 use gamecraft_math::{Portable, deg_to_rad};
-use gamecraft_world::{Entity, EntityId, World};
+use gamecraft_world::{Entity, EntityId, ModelPart, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -161,16 +161,24 @@ fn parts_box(
             grow(px - reach, pz - reach, px + reach, pz + reach);
         }
     }
-    // The model's collider: its bounding box, or each part of its own geometry.
-    world.model_boxes(e, &mut |b| {
-        let [cx, _, cz] = b.center;
-        let orientation = b.orientation();
-        let (x0, z0, x1, z1) = if orientation.is_upright() {
-            turned(cx, cz, b.half[0], b.half[2], b.yaw_deg)
-        } else {
-            tipped(b.center, b.half, orientation)
-        };
-        grow(x0, z0, x1, z1);
+    // The model's collider: its bounding box, each part of its own geometry, or the ground
+    // under the corners of each hull of a `convex` collider.
+    world.model_parts_placed(e, &mut |part, _| match part {
+        ModelPart::Box(b) => {
+            let [cx, _, cz] = b.center;
+            let orientation = b.orientation();
+            let (x0, z0, x1, z1) = if orientation.is_upright() {
+                turned(cx, cz, b.half[0], b.half[2], b.yaw_deg)
+            } else {
+                tipped(b.center, b.half, orientation)
+            };
+            grow(x0, z0, x1, z1);
+        }
+        ModelPart::Hull(hull) => {
+            for corner in hull.points() {
+                grow(corner[0], corner[2], corner[0], corner[2]);
+            }
+        }
     });
     // Include the rigid collider even when a model uses mesh parts or disables
     // its ordinary model collider. The rigid shape's offset is authoritative.
@@ -191,6 +199,22 @@ fn parts_box(
             }
             Shape::Cylinder { radius, .. } | Shape::Ball { radius } => {
                 (cx - radius, cz - radius, cx + radius, cz + radius)
+            }
+            Shape::Convex { hull } => {
+                let mut x0 = f64::INFINITY;
+                let mut z0 = f64::INFINITY;
+                let mut x1 = f64::NEG_INFINITY;
+                let mut z1 = f64::NEG_INFINITY;
+                for point in hull.points() {
+                    let [tx, _, tz] = orientation.turn(*point);
+                    let x = cx + tx;
+                    let z = cz + tz;
+                    x0 = x0.min(x);
+                    z0 = z0.min(z);
+                    x1 = x1.max(x);
+                    z1 = z1.max(z);
+                }
+                (x0, z0, x1, z1)
             }
         };
         grow(x0, z0, x1, z1);
@@ -359,6 +383,8 @@ impl SpatialIndex {
         let plants = Arc::clone(&self.plants);
         if world.all_model_bounds() != before.all_model_bounds()
             || world.all_model_parts() != before.all_model_parts()
+            || world.all_model_hulls() != before.all_model_hulls()
+            || world.all_model_defaults() != before.all_model_defaults()
         {
             *self = SpatialIndex::build_with_plants(world, plants);
             return;

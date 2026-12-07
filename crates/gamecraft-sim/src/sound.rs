@@ -60,7 +60,7 @@
 //! it follows from the shots and the flight, which a journal replays.
 
 use gamecraft_math::{Portable, yaw_of};
-use gamecraft_world::{Attachment, Character, Entity, EntityId, Launcher, Sound};
+use gamecraft_world::{Attachment, Character, Entity, EntityId, Launcher, ModelPart, Sound};
 use serde::{Deserialize, Serialize};
 
 use crate::combat::Field;
@@ -740,15 +740,22 @@ pub(crate) fn solids_between(
         if !shape_hit
             && let Some(model) = e.model()
             && model.solid
-            && model.collider.collides()
+            && world.model_collider(e).is_some_and(|c| c.collides())
         {
-            world.model_boxes(e, &mut |b| {
-                if !box_hit
-                    && ray::ray_box_oriented(from, dir, b.center, b.half, b.orientation())
-                        .is_some_and(|hit| hit.distance_m <= reach)
-                {
-                    box_hit = true;
+            // The model's collider: each box, or the hull of a `convex` collider by its faces.
+            world.model_parts_placed(e, &mut |part, _| {
+                if box_hit {
+                    return;
                 }
+                let met = match part {
+                    ModelPart::Box(b) => {
+                        ray::ray_box_oriented(from, dir, b.center, b.half, b.orientation())
+                    }
+                    ModelPart::Hull(hull) => {
+                        ray::ray_convex(from, dir, hull.points(), hull.faces())
+                    }
+                };
+                box_hit = met.is_some_and(|hit| hit.distance_m <= reach);
             });
         }
         if shape_hit || box_hit {

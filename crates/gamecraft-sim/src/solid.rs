@@ -1,12 +1,14 @@
 //! Solid shapes and solid models as the simulation sees them: footprints, tops, and pushing a
-//! character's circle out of them. A solid model is one solid per box of its collider: its
-//! bounding box, or with the `mesh` collider each part of its own geometry.
+//! character's circle out of them. A solid model is one solid per part of its collider: its
+//! bounding box, with the `mesh` collider each part of its own geometry, with the `convex`
+//! collider each hull of its mesh, met as a tipped box is: by its corners and the triangles
+//! between them ([`Facets`]).
 
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Orientation, Portable, deg_to_rad};
 use gamecraft_world::{
-    Entity, EntityId, ModelBox, ShapeKind, World,
+    ConvexHull, Entity, EntityId, ModelBox, ModelPart, ShapeKind, World,
     prism::{contains, nearest_edge},
 };
 
@@ -53,10 +55,14 @@ enum Footprint {
     Ball { radius: f64 },
     /// A box tipped by a pitch or a roll: where it is drawn is where it is solid, by its
     /// corners.
-    Tilted(Box<Tilted>),
+    Tilted(Box<Facets>),
     /// A prism standing upright: solid between its outline and its holes, from its bottom to
     /// its top, met as a box is met.
     Prism(Box<Prism>),
+    /// The convex hull of a model's mesh, on the world axes: where its corners and triangles
+    /// put its surface is where it is solid, met as a tipped box is (the last footprint, so
+    /// the ones before keep their number).
+    Convex(Box<Facets>),
 }
 
 /// A prism in the world ([`gamecraft_world::ShapeKind::Prism`]): its rings as world x and z,
@@ -73,17 +79,25 @@ struct Prism {
     reach: f64,
 }
 
-/// A tipped box in the world: its eight corners, and the outline they leave on the ground
-/// plane. A box that is not tipped is a [`Footprint::Rect`], as it always was.
+/// A solid with flat faces on the world axes: a box tipped by a pitch or a roll (a box that
+/// is not tipped is a [`Footprint::Rect`], as it always was), or the convex hull of a model's
+/// mesh. Its corners and the triangles between them say where its surface is under a point;
+/// the outline they leave on the ground plane is what a character's circle is pushed out of.
 #[derive(Clone, Debug, PartialEq)]
-struct Tilted {
-    /// The corners: bit 0 of the index says +x, bit 1 +y and bit 2 +z, in the box's own frame.
-    corners: [[f64; 3]; 8],
+struct Facets {
+    /// The corners. For a tipped box, bit 0 of the index says +x, bit 1 +y and bit 2 +z, in
+    /// the box's own frame.
+    points: Vec<[f64; 3]>,
+    /// The triangles between the corners, each facing out of the solid.
+    faces: Vec<[u32; 3]>,
     /// The outline: the corners' x and z that have others inside them left out, in order
-    /// round the box (counter-clockwise in the x, z plane); fewer than three when the box is
+    /// round the solid (counter-clockwise in the x, z plane); fewer than three when it is
     /// seen edge-on.
     hull: Vec<[f64; 2]>,
 }
+
+/// A tipped box is [`Facets`]: its eight corners and the twelve triangles between them.
+type Tilted = Facets;
 
 /// One solid shape of the running world, sized and placed.
 #[derive(Clone, Debug, PartialEq)]
@@ -292,6 +306,11 @@ impl Solid {
                     roll_deg: orientation.roll_deg,
                 });
             }
+            // A body of a model's hull: where the entity puts it, as a tipped box is met.
+            Shape::Convex { hull } => {
+                let placed = hull.placed([1.0; 3], &orientation, entity.position)?;
+                return Self::from_hull(&placed);
+            }
             Shape::Cylinder {
                 radius,
                 half_height,
@@ -396,21 +415,50 @@ impl Solid {
     }
 
     /// The solid of an entity's model: a solid model on an entity that is not a character, one
-    /// per box of its collider ([`World::model_boxes`]: the asset's bounding box, or each part
-    /// of its own geometry with the `mesh` collider), scaled and turned by the entity.
+    /// per part of its collider ([`World::model_parts_placed`]: the asset's bounding box,
+    /// each part of its own geometry with the `mesh` collider, or each hull of a `convex`
+    /// collider), scaled and turned by the entity.
     pub(crate) fn from_model(world: &World, entity: &Entity) -> Vec<Solid> {
         let solid = entity.model().is_some_and(|m| m.solid)
             && entity.character().is_none()
             && entity.body().is_none();
         let mut out: Vec<Solid> = Vec::new();
         if solid {
-            world.model_boxes(entity, &mut |b| {
-                if let Some(s) = Self::from_box(&b) {
-                    out.push(s);
+            world.model_parts_placed(entity, &mut |part, _| match part {
+                ModelPart::Box(b) => {
+                    if let Some(s) = Self::from_box(&b) {
+                        out.push(s);
+                    }
+                }
+                ModelPart::Hull(hull) => {
+                    if let Some(s) = Self::from_hull(&hull) {
+                        out.push(s);
+                    }
                 }
             });
         }
         out
+    }
+
+    /// The solid of a convex hull on the world axes ([`gamecraft_world::ConvexHull`]): by its
+    /// corners and the triangles between them, as a tipped box is, around the mean of its
+    /// outline. `None` when a corner is not finite, a triangle names a corner that does not
+    /// exist, or the outline is thinner than a triangle.
+    fn from_hull(hull: &ConvexHull) -> Option<Solid> {
+        let facets = Facets::of_hull(hull.points(), hull.faces())?;
+        let outline = facets.outline()?;
+        let mut centre = [0.0, 0.0];
+        for point in outline {
+            centre[0] += point[0] / outline.len() as f64;
+            centre[1] += point[1] / outline.len() as f64;
+        }
+        let solid = Solid {
+            centre,
+            bottom: 0.0,
+            top: 0.0,
+            footprint: Footprint::Convex(Box::new(facets)),
+        };
+        solid.finite().then_some(solid)
     }
 
     /// The solid of one collider box: a turned box standing from its bottom to its top.
@@ -528,7 +576,7 @@ impl Solid {
             // Solid between the outline and its holes.
             Footprint::Prism(prism) => prism.contains([x, z]),
             // What stands on a tipped box is its surface right there, not its highest point.
-            Footprint::Tilted(tipped) => {
+            Footprint::Tilted(tipped) | Footprint::Convex(tipped) => {
                 return tipped.column([x, z]).map(|(_, top)| top);
             }
         };
@@ -547,7 +595,7 @@ impl Solid {
         let reach = match &self.footprint {
             Footprint::Rect { half_x, half_z, .. } => (half_x * half_x + half_z * half_z).sqrt(),
             Footprint::Circle { radius } | Footprint::Ball { radius } => *radius,
-            Footprint::Tilted(tipped) => tipped
+            Footprint::Tilted(tipped) | Footprint::Convex(tipped) => tipped
                 .outline()
                 .into_iter()
                 .flatten()
@@ -665,7 +713,7 @@ impl Solid {
         match &self.footprint {
             // The box under the circle, or where the circle touches it when its centre
             // is outside the outline.
-            Footprint::Tilted(tipped) => {
+            Footprint::Tilted(tipped) | Footprint::Convex(tipped) => {
                 let touching = tipped.nearest(p).0;
                 tipped.column(p).or_else(|| tipped.column(touching))
             }
@@ -718,7 +766,7 @@ impl Solid {
                 ([cx - radius, cz - radius], [cx + radius, cz + radius])
             }
             Footprint::Prism(prism) => prism.bounds,
-            Footprint::Tilted(tipped) => tipped
+            Footprint::Tilted(tipped) | Footprint::Convex(tipped) => tipped
                 .hull
                 .iter()
                 .fold(([cx, cz], [cx, cz]), |([x0, z0], [x1, z1]), &[x, z]| {
@@ -765,7 +813,9 @@ impl Solid {
     /// when the circle does not overlap the footprint.
     fn footprint_push(&self, p: [f64; 2], radius: f64, feet: f64, head: f64) -> Option<[f64; 2]> {
         let out = match &self.footprint {
-            Footprint::Tilted(tipped) => tipped.push_out_of(p, radius)?,
+            Footprint::Tilted(tipped) | Footprint::Convex(tipped) => {
+                tipped.push_out_of(p, radius)?
+            }
             Footprint::Prism(prism) => prism.push_out_of(p, radius)?,
             upright => {
                 let [cx, cz] = self.centre;
@@ -792,7 +842,9 @@ impl Solid {
                         let (wx, wz) = push_from_circle(dx, dz, section + radius)?;
                         [cx + wx, cz + wz]
                     }
-                    Footprint::Tilted(_) | Footprint::Prism(_) => return None,
+                    Footprint::Tilted(_) | Footprint::Convex(_) | Footprint::Prism(_) => {
+                        return None;
+                    }
                 }
             }
         };
@@ -823,7 +875,9 @@ impl Solid {
                 ((dx * dx + dz * dz).sqrt(), *r + radius)
             }
             // A tipped box is met as a push would meet it: by its outline on the ground.
-            Footprint::Tilted(tipped) => return tipped.push_out_of(p, radius).is_some(),
+            Footprint::Tilted(tipped) | Footprint::Convex(tipped) => {
+                return tipped.push_out_of(p, radius).is_some();
+            }
             Footprint::Prism(prism) => return prism.meets(p, radius),
         };
         dist.is_finite() && dist <= reach
@@ -877,7 +931,10 @@ impl Solid {
                 let root = disc.sqrt();
                 ((-b - root) / 2.0, (-b + root) / 2.0)
             }
-            Footprint::Ball { .. } | Footprint::Tilted(_) | Footprint::Prism(_) => return None,
+            Footprint::Ball { .. }
+            | Footprint::Tilted(_)
+            | Footprint::Convex(_)
+            | Footprint::Prism(_) => return None,
         };
         let hit = near.is_finite() && far.is_finite() && near <= far && far > 0.0;
         hit.then_some((near, far))
@@ -891,7 +948,7 @@ impl Solid {
     pub(crate) fn head_blocked(&self, eye: [f64; 2], eye_y: f64, radius: f64) -> bool {
         let spans = |low: f64, high: f64| low < eye_y + radius && high > eye_y - radius;
         match &self.footprint {
-            Footprint::Tilted(tipped) => {
+            Footprint::Tilted(tipped) | Footprint::Convex(tipped) => {
                 if tipped.push_out_of(eye, radius).is_none() {
                     return false;
                 }
@@ -944,7 +1001,7 @@ impl Solid {
         now: f64,
         wanted: f64,
     ) -> Option<f64> {
-        if let Footprint::Tilted(tipped) = &self.footprint {
+        if let Footprint::Tilted(tipped) | Footprint::Convex(tipped) = &self.footprint {
             return tipped.ceiling(p, radius, feet, now, wanted);
         }
         if self.top <= feet + STEP_HEIGHT_M || self.bottom >= feet + wanted {
@@ -1010,16 +1067,36 @@ impl Tilted {
         corners
     }
 
-    /// The tipped box of `corners` on the ground plane: `None` when a corner is not finite.
+    /// The tipped box of `corners` on the ground plane: its triangles are the six faces
+    /// each cut in two, in the order of [`FACES`]. `None` when a corner is not finite.
     fn of(corners: [[f64; 3]; 8]) -> Option<Tilted> {
-        let finite = corners.iter().flatten().all(|v| v.is_finite());
-        finite.then(|| Tilted {
-            corners,
-            hull: hull(&corners),
+        let mut faces = Vec::with_capacity(2 * FACES.len());
+        for face in &FACES {
+            faces.push([face[0] as u32, face[1] as u32, face[2] as u32]);
+            faces.push([face[0] as u32, face[2] as u32, face[3] as u32]);
+        }
+        Facets::of_hull(&corners, &faces)
+    }
+
+    /// The solid of `points` joined by the triangles `faces`, each facing out of it; `None`
+    /// when a point is not finite or a triangle names a point that does not exist.
+    fn of_hull(points: &[[f64; 3]], faces: &[[u32; 3]]) -> Option<Facets> {
+        let finite = points.iter().flatten().all(|v| v.is_finite())
+            && faces
+                .iter()
+                .flatten()
+                .all(|vertex| (*vertex as usize) < points.len());
+        if !finite {
+            return None;
+        }
+        Some(Facets {
+            points: points.to_vec(),
+            faces: faces.to_vec(),
+            hull: hull(points),
         })
     }
 
-    /// The lowest and the highest point of the box over ground point `p`: `None` outside its
+    /// The lowest and the highest point of the solid over ground point `p`: `None` outside its
     /// outline. Found over the triangles of its faces that are not vertical: the plane of
     /// each at `p`, where `p` lies within the triangle; kept within the corners' own range,
     /// since a face that is nearly vertical gives a plane height far outside it for a point
@@ -1029,18 +1106,18 @@ impl Tilted {
         if !inside(hull, p) {
             return None;
         }
-        let ys = self.corners.iter().map(|c| c[1]);
+        let ys = self.points.iter().map(|c| c[1]);
         let (low, high) = (
             ys.clone().fold(f64::INFINITY, f64::min),
             ys.fold(f64::NEG_INFINITY, f64::max),
         );
         let mut column: Option<(f64, f64)> = None;
-        for face in FACES {
-            for triangle in [(face[0], face[1], face[2]), (face[0], face[2], face[3])] {
+        {
+            for triangle in &self.faces {
                 let (Some(a), Some(b), Some(c)) = (
-                    self.corners.get(triangle.0).copied(),
-                    self.corners.get(triangle.1).copied(),
-                    self.corners.get(triangle.2).copied(),
+                    self.points.get(triangle[0] as usize).copied(),
+                    self.points.get(triangle[1] as usize).copied(),
+                    self.points.get(triangle[2] as usize).copied(),
                 ) else {
                     continue;
                 };
@@ -1387,7 +1464,7 @@ fn last_two(hull: &[[f64; 2]]) -> Option<([f64; 2], [f64; 2])> {
 
 /// The outline of the corners' points on the ground plane: the convex hull, counter-clockwise,
 /// without points that lie on an edge of it.
-fn hull(corners: &[[f64; 3]; 8]) -> Vec<[f64; 2]> {
+fn hull(corners: &[[f64; 3]]) -> Vec<[f64; 2]> {
     let mut points: Vec<[f64; 2]> = corners.iter().map(|c| [c[0], c[2]]).collect();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     points.dedup();

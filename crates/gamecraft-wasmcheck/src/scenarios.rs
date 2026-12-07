@@ -10,8 +10,9 @@ use gamecraft_sim::{BrainState, TICK_HZ};
 use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Body, Character, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Seat,
-    Shape, ShapeKind, Terrain, TerrainSource, Vehicle, Wheel, World,
+    Body, Character, Component, ConvexHull, EntityDraft, EntityId, Joint, JointKind, Launcher,
+    MadeOf, ModelBounds, ModelHull, ModelHulls, Seat, Shape, ShapeKind, Terrain, TerrainSource,
+    Vehicle, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -8873,6 +8874,260 @@ pub fn prism_footprint(hashes: &mut Hashes) -> Result<(), String> {
         "where they stopped".to_owned(),
         hash_text(&json!(stopped).to_string()),
     ));
+    hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
+    Ok(())
+}
+
+/// The corners of the wedge of `convex-hulls`: a triangular prism 1 m tall, a right triangle
+/// in plan with its right angle at (3, 0), its legs 3 m along x and z and its hypotenuse
+/// from (0, 0) to (3, 3). Its inside is where z is below x; the rest of its box, towards +z,
+/// is its empty corner.
+fn wedge_points() -> Vec<[f64; 3]> {
+    vec![
+        [0.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [3.0, 0.0, 3.0],
+        [0.0, 1.0, 0.0],
+        [3.0, 1.0, 0.0],
+        [3.0, 1.0, 3.0],
+    ]
+}
+
+/// The corners of its ramp: 2 m by 2 m, flat on top from z = 0 to z = 2 at the height `z / 2`,
+/// 1 m high at its near edge (z = 0).
+fn ramp_points() -> Vec<[f64; 3]> {
+    vec![
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 2.0],
+        [0.0, 0.0, 2.0],
+        [0.0, 1.0, 0.0],
+        [2.0, 1.0, 0.0],
+    ]
+}
+
+/// The hulls of a model's mesh (`convex-hulls`): a wedge and a ramp, two models with the
+/// `convex` collider whose hulls the host hands over from their files. A character walks
+/// square at the wedge's slanted face and stops a radius from it; another walks west at its
+/// east face and stops a radius from that; a ball dropped on the ramp rolls off its sloped
+/// face and comes to rest on the ground behind it; a ray crosses the empty corner of the
+/// wedge's box, one meets the slanted face and one the ramp's roof. The hash every second
+/// for ten seconds; where each one stopped, the ball, the rays, each checked against what the
+/// faces say, and hashed.
+pub fn convex_hulls(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("convex", 44));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    // What a host reads from the two files: their bounds and the hulls of their meshes.
+    let wedge = ConvexHull::build(&wedge_points()).map_err(|e| format!("the wedge: {e}"))?;
+    let ramp = ConvexHull::build(&ramp_points()).map_err(|e| format!("the ramp: {e}"))?;
+    session.set_model_bounds(std::collections::BTreeMap::from([
+        (
+            "models/wedge.glb".to_owned(),
+            ModelBounds {
+                min: [0.0; 3],
+                max: [3.0, 1.0, 3.0],
+            },
+        ),
+        (
+            "models/ramp.glb".to_owned(),
+            ModelBounds {
+                min: [0.0; 3],
+                max: [2.0, 1.0, 2.0],
+            },
+        ),
+    ]));
+    session.set_model_hulls(std::collections::BTreeMap::from([
+        (
+            "models/wedge.glb".to_owned(),
+            ModelHulls {
+                hulls: vec![ModelHull {
+                    name: "wedge".to_owned(),
+                    material: Some("concrete".to_owned()),
+                    hull: wedge,
+                }],
+                notes: Vec::new(),
+            },
+        ),
+        (
+            "models/ramp.glb".to_owned(),
+            ModelHulls {
+                hulls: vec![ModelHull {
+                    name: "ramp".to_owned(),
+                    material: None,
+                    hull: ramp,
+                }],
+                notes: Vec::new(),
+            },
+        ),
+    ]));
+    for (name, at, asset) in [
+        ("Wedge", [0.0, 0.0, 0.0], "models/wedge.glb"),
+        ("Ramp", [10.0, 0.0, 0.0], "models/ramp.glb"),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": at,
+                "components": [{
+                    "type": "model", "asset": asset, "solid": true, "collider": "convex",
+                }],
+            }),
+        )?;
+    }
+    // A ball a fifth of a metre in radius, its centre half a metre above the roof under it.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ball",
+            "position": [11.0, 1.0, 1.5],
+            "components": [
+                {"type": "shape", "kind": "sphere", "size": [0.4, 0.4, 0.4]},
+                {"type": "body", "mass_kg": 1},
+            ],
+        }),
+    )?;
+    // Who walks, from where, along which yaw, and where the faces leave them: a default
+    // character's circle has a radius of 0.3 m. One walks square at the slanted face (the
+    // plane z = x, whose outward normal is (-1, 0, 1) over the root of 2) from 4 m out, and
+    // its centre stops 0.3 m from the plane; the other walks west square at the east face
+    // (the plane x = 3) and stops 0.3 m from it. (A walk along a slanted face slides down
+    // it to the corner, as a ball would: not a place to measure.)
+    let along = 1.0 / 2.0_f64.sqrt();
+    let face_at = [1.5, 0.0, 1.5];
+    let slant_normal = [-along, 0.0, along];
+    let out_of = |d: f64| {
+        [
+            face_at[0] + d * slant_normal[0],
+            face_at[1] + d * slant_normal[1],
+            face_at[2] + d * slant_normal[2],
+        ]
+    };
+    let slant_from = out_of(4.0);
+    let slant_stop = out_of(0.3);
+    let walkers = [
+        ("Slant", slant_from, -45.0, slant_stop),
+        ("East", [6.0, 0.0, 1.0], 90.0, [3.3, 0.0, 1.0]),
+    ];
+    for (name, position, _, _) in walkers {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": position, "components": [{"type": "character"}]}),
+        )?;
+    }
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    for (name, _, yaw, _) in walkers {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": name, "forward": 1, "yaw_deg": yaw}),
+        )?;
+    }
+    play.step(10 * CHECKPOINT_TICKS)?;
+    let position_of = |play: &mut Play, name: &str| -> Result<Vec<f64>, String> {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        serde_json::from_value(
+            entity
+                .get("position")
+                .cloned()
+                .ok_or_else(|| format!("{name} has no position"))?,
+        )
+        .map_err(|_| format!("{name} has no position"))
+    };
+    let mut stopped = Vec::new();
+    for (name, _, _, expected) in walkers {
+        let at = position_of(&mut play, name)?;
+        if at.iter().zip(expected).any(|(a, e)| (a - e).abs() > 1e-6) {
+            return Err(format!(
+                "{name} ended at {at:?}, not at {expected:?}: the hull did not stop it at its \
+                 face"
+            ));
+        }
+        stopped.push(json!([name, at]));
+    }
+    // The ball rolled off the ramp's sloped face: on the ground (its base within a
+    // centimetre of it) and beyond the ramp's far edge, not on top of a box.
+    let ball = position_of(&mut play, "Ball")?;
+    let (Some(y), Some(z)) = (ball.get(1).copied(), ball.get(2).copied()) else {
+        return Err(format!("the ball has no position: {ball:?}"));
+    };
+    if y >= 0.01 || z <= 2.0 {
+        return Err(format!(
+            "the ball came to rest at {ball:?}, not on the ground behind the ramp"
+        ));
+    }
+    // Three rays at 0.5 m and 0.75 m up, clear of the two characters and of the ball (which
+    // is 0.4 m tall): one south-west across the empty corner of the wedge's box, which meets
+    // nothing; one north onto the slanted face, which faces +z and -x; one north onto the
+    // ramp's roof, which rises 1 m over 2 m towards -z.
+    let mut rays = Vec::new();
+    let along = 1.0 / 2.0_f64.sqrt();
+    for (origin, direction, wanted) in [
+        ([2.5, 0.5, 3.5], [-1.0, 0.0, -1.0], None),
+        (
+            [2.4, 0.5, 6.0],
+            [0.0, 0.0, -1.0],
+            Some(("Wedge", 3.6, [-along, 0.0, along])),
+        ),
+        (
+            [11.0, 0.75, 5.0],
+            [0.0, 0.0, -1.0],
+            Some((
+                "Ramp",
+                4.5,
+                [0.0, 2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt()],
+            )),
+        ),
+    ] {
+        let hit = run(
+            &mut play.session,
+            "query.raycast",
+            &json!({"origin": origin, "direction": direction, "max_m": 20}),
+        )?;
+        let found = (
+            hit.get("name").and_then(Value::as_str).map(str::to_owned),
+            hit.get("distance_m").and_then(Value::as_f64),
+            hit.get("normal")
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()),
+        );
+        let good = match wanted {
+            None => hit.get("hit").and_then(Value::as_bool) == Some(false),
+            Some((name, distance, normal)) => {
+                match (found.0.as_deref(), found.1, found.2.as_deref()) {
+                    (Some(at), Some(found), Some(found_normal)) => {
+                        at == name
+                            && (found - distance).abs() <= 1e-9
+                            && found_normal
+                                .iter()
+                                .zip(normal)
+                                .all(|(a, e)| (a - e).abs() <= 1e-9)
+                    }
+                    _ => false,
+                }
+            }
+        };
+        if !good {
+            return Err(format!(
+                "the ray from {origin:?} along {direction:?} met {hit}, not {wanted:?}"
+            ));
+        }
+        rays.push(json!([found.0, found.1, found.2]));
+    }
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    hashes.push((
+        "where they stopped".to_owned(),
+        hash_text(&json!(stopped).to_string()),
+    ));
+    hashes.push(("the ball".to_owned(), hash_text(&json!(ball).to_string())));
     hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
     Ok(())
 }

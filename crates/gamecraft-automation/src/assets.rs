@@ -36,8 +36,8 @@ use gamecraft_world::attachments::visit_assets;
 use gamecraft_world::held::LENS_MAGNIFICATION_MIN;
 use gamecraft_world::held::Lens;
 use gamecraft_world::{
-    Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, Socket, World, is_image_path,
-    is_model_path,
+    Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider, ModelHulls, Socket,
+    World, is_image_path, is_model_path,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -204,6 +204,48 @@ pub(crate) fn part_materials(catalog: &Catalog) -> BTreeMap<String, Vec<Option<S
             _ => None,
         })
         .collect()
+}
+
+/// The convex hulls of the catalog's models that could be read (the `convex` collider's),
+/// with what each is made of and why a collision mesh has none.
+pub(crate) fn hulls(catalog: &Catalog) -> BTreeMap<String, ModelHulls> {
+    catalog
+        .iter()
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) => Some((
+                path.clone(),
+                ModelHulls {
+                    hulls: s.collider.hulls.clone(),
+                    notes: s.collider.hull_notes.clone(),
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The collider each of the catalog's models has in its file for a model that says `auto`
+/// (`asset.extras.gamecraft.collider`), for the files that say one.
+pub(crate) fn defaults(catalog: &Catalog) -> BTreeMap<String, ModelCollider> {
+    catalog
+        .iter()
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) => s
+                .default_collider
+                .clone()
+                .map(|collider| (path.clone(), collider)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The collider data of the catalog's models handed to `world`: the parts of the `mesh`
+/// collider with what they are made of, the hulls of the `convex` collider and the default
+/// collider of each file (the bounds are handed apart: [`bounds`]).
+pub(crate) fn give_colliders(world: &mut World, catalog: &Catalog) {
+    world.set_model_parts(parts(catalog), part_materials(catalog));
+    world.set_model_hulls(hulls(catalog));
+    world.set_model_defaults(defaults(catalog));
 }
 
 /// The sockets of the catalog's models that could be read: where attachments mount.
@@ -445,6 +487,27 @@ fn collider_json(s: &ModelSummary) -> Value {
         // What each box is made of, as its node names in `extras.gamecraft.material`.
         "materials": s.collider.materials,
         "note": s.collider.note,
+        // The hulls the `convex` collider takes: one per collision mesh, by the name the
+        // collider's `from` names, with its corners, its triangles and its volume.
+        "hulls": s
+            .collider
+            .hulls
+            .iter()
+            .map(|h| json!({
+                "name": h.name,
+                "material": h.material,
+                "corners": h.hull.points(),
+                "faces": h.hull.faces(),
+                "volume_m3": h.hull.volume_m3(),
+            }))
+            .collect::<Vec<_>>(),
+        "hull_notes": s.collider.hull_notes,
+        // What the file says a model of this asset collides as when its component says
+        // `auto` (`asset.extras.gamecraft.collider`), in the component's own form.
+        "default": s
+            .default_collider
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c).ok()),
     })
 }
 
@@ -1778,6 +1841,10 @@ impl Host {
             crate::assets::parts(&self.assets),
             crate::assets::part_materials(&self.assets),
         );
+        self.session
+            .set_model_hulls(crate::assets::hulls(&self.assets));
+        self.session
+            .set_model_defaults(crate::assets::defaults(&self.assets));
         self.session
             .set_model_sockets(crate::assets::sockets(&self.assets));
         self.session

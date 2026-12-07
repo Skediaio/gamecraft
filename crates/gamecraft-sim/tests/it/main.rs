@@ -16,6 +16,7 @@ mod combat;
 #[path = "../common/mod.rs"]
 mod common;
 mod concealment;
+mod convex;
 mod cover;
 mod cover_plants;
 mod determinism;

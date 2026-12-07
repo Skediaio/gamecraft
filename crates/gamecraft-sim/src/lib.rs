@@ -6144,7 +6144,9 @@ impl Sim {
     fn listed(&self, world: &World) -> Option<gamecraft_world::Changes> {
         let changes = world.changes_since(&self.world)?;
         let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
-            && world.all_model_parts() == self.world.all_model_parts();
+            && world.all_model_parts() == self.world.all_model_parts()
+            && world.all_model_hulls() == self.world.all_model_hulls()
+            && world.all_model_defaults() == self.world.all_model_defaults();
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
 
@@ -7163,7 +7165,9 @@ impl Sim {
             // Whether the entity is the very one of the world before, the box of its model
             // too: what a body goes on flying on after a whole take-over, and what a body
             // that could not be built is tried again as.
-            let unchanged = before.entity(id) == Some(entity) && self.same_box(before, entity);
+            let unchanged = before.entity(id) == Some(entity)
+                && self.same_box(before, entity)
+                && self.same_model_collider(before, entity);
             let goes_on = built && touched.is_none() && unchanged;
             if goes_on {
                 kept.push(id);
@@ -7177,6 +7181,8 @@ impl Sim {
             self.written.remove(&id);
             // What it meets: its collision layers, given as soon as it exists.
             let groups = self.groups_of(entity);
+            // A body of a `convex` model whose hull is not there is its box: said once, below.
+            let trouble = self.world.model_hull_trouble(entity);
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
                     .add_dynamic(
@@ -7210,6 +7216,9 @@ impl Sim {
                     }
                     kept.push(id);
                 }
+            }
+            if let Some(trouble) = trouble {
+                self.problem(trouble);
             }
         }
         self.rigids = kept;
@@ -7384,6 +7393,29 @@ impl Sim {
         })
     }
 
+    /// Whether the model of `entity` has the collider data now that it had in `before`: the
+    /// default collider of its file when it says `auto`, and the hulls of its asset when its
+    /// collider is `convex` (a comparison of the hulls themselves, so only where it is one).
+    fn same_model_collider(&self, before: &World, entity: &Entity) -> bool {
+        let Some(model) = entity.model() else {
+            return true;
+        };
+        let asset = &model.asset;
+        if model.collider == gamecraft_world::ModelCollider::Auto
+            && before.model_default(asset) != self.world.model_default(asset)
+        {
+            return false;
+        }
+        let convex = |w: &World| {
+            matches!(
+                w.model_collider(entity),
+                Some(gamecraft_world::ModelCollider::Convex { .. })
+            )
+        };
+        !((convex(&self.world) || convex(before))
+            && before.model_hulls(asset) != self.world.model_hulls(asset))
+    }
+
     /// The terrain collider, made again when the ground is another height field than the one
     /// it was made from.
     fn sync_terrain(&mut self) {
@@ -7491,6 +7523,7 @@ impl Sim {
         entity.model().is_some_and(|model| {
             before.model_bounds(&model.asset) != self.world.model_bounds(&model.asset)
                 || before.model_parts(&model.asset) != self.world.model_parts(&model.asset)
+                || !self.same_model_collider(before, entity)
         })
     }
 
@@ -7555,6 +7588,15 @@ impl Sim {
         if sorted_has(&self.statics, id) {
             return Ok(());
         }
+        // A `convex` collider whose hulls are not there meets as the box: said once, naming
+        // the entity and the mesh.
+        if let Some(trouble) = self
+            .world
+            .entity(id)
+            .and_then(|entity| self.world.model_hull_trouble(entity))
+        {
+            self.problem(trouble);
+        }
         let Some(entity) = self.world.entity(id) else {
             return Ok(());
         };
@@ -7579,6 +7621,7 @@ impl Sim {
                 self.physics.add_fixed(id, pose, shape, at, material)
             }
             colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
+            colliders::Fixed::Hulls(hulls) => self.physics.add_fixed_hulls(id, &hulls, material),
             colliders::Fixed::Prism { pose, mesh } => {
                 self.physics.add_fixed_prism(id, pose, &mesh, material)
             }
