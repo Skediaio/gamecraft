@@ -377,10 +377,15 @@ fn camera(surface: Surface, distance: f64) -> Camera {
     }
 }
 
-/// A grey wall 100 m wide, 60 m tall and 4 m thick at (0, 0, 1500): its south face is
-/// z = 1502.
-const FAR_WALL: [f64; 3] = [100.0, 60.0, 4.0];
-const FAR_FACE_Z: f64 = 1502.0;
+/// A grey wall 100 m wide, 60 m tall and 0.2 m thick at (0, 0, 1500): its south face is
+/// z = 1500.1. Thin on purpose: the scene's box ends at an entity's position, not at its
+/// footprint (`camera::world_bounds`), so an eye in front of a thick wall is half its thickness
+/// outside the scene and its near plane is half that distance, which would cut the wall out of
+/// the picture taken from 2 m (`camera.rs`, `NEAR_APPROACH_SHARE`). With this wall that eye is
+/// 1.1 m outside the scene (a near plane of 0.55 m) and the nearest part of the wall it sees is
+/// 1.08 m away.
+const FAR_WALL: [f64; 3] = [100.0, 60.0, 0.2];
+const FAR_FACE_Z: f64 = 1500.1;
 /// How far up the far wall the posters' centres are, how far either side of the middle each
 /// stands, and their side: 40 m square, so that one is drawn until 13 km (its diagonal spans
 /// four pixels of the reference view from there).
@@ -508,13 +513,15 @@ fn a_decal_on_a_wall_is_seen_at_50_400_and_1500_m_without_fighting_and_lies_on_i
         );
         save(&format!("render-decals-{}m.png", distance as u32), &on);
     }
-    // At 2 m, 60 degrees off the wall, aimed at the cut-out disc's edge (x = 10, the disc's
-    // radius being 15 m round x = 25): a decal lifted a millimetre gives the picture of the
-    // one on the wall (its edge moves by a fifth of a pixel, 4.8 mm being a pixel here), where
-    // one floated 5 cm moves it by 18 pixels.
+    // At 2 m, 60 degrees off the wall, aimed where the cut-out disc's edge is: the image's ring
+    // of half alpha reaches 15 m round x = 25, and the cut falls a texel (0.6 m) inside it, at
+    // about x = 10.3. A decal lifted a millimetre gives the picture of the one on the wall
+    // (its edge moves by a fifth of a pixel, 4.8 mm being a pixel here), where one floated
+    // 5 cm moves it by 18 pixels.
+    let edge_x = 10.3;
     let edge = Camera {
-        position: [10.0 + 2.0 * 0.866, FAR_POSTER_Y, FAR_FACE_Z + 2.0 * 0.5],
-        target: [10.0, FAR_POSTER_Y, FAR_FACE_Z],
+        position: [edge_x + 2.0 * 0.866, FAR_POSTER_Y, FAR_FACE_Z + 2.0 * 0.5],
+        target: [edge_x, FAR_POSTER_Y, FAR_FACE_Z],
         fov_y_deg: 60.0,
     };
     let (w, hf) = far_world(0.0);
