@@ -2,7 +2,7 @@
 
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
-use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad, rad_to_deg};
+use gamecraft_math::{DVec3, Orientation, Portable, Rng, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
@@ -1138,9 +1138,9 @@ pub fn looting(hashes: &mut Hashes) -> Result<(), String> {
 
 /// A dropped or thrown item falls, tumbles and lies still as a rigid body
 /// (`docs/design/inventory.md`, *A dropped item falls*): a character drops a magazine onto a
-/// table, throws one over it across the room, and a porter drops a crate on a ramp it slides
-/// off; the state hash every second, the events, where each lies still and that nothing is
-/// loose at the end, the same natively and in the browser.
+/// table and throws one over it across the room, and a porter beside a ramp drops a crate on
+/// it that slides off; the state hash every second, the events, where each lies still and
+/// that nothing is loose at the end, the same natively and in the browser.
 pub fn item_tumble(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(World::new("item tumble", 3));
     run(
@@ -1165,41 +1165,35 @@ pub fn item_tumble(hashes: &mut Hashes) -> Result<(), String> {
         &json!({"name": "Marine", "at": [0, 0], "components": [
             {"type": "character"}, {"type": "health"}, {"type": "container", "slots": slots}]}),
     )?;
+    // Facing west, beside the middle of the ramp: the crate leaves the hand over it.
     run(
         &mut session,
         "entity.add",
-        &json!({"name": "Porter", "at": [3, 0], "rotation_y_deg": -90, "components": [
+        &json!({"name": "Porter", "at": [5.65, 0], "rotation_y_deg": 90, "components": [
             {"type": "character"}, {"type": "health"}, {"type": "container", "slots": slots}]}),
     )?;
-    // A table 0.8 m ahead of the Marine, where a drop goes; a ramp steep enough to slide
-    // off (35 degrees over a friction of 0.5) 0.8 m ahead of the Porter, who faces east.
+    // A table 0.8 m ahead of the Marine, where a drop goes. A ramp steep enough to slide off
+    // (35 degrees over a friction of 0.5): 3 m long from north to south, pitched with its
+    // north end on the ground and its middle 0.86 m up, east of the table's way.
     run(
         &mut session,
         "entity.add",
-        &json!({"name": "Table", "at": [0, 0, -0.8], "components": [
+        &json!({"name": "Table", "position": [0, 0, -0.8], "components": [
             {"type": "shape", "kind": "box", "size": [1, 0.8, 1]}]}),
     )?;
     run(
         &mut session,
         "entity.add",
-        &json!({"name": "Ramp", "at": [3.8, 0.3, 0], "rotation_y_deg": -90, "pitch_deg": -35,
-                                     "components": [{"type": "shape", "kind": "box", "size": [1, 0.1, 3]}]}),
+        &json!({"name": "Ramp", "position": [4.7, 0.86, 0], "pitch_deg": -35, "components": [
+            {"type": "shape", "kind": "box", "size": [1, 0.1, 3]}]}),
     )?;
-    run(
-        &mut session,
-        "inventory.spawn",
-        &json!({"prefab": "mag", "into": {"container": "Marine", "slot": "pouch"}}),
-    )?;
-    run(
-        &mut session,
-        "inventory.spawn",
-        &json!({"prefab": "mag", "into": {"container": "Marine", "slot": "pouch"}}),
-    )?;
-    run(
-        &mut session,
-        "inventory.spawn",
-        &json!({"prefab": "crate", "into": {"container": "Porter", "slot": "pouch"}}),
-    )?;
+    for (prefab, who) in [("mag", "Marine"), ("mag", "Marine"), ("crate", "Porter")] {
+        run(
+            &mut session,
+            "inventory.spawn",
+            &json!({"prefab": prefab, "into": {"container": who, "slot": "pouch"}}),
+        )?;
+    }
     let mut play = Play { session, hashes };
     run(&mut play.session, "sim.start", &json!({}))?;
     play.checkpoint()?;
@@ -1260,7 +1254,7 @@ pub fn item_tumble(hashes: &mut Hashes) -> Result<(), String> {
                 "toward": [0, 1.2, -10]}),
     )?;
     seconds(&mut play, 7, &mut events)?;
-    // Dropped: onto the ramp, off it.
+    // Dropped: onto the ramp, off its north end.
     run(
         play.session_mut(),
         "inventory.drop",
@@ -1271,35 +1265,125 @@ pub fn item_tumble(hashes: &mut Hashes) -> Result<(), String> {
         "events".to_owned(),
         hash_text(&Value::Array(events.clone()).to_string()),
     ));
+    // Nothing is loose at the end, and every item has landed.
     let state = run(play.session_mut(), "sim.state", &json!({}))?;
-    play.hashes.push((
-        "no loose item".to_owned(),
-        hash_text(
-            &state
-                .get("loose_items")
-                .map(Value::to_string)
-                .unwrap_or_default(),
-        ),
-    ));
-    let mut at_rest = Vec::with_capacity(3);
-    for id in [dropped, thrown, crate_] {
-        let entity = run(play.session_mut(), "entity.get", &json!({"id": id}))?;
-        at_rest.push((
-            entity.get("position").cloned().unwrap_or(Value::Null),
-            entity.get("pitch_deg").cloned().unwrap_or(Value::Null),
-            entity.get("roll_deg").cloned().unwrap_or(Value::Null),
-            entity
-                .pointer("/components")
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .any(|c| c.get("type").and_then(Value::as_str) == Some("body"))
-                })
-                .unwrap_or(false),
-        ));
-    }
+    let loose = state
+        .pointer("/loose_items")
+        .and_then(Value::as_array)
+        .map_or(0, |list| list.len());
     play.hashes
-        .push(("at rest".to_owned(), hash_text(&json!(at_rest).to_string())));
+        .push(("loose items at the end".to_owned(), loose.to_string()));
+    let count = |kind: &str| {
+        events
+            .iter()
+            .filter(|e| e.get("event").and_then(Value::as_str) == Some(kind))
+            .count()
+    };
+    for kind in ["item_dropped", "item_thrown", "item_landed"] {
+        play.hashes
+            .push((format!("{kind} events"), count(kind).to_string()));
+    }
+    // Where each lies still: its base, how far it is off one of its faces and whether it is
+    // still a body, hashed.
+    let read = |play: &mut Play<'_>, id: &Value| -> Result<([f64; 3], f64, bool), String> {
+        let entity = run(play.session_mut(), "entity.get", &json!({"id": id}))?;
+        let number = |field: &str| entity.get(field).and_then(Value::as_f64);
+        let position =
+            entity
+                .get("position")
+                .and_then(Value::as_array)
+                .map_or([f64::NAN; 3], |p| {
+                    [
+                        p.first().and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(2).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                    ]
+                });
+        let turned = Orientation {
+            yaw_deg: number("rotation_y_deg").unwrap_or(f64::NAN),
+            pitch_deg: number("pitch_deg").unwrap_or(f64::NAN),
+            roll_deg: number("roll_deg").unwrap_or(f64::NAN),
+        }
+        .quaternion();
+        // Of the item's three axes, the one nearest to standing upright: how far it is off.
+        let steepest = [DVec3::X, DVec3::Y, DVec3::Z]
+            .iter()
+            .map(|axis| (turned * *axis).y.abs())
+            .fold(0.0_f64, f64::max);
+        let off_face = rad_to_deg(steepest.clamp(0.0, 1.0).pacos());
+        let is_body = entity
+            .pointer("/components")
+            .and_then(Value::as_array)
+            .is_some_and(|list| {
+                list.iter()
+                    .any(|c| c.get("type").and_then(Value::as_str) == Some("body"))
+            });
+        Ok((position, off_face, is_body))
+    };
+    let on_table = read(&mut play, &dropped)?;
+    let flew = read(&mut play, &thrown)?;
+    let off_ramp = read(&mut play, &crate_)?;
+    let where_still: Vec<Value> = [on_table, flew, off_ramp]
+        .iter()
+        .map(|(position, off_face, is_body)| json!([position, off_face, is_body]))
+        .collect();
+    play.hashes.push((
+        "at rest".to_owned(),
+        hash_text(&Value::Array(where_still).to_string()),
+    ));
+    // What an agent can read: numbers in thousandths.
+    let [_, on_table_y, _] = on_table.0;
+    play.hashes.push((
+        "height of the dropped magazine at rest, thousandths of a metre".to_owned(),
+        thousandths(on_table_y),
+    ));
+    play.hashes.push((
+        "tilt of the dropped magazine at rest, thousandths of a degree".to_owned(),
+        thousandths(on_table.1),
+    ));
+    let release = events
+        .iter()
+        .find(|e| e.get("event").and_then(Value::as_str) == Some("item_thrown"))
+        .and_then(|e| e.get("from"))
+        .map_or([f64::NAN; 3], |from| {
+            [
+                from.get(0).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                from.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                from.get(2).and_then(Value::as_f64).unwrap_or(f64::NAN),
+            ]
+        });
+    let [flew_x, _, flew_z] = flew.0;
+    let [from_x, _, from_z] = release;
+    let dx = flew_x - from_x;
+    let dz = flew_z - from_z;
+    play.hashes.push((
+        "distance the thrown magazine flew, thousandths of a metre".to_owned(),
+        thousandths((dx * dx + dz * dz).sqrt()),
+    ));
+    play.hashes.push((
+        "tilt of the thrown magazine at rest, thousandths of a degree".to_owned(),
+        thousandths(flew.1),
+    ));
+    // The ramp's north end is 1.5 m times the cosine of 35 degrees north of its middle.
+    let [_, crate_y, crate_z] = off_ramp.0;
+    play.hashes.push((
+        "height of the crate at rest, thousandths of a metre".to_owned(),
+        thousandths(crate_y),
+    ));
+    play.hashes.push((
+        "crate past the ramp's north end at rest, thousandths of a metre".to_owned(),
+        thousandths(-1.5 * deg_to_rad(35.0).pcos() - crate_z),
+    ));
+    play.hashes.push((
+        "tilt of the crate at rest, thousandths of a degree".to_owned(),
+        thousandths(off_ramp.1),
+    ));
+    let problems = state
+        .pointer("/problems")
+        .and_then(Value::as_array)
+        .map_or(0, |list| list.len());
+    play.hashes
+        .push(("problems".to_owned(), problems.to_string()));
     Ok(())
 }
 
