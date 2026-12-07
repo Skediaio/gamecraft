@@ -270,7 +270,13 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             ));
         }
         edit.world.physics = None;
-        return Ok(json!({ "physics": { "layers": layers_json(&edit.world) } }));
+        // The limit went with the table: the default again, and said as ever.
+        return Ok(json!({
+            "physics": {
+                "layers": layers_json(&edit.world),
+                "pass_over_kg": edit.world.pass_over_kg(),
+            }
+        }));
     }
     let pass_over = match p.f64("pass_over_kg")? {
         None => edit.world.pass_over_kg(),
