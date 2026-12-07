@@ -82,6 +82,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "terrain-4km",
             "scatter",
             "road-flatten",
+            "road-junctions",
             "navigation",
             "walk-the-mesh",
             "steer-the-mesh",

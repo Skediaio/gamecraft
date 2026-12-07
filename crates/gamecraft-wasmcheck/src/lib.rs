@@ -202,6 +202,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::road_flatten,
     },
     Scenario {
+        name: "road-junctions",
+        run: scenarios::road_junctions,
+    },
+    Scenario {
         name: "navigation",
         run: scenarios::navigation,
     },
