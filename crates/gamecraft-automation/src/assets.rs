@@ -241,6 +241,54 @@ pub(crate) fn held(catalog: &Catalog) -> gamecraft_world::HeldModels {
         .collect()
 }
 
+/// The clips of the catalog's models, for `anim.play` ([`gamecraft_world::ModelClips`]): the
+/// file's own animations with their length and whether they loop, and the clips the list
+/// beside a model gives (`<model>.clips.json`) in front of them: one of the same name is the
+/// one that plays, with the list's `loop`, and a length of 0 (not known here: it is where the
+/// clip was built; such a clip plays until it is stopped unless `anim.play` gives a
+/// `duration_s`). `read` gives a file inside the project, when there is one.
+pub(crate) fn clips(
+    catalog: &Catalog,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> gamecraft_world::ModelClips {
+    catalog
+        .iter()
+        .filter_map(|(path, a)| {
+            let said = match &a.summary {
+                Some(Ok(s)) => s,
+                _ => return None,
+            };
+            let mut clips: Vec<gamecraft_world::ModelClip> = said
+                .animations
+                .iter()
+                .map(|a| gamecraft_world::ModelClip {
+                    name: a.name.clone(),
+                    duration_s: a.duration_s,
+                    loops: a.looped,
+                })
+                .collect();
+            // The list beside the model, when there is a readable one: a broken one leaves
+            // the file's clips as they are.
+            let list_path = format!("{path}{}", gamecraft_project::retarget::LIST_SUFFIX);
+            let recipes = read(&list_path)
+                .and_then(|bytes| gamecraft_project::retarget::read_list(&bytes).ok())
+                .unwrap_or_default();
+            for recipe in recipes {
+                let made = gamecraft_world::ModelClip {
+                    name: recipe.name.clone(),
+                    duration_s: 0.0,
+                    loops: recipe.options.loop_.unwrap_or(false),
+                };
+                match clips.iter_mut().find(|c| c.name == recipe.name) {
+                    Some(own) => *own = made,
+                    None => clips.push(made),
+                }
+            }
+            Some((path.clone(), clips))
+        })
+        .collect()
+}
+
 /// What a model declares for the first person, for `asset.list`: its hold and the centre of
 /// its lens, or null for each it does not declare.
 fn held_json(s: &ModelSummary) -> Value {
@@ -376,6 +424,7 @@ fn animations_json(s: &ModelSummary) -> Value {
                     "duration_s": a.duration_s,
                     "channels": a.channels,
                     "joints": a.joints,
+                    "loop": a.looped,
                 })
             })
             .collect(),
@@ -1689,6 +1738,8 @@ impl Host {
             .set_model_holds(crate::assets::held(&self.assets));
         self.session
             .set_model_nodes(crate::assets::nodes(&self.assets));
+        let clips = crate::assets::clips(&self.assets, &|p| self.read_inside(p).ok());
+        self.session.set_model_clips(clips);
         Ok(answer)
     }
 }

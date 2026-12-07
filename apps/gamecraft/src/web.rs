@@ -276,6 +276,7 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     world.set_model_sockets(loaded.sockets);
     world.set_model_holds(loaded.held);
     world.set_model_nodes(loaded.nodes);
+    world.set_model_clips(loaded.clips);
     let mut files = loaded.files;
     // The images of the views of their own the attachments declare (an overlay, a compass
     // card, a font), fetched beside the models and handed to the renderer the same way.

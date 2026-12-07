@@ -968,7 +968,7 @@ impl Host {
 
     /// A file inside the read root, read whole (at most a model's size), following a link as
     /// the game reads it.
-    fn read_inside(&self, given: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_inside(&self, given: &str) -> Result<Vec<u8>, String> {
         use crate::files::MAX_ASSET_BYTES;
         let shown = shorten(given.trim());
         let file = self.file_inside(given)?;

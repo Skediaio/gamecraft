@@ -115,6 +115,7 @@ pub mod particles;
 pub mod parts;
 mod plants;
 pub mod playback;
+pub mod plays;
 pub mod pose;
 pub mod reload;
 mod renderer;

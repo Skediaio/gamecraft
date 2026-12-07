@@ -8,6 +8,52 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
+
+Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted
+foot pinned by the leg* (`feat/anim-play`; `design/animation.md`, *Playing a clip by name*,
+and `design/mocap.md`):
+
+- **The simulation keeps no pose; it keeps what plays.** A play is a record on the character:
+  the clip, its layer, whether it loops, the fades, the tick it began and the tick it ends. The
+  clip's time is the simulation's (ticks times the step), so the same commands give the same
+  clip time and the same `clip_ended` events on every machine, natively and as wasm, and a
+  replay ends on the same hash. The records are part of the state hash from the moment a clip
+  plays, so a world where none plays hashes as before. Chosen over a clock of the renderer or
+  of the host: a picture must show what the simulation says, and a headless world must know
+  when a clip ends.
+- **A played clip is a layer over the locomotion, not a state of its graph.** `layer` says
+  which joints it takes: `body` (the whole character), `upper_body` (the hips' subtree without
+  the legs: a wave keeps walking), `arms` (the shoulder chains) or `channels` (the clip's own
+  channels). The picture samples the clip and blends it over the locomotion's pose by the
+  play's weight; the procedural corrections on a covered joint (feet on the ground, hands on a
+  weapon) count for what is left of the weight. The graph goes on underneath, so nothing has
+  to find its way back into step when the clip ends, and a one-shot is not tied to the graph's
+  data. Chosen over a state the graph enters and leaves: that needs a transition back with
+  phase matching for every clip, and a pack could not play a clip without editing the graph.
+- **One clip plays on a character at a time.** A new `anim.play` cuts the one it played
+  (`clip_ended`, reason `replaced`); `anim.stop` fades it out over the play's `blend_out_s`
+  (`stopped`); a clip of known length ends on a whole tick (`ended`). Without a length it is
+  a pose that holds until stopped and gives no event. A character that goes down loses its
+  play.
+- **The host hands the model's clips over as derived data** (`Session::set_model_clips`): the
+  project's readers give the file's animations (their length, and whether they loop, from the
+  clip's extras) and the clips the list beside the model rebuilds (a recipe has no length
+  before it is built, so its plays hold until stopped). With them a clip's name is checked and
+  the nearest is named, and length and loop are the defaults; without them (a headless host, a
+  test) the play takes `duration_s` or holds. Nothing of it is in the document (rule 2).
+- **Triggers and scripts play and stop clips.** `clip_ended {who?, clip?, reason?}` is an
+  event pattern as the others (`scenarios.md`); `anim.play` and `anim.stop` are play commands
+  a trigger's `do` and a script's `emit` may send, and the journal records them.
+- **A planted foot is pinned by the leg, on the contacts of the capture.** Which frames a foot
+  is planted come from the capture itself (low and still in the source's own travel), not from
+  the retargeted clip, so the pin cannot depend on what it is meant to fix. The pin is a
+  two-bone solve from the hip to the landing place, moved back at the clip's speed while the
+  body passes over it; the lower joint keeps its own rotation, and the frame after a run is
+  left alone (a soft toe-off). Measured on the wide walk: without it a planted foot wanders
+  1 cm and slides 7 cm/s; with it the foot stays within 5 mm (`PIN_TOLERANCE_M`) and slides
+  under 1 cm/s.
+
 ### 2026-12-06: Sheets are a table of the world, a sprite and a tile map are components, and a flip-book runs on the clock of the picture
 
 The roadmap's *Versatile engine* wants 2D sprites and tile maps, drawn by VisionCraft (rule 13),

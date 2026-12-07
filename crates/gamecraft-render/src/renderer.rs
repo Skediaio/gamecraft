@@ -24,6 +24,7 @@ use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
+use crate::plays;
 use crate::pose::Motion;
 use crate::reload::ReloadPose;
 use crate::reticle;
@@ -2419,6 +2420,8 @@ pub struct WorldRenderer {
     raised: BTreeMap<EntityId, f32>,
     /// The reloads under way, by entity ([`Self::set_reloads`]).
     reloads: BTreeMap<EntityId, ReloadPose>,
+    /// The clip each character plays by name, by entity ([`Self::set_plays`]).
+    plays: BTreeMap<EntityId, plays::ClipPlay>,
     /// How far each character's weapon is down, by entity ([`Self::set_down`]).
     downs: BTreeMap<EntityId, hold::Down>,
     /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
@@ -3041,6 +3044,7 @@ impl WorldRenderer {
             feet_ground: BTreeMap::new(),
             raised: BTreeMap::new(),
             reloads: BTreeMap::new(),
+            plays: BTreeMap::new(),
             downs: BTreeMap::new(),
             reload_offsets: BTreeMap::new(),
             holds: BTreeMap::new(),
@@ -4859,6 +4863,17 @@ impl WorldRenderer {
         self.reloads = reloads;
     }
 
+    /// The clip each character plays by name (`anim.play`; `docs/design/animation.md`,
+    /// *Playing a clip by name*), by entity: from the next frame on, each is drawn with its
+    /// clip sampled at the play's time, over the locomotion's pose on the joints of the
+    /// play's layer, by the play's weight ([`plays::overlay`]). From what the simulation says
+    /// (`gamecraft_sim::Sim::clips_playing`); the renderer never queries it itself. A clip
+    /// the character's model does not hold is said with the frame's problems. Replaces what
+    /// was set; nothing is set at first, and nothing of it is kept in a document or hashed.
+    pub fn set_plays(&mut self, plays: BTreeMap<EntityId, plays::ClipPlay>) {
+        self.plays = plays;
+    }
+
     /// How far each character's weapon is down, by entity
     /// (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run pose*): from the next
     /// frame on, a character whose weapon is lowered on a toggle holds it low against its
@@ -5128,6 +5143,7 @@ impl WorldRenderer {
             hidden,
             raised,
             reloads,
+            plays,
             downs,
             holds,
             gear,
@@ -5175,6 +5191,9 @@ impl WorldRenderer {
                     (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
+                // A clip the character plays by name comes over what follows: a foot on the
+                // ground and a hand on a weapon count for what its weight leaves.
+                let play = plays.get(id);
                 // The feet on the ground the host found under them ([`Self::set_feet_ground`]),
                 // before anything is held: the weapon's place is taken from the fit as it ends.
                 if let Some(ground) = feet_ground.get(id)
@@ -5261,6 +5280,51 @@ impl WorldRenderer {
                     };
                     if let Some(report) = report {
                         held_now.insert(*id, report);
+                    }
+                }
+                if let Some(play) = play {
+                    let found = m
+                        .animation
+                        .as_ref()
+                        .and_then(|a| a.clips.iter().find(|c| c.name == play.clip));
+                    match found {
+                        Some(clip) => {
+                            let masks = plays::Masks::of(&rig.skeleton);
+                            plays::overlay(&rig.skeleton, &masks, &mut drawn, clip, play);
+                        }
+                        None => {
+                            // Said once per model and clip, with what the model does hold.
+                            let mut names: Vec<&str> = m
+                                .animation
+                                .as_ref()
+                                .map(|a| a.clips.iter().map(|c| c.name.as_str()).collect())
+                                .unwrap_or_default();
+                            names.sort_unstable();
+                            let who = world.and_then(|w| w.entity(*id)).map_or_else(
+                                || id.0.to_string(),
+                                |e| {
+                                    if e.name.is_empty() {
+                                        id.0.to_string()
+                                    } else {
+                                        e.name.clone()
+                                    }
+                                },
+                            );
+                            let note = format!(
+                                "`{who}` plays the clip \"{}\", which its model `{}` does not \
+                                 hold; its clips are: {}",
+                                play.clip,
+                                row.asset,
+                                if names.is_empty() {
+                                    "none".to_string()
+                                } else {
+                                    names.join(", ")
+                                }
+                            );
+                            if !notes.contains(&note) {
+                                notes.push(note);
+                            }
+                        }
                     }
                 }
                 let globals = rig.skeleton.globals(&drawn.pose);

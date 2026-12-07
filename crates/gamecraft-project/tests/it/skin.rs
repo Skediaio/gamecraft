@@ -852,6 +852,41 @@ fn the_animations_of_the_file_are_listed_with_the_joints_they_move() {
     assert!(plank().inspect().unwrap().animations.is_empty());
 }
 
+/// Whether a clip was made to loop is part of its listing (`extras.gamecraft.loop`, by the
+/// clip's name): the host hands it to the engine as the clip's make, and `anim.play` loops a
+/// clip by it when `loop` is left out.
+#[test]
+fn a_clip_the_file_says_loops_is_listed_as_made_to_loop() {
+    let mut doc = plank();
+    let t1 = doc.accessor(F32, "SCALAR", 2, &f32s(&[0.0, 1.5]));
+    let v1 = doc.accessor(F32, "VEC3", 2, &f32s(&[0.0, 1.0, 0.0, 0.0, 1.2, 0.0]));
+    doc.json["animations"] = json!([
+        {
+            "name": "walk",
+            "extras": {"gamecraft": {"loop": true}},
+            "channels": [{"sampler": 0, "target": {"node": JOINT_B, "path": "translation"}}],
+            "samplers": [{"input": t1, "output": v1, "interpolation": "LINEAR"}]
+        },
+        {
+            "name": "nod",
+            "extras": {"gamecraft": {"loop": "yes"}},
+            "channels": [{"sampler": 0, "target": {"node": JOINT_B, "path": "translation"}}],
+            "samplers": [{"input": t1, "output": v1, "interpolation": "LINEAR"}]
+        },
+        {
+            "extras": {"gamecraft": {"loop": true}},
+            "channels": [{"sampler": 0, "target": {"node": JOINT_B, "path": "translation"}}],
+            "samplers": [{"input": t1, "output": v1, "interpolation": "LINEAR"}]
+        }
+    ]);
+    let a = doc.inspect().unwrap().animations;
+    let made: Vec<(&str, bool)> = a.iter().map(|c| (c.name.as_str(), c.looped)).collect();
+    assert_eq!(
+        made,
+        [("walk", true), ("nod", false), ("animation 2", false)]
+    );
+}
+
 /// What the file says of its clips and of a skin's joint names in `extras.gamecraft` is read
 /// from its JSON: a clip's speed (a number above 0) and whether it loops, each by the clip's
 /// name; a skin's name map from canonical names to the file's. A value of another kind is as

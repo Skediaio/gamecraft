@@ -417,15 +417,97 @@ than on flat ground by the pelvis drop (`out/foot-ik-picture/`).
   `held-weapon.md` (*A visible reload*, 2026-12-04; the weapon pose above is the layer for
   holding), a clip's root *turn* (a turn
   clip that rotates its root turns twice: the simulation turns the character too), phase
-  matching beyond gait to gait, and the commands that play a clip by name (`anim.play` and
-  the rest, stage 10; the mocap commands `anim.import`, `anim.list`, `anim.get` and
-  `anim.check` are built, `mocap.md`).
+  matching beyond gait to gait. (Playing a clip by name is built: below.)
+- More of a played clip: more than one at a time on a character, and a blend from the clip a
+  new play cut; a clip's root travel is not taken out and it does not steer the character (a
+  clip that turns or travels shows in place); and a play on a character that the far level of
+  a cell merges is not seen.
+
+## Playing a clip by name
+
+A character plays a clip of its model **by name** while the world is played: `anim.play`,
+`anim.stop` and `anim.playing`. Built 2026-12-07 (M6, stage 10; `feat/anim-play`):
+`gamecraft-sim/src/clips.rs` keeps what plays, `gamecraft-engine/src/anim_cmds.rs` are the
+commands and `gamecraft-render/src/plays.rs` lays a clip over the pose. Decisions in
+`decisions.md` of that date; the rows are in `control-protocol.md`.
+
+### The simulation owns the clock
+
+- A play is a record on the character, not a pose: the clip, its `layer`, whether it `loop`s,
+  how long it fades in and out, the tick it began and the tick it ends. Its time is the
+  simulation's (ticks times the step), so the same commands give the same clip time, the same
+  `clip_ended` events and the same state hash on every machine, natively and as wasm, and a
+  replay ends where its run did. The records count in the hash from the moment a clip plays: a
+  world where none plays hashes as before.
+- A clip of a known length ends on a whole tick: a `clip_ended` event, reason `ended`. A new
+  play cuts the one it replaced (`replaced`); `anim.stop` fades it out over the play's
+  `blend_out_s` (`stopped`). A character that goes down loses its play; one that is removed is
+  forgotten without an event. One clip plays on a character at a time.
+- **The host hands the model's clips over** (`Session::set_model_clips`; the world keeps them
+  as derived data, outside the document and the hash): each clip's name, its length and whether
+  it was made to loop. The project's readers give the animations of the model's file (their
+  length from the file, a loop from the clip's extras) and, in front of them, the clips the
+  list beside the model rebuilds (`mocap.md`; a recipe has no length before it is built, so
+  its plays hold until stopped). With the list a name is checked and the nearest clip is named;
+  `loop` left out takes the clip's own make, and `duration_s` left out its length. Without the
+  list (a host that read no model) every play takes `duration_s` or holds and no name is
+  checked: the picture then says which clips the model holds.
+- `sim.state` lists the plays in `clips`, as `anim.playing` does.
+
+### The layer
+
+`layer` says which joints the clip takes, and the picture **blends it over the pose of the
+locomotion by the play's weight**: 0 to 1 over `blend_in_s`, 1 while it holds, down to 0 over
+its last `blend_out_s` or from `anim.stop`.
+
+- `upper_body` (the default): the subtree of the hips without the legs and without the hips
+  themselves. A wave or a reload over a walk: the steps go on.
+- `arms`: the chains below `upperarm_l` and `upperarm_r` (the shoulder node of a rig that names
+  it so); a clip that names no joint of an arm takes the channels it moves within the upper
+  body instead.
+- `channels`: only the joints the clip has a channel for.
+- `body`: every joint; what the clip has no channel for takes its rest pose. The whole body is
+  the clip's and shows as it was made.
+
+The clip is sampled from the model's clips as the locomotion reads them: the file's own, or a
+capture the list beside the model puts in the place of a name. A clip the model does not hold
+draws nothing and is said once in the picture's problems, with the model's clips. The
+procedural corrections on a covered joint (*Feet on uneven ground*, the weapon pose's hands)
+count for what is left of the weight: at full weight a `body` clip shows as made, and at half
+a foot is halfway to where the ground would put it.
+
+The locomotion's graph is not touched: it runs underneath as the simulation says (speed,
+stance), so when the play is over the character is in step without a transition. A played
+clip's root travel is not taken out and it does not steer the character: it moves the body in
+place.
+
+### Scenarios
+
+`clip_ended` is an event pattern of triggers and scripts (`scenarios.md`): `{event:
+"clip_ended", who?, clip?, reason?}`, with `reason` one of `ended`, `stopped` or `replaced`. A
+trigger's `do` and a script's `emit` may send `anim.play` and `anim.stop`; both are recorded in
+the journal, so a replay derives them again.
+
+### Checked
+
+- `gamecraft-sim`: a play's weight over its fades, its length in whole ticks, a looping play
+  that only a stop ends, a clip of no length, and the hash that changes while a clip plays.
+- `gamecraft-engine` (`tests/it/anim_cmds.rs`): play, fade and end with the event; loop until
+  stopped, then fade; a play that replaces another; a trigger and a script on `clip_ended` with
+  the reason and `$who`; a character that is down or removed; a journal that replays to the
+  same hash; the host's clips (the nearest name, the defaults, a model without clips); every
+  bad parameter, and `panic_hunt`.
+- Drawn (`tests/anim_play.rs`, a GPU test): the mannequin plays `pose_crouch` as the body (the
+  picture is the crouch) and `run` as the upper body (the torso and the arms differ in about
+  44 % of the body's pixels and the legs in about 5 %, the ground's soft shadow under them),
+  and a clip the model does not hold changes nothing and is said.
 
 ## Open
 
-- Only the window hands the shots over. `view.render` and the MCP server have no way to start
-  a clip or to show a play: the automation host should feed them the `shots` of the steps it
-  runs, or a command should start a clip by name.
+- Only the window hands the shots of the launcher's parts over. `view.render` and the MCP
+  server have no way to show such a play: the automation host should feed them the `shots` of
+  the steps it runs. (A character's clip by name is `anim.play`, above, and every host hands
+  its plays over.)
 - A weapon's play is still one clip, once. Looping a part's clip, blending two of them, a
   clip that follows a projectile's flight, and a sound with the clip. (A character's
   locomotion loops and blends; see above.)

@@ -2243,6 +2243,32 @@ impl Game {
             .collect()
     }
 
+    /// The clips characters play by name (`anim.play`), by entity, as the simulation says of
+    /// them (`gamecraft_sim::Sim::clips_playing`): for the renderer to lay over the
+    /// locomotion's pose. A play's time is the last tick's and the fraction of the next, as
+    /// the bodies are drawn. Empty when nobody plays.
+    pub fn plays(&self) -> BTreeMap<EntityId, gamecraft_render::plays::ClipPlay> {
+        let Some(sim) = self.host.session().live() else {
+            return BTreeMap::new();
+        };
+        let ahead = self.step.alpha() * DT;
+        sim.clips_playing()
+            .map(|(id, run)| {
+                (
+                    id,
+                    gamecraft_render::plays::ClipPlay {
+                        clip: run.clip,
+                        time_s: run.time_s + ahead,
+                        weight: run.weight,
+                        looped: run.looping,
+                        layer: gamecraft_render::plays::PlayLayer::of_name(run.layer.name())
+                            .unwrap_or(gamecraft_render::plays::PlayLayer::UpperBody),
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// How far each character's weapon is down, by entity, as the simulation says of it
     /// ([`gamecraft_sim::Sim::weapon_down`]; `design/held-weapon.md`, *Lowered on a toggle*
     /// and *The run pose*): for the renderer to draw on each character. Empty when every
