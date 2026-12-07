@@ -3838,6 +3838,57 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_fires_once_on_a_release_before_the_hold_s_time_beside_a_hold() {
+        // A tap of C reloads and a hold of C interacts (`docs/design/controls.md`,
+        // *Bindings*): one press is one or the other by its time, so the two are no conflict.
+        let mut map = ActionMap::defaults();
+        map.set_user(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "hold_ms": 200, "bindings": {
+                    "reload": [{"input": "KeyC", "trigger": "tap"}],
+                    "interact": [{"input": "KeyC", "trigger": "hold"}]}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
+        let mut r = Resolver::new(&map);
+        // The press alone is nothing.
+        r.button(Input::KeyC, true, 1000.0);
+        assert!(!r.level("reload") && !r.level("interact"));
+        assert!(r.take_fired().is_empty());
+        // Let go one millisecond before the hold's time: a tap. It is on from its release,
+        // for one tick, and is no hold. Both act on the simulation, so the window hears of
+        // neither: it reads their levels.
+        r.button(Input::KeyC, false, 1199.0);
+        assert!(r.level("reload"), "a tap is on from its release");
+        assert!(!r.level("interact"), "and is no hold");
+        assert!(r.take_fired().is_empty());
+        r.ticked();
+        assert!(!r.level("reload"), "a tap is one tick long");
+        // Held past the hold's time and let go exactly at it: no tap. The hold is on from
+        // its time and off on the release, which is nobody's tap.
+        r.button(Input::KeyC, true, 2000.0);
+        r.advance(2000.0 + 199.0);
+        assert!(!r.level("reload") && !r.level("interact"));
+        r.advance(2000.0 + 200.0);
+        assert!(r.level("interact"), "the hold turns on at its time");
+        assert!(!r.level("reload"));
+        r.ticked();
+        assert!(r.level("interact"), "held on, it stays on");
+        r.button(Input::KeyC, false, 2200.0 + 200.0);
+        assert!(!r.level("interact"), "let go: the hold is off");
+        assert!(!r.level("reload"), "a press that lasted is no tap");
+        // A press that lasts a tick past the hold's time is no tap either, whatever the
+        // window asked in between (it ticks between the two).
+        r.button(Input::KeyC, true, 3000.0);
+        r.advance(3000.0 + 216.0);
+        assert!(r.level("interact") && !r.level("reload"));
+        r.ticked();
+        r.button(Input::KeyC, false, 3300.0);
+        assert!(!r.level("interact") && !r.level("reload"));
+    }
+
+    #[test]
     fn a_click_flips_on_its_release_and_a_hold_is_no_click() {
         // The default map: the right mouse button aims on a click and focuses on a hold.
         let map = ActionMap::defaults();
