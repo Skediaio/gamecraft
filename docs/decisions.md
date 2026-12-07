@@ -94,6 +94,18 @@ anyway, which is what the lift does in metres.
   per image, blend, tint, opacity and repeat count is drawn until the distance of its largest
   decal, through VisionCraft's `add_lod_item` distance.
 
+Measured on a software Vulkan adapter (llvmpipe; `gamecraft-render/tests/decals.rs`, *a decal
+on a wall is seen at 50, 400 and 1 500 m without fighting and lies on it at 2 m*): a wall
+100 x 60 m with a blended disc and a cut-out one, 30 m across, side by side on its face, in
+pictures of 960 x 720 pixels. On the wall, with the camera moved a centimetre, and the same
+discs floated 5 cm off it: at 50 m 107 282 / 107 282 / 107 374 blended and
+102 612 / 102 613 / 102 735 cut out; at 400 m 1 672 / 1 676 / 1 672 and 1 624 / 1 624 / 1 624;
+at 1 500 m 120 / 122 / 120 and 122 / 122 / 122. Nothing flickers and nothing is lost to the
+wall. From 2 m, 60 degrees off the wall, the edge of the cut-out disc lies where a decal lifted
+a millimetre has it (720 pixels differ) and not where one floated 5 cm has it (13 008: an
+18-pixel shift). A stain 60 m square is drawn from 150 and 260 m (4 428 and 1 466 pixels), a
+decal 4 m square from 230 m (44 pixels) and not from 1 500 m (none), by the rule above.
+
 ### 2026-12-07: A decal repeats its image along the quad by `repeat_m`
 The same wishlist wanted stains that tile along a wall base: dirt rising from the ground, a
 tide mark, moss, running for tens of metres. One image stretched over 40 m is a blur; what is
@@ -120,6 +132,15 @@ wanted is the image every metre or so along the wall and once from the ground up
   (`upload_decals`). Road markings never tile.
 - **It changes no simulation**: no ray, line of sight or projectile sees a decal, tiled or not,
   and the state hash moves only through the world's text, as for any decal.
+
+Measured on the same adapter (`gamecraft-render/tests/decals.rs`, *a tiled decal repeats its
+image along a wall base*): a decal 40 x 1 m at the foot of a wall 40 m long, `repeat_m [2, 1]`,
+shows twenty bars 0.5 m wide, one every 2 m (twenty runs in the middle row of the picture,
+3 436 pixels over the band), where one stretched image would be one bar 10 m wide. A plain
+stain of the same image beside it is a second item over the same texture, and with the tide
+mark removed the image is uploaded again to clamp. In the engine's tests a world with the tide
+mark and one without step a walker to the same characters and events, and two equal worlds with
+it land on the same hash tick for tick.
 
 ### 2026-12-06: Sheets are a table of the world, a sprite and a tile map are components, and a flip-book runs on the clock of the picture
 
