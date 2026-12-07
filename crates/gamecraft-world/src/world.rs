@@ -621,45 +621,41 @@ impl World {
     }
 
     /// [`World::model_boxes_with_materials`], and with each box the path of the attachment
-    /// whose collider it is ([`crate::attachments::Attachment::collider`]): `None` for the
-    /// entity's own model's boxes. So a ray, a shot or a query that meets a box names what it
-    /// met (`hit.attachment`).
+    /// whose collider it is, its socket names from the entity's model down (valid for the
+    /// call: keep a copy to name it later; [`crate::attachments::Attachment::collider`]):
+    /// `None` for the entity's own model's boxes. So a ray, a shot or a query that meets a
+    /// box names what it met (`hit.attachment`). Nothing is allocated for an entity without
+    /// an attachment that has a collider.
     pub fn model_boxes_described<'m>(
         &'m self,
         entity: &'m Entity,
-        visit: &mut impl FnMut(ModelBox, Option<&'m str>, Option<&[String]>),
+        visit: &mut impl FnMut(ModelBox, Option<&'m str>, Option<&[&str]>),
     ) -> usize {
         let Some(model) = entity.model() else {
             return 0;
         };
         let own = self.model_boxes_own(entity, model, &mut |b, part| visit(b, part, None));
-        let sockets = &self.model_sockets;
         let mut given = 0;
-        for shown in crate::attachments::shown_in(&model.attachments) {
-            let Some(collider) = crate::attachments::collider(entity, model, sockets, &shown.path)
-            else {
-                continue;
-            };
-            let orientation = crate::attachments::collider_orientation(collider.rotation);
-            let [cx, cy, cz] = collider.center;
-            let [hx, hy, hz] = collider.half;
-            let finite = [cx, cy, cz, hx, hy, hz].iter().all(|v| v.is_finite());
-            if !finite {
-                continue;
-            }
-            visit(
-                ModelBox {
-                    center: collider.center,
-                    half: collider.half,
-                    yaw_deg: orientation.yaw_deg,
-                    pitch_deg: orientation.pitch_deg,
-                    roll_deg: orientation.roll_deg,
-                },
-                None,
-                Some(&shown.path),
-            );
-            given += 1;
-        }
+        crate::attachments::visit_colliders(
+            entity,
+            model,
+            &self.model_sockets,
+            &mut |path, collider| {
+                let orientation = crate::attachments::collider_orientation(collider.rotation);
+                visit(
+                    ModelBox {
+                        center: collider.center,
+                        half: collider.half,
+                        yaw_deg: orientation.yaw_deg,
+                        pitch_deg: orientation.pitch_deg,
+                        roll_deg: orientation.roll_deg,
+                    },
+                    None,
+                    Some(path),
+                );
+                given += 1;
+            },
+        );
         own + given
     }
 

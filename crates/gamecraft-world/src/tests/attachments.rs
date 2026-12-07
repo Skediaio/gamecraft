@@ -3,11 +3,12 @@
 //! the tree, the file format with and without attachments, and what gives no place.
 
 use crate::attachments::{
-    Attachment, Attachment as A, AttachmentCollider, BOX_ANGLE_NOISE_DEG, DrawDistance,
-    MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX,
-    Socket, Sockets, collider, collider_below, collider_orientation, entity_frame, frame_below,
-    hidden_nodes, hidden_nodes_in, in_the_way, is_node_name, is_socket_name, list_sockets, place,
-    shown, shown_in, socket_frame, socket_name_of, socket_place, visit_assets, walk, walk_in,
+    Attachment, Attachment as A, AttachmentCollider, DrawDistance, MAX_ATTACHMENT_DEPTH,
+    MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets,
+    collider, collider_below, collider_orientation, entity_frame, frame_below, hidden_nodes,
+    hidden_nodes_in, in_the_way, is_node_name, is_socket_name, list_sockets, place, shown,
+    shown_in, socket_frame, socket_name_of, socket_place, visit_assets, visit_colliders,
+    visit_colliders_below, walk, walk_in,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -873,7 +874,7 @@ fn an_attachment_with_a_collider_is_a_box_of_its_root_where_it_lands() {
     let (rifle, _) = colliding(&mut world);
     let mut boxes: Vec<(crate::ModelBox, Option<Vec<String>>)> = Vec::new();
     let given = world.model_boxes_described(&rifle, &mut |b, _, path| {
-        boxes.push((b, path.map(<[String]>::to_vec)))
+        boxes.push((b, path.map(|p| p.iter().map(|s| s.to_string()).collect())))
     });
     assert_eq!(given, 3);
     let own = &boxes[0].0;
@@ -961,6 +962,60 @@ fn an_attachment_with_a_collider_is_a_box_of_its_root_where_it_lands() {
             20.0 + turn(90.0, [-0.3, 0.6, 0.1])[2]
         ]
     ));
+    // Every collider in one walk, as `World::model_boxes_described` and a body take them:
+    // the same boxes as one at a time, in the file's order, and in the entity's frame.
+    let model = rifle.model().unwrap();
+    let mut walked = Vec::new();
+    visit_colliders(&rifle, model, world.all_model_sockets(), &mut |path, b| {
+        walked.push((
+            path.iter().map(|s| s.to_string()).collect::<Vec<String>>(),
+            b,
+        ))
+    });
+    assert_eq!(
+        walked,
+        vec![
+            (
+                vec!["rail_top".to_string()],
+                collider(
+                    &rifle,
+                    model,
+                    world.all_model_sockets(),
+                    &["rail_top".to_string()]
+                )
+                .unwrap()
+            ),
+            (
+                vec!["rail_left".to_string()],
+                collider(
+                    &rifle,
+                    model,
+                    world.all_model_sockets(),
+                    &["rail_left".to_string()]
+                )
+                .unwrap()
+            ),
+        ]
+    );
+    let mut below = Vec::new();
+    visit_colliders_below(
+        &rifle,
+        model,
+        world.all_model_sockets(),
+        &mut |path, placed| {
+            let owned: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+            assert_eq!(
+                placed,
+                collider_below(&rifle, model, world.all_model_sockets(), &owned).unwrap_or(placed)
+            );
+            below.push((
+                owned.clone(),
+                collider_below(&rifle, model, world.all_model_sockets(), &owned).unwrap(),
+            ))
+        },
+    );
+    assert_eq!(below.len(), 2);
+    assert_eq!(below[0].0, vec!["rail_top".to_string()]);
     // The angles a box is turned by, read from a turn: no turn is upright to the bit (the
     // reading's rounding of a hundredth of a billionth of a degree is no tilt), and a roll of
     // 90 degrees is read as that.
@@ -969,7 +1024,6 @@ fn an_attachment_with_a_collider_is_a_box_of_its_root_where_it_lands() {
         (upright.yaw_deg, upright.pitch_deg, upright.roll_deg),
         (0.0, 0.0, 0.0)
     );
-    assert!(BOX_ANGLE_NOISE_DEG > 0.0 && BOX_ANGLE_NOISE_DEG < 1e-6);
     let rolled = collider_orientation(ROLL_Z);
     assert!(
         (rolled.roll_deg - 90.0).abs() < 1e-9 && rolled.pitch_deg == 0.0,
@@ -1041,7 +1095,7 @@ fn a_collider_follows_the_scales_of_its_chain_and_the_root_s_own_collider_is_kep
     none.set_component(Component::Model(model.clone()));
     let mut paths = Vec::new();
     let given = world.model_boxes_described(&none, &mut |_, _, path| {
-        paths.push(path.map(|p| p.to_vec()))
+        paths.push(path.map(|p| p.iter().map(|s| s.to_string()).collect::<Vec<String>>()))
     });
     assert_eq!(given, 2);
     assert_eq!(

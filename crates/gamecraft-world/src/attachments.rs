@@ -692,9 +692,143 @@ pub fn collider(
     sockets: &Sockets,
     path: &[String],
 ) -> Option<ColliderBox> {
-    let collider = walk(model, path)?.last()?.collider?;
-    let (frame, turn) = compose(entity, model, sockets, path)?;
-    collider_in(&frame, turn, &collider)
+    let mut found = None;
+    visit_colliders(entity, model, sockets, &mut |of, collider| {
+        if found.is_none() && of.iter().copied().eq(path.iter().map(String::as_str)) {
+            found = Some(collider);
+        }
+    });
+    found
+}
+
+/// Calls `visit` with every attachment of `model` that declares a collider, depth first in
+/// the order the file lists them ([`shown`]'s order): its path (the socket names, from the
+/// entity's model down) and its box where it lands in the world, as [`collider`] gives the
+/// one at a path. Nothing is allocated: an entity without such an attachment costs a walk
+/// over its mount tree. A socket of a chain that was not measured ends its branch, as
+/// [`collider`] gives `None` there.
+pub fn visit_colliders<'m>(
+    entity: &Entity,
+    model: &'m Model,
+    sockets: &Sockets,
+    visit: &mut impl FnMut(&[&'m str], ColliderBox),
+) {
+    visit_from(
+        entity_frame(entity, model),
+        entity.orientation().quaternion(),
+        &model.asset,
+        &model.attachments,
+        sockets,
+        Path::new(),
+        visit,
+    );
+}
+
+/// [`collider_below`] for every attachment that declares a collider, as [`visit_colliders`]
+/// visits them: the path and the box in the entity's own frame.
+pub fn visit_colliders_below<'m>(
+    entity: &Entity,
+    model: &'m Model,
+    sockets: &Sockets,
+    visit: &mut impl FnMut(&[&'m str], ColliderBox),
+) {
+    visit_from(
+        DMat4::from_scale(DVec3::from_array(entity.scale.times([model.scale; 3]))),
+        DQuat::IDENTITY,
+        &model.asset,
+        &model.attachments,
+        sockets,
+        Path::new(),
+        visit,
+    );
+}
+
+/// The path of the attachment a walk of the mount tree is at: the socket names from the
+/// model down, as many as [`Path::depth`] says, without an allocation.
+struct Path<'m> {
+    names: [&'m str; MAX_ATTACHMENT_DEPTH],
+    depth: usize,
+}
+
+impl<'m> Path<'m> {
+    /// The path of the model itself: empty.
+    fn new() -> Path<'m> {
+        Path {
+            names: [""; MAX_ATTACHMENT_DEPTH],
+            depth: 0,
+        }
+    }
+
+    /// The names of the attachment the walk is at.
+    fn as_slice(&self) -> &[&'m str] {
+        self.names.get(..self.depth).unwrap_or(&[])
+    }
+
+    /// The path of a mount on the attachment the walk is at: its name after theirs; `None`
+    /// at the deepest the tree may be ([`MAX_ATTACHMENT_DEPTH`]).
+    fn below(&self, socket: &'m str) -> Option<Path<'m>> {
+        let depth = self
+            .depth
+            .checked_add(1)
+            .filter(|d| *d <= MAX_ATTACHMENT_DEPTH)?;
+        let mut below = Path {
+            names: self.names,
+            depth,
+        };
+        *below.names.get_mut(self.depth)? = socket;
+        Some(below)
+    }
+}
+
+/// [`visit_colliders`] below the model `parent_asset`: `frame` and `turn` are the entity's
+/// (or, below, its scale alone) with every attachment of the chain so far in them already;
+/// for each mount the socket's frame and its scale are multiplied in for it and for what is
+/// mounted on it, and its socket's name follows those of `path`.
+fn visit_from<'m>(
+    frame: DMat4,
+    turn: DQuat,
+    parent_asset: &str,
+    mounts: &'m [Attachment],
+    sockets: &Sockets,
+    path: Path<'m>,
+    visit: &mut impl FnMut(&[&'m str], ColliderBox),
+) {
+    let Some(measured) = sockets.get(parent_asset) else {
+        return;
+    };
+    for attachment in mounts {
+        let Some(socket) = measured.get(&attachment.socket) else {
+            continue;
+        };
+        let mount_frame =
+            frame * socket_frame(socket) * DMat4::from_scale(DVec3::splat(attachment.scale));
+        let mut mount_turn = turn * DQuat::from_array(socket.rotation);
+        // A turn is a unit quaternion; the sockets' turns are too, up to rounding.
+        let length_sq = mount_turn.length_squared();
+        if !length_sq.is_finite() || length_sq <= 0.0 {
+            continue;
+        }
+        if length_sq != 1.0 {
+            mount_turn *= 1.0 / length_sq.sqrt();
+        }
+        let Some(below) = path.below(&attachment.socket) else {
+            continue;
+        };
+        if let Some(collider) = &attachment.collider
+            && let Some(placed) = collider_in(&mount_frame, mount_turn, collider)
+        {
+            visit(below.as_slice(), placed);
+        }
+        visit_from(
+            mount_frame,
+            mount_turn,
+            &attachment.asset,
+            &attachment.attachments,
+            sockets,
+            below,
+            visit,
+        );
+    }
 }
 
 /// [`collider`] in the entity's own frame (its base the origin, unturned): what a body of
@@ -705,9 +839,13 @@ pub fn collider_below(
     sockets: &Sockets,
     path: &[String],
 ) -> Option<ColliderBox> {
-    let collider = walk(model, path)?.last()?.collider?;
-    let (frame, turn) = compose_below(entity, model, sockets, path)?;
-    collider_in(&frame, turn, &collider)
+    let mut found = None;
+    visit_colliders_below(entity, model, sockets, &mut |of, collider| {
+        if found.is_none() && of.iter().copied().eq(path.iter().map(String::as_str)) {
+            found = Some(collider);
+        }
+    });
+    found
 }
 
 /// A collider in the frame `frame` (the attachment's model-to-frame matrix, scales and
@@ -741,37 +879,6 @@ fn collider_in(frame: &DMat4, turn: DQuat, collider: &AttachmentCollider) -> Opt
         half,
         rotation,
     })
-}
-
-/// [`collider_below`]'s frames: the entity's scale and the model's, then for each attachment
-/// of the chain the socket's frame and the attachment's scale ([`compose`] without the
-/// entity's turn and position), and the turn of the chain alone. `None` as [`compose`].
-fn compose_below(
-    entity: &Entity,
-    model: &Model,
-    sockets: &Sockets,
-    path: &[String],
-) -> Option<(DMat4, DQuat)> {
-    let chain = walk(model, path)?;
-    let mut frame = DMat4::from_scale(DVec3::from_array(entity.scale.times([model.scale; 3])));
-    let mut turn = DQuat::IDENTITY;
-    let mut parent_asset = model.asset.as_str();
-    for attachment in chain {
-        let socket = sockets.get(parent_asset)?.get(&attachment.socket)?;
-        frame *= socket_frame(socket);
-        frame *= DMat4::from_scale(DVec3::splat(attachment.scale));
-        turn *= DQuat::from_array(socket.rotation);
-        parent_asset = attachment.asset.as_str();
-    }
-    // A turn is a unit quaternion; the sockets' turns are too, up to rounding.
-    let length_sq = turn.length_squared();
-    if !length_sq.is_finite() || length_sq <= 0.0 {
-        return None;
-    }
-    if length_sq != 1.0 {
-        turn *= 1.0 / length_sq.sqrt();
-    }
-    Some((frame, turn))
 }
 
 /// How a collider placed by [`collider`] is turned, as the angles a `ModelBox` is turned by
