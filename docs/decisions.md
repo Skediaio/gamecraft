@@ -7344,6 +7344,79 @@ The merge of ruts (`feat/terrain-detail`) into the integration branch that had m
   the paint in a rut is seen from above nearly as bright as on the flat middle of its road
   (`terrain_detail`, `terrain-detail-ruts-markings.png`).
 
+### 2026-12-07: A team bounds through cover in depth, a holder finishes its bound, and nobody fires over a crossing comrade
+
+The open of the fire-from-cover round of 2026-12-06, found by logging what the cover query
+gave a bounding team in a field of three rows of walls, and fixed in the engine's general
+form. Not named here: the game that asked.
+
+- **The row ahead was never checked.** `query.cover` weighs up to 64 candidates and looks for
+  the way to the 8 best by score; the score falls with the distance, and with cover in depth
+  nearly every point between the rows is protected (a far row's wall shades all the ground
+  behind it from a distant threat), so the 8 were always the nearest points of the row the
+  team stood at. The row ahead had `reachable: null` and was never a bound's target. The query
+  now takes a place to make progress towards (`CoverAsk::towards`: the first threat, asked by
+  a member whose half bounds) and looks for the way to, and the peek of, as many more
+  candidates that lie most towards it among the covers a bound can go to (below): the budget
+  of a bound is at most twice the cycle's, and the cycle of a character on its own is
+  unchanged to the bit.
+- **What a cover of a team is.** Protected is not cover. A point on the enemy's side of a
+  wall is protected where the row beyond shades it, and by progress it comes first; one
+  beside the end of a wall is sheltered by it but is no place of the row; and the ground a
+  team stands on in the open is protected too by the far rows. So for a team in contact a
+  cover is a point that rings a solid, is protected by that solid (`protected_by`, the
+  entity that blocks the lines of the most threats it is hidden from), and lies at least
+  `BOUND_BEHIND_M` (0.5 m) behind the solid's centre as the first threat sees it. The taking
+  of cover goes to the best by score among those it can reach (the cycle's rule, kept or
+  changed, among them; where none is in reach, the cycle's own choice among all; before, a
+  soldier that stood in a shade was left there, its own point scoring best of all). The next
+  cover of a bound is chosen among them: reachable, protecting from at least half the threats
+  known (`BOUND_MIN_PROTECTION`), a metre on at least, not where a team mate stands or is
+  going (`BOUND_FRIEND_M`, 2 m); then the most progress, of equal progress the shorter way
+  (the length of the way is the exposure of a bound), of equal length the better score.
+- **A bound, once begun, is kept.** (1) A mover on its way asked the cycle every 30 ticks,
+  as out of a team, and the cycle's best was the nearest protected point: the ground it had
+  just left, in the shade of the row ahead. It walked 2.5 m, arrived there, went on, and was
+  sent back: 50 s to and fro. A mover now keeps the cover of its bound while it still
+  protects from as many threats as a bound needs (a threat it came to know may see it) and
+  for nothing else. (2) A mover that reached a cover whose peek had not been looked for hid
+  there for ever: the cycle only went on after a peek. Now it goes on at once; a holder
+  hides again. (3) A mover whose half's step ended while it was on its way stopped where the
+  step caught it, in the open, until its turn came again (one stood 6.5 s between two rows);
+  it goes on to the cover it is bound for. A holder without a cover takes one. (4) With more
+  than seven solids in reach the cap of 64 candidates was spent in the solids' id order, so
+  the walls made last (the third row) were no candidates at all for the soldiers beside them;
+  the solids are taken nearest first, by id among equals. (5) A member that saw no enemy
+  counted as settled in the open and the bounds began with it standing there: the taking of
+  cover waits for a member that knows no enemy yet, as for one still reacting (it is told
+  within `share_delay_s`). Without a cover ahead, a mover holds where it stands when that
+  still protects (before, it took the best protecting cover that was not where it stood, and
+  shuffled along the last row).
+- **Holding fire for a comrade.** Nobody of a team fires while a team mate that is not down
+  is within `HOLD_FIRE_ANGLE_DEG` (5°) of the line from its bore to its target's chest, or
+  within `HOLD_FIRE_CLEARANCE_M` (0.5 m) of it (its chest or its eyes: a round passes over
+  the chest of a crouching friend and reaches its head), and nearer along that line than the
+  target; nor while a team mate's chest is within `HOLD_FIRE_BESIDE_M` (1 m) of its bore at
+  all: there its arms and what it holds reach the line of any shot (two soldiers that share a
+  point stand this close, and in the first run without the crutch the first round took the
+  friend's arm, 0.09 m from the shooter's eye). It aims on and holds its trigger until the
+  friend is past, from cover, from a peek or in the open, with the skill numbers or without
+  (whoever has a team; a character without a team holds for nobody, and the engine's own
+  graph is not touched: the trigger is held where every aim is written). The team test of
+  2026-12-06 gave both sides a health nothing brought down because a holder fired through a
+  bounding friend; the soldiers have their 100 again and the test stops on any round of a
+  friend hitting home.
+- **A candidate says which shape protects it** (`query.cover`'s `protected_by`, asked by the
+  game): the entity of the solid that blocks the lines of the most threats the point is
+  hidden from; null for the relief of the terrain or without protection.
+- **Oracles.** `gamecraft-sim/tests/it/teams.rs`: three rows of walls between a team of four
+  and the enemy; every soldier down behind a wall of the first row, then of the second, then
+  of the last, all four behind the last row within 50 s with a step of 20 s, nobody down, no
+  friendly hit, the same hash for the same run; a friend walking across the line 10 m ahead
+  is fired over before and after and not on while within the cone; the firefight test with
+  the soldiers' health of 100. The wasmcheck scenario `ai-bound-depth` pins the three rows
+  natively and in wasm. The hashes that moved, and why, are in the report of that day.
+
 ### Retargeted mocap: which capture replaces the default walk and run (open since 2026-12-06)
 
 The retargeting is built (`design/mocap.md`) and proved on a synthetic walk; the default

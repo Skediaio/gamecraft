@@ -166,8 +166,10 @@ named constants of `cover.rs`:
 
 1. **Candidates** (at most 64), in this order: where the character stands; eight points 0.3 m
    beyond its radius around every solid shape and solid model within the search radius (a
-   box's sides and corners, eight points around a round solid), in the order of the solids'
-   ids; for the 16 nearest plants of a species the table knows whose crown covers a standing
+   box's sides and corners, eight points around a round solid), the solids nearest the
+   character first and by id among equals (since 2026-12-07: before, by id alone, and where
+   more than seven solids were near, the cap left out the ones made last, whoever stood
+   beside them); for the 16 nearest plants of a species the table knows whose crown covers a standing
    chest, the plant's own place and the point behind it, away from the first threat, just
    clear of the leaves (`source: "plant"`; none with a `concealment_weight` of 0); and two
    rings of 12 points at half and at all of the search radius, which find the relief of the
@@ -192,16 +194,29 @@ named constants of `cover.rs`:
    distance / 3`: a squad spreads out over the cover it has. A wall that protects from every
    threat scores 2; a bush that hides fully scores 1 at the default weight: hard cover
    first, and a bush only where there is none in reach.
-4. **The way there**, for the eight best: clear at knee height (0.5 m) against the solids,
-   straight or round one or two corners of the solid in the way; the distance is then the
-   length of that way, and a point it cannot reach scores 10 less.
-5. **A peek**, for the eight best it can reach: the point itself when its eyes see the first
-   threat over the cover (it stands up to fire), else the first point 0.75, 1.5 or 2.5 m
-   sideways (left, then right) from which they do, tried 0.25 m short of it so that it also
-   sees from where it stops; a point with a peek scores 1 more.
+4. **The way there**, for the eight best, and, when a team's bound asks the query with the
+   place to make progress towards (`CoverAsk::towards`, *Teams*), for as many more that lie
+   most towards it among the covers a bound can go to (*Teams*: sheltered by the solid they
+   ring) (2026-12-07): clear at knee height
+   (0.5 m) against the solids, straight or round one or two corners of the solid in the way;
+   the distance is then the length of that way, and a point it cannot reach scores 10 less.
+   The best by score are the nearest: with cover in depth every point between the rows is
+   protected (a far row's wall shades the ground south of it), so the eight were all in the
+   first row and the row ahead was never checked.
+5. **A peek**, for the eight best it can reach (every one of those checked, for a bound): the
+   point itself when its eyes see the first threat over the cover (it stands up to fire), else
+   the first point 0.75, 1.5 or 2.5 m sideways (left, then right) from which they do, tried
+   0.25 m short of it so that it also sees from where it stops; a point with a peek scores 1
+   more.
+6. **The shape that protects** (`protected_by`, 2026-12-07): the entity of the solid that
+   blocks the lines of the most threats the point is hidden from (the one in the way of the
+   line to its eyes, else to its chest); null where the relief of the terrain hides it, or
+   nothing does.
 
 The candidates come back best first; equals keep the order they were made in. A read: nothing
-of the query is in the state hash.
+of the query is in the state hash. A character on its own takes the best reachable that
+protects (*The cycle*); a member of a team that bounds chooses by what bounding needs
+(*Teams*).
 
 ### The cycle
 
@@ -360,17 +375,58 @@ reacts to an enemy (alert, engaging, or searching for one it lost) or knows one 
 to react to it (knowledge 0.25, seen or told). Then, before the behaviours decide:
 
 1. **Taking cover** (at most 15 s, the cover cycle's own limit): every member with
-   `cover_search_m` goes to a cover as above, kept or changed as out of a team. A member
-   still reacting has not settled: the bounds wait for it to engage.
+   `cover_search_m` goes to a cover, kept or changed as out of a team, but for a team a
+   cover is a place **behind a solid that shelters it**: the candidate rings that solid, the
+   solid is the one that protects it, and the point lies at least `BOUND_BEHIND_M` (0.5 m)
+   behind the solid's centre as the first threat sees it (2026-12-07). The best by score it
+   can reach among those; where none is in reach, the cycle's own choice among all. Where a
+   soldier stands in the shade of a far row is protected, and the cycle leaves it there (its
+   point scores best of all); for a team that is no cover, and it went to the nearest wall.
+   A holder without a cover takes one the same way. A member
+   still reacting has not settled, nor has one that knows no enemy yet: the team is in
+   contact, so it is told within `share_delay_s` and takes cover then (2026-12-07; before it
+   counted as settled in the open, and the bounds began with it standing there). The bounds
+   wait for the others to be down behind a cover.
 2. **Bounding**: the members by id alternate between two halves (even and odd rank). Each step
-   of `bound_s` one half moves from cover to cover towards the threat (a cover that protects
-   from at least half the threats it knows and lies at least a metre on; at each it hides
-   2 s, then peeks as out of a team: steps out, spots, fires, ducks, and goes on when the peek
-   is over; without such a cover it takes the best protecting cover it can reach, and holds
-   where it is when there is none), while the other half holds its cover and peeks from it,
-   firing at what it sees (a holder does not walk on to a cover: it keeps the way for its
-   turn; on its way it keeps a cover while it still protects). Then they swap. A member
-   without the cover numbers holds where it is and fires.
+   of `bound_s` one half moves from cover to cover towards the threat while the other half
+   holds its cover and peeks from it, firing at what it sees. Then they swap.
+   **The next cover of a bound** (2026-12-07) is chosen among the covers to bound to of the
+   query (sheltered by the solid they ring, as for taking cover: a point on the enemy's side
+   of a wall is protected too where the row beyond shades it, and by progress comes first,
+   but a bound there is a bound past the row into the open; one beside the end of a wall is
+   sheltered by it, but is no place of the row), that the member can reach, that protect
+   from at least half the threats it knows (`BOUND_MIN_PROTECTION`), that lie at least a
+   metre on towards the first threat, and that no team mate stands on or is going to
+   (`BOUND_FRIEND_M`, 2 m): the one with the most
+   progress towards the threat, of equal progress the shorter way (the length of the way is
+   the exposure of a bound: nothing hides between two covers), of equal length the better
+   score. The query is asked with the threat as the place to make progress towards, so that
+   the way to and the peek of the covers that lie towards it are looked for (*The query*).
+   At each it hides 2 s, then peeks as out of a team: steps out, spots, fires, ducks, and
+   goes on when the peek is over, or at once when the cover has nothing to peek from (before,
+   it hid there for ever). Without a cover ahead, it holds where it stands when that still
+   protects as a bound needs (it peeks from there as a holder does, and asks again in turn),
+   else it takes the best protecting cover it can reach that is not where it stands; where
+   nothing protects, what it has.
+   **A holder** keeps the cover it has and chooses no other (without one it takes a cover,
+   as above); one on its way when its half's step ends goes on to the cover it is bound for
+   (a bound once begun is finished, not stopped in the open: before 2026-12-07 it stood
+   where the step caught it until its turn came again); on its way it keeps the cover of its
+   bound while it still protects from as many threats as a bound needs, and for nothing
+   else: the cycle, asked as out of a team, sent it back every 30 ticks to the nearest point
+   that protected, which with cover in depth is the ground it had just left, in the shade of
+   the row ahead, and it walked 2 m to and fro for ever (found by logging). A member without
+   the cover numbers holds where it is and fires.
+3. **Holding fire for a comrade** (2026-12-07): nobody of a team fires while a team mate that
+   is not down has its chest within `HOLD_FIRE_ANGLE_DEG` (5°) of the line from its bore to
+   its target's chest, or within `HOLD_FIRE_CLEARANCE_M` (0.5 m: a body is wider than that
+   cone at a few metres) of it, and nearer along that line than the target; nor while a
+   team mate's chest is within `HOLD_FIRE_BESIDE_M` (1 m) of its bore at all: there the
+   friend's arms and what it holds reach the line of any shot (two soldiers that share a
+   point stand this close, and the first round took the friend's arm). It aims on and
+   holds its trigger until the friend is past, from cover, from a peek or in the open, with
+   the skill numbers or without: whoever has a team. A character without a team holds for
+   nobody.
 
 A cover is a place no threat sees, neither its eyes nor its chest, so nobody fires from
 behind one without stepping out: in a team too, the fire comes from the peeks (2026-12-06;
@@ -413,8 +469,10 @@ found when the world is taken over, so a tick never walks the world for them.
   what it was fed and what it found odd. A read.
 - **`query.cover`**: the query above, best first, for a character or a point and threats
   given as points or entities, or left out for the ones the character's behaviour knows of;
-  every candidate says `protection` and `concealment`, and a plant's point has `source:
-  "plant"`. The weight is the character's `concealment_weight` (0.5 for a point). A read.
+  every candidate says `protection` and `concealment`, a plant's point has `source:
+  "plant"`, and `protected_by` names the solid that protects it (2026-12-07; null for the
+  relief of the terrain or without protection). The weight is the character's
+  `concealment_weight` (0.5 for a point). A read.
 
 ## Driving
 
@@ -513,6 +571,18 @@ already says, so every world on it hashes as it did.
   the shot for `wary_s`); without the numbers it searches as before; the thresholds and the
   times are data; a patrol that lost sight of an enemy leaves its route once, searches 4 s
   from leaving and comes back to its corner; the same run gives the same hash.
+- `gamecraft-sim/tests/it/teams.rs::a_team_bounds_through_three_rows_of_cover_to_the_last_row`
+  (2026-12-07): three rows of walls between a team of four and the enemy; every soldier is
+  down behind a cover of the first band, then the second, then the last (each from the cover
+  before it), all four behind the last row within 50 s, nobody down, no round of a friend
+  hitting home, the same run giving the same hash. The wasmcheck scenario `ai-bound-depth`
+  pins it natively and in wasm.
+- `gamecraft-sim/tests/it/teams.rs::a_soldier_holds_its_fire_while_a_team_mate_crosses_its_line`
+  (2026-12-07): a friend walking across the line 10 m ahead is fired over before and after,
+  and not on while its chest is within the cone or the clearance; a friend beyond the target
+  is no reason to hold. `in_contact_the_team_takes_cover_then_bounds_one_half_at_a_time_and_both_halves_fire`
+  gives the soldiers their health of 100 and no round of a friend hits home (before, both
+  sides could not go down because a holder fired through a bounding friend).
 - `gamecraft-engine/tests/it/ai_cmds.rs`: the three commands, on the document and on the
   running world, and every refusal naming its parameter.
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
@@ -556,11 +626,11 @@ already says, so every world on it hashes as it did.
   alertness.
 - **Crouching in cover**: a behaviour that ducks behind a low wall and stands up to fire, so
   that a wall of 1.5 m is cover (now a place is cover only where nothing sees a standing
-  soldier's eyes); and a candidate of `query.cover` that says which shape protects.
+  soldier's eyes).
 - **Cover that knows more of vegetation** (a hedge as a wall, a fallen trunk) and **peeking
   by a lean** ([`stance.md`](stance.md)) instead of a sidestep.
-- **Moving on under fire**: a grenade thrown back, smoke, and holding the fire while a
-  friend bounds across the line (a holder fires at what it sees whatever stands between;
-  `gamecraft-sim/tests/it/teams.rs` gives both sides a health nothing brings down).
+- **Moving on under fire**: a grenade thrown back, smoke, and a bound that uses the relief
+  where there is no cover (now a member without a cover ahead holds behind the one it has).
+  Holding the fire while a friend bounds across the line is built (2026-12-07, *Teams*).
 - **The numbers of a pack**: a scenario or a game's data that gives a family of soldiers
   their numbers at once (a layer over the world; [`projects.md`](projects.md)).

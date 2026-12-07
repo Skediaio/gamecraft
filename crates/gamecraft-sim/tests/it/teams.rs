@@ -684,9 +684,9 @@ fn a_leader_that_is_removed_is_replaced_by_the_next_member_by_id() {
     assert!(sim.teams().next().is_none());
 }
 
-/// Four red soldiers with the cover numbers behind low walls, 40 m from two blue characters
-/// that take a thousand hits and carry nothing: a fight that lasts, with cover to bound
-/// between (walls 1.5 m high hide the chest and let the eyes see over).
+/// Four red soldiers with the cover numbers behind walls, 40 m from two blue characters that
+/// carry nothing and take a thousand hits (so that the fight lasts): cover to bound between,
+/// and the health of a soldier (100): nobody of the team may be hit by a friend.
 fn firefight(tune: impl FnOnce(Team) -> Team) -> (World, EntityId, [EntityId; 4], [EntityId; 2]) {
     let mut w = range();
     let behaviour = Behaviour {
@@ -710,9 +710,6 @@ fn firefight(tune: impl FnOnce(Team) -> Team) -> (World, EntityId, [EntityId; 4]
     .into_iter()
     .enumerate()
     {
-        // Nobody goes down, on either side: a holder firing from its peek does not hold
-        // fire for a friend that bounds across its line (not built), and who is a member
-        // stays the same for the test.
         red[i] = soldier(
             &mut w,
             &format!("red {i}"),
@@ -720,11 +717,6 @@ fn firefight(tune: impl FnOnce(Team) -> Team) -> (World, EntityId, [EntityId; 4]
             0.0,
             vec![
                 Component::Launcher(rifle(1.0)),
-                Component::Health(Health {
-                    max: 1e6,
-                    current: 1e6,
-                    ..Health::default()
-                }),
                 Component::Behaviour(behaviour.clone()),
             ],
         );
@@ -763,6 +755,20 @@ fn firefight(tune: impl FnOnce(Team) -> Team) -> (World, EntityId, [EntityId; 4]
     (w, team, red, blue)
 }
 
+/// Whether `events` hold a round of a red soldier that hit a red soldier.
+fn friendly_hit(events: &[gamecraft_sim::Event], red: &[EntityId]) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            &e.kind,
+            gamecraft_sim::EventKind::Hit {
+                shooter,
+                target: Some(target),
+                ..
+            } if red.contains(shooter) && red.contains(target)
+        )
+    })
+}
+
 #[test]
 fn in_contact_the_team_takes_cover_then_bounds_one_half_at_a_time_and_both_halves_fire() {
     let (w, team, red, _blue) = firefight(|t| Team { bound_s: 4.0, ..t });
@@ -777,9 +783,17 @@ fn in_contact_the_team_takes_cover_then_bounds_one_half_at_a_time_and_both_halve
     let mut both_moved_at: Option<u64> = None;
     for tick in 1..=1500_u64 {
         sim.step(1);
+        let events = sim.take_events();
+        assert!(
+            !friendly_hit(&events, &red),
+            "tick {tick}: a red soldier hit a friend: {events:?}"
+        );
         let overwatch = sim.overwatch(team).unwrap_or(Overwatch::None);
         let members = sim.team_members(team).map_or_else(Vec::new, |(m, _)| m);
-        assert_eq!(members, red, "nobody goes down");
+        assert_eq!(
+            members, red,
+            "nobody goes down: no round of a friend hits home"
+        );
         if let Overwatch::Bound { step, .. } = overwatch
             && steps_seen.last() != Some(&step)
         {
@@ -874,4 +888,258 @@ fn a_team_without_the_cover_numbers_holds_where_it_is_in_contact() {
         let at = sim.world().entity(r).unwrap().position;
         assert_eq!(at, start[i], "red {i} holds where it is");
     }
+}
+
+/// The rows of `rows`: where each row of walls stands (the walls' centres, z), south to north.
+const ROW_Z: [f64; 3] = [0.0, -10.0, -20.0];
+/// Where each red soldier of `rows` starts, and where the wall of each row that is 2 m east
+/// of it stands.
+const ROW_XS: [f64; 4] = [0.0, 4.0, 8.0, 12.0];
+
+/// Three rows of cover between a red team of four and two blue characters 60 m north, that
+/// carry nothing and take a thousand hits (the fight lasts): a wall per soldier per row, 3 m
+/// wide, 2.2 m high and 1 m deep, 2 m east of its soldier, at z = 0, -10 and -20; the
+/// soldiers stand in the open 4 m south of the first row, seen by the enemy. The team bounds
+/// in steps of `bound_s`.
+fn rows(bound_s: f64) -> (World, EntityId, [EntityId; 4], [EntityId; 2]) {
+    let mut w = range();
+    let behaviour = Behaviour {
+        mode: BehaviourMode::Guard,
+        team: "red".into(),
+        reaction_s: 0.0,
+        spot_time_s: 0.0,
+        cover_search_m: 15.0,
+        view_range_m: 100.0,
+        engage_range_m: 200.0,
+        calm_s: 600.0,
+        ..Behaviour::default()
+    };
+    let mut red = [EntityId(0); 4];
+    for (i, &x) in ROW_XS.iter().enumerate() {
+        red[i] = soldier(
+            &mut w,
+            &format!("red {i}"),
+            [x, 0.0, 4.0],
+            0.0,
+            vec![
+                Component::Launcher(rifle(1.0)),
+                Component::Behaviour(behaviour.clone()),
+            ],
+        );
+        for &z in &ROW_Z {
+            add_shape(
+                &mut w,
+                ShapeKind::Box,
+                [3.0, 2.2, 1.0],
+                [x + 2.0, 0.0, z],
+                0.0,
+                true,
+            );
+        }
+    }
+    let mut blue = [EntityId(0); 2];
+    for (i, x) in [4.0, 8.0].into_iter().enumerate() {
+        blue[i] = soldier(
+            &mut w,
+            &format!("blue {i}"),
+            [x, 0.0, -60.0],
+            180.0,
+            vec![
+                side("blue"),
+                Component::Health(Health {
+                    max: 1e6,
+                    current: 1e6,
+                    ..Health::default()
+                }),
+            ],
+        );
+    }
+    let team = squad(&mut w, "red", red.to_vec(), |t| Team { bound_s, ..t });
+    (w, team, red, blue)
+}
+
+/// The row of `rows` a cover point lies behind (the strip south of one of its rows of walls),
+/// from 0 (the first) to 2 (the last); `None` elsewhere.
+fn row_behind(point: [f64; 3]) -> Option<usize> {
+    ROW_Z
+        .iter()
+        .position(|&z| point[2] >= z + 0.5 && point[2] <= z + 2.0)
+}
+
+/// What the test watches in `rows`: for every soldier the rows it was down behind (in order,
+/// a row once), the tick it first was down behind the last row, whether a round of a friend
+/// hit home, and who is a member at the end.
+#[derive(Default)]
+struct Bounds {
+    rows: [Vec<usize>; 4],
+    last_row_at: [Option<u64>; 4],
+    friendly_hit: bool,
+    members: Vec<EntityId>,
+}
+
+fn watch(sim: &mut Sim, team: EntityId, red: &[EntityId; 4], tick: u64, seen: &mut Bounds) {
+    seen.friendly_hit |= friendly_hit(&sim.take_events(), red);
+    seen.members = sim.team_members(team).map_or_else(Vec::new, |(m, _)| m);
+    for (i, &r) in red.iter().enumerate() {
+        let down_behind = sim
+            .brain(r)
+            .and_then(|b| b.ai.as_ref())
+            .and_then(|a| a.cover.as_ref())
+            .filter(|c| {
+                matches!(
+                    c.phase,
+                    gamecraft_sim::CoverPhase::Hide { .. } | gamecraft_sim::CoverPhase::Peek { .. }
+                )
+            })
+            .and_then(|c| row_behind(c.at.point));
+        let Some(row) = down_behind else {
+            continue;
+        };
+        if seen.rows[i].last() != Some(&row) {
+            seen.rows[i].push(row);
+        }
+        if row == ROW_Z.len() - 1 && seen.last_row_at[i].is_none() {
+            seen.last_row_at[i] = Some(tick);
+        }
+    }
+}
+
+/// The seconds within which the team of `rows` must be behind the last row: two steps of
+/// 20 s, one for each half, each enough for the two bounds (hide 2 s, a peek, the way).
+const ROWS_WITHIN_S: f64 = 50.0;
+
+/// A team bounds through cover in depth (2026-12-07): three rows of walls between it and the
+/// enemy, a step of 20 s. The team takes cover behind the first row, then each half bounds
+/// from cover to cover, row by row: every soldier is down behind a wall of the first row,
+/// then of the second, then of the last, each from the cover of the row before it (the rows
+/// it is down behind, in order, are the three rows), and all four are behind the last row
+/// within [`ROWS_WITHIN_S`]. Nobody goes down and no round of a friend hits home. The same
+/// world gives the same hash.
+#[test]
+fn a_team_bounds_through_three_rows_of_cover_to_the_last_row() {
+    let (w, team, red, _blue) = rows(20.0);
+    let mut sim = Sim::new(w).unwrap();
+    let mut seen = Bounds::default();
+    for tick in 1..=(ROWS_WITHIN_S / DT) as u64 {
+        sim.step(1);
+        watch(&mut sim, team, &red, tick, &mut seen);
+    }
+    for (i, rows) in seen.rows.iter().enumerate() {
+        assert_eq!(
+            rows,
+            &[0, 1, 2],
+            "red {i} was down behind these rows, in order: {rows:?}"
+        );
+        let at = seen.last_row_at[i]
+            .unwrap_or_else(|| panic!("red {i} never was down behind the last row"));
+        assert!(
+            at <= (ROWS_WITHIN_S / DT) as u64,
+            "red {i} reached the last row at tick {at}"
+        );
+    }
+    assert_eq!(seen.members, red, "nobody goes down");
+    assert!(!seen.friendly_hit, "a round of a friend hit home");
+    let hash = sim.state_hash();
+    let (w, team, red, _blue) = rows(20.0);
+    let mut again = Sim::new(w).unwrap();
+    let mut seen_again = Bounds::default();
+    for tick in 1..=(ROWS_WITHIN_S / DT) as u64 {
+        again.step(1);
+        watch(&mut again, team, &red, tick, &mut seen_again);
+    }
+    assert_eq!(again.state_hash(), hash, "the same run gives the same hash");
+    assert_eq!(seen_again.last_row_at, seen.last_row_at);
+}
+
+/// A soldier holds its fire while a team mate crosses its line (2026-12-07): `a`, a red
+/// guard at the origin with a rifle, engages a blue character 40 m north; `b`, red by its
+/// tag and driven by a stored input, walks west across `a`'s line 10 m ahead of it (from
+/// 6 m east of the line to 6 m west); `c`, red,
+/// stands 0.3 m off the line beyond the target, which is no reason to hold. `a` fires before
+/// `b` reaches the line, holds its fire (aiming on) while `b` is within
+/// [`gamecraft_sim::teams::HOLD_FIRE_ANGLE_DEG`] of the line, and fires again once `b` is
+/// past it.
+#[test]
+fn a_soldier_holds_its_fire_while_a_team_mate_crosses_its_line() {
+    let mut w = range();
+    let a = soldier(
+        &mut w,
+        "a",
+        [0.0, 0.0, 0.0],
+        0.0,
+        vec![
+            Component::Behaviour(Behaviour {
+                mode: BehaviourMode::Guard,
+                team: "red".into(),
+                reaction_s: 0.0,
+                ..Behaviour::default()
+            }),
+            Component::Launcher(rifle(1.0)),
+        ],
+    );
+    let _blue = soldier(
+        &mut w,
+        "blue",
+        [0.0, 0.0, -40.0],
+        180.0,
+        vec![
+            side("blue"),
+            Component::Health(Health {
+                max: 1e6,
+                current: 1e6,
+                ..Health::default()
+            }),
+        ],
+    );
+    let b = soldier(&mut w, "b", [6.0, 0.0, -10.0], 90.0, vec![side("red")]);
+    let _c = soldier(&mut w, "c", [0.3, 0.0, -50.0], 0.0, vec![side("red")]);
+    let mut sim = Sim::new(w).unwrap();
+    sim.set_input(
+        b,
+        Input {
+            forward: 1.0,
+            yaw_deg: 90.0,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    let cone = |along: f64| {
+        (gamecraft_sim::teams::HOLD_FIRE_ANGLE_DEG * std::f64::consts::PI / 180.0).tan() * along
+    };
+    let (mut fired_before, mut held, mut fired_after) = (0, 0, 0);
+    let mut widest_held = 0.0_f64;
+    for _ in 0..600 {
+        sim.step(1);
+        assert!(
+            matches!(sim.brain(a).unwrap().state, BrainState::Engage { .. }),
+            "it engages the enemy all along: {:?}",
+            sim.brain(a).unwrap().state
+        );
+        let fire = sim.input(a).unwrap().fire;
+        let x = sim.world().entity(b).unwrap().position[0];
+        if x < -cone(10.0) {
+            fired_before += usize::from(fire);
+        } else if x <= cone(10.0) {
+            held += usize::from(!fire);
+            widest_held = widest_held.max(x);
+        } else {
+            fired_after += usize::from(fire);
+        }
+    }
+    assert!(
+        fired_before > 100,
+        "it fires before the friend reaches its line: {fired_before}"
+    );
+    assert!(
+        held > 50,
+        "it holds its fire while the friend crosses: {held}"
+    );
+    assert!(
+        widest_held <= gamecraft_sim::teams::HOLD_FIRE_CLEARANCE_M.max(cone(10.0)) + 1e-9,
+        "it held its fire with the friend {widest_held} m off the line"
+    );
+    assert!(
+        fired_after > 100,
+        "it fires again once the friend is past: {fired_after}"
+    );
 }

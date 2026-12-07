@@ -653,8 +653,10 @@ fn cover_spec() -> CommandSpec {
              as the first threat sees it) when no cover is in reach. `reachable` whether it \
              can walk there (straight or round one or two corners of the solid in the way, \
              `via`; null when not checked, the 8 best only), `peek` where it steps to fire at \
-             the first threat (the 8 best reachable only), `crowding` how near friends are. \
-             `threat` is a point [x, y, z] or an entity (a character's eyes: where it sees \
+             the first threat (the 8 best reachable only), `crowding` how near friends are, \
+             and `protected_by` the entity of the solid that protects it (the one that blocks \
+             the lines of the most threats it is hidden from; null for the relief of the \
+             terrain, or with no protection). `threat` is a point [x, y, z] or an entity (a character's eyes: where it sees \
              from); left out, the threats the character's behaviour knows of while playing \
              (knowledge from {REACT_KNOWLEDGE}). A read (`design/ai.md`)."
         ),
@@ -687,7 +689,8 @@ fn cover_spec() -> CommandSpec {
         ],
         "{from: [x, y, z], radius_m, threats: [{point, entity}], count, candidates: [{point, \
          source: \"here\" | \"solid\" | \"plant\" | \"ring\", protection, concealment, \
-         distance_m, via: [[x, y, z], ...], reachable, peek, crowding, score}]}",
+         distance_m, via: [[x, y, z], ...], reachable, peek, crowding, score, \
+         protected_by}]}",
         json!({"entity": "Scout", "threat": [0, 1.5, -30]}),
     )
     .query()
@@ -852,6 +855,7 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         concealment_weight: me
             .and_then(Entity::behaviour)
             .map_or(DEFAULT_CONCEALMENT_WEIGHT, |b| b.concealment_weight),
+        towards: None,
     };
     let found = match session.live() {
         Some(sim) => sim.cover(&ask),
@@ -878,6 +882,7 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "peek": c.peek,
                 "crowding": c.crowding,
                 "score": c.score,
+                "protected_by": c.protected_by.map(|id| id.0),
             })
         })
         .collect();

@@ -5651,6 +5651,183 @@ pub fn ai_teams(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A team bounds through cover in depth (`docs/design/ai.md`, *Teams*, 2026-12-07): four red
+/// guards with the cover numbers stand in the open 4 m south of three rows of walls (a wall
+/// per soldier per row, 3 m wide, 2.2 m high, 2 m east of its soldier, at z = 0, -10 and
+/// -20), and two blue characters 60 m north that carry nothing and take a thousand hits. The
+/// team takes cover behind the first row, then bounds, one half at a time, from cover to
+/// cover: every soldier is down behind a wall of the first row, then of the second, then of
+/// the last.
+/// The hash every 30 ticks for 50 s; for every soldier the rows it was down behind, in
+/// order (it stops unless that is the first, the second and the last), and the tick it first
+/// was down behind the last row (it stops unless within the 50 s, and if a soldier went down
+/// or a round of a friend hit home).
+pub fn ai_bound_depth(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 3000;
+    const ROW_Z: [f64; 3] = [0.0, -10.0, -20.0];
+    const ROW_XS: [f64; 4] = [0.0, 4.0, 8.0, 12.0];
+    let mut session = Session::new(World::new("ai-bound-depth", 7));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let behaviour = json!({"type": "behaviour", "mode": "guard", "team": "red",
+                           "view_range_m": 100, "reaction_s": 0, "spot_time_s": 0,
+                           "cover_search_m": 15, "engage_range_m": 200, "calm_s": 600});
+    let mut red = Vec::new();
+    for (i, &x) in ROW_XS.iter().enumerate() {
+        let name = format!("red {i}");
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": [x, 4], "components": [
+                {"type": "character"}, {"type": "health"}, rifle.clone(), behaviour.clone()]}),
+        )?;
+        red.push(
+            session
+                .document()
+                .entities()
+                .find(|e| e.name == name)
+                .map(|e| e.id.0)
+                .ok_or_else(|| format!("no entity named {name}"))?,
+        );
+        for (r, &z) in ROW_Z.iter().enumerate() {
+            run(
+                &mut session,
+                "entity.add",
+                &json!({"name": format!("red {i} wall {r}"), "at": [x + 2.0, z], "components": [
+                    {"type": "shape", "kind": "box", "size": [3, 2.2, 1], "solid": true}]}),
+            )?;
+        }
+    }
+    for (i, x) in [4.0, 8.0].into_iter().enumerate() {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("blue {i}"), "at": [x, -60], "rotation_y_deg": 180,
+                    "components": [{"type": "character"}, {"type": "health", "max": 1000000,
+                    "current": 1000000}, {"type": "tags", "tags": ["team:blue"]}]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "team.add",
+        &json!({"name": "red team", "members": red, "bound_s": 20}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    // The row a cover point lies behind: `a`, `b` or `c`, from the south; `-` elsewhere.
+    let row_behind = |point: Option<&Value>| -> char {
+        let Some(z) = point
+            .and_then(Value::as_array)
+            .and_then(|p| p.get(2))
+            .and_then(Value::as_f64)
+        else {
+            return '-';
+        };
+        ROW_Z
+            .iter()
+            .position(|&row| z >= row + 0.5 && z <= row + 2.0)
+            .map_or('-', |r| (b'a' + r as u8) as char)
+    };
+    let mut rows: [Vec<char>; 4] = Default::default();
+    let mut last_row_at: [Option<u64>; 4] = [None; 4];
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let friendly = event.get("event").and_then(Value::as_str) == Some("hit")
+                && event
+                    .get("shooter")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|s| red.contains(&s))
+                && event
+                    .get("target")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|t| red.contains(&t));
+            if friendly {
+                return Err(format!(
+                    "tick {tick}: a round of a friend hit home: {event}"
+                ));
+            }
+        }
+        checkpoint(&play, hashes)?;
+        for (i, &id) in red.iter().enumerate() {
+            let v = run(&mut play, "ai.inspect", &json!({"entity": id}))?;
+            let down_behind = v
+                .get("cover")
+                .filter(|c| {
+                    matches!(
+                        c.get("phase").and_then(Value::as_str),
+                        Some("hide") | Some("peek")
+                    )
+                })
+                .map(|c| row_behind(c.get("point")))
+                .unwrap_or('-');
+            if down_behind != '-' && rows[i].last() != Some(&down_behind) {
+                rows[i].push(down_behind);
+            }
+            if down_behind == 'c' && last_row_at[i].is_none() {
+                last_row_at[i] = Some(tick);
+            }
+        }
+    }
+    let red_team = session
+        .document()
+        .entities()
+        .find(|e| e.name == "red team")
+        .map(|e| e.id.0)
+        .ok_or_else(|| "no entity named red team".to_owned())?;
+    let t = run(&mut play, "team.inspect", &json!({"team": red_team}))?;
+    let members = t
+        .get("teams")
+        .and_then(Value::as_array)
+        .and_then(|teams| teams.first())
+        .and_then(|team| team.get("members"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("no members in {t}"))?;
+    for (i, &id) in red.iter().enumerate() {
+        let down = members
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_u64) == Some(id))
+            .and_then(|m| m.get("down"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if down {
+            return Err(format!("tick {END_TICK}: red {i} went down"));
+        }
+        let gone: String = rows[i].iter().collect();
+        hashes.push((format!("red {i} down behind the rows"), hash_text(&gone)));
+        if gone != "abc" {
+            return Err(format!(
+                "tick {END_TICK}: red {i} was down behind the rows {gone:?}, not cover to \
+                 cover from the first to the last"
+            ));
+        }
+        let at = last_row_at[i].ok_or_else(|| format!("red {i} never was behind the last row"))?;
+        hashes.push((
+            format!("red {i} behind the last row at tick"),
+            hash_text(&at.to_string()),
+        ));
+    }
+    hashes.push(("no round of a friend hit home", hash_text("true")));
+    Ok(())
+}
+
 /// The seed of the joints scene.
 const JOINTS_SEED: u64 = 0x6a09_e667_f3bc_c909;
 /// Ticks of the joints scene: ten seconds.
