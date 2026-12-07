@@ -94,6 +94,9 @@ version, is refused by the framework's sentence. A
 truncated journal or one extending beyond the ten-hour tick limit cannot be saved.
 Loading takes time proportional to the history and world work. A host must keep its
 pack data equivalent throughout the run. A changed ammunition catalog prevents saving.
+The catalog of a save is compared with the run's card by card, by what each card says:
+a save is a JSON value, where a round's `meta` is not the text the pack wrote
+(`decisions.md`, 2026-12-07).
 
 The file excludes derived terrain, meshes, navigation and physics data. The host
 provides the original external heightmap samples and measured model assets when the
@@ -106,7 +109,9 @@ the host's listening position because it shares the sound arrival queue.
 Use `gamecraft-cli replay JOURNAL --from SAVE --check` to verify the entries after
 a checkpoint. With external terrain or model assets, give `--file WORLD` (a world
 file or project folder) and optionally `--pack DIR`. The saved prefix must match
-the journal. Its entry count identifies
+the journal: its world, its ammunition catalog and its first N entries must be the
+journal's own, else the save is refused as no checkpoint of that journal, in a sentence
+that says so and names both files. Its entry count identifies
 the boundary even if several commands were recorded at the same tick.
 `journal.get` reports `started_from` after a load, and the journal retains the prefix
 so it can also replay from the beginning.

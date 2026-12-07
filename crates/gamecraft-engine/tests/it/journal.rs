@@ -609,3 +609,156 @@ fn save_resume_transaction_rollback_restores_the_original_journal_boundary() {
     assert!(result.is_err());
     assert_eq!(run(&mut session, "sim.save", json!({})), save);
 }
+
+/// A pack's `ammo.json` as a pack writes it by hand: three cards, two of them with a `meta`
+/// object laid out over several lines, its keys in no sorted order, and no launcher naming a
+/// round of it. The catalog is read typed, so a card keeps its `meta` as its own text
+/// (`AmmoMeta`); a save is a JSON value, which does not keep that text (2026-12-07).
+const NOTED_CARDS: &str = r#"{"gamecraft_ammo": 1, "ammo": [
+  {"id": "note", "name": "a noted round", "calibre": "standard",
+   "muzzle_velocity_mps": 800.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0,
+   "meta": {
+     "z": [1, 2],
+     "a": "notes"
+   }},
+  {"id": "noted", "name": "a second noted round", "calibre": "standard",
+   "muzzle_velocity_mps": 790.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0,
+   "meta": {
+     "z": [3],
+     "a": "more notes",
+     "b": {"deep": true}
+   }},
+  {"id": "plain", "name": "a round without notes", "calibre": "standard",
+   "muzzle_velocity_mps": 780.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0}
+]}"#;
+
+/// A session on flat ground whose host handed that catalog over, with a launcher whose
+/// pattern fires the noted rounds: playing, one shot in flight.
+fn noted_session() -> (Session, Vec<gamecraft_world::Ammo>) {
+    let catalog = gamecraft_project::AmmoCatalog::parse(NOTED_CARDS, "pack/ammo.json")
+        .unwrap()
+        .ammo;
+    let mut world = gamecraft_world::World::new("range", 7);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 2048.0,
+        cell_m: 8.0,
+        source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut s = Session::new(world);
+    s.set_ammo_catalog(catalog.clone());
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [{"type": "launcher",
+            "muzzle_velocity_mps": 800, "mass_kg": 0.01, "ballistic_coefficient": 200,
+            "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 4, "reload_s": 1,
+            "pattern": [{"ammo": "note", "n": 2}, {"ammo": "noted", "n": 2}]}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": "Gun"}));
+    run(&mut s, "sim.step", json!({"ticks": 6}));
+    (s, catalog)
+}
+
+/// A save of a run whose cards carry a `meta` is a JSON value: the host writes what
+/// `sim.save` answered and reads it back, and the `meta` of a card is not the text the pack
+/// wrote. It is the same card all the same. Before 2026-12-07 the journal of the save was
+/// compared with the journal of the run by that text, so `replay JOURNAL --from SAVE` refused
+/// every save of a pack whose `ammo.json` is laid out over several lines with "its journal is
+/// not a prefix of the replay journal", while the project opened and played.
+#[test]
+fn a_save_of_cards_with_a_meta_is_the_beginning_of_the_journal() {
+    let (mut original, catalog) = noted_session();
+    let save = run(&mut original, "sim.save", json!({}));
+    let bytes = serde_json::to_string(&save).unwrap();
+    let save: Value = serde_json::from_str(&bytes).unwrap();
+    run(&mut original, "sim.step", json!({"ticks": 30}));
+    let expected = run(&mut original, "sim.state", json!({}));
+    let journal = original.journal().unwrap();
+
+    // The journal file keeps a card's `meta` as it stands; `gamecraft-cli replay JOURNAL`
+    // reads that file typed.
+    let text = journal.to_json().unwrap();
+    assert!(
+        text.contains("\"z\": [1, 2],\n     \"a\": \"notes\""),
+        "the file keeps the `meta` as it stands: {text}"
+    );
+    let file = Journal::from_json(&text).unwrap();
+
+    // `--from SAVE`: the save's journal is the beginning of the run's, and the rest replays
+    // to the recorded hash: from the run's own journal, from the file, and in a host that
+    // was handed the catalog as the pack wrote it (`--file PROJECT`).
+    for replay in [
+        journal.replay_from(&save, None),
+        file.replay_from(&save, None),
+        Journal::from_json(&text)
+            .unwrap()
+            .replay_from(&save, Some(20)),
+    ] {
+        let replay = replay.unwrap_or_else(|e| panic!("replay from the save: {e}"));
+        assert_eq!(replay.divergence, None, "{:?}", replay.divergence);
+        assert_eq!(replay.entries_run, 1);
+    }
+    let mut host = Session::new(journal.world.clone());
+    host.set_ammo_catalog(catalog.clone());
+    let replay = journal.replay_from_in(host, &save, None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, expected["hash"]);
+    assert_eq!(replay.tick, expected["tick"]);
+
+    // `sim.load` goes on from the save, tick for tick, on the same hash, and saves the same.
+    let mut resumed = Session::new(gamecraft_world::World::new("fresh", 0));
+    run(
+        &mut resumed,
+        "sim.load",
+        json!({"save": serde_json::from_str::<Value>(&bytes).unwrap()}),
+    );
+    assert_eq!(
+        serde_json::to_string(&run(&mut resumed, "sim.save", json!({}))).unwrap(),
+        bytes
+    );
+    // The same commands from the save on: the one the run gave, then tick by tick.
+    assert_eq!(
+        run(&mut resumed, "sim.step", json!({"ticks": 30}))["hash"],
+        expected["hash"]
+    );
+    for _ in 0..40 {
+        let expected = run(&mut original, "sim.step", json!({"ticks": 1}));
+        let actual = run(&mut resumed, "sim.step", json!({"ticks": 1}));
+        assert_eq!(expected["hash"], actual["hash"]);
+    }
+    let again = run(&mut resumed, "sim.save", json!({}));
+    let now = run(&mut original, "sim.state", json!({}));
+    assert_eq!(again["hash"], now["hash"]);
+    // The resumed run's journal is the save's own: the save is its beginning.
+    let resumed_journal = resumed.journal().unwrap();
+    assert_eq!(
+        resumed_journal.replay_from(&save, None).unwrap().divergence,
+        None
+    );
+}
+
+/// A save of another run is no checkpoint of a journal: refused by a sentence that says what
+/// was compared and how far, not by "the journal cannot start".
+#[test]
+fn a_save_of_another_run_is_no_checkpoint_of_the_journal() {
+    let (original, _) = noted_session();
+    let journal = original.journal().unwrap();
+    let mut other = Session::new(gamecraft_world::World::new("other", 99));
+    run(&mut other, "sim.start", json!({}));
+    // `sim.start` opens the journal and is no entry of it: one step makes the first.
+    run(&mut other, "sim.step", json!({"ticks": 1}));
+    let other = run(&mut other, "sim.save", json!({}));
+    let error = journal
+        .replay_from(&other, None)
+        .err()
+        .expect("a save of another run");
+    let error = error.to_string();
+    assert!(
+        error.contains("invalid `save`: it is no checkpoint of this journal")
+            && error.contains("its first 1 entries")
+            && error.contains("replay the journal the save was made from"),
+        "{error}"
+    );
+}
