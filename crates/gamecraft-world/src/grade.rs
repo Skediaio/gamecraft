@@ -6,9 +6,11 @@
 //! stations is at most the grade times the distance between them, the one with the least sum
 //! of squared differences from the window mean is taken. So where the mean already keeps the
 //! grade the profile is the mean, to the bit; a hill the mean climbs too steeply is cut at the
-//! top and filled on its flanks, the same on both sides; and on a slope steeper than the grade
-//! everywhere the profile runs from the grade up to the grade down, as near the ground as the
-//! limit allows.
+//! top and filled on its flanks, the same on both sides. The profile starts at the ground's
+//! height at the first station, so a road over a hill keeps its flats; only where the limit
+//! holds every step (a road that climbs or falls at the grade from end to end, touching the
+//! ground nowhere) is the whole profile lifted into the middle of the ground, cutting what it
+//! fills.
 //!
 //! **How it is found.** The profile is written as its increments between stations, which the
 //! limit keeps in a box each, and the sum of squares is least when no increment can move on
@@ -39,12 +41,18 @@ pub(crate) fn limit_grade(m: &[f64], s: &[f64], grade: f64) -> Vec<f64> {
             _ => 0.0,
         }
     };
-    let mut inc: Vec<f64> = (0..n.saturating_sub(1))
-        .map(|i| match (m.get(i), m.get(i + 1)) {
-            (Some(&a), Some(&b)) => (b - a).clamp(-bound(i), bound(i)),
+    // Whether the limit had to hold any increment back.
+    let mut held = false;
+    let mut inc: Vec<f64> = Vec::with_capacity(n.saturating_sub(1));
+    for i in 0..n.saturating_sub(1) {
+        let raw = match (m.get(i), m.get(i + 1)) {
+            (Some(&a), Some(&b)) => b - a,
             _ => 0.0,
-        })
-        .collect();
+        };
+        let d = raw.clamp(-bound(i), bound(i));
+        held |= d != raw;
+        inc.push(d);
+    }
     // base[i]: the sum over the stations from i of (m[0] - m[k]).
     let mut base = vec![0.0; n + 1];
     for i in (0..n).rev() {
@@ -91,9 +99,12 @@ pub(crate) fn limit_grade(m: &[f64], s: &[f64], grade: f64) -> Vec<f64> {
         } else {
             0.0
         };
-        if delta != 0.0 {
-            shift(sums, inc, i, delta);
+        // A move of less than a nanometre is no move: a profile that keeps the grade from
+        // the start is left as it came, to the bit.
+        if delta.abs() < ROAD_GRADE_CYCLE_MOVE_M {
+            return 0.0;
         }
+        shift(sums, inc, i, delta);
         delta.abs()
     };
     let stretch = |sums: &mut Sums, inc: &mut [f64], i: usize, j: usize| -> f64 {
@@ -111,10 +122,11 @@ pub(crate) fn limit_grade(m: &[f64], s: &[f64], grade: f64) -> Vec<f64> {
             return 0.0;
         }
         let delta = (-block_sum(sums, i, j) / (j - i) as f64).clamp(lo, hi);
-        if delta != 0.0 {
-            shift(sums, inc, i - 1, delta);
-            shift(sums, inc, j - 1, -delta);
+        if delta.abs() < ROAD_GRADE_CYCLE_MOVE_M {
+            return 0.0;
         }
+        shift(sums, inc, i - 1, delta);
+        shift(sums, inc, j - 1, -delta);
         delta.abs()
     };
     // Stretches of half the profile, then a quarter, and so on down to one station.
@@ -147,12 +159,24 @@ pub(crate) fn limit_grade(m: &[f64], s: &[f64], grade: f64) -> Vec<f64> {
             break;
         }
     }
+    // A profile the limit holds at every step, from the first station to the last, touches
+    // the ground nowhere: it is lifted into the middle of the ground, so that it cuts what it
+    // fills. A profile that reaches the ground anywhere keeps it (a hill is cut at the top and
+    // filled on its flanks, its flats untouched).
+    let lift = if held && (0..last).all(|i| inc.get(i).copied().unwrap_or(0.0).abs() == bound(i)) {
+        let Some(&base0) = base.first() else {
+            return m.to_vec();
+        };
+        -(base0 + sums.total_weighted()) / nf
+    } else {
+        0.0
+    };
     // A profile that kept the grade from the start is given back as it came, to the bit.
-    if !moved_ever {
+    if !held && !moved_ever {
         return m.to_vec();
     }
     let mut p = Vec::with_capacity(n);
-    let mut h = m.first().copied().unwrap_or(0.0);
+    let mut h = m.first().copied().unwrap_or(0.0) + lift;
     p.push(h);
     for &d in inc.iter().take(n.saturating_sub(1)) {
         h += d;
@@ -332,10 +356,42 @@ mod tests {
     }
 
     #[test]
-    fn a_spike_becomes_a_ramp_up_and_down_from_its_foot() {
-        let s = stations(5);
-        let p = limit_grade(&[0.0, 0.0, 10.0, 0.0, 0.0], &s, 0.08);
-        assert_eq!(p, vec![0.0, 0.32, 0.64, 0.32, 0.0]);
+    fn a_slope_steeper_than_the_grade_is_cut_as_much_as_filled() {
+        // A road of 80 m on a slope of 20 degrees: every step is held at the limit, and the
+        // ramp is lifted into the middle of the ground, so it cuts what it fills. The lift is
+        // the mean of what the ramp at the ground's foot is off the ground.
+        let s = stations(21);
+        let step = 4.0 * 0.363_970_234;
+        let m: Vec<f64> = (0..21).map(|i| i as f64 * step).collect();
+        let p = limit_grade(&m, &s, 0.08);
+        assert!(grade_of(&p, &s) <= 0.08 + 1e-12, "{p:?}");
+        let lift = -(0.32 - step) * 210.0 / 21.0;
+        assert!(close(p[0], m[0] + lift), "{} {lift}", p[0]);
+        for i in 1..21 {
+            assert!((p[i] - p[i - 1] - 0.32).abs() < 1e-9, "{i}: {p:?}");
+        }
+        let off: f64 = p.iter().zip(&m).map(|(a, b)| a - b).sum();
+        assert!(off.abs() < 1e-6, "{off}");
+        // Down it falls at the grade, cut and filled the same.
+        let down: Vec<f64> = m.iter().rev().copied().collect();
+        let p = limit_grade(&down, &s, 0.08);
+        for i in 1..21 {
+            assert!((p[i - 1] - p[i] - 0.32).abs() < 1e-9, "{i}: {p:?}");
+        }
+        assert!(close(p[20], down[20] + lift), "{p:?}");
+    }
+
+    #[test]
+    fn a_spike_is_cut_by_a_ramp_that_leaves_the_ground_and_returns_to_it() {
+        // A spike of 10 m on a flat: cut to a ramp of the grade, up over three stations and
+        // down again, the flats beyond untouched. Nothing is lifted: the ramp reaches the
+        // ground.
+        let s = stations(8);
+        let p = limit_grade(&[0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0], &s, 0.08);
+        let want = [0.0, 0.32, 0.64, 0.96, 0.64, 0.32, 0.0, 0.0];
+        for (a, b) in p.iter().zip(want) {
+            assert!(close(*a, b), "{p:?}");
+        }
     }
 
     #[test]
