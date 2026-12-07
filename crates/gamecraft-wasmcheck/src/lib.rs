@@ -68,6 +68,12 @@
 //! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
 //! took in all, and unprotected after, hashing after each shot and the state read at the end.
 //!
+//! The materials table while the world plays (`material-live`, 2026-12-07): a board, a plate
+//! and the ground take a round each, `material.set` changes each of their materials between
+//! two shots, and `material.remove` is refused while the board names its material and takes
+//! one nothing names; a hash after each shot and each change, the refusal's text, then the
+//! events and the table at the end.
+//!
 //! The treatments (`treat-wounds`) dress, splint, heal, tie and untie through the commands.
 //!
 //! The leaves and the season (`leaves-and-season`): a bush of its species' density, one with a
@@ -344,6 +350,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "plate-worn",
         run: scenarios::plate_worn,
+    },
+    Scenario {
+        name: "material-live",
+        run: scenarios::material_live,
     },
     Scenario {
         name: "ai-skill",

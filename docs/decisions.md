@@ -2878,7 +2878,8 @@ car door and a sandbag do to a round, with numbers a pack can tune. Decisions (M
   usual guess). The draws are forked by a label, the round's id and its number of turns.
 - **No command for the table yet.** The table comes with a world's layers or a prefab and
   `world.inspect` lists it; `material.set` and `material.remove` are a small follow-up, with the
-  check that no surface names a material still in use.
+  check that no surface names a material still in use. (Done 2026-12-07: the decision of that
+  day, *The materials table is edited by commands*.)
 
 ### 2026-11-29: The window asks the adapter for its real buffer limits
 
