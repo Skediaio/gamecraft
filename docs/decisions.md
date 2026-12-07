@@ -7529,3 +7529,78 @@ model, in the engine the commands, in the window the picture.
 - **A behaviour selects its fire mode by range**, by rules, and fires as the mode asks with a
   shot interval of its own; a launcher starts on its `start_mode`. Chosen over default rules
   for every behaviour: a behaviour without rules fires as it always did and keeps its hash.
+
+### 2026-12-06: A character held back by what the mesh does not know says so after a second, is got round by a sidestep and then a new way, and its order fails naming what held it
+
+M7's last open point of the mesh (`design/navigation.md`, *Held back by what the mesh does
+not know*): the mesh is built from solids, so a character, a vehicle, a body carried somewhere
+and a shape an edit added before its tile was rebuilt are not in it, and a patrol that stood
+against one did so without a word. In `gamecraft-sim` the finding (`held_back`), in the
+engine the reaction (`held.rs`), in `gamecraft-world` the rule (`held_rule.rs`) and the
+`nav.held` trigger.
+
+- **The simulation finds it, every tick; the engine acts between the ticks.** Chosen over
+  finding it in the planner, which only sees a character when it plans: who set out to move
+  and what came of it is known where the bodies step. A character that walks the mesh and is
+  given its course by avoidance made less than a quarter (`HELD_SHARE`) of the progress it set
+  out to make, along that course: a tick without progress. Standing and turning on the spot
+  (under 0.05 m/s) is none. After `after_s`, in whole ticks rounded up, it is **held**: the
+  hold is runtime state, hashed under its own mark, and over after as many ticks of good
+  progress.
+- **Waiting is no progress.** A character that gives way (it stepped aside or stopped) makes no
+  headway where it goes. Chosen over counting only a push: a yielder would stand against a
+  queue for ever without a word. With the hold says whether the one it waits for is **on its
+  way** (`blocker_on_its_way`, re-read every tick): the engine plans nothing against it, so a
+  queue files through a doorway, while a character faced with one that stands is got round.
+- **The rule is a `held` block on a behaviour: `after_s` 1, `tries` 2 by default**, set by
+  `ai.set` (`held_after_s` 0.1 to 60, `held_tries` 0 to 10). A second: a crowd that crosses
+  is past by then, and a wait of a second is worth a word. Two tries: a sidestep and a new
+  way; more is a loop against a wall. `tries: 0` only says so, on purpose: a script or the
+  game master decides, on the `nav.held` event.
+- **`nav.held` in every report**: `sim.state` (a character), `entity.get` and `gm.overview`
+  say `since_s`, `by` (the entity, or `unknown`), `at`, `tries` and `blocker_on_its_way`;
+  the event is `{"event": "nav.held", "who", "target", "at"}`. The field is left out while
+  nobody is held, so a report reads as it did.
+- **The first try is a sidestep, the next a new way.** A detour over the mesh from where the
+  character stands, past what holds it, back to where its plan was going, rejoined 2 m past
+  the blocker's far side and at most 16 m ahead, of at most 12 corners, its way to the rejoin
+  one and a half times that distance long at most, and the whole detour adding no more than
+  that to the way that remains: longer is a way round the block (found in a corridor: one
+  that stood near the end sent the other out by it and back along the outside, twice the way
+  it had to go). Chosen over planning the whole way again at once: the sidestep keeps the rest of the route and costs two short searches; a
+  sidestep that finds nothing changes nothing, and the next try (a new way to the same goal)
+  comes after the rule's seconds. A new way that finds none fails the order at once.
+- **What holds it is kept out of the tiles of that plan only.** The tiles a detour or a new
+  way meets are built with the blocker's footprint as an extra solid and cached no longer
+  than the plan (`TileMesh::build_without`); the mesh the world sees is unchanged, as the
+  document is the source of truth and a character's place is not in it. A character is an
+  upright cylinder from its feet to the top of its standing height whose top is no surface to
+  stand on (the raster would make a step of its head); anything else is what the raster sees
+  in it.
+- **Each hold counts its own tries, nothing is retried before the rule's seconds, and the
+  order fails only while the character still makes no progress.** Found the hard way: a new
+  way handed over on the last try was failed on the next tick, while it was already getting
+  the character round, and the character stood for good. What was tried is kept with the plan
+  in hand (`Chain`); a plan handed over for any other reason starts over. The reason of a
+  failed order names what held it: `held back by the character `Guard` (id 7): no way round it
+  with it kept out (...)`.
+- **No hash moves where nobody is held.** The holds and the chains are hashed under marks of
+  their own and written only while they are not empty. The stalls are not hashed: a count of
+  ticks without progress is bookkeeping that every good tick resets, and a character that
+  waits a few ticks in a crowd is no state a replay has to pin; the hold it may grow into is
+  hashed from its first tick. The four `held` tests of the engine's `it` suite pin their
+  hashes. Three pins of the examples moved, and were pinned again on purpose. In the Burrow
+  Keeper playthrough three workers are each held once by one that stands where the next one
+  goes (Worker 3 by Worker 5, Worker 6 by Worker 3, Worker 2 by Worker 5), each is got
+  round, and the year is won as before (`a1436b7b88982d48` at 160 s;
+  `apps/gamecraft-cli/tests/prototypes.rs`, `gamecraft-wasmcheck`). In the Courier
+  playthrough Patrol Main is held twice, by Patrol West and then by the house it was pushed
+  against, and goes on (`74662e7c2dd26ec1` at 290 s for the world, `2733bb7699a7a5fd` for
+  the project; `prototypes.rs`, `projects.rs`).
+- **Open, on purpose:** a hold is found only in a character that avoidance gives its course
+  (one a player drives and one that walks straight stand as before); one that stands in a
+  corridor too narrow to pass is got round by the corridor's end, however long that is, and
+  waiting until it moves is not a try; in a corridor of 1.5 m one with the right of way
+  pushes the other along the wall (avoidance, not new); and one that avoidance pushed into
+  the wall beside an opening is held by that wall, not by the character in the opening (the
+  second hold of the Courier playthrough).

@@ -84,6 +84,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "road-flatten",
             "navigation",
             "walk-the-mesh",
+            "held-back",
             "steer-the-mesh",
             "steer-offmesh",
             "loot-and-load",
@@ -934,8 +935,10 @@ fn the_skyllop_playthrough_is_won() {
 }
 
 /// The state hashes after the two Burrow Keeper plays, as the CLI test of the example pins
-/// them (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world.
-const BURROW_KEEPER_END_HASH: &str = "b5b98cfdeabbf066";
+/// them (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world. The
+/// play moves when a worker held by one that stands says so and is got round it
+/// (`design/navigation.md`, *Held back by what the mesh does not know*; last 2026-12-06).
+const BURROW_KEEPER_END_HASH: &str = "a1436b7b88982d48";
 const BURROW_KEEPER_LOST_HASH: &str = "30b32beefffbc56d";
 
 #[test]
@@ -1188,6 +1191,36 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
         labels(&o)[84..90].to_vec()
     );
     assert_eq!(o.hashes.last().unwrap().0, "tick 8580");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The state hash when the scout is got round the crate and has arrived, and when the second
+/// one's order failed at the gate: the finding, the tries and the failure are the same on
+/// every target (the browser's half is `cargo xtask wasm-hash`).
+const HELD_BACK_ARRIVED: &str = "e5ada036144df9f5";
+const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
+
+#[test]
+fn the_held_back_scenario_is_got_round_the_crate_and_fails_at_the_gate() {
+    let o = outcome("held-back");
+    // 32 seconds of play, a hash at every second from tick 0, the two orders, the arrival
+    // and the failure.
+    assert_eq!(o.hashes.len(), 33 + 5, "{:?}", labels(&o)[..8].to_vec());
+    let labels = labels(&o);
+    for (index, label) in [
+        (0, "tick 0"),
+        (1, "scout ordered"),
+        (2, "tick 60"),
+        (5, "crate dropped"),
+        (19, "scout arrived"),
+        (20, "second ordered"),
+        (36, "tick 1920"),
+        (37, "second failed"),
+    ] {
+        assert_eq!(labels[index], label, "{labels:?}");
+    }
+    assert_eq!(o.hashes[19].1, HELD_BACK_ARRIVED, "the arrival changed");
+    assert_eq!(o.hashes[37].1, HELD_BACK_FAILED, "the failure changed");
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 

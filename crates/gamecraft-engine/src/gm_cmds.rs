@@ -255,6 +255,7 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
         for (key, value) in crate::play_cmds::downed_fields(sim, e.id)
             .into_iter()
             .flatten()
+            .chain(crate::held::held_fields(sim, e.id).into_iter().flatten())
         {
             m.insert(key.to_owned(), value);
         }

@@ -498,6 +498,8 @@ impl Session {
                 clock: self.clock,
                 started,
                 built: 0,
+                extra: Vec::new(),
+                rebuilt: BTreeMap::new(),
             };
             f(&mut source)
         })

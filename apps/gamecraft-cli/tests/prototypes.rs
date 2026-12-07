@@ -288,8 +288,10 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
 /// entities by layer (a project's entities have string ids), so it has a hash of its own
 /// (`tests/projects.rs`). Moved on 2026-12-06: the navigation marks only the tiles where a
 /// removed entity stood (before, every tile went stale and every patrol planned its way again
-/// from where it stood when a parcel left the world).
-const COURIER_HASH: &str = "cf7c7380a0ada92e";
+/// from where it stood when a parcel left the world). Moved the same day: a patrol held
+/// back by what the mesh does not know says so, and the hold is state
+/// (`design/navigation.md`, *Held back by what the mesh does not know*).
+const COURIER_HASH: &str = "74662e7c2dd26ec1";
 
 #[test]
 fn courier_world_is_what_its_build_script_builds() {
@@ -728,8 +730,10 @@ fn skyllop_is_lost_when_the_clock_runs_out() {
 /// The state hash after the Burrow Keeper playthrough and 160 s in all (the year ends at
 /// 152 s: six workers, the ring round the chamber dug and tilled, 14 roots left).
 /// The playthrough uses only the keeper's keys, the pack's own actions, as a person plays
-/// it. A change means the simulation, the scripts, the triggers or the example changed.
-const BURROW_KEEPER_HASH: &str = "b5b98cfdeabbf066";
+/// it. A change means the simulation, the scripts, the triggers or the example changed
+/// (2026-12-06: a worker held by one that stands at a task says so and is got round it,
+/// `design/navigation.md`, *Held back by what the mesh does not know*).
+const BURROW_KEEPER_HASH: &str = "a1436b7b88982d48";
 /// The state hash after the script that leaves the colony alone and 165 s in all: the
 /// chamber alone grows too little, the store comes up short day after day (a worker on the
 /// second day, the fourth and the fifth), and below four workers, at five days, it is lost.

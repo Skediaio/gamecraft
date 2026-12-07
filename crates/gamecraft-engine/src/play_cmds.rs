@@ -427,6 +427,14 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     fields.insert(key.to_owned(), value);
                 }
             }
+            // Only while something the navigation mesh does not know holds it back: since
+            // when, by what and where (`design/navigation.md`, *Held back by what the mesh
+            // does not know*).
+            if let Value::Object(fields) = &mut listed {
+                for (key, value) in crate::held::held_fields(sim, id).into_iter().flatten() {
+                    fields.insert(key.to_owned(), value);
+                }
+            }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
             // its first tourniquet until it dies. The loss is counted to the end of the
             // last tick; the rate is 0 under tourniquets.
@@ -870,6 +878,9 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         // The ways towards what moves, asked for by this tick's decisions, are planned over
         // the mesh for the next one.
         crate::steer::sync(session);
+        // A character the last ticks held back by something the mesh does not know gets a way
+        // round it, or its order fails and says why.
+        crate::held::sync(session);
         // A world that steps on its input keeps the tick that just ended as a turn: the
         // simulation as it stands now is what sim.undo gives back for it. The first one
         // keeps where it started too.

@@ -80,6 +80,23 @@ const NUMBERS: [(&str, f64, f64, &str); 15] = [
     ("wary_s", 0.0, BEHAVIOUR_TIME_MAX_S, " seconds"),
 ];
 
+/// The `held` block of a behaviour `ai.set` takes (`held_after_s`, `held_tries`), as
+/// [`gamecraft_world::HeldRule`] validates them.
+const HELD: [(&str, f64, f64, &str); 2] = [
+    (
+        "held_after_s",
+        gamecraft_world::limits::HELD_AFTER_S_MIN,
+        gamecraft_world::limits::HELD_AFTER_S_MAX,
+        " seconds",
+    ),
+    (
+        "held_tries",
+        0.0,
+        gamecraft_world::limits::HELD_TRIES_MAX as f64,
+        "",
+    ),
+];
+
 /// The alertness thresholds `ai.set` takes: the parameter, and what it is the threshold of.
 const THRESHOLDS: [(&str, &str); 2] = [
     (
@@ -117,9 +134,15 @@ fn set_spec() -> CommandSpec {
          heard (remembered for `wary_s`) or the enemy it last knew; from `alert_at` (default \
          combat) it leaves its route to search there for `search_s`, and returns. Leaves the \
          rest of the behaviour (team, mode, route, ranges) as it is; a character without a \
-         behaviour gets one with the defaults. One command sets a squad: `entity` takes a \
-         list and `tag:<tag>`. Works on the running world as on the document \
-         (`design/ai.md`).",
+         behaviour gets one with the defaults. `held_after_s` (0.1 to 60, default 1) is how \
+         long a character that walks the navigation mesh makes less than a quarter of the \
+         progress it set out to make before it says it is held back by something the mesh does \
+         not know, and `held_tries` (a whole number, 0 to 10, default 2) how many times the \
+         engine gets it round it before its order fails: the first try a sidestep, the others \
+         a new way, each with the blocker's footprint kept out; 0 only says so \
+         (`design/navigation.md`, *Held back by what the mesh does not know*). One command sets \
+         a squad: `entity` takes a list and `tag:<tag>`. Works on the running world as on the \
+         document (`design/ai.md`).",
         vec![
             param(
                 "entity",
@@ -216,6 +239,21 @@ fn set_spec() -> CommandSpec {
             )
             .unit("s"),
             param(
+                "held_after_s",
+                T::Number,
+                "How long a character that walks the navigation mesh makes less than a quarter \
+                 of the progress it set out to make before it says it is held back, seconds, \
+                 0.1 to 60 (default 1).",
+            )
+            .unit("s"),
+            param(
+                "held_tries",
+                T::Number,
+                "How many times the engine gets a held character round what holds it before \
+                 its order fails, a whole number 0 to 10 (default 2): the first try a sidestep, \
+                 the others a new way; 0 only says so.",
+            ),
+            param(
                 "state",
                 T::String,
                 "The alertness to put it in and keep it at least at.",
@@ -233,14 +271,15 @@ fn set_spec() -> CommandSpec {
         "{set: [{id, name, behaviour: {graph, skill, precision, spot_time_s, aim_settle_s, \
          aim_error_mrad, aim_error_floor_mrad, reaction_s, courage, cover_search_m, \
          concealment_weight, concealed_fire_range_m, calm_s, alertness, wary_at, alert_at, \
-         wary_pace, wary_pause_s, wary_s}}]}",
-        json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5}),
+         wary_pace, wary_pause_s, wary_s, held?}}]}",
+        json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5,
+               "held_after_s": 0.5, "held_tries": 1}),
     )
 }
 
 /// The AI numbers of a behaviour, and the graph it decides with.
 fn numbers_json(b: &Behaviour) -> Value {
-    json!({
+    let mut v = json!({
         "graph": b.graph,
         "skill": b.skill,
         "precision": b.precision,
@@ -260,7 +299,14 @@ fn numbers_json(b: &Behaviour) -> Value {
         "wary_pace": b.wary_pace,
         "wary_pause_s": b.wary_pause_s,
         "wary_s": b.wary_s,
-    })
+    });
+    // Only a behaviour given the block: one without it goes by the engine's numbers.
+    if let Some(held) = &b.held
+        && let Value::Object(fields) = &mut v
+    {
+        fields.insert("held".into(), json!(held));
+    }
+    v
 }
 
 /// The number `name` within its range, or an error that names it.
@@ -337,10 +383,35 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         thresholds.push((name, level));
     }
     let graph = p.str("graph")?.map(str::to_owned);
-    if given.is_empty() && state.is_none() && thresholds.is_empty() && graph.is_none() {
+    // The `held` block: its seconds, and its tries as a whole number.
+    let mut held = gamecraft_world::HeldRule::default();
+    let mut held_given: Vec<&str> = Vec::new();
+    for (name, min, max, unit) in HELD {
+        let Some(v) = number(&p, name, min, max, unit)? else {
+            continue;
+        };
+        if name == "held_tries" {
+            if v.fract() != 0.0 {
+                return Err(bad(format!(
+                    "`held_tries` is {v}; it must be a whole number from {min} to {max}"
+                )));
+            }
+            held.tries = v as u8;
+        } else {
+            held.after_s = v;
+        }
+        held_given.push(name);
+    }
+    if given.is_empty()
+        && state.is_none()
+        && thresholds.is_empty()
+        && graph.is_none()
+        && held_given.is_empty()
+    {
         let names: Vec<&str> = NUMBERS.iter().map(|n| n.0).collect();
         return Err(bad(format!(
-            "nothing to set; give at least one of {}, `wary_at`, `alert_at`, `state` or `graph`",
+            "nothing to set; give at least one of {}, `wary_at`, `alert_at`, `state`, `graph`, \
+             `held_after_s` or `held_tries`",
             names.join(", ")
         )));
     }
@@ -366,6 +437,17 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         if let Some(g) = &graph {
             b.graph = g.clone();
+        }
+        if !held_given.is_empty() {
+            // What is left out keeps what the block had, else the default.
+            let mut rule = gamecraft_world::HeldRule::or_default(b.held.as_ref());
+            for name in &held_given {
+                match *name {
+                    "held_after_s" => rule.after_s = held.after_s,
+                    _ => rule.tries = held.tries,
+                }
+            }
+            b.held = Some(rule);
         }
         let summary = json!({"id": id.0, "name": entity.name, "behaviour": numbers_json(&b)});
         entity.set_component(Component::Behaviour(b));
