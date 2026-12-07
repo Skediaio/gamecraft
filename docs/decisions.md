@@ -8,6 +8,79 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: The lift of a decal is eight steps of the reversed-Z buffer, and a decal is drawn as far as a model of its size
+
+The showcase block's wishlist asked for decals at range (2026-11-24): a decal was drawn until
+200 m and no further, so a stain on a wall seen across a valley vanished while the wall stayed;
+and its lift was still sized for the standard depth buffer (`4 x 2^-24 x distance² / near`,
+capped at 0.2 m: 20 cm at 200 m), a formula for the buffer the engine stopped using on
+2026-12-01. Two rules replace the old ones. Neither needed a VisionCraft change: it has no
+depth bias per material, and a bias in depth units would have to be recomputed per distance
+anyway, which is what the lift does in metres.
+
+- **The lift is a closed form of the depth buffer.** VisionCraft's buffer is reversed-Z on
+  `Depth32Float` (v0.2.4): 0 at the far plane and 1 at the near one, so a surface `d` metres
+  away lies at `near / d`, and one step of the float there is `2^-24 x d` metres, whatever the
+  near plane (1 cm through the eyes, 5 cm for a camera inside the scene) and whatever the far
+  one (an infinite far plane; a finite one resolves a little better still,
+  `2^-24 x d x (1 - d / far)`). A decal is lifted along its normal by **eight** of those quanta
+  at the distance the camera is from its **farthest corner** (`gamecraft-render/src/decals.rs`:
+  `LIFT_QUANTA`, `sight`, `lift_m`). The holes a hit leaves share the rule.
+- **Eight, and not one.** The real step at a depth is up to twice the closed form's, by the
+  depth's exponent; and the quad's corners reach the GPU as `f32` and are projected in `f32`,
+  which takes a few more (a model of the interpolation, then the unit test *after f32
+  rounding*). Eight leaves three to five real steps at every distance and at every place in
+  the world; four leaves one.
+- **The lift is also eight `f32` units of the decal's largest coordinate.** A corner 2 km from
+  the origin is rounded to a quarter of a millimetre before it is projected, and a smaller lift
+  is rounded away: hence `max(distance to the farthest corner, largest coordinate of a corner)`.
+- **It is rounded up a ladder of `sqrt(2)` steps from a micrometre**, so a decal's instance
+  changes when it crosses a step and not with every frame the camera moves.
+- **There is no cap and no distance at which a decal is left out for its lift.** A decal 2 m
+  away lies a micrometre off its surface, one 50 m away 32 micrometres, one 1 500 m away
+  0.7 mm, one 20 km away a centimetre; a pixel at 1 500 m is a metre and a half in a 60-degree
+  picture of 1080 lines. `NEAR_FLOOR_M`, `LIFT_MAX_M` and `DRAW_M` are gone.
+- **How far away a decal is drawn is a screen-size rule, the one a model's level of detail ends
+  by**, so the limit is named and is data, not a number of metres: the decal's diagonal must
+  span `DRAW_COVERAGE` of the view's height (four of 1080 lines,
+  `gamecraft_project::lod::distance_for`), and the quality's share of the level distances and
+  the view's field scale it as they scale every model (`draw_distance_m`). A decal a metre
+  square is drawn until 331 m, one of 10 m until 3.3 km, a bullet pock of 3 cm until 10 m, a
+  tide mark 40 m long and 0.6 m tall until 9.3 km. Chosen over a fixed range in metres: it is
+  what the culling of everything else already does, nothing is drawn that is too small to see
+  (which also keeps a sub-pixel blend from dotting), and a world's quality scales it. One item
+  per image, blend, tint, opacity and repeat count is drawn until the distance of its largest
+  decal, through VisionCraft's `add_lod_item` distance.
+
+### 2026-12-07: A decal repeats its image along the quad by `repeat_m`
+
+The same wishlist wanted stains that tile along a wall base: dirt rising from the ground, a
+tide mark, moss, running for tens of metres. One image stretched over 40 m is a blur; what is
+wanted is the image every metre or so along the wall and once from the ground up.
+
+- **The field is `repeat_m: [rw, rh]`**, the size in metres of one repeat of the image along the
+  quad's width and height, before the entity's scale (as `size_m` is). Chosen over `tile` or
+  `tile_m`: a road's `material.repeat_m` is the same thing, `Option<[f64; 2]>` along and across
+  the road, and `tile_m` is the size of a navigation mesh's tile (`nav.build`), so one word
+  keeps one meaning across the engine's surfaces.
+- **The count is `size_m` over `repeat_m`, per axis** (`Decal::repeats`): a stain `size_m`
+  `[30, 0.6]` with `repeat_m` `[1, 0.6]` shows its image 30 times along the wall's foot and once
+  up. A last repeat that does not fit shows the part of the image that falls on the quad (30 m
+  over 1.2 m is 25 repeats; 30 over 12 is two and a half). Without `repeat_m` the image is shown
+  once, as before, and the field is neither written nor read unless set.
+- **It is checked as `size_m` is**: each part a finite number from 0.01 to 1000 metres, and at
+  most 4096 repeats along a side (`DECAL_REPEATS_MAX`: a cap on what one quad samples); the
+  error names `decal.repeat_m[axis]` and, for the count, the least repeat that passes.
+- **It is the mesh's, not the instance's.** An instance is a transform; the texture coordinates
+  are the item's. So a decal key holds the repeat count too (`DecalKey::repeats`, rounded to a
+  256th of a repeat: the edge of a last partial repeat lands within a quarter of a per cent of
+  a tile of where it belongs), and every key has its own quad, whose coordinates span the image
+  that many times (`mesh::decal_quad_repeating`). An image is uploaded to repeat outside 0..1
+  when some decal tiles it and to clamp otherwise, and again when that changes
+  (`upload_decals`). Road markings never tile.
+- **It changes no simulation**: no ray, line of sight or projectile sees a decal, tiled or not,
+  and the state hash moves only through the world's text, as for any decal.
+
 ### 2026-12-06: Sheets are a table of the world, a sprite and a tile map are components, and a flip-book runs on the clock of the picture
 
 The roadmap's *Versatile engine* wants 2D sprites and tile maps, drawn by VisionCraft (rule 13),
@@ -2103,8 +2176,8 @@ So:
 - **Done 2026-12-01** (VisionCraft v0.2.4 is reversed-Z): the near plane through the eyes is
   1 cm with no far plane, the cheek-weld picture passes, the depth tests of the far world hold
   and the resolution is measured by `projection::depth_resolution`; all of it in the entry
-  *The night of a world is drawn* of that day. The decal lift by the reversed quantum is the
-  one piece left open.
+  *The night of a world is drawn* of that day. The decal lift by the reversed quantum followed
+  on 2026-12-07 (*The lift of a decal is eight steps of the reversed-Z buffer*).
 
 ### 2026-11-29: Rigid bodies stand on the entity's base, exist only where a body is, and are a problem when they cannot be built
 
@@ -3456,7 +3529,10 @@ only) and stains baked into a model's textures (then every copy of the model sha
   a step. So a decal 2 m away lies 25 micrometres off its surface, one 50 m away 12.5 mm and one
   200 m away 20 cm (about a pixel there, in a 60-degree picture of 1080 lines); beyond 200 m it
   is not drawn, since the lift it would need could be seen. Roads keep their fixed 3 cm: they are drawn until far away, and a
-  per-frame lift for 55 000 of them is not worth it yet.
+  per-frame lift for 55 000 of them is not worth it yet. **Superseded 2026-12-07:** the buffer
+  is reversed-Z, the lift is eight of its quanta at the distance with no cap, and a decal is
+  drawn as far as a model of its size, no longer until a distance in metres (*The lift of a
+  decal is eight steps of the reversed-Z buffer*).
 - **The image is an asset of the pack.** `image` names a `.png`, `.jpg` or `.jpeg` under
   `assets/`, of its own, with its licence record: `asset.import` writes it, `asset.list` lists
   it (`kind` `image`) with how many entities show it, `asset.credits` credits it when it is

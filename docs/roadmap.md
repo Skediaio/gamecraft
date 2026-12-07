@@ -372,12 +372,15 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Decals** for dirt, stains, bullet pocks, posters: walls read freshly built without
   them.~~ Done 2026-11-27, first version: a `decal` component is a flat quad showing an image
   of the pack, lit like the surface it lies on, lifted off it by what the depth buffer resolves
-  at the distance it is seen from and drawn until 200 m (`decisions.md`, *Decals are a
-  component*). Open:
-  projected decals that wrap round edges and curved surfaces (a box projection, which needs a
-  pass in VisionCraft), decals at range beyond 200 m (a depth bias per material, or a lift
-  sized by the reversed-Z buffer VisionCraft has since v0.2.4: open, not done), and tiling
-  stains along a wall base.
+  at the distance it is seen from (`decisions.md`, *Decals are a component*). Done 2026-12-07:
+  ~~decals at range beyond 200 m~~ (the lift is sized by the reversed-Z buffer, eight of its
+  steps at the distance with no cap, and a decal is drawn as far as a model of its size: a
+  metre square until 331 m, 10 m until 3.3 km; checked on the GPU on a wall at 50, 400 and
+  1 500 m; `decisions.md`, *The lift of a decal is eight steps of the reversed-Z buffer*) and
+  ~~tiling stains along a wall base~~ (`repeat_m`, the size of one repeat of the image in
+  metres, the name a road's material already uses; `decisions.md`, *A decal repeats its image
+  along the quad*). Open: projected decals that wrap round edges and curved surfaces (a box
+  projection, which needs a pass in VisionCraft).
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
@@ -790,8 +793,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     with no far plane, on VisionCraft's reversed-Z buffer (v0.2.4), and a rifle at a cheek weld
     is drawn to its rear face (below; `decisions.md`, 2026-11-30 done). Checked in stills of
     the valley at full-moon midnight and at moonless midnight, by their numbers
-    (`crates/gamecraft-render/tests/night.rs`). Open: the lift of the decals, still sized for
-    the standard depth buffer. Followed up 2026-12-02 for lamps: a lamp is metered by the
+    (`crates/gamecraft-render/tests/night.rs`). The lift of the decals followed on 2026-12-07:
+    sized by the reversed buffer, eight of its steps at the distance (`decisions.md`, *The lift
+    of a decal is eight steps of the reversed-Z buffer*). Followed up 2026-12-02 for lamps: a lamp is metered by the
     ground it lights, a spot's strength is candela along its beam or lumens in its cone (a spot
     in candela drew `4 pi` over its cone's angle times too bright), checked in stills of a
     weapon light, a torch and a lantern on a moonless night
@@ -1784,8 +1788,8 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
   receiver's rear 5 to 10 cm from the eye.~~ Done 2026-12-01 with the real night (item 21
   above): the buffer is reversed-Z since VisionCraft v0.2.4, the near plane through the eyes
   is 1 cm with no far plane, and `a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face` in
-  `tests/held.rs` passes (`decisions.md`, 2026-11-30 and 2026-12-01). Open from it: the decal
-  lift by the reversed quantum.
+  `tests/held.rs` passes (`decisions.md`, 2026-11-30 and 2026-12-01). The decal lift by the
+  reversed quantum is done too (2026-12-07).
 - **Space stands up from prone or crouch**, as in military simulators, instead of jumping.
 - **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
   touch a solid, with a margin of at least the camera's near distance (today the view can look
