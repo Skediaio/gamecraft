@@ -394,6 +394,42 @@ fn third_person(
     empty: bool,
     camera: Camera,
 ) -> (Picture, DMat4) {
+    reloading_third_person(r, world, hf, id, done, empty);
+    let p = picture(r, camera);
+    // The soldier stands at the origin facing -Z: the body's axes are the world's.
+    let held = r.hold_of(id).expect("the soldier holds its weapon");
+    (p, held.weapon.as_dmat4())
+}
+
+/// [`third_person`] without the picture: the weapon's frame where the body poses for it at
+/// `done` of the reload, with nothing drawn (`WorldRenderer::advance`). Until 2026-12-07 a
+/// picture of 1280 x 720 was drawn for the frame alone and thrown away.
+fn third_person_frame(
+    r: &mut WorldRenderer,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    id: EntityId,
+    done: f64,
+    empty: bool,
+) -> DMat4 {
+    reloading_third_person(r, world, hf, id, done, empty);
+    r.advance(side(), 0.0).unwrap();
+    r.hold_of(id)
+        .expect("the soldier holds its weapon")
+        .weapon
+        .as_dmat4()
+}
+
+/// Nobody's eyes and no weapon held in the first person: the soldier of `id` reloading at
+/// `done`, in the scene.
+fn reloading_third_person(
+    r: &mut WorldRenderer,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    id: EntityId,
+    done: f64,
+    empty: bool,
+) {
     r.set_followed_character(None);
     r.set_hidden_character(None);
     r.set_held(None);
@@ -406,10 +442,6 @@ fn third_person(
         },
     )]));
     sync(r, world, hf);
-    let p = picture(r, camera);
-    // The soldier stands at the origin facing -Z: the body's axes are the world's.
-    let held = r.hold_of(id).expect("the soldier holds its weapon");
-    (p, held.weapon.as_dmat4())
 }
 
 /// Through the soldier's eyes, its weapon reloading at `done`.
@@ -505,8 +537,9 @@ fn the_reload_shows_in_both_persons_from_the_weapon_s_clips() {
         save(&format!("reload-third-clip-{n}.png"), &p);
         let (p, _) = third_person(&mut r, &world, &hf, id, done, empty, side());
         save(&format!("reload-third-clip-side-{n}.png"), &p);
-        // Tilted: the bore is off the level hold's.
-        let (_, level) = third_person(&mut r, &world, &hf, id, 1.0, false, side());
+        // Tilted: the bore is off the level hold's (the level hold is where the body poses
+        // for the weapon; no picture is needed for that).
+        let level = third_person_frame(&mut r, &world, &hf, id, 1.0, false);
         let bore = |w: DMat4| w.transform_vector3(DVec3::NEG_Z).normalize();
         let angle = bore(weapon)
             .dot(bore(level))
@@ -589,7 +622,7 @@ fn without_a_reload_nothing_moves() {
     r.provide_asset(BODY, read(BODY_FILE));
     r.provide_asset(BOXES, box_weapon());
     let (world, hf, id) = soldier(0, &[BOXES]);
-    let (_, level) = third_person(&mut r, &world, &hf, id, 0.0, false, side());
+    let level = third_person_frame(&mut r, &world, &hf, id, 0.0, false);
     assert!(r.reload_offsets().is_empty());
     r.set_reloads(BTreeMap::new());
     sync(&mut r, &world, &hf);
@@ -624,7 +657,9 @@ fn the_lowered_weapon_and_the_run_s_pose_show_in_both_persons() {
         r.set_hidden_character(None);
         r.set_held(None);
         sync(&mut r, &world, &hf);
-        let _ = picture(&mut r, over());
+        // The level pose is where the body poses for the weapon; a picture drawn for that
+        // alone until 2026-12-07 was thrown away.
+        r.advance(over(), 0.0).unwrap();
         r.hold_of(id).expect("held").weapon.as_dmat4()
     };
     let bore = |w: DMat4| w.transform_vector3(DVec3::NEG_Z).normalize();

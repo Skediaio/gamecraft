@@ -783,6 +783,28 @@ fn through_eyes(
     (picture, r.held_frame(), r.held_muzzle())
 }
 
+/// [`through_eyes`] without the picture: the body, its hands and what it holds are posed as
+/// that picture poses them (`WorldRenderer::advance`), and the held frame and the muzzle are
+/// read. Until 2026-12-07 a picture was drawn for these alone and thrown away.
+fn posed_through_eyes(
+    r: &mut WorldRenderer,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    held: Option<Held>,
+    hands: Hands,
+    camera: Camera,
+) -> (Option<DMat4>, Option<[f64; 3]>) {
+    let id = world.entities().next().unwrap().id;
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    r.set_hands(BTreeMap::from([(id, hands)]));
+    let problems = r.sync(world, Some(hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    r.set_held(held);
+    r.advance(camera, 0.0).unwrap();
+    (r.held_frame(), r.held_muzzle())
+}
+
 /// A picture of the soldier of `world` from `camera`, nobody's eyes, with `hands` saying its
 /// slots.
 fn from_outside(
@@ -1124,7 +1146,7 @@ fn a_slot_without_a_model_holds_what_the_model_mounts_at_the_hand() {
     assert_eq!(changed(&mine, &theirs, 0, 0, WIDTH, HEIGHT), 0);
     // Nothing mounted at the held socket: nothing is held.
     let (bare, hf_bare) = world(Carry::Bare);
-    let (_, frame, muzzle) = through_eyes(
+    let (frame, muzzle) = posed_through_eyes(
         &mut r,
         &bare,
         &hf_bare,
@@ -1169,7 +1191,7 @@ fn the_hold_follows_the_switch() {
     let alone = |r: &mut WorldRenderer, slot: usize, progress: f64| {
         // The weapon alone in the hands, lowered as far as the switch lowers it.
         let (loadout, hf) = world(Carry::Loadout(slot));
-        through_eyes(
+        posed_through_eyes(
             r,
             &loadout,
             &hf,
@@ -1185,8 +1207,8 @@ fn the_hold_follows_the_switch() {
             eyes(false),
         )
     };
-    let (_, rifle_frame, _) = alone(&mut r, 1, 0.0);
-    let (_, launcher_frame, _) = alone(&mut r, 0, 0.0);
+    let (rifle_frame, _) = alone(&mut r, 1, 0.0);
+    let (launcher_frame, _) = alone(&mut r, 0, 0.0);
     assert!(
         frames_apart(rifle_frame, launcher_frame) > 0.01,
         "the two weapons are held differently"
@@ -1208,9 +1230,11 @@ fn the_hold_follows_the_switch() {
         )]));
         assert!(r.sync(&loadout, Some(&hf)).is_empty());
         r.set_held(Some(Held::HIP));
-        let _ = shoot(&mut r, eyes(false));
+        // The hold at this point of the switch is where the body poses for the weapon: no
+        // picture is needed for that (one of 640 x 360 was drawn until 2026-12-07).
+        r.advance(eyes(false), 0.0).unwrap();
         let (my_frame, my_muzzle) = (r.held_frame(), r.held_muzzle());
-        let (_, their_frame, their_muzzle) = alone(&mut r, held, progress);
+        let (their_frame, their_muzzle) = alone(&mut r, held, progress);
         assert!(
             frames_apart(my_frame, their_frame) <= SAME_M,
             "at {progress}: the hold is not slot {held}'s: {my_frame:?} against {their_frame:?}"
@@ -1606,7 +1630,9 @@ fn repeated_slot_assets_only_put_the_held_instances_reticle_on_the_held_frame() 
     assert!(r.sync(&world, Some(&hf)).is_empty());
     r.set_held(Some(Held::settled(true)));
     let camera = eyes(true);
-    let _ = shoot(&mut r, camera);
+    // The dots are where the pose puts them; the picture that posed the body until 2026-12-07
+    // was thrown away.
+    r.advance(camera, 0.0).unwrap();
     let dots = r.reticle_dots(
         &camera,
         f64::from(WIDTH) / f64::from(HEIGHT),

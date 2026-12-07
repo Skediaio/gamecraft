@@ -8,6 +8,11 @@
 //! third person at 70, 30 and 120 degrees `out/window-fov-70.png`, `out/window-fov-30.png`,
 //! `out/window-fov-120.png`, at the workspace root to look at.
 //!
+//! Of the frames a test plays it draws the ones it looks at: the frames before them are run
+//! without drawing (`GameView::advance`), which leaves the frame drawn after them the one the
+//! drawn ones would have (checked below). On a software adapter a frame of 960x540 costs
+//! seconds, and this file drew some 300 of them to look at 20 (2026-12-07).
+//!
 //! Skips with one printed line when no GPU adapter exists, and fails instead when
 //! `GAMECRAFT_REQUIRE_GPU=1`.
 
@@ -32,9 +37,7 @@ use gamecraft_engine::controls::Input;
 use gamecraft_engine::example_world;
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{
-    Camera, CameraView, PictureRequest, Quality, WorldRenderer, encode_png, headless_gpu,
-};
+use gamecraft_render::{Camera, Quality, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_sim::DT;
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, HeightField, Light, Model, Terrain, TerrainSource,
@@ -206,10 +209,16 @@ fn a_walk_through_the_example_valley_in_both_views() {
     game.key(Key::Forward, true);
     let started = std::time::Instant::now();
     let mut ticks = 0;
-    for _ in 0..120 {
+    // The walk is played a frame at a time as the window plays it; only the last frame of it
+    // is drawn (the 120th, below): the 119 before are run without drawing.
+    for _ in 0..119 {
         ticks += game.frame(DT);
-        draw(&mut game, &mut view);
+        let problems = view.advance(&mut game).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
     }
+    let advanced_in = started.elapsed();
+    ticks += game.frame(DT);
+    draw(&mut game, &mut view);
     let elapsed = started.elapsed();
     let end = game
         .session()
@@ -219,9 +228,10 @@ fn a_walk_through_the_example_valley_in_both_views() {
         .position;
     let walked = start[2] - end[2];
     println!(
-        "120 frames: {ticks} ticks, walked {walked:.2} m north, {:.1} ms per frame, {} \
-         rebuilds",
-        elapsed.as_secs_f64() * 1000.0 / 120.0,
+        "120 frames: {ticks} ticks, walked {walked:.2} m north, {:.1} ms per frame not drawn, \
+         the frame drawn {:.0} ms, {} rebuilds",
+        advanced_in.as_secs_f64() * 1000.0 / 119.0,
+        (elapsed - advanced_in).as_secs_f64() * 1000.0,
         view.rebuild_count()
     );
     assert!((118..=122).contains(&ticks), "{ticks}");
@@ -250,10 +260,13 @@ fn a_walk_through_the_example_valley_in_both_views() {
     game.key(Key::ToggleView, true);
     game.key(Key::ToggleView, false);
     assert_eq!(game.view(), ViewMode::FirstPerson);
-    for _ in 0..10 {
+    for _ in 0..9 {
         game.frame(DT);
-        draw(&mut game, &mut view);
+        let problems = view.advance(&mut game).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
     }
+    game.frame(DT);
+    draw(&mut game, &mut view);
     let first = read_back(&device, &queue, &texture);
     save("window-first.png", &first);
     let (mean, sd) = luminance_stats(&first);
@@ -262,6 +275,76 @@ fn a_walk_through_the_example_valley_in_both_views() {
     let anywhere = orange(&first, 0, 3);
     println!("first person: {anywhere} orange pixels");
     assert!(anywhere < 50, "the character's own body is not in its view");
+}
+
+/// A frame run without drawing (`GameView::advance`) leaves the frame drawn after it the one
+/// the drawn frames would have: the same walk, played with every frame drawn and with all but
+/// the last run undrawn, ends on the same picture (to within a thousandth of the pixels) and
+/// the frames played the same locomotion, state for state.
+#[test]
+fn frames_run_without_drawing_leave_the_next_frame_as_drawn_ones_would() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    const FRAMES: usize = 40;
+    // The walk with W held for `FRAMES` frames; with `undrawn`, all but the last are run
+    // without drawing. The last frame's pixels, what the frames played, and the time taken.
+    let play = |undrawn: bool| {
+        let texture = target(&device);
+        let surface = texture.create_view(&Default::default());
+        let mut view = GameView::new(
+            device.clone(),
+            queue.clone(),
+            Quality::Medium,
+            None,
+            (WIDTH, HEIGHT),
+        );
+        let mut game = Game::new(example_world());
+        game.key(Key::Forward, true);
+        let started = std::time::Instant::now();
+        for k in 0..FRAMES {
+            game.frame(DT);
+            if undrawn && k + 1 < FRAMES {
+                let problems = view.advance(&mut game).unwrap();
+                assert!(problems.is_empty(), "{problems:?}");
+                continue;
+            }
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let problems = view.draw(&mut game, &surface, &mut encoder).unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+            queue.submit([encoder.finish()]);
+        }
+        let played = view.played();
+        (
+            read_back(&device, &queue, &texture),
+            played,
+            started.elapsed(),
+        )
+    };
+    let (drawn, played_drawn, drawn_in) = play(false);
+    let (mixed, played_mixed, mixed_in) = play(true);
+    let differ = changed(&drawn, &mixed);
+    println!(
+        "{FRAMES} frames: every one drawn {:.1} s, {} not drawn and the last drawn {:.1} s; \
+         {differ} of {} pixels differ in the last frame",
+        drawn_in.as_secs_f64(),
+        FRAMES - 1,
+        mixed_in.as_secs_f64(),
+        WIDTH * HEIGHT
+    );
+    assert_eq!(played_drawn.len(), played_mixed.len());
+    assert!(!played_drawn.is_empty(), "the walk was played");
+    for (id, a) in &played_drawn {
+        assert_eq!(
+            Some(a),
+            played_mixed.get(id),
+            "what the frames played differs"
+        );
+    }
+    assert!(
+        differ * 1000 <= (WIDTH * HEIGHT) as usize,
+        "{differ} pixels of the last frame differ from the one after drawn frames"
+    );
 }
 
 /// Pixels of the character's safety orange in the rows from `from` to `to` thousandths of
@@ -390,12 +473,17 @@ fn a_lantern_carried_at_night_lights_the_way() {
     );
     let mut game = Game::new(world);
     game.key(Key::Forward, true);
-    for _ in 0..60 {
-        game.frame(DT);
+    let frame = |game: &mut Game, view: &mut GameView| {
         let mut encoder = device.create_command_encoder(&Default::default());
-        view.draw(&mut game, &surface, &mut encoder).unwrap();
+        view.draw(game, &surface, &mut encoder).unwrap();
         queue.submit([encoder.finish()]);
+    };
+    for _ in 0..59 {
+        game.frame(DT);
+        view.advance(&mut game).unwrap();
     }
+    game.frame(DT);
+    frame(&mut game, &mut view);
     assert_eq!(
         view.rebuild_count(),
         1,
@@ -431,13 +519,14 @@ fn a_lantern_carried_at_night_lights_the_way() {
     // the window's own frame path: the simulation's word, handed to the renderer with the
     // lamps before the next picture. Off: the ground round the character is as dark as far
     // off; on again: lit as before.
+    // `count` frames, the last of them drawn.
     let frames = |game: &mut Game, view: &mut GameView, count: usize| {
-        for _ in 0..count {
+        for _ in 0..count.saturating_sub(1) {
             game.frame(DT);
-            let mut encoder = device.create_command_encoder(&Default::default());
-            view.draw(game, &surface, &mut encoder).unwrap();
-            queue.submit([encoder.finish()]);
+            view.advance(game).unwrap();
         }
+        game.frame(DT);
+        frame(game, view);
     };
     // Pressed again before the frame after its release: still a new press.
     game.input(Input::KeyL, true);
@@ -528,11 +617,17 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
     assert_eq!(game.view(), ViewMode::FirstPerson);
     game.fire(true);
     let mut flying = 0;
-    for _ in 0..4 {
+    // Four frames, the last drawn: the crosshair and the tracers of the shot are in it.
+    for k in 0..4 {
         game.frame(DT);
         let effects = game.effects();
         flying = flying.max(effects.tracers.len() + effects.own_tracers.len());
         view.provide_assets(game.take_assets());
+        if k < 3 {
+            let problems = view.advance(&mut game).unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+            continue;
+        }
         let mut encoder = device.create_command_encoder(&Default::default());
         let problems = view.draw(&mut game, &surface, &mut encoder).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
@@ -701,11 +796,15 @@ fn holding_the_aim_button_focuses_the_first_person_view() {
         assert!(problems.is_empty(), "{problems:?}");
         queue.submit([encoder.finish()]);
     };
+    // `count` frames, the last of them drawn.
     let frames = |game: &mut Game, view: &mut GameView, count: usize| {
-        for _ in 0..count {
+        for _ in 0..count.saturating_sub(1) {
             game.frame(DT);
-            draw(game, view);
+            let problems = view.advance(game).unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
         }
+        game.frame(DT);
+        draw(game, view);
     };
     let aiming = |game: &mut Game| {
         game.session_mut().run("sim.state", &json!({})).unwrap()["inputs"][0]["aiming"]
@@ -772,9 +871,13 @@ impl Window for Played<'_> {
 
 /// The pictures as the command line poses them (`apps/gamecraft-cli/src/gpu.rs`), with only
 /// what a body's locomotion reads: the scene, the bodies of the request with how fast each
-/// facing turned since the picture before, the pose pass and the picture at the request's
-/// clock. Not the ground under the feet: it moves a foot, never a clock. One renderer, which
-/// the host it is attached to draws with and which the test asks what it played.
+/// facing turned since the picture before, and the clock run to the request's time with the
+/// bodies posed as a picture poses them (`WorldRenderer::advance`): nothing is drawn. Not the
+/// ground under the feet: it moves a foot, never a clock. Until 2026-12-07 a picture of
+/// 64 x 64 was drawn for the clock alone at every step, sixty in the test below, and on a
+/// software adapter the smallest picture costs what the largest does (its fixed passes): more
+/// than every live frame of this file together. One renderer, which the host it is attached
+/// to poses and which the test asks what it played.
 #[derive(Clone)]
 struct SharedPictures(Rc<RefCell<Pictured>>);
 
@@ -831,7 +934,6 @@ impl Pictures for SharedPictures {
         }
         let aspect = f64::from(request.width) / f64::from(request.height);
         let camera = Camera::framing(world, heights, aspect);
-        let view = CameraView::from(camera);
         let mut p = self.0.borrow_mut();
         let mut facings = BTreeMap::new();
         let motions: BTreeMap<EntityId, BodyMotion> = request
@@ -878,27 +980,16 @@ impl Pictures for SharedPictures {
             p.renderer.sync(world, heights);
             p.synced = Some(view_revision);
         }
-        let picture_request = PictureRequest {
-            width: request.width,
-            height: request.height,
-            camera,
-            time_s: request.time_s,
-            shadow_filter: None,
-            exposure: None,
-        };
-        // The bodies posed once without drawing, then the picture at the same instant, as
-        // the command line's pictures do.
+        // The clock of a picture at this instant, run as the command line's pictures run it
+        // for `attachment.posed`: the bodies, their hands and what they hold are where the
+        // picture would show them, and nothing is drawn.
         p.renderer
-            .pose_picture(&picture_request, &view)
+            .advance(camera, request.time_s)
             .map_err(|e| e.to_string())?;
-        let picture = p
-            .renderer
-            .render_view(&picture_request, &view)
-            .map_err(|e| e.to_string())?;
+        let black = vec![0u8; (PICTURE_PX * PICTURE_PX * 4) as usize];
         Ok(Rendered {
-            png: encode_png(&picture.rgba, picture.width, picture.height)
-                .map_err(|e| e.to_string())?,
-            info: json!({"renderer": "stand-in"}),
+            png: encode_png(&black, PICTURE_PX, PICTURE_PX).map_err(|e| e.to_string())?,
+            info: json!({"renderer": "stand-in, posed without a picture"}),
         })
     }
 
@@ -968,8 +1059,8 @@ fn agree(frame: &Value, pictures: &Value) {
     );
 }
 
-/// A picture by the host's pictures at the window's clock, as `view.render` takes one without
-/// a camera; the reply says it went well.
+/// The host's pictures posed at the window's clock, as `view.render` poses them without a
+/// camera (the stand-in draws nothing); the reply says it went well.
 fn picture(game: &mut Game, id: u64) -> Value {
     let time_s = game.time_s();
     let reply = game
@@ -1059,8 +1150,9 @@ fn graph_state_is_answered_from_the_window_s_own_frame() {
         serde_json::from_str(reply).unwrap()
     }
 
-    // Frames of the window, each a tick's time on; with `a_picture`, a picture of the host at
-    // the same clock after each, as the pictures pose the same world and time.
+    // Frames of the window, each a tick's time on; with `a_picture`, the host's pictures
+    // posed at the same clock after each (a `view.render` to the stand-in, which draws
+    // nothing), as the pictures pose the same world and time.
     let frames = |game: &mut Game, view: &mut GameView, count: u32, a_picture: bool| {
         for _ in 0..count {
             game.frame(DT);

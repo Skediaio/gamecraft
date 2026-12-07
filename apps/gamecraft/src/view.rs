@@ -3,7 +3,9 @@
 
 use crate::game::Game;
 use gamecraft_render::locomotion::LocomotionReport;
-use gamecraft_render::{FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer};
+use gamecraft_render::{
+    CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer,
+};
 use gamecraft_world::EntityId;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -141,6 +143,33 @@ impl GameView {
         target: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
+        let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        self.renderer
+            .draw_view(&camera, game.time_s(), target, encoder)?;
+        Ok(self.told(fresh, scene_ms, clock))
+    }
+
+    /// A frame of `game` not drawn: everything [`Self::draw`] hands the renderer and asks of
+    /// the game (the scene synced, the bodies, the shots played, the lights, the interface's
+    /// images), then the frame's clock run without drawing
+    /// (`WorldRenderer::advance_view`), so the frame drawn after it is the one that would
+    /// have followed the frames not drawn. Returns what [`Self::draw`] returns. For a host
+    /// that plays before it looks, and for a test that reads the last frame of a walk alone:
+    /// a frame costs seconds on a software adapter, this costs the scene's work.
+    pub fn advance(&mut self, game: &mut Game) -> Result<Vec<String>, RenderError> {
+        let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        self.renderer.advance_view(&camera, game.time_s())?;
+        Ok(self.told(fresh, scene_ms, clock))
+    }
+
+    /// What a frame asks of `game` and hands the renderer before it is drawn or run: the
+    /// camera the frame is seen through, the renderer's problems that are new since the
+    /// frame before, and the clock of its two halves (the sync's milliseconds, when the rest
+    /// began).
+    fn prepare(
+        &mut self,
+        game: &mut Game,
+    ) -> Result<(CameraView, Vec<String>, f64, Instant), RenderError> {
         let world = game.display_world();
         // The cooked far levels of the open project: another folder (a project opened
         // through the control channel) is given to the renderer before the scene is built.
@@ -206,7 +235,7 @@ impl GameView {
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();
-        let mut fresh: Vec<String> = problems
+        let fresh: Vec<String> = problems
             .iter()
             .filter(|p| !self.problems.contains(p))
             .cloned()
@@ -325,8 +354,13 @@ impl GameView {
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));
         self.renderer.set_map(map);
-        self.renderer
-            .draw_view(&camera, game.time_s(), target, encoder)?;
+        Ok((camera, fresh, scene_ms, clock))
+    }
+
+    /// The renderer's problems of the frame that are told once each (an image of the view it
+    /// cannot draw, a font's): added to `fresh`. Keeps the frame's timings: the sync's
+    /// `scene_ms`, and the rest until now.
+    fn told(&mut self, mut fresh: Vec<String>, scene_ms: f64, clock: Instant) -> Vec<String> {
         // An image of the view the renderer cannot draw is told once, like a sync problem.
         if let Some(problem) = self.renderer.held_view_problem() {
             if self.held_view_told.as_deref() != Some(problem) {
@@ -357,7 +391,7 @@ impl GameView {
             }
         }
         self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);
-        Ok(fresh)
+        fresh
     }
 
     /// How many times the scene was built: a walk moves characters without a rebuild.

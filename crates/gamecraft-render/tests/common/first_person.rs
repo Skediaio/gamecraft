@@ -537,8 +537,8 @@ pub fn side() -> Camera {
     }
 }
 
-/// The renderer as the window sets it up in the first person, then pictures of the same state
-/// until the clips have faded in: the last is the one kept.
+/// The renderer as the window sets it up in the first person, then the clock of the same
+/// state run until the clips have faded in (1.2 s), then its picture.
 pub fn first_person(
     r: &mut WorldRenderer,
     world: &World,
@@ -560,13 +560,17 @@ pub fn first_person(
         .cloned()
         .collect();
     assert!(unsaid.is_empty(), "{unsaid:?}");
+    // The clock runs without drawing (`WorldRenderer::advance`) until the clips have faded
+    // in; the picture is the state at 1.2 s. Until 2026-12-07 seven pictures were drawn for
+    // it, six thrown away: 18 s each on a hosted runner's software adapter.
     let mut t = 0.0;
-    let mut last = picture(r, camera, t);
-    for _ in 0..6 {
+    r.advance(camera, t).unwrap();
+    for _ in 0..5 {
         t += 0.2;
-        last = picture(r, camera, t);
+        r.advance(camera, t).unwrap();
     }
-    last
+    t += 0.2;
+    picture(r, camera, t)
 }
 
 /// How many pixels of `a` differ from `b` by more than a little.
