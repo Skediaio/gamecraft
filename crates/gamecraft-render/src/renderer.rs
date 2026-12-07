@@ -2740,6 +2740,9 @@ pub struct WorldRenderer {
     /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
     /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
     decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// The terrain's own height field under the ground of the last sync
+    /// ([`Self::set_natural_heights`]): what the retaining walls of the roads are read from.
+    natural: Option<std::sync::Arc<HeightField>>,
     /// The images the world's sheets show, by path, kept from one rebuild to the next; or why
     /// one cannot be drawn ([`Scene::sheets`]).
     sheet_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
@@ -3290,6 +3293,7 @@ impl WorldRenderer {
             water_problems: Vec::new(),
             cable_problems: Vec::new(),
             decal_images: BTreeMap::new(),
+            natural: None,
             sheet_images: BTreeMap::new(),
             sprite_problem: None,
             room_atlases: RoomAtlases::default(),
@@ -4093,6 +4097,14 @@ impl WorldRenderer {
     /// said anything.
     pub fn wheel_poses(&self) -> &BTreeMap<EntityId, Vec<WheelPose>> {
         &self.wheels
+    }
+
+    /// The terrain's own height field under the ground handed to [`Self::sync`]: while roads
+    /// with a `wall` flatten the ground, their retaining walls stand between that field and
+    /// the levelled one, so the host that has both hands the terrain's own over here before
+    /// every sync ([`gamecraft_world::Ground::natural`]). Without it no wall is drawn.
+    pub fn set_natural_heights(&mut self, natural: Option<&std::sync::Arc<HeightField>>) {
+        self.natural = natural.cloned();
     }
 
     /// Says where the wheels of the run left ruts in soft ground, for the next frame or
@@ -7947,7 +7959,14 @@ impl WorldRenderer {
             cascades: self.cascades,
             cache: &mut self.far_cache,
         };
-        scene.roads(world, field.as_deref(), &self.surfaces, &self.decal_images);
+        let natural = self.natural.clone();
+        scene.roads(
+            world,
+            field.as_deref(),
+            natural.as_deref(),
+            &self.surfaces,
+            &self.decal_images,
+        );
         match field.as_deref() {
             Some(h) => {
                 let plane = border_mean(h);
@@ -8689,10 +8708,15 @@ fn upload_surfaces(
 ) {
     let mut wanted: BTreeSet<crate::roads::RoadSurface> = BTreeSet::new();
     for e in world.entities() {
-        if let Some(road) = e.road()
-            && let RoadLook::Textured(surface) = RoadLook::of(road)
-        {
-            wanted.insert(surface);
+        if let Some(road) = e.road() {
+            if let RoadLook::Textured(surface) = RoadLook::of(road) {
+                wanted.insert(surface);
+            }
+            if let Some(wall) = road.flatten.as_ref().and_then(|f| f.wall.as_ref())
+                && let RoadLook::Textured(surface) = RoadLook::of_wall(wall)
+            {
+                wanted.insert(surface);
+            }
         }
     }
     for surface in wanted {
@@ -10432,13 +10456,15 @@ impl Scene<'_> {
         &mut self,
         world: &World,
         field: Option<&HeightField>,
+        natural: Option<&HeightField>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
         images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
     ) {
-        let built = crate::roads::road_meshes(world, field);
+        let built = crate::roads::road_meshes_over(world, field, natural);
         self.problems.extend(built.problems);
         let mut materials: BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId> =
             BTreeMap::new();
+        self.walls(built.walls, surfaces, &mut materials);
         for chunk in built.chunks {
             let what = format!("the roads of chunk {:?}", chunk.chunk);
             let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
@@ -10456,6 +10482,32 @@ impl Scene<'_> {
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
         }
         self.markings(built.markings, images);
+    }
+
+    /// The wall chunks of [`Scene::roads`]: one item each, the material of their look, as a
+    /// road's (a colour, or its uploaded surface).
+    fn walls(
+        &mut self,
+        chunks: Vec<crate::roads::WallChunk>,
+        surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+        materials: &mut BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId>,
+    ) {
+        for chunk in chunks {
+            let what = format!("the retaining walls of chunk {:?}", chunk.chunk);
+            let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
+                continue;
+            };
+            let key = (chunk.look.clone(), None);
+            let material = match materials.get(&key) {
+                Some(&m) => m,
+                None => {
+                    let m = self.road_material(&chunk.look, None, surfaces);
+                    materials.insert(key, m);
+                    m
+                }
+            };
+            self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+        }
     }
 
     /// The marking chunks of [`Scene::roads`]: one item each, a material per look.
