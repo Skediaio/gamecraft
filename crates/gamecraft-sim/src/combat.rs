@@ -457,6 +457,10 @@ pub(crate) struct Shot {
     /// Where the sway of the shooter's sight line is at this tick, milliradians `[pitch, yaw]`
     /// ([`crate::sway`]): the round leaves along the swayed line.
     pub(crate) sway_mrad: [f64; 2],
+    /// What the launcher moves at, world metres per second: a round leaving a ring mount
+    /// carries the vehicle's velocity with it ([`crate::mounts`]); `[0, 0, 0]` for a shot of a
+    /// character on foot, whose own motion is not added.
+    pub(crate) inherit: [f64; 3],
 }
 
 /// What a shot flies with: the launcher's own numbers, or the card of the round it names.
@@ -678,7 +682,16 @@ pub(crate) fn launch(
         id: shot.id,
         shooter: shot.shooter,
         position: shot.from,
-        velocity: [dx * v, up * v, dz * v],
+        // Bit for bit the velocity it always was when nothing is inherited (a -0.0 would
+        // turn into a 0.0 under an added zero).
+        velocity: {
+            let [hx, hy, hz] = shot.inherit;
+            if hx == 0.0 && hy == 0.0 && hz == 0.0 {
+                [dx * v, up * v, dz * v]
+            } else {
+                [dx * v + hx, up * v + hy, dz * v + hz]
+            }
+        },
         age_s: 0.0,
         mass_kg: card.mass_kg,
         ballistic_coefficient: card.ballistic_coefficient,

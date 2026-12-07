@@ -270,6 +270,7 @@ mod kit;
 pub mod loose;
 mod lower;
 mod motion;
+pub mod mounts;
 pub mod pace;
 mod parts;
 pub mod patrol;
@@ -330,6 +331,7 @@ pub use loose::{
     HASH_MARK_LOOSE_ITEMS, LooseItem, is_loose_item, item_mass_kg, loose_item_passed_over,
 };
 pub use lower::{DownBy, WeaponDown};
+pub use mounts::{HASH_MARK_MOUNTS, MountAim, MountAt, MountState};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
@@ -1326,6 +1328,9 @@ pub struct Sim {
     next_projectile: u64,
     /// The state of every launcher of the running world.
     magazines: BTreeMap<EntityId, Magazine>,
+    /// The ring mounts a gunner has sat at ([`mounts`]): where each stands and is going, and
+    /// its launcher's state.
+    mounts: BTreeMap<MountAt, MountState>,
     /// The slot in the hands of the characters that carry `weapons`, and the switch under
     /// way: only where the slot is not the document's `active` or a switch runs
     /// ([`weapons`] docs).
@@ -1763,6 +1768,7 @@ impl Sim {
             carried: BTreeMap::new(),
             slot_magazines: BTreeMap::new(),
             slot_settings: BTreeMap::new(),
+            mounts: BTreeMap::new(),
             kit_ids: Vec::new(),
             kits: BTreeMap::new(),
             item_magazines: BTreeMap::new(),
@@ -2717,6 +2723,15 @@ impl Sim {
     /// in its hands ([`Sim::carried`]); `None` when it has neither. What its shots, its
     /// magazine, its fire mode, its zero and `query.aim` are those of.
     pub fn launcher_of(&self, id: EntityId) -> Option<&Launcher> {
+        if let Some(at) = self.mount_at(id) {
+            return self
+                .world
+                .entity(at.vehicle)
+                .and_then(|e| e.vehicle())
+                .and_then(|v| v.seats.get(at.seat))
+                .and_then(|seat| seat.mount.as_ref())
+                .map(|mount| &mount.launcher);
+        }
         launcher_in(&self.world, self.slot_in_hands(id), id)
     }
 
@@ -2778,6 +2793,9 @@ impl Sim {
     /// starts. `None` without a launcher to act.
     pub fn magazine_of(&self, id: EntityId) -> Option<Magazine> {
         let entity = self.world.entity(id)?;
+        if let Some(at) = self.mount_at(id) {
+            return self.mounts.get(&at).map(|state| state.magazine);
+        }
         if let Some(weapon) = self.weapon_for(id) {
             return self.weapon_magazine(weapon, id);
         }
@@ -3311,6 +3329,9 @@ impl Sim {
     /// character chose ([`weapon::Settings`]), else `zero_m`; `None` when it has neither or
     /// when what the character chose is past the list.
     fn zero_in_use_with(&self, id: EntityId, launcher: &Launcher) -> Option<aim::Zero> {
+        if let Some(at) = self.mount_at(id) {
+            return self.mount_zero(at, launcher);
+        }
         // Without kept settings the character is on the ones it starts on: the launcher's own
         // zero, else the first of its list.
         let kept = self
@@ -3636,6 +3657,20 @@ impl Sim {
         if entity.is_down() {
             return Err(SimError::Down(id));
         }
+        if let Some(at) = self.mount_at(id) {
+            return Err(SimError::NotReady(format!(
+                "entity {id} serves the ring mount of the seat {} of entity {}: it fires while \
+                 the character's input holds `fire` (sim.input), from the mount's muzzle along \
+                 its bore, and its own launcher stays quiet until it leaves the seat; \
+                 vehicle.aim turns the mount",
+                self.world
+                    .entity(at.vehicle)
+                    .and_then(|e| e.vehicle())
+                    .and_then(|v| v.seats.get(at.seat))
+                    .map_or("", |seat| seat.id.as_str()),
+                at.vehicle
+            )));
+        }
         if let Some(switching) = self.carried(id).and_then(|kept| kept.switching) {
             return Err(SimError::NotReady(format!(
                 "the launcher of entity {id} is being switched to the slot \"{}\": it can \
@@ -3713,6 +3748,8 @@ impl Sim {
                 elevation_deg,
                 kick_mrad: kick,
                 sway_mrad: sway,
+                // A character on foot: its own motion is not added.
+                inherit: [0.0; 3],
             },
             0.0,
         ) {
@@ -4300,7 +4337,9 @@ impl Sim {
     /// The entity's own launchers first, in id order, then the slot in the hands of each
     /// character that carries `weapons` ([`weapons`] docs): a switch under way fires nothing.
     fn shoot(&mut self) -> Vec<EventKind> {
-        let mut events = Vec::new();
+        // The ring mounts fire first; the launchers of their gunners stay quiet (`live`
+        // below).
+        let mut events = self.shoot_mounts();
         let mut thrown = Vec::new();
         let mut acted_on: Vec<(EntityId, combat::Fired)> = Vec::new();
         // The weapons of characters with weapon slots that fired or ran dry: settled after the
@@ -4406,9 +4445,11 @@ impl Sim {
                     .is_some_and(|kept| kept.switching.is_some());
             // A switch or a reload of a character with weapon slots fires nothing.
             let busy = self.kit_busy(id);
+            // A gunner serving a ring mount fires the mount's launcher, not its own.
             let live = entity.character().is_some()
                 && !entity.is_down()
                 && !off_hands
+                && self.mount_at(id).is_none()
                 && !switching
                 && !busy
                 && !transferring
@@ -4463,6 +4504,8 @@ impl Sim {
                         elevation_deg,
                         kick_mrad: kick,
                         sway_mrad: sway,
+                        // A character on foot: its own motion is not added.
+                        inherit: [0.0; 3],
                     },
                     overshoot_s,
                 )
@@ -4755,6 +4798,9 @@ impl Sim {
     /// trigger counts ([`weapon::Settings`]): `None` while none is kept (nothing was pressed
     /// and `fire` was never held with modes declared).
     pub fn settings(&self, id: EntityId) -> Option<Settings> {
+        if let Some(settings) = self.mount_settings_of(id) {
+            return Some(settings);
+        }
         self.acting_slot(id)
             .and_then(|keeping| self.settings_kept(id, keeping))
     }
@@ -4766,8 +4812,11 @@ impl Sim {
         let launcher = self.launcher_of(id)?;
         launcher.fire_modes.as_ref()?;
         let settings = self
-            .acting_slot(id)
-            .and_then(|keeping| self.settings_kept(id, keeping))
+            .mount_settings_of(id)
+            .or_else(|| {
+                self.acting_slot(id)
+                    .and_then(|keeping| self.settings_kept(id, keeping))
+            })
             .unwrap_or_else(|| Settings::new(launcher));
         Some(settings.mode(launcher))
     }
@@ -5334,6 +5383,8 @@ impl Sim {
             // the impacts before them).
             let steps = self.footsteps();
             let actions = self.sync_actions();
+            // The mounts turn towards where their gunners look, now the vehicles moved.
+            self.step_mounts();
             let shots = self.shoot();
             let hits = self.fly();
             // Who a round hit or a fall hurt in this tick, before the events go their way:
@@ -6796,7 +6847,9 @@ impl Sim {
     /// The vehicle of entity `id` as the last step left it ([`VehicleState`]): its speed,
     /// how fast it turns and its wheels. [`SimError::NoVehicle`] when the physics holds none.
     pub fn vehicle(&self, id: EntityId) -> Result<VehicleState, SimError> {
-        self.physics.vehicle(id)
+        let mut state = self.physics.vehicle(id)?;
+        state.mounts = self.mount_states(id);
+        Ok(state)
     }
 
     /// Stores the input of a vehicle; it holds until replaced, and every tick reads it.
@@ -7297,6 +7350,7 @@ impl Sim {
         self.sync_joints(before, touched);
         self.sync_vehicles(touched);
         self.keep_seats(before);
+        self.keep_mounts(before);
         self.solids.clear_bodies();
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
@@ -7986,6 +8040,7 @@ impl Sim {
         self.hash_wind(&mut hasher);
         self.hash_rhythms(&mut hasher);
         self.hash_lamps(&mut hasher);
+        self.hash_mounts(&mut hasher);
         self.hash_weapons(&mut hasher);
         self.hash_kits(&mut hasher);
         self.hash_limbs(&mut hasher);
