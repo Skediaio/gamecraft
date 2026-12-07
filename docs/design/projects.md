@@ -401,7 +401,9 @@ commands `terrain.sculpt`, `terrain.paint`, `terrain.layers`, `terrain.paint_rul
 renderer.
 
 - **The recipe.** `Terrain` keeps its source (`flat` or `noise`) and gains `layers` (at most 8
-  `{name, color, roughness}`, the first under everything), `paint_rules` (`{layer,
+  `{name, color, roughness, material?}`, the first under everything; a layer's `material` names
+  a colour image and a normal map of the pack, drawn as the layer's detail near the eye, since
+  2026-12-06), `paint_rules` (`{layer,
   slope_min_deg?, slope_max_deg?, height_min_m?, height_max_m?}`, soft edges of 4 degrees and
   4 m, applied in order) and `edits`, an ordered list: `raise`, `lower` (`center`, `radius_m`,
   `strength_m`, `falloff`), `flatten` (`height_m`, `strength`), `smooth` (`strength`,
@@ -492,9 +494,15 @@ renderer.
   `query.raycast`, the characters' ground and slope and scatter's slope test all use the one
   `HeightField`. `sim.start` takes the document's field instead of building it again.
 - **The renderer** draws painted layers through VisionCraft's terrain layers: each layer's
-  colour and roughness (texture maps when assets exist), the field's weights per vertex, the
-  apron fading to the first layer, the ground plane in the first layer's colour. A terrain
-  without layers is shaded by slope (grass, earth, rock) as before.
+  colour and roughness, the field's weights per vertex, the apron fading to the first layer,
+  the ground plane in the first layer's colour. A terrain without layers is shaded by slope
+  (grass, earth, rock) as before. Added 2026-12-06: a layer's `material` `{base?, normal?,
+  tile_m = 1, strength = 0.5, fade_m = 30}` is VisionCraft's detail of the layer
+  (`gamecraft-render/src/terrain_surface.rs`): the images (assets of the pack, as a road
+  material's; `asset.list`'s `used_by_layers`) over the layer's colour at full strength to 0.6
+  `fade_m` and gone at `fade_m`, modulating it (the layer keeps its brightness); a layer
+  without one is the picture it was, and one whose image is missing is its flat colour, said by
+  `view.render`.
 
 ### Assets
 
@@ -896,6 +904,7 @@ the store in place*).
   wider than its window, which needs the pane's place in a bigger cell per instance; a pack's
   own room pictures in place of the engine's atlas (an asset kind and a texture set per room).
 
-- Asset kinds beyond models (textures for terrain layers, sounds); assets in the project index.
+- Asset kinds beyond models (sounds; images for a terrain layer's material are done,
+  2026-12-06); assets in the project index.
 - Version ranges and conflicts between two mods that change the same thing (last one wins, with a
   warning naming both).

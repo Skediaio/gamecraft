@@ -40,16 +40,19 @@ fn build() -> Result<World, WorldError> {
                 name: "grass".into(),
                 color: [0.075, 0.13, 0.035],
                 roughness: 0.9,
+                material: None,
             },
             TerrainLayer {
                 name: "rock".into(),
                 color: [0.28, 0.27, 0.25],
                 roughness: 0.8,
+                material: None,
             },
             TerrainLayer {
                 name: "dirt".into(),
                 color: [0.2, 0.15, 0.095],
                 roughness: 0.9,
+                material: None,
             },
         ]
         .into(),

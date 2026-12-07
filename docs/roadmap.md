@@ -384,12 +384,18 @@ the project's `ENGINE-WISHLIST.md`):
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
-  is images of the pack in tiles*). Markings by id are done (2026-12-06): a road's `markings`
-  name kinds of road marking (`marking.list`; the engine's centre line, dashed centre line,
-  lane divider and edge lines, a pack's `markings.json` adds and replaces), the paint is derived
-  on the road and drawn a lift above its surface, cut where a road lies on top
-  (`decisions.md`, *Road markings are data of the road, the paint is derived*). Open: terrain
-  layers are colour plus roughness, with no detail texture or ruts in lanes.
+  is images of the pack in tiles*). Done 2026-12-06: markings by id (a road's `markings` name
+  kinds of road marking (`marking.list`; the engine's centre line, dashed centre line, lane
+  divider and edge lines, a pack's `markings.json` adds and replaces), the paint is derived on
+  the road and drawn a lift above its surface, cut where a road lies on top, and it follows the
+  road's ruts (`decisions.md`, *Road markings are data of the road, the paint is derived* and
+  *Paint follows the ruts*)); a terrain layer's `material` (images of the pack as VisionCraft's
+  detail of the layer, tiled in metres, faded out by `fade_m`: `terrain.layers`, `asset.list`'s
+  `used_by_layers`; `decisions.md`, *A terrain layer's material is images of the pack as the
+  layer's detail*); and a road's `ruts` (`{depth_m, width_m}`: two wheel tracks sunk and
+  darkened by the drape, rays following; `road.add`, `road.set`), with the pictures
+  `terrain-detail-*.png`. Open: the terrain's own texture maps (a base map per layer at every
+  distance, for a close third-person camera).
 - ~~**Ambient occlusion** (SSAO or baked per-vertex)~~: done 2026-12-06 as far as the pinned
   renderer allows. Screen-space ambient occlusion was on all along, through the presets (8 taps
   at `medium`, 16 with contact shadows at `high`, every picture at the highest); GameCraft now

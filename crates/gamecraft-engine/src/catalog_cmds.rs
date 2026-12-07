@@ -689,6 +689,27 @@ const ROAD_FIELDS: &[Field] = &[
          patches, 0.05 to 1000. The same on every run; repeats with the image's tile.",
     ),
     field(
+        "flatten",
+        "{shoulder_m, max_cut_m?}",
+        None,
+        "Level the ground under the road: shoulder_m (0 to 1000) is how far beyond each edge \
+         the ground blends back to the terrain, max_cut_m (0 to 1000, left out: no limit) the \
+         most the ground may be raised or lowered; the ground takes the height of the centre \
+         line across the road's width, smoothed along the road (road.flatten). Written only \
+         when set.",
+    ),
+    field(
+        "ruts",
+        "{depth_m, width_m}",
+        None,
+        "Ruts along the wheel tracks: depth_m (0.001 to 0.5, at most lift_m: the surface lies \
+         above the ground and may not sink below it) is how deep the surface is sunk on the \
+         centres of two tracks a quarter of the width in from each edge, width_m (0.02 to 100, \
+         at most half the road's width) how wide each is; the surface rises back to the lift at \
+         the track's edges and is darker the deeper it is. Rays meet the sunk surface and the \
+         markings follow it; nothing sinks into a rut. Written only when set.",
+    ),
+    field(
         "markings",
         "[{kind, offset_m?, from_m?, to_m?}, ...]",
         None,
@@ -697,8 +718,8 @@ const ROAD_FIELDS: &[Field] = &[
          edge-right, or a pack's markings.json); offset_m: metres across the road from where \
          the kind measures it (its offset_from, the centre line by default), -200 to 200; \
          from_m, to_m: where along the road it runs, metres from the first point, 0 to the \
-         road's length. The paint is derived on the road (on its surface, a lift above it, cut \
-         where a road of a higher tier lies on top) and never stored.",
+         road's length. The paint is derived on the road (on its surface, in its ruts too, a \
+         lift above it, cut where a road of a higher tier lies on top) and never stored.",
     ),
 ];
 
@@ -2067,7 +2088,7 @@ const KINDS: &[Kind] = &[
                   higher tier is on top. Characters walk on the terrain beneath it.",
         fields: ROAD_FIELDS,
         minimal: || json!({"type": "road", "points": [[0, 0], [20, 0]]}),
-        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.03, "tier": 0, "ends": "round", "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg", "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]}, "wear": {"strength": 0.3, "scale_m": 2}, "markings": [{"kind": "centre-dashed"}, {"kind": "edge-left"}, {"kind": "edge-right"}]}),
+        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.05, "tier": 0, "ends": "round", "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg", "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]}, "wear": {"strength": 0.3, "scale_m": 2}, "flatten": {"shoulder_m": 4}, "ruts": {"depth_m": 0.04, "width_m": 0.5}, "markings": [{"kind": "centre-dashed"}, {"kind": "edge-left"}, {"kind": "edge-right"}]}),
     },
     Kind {
         kind: "water",

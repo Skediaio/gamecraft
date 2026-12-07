@@ -151,6 +151,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "slots", 665),
     gpu("gamecraft-render", "stowed_items", 48),
     gpu("gamecraft-render", "sync_cost", 25),
+    // Nine pictures of 960x540, two live frames and, since the merge with the markings (three
+    // pictures of a lane's lines in its ruts), three more: the first nine and the frames were
+    // measured on a software adapter, the three are estimated at the others' 40 s.
+    gpu("gamecraft-render", "terrain_detail", 540),
     gpu("gamecraft-render", "top_round", 43),
     gpu("gamecraft-render", "tracers", 125),
     gpu("gamecraft-render", "vault_picture", 32),

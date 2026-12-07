@@ -600,6 +600,16 @@ pub fn check_font_uses(
             components(&child.components)?;
         }
     }
+    for (i, layer) in world.terrain.iter().flat_map(|t| &t.layers).enumerate() {
+        if let Some(material) = &layer.material {
+            if let Some(path) = &material.base {
+                check(path, &format!("terrain.layers[{i}].material.base"))?;
+            }
+            if let Some(path) = &material.normal {
+                check(path, &format!("terrain.layers[{i}].material.normal"))?;
+            }
+        }
+    }
     Ok(())
 }
 
