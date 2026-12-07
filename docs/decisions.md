@@ -6990,3 +6990,60 @@ captures found may be shipped under rule 15. The developer chooses:
    `asset.credits`), a walk in place of 2 s whose speed nobody knows (so `speed_mps` is a
    guess), on 19 joints (no twist joints, simple fingers: they follow their parents). It shows
    the mechanism on a file from outside; it does not make a better default.
+
+### 2026-12-06: Recoil and the sway of the sight line are the simulation's, with numbers of their own; a world that declares no recoil keeps its hash, and every world's sight line wanders
+
+Eight engine requests from the first game's play tests, built together because they touch one
+picture: the line a round leaves along (`design/ballistics.md`, *The sway of the sight line*,
+*Recoil*, *Hold breath*, *A reload*; `design/vault.md`; `design/ai.md`, *The fire mode by
+range*; `design/controls.md`, *A rule*). In `gamecraft-world` the data, in `gamecraft-sim` the
+model, in the engine the commands, in the window the picture.
+
+- **The kick is the aim's, not the picture's.** Each shot of a launcher with a `recoil` block
+  kicks the aim of its shooter, a character or a behaviour, and the next shot leaves along the
+  kicked look. The kick adds to what is left of the kicks before it and the whole comes back
+  linearly over `recovery_s` from the latest shot, so a burst climbs to a steady kick (one and
+  a half kicks at ten shots a second and 0.25 s); it never takes an axis past
+  `RECOIL_MAX_MRAD`. Chosen over replacing the kick with each shot (no climb) and over a
+  recovery that is a share of the kick a second (a never-ending tail: a hash that never comes
+  back). The kick is hashed only while any is left: a world without `recoil` keeps every hash.
+  `query.aim` has `recoil: false` for a gun test, since the zero is solved for the look.
+- **The wander is a function of the time, kept nowhere.** Two sines of incommensurate periods
+  on each axis, phased by the seed and the character's id, times the amplitude: the stance's
+  number, the breath's share, the load's, and the run's factor. Chosen over state that is
+  stepped: nothing can drift between platforms, the window samples the same function between
+  two ticks (`Sim::sway_at`), and no hash moves but through the rounds. Only the share a run
+  leaves is state, hashed while it is not nothing.
+- **Every character wanders by default: 2, 1.2 and 0.5 mrad, ×2.5 after a run.** The estimates
+  the request names, to be matched by a play test; a `sway` block replaces them, and a block of
+  zeros is a rifle in a rest (the tests of dispersion, stance, pace and wounds give theirs
+  one). Chosen over a default of nothing: the request asks for the simulation to have the
+  wander the window pretended to, and a character that declares nothing is a person holding a
+  weapon, not a rifle in a rest. The cost is paid once: every world in which somebody fires
+  hashes differently from 2026-12-06 on (the pinned fights, the fixed scenario, the loose
+  parts and the directed journal were written again, each checked against what it measures).
+  The orchestrator may still turn the defaults to zero before the merge; then only those four
+  pins go back.
+- **The window draws where the rounds go.** The camera turns with the wander and the kick,
+  hip or aimed, reduced motion or not; the window's own sway of walking (2026-12-02), which put
+  the dot where no shot went, is removed from the renderer. The picture's sway (the lag behind
+  a turn, the bob) stays the picture's.
+- **A breath let go before its limit costs nothing.** The steadiness eases out over
+  `BREATH_PAUSE_S` 0.5 s and nothing is kept once it has; the penalty follows a breath held to
+  its end, as before. Taken again in the pause, the hold starts from the steadiness there is.
+- **A rate keeps the fraction of a tick.** The wait after a shot is the rate less what the
+  cycle before ran over. A whole-tick rate fires as it did.
+- **One key jumps and takes what is ahead.** `jump` asks for a vault first, in the simulation
+  where what is in reach is known; none, and it jumps. Chosen over a rule of the controls
+  (`vault` when it can): a controls file knows a button and a state of the character, not what
+  stands ahead of it. The numbers of a vault are the character's (`vault` block).
+- **A rule of the controls is `{while, action, means}`.** One state, `aiming`, and buttons the
+  simulation acts on; the window applies it where it builds the record. Chosen over giving
+  `hold_breath` the run key by default: a player who binds `run` elsewhere keeps his keys, and
+  the same rule says anything of the kind later (a state is one enum entry, a button any field
+  of `sim.input`). The engine ships no rule: a pack or a player declares it.
+- **A `tap` is a trigger**, beside a `hold` or a `long_press` of another action on one input
+  without a conflict, since a press is one or the other by its time.
+- **A behaviour selects its fire mode by range**, by rules, and fires as the mode asks with a
+  shot interval of its own; a launcher starts on its `start_mode`. Chosen over default rules
+  for every behaviour: a behaviour without rules fires as it always did and keeps its hash.

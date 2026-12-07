@@ -211,8 +211,10 @@ A binding is an input, the modifiers it wants, a trigger and, for an axis, a sca
   shorter tap does nothing), `click` (a press let go within those 200 ms flips it on or off,
   on its release; a longer press is no click: it is a `hold`'s), `toggle` (each press flips it
   on or off), `double_tap` (two presses within 300 ms flip it on or off), `long_press` (fires
-  once after 500 ms, for one tick, held on or not). The 200 ms of the `hold` and the `click`
-  is the map's `hold_ms` (*The file*): one number, so that every press is one or the other.
+  once after 500 ms, for one tick, held on or not), `tap` (fires once, on the release, when
+  the press was let go within those 200 ms; a longer press is no tap and does nothing). The
+  200 ms of the `hold`, the `click` and the `tap` is the map's `hold_ms` (*The file*): one
+  number, so that every press is one of them.
   What a `click`, a `toggle` or a `double_tap` latched stays on until the next such press
   flips it off; `release_all` (the window lost the focus) lets a latch go too.
 - **Scale** (axes only): what the binding adds. A key gives -1 or +1, a stick its deflection
@@ -347,7 +349,7 @@ Every entry is checked before anything is taken from a file; an error names it:
 `input.reset {action?}` and `input.conflicts` are host commands (`control-protocol.md`, *The
 host's commands*): the map is the host's, not the document's, so it is never written into a
 world, never hashed and never in a journal. `input.actions` says the hold's time too
-(`hold_ms`); no command changes it yet: a file does, and no menu either. An agent
+(`hold_ms`) and the rules that hold (`rules`); no command changes it yet: a file does, and no menu either. An agent
 drives them over a window's control
 channel (`gamecraft --stdin` or `--control`), and the window's keys follow at once. In the
 browser the page keeps the map it is given: rebinding there through the menu is not tried

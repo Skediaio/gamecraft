@@ -1562,7 +1562,10 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   character over it or onto it in 0.6 to 1.2 s along a fixed path; a `vault` event for
   triggers; hashed only while it lasts; the window follows the arc and lowers what it holds.
   A lean and a rise stop 12 cm from a solid or the ground (beyond the near plane), so the eye
-  never enters a wall. `jump` while crouched or prone asks for standing tall instead.
+  never enters a wall. `jump` while crouched or prone asks for standing tall instead. Since
+  2026-12-06 `jump` asks for the same vault first and jumps where there is none (one key), and
+  the reach, the highest top and the room beyond are the character's (`vault` block;
+  `decisions.md`, 2026-12-06).
 - ~~**Vegetation hides, movement shows**~~: done 2026-11-28 (`design/ballistics.md`, *Cover in
   vegetation`). The leaves of every plant along a line of sight take visibility away by
   Beer-Lambert (densities per kind of plant in `species.list`); the seer's own bush leaves the
@@ -1721,6 +1724,26 @@ Added 2026-12-03: **the picture of carried weapons** (`design/held-weapon.md`, *
 slots*; `decisions.md`, 2026-12-03). The selected slot's model is held and the others are
 stowed at their sockets; switches lower and raise them and play their authored clips. The
 window and `view.render` follow the live selection and its visible part states.
+
+Added 2026-12-06: **recoil and the sway of the sight line in the simulation, a launcher's
+start mode and a behaviour's selector, the fraction of a cyclic rate, a breath let go in its
+pause, the reload of a plain launcher, a `tap` trigger and a rule of the controls**
+(`design/ballistics.md`, *The sway of the sight line*, *Recoil*, *A reload* and *Hold breath*;
+`design/ai.md`, *The fire mode by range*; `design/controls.md`, *Bindings* and *A rule:
+an action that means another*; `decisions.md`, 2026-12-06). Every shot of a launcher
+with a `recoil` block kicks its shooter's aim, stacking and coming back over `recovery_s`,
+hashed only while any is left; every character's sight line wanders by stance (2, 1.2 and
+0.5 mrad, ×2.5 after a run: estimates), steadied by a held breath, a function of the time
+that no hash keeps, and the window's camera and dot follow it, so they are on the line the
+rounds take; `sim.state` says `kick_mrad` and `sway_mrad`, `query.aim` has `recoil: false`. A
+launcher starts on `start_mode`; a behaviour with `select` rules steps its selector by range
+and fires as the mode asks, `shot_interval_s` apart. A rate keeps the fraction of a tick. A
+breath let go before its limit costs nothing. `reload` refills a plain launcher, a slot or a
+held weapon without a well. A `tap` fires once on a short release beside a `hold` on the same
+key. A rule `{while: "aiming", action: "run", means: "hold_breath"}` of a controls file makes
+the run key hold the breath on the sights. Open: the recoil and sway numbers to be matched by
+a play test; the kick not scaled by a support (a bipod, a rest) the engine does not have yet;
+one state for a rule; a spent breath's picture beyond the sway.
 
 Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
 done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,
