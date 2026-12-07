@@ -8,6 +8,53 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: Junction patches are found from the roads, a road may balance cut and fill under a grade, a deep cut or a high fill gets a wall, and a road's shoulder may be painted
+
+The flattening of 2026-11-28 left four things open, all of them in the way of a road network
+that looks built: where three or more roads met, each went its own way with a step between
+them; a road over a hill climbed the hill as it was; a road cut deep into a slope left a wall
+of ground at the steepness of the terrain; and the ground beside a road stayed grass up to its
+edge. Decisions:
+
+- **Junction patches are found from the roads, never stored, and need no road graph.** The
+  ends of every flattening road and the points where two of them cross are gathered into
+  places (points within 2 m of one another are one place, and a road whose centre line passes
+  within 2 m of the place's centre meets there too). Where three or more roads meet at one
+  place it is a junction (`World::road_junctions`, `gamecraft-world/src/junction.rs`): a disc
+  round the centre that covers every end that meets there, levelled to one height, the mean of
+  its roads' profiles at the centre, and blended from that level into the ground the roads made
+  over the widest shoulder among them, after every road is applied (`crate::flatten`). The
+  patch is drawn with the look of the road that draws on top among them, a tier's step above
+  every road that meets and their paint, so the roads pass under its rim: one surface, no gap,
+  no two surfaces in one plane. Two roads that meet keep the tier rule. Chosen over a road
+  graph (a thing kept in the document, which a moved road would stale) and over blending the
+  profiles (kinks where three roads meet): the roads are the truth, and the patch follows from
+  them bit for bit. The patch and its blend lie in the zone of every road that meets there, so
+  a change to one of them rebuilds the whole patch and is the whole build again.
+- **A road may balance cut and fill.** `road.flatten.profile = "balanced"` (default `follow`,
+  not written) gives the road a profile of its own: at every station the mean ground over
+  `balance_window_m` (default 100, 8 to 10000) centred there, the ground mirrored beyond the
+  ends, so what is cut within the window balances what is filled; then brought under
+  `max_grade` (default 8 percent, above 0 to 100): of the profiles that keep the grade, the one
+  nearest to that mean (`gamecraft-world/src/grade.rs`), found as the one answer of a convex
+  problem, with whole stretches moved before single increments so a few sweeps reach it. A hill
+  is cut at the top and filled on its flanks, the same on both sides; a road over ground that
+  keeps the grade is the mean itself. Both options are read only with this profile and refused
+  with `follow`. Nothing is stored, and a world that leaves them out is the world it was.
+- **A retaining wall stands in for a deep cut or a high fill.** `road.flatten.wall = {above_m,
+  color?, material?}`: where the ground beside the road would stand more than `above_m` (0.25
+  to 1000) above or below its bed, the shoulder is not a slope but keeps its natural height up
+  to the road's edge, and the step is a wall: one prism per triangle of a terrain cell between
+  the two grounds (`World::retaining_walls`), drawn with the `color` or the `material` (as a
+  road's material names images), with a fixed triangle mesh for a collider per road. Left out,
+  a slope everywhere as before.
+- **The shoulder may be painted.** `road.flatten.shoulder_layer` names a terrain layer
+  (`terrain.layers`); the ground beside the road takes it fully out to half the shoulder and
+  fading to nothing at the shoulder's end. The weight is derived with the others when the
+  ground is built; a layer the terrain does not have paints nothing.
+- **Read, not hidden.** `query.road_junctions`, `query.road_walls` and `query.road_profile` show
+  the patches, the walls and a road's profile with the ground under it as JSON.
+
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
 Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted
