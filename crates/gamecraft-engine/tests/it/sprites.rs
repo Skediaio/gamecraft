@@ -372,7 +372,7 @@ fn component_list_describes_the_sprite_and_the_tilemap_and_their_examples_are_ta
         names,
         [
             "sheet", "size_m", "frame", "fps", "pivot", "facing", "tint", "opacity", "alpha",
-            "filter", "flip_x", "flip_y"
+            "filter", "flip_x", "flip_y", "visible"
         ]
     );
     // Required fields show no default; the others say it in their doc.
@@ -396,7 +396,8 @@ fn component_list_describes_the_sprite_and_the_tilemap_and_their_examples_are_ta
     assert_eq!(
         names,
         [
-            "sheet", "plane", "cells", "cell_m", "tiles", "tint", "opacity", "alpha", "filter"
+            "sheet", "plane", "cells", "cell_m", "tiles", "tint", "opacity", "alpha", "filter",
+            "visible"
         ]
     );
     assert!(
@@ -1070,4 +1071,94 @@ fn sprites_and_tile_maps_take_no_part_in_the_simulation() {
         }
         assert_eq!(sa["events"], sb["events"]);
     }
+}
+
+#[test]
+fn entity_set_shows_and_hides_a_sprite_a_tile_map_and_a_glow() {
+    let map = json!({"type": "tilemap", "sheet": "town", "cells": [2, 1], "cell_m": [1.0, 1.0], "tiles": [1, 2]});
+    let pane = json!({"type": "glow", "strength": 2.0});
+    let mut s = with_town();
+    for (name, components) in [
+        ("Sign", json!([sign()])),
+        ("Ground", json!([map.clone()])),
+        ("Lamp", json!([sign(), pane.clone()])),
+    ] {
+        s.run(
+            "entity.add",
+            &json!({"name": name, "position": [0.0, 0.0, 0.0], "components": components}),
+        )
+        .unwrap();
+    }
+    let named = |s: &Session, name: &str| {
+        s.document()
+            .entity(s.document().find(name).unwrap())
+            .unwrap()
+            .clone()
+    };
+    // Hidden: the file says so, once per picture.
+    for name in ["Sign", "Ground", "Lamp"] {
+        let out = s
+            .run("entity.set", &json!({"id": name, "visible": false}))
+            .unwrap();
+        assert_eq!(out["id"], s.document().find(name).unwrap().0);
+    }
+    let text = s.document().to_json().unwrap();
+    assert_eq!(text.matches("\"visible\": false").count(), 4, "{text}");
+    assert!(!named(&s, "Sign").sprite().unwrap().visible);
+    assert!(!named(&s, "Ground").tile_map().unwrap().visible);
+    let lamp = named(&s, "Lamp");
+    assert!(!lamp.sprite().unwrap().visible);
+    assert!(!lamp.glow().unwrap().visible);
+    // Shown again: the flag is gone from the file.
+    for name in ["Sign", "Ground", "Lamp"] {
+        s.run("entity.set", &json!({"id": name, "visible": true}))
+            .unwrap();
+    }
+    let text = s.document().to_json().unwrap();
+    assert!(!text.contains("visible"), "{text}");
+    // An entity with no picture to show or hide is refused, and says so.
+    s.run(
+        "entity.remove_component",
+        &json!({"id": "Sign", "type": "sprite"}),
+    )
+    .unwrap();
+    let e = s
+        .run("entity.set", &json!({"id": "Sign", "visible": false}))
+        .unwrap_err();
+    assert!(e.to_string().starts_with("entity.set: "), "{e}");
+    assert!(e.to_string().contains("no shape or model"), "{e}");
+}
+
+#[test]
+fn a_picture_hidden_on_a_running_world_is_hidden_in_the_document_once_kept() {
+    let mut s = common::with_sheets(true, true);
+    let ground = s.document().find("Ground").unwrap();
+    s.run("entity.set", &json!({"id": ground, "visible": false}))
+        .unwrap();
+    // The running world hides the map; the document is untouched until the result is kept.
+    assert!(
+        !s.current_world()
+            .entity(ground)
+            .unwrap()
+            .tile_map()
+            .unwrap()
+            .visible
+    );
+    assert!(
+        s.document()
+            .entity(ground)
+            .unwrap()
+            .tile_map()
+            .unwrap()
+            .visible
+    );
+    s.run("sim.stop", &json!({"keep": true})).unwrap();
+    assert!(
+        !s.document()
+            .entity(ground)
+            .unwrap()
+            .tile_map()
+            .unwrap()
+            .visible
+    );
 }

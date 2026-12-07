@@ -76,6 +76,8 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "mirror-garden-playthrough",
             "mirror-garden-24-levels",
             "mirror-garden-undo",
+            "lamplighter-playthrough",
+            "lamplighter-crash",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -952,6 +954,40 @@ fn the_burrow_keeper_colony_left_alone_is_lost() {
     );
     let (label, lost) = o.hashes.last().unwrap();
     assert_eq!(label, "objective year");
+    assert_eq!(lost, "failed");
+}
+
+/// The state hash after the Lamplighter Drift playthrough and 40 s in all, as the CLI test of
+/// the example pins it (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same
+/// world, scripts and all.
+const LAMPLIGHTER_END_HASH: &str = "63e5856c6a225f37";
+
+#[test]
+fn the_lamplighter_playthrough_is_won() {
+    let o = outcome("lamplighter-playthrough");
+    assert_eq!(o.hashes.len(), 40 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[40].0, "tick 2400");
+    assert_eq!(o.hashes[40].1, LAMPLIGHTER_END_HASH, "golden hash changed");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective light");
+    assert_eq!(won, "done");
+}
+
+/// The state hash after the script that crashes the glider three times and 40 s in all, as the
+/// CLI test of the example pins it (`apps/gamecraft-cli/tests/prototypes.rs`).
+const LAMPLIGHTER_CRASHED_HASH: &str = "c3dfbce453dab9cc";
+
+#[test]
+fn the_lamplighter_crash_script_loses() {
+    let o = outcome("lamplighter-crash");
+    assert_eq!(o.hashes.len(), 40 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[40].0, "tick 2400");
+    assert_eq!(
+        o.hashes[40].1, LAMPLIGHTER_CRASHED_HASH,
+        "golden hash changed"
+    );
+    let (label, lost) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective light");
     assert_eq!(lost, "failed");
 }
 

@@ -825,6 +825,13 @@ const GLOW_FIELDS: &[Field] = &[
          shows it, lit by the glow's own color and strength (`decisions.md`, *A room behind a \
          `glow`*).",
     ),
+    field(
+        "visible",
+        "boolean",
+        None,
+        "Whether the pane is drawn. Default true; false draws nothing (what entity.set with \
+         `visible` changes). Written only when it is false.",
+    ),
 ];
 
 const EFFECT_FIELDS: &[Field] = &[
@@ -2358,7 +2365,7 @@ const KINDS: &[Kind] = &[
                   a whole model glows through the model's `emissive`.",
         fields: GLOW_FIELDS,
         minimal: || json!({"type": "glow"}),
-        example: || json!({"type": "glow", "size_m": [1.2, 0.8], "color": [1.0, 0.5, 0.25], "strength": 4, "two_sided": true, "interior": {"depth_m": 5, "seed": 7}}),
+        example: || json!({"type": "glow", "size_m": [1.2, 0.8], "color": [1.0, 0.5, 0.25], "strength": 4, "two_sided": true, "interior": {"depth_m": 5, "seed": 7}, "visible": false}),
     },
     Kind {
         kind: "effect",
@@ -2412,7 +2419,7 @@ const KINDS: &[Kind] = &[
                   level, a `tilemap`.",
         fields: SPRITE_FIELDS,
         minimal: || json!({"type": "sprite", "sheet": "town", "size_m": [1, 1]}),
-        example: || json!({"type": "sprite", "sheet": "hero", "frame": 2, "fps": 8.0, "size_m": [0.8, 1.7], "pivot": [0.5, 1.0], "facing": "cylindrical", "tint": [1.0, 0.75, 0.5], "opacity": 0.9, "alpha": "cutout", "filter": "nearest", "flip_x": true, "flip_y": true}),
+        example: || json!({"type": "sprite", "sheet": "hero", "frame": 2, "fps": 8.0, "size_m": [0.8, 1.7], "pivot": [0.5, 1.0], "facing": "cylindrical", "tint": [1.0, 0.75, 0.5], "opacity": 0.9, "alpha": "cutout", "filter": "nearest", "flip_x": true, "flip_y": true, "visible": false}),
     },
     Kind {
         kind: "tilemap",
@@ -2428,7 +2435,7 @@ const KINDS: &[Kind] = &[
                   tilemap.remove drive it; query.tile says which cell a point is on.",
         fields: TILEMAP_FIELDS,
         minimal: || json!({"type": "tilemap", "sheet": "town", "cells": [2, 1], "cell_m": [1, 1], "tiles": [-1, -1]}),
-        example: || json!({"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [4, 2], "cell_m": [1.0, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7], "tint": [0.75, 0.75, 1.0], "opacity": 0.95, "alpha": "cutout", "filter": "nearest"}),
+        example: || json!({"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [4, 2], "cell_m": [1.0, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7], "tint": [0.75, 0.75, 1.0], "opacity": 0.95, "alpha": "cutout", "filter": "nearest", "visible": false}),
     },
 ];
 
@@ -2882,6 +2889,13 @@ const SPRITE_FIELDS: &[Field] = &[
         None,
         "The frame mirrored top to bottom about its pivot. Default false.",
     ),
+    field(
+        "visible",
+        "boolean",
+        None,
+        "Whether the sprite is drawn. Default true; false draws nothing (what entity.set with \
+         `visible` changes). Written only when it is false.",
+    ),
 ];
 
 const TILEMAP_FIELDS: &[Field] = &[
@@ -2948,6 +2962,13 @@ const TILEMAP_FIELDS: &[Field] = &[
         None,
         "How the sheet is sampled: linear, smooth with the image's own mip chain; nearest, the \
          nearest texel, crisp pixel art when it is magnified. Default linear.",
+    ),
+    field(
+        "visible",
+        "boolean",
+        None,
+        "Whether the map is drawn. Default true; false draws nothing (what entity.set with \
+         `visible` changes). Written only when it is false.",
     ),
 ];
 

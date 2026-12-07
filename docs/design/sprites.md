@@ -52,11 +52,13 @@ An entity's `sprite` component (`gamecraft_world::Sprite`) shows one frame of a 
 | `alpha` | `blend`: blended over what is behind it, soft edges, drawn back to front. `cutout`: texels under half alpha are left out, the others drawn whole (a hard edge, for pixel art). | `blend` |
 | `filter` | `linear`: smooth, with the image's own mip chain. `nearest`: the nearest texel, crisp pixel art when magnified. | `linear` |
 | `flip_x`, `flip_y` | Mirror the frame about its pivot, along that axis. | false |
+| `visible` | Whether the sprite is drawn. `entity.set` with `visible` shows or hides it, with the entity's other pictures (its shape or model, a tile map, a glow). A hidden sprite draws nothing and takes no place in the renderer's list; showing it again costs no rebuild of the picture. The component stays, so a script shows it again. | true |
 
 Fields left out take their defaults and are not written. The sprite goes on, changes and comes
 off with the component commands (`entity.add`, `entity.set_component`,
 `entity.remove_component`, `entity.find {component: "sprite"}`, `component.list`), as any
-component does; there is no `sprite.add`.
+component does; there is no `sprite.add`. A tile map and a glow have the same `visible` field, also
+written only when it is false.
 
 **The flip-book runs on the clock of the picture, never on the simulation's.** The frame shown
 is `frame + floor(clock * fps)` around the sheet (`Sheet::frame_at`), with the clock the picture
@@ -122,13 +124,23 @@ it a centimetre above.
 - **Sprites.** One list for the renderer's sprite pass, in id order. A sprite follows its
   entity at every sync without a rebuild, and a flip-book's frame is set before every frame
   and picture from the clock (`animate_sprites`); a sync or a clock at which nothing changed
-  hands the renderer nothing. Most 65536 sprites in a picture; what is over it is left out and
-  said.
+  hands the renderer nothing. A hidden sprite (`entity.set` with `visible: false`) leaves the
+  list at that sync and comes back at the one that shows it again: no rebuild either way; the
+  scene's key does not say whether a picture is shown. Most 65536 shown sprites in a picture;
+  what is over it is left out and said.
+- **An entity that is only a picture moves without a rebuild,** as a character does: one that
+  draws a sprite or a tile map and nothing else is left out of the scene's key with its pose,
+  because both are placed again at every sync. So a script may slide a layer of parallax every
+  tick (`entity.set`), and move a glider, at the cost of no rebuild.
 - **Tile maps.** One map in the renderer's tile pass per component. Its cells are stored in
   chunks of 64 x 64; a changed cell costs its chunk one write (`tile_uploads`), never a
   rebuild: the scene's key holds a map without the content of its tiles, and every sync that
-  rebuilt nothing brings the tiles up to date (`refresh_tiles`). A map whose sheet, image, grid
-  or look changed is set again in its place; a map of the build before is kept otherwise.
+  rebuilt nothing brings the tiles up to date (`refresh_tiles`). A map whose entity moved is
+  set again where it stands, its cells once more: one write. A hidden map is let go of by the
+  renderer at that sync, and added again where it stands, with its cells, at the one that shows
+  it again: no rebuild either way. A map whose sheet, image, grid or look changed is set again
+  in its place; a map of the build before is kept otherwise. A hidden glow is not a picture
+  that way: its item is made again by a rebuild, as a hidden model's is.
 - **Problems, never a crash.** A sprite or a map that cannot be placed (a number that is not
   finite) is a line per entity; an image that cannot be read or was not handed over is one
   line per image naming it, how many sprites and maps show it and why; a sheet the world does
@@ -151,14 +163,29 @@ sees and meets the same). `gamecraft-render`: `src/sheets.rs` without a GPU (whe
 grid lie, what the renderer is handed, a cell's changes), `tests/sprites2d.rs` on one, with the
 pictures `sprites2d-topdown.png` and `sprites2d-side.png`: every cell and sprite in its frame's
 colour, a frame's clear corner and a flip, a box hiding a sprite, a changed cell costing its
-chunk one write, a sprite following its walker, a flip-book stepping on the clock, a missing or
-broken image as a line. `gamecraft-automation` (`tests/it/sprites.rs`): the images as assets.
+chunk one write, a sprite following its walker, a flip-book stepping on the clock, a picture
+that moves costing no rebuild and a map one write, a hidden sprite and map leaving the picture
+and coming back with no rebuild and no tile write, a missing or broken image as a line;
+without a GPU, that the scene's key does not say whether a sprite or a map is shown.
+`gamecraft-automation` (`tests/it/sprites.rs`): the images as assets.
+
+## An example of it: Lamplighter Drift
+
+`examples/lamplighter-drift` (2026-12-06) is the first game made of it: a glider over a town
+at dusk. The town is one `wall` plane of 246 by 14 cells over the street's `ground` plane; the
+houses behind the town and the hills behind those are two more planes, which a pack script
+moves at half and a quarter of the camera's travel (*Parallax*, below). The glider is a
+flip-book of four frames, the clouds one of two; a lamp is two entities, dark and lit, and a
+script swaps them with `entity.set {visible}` while the game plays, without a rebuild. The lit
+lamp's halo is a blended sprite of 3 by 3 m, a soft light that fades out over the roof; the
+town's tiles are `cutout` pixel art, sampled `nearest`.
 
 ## Left out, open
 
 - **Parallax** is a layer that moves with the camera: a pack moves such a layer's entity itself
-  (a script, or the camera's follower), with tile maps and sprites as they are. A layer field of
-  the camera comes when a second game needs it.
+  (a script, or the camera's follower), with tile maps and sprites as they are;
+  `examples/lamplighter-drift` does it in `tools/layers.rhai`. A layer field of the camera
+  comes when a second game needs it.
 - **Tiles as geometry.** A tile map is a picture; what a character walks on is the terrain, a
   platform's collider a `shape`. A pack that wants tiles as colliders makes them from
   `query.tile` and the shape commands.

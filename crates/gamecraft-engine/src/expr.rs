@@ -15,7 +15,7 @@
 //!   depth, the size of a string, the items of an array or a map an expression may build, and
 //!   the length of its text ([`MAX_EXPR_CHARS`]). Over a limit is an error, never a hang.
 //! - `$who` and `$target` are the entities of the event; `variable("name")` reads a variable;
-//!   `health`, `position`, `distance`, `ground` and `count` read the running world, read-only,
+//!   `health`, `position`, `distance`, `ground`, `wind` and `count` read the running world, read-only,
 //!   and resolve an entity as the commands do (its id, or its name as `entity.get` takes it).
 //! - The result is a number, `true` or `false`, or a text. A number that is not finite is
 //!   refused, and so is a result of another kind where a number, a boolean or a text is
@@ -135,6 +135,11 @@ pub(crate) const FUNCTIONS: &[(&str, &str)] = &[
         "distance(a, b): metres between two entities, two [x, y, z] points, or one of each",
     ),
     ("ground", "ground(x, z): the height of the ground at [x, z]"),
+    (
+        "wind",
+        "wind(): the world's wind as [x, y, z] in m/s, the way the air moves (wind()[0] \
+         along +x, wind()[2] along +z; nothing vertical)",
+    ),
     ("count", "count(\"tag\"): how many characters have the tag"),
     (
         "action",
@@ -901,6 +906,20 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
     ground!(f64, INT);
     ground!(INT, f64);
     ground!(INT, INT);
+    {
+        // The world's wind, as the effects and the ballistics take it: a rule reads the same
+        // air the picture shows (a plume of smoke, a drifting glider).
+        let host = Arc::clone(host);
+        engine.register_fn("wind", move || -> Result<Array, Box<EvalAltResult>> {
+            let host = lock(&host)?;
+            let w = host.world.environment.wind_vector();
+            Ok(vec![
+                Dynamic::from(w[0]),
+                Dynamic::from(w[1]),
+                Dynamic::from(w[2]),
+            ])
+        });
+    }
     {
         let host = Arc::clone(host);
         engine.register_fn(
@@ -1862,6 +1881,13 @@ mod tests {
             assert_eq!(number(&e, "ground(3, -4)").to_bits(), height.to_bits());
         }
         assert_eq!(number(&e, "count(\"nobody\")"), 0.0);
+        // The world's wind as the effects and the ballistics take it: the same vector, bit
+        // for bit, from a world with a date and one without.
+        let w = session.current_world().environment.wind_vector();
+        assert_eq!(number(&e, "wind()[0]").to_bits(), w[0].to_bits());
+        assert_eq!(number(&e, "wind()[1]"), 0.0);
+        assert_eq!(number(&e, "wind()[2]").to_bits(), w[2].to_bits());
+        assert_eq!(scan("wind()[0] + 1").unwrap().functions, ["wind"]);
     }
 
     #[test]

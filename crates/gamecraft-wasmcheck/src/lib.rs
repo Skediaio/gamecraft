@@ -171,6 +171,14 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::mirror_garden_undo,
     },
     Scenario {
+        name: "lamplighter-playthrough",
+        run: scenarios::lamplighter,
+    },
+    Scenario {
+        name: "lamplighter-crash",
+        run: scenarios::lamplighter_crash,
+    },
+    Scenario {
         name: "query-aim",
         run: scenarios::aim,
     },

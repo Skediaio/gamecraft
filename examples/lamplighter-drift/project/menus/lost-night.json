@@ -1,0 +1,79 @@
+{
+  "gamecraft_menu": 1,
+  "id": "lost-night",
+  "pause": true,
+  "opens": {
+    "all": [
+      {
+        "var": "phase",
+        "op": "==",
+        "value": 2
+      },
+      {
+        "var": "over_reason",
+        "op": "==",
+        "value": 2
+      }
+    ]
+  },
+  "screens": [
+    {
+      "id": "lost-night",
+      "title": {
+        "key": "ld.lost_night"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "why",
+              "text": {
+                "key": "ld.lost_why_night",
+                "args": {
+                  "lit": {
+                    "bind": "var.lit"
+                  },
+                  "lamps": 18
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "score",
+              "text": {
+                "key": "ld.lost_score",
+                "args": {
+                  "lit": {
+                    "bind": "var.lit"
+                  },
+                  "lamps": 18
+                }
+              }
+            },
+            {
+              "kind": "button",
+              "id": "again",
+              "text": {
+                "key": "ld.again"
+              },
+              "act": {
+                "op": "restart"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "quit",
+              "text": {
+                "key": "menu.quit"
+              },
+              "act": {
+                "op": "quit"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

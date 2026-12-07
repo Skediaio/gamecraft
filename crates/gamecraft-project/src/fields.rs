@@ -254,6 +254,14 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
             to(serde_json::to_value(&world.surfaces))?,
         );
     }
+    // The sheets of the world's sprites and tile maps (`docs/design/sprites.md`) are written
+    // only where the world has some, so a world without keeps its file; a pack's `world.json`
+    // adds to a pack below's table, merged by name. Until 2026-12-07 a project's world.json had
+    // no key for them, and a world with sprites could not become a project: `project new`
+    // wrote its entities and lost their sheets.
+    if !world.sheets.is_empty() {
+        map.insert("sheets".into(), to(serde_json::to_value(&world.sheets))?);
+    }
     // How the world hears (thresholds, the air and the walls; `docs/design/sound.md`) is
     // written only where the world says it, so a world without keeps its file. Until
     // 2026-12-05 a project's world.json had no key for it, and `sound.set` was lost when a
@@ -284,6 +292,35 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
         map.insert("physics".into(), to(serde_json::to_value(layers))?);
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod sheets_tests {
+    use super::world_fields;
+    use gamecraft_world::{Sheet, World};
+
+    #[test]
+    fn a_world_s_sheets_are_written_to_its_world_json_only_where_it_has_any() {
+        let plain = World::new("T", 1);
+        assert!(!world_fields(&plain).unwrap().contains_key("sheets"));
+        let mut own = World::new("T", 1);
+        own.sheets
+            .insert("town".into(), Sheet::new("sprites/town.png", [4, 2]));
+        assert_eq!(
+            world_fields(&own).unwrap()["sheets"],
+            serde_json::json!({"town": {"image": "sprites/town.png", "grid": [4, 2]}})
+        );
+        // A world of a file keeps its sheets through the fields, bit for bit.
+        let read = World::from_json(
+            r#"{"gamecraft": 1, "name": "T", "seed": 1, "sheets": {"town": {"image": "sprites/town.png", "grid": [4, 2]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(world_fields(&read).unwrap()["sheets"], own_sheets(&own));
+    }
+
+    fn own_sheets(world: &World) -> serde_json::Value {
+        world_fields(world).unwrap()["sheets"].clone()
+    }
 }
 
 #[cfg(test)]

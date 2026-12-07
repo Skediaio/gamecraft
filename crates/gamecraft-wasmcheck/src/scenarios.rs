@@ -96,6 +96,18 @@ const BURROW_KEEPER_LOST: &str = include_str!("../../../examples/burrow-keeper/l
 const BURROW_KEEPER_END_S: u64 = 160;
 const BURROW_KEEPER_LOST_END_S: u64 = 165;
 
+/// The Lamplighter Drift example, as committed, and the playthrough that wins it: a glider's
+/// run east over the town, eighteen lamps, the wind that turns, seven scripts.
+const LAMPLIGHTER_WORLD: &str = include_str!("../../../examples/lamplighter-drift/world.gamecraft");
+const LAMPLIGHTER_PLAYTHROUGH: &str =
+    include_str!("../../../examples/lamplighter-drift/playthrough.json");
+/// The script that loses Lamplighter Drift: the glider dives into the roofs until its oil is
+/// gone (three crashes).
+const LAMPLIGHTER_CRASH: &str = include_str!("../../../examples/lamplighter-drift/lose-crash.json");
+/// Lamplighter Drift is played to 40 s, as its CLI tests do (its playthrough wins at 25.7 s,
+/// the crashes end the game at 10 s).
+const LAMPLIGHTER_END_S: u64 = 40;
+
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
 
@@ -457,6 +469,29 @@ pub fn burrow_keeper_lost(hashes: &mut Hashes) -> Result<(), String> {
         BURROW_KEEPER_LOST,
         BURROW_KEEPER_LOST_END_S,
         "year",
+    )
+}
+
+/// Lamplighter Drift won by its playthrough: a glider's dive from a tower's lamp to a ridge's,
+/// its climb over a chimney's smoke to the next tower's, through the wind that turns.
+pub fn lamplighter(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        LAMPLIGHTER_WORLD,
+        LAMPLIGHTER_PLAYTHROUGH,
+        LAMPLIGHTER_END_S,
+        "light",
+    )
+}
+
+/// Lamplighter Drift lost by its script of crashes: the objective fails, the oil is gone.
+pub fn lamplighter_crash(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        LAMPLIGHTER_WORLD,
+        LAMPLIGHTER_CRASH,
+        LAMPLIGHTER_END_S,
+        "light",
     )
 }
 

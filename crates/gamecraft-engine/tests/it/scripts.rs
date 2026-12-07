@@ -269,3 +269,51 @@ fn scripts_join_texts_name_variables_by_index_and_write_an_array_slot() {
     );
     assert_eq!(vars.get("said"), Some(&VarValue::Text("sum 110".into())));
 }
+
+#[test]
+fn a_script_reads_the_world_s_wind_as_the_effects_take_it() {
+    let mut session = flat_session(21);
+    run(
+        &mut session,
+        "environment.set",
+        json!({"wind_direction_deg": 270.0, "wind_speed_mps": 4.0}),
+    );
+    run(
+        &mut session,
+        "script.add",
+        json!({
+            "id": "wind",
+            "when": {"event": "tick", "period_ticks": 1},
+            "source": r#"let w = wind();
+emit("var.set", #{name: "wx", value: w[0]});
+emit("var.set", #{name: "wy", value: w[1]});
+emit("var.set", #{name: "wz", value: w[2]});"#
+        }),
+    );
+    run(&mut session, "sim.start", json!({}));
+    run(&mut session, "sim.step", json!({"ticks": 2}));
+    let air = |session: &Session| {
+        let vars = &session.current_world().vars;
+        let number = |name: &str| match vars.get(name) {
+            Some(VarValue::Number(n)) => *n,
+            other => panic!("{name} is {other:?}"),
+        };
+        (number("wx"), number("wy"), number("wz"))
+    };
+    // From the west (270 degrees): the air moves east, along +x.
+    let w = session.current_world().environment.wind_vector();
+    assert_eq!(air(&session).0.to_bits(), w[0].to_bits());
+    assert!(air(&session).0 > 3.9, "{:?}", air(&session));
+    assert_eq!(air(&session).1, 0.0);
+    assert_eq!(air(&session).2.to_bits(), w[2].to_bits());
+    // The wind turns while the world plays, and the script reads the new air.
+    run(
+        &mut session,
+        "environment.set",
+        json!({"wind_direction_deg": 90.0}),
+    );
+    run(&mut session, "sim.step", json!({"ticks": 2}));
+    let w = session.current_world().environment.wind_vector();
+    assert_eq!(air(&session).0.to_bits(), w[0].to_bits());
+    assert!(air(&session).0 < -3.9, "{:?}", air(&session));
+}

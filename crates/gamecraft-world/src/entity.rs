@@ -548,12 +548,30 @@ impl Entity {
         })
     }
 
+    /// The sprite component if it is drawn (`visible`), as the renderer takes it; a hidden
+    /// sprite (entity.set with `visible: false`) is `None` here.
+    pub fn visible_sprite(&self) -> Option<&Sprite> {
+        self.sprite().filter(|s| s.visible)
+    }
+
+    /// The tile map component if it is drawn (`visible`), as the renderer takes it; a hidden
+    /// map (entity.set with `visible: false`) is `None` here.
+    pub fn visible_tile_map(&self) -> Option<&TileMap> {
+        self.tile_map().filter(|m| m.visible)
+    }
+
     /// The glow component, if any.
     pub fn glow(&self) -> Option<&Glow> {
         self.components.iter().find_map(|c| match c {
             Component::Glow(g) => Some(g),
             _ => None,
         })
+    }
+
+    /// The glow component if it is drawn (`visible`), as the renderer takes it; a hidden
+    /// pane (entity.set with `visible: false`) is `None` here.
+    pub fn visible_glow(&self) -> Option<&Glow> {
+        self.glow().filter(|g| g.visible)
     }
 
     /// The glow component, if any, to change.

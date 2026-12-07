@@ -743,6 +743,38 @@ fn burrow_keeper_is_won_by_the_keys_and_replays_to_the_same_hash() {
     assert_eq!(first["hash"], second["hash"]);
 }
 
+/// The state hash after the Lamplighter Drift playthrough and 40 s in all (the game is won
+/// at 25.7 s: eighteen lamps, no crash, the night's clock stopped). A change means the
+/// simulation, the scripts or the town of the example changed.
+const LAMPLIGHTER_WON_HASH: &str = "63e5856c6a225f37";
+/// After the script that dives into the roofs until the oil is gone (three crashes, the last
+/// at 8.4 s) and 40 s in all.
+const LAMPLIGHTER_CRASHED_HASH: &str = "c3dfbce453dab9cc";
+/// After the script that holds level until the night falls (150 s; no lamp is lit that high)
+/// and 155 s in all.
+const LAMPLIGHTER_NIGHT_HASH: &str = "807edc9628b5e801";
+
+#[test]
+fn lamplighter_drift_world_is_what_its_build_script_builds() {
+    assert_build_matches(
+        "lamplighter-drift",
+        r#"{"name": "Lamplighter Drift", "seed": 6}"#,
+    );
+}
+
+#[test]
+fn lamplighter_drift_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("lamplighter-drift").join("playthrough.json"));
+    let first = play("lamplighter-drift", Some(&script), "40");
+    assert_eq!(status(&first, "light"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["problems"], json!([]), "{first}");
+    assert_eq!(first["hash"], LAMPLIGHTER_WON_HASH, "golden hash changed");
+    assert_eq!(first["timers"][0]["state"], json!("idle"), "{first}");
+    let second = play("lamplighter-drift", Some(&script), "40");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
 #[test]
 fn burrow_keeper_is_lost_by_leaving_the_colony_alone() {
     let script = text(&game("burrow-keeper").join("lose.json"));
@@ -755,4 +787,26 @@ fn burrow_keeper_is_lost_by_leaving_the_colony_alone() {
     );
     // The keeper and three workers: three starved.
     assert_eq!(state["characters"].as_array().unwrap().len(), 4, "{state}");
+}
+
+#[test]
+fn lamplighter_drift_is_lost_by_three_crashes() {
+    let script = text(&game("lamplighter-drift").join("lose-crash.json"));
+    let state = play("lamplighter-drift", Some(&script), "40");
+    assert_eq!(status(&state, "light"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(
+        state["hash"], LAMPLIGHTER_CRASHED_HASH,
+        "golden hash changed"
+    );
+    assert_eq!(state["timers"][0]["state"], json!("idle"), "{state}");
+}
+
+#[test]
+fn lamplighter_drift_is_lost_when_the_night_falls() {
+    let script = text(&game("lamplighter-drift").join("lose-night.json"));
+    let state = play("lamplighter-drift", Some(&script), "155");
+    assert_eq!(status(&state, "light"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["hash"], LAMPLIGHTER_NIGHT_HASH, "golden hash changed");
 }

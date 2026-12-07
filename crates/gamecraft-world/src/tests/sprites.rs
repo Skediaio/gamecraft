@@ -785,3 +785,33 @@ fn the_component_types_are_sprite_and_tilemap_in_a_file_and_a_command() {
     );
     assert_eq!(Component::TileMap(map_of(twelve_empty())).kind(), "tilemap");
 }
+
+#[test]
+fn a_hidden_sprite_or_map_says_so_and_a_shown_one_does_not() {
+    for component in [
+        Component::Sprite(Sprite::new("town", 2, [2.0, 1.0])),
+        Component::TileMap(map_of(twelve_empty())),
+    ] {
+        let shown = serde_json::to_string(&component).unwrap();
+        assert!(!shown.contains("visible"), "{shown}");
+        // The default written out reads the same.
+        let read: Component = serde_json::from_str(&shown).unwrap();
+        assert_eq!(read, component);
+    }
+    let mut hidden = Sprite::new("town", 2, [2.0, 1.0]);
+    hidden.visible = false;
+    let json = serde_json::to_string(&Component::Sprite(hidden.clone())).unwrap();
+    assert!(json.ends_with(r#","visible":false}"#), "{json}");
+    assert_eq!(
+        serde_json::from_str::<Component>(&json).unwrap(),
+        Component::Sprite(hidden)
+    );
+    let mut map = map_of(twelve_empty());
+    map.visible = false;
+    let json = serde_json::to_string(&Component::TileMap(map.clone())).unwrap();
+    assert!(json.ends_with(r#","visible":false}"#), "{json}");
+    assert_eq!(
+        serde_json::from_str::<Component>(&json).unwrap(),
+        Component::TileMap(map)
+    );
+}

@@ -1,0 +1,3 @@
+.build.log
+.tmp-project/
+__pycache__/

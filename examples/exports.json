@@ -72,6 +72,12 @@
       "project": "examples/mirror-garden/project",
       "world": "garden",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "lamplighter-drift",
+      "project": "examples/lamplighter-drift/project",
+      "world": "drift",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }
