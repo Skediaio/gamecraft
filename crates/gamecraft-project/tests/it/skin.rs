@@ -853,7 +853,8 @@ fn the_animations_of_the_file_are_listed_with_the_joints_they_move() {
 }
 
 /// Whether a clip was made to loop is part of its listing (`extras.gamecraft.loop`, by the
-/// clip's name): the host hands it to the engine as the clip's make, and `anim.play` loops a
+/// name the listing gives the clip: a clip without a name is `animation <index>`, as
+/// everywhere): the host hands it to the engine as the clip's make, and `anim.play` loops a
 /// clip by it when `loop` is left out.
 #[test]
 fn a_clip_the_file_says_loops_is_listed_as_made_to_loop() {
@@ -883,7 +884,8 @@ fn a_clip_the_file_says_loops_is_listed_as_made_to_loop() {
     let made: Vec<(&str, bool)> = a.iter().map(|c| (c.name.as_str(), c.looped)).collect();
     assert_eq!(
         made,
-        [("walk", true), ("nod", false), ("animation 2", false)]
+        [("walk", true), ("nod", false), ("animation 2", true)],
+        "a clip without a name is declared by the name the listing gives it"
     );
 }
 
