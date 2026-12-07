@@ -39,7 +39,9 @@
 //!   [`Cast::Walk`], over every character; the nearest hit ends the flight with a `hit`
 //!   event, unless the surface is made of a material and the round goes through it or bounces
 //!   off it ([`crate::penetrate`]: `penetrate` and `ricochet` events, then the same substep
-//!   goes on). The
+//!   goes on). A substep whose way crosses the surface of a water area going down says a
+//!   `splash` event where it does ([`crate::water`], *Splashes*) and the round flies on: water
+//!   changes no round's way. The
 //!   shooter's own capsule and shape are left out for its first [`SELF_HIT_GRACE_S`]. A flight
 //!   also ends, without a hit, after the launcher's `max_flight_s`, below the terrain, farther
 //!   outside the terrain than its size, below [`crate::FALL_FLOOR_M`] without terrain, or
@@ -81,6 +83,7 @@ use crate::incapacity::{self, Downed};
 use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
+use crate::water::Waters;
 use crate::wear::WornPlates;
 use crate::zones::Wound;
 use crate::{Body, Cause, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, PendingDown, Posture};
@@ -853,6 +856,17 @@ pub(crate) fn impact<'f, 'c>(
     best
 }
 
+/// Whether `a` lies nearer to `from` than `b` does: on a substep's way, it came first.
+fn nearer(a: [f64; 3], b: [f64; 3], from: [f64; 3]) -> bool {
+    let d = |p: [f64; 3]| {
+        p.iter()
+            .zip(from)
+            .map(|(x, y)| (x - y) * (x - y))
+            .sum::<f64>()
+    };
+    d(a) <= d(b)
+}
+
 /// Whether a projectile at `p` has left the world: below the terrain, farther outside it than
 /// its size, below the fall floor without terrain, or beyond the coordinate limit.
 fn gone(heights: Option<&HeightField>, p: [f64; 3]) -> bool {
@@ -906,7 +920,9 @@ pub fn substep(
 /// more than its block says. `bodies` are the characters' (their postures), `wear` the damage of
 /// the plates that wear ([`crate::wear`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
-/// tested are counted in `tests`.
+/// tested are counted in `tests`. The water areas (`waters`) say where a substep's way meets
+/// a surface ([`Waters::crossing`]): a `splash` event, said before what the round met after
+/// it on that substep, and not at all when the round stopped before it came that far.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fly(
     world: &mut World,
@@ -918,6 +934,7 @@ pub(crate) fn fly(
     bleeds: &mut BTreeMap<EntityId, Bleeding>,
     wear: &mut BTreeMap<EntityId, WornPlates>,
     downs: &mut BTreeMap<EntityId, Downed>,
+    waters: &Waters,
     cast: &Cast<'_>,
     tests: &mut u64,
     tick: u64,
@@ -941,6 +958,11 @@ pub(crate) fn fly(
         {
             return (events, false);
         }
+        // Where the way meets the surface of the water, if it does: said before what the
+        // round met further on that substep, and not at all when it stopped before it came
+        // that far.
+        let splash = waters.crossing(p.position, next.position, heights);
+        let before = events.len();
         let Some(mut struck) = penetrate::segment(
             &Field {
                 world,
@@ -979,6 +1001,21 @@ pub(crate) fn fly(
             }
             continue;
         };
+        if let Some((area, point)) = splash
+            && nearer(point, struck.point, p.position)
+        {
+            let speed_mps = next.velocity.iter().map(|c| c * c).sum::<f64>().sqrt();
+            events.insert(
+                before,
+                EventKind::Splash {
+                    projectile: Some(p.id),
+                    who: p.shooter,
+                    target: area,
+                    point,
+                    speed_mps,
+                },
+            );
+        }
         // What the bodies it went through lost comes first: it happened before this hit.
         for wound in wounds.drain(..) {
             wound_body(

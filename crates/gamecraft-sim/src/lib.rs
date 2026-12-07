@@ -345,7 +345,9 @@ pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, Trea
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
-pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
+pub use water::{
+    SPLASH_MIN_MPS, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share,
+};
 pub use weapon::{Breath, Kick, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
 pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
@@ -4605,6 +4607,7 @@ impl Sim {
                 &mut self.bleeds,
                 &mut self.wear,
                 &mut self.downs,
+                &self.water,
                 &cast,
                 &mut tests,
                 tick,
@@ -4903,6 +4906,8 @@ impl Sim {
             let mut lower_asks: Vec<EntityId> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
+            // The landings in water, that splash ([`water`], *Splashes*).
+            let mut splashes: Vec<EventKind> = Vec::new();
             let mut pushes = Vec::new();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
@@ -5135,6 +5140,20 @@ impl Sim {
                         .filter(|_| !next.body.swimming)
                         .map(|speed_mps| (id, speed_mps)),
                 );
+                // A landing in water splashes where the feet went in, swimmer or wader alike.
+                if let Some(speed_mps) = landing_mps.filter(|s| *s > water::SPLASH_MIN_MPS)
+                    && let Some((area, level)) =
+                        self.water
+                            .landing(next.position[0], next.position[2], next.position[1])
+                {
+                    splashes.push(EventKind::Splash {
+                        projectile: None,
+                        who: id,
+                        target: area,
+                        point: [next.position[0], level, next.position[2]],
+                        speed_mps,
+                    });
+                }
                 pushes.extend(push);
                 for body in &through {
                     self.solids.update_body(&self.world, *body);
@@ -5249,7 +5268,7 @@ impl Sim {
             for kind in switched.into_iter().chain(kit_said) {
                 self.push_event(tick, kind);
             }
-            for kind in falls {
+            for kind in falls.into_iter().chain(splashes) {
                 self.push_event(tick, kind);
             }
             for kind in self.sounds_of(steps, shots, hits) {

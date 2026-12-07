@@ -1148,6 +1148,7 @@ pub(crate) fn meet(
                                 entry_energy_j: energy,
                                 speed_mps: speed_out,
                                 energy_j: 0.5 * p.mass_kg * speed_out * speed_out,
+                                direction: turned,
                             });
                             upset(p);
                             return Some(Met::GoesOn {
