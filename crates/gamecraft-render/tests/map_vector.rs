@@ -29,7 +29,7 @@ fn vector_line_width_and_glyph_edges_survive_zoom() {
             return;
         }
     };
-    let mut renderer = WorldRenderer::new(device, queue);
+    let mut renderer = WorldRenderer::new_for_stills(device, queue);
     // A hard-edged letter with a transparent cell border.
     let mut glyph = Vec::new();
     for y in 0..8 {
@@ -442,7 +442,7 @@ fn a_buildings_edge_is_one_pixel_wide_at_every_zoom() {
             return;
         }
     };
-    let mut renderer = WorldRenderer::new(device, queue);
+    let mut renderer = WorldRenderer::new_for_stills(device, queue);
     renderer.provide_asset("maps/city.png", paper_png());
     renderer.provide_asset("ui/label.png", label_font_png());
     let request = PictureRequest {

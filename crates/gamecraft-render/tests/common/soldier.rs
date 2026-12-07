@@ -79,7 +79,7 @@ pub struct Adapter {
 
 impl Adapter {
     pub fn renderer(&self) -> WorldRenderer {
-        let mut r = WorldRenderer::new(self.device.clone(), self.queue.clone());
+        let mut r = WorldRenderer::new_for_stills(self.device.clone(), self.queue.clone());
         r.provide_asset(BODY, read("examples/characters/mannequin.glb"));
         r.provide_asset(WEAPON, read("examples/models/example-weapon.glb"));
         r

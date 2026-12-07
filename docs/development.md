@@ -127,13 +127,17 @@ GAMECRAFT_REQUIRE_GPU=1 GAMECRAFT_PICTURE_LOG=out/picture.log \
 ```
 
 What a line says of a software adapter (2026-12-07, counted on the picture tests): a clock
-advance is milliseconds; a picture costs seconds whatever its size (13.5 s at 480 x 360 and
-17.8 s at 1280 x 720 on a hosted runner), since its fixed passes (the sun's shadows, the sky)
-dominate; a renderer made costs about as much again and its first sync with models uploaded
-some seconds more. So a test that draws a picture to read a pose pays ten times what the pose
-costs, and a renderer per test pays for the pipelines of each: one that only makes pictures is
-made with `WorldRenderer::new_for_stills`.
-
+advance is under 2 ms, and a picture is about a second when the renderer lives at the quality
+a picture is drawn at. A renderer that lives at another quality, as one made with
+`WorldRenderer::new` does before a live frame, compiles the still's whole family of pipelines
+again at every picture: VisionCraft's `render_still` builds them when the still's quality
+differs from the renderer's (`offscreen_pipelines`, `still.rs`) and keeps none. That was 45 to
+100 s per picture on the software adapter and 13.5 to 17.8 s on a hosted runner, whatever the
+picture's size, and nearly all of the time of the picture tests. So a renderer that only makes
+pictures is made with `WorldRenderer::new_for_stills` (the picture tests and the command
+line's `serve`), and a test that needs a pose, not pixels, reads it after
+`WorldRenderer::advance`. Until VisionCraft keeps a still's pipelines, every `view.render` of
+a window's renderer still pays that compile.
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`

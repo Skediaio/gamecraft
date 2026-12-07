@@ -3059,13 +3059,16 @@ impl WorldRenderer {
     }
 
     /// A renderer that only makes pictures, as the CLI's `serve` and the picture tests: the
-    /// same as [`WorldRenderer::new`], with the pipelines of pictures compiled from the start.
-    /// A picture is always drawn at the highest quality, and a renderer made with `new` has
-    /// the live view's set (the window's first frame) and compiles the pictures' set at its
-    /// first picture: two sets, twice the work on a software adapter and close to 700 MB more
-    /// for as long as the renderer lives (`docs/decisions.md`, 2026-12-03). Here one set is
-    /// compiled, and a live frame at another quality compiles its own then, as the first frame
-    /// of a window does for a renderer that started at another quality.
+    /// same as [`WorldRenderer::new`], with the scene's pipelines made for the quality a
+    /// picture is drawn at. A picture is always drawn at the highest quality, and a renderer
+    /// that lives at another quality (one made with `new`, before or without a live frame)
+    /// compiles the still's pipelines again at every picture: VisionCraft builds them when a
+    /// still's quality differs from the renderer's and keeps none, which is 45 to 100 s per
+    /// picture on a software adapter, nearly all of what a picture test cost (2026-12-07).
+    /// Here a picture is about a second. A live frame at another quality compiles its own set
+    /// then, as the first frame of a window does for a renderer that started at another
+    /// quality; two sets then, close to 700 MB more for as long as the renderer lives
+    /// (`docs/decisions.md`, 2026-12-03).
     pub fn new_for_stills(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
         Self::start(device, queue, vc::Quality::HIGH)
     }

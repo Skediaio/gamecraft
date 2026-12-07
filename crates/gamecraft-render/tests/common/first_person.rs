@@ -148,7 +148,7 @@ impl Adapter {
     /// [`Adapter::renderer`], made for `start`.
     pub fn renderer_started(&self, start: Start) -> WorldRenderer {
         let mut r = match start {
-            Start::Window => WorldRenderer::new(self.device.clone(), self.queue.clone()),
+            Start::Window => WorldRenderer::new_for_stills(self.device.clone(), self.queue.clone()),
             Start::Stills => WorldRenderer::new_for_stills(self.device.clone(), self.queue.clone()),
         };
         r.provide_asset(BODY, read("examples/characters/mannequin.glb"));

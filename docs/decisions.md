@@ -8,6 +8,34 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: A renderer that only makes pictures is made for stills, because a picture of a renderer at another quality compiled the pipelines again
+
+The picture tests are nearly all of the time of the gate, and what a picture cost was not
+its pixels. VisionCraft's `render_still` builds the still's pipelines when the still's
+quality differs from the renderer's and keeps none (`offscreen_pipelines`, its `still.rs`); a
+picture is always drawn at the highest quality and a renderer made with `WorldRenderer::new`
+lives at the live view's, so every picture of such a renderer compiled the whole family
+again: 45 to 100 s per picture on the software adapter, whatever its size (a picture of
+64 x 64 as much as one of 1280 x 720), and 13.5 to 17.8 s on a hosted runner. Counted with
+`GAMECRAFT_PICTURE_LOG` (`docs/development.md`) on the same file and the same pictures:
+`first_person_place` 55 to 95 s a picture against 0.7 to 1.4 s, `first_person_body` 90.5 s
+against 0.6 s, `first_person_view` 69 s against 0.7 s.
+
+- **`WorldRenderer::new_for_stills`** is `new` with the scene's pipelines made for the
+  quality a picture is drawn at. Every renderer of the picture tests that only makes pictures
+  (all but those that draw a live frame or change the quality) and the command line's
+  `serve` are made with it. The pictures are the same to the byte (`tests/stills_first.rs`).
+  A live frame at another quality compiles its own set then.
+- **A pose is read, not drawn.** `WorldRenderer::advance` and `attachment.posed` run the
+  clock without a picture, and a test draws the pictures it looks at. That was cut first, on
+  the same day: it was the smaller half.
+- **A renderer made costs what it did**: 14 to 43 s on the software adapter, its one set of
+  pipelines, and its first sync of a world with models 8 to 27 s. With a picture at a
+  second those are what is left, so a renderer per test is the next thing to share.
+- **What stays slow**: a window's `view.render` compiles at every picture until VisionCraft
+  keeps a still's pipelines, and the tests that change the quality (`lod`, `far_cells`,
+  `ssao`, ...) keep renderers made with `new`.
+
 ### 2026-12-07: The gear of a wearer is three picture test files, split from `gear_worn` by subject
 
 `gear_worn` took 4965 s on a hosted runner, more than any other binary and the floor of the
