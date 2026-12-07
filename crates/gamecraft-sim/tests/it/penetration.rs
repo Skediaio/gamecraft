@@ -756,7 +756,7 @@ fn the_ground_stops_a_round_names_its_material_and_bounces_one_off_at_a_grazing_
     assert!((length - 1.0).abs() < 1e-9, "{direction:?}");
     assert!(direction[2] < -0.99 && direction[1] > 0.0, "{direction:?}");
     let (across, up) = (direction[0], direction[1] - 0.0174);
-    let scatter = across.hypot(up).atan2(direction[2].abs());
+    let scatter = across.phypot(up).patan2(direction[2].abs());
     assert!(scatter < 0.05, "{direction:?}: {scatter}");
     assert!(
         grazing.iter().all(|e| e.kind.name() == "ricochet"),

@@ -1025,7 +1025,10 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
     // The journal keeps the presets, so a replay names what the entries name.
     let journal = s.journal().expect("a journal");
     let text = journal.to_json().unwrap();
-    assert!(text.contains("\"presets\": ["), "the presets are written");
+    assert!(
+        text.contains("\"presets\":"),
+        "the presets are written: {text}"
+    );
     assert!(text.contains("\"id\":\"campfire\"") || text.contains("\"id\": \"campfire\""));
     let read = gamecraft_engine::journal::Journal::from_json(&text).unwrap();
     assert_eq!(read.presets.len(), 3);
@@ -1091,7 +1094,7 @@ fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
     let splash = splash.expect("the round met the surface");
     assert_eq!(splash["who"], json!(gun));
     assert_eq!(splash["target"], json!(pond));
-    assert_eq!(splash["projectile"].is_number(), true);
+    assert!(splash["projectile"].is_number(), "{splash}");
     let point = splash["point"].as_array().unwrap();
     let (x, y) = (point[0].as_f64().unwrap(), point[1].as_f64().unwrap());
     assert!((y - 1.0).abs() < 1e-9 && x > 2.0 && x < 12.0, "{splash}");
@@ -1230,11 +1233,11 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
             "sheet".into(),
             Material {
                 ricochet_deg: 20.0,
-                effect: own.and_then(|_| {
-                    Some(Effect::new("sparks").with(&Effect {
+                effect: own.map(|_| {
+                    Effect::new("sparks").with(&Effect {
                         count: Some(60),
                         ..Effect::default()
-                    }))
+                    })
                 }),
                 ..material(None, true)
             },

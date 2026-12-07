@@ -11,8 +11,8 @@
 use crate::common;
 
 use common::{pack, packs};
-use gamecraft_project::{EffectCatalog, PackSource, Project, EFFECTS_FILE};
-use gamecraft_world::{Emission, Effect, is_preset_id, preset};
+use gamecraft_project::{EFFECTS_FILE, EffectCatalog, PackSource, Project};
+use gamecraft_world::{Effect, Emission, is_preset_id, preset};
 use serde_json::{Value, json};
 
 const CATALOG: &str = r#"{
@@ -56,9 +56,10 @@ fn mod_source(effects: &str) -> PackSource {
 }
 
 fn load(
+    root: &str,
     list: Vec<(&str, PackSource)>,
 ) -> Result<(Project, gamecraft_world::World), gamecraft_project::ProjectError> {
-    Project::load("mod", &packs(list), None)
+    Project::load(root, &packs(list), None)
 }
 
 #[test]
@@ -67,7 +68,7 @@ fn a_catalog_is_read_and_its_presets_layered_by_id() {
     assert_eq!(catalog.presets.len(), 3);
     assert_eq!(catalog.get("embers").unwrap().effect.preset, "campfire");
     assert!(catalog.get("missing").is_none());
-    let (project, _) = load(vec![("game", source(Some(CATALOG)))]).unwrap();
+    let (project, _) = load("game", vec![("game", source(Some(CATALOG)))]).unwrap();
     let presets = project.effect_presets();
     let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["campfire", "embers", "sparks"]);
@@ -82,13 +83,20 @@ fn a_catalog_is_read_and_its_presets_layered_by_id() {
     let sparks = presets.iter().find(|p| p.id == "sparks").unwrap();
     assert_eq!(sparks.emitter.emission, Emission::Burst { count: 50 });
     assert_eq!(sparks.emitter.color, vec![[1.0, 0.2, 0.1, 1.0]]);
-    assert_eq!(sparks.emitter.speed_mps, preset("sparks").unwrap().speed_mps);
     assert_eq!(
-        project.packs()[0].effect_presets.get("campfire").unwrap().id,
+        sparks.emitter.speed_mps,
+        preset("sparks").unwrap().speed_mps
+    );
+    assert_eq!(
+        project.packs()[0]
+            .effect_presets
+            .get("campfire")
+            .unwrap()
+            .id,
         "campfire"
     );
     // A pack without the file gives none.
-    let (project, _) = load(vec![("game", source(None))]).unwrap();
+    let (project, _) = load("game", vec![("game", source(None))]).unwrap();
     assert!(project.effect_presets().is_empty());
 }
 
@@ -101,10 +109,13 @@ fn a_mod_s_preset_stands_in_for_the_pack_s_and_may_remove_one() {
         {"id": "welding", "preset": "embers", "count": 12}
       ]
     }"#;
-    let (project, _) = load(vec![
-        ("game", source(Some(CATALOG))),
-        ("mod", mod_source(mod_effects)),
-    ])
+    let (project, _) = load(
+        "mod",
+        vec![
+            ("game", source(Some(CATALOG))),
+            ("mod", mod_source(mod_effects)),
+        ],
+    )
     .unwrap();
     let presets = project.effect_presets();
     let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
@@ -119,7 +130,11 @@ fn a_mod_s_preset_stands_in_for_the_pack_s_and_may_remove_one() {
     let welding = presets.iter().find(|p| p.id == "welding").unwrap();
     assert_eq!(welding.pack, "mod");
     assert_eq!(welding.emitter.emission, Emission::Burst { count: 12 });
-    assert_eq!(welding.emitter.size_m, [0.4, 1.6], "embers' fields, over campfire's");
+    assert_eq!(
+        welding.emitter.size_m,
+        [0.4, 1.6],
+        "embers' fields, over campfire's"
+    );
     assert_eq!(welding.emitter.gravity, 0.2);
     assert_eq!(welding.emitter.sprite, preset("smoke").unwrap().sprite);
 }
@@ -130,7 +145,9 @@ fn what_is_wrong_with_a_catalog_names_the_file_the_preset_and_the_field() {
     let base: Value = serde_json::from_str(CATALOG).unwrap();
     let mut bad = base.clone();
     bad["colour"] = json!(1);
-    let e = EffectCatalog::parse(&bad.to_string(), file).unwrap_err().to_string();
+    let e = EffectCatalog::parse(&bad.to_string(), file)
+        .unwrap_err()
+        .to_string();
     assert!(
         e.contains("game/effects.json") && e.contains("unknown field `colour`"),
         "{e}"
@@ -138,8 +155,14 @@ fn what_is_wrong_with_a_catalog_names_the_file_the_preset_and_the_field() {
     for (set, part) in [
         (|v: &mut Value| v["presets"][1]["colr"] = json!(1), "`colr`"),
         (|v: &mut Value| v["presets"][0]["per_s"] = json!(0), "per_s"),
-        (|v: &mut Value| v["presets"][2]["size_m"] = json!([0.001, 0.3]), "size_m[0]"),
-        (|v: &mut Value| v["presets"][0]["offset_m"] = json!([1, 0, 0]), "offset_m"),
+        (
+            |v: &mut Value| v["presets"][2]["size_m"] = json!([0.001, 0.3]),
+            "size_m[0]",
+        ),
+        (
+            |v: &mut Value| v["presets"][0]["offset_m"] = json!([1, 0, 0]),
+            "offset_m",
+        ),
     ] {
         let mut bad = base.clone();
         set(&mut bad);
@@ -156,12 +179,18 @@ fn what_is_wrong_with_a_catalog_names_the_file_the_preset_and_the_field() {
     let cases: Vec<(Value, &str)> = vec![
         (json!({"presets": [7]}), "presets[0]"),
         (json!({"presets": [{"preset": "smoke"}]}), "`id` is missing"),
-        (json!({"presets": [{"id": "a b", "preset": "smoke"}]}), "a b"),
+        (
+            json!({"presets": [{"id": "a b", "preset": "smoke"}]}),
+            "a b",
+        ),
         (
             json!({"presets": [{"id": "a", "count": 3}]}),
             "`preset` is missing",
         ),
-        (json!({"presets": [{"id": "none", "preset": "smoke"}]}), "not \"none\""),
+        (
+            json!({"presets": [{"id": "none", "preset": "smoke"}]}),
+            "not \"none\"",
+        ),
         (
             json!({"presets": [{"id": "x", "preset": "none"}]}),
             "already there",
@@ -187,7 +216,10 @@ fn what_is_wrong_with_a_catalog_names_the_file_the_preset_and_the_field() {
         let e = EffectCatalog::parse(&bad.to_string(), file)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("game/effects.json") && e.contains(part), "{part}: {e}");
+        assert!(
+            e.contains("game/effects.json") && e.contains(part),
+            "{part}: {e}"
+        );
     }
     // A newer file is refused as such, before anything else of it is read.
     let mut newer = base.clone();
@@ -206,7 +238,7 @@ fn what_is_wrong_with_a_catalog_names_the_file_the_preset_and_the_field() {
     // The chain is resolved when the packs are read together: a base of a later entry or of
     // another pack that is not there is refused, naming the file and the entry.
     let backwards = r#"{"presets": [{"id": "b", "preset": "a"}, {"id": "a", "preset": "smoke"}]}"#;
-    let e = load(vec![("game", source(Some(backwards)))])
+    let e = load("game", vec![("game", source(Some(backwards)))])
         .err()
         .unwrap()
         .to_string();
@@ -215,22 +247,23 @@ fn what_is_wrong_with_a_catalog_names_the_file_the_preset_and_the_field() {
         "{e}"
     );
     let removes_engine = r#"{"presets": [{"id": "smoke", "removed": true}]}"#;
-    let e = load(vec![("game", source(Some(removes_engine))])
+    let e = load("game", vec![("game", source(Some(removes_engine)))])
         .err()
         .unwrap()
         .to_string();
-    assert!(
-        e.contains("the engine's presets are not removed"),
-        "{e}"
-    );
+    assert!(e.contains("the engine's presets are not removed"), "{e}");
     // A mod's base may be the pack's, and its removal may take the pack's away: both found.
     let ok = r#"{"presets": [{"id": "b", "preset": "embers", "per_s": 2}, {"id": "campfire", "removed": true}]}"#;
-    let (project, _) = load(vec![
-        ("game", source(Some(CATALOG))),
-        ("mod", mod_source(ok)),
-    ])
+    let (project, _) = load(
+        "mod",
+        vec![("game", source(Some(CATALOG))), ("mod", mod_source(ok))],
+    )
     .unwrap();
-    let ids: Vec<&str> = project.effect_presets().iter().map(|p| p.id.as_str()).collect();
+    let ids: Vec<&str> = project
+        .effect_presets()
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect();
     assert_eq!(ids, ["b", "embers", "sparks"]);
 }
 
@@ -243,7 +276,7 @@ fn a_world_s_effect_may_name_a_preset_of_its_pack() {
         "worlds/w/layers/main.json".into(),
         r#"{"gamecraft_layer":1,"entities":[{"id":"fire","position":[0,0,0],"components":[{"type":"effect","preset":"campfire"}]}]}"#.into(),
     );
-    let (project, mut world) = load(vec![("game", source)]).unwrap();
+    let (project, mut world) = load("game", vec![("game", source)]).unwrap();
     let e = world.validate().unwrap_err().to_string();
     assert!(
         e.contains("effect.preset is \"campfire\"") && e.contains("no pack gives another"),
@@ -251,6 +284,9 @@ fn a_world_s_effect_may_name_a_preset_of_its_pack() {
     );
     world.set_effect_presets(project.effect_presets().to_vec());
     assert!(world.validate().is_ok(), "{:?}", world.validate());
-    let emitter = world.resolve_effect(&Effect::new("campfire")).unwrap().unwrap();
+    let emitter = world
+        .resolve_effect(&Effect::new("campfire"))
+        .unwrap()
+        .unwrap();
     assert_eq!(emitter.emission, Emission::Rate { per_s: 30.0 });
 }

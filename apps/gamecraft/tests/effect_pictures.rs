@@ -267,7 +267,10 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     let mut splash = None;
     for _ in 0..90 {
         game.frame(DT);
-        let runs = game.session().run("query.particles", &json!({})).unwrap()["runs"]
+        let runs = game
+            .session_mut()
+            .run("query.particles", &json!({}))
+            .unwrap()["runs"]
             .as_array()
             .unwrap()
             .clone();
@@ -362,7 +365,10 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     let mut glancing = None;
     for _ in 0..90 {
         game.frame(DT);
-        let runs = game.session().run("query.particles", &json!({})).unwrap()["runs"]
+        let runs = game
+            .session_mut()
+            .run("query.particles", &json!({}))
+            .unwrap()["runs"]
             .as_array()
             .unwrap()
             .clone();
