@@ -49,6 +49,8 @@ fn rifle() -> Launcher {
         chamber: false,
         reload_empty_s: None,
         raise_s: None,
+        recoil: None,
+        start_mode: None,
     }
 }
 

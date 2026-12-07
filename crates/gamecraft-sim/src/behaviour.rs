@@ -103,7 +103,8 @@ use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
 use gamecraft_world::limits::BEHAVIOUR_TIME_MAX_S;
 use gamecraft_world::statemachine::{self, ClipPlay, Clips, Instance, Machine};
 use gamecraft_world::{
-    Behaviour, BehaviourMode, Entity, EntityId, HeightField, LinkKind, WalkStyle, World,
+    Behaviour, BehaviourMode, Entity, EntityId, FireMode, HeightField, Launcher, LinkKind,
+    WalkStyle, World,
 };
 use serde::Serialize;
 
@@ -598,6 +599,19 @@ pub struct Brain {
     /// serialized: `ai.inspect` and `graph.state` say it; hashed only for a pack's graph.
     #[serde(skip)]
     pub graph: GraphRun,
+    /// When it pressed `fire` last, for a behaviour that selects its fire mode ([`Rhythm`]):
+    /// kept only while its behaviour has rules, so a world without them keeps every hash.
+    pub rhythm: Option<Rhythm>,
+}
+
+/// The trigger rhythm of a behaviour that selects its fire mode (`docs/design/ai.md`, *The
+/// fire mode by range*): in `semi` and `burst` it presses `fire` for one tick and lets go,
+/// and presses again when its shot interval has passed and its launcher is ready.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Rhythm {
+    /// The tick of its last press of `fire`; `None` before the first and once it stopped
+    /// firing.
+    pub pressed_tick: Option<u64>,
 }
 
 impl Brain {
@@ -612,6 +626,7 @@ impl Brain {
             last_seen: None,
             ai: behaviour.uses_ai_numbers().then(Ai::default),
             graph: GraphRun::start(graphs, &behaviour.graph, Doing::base(behaviour.mode)),
+            rhythm: behaviour.selects_mode().then(Rhythm::default),
         }
     }
 
@@ -628,6 +643,11 @@ impl Brain {
         self.ai = match (self.ai.take(), behaviour.uses_ai_numbers()) {
             (Some(ai), true) => Some(ai),
             (None, true) => Some(Ai::default()),
+            _ => None,
+        };
+        self.rhythm = match (self.rhythm.take(), behaviour.selects_mode()) {
+            (Some(rhythm), true) => Some(rhythm),
+            (None, true) => Some(Rhythm::default()),
             _ => None,
         };
         if self.waypoint >= behaviour.route.len() {
@@ -743,6 +763,13 @@ pub(crate) struct Mind<'a> {
     pub(crate) behaviour: &'a Behaviour,
     /// The muzzle velocity of its launcher, `None` without one.
     pub(crate) muzzle_velocity_mps: Option<f64>,
+    /// The launcher in its hands, `None` without one: the fire modes its behaviour may choose
+    /// between, and its rate and burst.
+    pub(crate) launcher: Option<&'a Launcher>,
+    /// The fire mode that launcher is on now (`None`: it declares none).
+    pub(crate) mode: Option<FireMode>,
+    /// Seconds until that launcher can fire again; 0 when it can.
+    pub(crate) ready_in_s: f64,
     /// The height of its launcher's sight line over its bore, metres (0 without a sight): its
     /// bore is that far under its eye.
     pub(crate) sight_height_m: f64,
@@ -2264,6 +2291,7 @@ impl Mind<'_> {
                 },
             }
         };
+        let input = self.in_its_mode(brain, enemy, input);
         Decision {
             input,
             wanted,
@@ -2272,6 +2300,81 @@ impl Mind<'_> {
             link,
             problems,
         }
+    }
+
+    /// Makes `input` fire in the fire mode the behaviour's rules choose
+    /// ([`gamecraft_world::Behaviour::select`], `docs/design/ai.md`, *The fire mode by
+    /// range*) for a target `enemy` away (no enemy: any range): the first rule whose
+    /// `within_m` covers the range and whose mode the launcher has. The launcher is pressed
+    /// to it with `fire_mode` and fires nothing until it is on it. Then as the mode asks:
+    /// `auto` fires as decided; `semi` and `burst` press `fire` for one tick and again when
+    /// `shot_interval_s` (else the launcher's own cycle) has passed and the launcher is
+    /// ready; `safe` fires nothing. A behaviour without rules fires as it decided.
+    fn in_its_mode(&self, brain: &mut Brain, enemy: Option<&Entity>, input: Input) -> Input {
+        let b = self.behaviour;
+        if b.select.is_empty() {
+            return input;
+        }
+        let Some(rhythm) = brain.rhythm.as_mut() else {
+            return input;
+        };
+        let Some(launcher) = self
+            .launcher
+            .filter(|launcher| launcher.fire_modes.is_some())
+        else {
+            return input;
+        };
+        // The target it fires at, or the one its state names before it fires: an alert guard
+        // already selects for the range of what it tracks.
+        let target = enemy.or_else(|| match brain.state {
+            BrainState::Alert { target, .. } | BrainState::Engage { target } => {
+                self.world.entity(target)
+            }
+            _ => None,
+        });
+        let range = target.map_or(f64::INFINITY, |t| horizontal(self.me.position, t.position));
+        let Some(rule) = b.select.iter().find(|rule| {
+            rule.within_m.is_none_or(|within_m| range <= within_m)
+                && launcher
+                    .fire_modes
+                    .as_ref()
+                    .is_some_and(|modes| modes.contains(&rule.mode))
+        }) else {
+            return input;
+        };
+        let mut input = input;
+        // Not on the mode it wants: step the selector, and fire nothing meanwhile.
+        if self.mode != Some(rule.mode) {
+            input.fire_mode = true;
+            input.fire = false;
+            rhythm.pressed_tick = None;
+            return input;
+        }
+        if rule.mode == FireMode::Safe || !input.fire {
+            rhythm.pressed_tick = None;
+            input.fire &= rule.mode != FireMode::Safe;
+            return input;
+        }
+        if rule.mode == FireMode::Auto {
+            return input;
+        }
+        // Semi and burst: a press of one tick, then a pause of the interval, then the next
+        // press once the launcher is ready.
+        let interval = b.shot_interval_s.unwrap_or(match rule.mode {
+            FireMode::Burst => launcher.rate_s * f64::from(launcher.burst().saturating_add(1)),
+            _ => launcher.rate_s,
+        });
+        let interval_ticks = ((interval / DT).floor() as u64).max(1);
+        match rhythm.pressed_tick {
+            Some(tick)
+                if self.tick.saturating_sub(tick) >= interval_ticks && self.ready_in_s <= 0.0 =>
+            {
+                rhythm.pressed_tick = Some(self.tick);
+            }
+            Some(_) => input.fire = false,
+            None => rhythm.pressed_tick = Some(self.tick),
+        }
+        input
     }
 
     /// What the graph chose (`after`) for a behaviour with the numbers, as the leaves and a

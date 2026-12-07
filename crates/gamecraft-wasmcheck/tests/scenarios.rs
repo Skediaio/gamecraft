@@ -104,6 +104,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-soft-ground",
             "character-body-lanes",
             "vault-wall",
+            "recoil-and-sway",
             "door-patrol",
             "door-close",
             "hurting-fall",
@@ -349,7 +350,11 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// The scenarios whose plates are of materials that do not wear, hashed as they were before
 /// a plate could wear (2026-12-03, at `d5f0290`): a material without `wear` stops every
 /// round the way it did, bit for bit, and the plate wear writes nothing into the state hash
-/// of a world that has none.
+/// of a world that has none. Pinned again on 2026-12-06, with the sway of the sight line
+/// (`docs/design/ballistics.md`, *The sway of the sight line*): in the hit-zones play the
+/// shooter's rounds are at other places in the air at ticks 180 and 240 (the events are the
+/// same thirteen), and in the zeroed-shot play every hit is at another place of its screen
+/// (the elevation and `query.aim` are the look's, as they were).
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 3] = [
@@ -363,9 +368,9 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 120",
                 "b8a4440f8fb8b185",
                 "tick 180",
-                "3c85de72694183a2",
+                "fe2806ec7012a925",
                 "tick 240",
-                "2d4b96fede4a64cc",
+                "06bc7e23724b84ff",
                 "13 events",
                 "6dfd42093bd63b84",
                 "limbs",
@@ -395,21 +400,21 @@ fn materials_without_wear_hash_as_they_did() {
                 "query.aim",
                 "1ef38c7f27f990f7",
                 "hit at 100 m",
-                "755cc4f6d931e647",
+                "38eebf8c79a4fcc9",
                 "hit at 200 m",
-                "5cb748e64afdf02f",
+                "73f98874e8eecfaf",
                 "hit at 300 m",
-                "e6755c38ffa424f0",
+                "8803ae179d3ac309",
                 "hit at 400 m",
-                "13681038a29dc9e2",
+                "c0656d92cbb41cbd",
                 "tick 116",
-                "62678abbcfb3fb4a",
+                "64763a3e9a572800",
                 "tick 176",
-                "96a829c4a7f6611d",
+                "267313bccf5eeaa5",
                 "tick 236",
-                "f29f1fb76a741f1a",
+                "0399d717825303dd",
                 "guard's first hit",
-                "6919df0bac31d678",
+                "06f35e52bfcc2083",
             ],
         ),
     ];
@@ -786,7 +791,11 @@ fn the_zeroed_shot_scenario_hashes_its_elevation_its_hits_and_its_ticks() {
 /// transcendental functions through `gamecraft_math::Portable` (libm), the host functions
 /// over the running world, and the error of a bad expression with its place. They move only
 /// when a function of the facade, the world's numbers or Rhai's messages change: re-pin them
-/// then, natively and in CI's `wasm-hash` job.
+/// then, natively and in CI's `wasm-hash` job. From tick 540 on they were pinned again on
+/// 2026-12-06: the round the design's example fires at the target (tick 480) leaves along a
+/// sight line that wanders and hits at another place, so the target's wounds are another
+/// state (`docs/design/ballistics.md`, *The sway of the sight line*); the walk before it, the
+/// rule it tripped and the hit the trigger was warned with are as they were.
 const EXPR_HASHES: [&str; 23] = [
     "08422aeb23d2c257", // check hard
     "6733471b2bc2ecd1", // check angles
@@ -807,10 +816,10 @@ const EXPR_HASHES: [&str; 23] = [
     "edc8fb69a7365511", // tick 420
     "ece021408caf92a9", // tick 480
     "36bdd7eb2f6c86d7", // entered
-    "54fd46bf77152692", // tick 540
-    "1e0ec72dbfad2fe6", // tick 600
+    "c3bdfb28b39764c7", // tick 540
+    "f9ab7d77f7cdb4c3", // tick 600
     "1797badf3f23ccfc", // warned
-    "7f1f2f08fa3a7cca", // vars and messages
+    "3ae72cd7c7395789", // vars and messages
 ];
 
 #[test]
@@ -2134,4 +2143,50 @@ fn the_save_resume_scenario_compares_each_tick() {
     assert_eq!(save_resume.hashes.len(), 121);
     assert_eq!(save_resume.hashes.first().unwrap().0, "saved at tick 15");
     assert_eq!(save_resume.hashes.last().unwrap().0, "tick 135");
+}
+
+/// The checkpoints of `recoil-and-sway`, pinned natively on 2026-12-06 (`docs/design/
+/// ballistics.md`, *Recoil*, *The sway of the sight line*): a burst of fifteen rounds with a
+/// kick of 2 mrad a shot, the trigger let go, and the breath held and let go. They move only
+/// when the recoil, the wander, the breath, the commands or the maths they are made of change:
+/// re-pin them then, natively and in CI's `wasm-hash` job.
+#[test]
+fn recoil_and_sway_hashes_as_pinned() {
+    let o = outcome("recoil-and-sway");
+    let pinned = [
+        ("tick 16", "7d3808fc81a11331"),
+        ("kick and sway at tick 16", "59b7755ddd21a3b4"),
+        ("tick 31", "42b47dce822b5e50"),
+        ("kick and sway at tick 31", "b0ad6c3ef005e5f1"),
+        ("tick 46", "89c92754748d3a21"),
+        ("kick and sway at tick 46", "31f5c7315040c1c8"),
+        ("tick 61", "390b6c0235dd788f"),
+        ("kick and sway at tick 61", "9968cdf85c2a0f45"),
+        ("tick 76", "5d196db38e4016d8"),
+        ("kick and sway at tick 76", "ce34d9a0f006791c"),
+        ("tick 91", "ff617a5710bbc1c0"),
+        ("kick and sway at tick 91", "1584242bdd515f80"),
+        ("shots", "370f926972297284"),
+        ("kicks", "1bd08a2778430d52"),
+        ("tick 106", "f04b62e6eaa50e9f"),
+        ("breath held, tick 136", "0329e11dabc90560"),
+        ("held", "460d588166929767"),
+        ("breath let go, tick 196", "f041de492eadec3d"),
+        ("let go", "41886749f1cb9ffb"),
+    ];
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .map(|(label, hash)| (label.as_str(), hash.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        pinned,
+        "{}",
+        o.hashes
+            .iter()
+            .map(|(label, hash)| format!("        (\"{label}\", \"{hash}\"),"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }

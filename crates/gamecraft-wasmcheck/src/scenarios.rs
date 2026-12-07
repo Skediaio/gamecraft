@@ -2134,6 +2134,201 @@ pub fn vault(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The kick a rifleman's aim carries at the end of a tick, by the closed form of the
+/// stacking (`docs/design/ballistics.md`, *Recoil*): a kick of 2 mrad a shot that comes back
+/// over fifteen ticks, a shot every six ticks, so a shot adds its 2 to 0.6 of what the shot
+/// before stacked; `K(n) = 5 - 5 * 0.6^n` is what `n` shots stacked (2, 3.2, 3.92, ...), and
+/// `since` ticks of the recovery have gone since the latest, none in the tick of the shot.
+fn stacked_kick_mrad(shots: u32, since: u32) -> f64 {
+    let mut share = 1.0;
+    for _ in 0..shots {
+        share *= 0.6;
+    }
+    (5.0 - 5.0 * share) * (1.0 - f64::from(since.min(15)) / 15.0)
+}
+
+/// Recoil and the sway of the sight line (`docs/design/ballistics.md`, *Recoil*, *The sway of
+/// the sight line*): a standing rifleman whose rifle kicks exactly 2 mrad a shot, sideways by
+/// a seeded draw of at most 1 mrad, and comes back over 0.25 s, fires a burst of ninety ticks
+/// (a shot every six) and lets the trigger go; the state hash every fifteen ticks, the kick
+/// and the wander `sim.state` reads at each of them (hashed as the text of its entry), and
+/// the shots; then it holds its breath on the sights for half a second and lets it go. The
+/// scenario stops unless the kick is the closed form at every checkpoint, nothing a quarter
+/// of a second after the last shot, the burst is fifteen rounds, the breath is read while it
+/// is held and not a second after it was let go. The kick's draw and the wander are the
+/// maths crate's own, so this is the oracle that both are the same bits natively and in wasm.
+pub fn recoil_and_sway(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("recoil", 37));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Shooter", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "launcher", "dispersion_mrad": 0, "muzzle_velocity_mps": 800,
+             "ballistic_coefficient": 199.6, "rate_s": 0.1, "magazine": 30,
+             "recoil": {"up_min_mrad": 2, "up_max_mrad": 2, "side_mrad": 1, "recovery_s": 0.25}}]}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Shooter", "fire": true}),
+    )?;
+    // The checkpoints of the burst: the tick the play is at, the shots that left by then and
+    // the ticks of recovery gone since the latest. The first shot leaves in tick 2.
+    let burst = [
+        (16_u64, 3_u32, 2_u32),
+        (31, 5, 5),
+        (46, 8, 2),
+        (61, 10, 5),
+        (76, 13, 2),
+        (91, 15, 5),
+    ];
+    let mut shots: Vec<String> = Vec::new();
+    let mut kicks: Vec<String> = Vec::new();
+    for (step, (tick, fired, since)) in burst.into_iter().enumerate() {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 15}))?;
+        if let Some(list) = answer.get("shots").and_then(Value::as_array) {
+            for shot in list {
+                shots.push(shot.to_string());
+            }
+        }
+        if shots.len() != fired as usize {
+            return Err(format!(
+                "the burst left {} rounds by tick {tick}, not {fired}: {shots:?}",
+                shots.len()
+            ));
+        }
+        hashes.push((
+            format!("tick {tick}"),
+            answer
+                .get("hash")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        ));
+        let listed = entry(&mut play, "Shooter", "kick_mrad")?;
+        hashes.push((
+            format!("kick and sway at tick {tick}"),
+            hash_text(&listed.to_string()),
+        ));
+        let up = listed
+            .get("kick_mrad")
+            .and_then(Value::as_array)
+            .and_then(|kick| kick.first())
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        kicks.push(format!("{up}"));
+        let expected = stacked_kick_mrad(fired, since);
+        if (up - expected).abs() >= 1e-9 {
+            return Err(format!(
+                "the kick up at tick {tick} is {up} mrad, not the {expected} of the closed form"
+            ));
+        }
+        // The trigger is let go before the seventh step of fifteen ticks.
+        if step == 5 {
+            run(
+                &mut play,
+                "sim.input",
+                &json!({"entity": "Shooter", "fire": false}),
+            )?;
+        }
+    }
+    hashes.push(("shots".to_owned(), hash_text(&shots.join("\n"))));
+    hashes.push(("kicks".to_owned(), hash_text(&kicks.join(" "))));
+    // A quarter of a second after the last shot nothing is kicked, and nothing of it is kept:
+    // the entry has no kick.
+    let answer = run(&mut play, "sim.step", &json!({"ticks": 15}))?;
+    hashes.push((
+        "tick 106".to_owned(),
+        answer
+            .get("hash")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    ));
+    let listed = entry(&mut play, "Shooter", "sway_mrad")?;
+    if listed.get("kick_mrad").is_some() {
+        return Err(format!(
+            "a quarter of a second after the last shot the aim is still kicked: {listed}"
+        ));
+    }
+    // The breath, held on the sights for half a second and let go before its limit: it costs
+    // nothing (nothing to get back), and the steadiness eases out over the pause between two
+    // breaths, so a second later nothing of it is kept.
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Shooter", "aiming": true, "hold_breath": true}),
+    )?;
+    let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+    hashes.push((
+        "breath held, tick 136".to_owned(),
+        answer
+            .get("hash")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    ));
+    let listed = entry(&mut play, "Shooter", "breath")?;
+    hashes.push(("held".to_owned(), hash_text(&listed.to_string())));
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Shooter", "hold_breath": false}),
+    )?;
+    let answer = run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+    hashes.push((
+        "breath let go, tick 196".to_owned(),
+        answer
+            .get("hash")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    ));
+    let listed = entry(&mut play, "Shooter", "sway_mrad")?;
+    if listed.get("breath").is_some() {
+        return Err(format!(
+            "a second after the breath was let go it is still kept: {listed}"
+        ));
+    }
+    hashes.push(("let go".to_owned(), hash_text(&listed.to_string())));
+    Ok(())
+}
+
+/// The character `name` as `sim.state` lists it, stopping when it has no `field`.
+fn entry(play: &mut Session, name: &str, field: &str) -> Result<Value, String> {
+    let state = run(play, "sim.state", &json!({"hash": false}))?;
+    state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|all| {
+            all.iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some(name))
+                .cloned()
+        })
+        .ok_or_else(|| format!("sim.state does not list {name}"))
+        .and_then(|listed| {
+            if listed.get(field).is_some() {
+                Ok(listed)
+            } else {
+                Err(format!("sim.state lists no {field} for {name}: {listed}"))
+            }
+        })
+}
+
 /// Steps `swings` times ten ticks of `play`, recording the state hash of each under
 /// `label i tick N`; `tick` is the tick the play is at and counts along.
 fn swing(

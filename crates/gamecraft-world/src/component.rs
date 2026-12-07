@@ -740,6 +740,15 @@ pub struct Character {
     /// character did before the block existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub throw: Option<crate::throw::Throw>,
+    /// How far its sight line wanders while it holds a launcher, by stance
+    /// (`crate::sway`, `docs/design/ballistics.md`, *The sway of the sight line*). Left out:
+    /// the engine's numbers (2, 1.2 and 0.5 mrad standing, crouched and prone).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sway: Option<crate::sway::Sway>,
+    /// What it vaults or climbs, and whether its jump asks for a vault first (`crate::vault`,
+    /// `docs/design/vault.md`). Left out: the engine's numbers, on a press of `vault` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault: Option<crate::vault::Vault>,
 }
 
 impl Default for Character {
@@ -760,6 +769,8 @@ impl Default for Character {
             swim: None,
             jump: None,
             throw: None,
+            sway: None,
+            vault: None,
         }
     }
 }
@@ -858,6 +869,12 @@ impl Character {
         }
         if let Some(load) = &self.load {
             load.validate(ctx)?;
+        }
+        if let Some(sway) = &self.sway {
+            sway.validate(ctx)?;
+        }
+        if let Some(vault) = &self.vault {
+            vault.validate(ctx)?;
         }
         crate::transfer::validate_transfers(ctx, &self.transfers)
     }

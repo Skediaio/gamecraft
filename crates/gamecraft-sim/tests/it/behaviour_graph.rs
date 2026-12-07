@@ -65,10 +65,11 @@ fn rifle() -> Launcher {
     }
 }
 
-/// A character with a health of 100 at `at`, facing north, with `extra` components.
+/// A character with a health of 100 at `at`, facing north, with `extra` components: its
+/// sight line in a rest, like the rifle is without spread.
 fn soldier(w: &mut World, name: &str, at: [f64; 3], extra: Vec<Component>) -> EntityId {
     let mut components = vec![
-        Component::Character(Character::default()),
+        Component::Character(crate::common::at_rest(Character::default())),
         Component::Health(Health::default()),
     ];
     components.extend(extra);

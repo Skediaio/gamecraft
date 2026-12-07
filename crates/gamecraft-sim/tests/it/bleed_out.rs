@@ -52,6 +52,8 @@ fn m855(depth: Option<f64>) -> Launcher {
         chamber: false,
         reload_empty_s: None,
         raise_s: None,
+        recoil: None,
+        start_mode: None,
     }
 }
 

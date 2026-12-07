@@ -137,10 +137,14 @@ fn carried_weapons() -> String {
 
 #[test]
 fn worlds_with_launchers_and_weapons_hash_as_before_slice_2() {
+    // Pinned again on 2026-12-06: in the second world Scout's rounds are still in the air at
+    // the end, and since the sway of the sight line they leave along a line that wanders
+    // (`docs/design/ballistics.md`, *The sway of the sight line*). The first, read once its
+    // rounds are down, hashes as it did: the wander is kept nowhere.
     let got = [reloading_shooter(), carried_weapons()];
     assert_eq!(
         got,
-        ["edb10cf58b4b5246".to_owned(), "b707bea2cb53c0e3".to_owned()]
+        ["edb10cf58b4b5246".to_owned(), "9e9e64a0243acdc7".to_owned()]
     );
 }
 

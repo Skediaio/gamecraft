@@ -75,7 +75,7 @@ fn add_gun(w: &mut World, at: [f64; 3], mut launcher: Launcher, muzzle_height_m:
 /// Someone at `position`, facing north, with hit zones when `zones` is given.
 fn add_body(w: &mut World, position: [f64; 3], zones: Option<HitZones>) -> EntityId {
     let mut components = vec![
-        Component::Character(Character::default()),
+        Component::Character(crate::common::at_rest(Character::default())),
         Component::Health(Health::default()),
     ];
     components.extend(zones.map(Component::HitZones));
@@ -371,7 +371,7 @@ fn shooter(zones: HitZones) -> (Sim, EntityId, EntityId) {
         .add_entity(EntityDraft {
             name: "Shooter".into(),
             components: vec![
-                Component::Character(Character::default()),
+                Component::Character(crate::common::at_rest(Character::default())),
                 Component::Health(Health::default()),
                 Component::HitZones(zones),
                 Component::Launcher(Launcher {

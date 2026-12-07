@@ -316,10 +316,21 @@ fn a_bad_key_and_a_character_without_weapon_slots_are_named() {
             .unwrap_err();
         assert!(e.to_string().contains("weapon_slot"), "{e}");
     }
+    // A character with a plain launcher reloads it (`docs/design/ballistics.md`, *A
+    // reload*, since 2026-12-06); one with no launcher at all is refused, naming the press.
     let mut s = Session::new(gamecraft_engine::example_world());
     run(&mut s, "sim.start", json!({}));
-    let e = s
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Bystander", "at": [2, 2], "components": [{"type": "character"}]}),
+    );
+    let r = s
         .run("sim.input", &json!({"entity": "Scout", "reload": true}))
+        .unwrap();
+    assert_eq!(r["reload"], json!(true), "{r}");
+    let e = s
+        .run("sim.input", &json!({"entity": "Bystander", "reload": true}))
         .unwrap_err();
     assert!(e.to_string().contains("reload"), "{e}");
 }

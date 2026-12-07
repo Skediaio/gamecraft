@@ -1057,3 +1057,45 @@ pub fn is_action_name(name: &str) -> bool {
     }
     true
 }
+
+/// Largest kick of one shot (`launcher.recoil.up_max_mrad` and `side_mrad`), milliradians:
+/// about 6 degrees, more than any weapon a character carries kicks once.
+pub const RECOIL_MAX_MRAD: f64 = 100.0;
+/// How far the sight line of a character sways when its `sway` block gives none, milliradians:
+/// standing, crouched and prone (an **estimate**, from the groups a rested shooter prints at
+/// 100 m). A block that gives a number replaces it.
+pub const SWAY_STAND_MRAD: f64 = 2.0;
+pub const SWAY_CROUCH_MRAD: f64 = 1.2;
+pub const SWAY_PRONE_MRAD: f64 = 0.5;
+/// Largest sway a character's `sway` block may give, milliradians: the widest cone a launcher
+/// may disperse over.
+pub const SWAY_MAX_MRAD: f64 = DISPERSION_MAX_MRAD;
+/// What the sway is multiplied by at most after a run, and over how many seconds it builds up
+/// while the run lasts and wears off once it stops, when the `sway` block gives neither (an
+/// **estimate**: a sprint's heaving breath).
+pub const SWAY_AFTER_RUN: f64 = 2.5;
+pub const SWAY_FADE_S: f64 = 10.0;
+/// Largest `character.sway.after_run` and largest `character.sway.fade_s`, seconds.
+pub const SWAY_AFTER_RUN_MAX: f64 = 10.0;
+pub const SWAY_FADE_MAX_S: f64 = 600.0;
+/// How high a top a character vaults when its `vault` block gives none (`max_height_m`), and
+/// how far ahead it finds the obstacle (`reach_m`), metres: the engine's own numbers
+/// (`gamecraft_sim::vault`).
+pub const VAULT_HEIGHT_DEFAULT_M: f64 = 1.3;
+pub const VAULT_REACH_DEFAULT_M: f64 = 0.8;
+/// Smallest and largest `character.vault.max_height_m`, metres: from a knee-high sill to a
+/// door's height.
+pub const VAULT_HEIGHT_MIN_M: f64 = 0.1;
+pub const VAULT_HEIGHT_MAX_M: f64 = 3.0;
+/// Smallest and largest `character.vault.reach_m`, metres.
+pub const VAULT_REACH_MIN_M: f64 = 0.1;
+pub const VAULT_REACH_MAX_M: f64 = 5.0;
+/// How far beyond the far side of an obstacle a character looks for standing room to vault
+/// **over** it when its `vault` block gives none (`room_beyond_m`), metres: nearer than that,
+/// it climbs **onto** the top instead.
+pub const VAULT_ROOM_DEFAULT_M: f64 = 1.5;
+/// Smallest and largest `character.vault.room_beyond_m`, metres.
+pub const VAULT_ROOM_MIN_M: f64 = 0.1;
+pub const VAULT_ROOM_MAX_M: f64 = 20.0;
+/// Most rules by which a behaviour chooses its launcher's fire mode (`behaviour.select`).
+pub const SELECT_RULES_MAX: usize = 4;

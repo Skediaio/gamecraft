@@ -44,10 +44,10 @@ fn world() -> (World, EntityId) {
             name: "shooter".into(),
             position: [0.0, 0.0, 0.0],
             components: vec![
-                Component::Character(Character {
+                Component::Character(crate::common::at_rest(Character {
                     eye_height_m: 1.6,
                     ..Character::default()
-                }),
+                })),
                 Component::Launcher(Launcher {
                     dispersion_mrad: 20.0,
                     muzzle_velocity_mps: 800.0,

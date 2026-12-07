@@ -32,7 +32,6 @@ use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
-    walk_sway_deg,
 };
 use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
@@ -2355,6 +2354,10 @@ impl Game {
             });
         let aim = self.aim.amount();
         let focus = self.focus.amount();
+        // The weapon's lag behind a turn is the picture's own. The wander of the sight line
+        // is the simulation's (`gamecraft_sim::sway`): by stance, steadied by the held breath,
+        // greater after a run; the camera turns with it ([`Game::sight_offset_deg`]), so the
+        // picture shows where the rounds go and draws no wander of its own.
         self.lag_deg = steadied(
             self.sway.lag_deg(
                 self.controls.view_yaw_deg(),
@@ -2366,12 +2369,9 @@ impl Game {
             self.view_focus.0,
             self.view_focus.1,
         );
-        // Walking aimed sways the weapon a little, on the window's clock.
-        let [walk_pitch, walk_yaw] = walk_sway_deg(self.player_speed_mps(), aim, self.clock_s);
-        self.lag_deg = [self.lag_deg[0] + walk_pitch, self.lag_deg[1] + walk_yaw];
-        // The breath the character holds (`hold_breath`, the simulation's) steadies the weapon
-        // by the simulation's own share of the dispersion, and sways it worse once it is spent:
-        // the picture follows where the shots go.
+        // The breath the character holds (`hold_breath`, the simulation's) steadies the
+        // weapon by the simulation's own share of the dispersion, and sways it worse once it
+        // is spent: the picture follows where the shots go (`docs/design/held-weapon.md`).
         let breath = self.breath_share();
         if breath != 1.0 {
             self.lag_deg = [self.lag_deg[0] * breath, self.lag_deg[1] * breath];
@@ -2390,6 +2390,35 @@ impl Game {
             share.clamp(0.0, 4.0)
         } else {
             1.0
+        }
+    }
+
+    /// Where the simulation's sight line of the player stands from its look at the time
+    /// drawn, in degrees `[pitch, yaw]`: the kick its shots gave its aim
+    /// ([`gamecraft_sim::Sim::kick`]) and the wander of its sight line
+    /// ([`gamecraft_sim::Sim::sway_at`]). The camera turns with both, so the crosshair and
+    /// the dot stay on the line the rounds leave along. `[0, 0]` without a player or a
+    /// simulation.
+    fn sight_offset_deg(&self) -> [f64; 2] {
+        let Some(player) = self.player() else {
+            return [0.0; 2];
+        };
+        let Some(sim) = self.session().live() else {
+            return [0.0; 2];
+        };
+        let [sway_pitch, sway_yaw] = sim.sway_at(player, self.time_s());
+        let (kick_up, kick_side) = sim
+            .kick(player)
+            .map_or((0.0, 0.0), |kick| (kick.up_deg(), kick.side_deg()));
+        let to_degrees = |mrad: f64| (mrad * 1e-3).to_degrees();
+        let [pitch, yaw] = [
+            kick_up + to_degrees(sway_pitch),
+            kick_side + to_degrees(sway_yaw),
+        ];
+        if pitch.is_finite() && yaw.is_finite() {
+            [pitch, yaw]
+        } else {
+            [0.0; 2]
         }
     }
 
@@ -2820,18 +2849,21 @@ impl Game {
         self.camera_kicked(aspect, 0.0).camera
     }
 
-    /// [`Game::camera`] with a first-person view's pitch raised by `kick_deg` (the recoil of
-    /// the player's latest shot).
+    /// [`Game::camera`] with a first-person view's pitch raised by `kick_deg` (the spring of
+    /// the player's latest shot, the picture's) and turned by where the simulation's sight
+    /// line stands from the look ([`Game::sight_offset_deg`]: the kick of its shots and the
+    /// sway; always drawn, reduced motion or not, since they are where the rounds go).
     pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> CameraView {
         self.aspect.set(aspect);
-        // With reduced motion the player's shot does not kick the camera (the simulation's
-        // aim is unchanged: it is the picture's).
-        let kick_deg = if self.session().settings().reduce_motion {
+        // With reduced motion the player's shot does not kick the camera by the picture's
+        // spring (the simulation's aim is unchanged: it is the picture's).
+        let spring = if self.session().settings().reduce_motion {
             0.0
         } else {
             kick_deg
         };
-        match self.sight_kicked(kick_deg) {
+        let [pitch, yaw] = self.sight_offset_deg();
+        match self.sight_kicked([spring + pitch, yaw]) {
             Sight::Follow { camera, .. } | Sight::Configured { camera, .. } => camera,
             Sight::Free(camera) => camera.into(),
             Sight::Frame(why) => {
@@ -2875,11 +2907,12 @@ impl Game {
 
     /// The player's camera at its interpolated pose, or why there is none.
     fn sight(&self) -> Sight {
-        self.sight_kicked(0.0)
+        self.sight_kicked([0.0; 2])
     }
 
-    /// [`Game::sight`] with a first-person view's pitch raised by `kick_deg`.
-    fn sight_kicked(&self, kick_deg: f64) -> Sight {
+    /// [`Game::sight`] with the view turned by `offset_deg`, `[pitch, yaw]`: the picture's
+    /// spring of a shot and the simulation's kick and sway.
+    fn sight_kicked(&self, offset_deg: [f64; 2]) -> Sight {
         // The game master's free camera is the picture, whoever is followed.
         if let Some(camera) = self.gm_camera() {
             return Sight::Free(camera);
@@ -2913,7 +2946,7 @@ impl Game {
                 Err(why) => Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
             };
         }
-        if let Some(sight) = self.seat_camera(kick_deg) {
+        if let Some(sight) = self.seat_camera(offset_deg) {
             return sight;
         }
         let heights = session.current_heights();
@@ -2924,7 +2957,7 @@ impl Game {
         else {
             return Sight::Frame(self.why_nobody());
         };
-        let camera = self.rig_for(entity, character, heights, kick_deg);
+        let camera = self.rig_for(entity, character, heights, offset_deg);
         let mut view = match &world.view.camera {
             Some(settings) => match CameraView::with_settings(camera, settings) {
                 Ok(view) => view,
@@ -2975,7 +3008,7 @@ impl Game {
     /// block keeps the player's rig where the seat is and gives it its field of view,
     /// projection and clipping; a fixed block is as it stands; a following or top-down block
     /// follows the entity it names, else the vehicle of the seat, at its interpolated pose.
-    fn seat_camera(&self, kick_deg: f64) -> Option<Sight> {
+    fn seat_camera(&self, offset_deg: [f64; 2]) -> Option<Sight> {
         let session = self.session();
         let sim = session.live()?;
         let player = self.player()?;
@@ -2992,7 +3025,7 @@ impl Game {
                 let (entity, character) = world
                     .entity(player)
                     .and_then(|e| e.character().map(|c| (e, c)))?;
-                let rig = self.rig_for(entity, character, session.current_heights(), kick_deg);
+                let rig = self.rig_for(entity, character, session.current_heights(), offset_deg);
                 CameraView::with_settings(
                     Camera {
                         fov_y_deg: settings.fov_deg(fov_deg, None),
@@ -3057,7 +3090,7 @@ impl Game {
         entity: &Entity,
         character: &Character,
         heights: Option<&HeightField>,
-        kick_deg: f64,
+        offset_deg: [f64; 2],
     ) -> Camera {
         let pose = self.poses.at(entity.id, self.step.alpha()).unwrap_or(Pose {
             position: entity.position,
@@ -3067,9 +3100,11 @@ impl Game {
         // Where the view looks: the body's facing and tilt, with the head's while free look is
         // held (the body and the muzzle stay; the simulation's head follows within a tick).
         let ([eye_pitch, eye_yaw], _) = self.eye_split();
+        // The sight line of the simulation stands from the look by the kick and the sway.
+        let [offset_pitch, offset_yaw] = offset_deg;
         let (yaw, pitch) = (
-            self.controls.view_yaw_deg() + eye_yaw,
-            self.controls.view_pitch_deg() + kick_deg + eye_pitch,
+            self.controls.view_yaw_deg() + eye_yaw + offset_yaw,
+            self.controls.view_pitch_deg() + offset_pitch + eye_pitch,
         );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
         // follows the mouse within a tick.

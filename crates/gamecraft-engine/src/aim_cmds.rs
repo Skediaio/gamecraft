@@ -150,8 +150,12 @@ fn aim_spec() -> CommandSpec {
              model and corrects the aim until one passes within {AIM_TOLERANCE_M} m of the \
              target, at most 40 trials; the low, direct solution only (pitch at most 45 \
              degrees). `reachable` is false when the target is beyond the projectile's flight. \
-             Obstacles, the dispersion and the target's motion are not considered: lead a \
-             moving target yourself, and ask query.line_of_sight whether the way is clear."
+             Obstacles, the dispersion, the sway of the sight line and the target's motion are \
+             not considered: lead a moving target yourself, and ask query.line_of_sight whether \
+             the way is clear. While the world plays and a shot of a launcher with `recoil` \
+             kicked the shooter's aim, that kick comes off the answer (`recoil`: false leaves \
+             it out, for a gun test that measures the kick itself); it holds for a shot now, \
+             the kick comes back by itself."
         ),
         vec![
             param("from", T::Entity, "The shooter: its id or name.").required(),
@@ -165,6 +169,12 @@ fn aim_spec() -> CommandSpec {
                 "launcher",
                 T::Entity,
                 "The entity whose launcher is fired; `from` when left out.",
+            ),
+            param(
+                "recoil",
+                T::Boolean,
+                "Whether the kick the shooter's aim carries now is taken off the answer \
+                 (default true). False: the look that hits when nothing kicked the aim.",
             ),
         ],
         "{yaw_deg, pitch_deg, time_of_flight_s, drop_m, drift_m, reachable, miss_m (null when \
@@ -252,6 +262,14 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let to = target(session, &p, world, from_id)?;
     let muzzle = muzzle(from, launcher, &posture_of(session, from_id));
     let s = solve(world, session.current_heights(), muzzle, launcher, to);
+    // The kick a shot left on the shooter's aim: the next round leaves along the kicked
+    // aim, so it comes off the look, unless the caller says to leave it out.
+    let (kick_up_deg, kick_side_deg) = match (p.bool("recoil")?, session.live()) {
+        (Some(false), _) | (None | Some(true), None) => (0.0, 0.0),
+        (_, Some(sim)) => sim
+            .kick(from_id)
+            .map_or((0.0, 0.0), |kick| (kick.up_deg(), kick.side_deg())),
+    };
     // The solution is the bore's; a launcher with a zero raises its bore over the look it is
     // given, so that much comes off the pitch.
     let elevation = match session.live() {
@@ -259,8 +277,8 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         None => Zero::of(launcher).map_or(0.0, Zero::elevation_deg),
     };
     Ok(json!({
-        "yaw_deg": s.yaw_deg,
-        "pitch_deg": s.pitch_deg - elevation,
+        "yaw_deg": s.yaw_deg - kick_side_deg,
+        "pitch_deg": s.pitch_deg - elevation - kick_up_deg,
         "time_of_flight_s": s.time_of_flight_s,
         "drop_m": s.drop_m,
         "drift_m": s.drift_m,

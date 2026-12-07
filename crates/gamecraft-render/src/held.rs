@@ -57,9 +57,6 @@ pub const SWAY_MAX_STEP_S: f64 = 0.25;
 /// rest across the view. An **estimate** (2026-12-02), to be tuned by play: a lag of 4 degrees
 /// drifts the dot 1.6 degrees, clearly visible and small.
 pub const AIM_EYE_FOLLOW: f64 = 0.6;
-/// How far walking at [`WALK_SPEED_MPS`] sways the aimed weapon, degrees: an **estimate**
-/// (2026-12-02), a few tenths of a degree.
-pub const WALK_SWAY_DEG: f64 = 0.3;
 /// The walk the bob is sized for, metres a second.
 pub const WALK_SPEED_MPS: f64 = 1.6;
 /// How far walking lifts and swings the weapon at the hip, metres.
@@ -624,20 +621,6 @@ pub fn bob_m(speed_mps: f64, aim: f64, time_s: f64) -> [f64; 2] {
         amplitude * 0.8 * phase.sin(),
         -amplitude * (2.0 * phase).cos(),
     ]
-}
-
-/// How walking at `speed_mps` sways the aimed weapon, degrees `[pitch, yaw]` on the clock
-/// `time_s`, to be added to the lag: up to [`WALK_SWAY_DEG`] at the walk's speed (at most
-/// [`BOB_RUN_SHARE`] times it), on the bob's steps, times `aim` (0 to 1: nothing at the hip,
-/// where the bob is). Still at rest, and for numbers that are not finite.
-pub fn walk_sway_deg(speed_mps: f64, aim: f64, time_s: f64) -> [f64; 2] {
-    if !(speed_mps.is_finite() && time_s.is_finite() && aim.is_finite()) {
-        return [0.0; 2];
-    }
-    let over_walk = speed_mps.abs() / WALK_SPEED_MPS;
-    let amplitude = WALK_SWAY_DEG * over_walk.min(BOB_RUN_SHARE) * aim.clamp(0.0, 1.0);
-    let phase = step_phase(speed_mps, time_s);
-    [amplitude * (2.0 * phase).cos(), amplitude * phase.sin()]
 }
 
 /// The weapon's sway `lag_deg` (`[pitch, yaw]`) shared between the eye and the weapon while
@@ -2297,30 +2280,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn walking_aimed_sways_the_weapon_a_little_and_deterministically() {
-        // Still, at the hip and not a number: none.
-        assert_eq!(walk_sway_deg(0.0, 1.0, 3.0), [0.0; 2]);
-        assert_eq!(walk_sway_deg(WALK_SPEED_MPS, 0.0, 3.0), [0.0; 2]);
-        assert_eq!(walk_sway_deg(f64::NAN, 1.0, 3.0), [0.0; 2]);
-        // A walk, aimed: a few tenths of a degree at most, and the same on the same clock.
-        let mut most: f64 = 0.0;
-        for i in 0..400 {
-            let t = f64::from(i) * 0.01;
-            let [pitch, yaw] = walk_sway_deg(WALK_SPEED_MPS, 1.0, t);
-            assert_eq!([pitch, yaw], walk_sway_deg(WALK_SPEED_MPS, 1.0, t));
-            most = most.max(pitch.abs()).max(yaw.abs());
-        }
-        assert!(
-            most > 0.5 * WALK_SWAY_DEG && most <= WALK_SWAY_DEG + 1e-9,
-            "{most}"
-        );
-        // A run is no more than the share the bob caps at.
-        for i in 0..400 {
-            let [pitch, yaw] = walk_sway_deg(9.0, 1.0, f64::from(i) * 0.01);
-            assert!(pitch.abs().max(yaw.abs()) <= WALK_SWAY_DEG * BOB_RUN_SHARE + 1e-9);
-        }
-    }
     /// A 4x lens and what a true field of view comes to, over the default base field.
     fn four_times() -> Lens {
         Lens {

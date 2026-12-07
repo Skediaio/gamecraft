@@ -50,6 +50,7 @@ mod plate_wear;
 mod prisms;
 mod projectile_cells;
 mod queries;
+mod recoil;
 mod revive;
 mod roads;
 mod rounds;
