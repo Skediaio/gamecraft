@@ -976,8 +976,9 @@ fn throw_spec() -> CommandSpec {
          From there it is a rigid body until it lies still: it falls, tumbles, slides, and may \
          be picked up out of the air or once it lies still; `item_thrown` says where it left \
          and how fast, `item_landed` where it came to rest. Only while a simulation runs (there \
-         is nothing to fall on a document) and recorded in the journal; a character steps over \
-         the thrown item unless it weighs more than the world's `physics.loose_items.pass_over_kg`.",
+         is nothing to fall on a document), as a command on the running world; a character \
+         steps over the thrown item unless it weighs more than the world's \
+         `physics.loose_items.pass_over_kg`.",
         vec![
             param("who", T::Entity, "The character that throws it.").required(),
             param(
@@ -1005,7 +1006,6 @@ fn throw_spec() -> CommandSpec {
          speed_mps, toward: [x, y, z] | null, moving: true, queued}",
         json!({"who": "Scout", "item": "Carried Magazine", "speed_mps": 12, "toward": [0, 0.5, -8]}),
     )
-    .play()
 }
 
 fn throw_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {

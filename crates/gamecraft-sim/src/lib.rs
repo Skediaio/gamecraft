@@ -7472,7 +7472,11 @@ impl Sim {
         }
         self.statics.retain(|id| !sorted_has(&renewed, *id));
         self.collider_reads = 0;
-        if !self.statics_made || touched.is_none() || self.physics.has_room() {
+        // Whether the fixed colliders are kept at all: a world without a dynamic body keeps
+        // none ([`Sim::drop_statics`]), so the change that gives it its first one makes every
+        // entity's again, in id order, as a whole take-over would.
+        let none_kept = !self.statics_made;
+        if none_kept || touched.is_none() || self.physics.has_room() {
             self.statics_made = true;
             // Every entity the first time and after a whole take-over; a change joins the
             // entities it touched and those that waited when the physics has room for one.
@@ -7480,9 +7484,10 @@ impl Sim {
             self.collider_reads = self.collider_reads.saturating_add(waited.len());
             let order = match touched {
                 None => self.world.entities().map(|e| e.id).collect(),
-                Some(touched) => {
+                Some(touched) if !none_kept => {
                     merged_ids(touched.to_vec(), waited.iter().map(|w| w.id).collect())
                 }
+                Some(_) => self.world.entities().map(|e| e.id).collect(),
             };
             self.make_statics(&order, true, waited);
         } else {

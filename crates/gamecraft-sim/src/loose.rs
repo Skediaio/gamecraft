@@ -150,7 +150,17 @@ impl Sim {
         let Some(entity) = next.entity(item) else {
             return Err(SimError::NoEntity(item));
         };
-        let spec = crate::colliders::dynamic(next, entity)?;
+        let Some(item_component) = entity.item().cloned() else {
+            return Err(SimError::BadInput(format!(
+                "entity {item} is no item, so it cannot be let go of"
+            )));
+        };
+        // The body the item is about to get, on a copy of its entity: the collider is read
+        // off that, before anything of the world is changed.
+        let body = Body::of_mass(item_mass_kg(&item_component));
+        let mut ghost = entity.clone();
+        ghost.set_component(Component::Body(body.clone()));
+        let spec = crate::colliders::dynamic(next, &ghost)?;
         let extent = crate::colliders::bounding_radius(&spec.shape);
         let Some(centre) = self.hand_centre(who, extent) else {
             return Err(SimError::BadInput(format!(
@@ -202,10 +212,7 @@ impl Sim {
             pitch_deg: 0.0,
             roll_deg: 0.0,
         });
-        let item_component = entity.item().cloned();
-        if let Some(item) = item_component {
-            entity.set_component(Component::Body(Body::of_mass(item_mass_kg(&item))));
-        }
+        entity.set_component(Component::Body(body));
         Ok(Released {
             from,
             velocity,
