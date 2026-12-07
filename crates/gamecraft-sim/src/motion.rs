@@ -777,14 +777,15 @@ impl Surroundings<'_> {
         // the far side free at the obstacle's top.
         let mut over: Option<(f64, f64)> = None;
         if clears {
-            let steps = ((vault::ROOM_BEYOND_M - radius) / vault::LAND_STEP_M).floor();
+            let room_beyond_m = character.vault_room_beyond_m();
+            let steps = ((room_beyond_m - radius) / vault::LAND_STEP_M).floor();
             for k in 0..=steps.max(0.0) as u32 {
                 let s = d_out + radius + f64::from(k) * vault::LAND_STEP_M;
                 let p = at(s);
                 let ground = self.ground(p[0], p[1], y0 + STEP_HEIGHT_M);
                 let landable = ground.is_finite()
                     && ground > 0.5 * FALL_FLOOR_M
-                    && ground >= y0 - vault::ROOM_BEYOND_M
+                    && ground >= y0 - room_beyond_m
                     && ground <= top + 1e-9;
                 if landable
                     && self.clear_along([x0, z0], dir, d_out, s, top, character)

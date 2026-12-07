@@ -508,6 +508,9 @@ const HASH_MARK_KICK: u64 = 0x71C4_71C4_71C4_0001;
 /// Marks the trigger rhythm of the behaviours that select their fire mode in the state hash
 /// (only while any keeps one).
 const HASH_MARK_RHYTHM: u64 = 0x7D17_4C0C_7D17_0001;
+/// Marks how much of a run's extra sway the characters still carry in the state hash (only
+/// while anybody does).
+const HASH_MARK_WIND: u64 = 0x7A11_41A7_7A11_0001;
 /// Marks the lamps the simulation switched, against the document's word, in the state hash
 /// (only while any is).
 const HASH_MARK_LAMPS: u64 = 0x1A3D_1A3D_C0FF_EE01;
@@ -1203,6 +1206,9 @@ pub struct Sim {
     /// The kick the shots of a launcher with `recoil` gave a character's aim
     /// ([`weapon::Kick`]): only the characters with any left.
     kicks: BTreeMap<EntityId, Kick>,
+    /// How much of the run's extra sway a character still carries, 0 to 1 ([`Sim::after_run`]):
+    /// only the characters with any.
+    wind: BTreeMap<EntityId, f64>,
     /// The speed, sway and fatigue factors the carried load makes of a character whose
     /// `load` curve gives any other than 1, in id order ([`transfer`]): derived when what the
     /// character carries changes, never hashed.
@@ -1644,6 +1650,7 @@ impl Sim {
             settings: BTreeMap::new(),
             breaths: BTreeMap::new(),
             kicks: BTreeMap::new(),
+            wind: BTreeMap::new(),
             loads: BTreeMap::new(),
             lamps: BTreeMap::new(),
             fired: BTreeMap::new(),
@@ -4599,12 +4606,22 @@ impl Sim {
             Stance::Prone => sway.prone_mrad,
         };
         let load = self.load_factors(id);
-        let amplitude = stance * self.breath_share(id) * load.sway;
+        // After a run the sway is greater by the run's factor, in the share of it the
+        // character still carries ([`Sim::after_run`]).
+        let after_run = 1.0 + (sway.after_run - 1.0) * self.after_run(id);
+        let amplitude = stance * self.breath_share(id) * load.sway * after_run;
         if amplitude.is_finite() {
             amplitude.max(0.0)
         } else {
             0.0
         }
+    }
+
+    /// How much of the run's extra sway the character `id` carries, 0 to 1: it builds up
+    /// while it runs on the ground and wears off over the `fade_s` of its `sway` block, by the
+    /// same rate, once it stops ([`Sim::sway_amplitude_mrad`]). 0 without a body.
+    pub fn after_run(&self, id: EntityId) -> f64 {
+        self.wind.get(&id).copied().unwrap_or(0.0)
     }
 
     /// The offset of the sight line of the character `id` at the simulation's time, in
@@ -4720,6 +4737,7 @@ impl Sim {
             self.adjust_zeroes();
             self.recover_aims();
             self.breathe();
+            self.wind_down();
             self.stand_to_jump();
             // The characters that steer give way to the others this tick ([`avoid`]).
             let crowd = avoid::Crowd::gather(
@@ -4812,11 +4830,10 @@ impl Sim {
                     state.body.grounded = false;
                     state.body.velocity = [0.0; 3];
                 }
-                // A jump asks for a vault first where the character's `vault` block says so
-                // (`docs/design/vault.md`): an obstacle it may take in reach ahead is taken
-                // instead of the jump; none, and it jumps as it would.
+                // A jump asks for a vault first (`docs/design/vault.md`): an obstacle it may
+                // take in reach ahead is taken instead of the jump; none, and it jumps.
                 if let Some(i) = input.as_ref()
-                    && (i.vault || (i.jump && character.vaults_on_jump()))
+                    && (i.vault || i.jump)
                 {
                     // The press is spent on this tick, a vault or none: held on, it does
                     // nothing until it is true again.
@@ -5683,6 +5700,47 @@ impl Sim {
         self.kicks.retain(|_, kick| !kick.is_default());
     }
 
+    /// Every character's exertion after a run takes one tick ([`Sim::after_run`]): while it
+    /// moves on the ground faster than it walks, its share rises by what `fade_s` of its
+    /// `sway` block allows in a tick, at most to 1; otherwise it falls by the same step. A
+    /// share that is nothing is not kept, so the hash of a world returns to the one of a world
+    /// where nobody ran.
+    fn wind_down(&mut self) {
+        let steps: Vec<(EntityId, bool, f64)> = self
+            .bodies
+            .iter()
+            .filter(|(id, body)| {
+                body.velocity.iter().any(|v| *v != 0.0) || self.wind.contains_key(id)
+            })
+            .filter_map(|(id, body)| {
+                let character = self.world.entity(*id)?.character()?;
+                let sway = character.sway_mrad();
+                let [vx, _, vz] = body.velocity;
+                let speed = (vx * vx + vz * vz).sqrt();
+                let running = body.grounded
+                    && !body.swimming
+                    && body.vaulting.is_none()
+                    && body.seated.is_none()
+                    && speed > character.walk_speed_mps * 1.05;
+                Some((*id, running, sway.fade_s.max(1e-9)))
+            })
+            .collect();
+        for (id, running, fade_s) in steps {
+            let step = (DT / fade_s).clamp(0.0, 1.0);
+            let before = self.wind.get(&id).copied().unwrap_or(0.0);
+            let after = if running {
+                (before + step).min(1.0)
+            } else {
+                before - step
+            };
+            if after > 0.0 && before != after {
+                self.wind.insert(id, after);
+            } else if after <= 0.0 {
+                self.wind.remove(&id);
+            }
+        }
+    }
+
     fn breathe(&mut self) {
         let steps: Vec<(EntityId, bool)> = self
             .inputs
@@ -6308,6 +6366,7 @@ impl Sim {
             .retain(|id, on| !on.is_empty() && self.bodies.contains_key(id));
         self.breaths
             .retain(|id, b| !b.is_default() && self.bodies.contains_key(id));
+        self.wind.retain(|id, _| self.bodies.contains_key(id));
         self.settings.retain(|id, _| {
             world
                 .entity(*id)
@@ -7542,6 +7601,7 @@ impl Sim {
         self.hash_settings(&mut hasher);
         self.hash_breaths(&mut hasher);
         self.hash_kicks(&mut hasher);
+        self.hash_wind(&mut hasher);
         self.hash_rhythms(&mut hasher);
         self.hash_lamps(&mut hasher);
         self.hash_weapons(&mut hasher);
@@ -8098,6 +8158,21 @@ impl Sim {
                 }
                 None => hasher.write_u64(0),
             }
+        }
+    }
+
+    /// How much of the run's extra sway each character still carries, in id order, written
+    /// only while anybody does: a world where nobody runs hashes as it did
+    /// ([`Sim::after_run`]).
+    fn hash_wind(&self, hasher: &mut StateHasher) {
+        if self.wind.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_WIND);
+        hasher.write_u64(self.wind.len() as u64);
+        for (id, wind) in &self.wind {
+            hasher.write_u64(id.0);
+            hasher.write_f64(*wind);
         }
     }
 

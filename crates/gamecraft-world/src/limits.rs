@@ -984,6 +984,14 @@ pub const SWAY_PRONE_MRAD: f64 = 0.5;
 /// Largest sway a character's `sway` block may give, milliradians: the widest cone a launcher
 /// may disperse over.
 pub const SWAY_MAX_MRAD: f64 = DISPERSION_MAX_MRAD;
+/// What the sway is multiplied by at most after a run, and over how many seconds it builds up
+/// while the run lasts and wears off once it stops, when the `sway` block gives neither (an
+/// **estimate**: a sprint's heaving breath).
+pub const SWAY_AFTER_RUN: f64 = 2.5;
+pub const SWAY_FADE_S: f64 = 10.0;
+/// Largest `character.sway.after_run` and largest `character.sway.fade_s`, seconds.
+pub const SWAY_AFTER_RUN_MAX: f64 = 10.0;
+pub const SWAY_FADE_MAX_S: f64 = 600.0;
 /// How high a top a character vaults when its `vault` block gives none (`max_height_m`), and
 /// how far ahead it finds the obstacle (`reach_m`), metres: the engine's own numbers
 /// (`gamecraft_sim::vault`).
@@ -996,5 +1004,12 @@ pub const VAULT_HEIGHT_MAX_M: f64 = 3.0;
 /// Smallest and largest `character.vault.reach_m`, metres.
 pub const VAULT_REACH_MIN_M: f64 = 0.1;
 pub const VAULT_REACH_MAX_M: f64 = 5.0;
+/// How far beyond the far side of an obstacle a character looks for standing room to vault
+/// **over** it when its `vault` block gives none (`room_beyond_m`), metres: nearer than that,
+/// it climbs **onto** the top instead.
+pub const VAULT_ROOM_DEFAULT_M: f64 = 1.5;
+/// Smallest and largest `character.vault.room_beyond_m`, metres.
+pub const VAULT_ROOM_MIN_M: f64 = 0.1;
+pub const VAULT_ROOM_MAX_M: f64 = 20.0;
 /// Most rules by which a behaviour chooses its launcher's fire mode (`behaviour.select`).
 pub const SELECT_RULES_MAX: usize = 4;

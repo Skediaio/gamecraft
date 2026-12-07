@@ -1,7 +1,10 @@
 //! The `sway` block of a [`Character`](crate::Character): how far its sight line wanders.
 
 use crate::error::Ctx;
-use crate::limits::{SWAY_CROUCH_MRAD, SWAY_MAX_MRAD, SWAY_PRONE_MRAD, SWAY_STAND_MRAD};
+use crate::limits::{
+    SWAY_AFTER_RUN, SWAY_AFTER_RUN_MAX, SWAY_CROUCH_MRAD, SWAY_FADE_MAX_S, SWAY_FADE_S,
+    SWAY_MAX_MRAD, SWAY_PRONE_MRAD, SWAY_STAND_MRAD,
+};
 use crate::{Character, WorldError};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +18,14 @@ fn is_crouch(v: &f64) -> bool {
 
 fn is_prone(v: &f64) -> bool {
     v.to_bits() == SWAY_PRONE_MRAD.to_bits()
+}
+
+fn is_after_run(v: &f64) -> bool {
+    v.to_bits() == SWAY_AFTER_RUN.to_bits()
+}
+
+fn is_fade(v: &f64) -> bool {
+    v.to_bits() == SWAY_FADE_S.to_bits()
 }
 
 /// The `sway` block of a [`Character`](crate::Character): how far its sight line wanders
@@ -35,6 +46,15 @@ pub struct Sway {
     /// Prone, milliradians, 0 to [`SWAY_MAX_MRAD`]. Default [`SWAY_PRONE_MRAD`].
     #[serde(skip_serializing_if = "is_prone")]
     pub prone_mrad: f64,
+    /// What the sway comes to at most after a run, as a factor: it builds up to this while
+    /// the character runs and wears off over `fade_s` once it stops. 1 to
+    /// [`SWAY_AFTER_RUN_MAX`]. Default [`SWAY_AFTER_RUN`].
+    #[serde(skip_serializing_if = "is_after_run")]
+    pub after_run: f64,
+    /// Over how many seconds the run's share builds up and wears off, seconds, above 0 to
+    /// [`SWAY_FADE_MAX_S`]. Default [`SWAY_FADE_S`].
+    #[serde(skip_serializing_if = "is_fade")]
+    pub fade_s: f64,
 }
 
 impl Default for Sway {
@@ -44,6 +64,8 @@ impl Default for Sway {
             stand_mrad: SWAY_STAND_MRAD,
             crouch_mrad: SWAY_CROUCH_MRAD,
             prone_mrad: SWAY_PRONE_MRAD,
+            after_run: SWAY_AFTER_RUN,
+            fade_s: SWAY_FADE_S,
         }
     }
 }
@@ -57,6 +79,21 @@ impl Sway {
         ] {
             ctx.range(field, value, 0.0, SWAY_MAX_MRAD, " milliradians")?;
         }
+        ctx.range(
+            "character.sway.after_run",
+            self.after_run,
+            1.0,
+            SWAY_AFTER_RUN_MAX,
+            "",
+        )?;
+        ctx.positive("character.sway.fade_s", self.fade_s, " seconds")?;
+        ctx.range(
+            "character.sway.fade_s",
+            self.fade_s,
+            0.0,
+            SWAY_FADE_MAX_S,
+            " seconds",
+        )?;
         Ok(())
     }
 }
