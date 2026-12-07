@@ -2484,7 +2484,7 @@ impl Game {
             {
                 Ok(answer) => {
                     self.note_step(&answer);
-                    let now = answer["tick"].as_u64().unwrap_or(at);
+                    let now = answer.get("tick").and_then(Value::as_u64).unwrap_or(at);
                     if now > at {
                         ran = ran.saturating_add(u32::try_from(now - at).unwrap_or(u32::MAX));
                         at = now;
