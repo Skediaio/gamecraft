@@ -233,6 +233,18 @@ impl Content {
         }
     }
 
+    /// A mount the model of an entity of the cell carries into its merged mesh: its path, its
+    /// asset and its scale ([`Content::model`] covers the model itself). Written only for the
+    /// mounts the level merges, in the order of the cell's members, so a cell without them
+    /// keeps its hash; another mount is another content, though no file says it.
+    pub fn mounted(&mut self, path: &[String], asset: &str, scale: f64) {
+        for name in path {
+            self.hasher.write_str(name);
+        }
+        self.hasher.write_str(asset);
+        self.hasher.write_f64(scale);
+    }
+
     /// The hash.
     pub fn finish(self) -> u64 {
         self.hasher.finish()

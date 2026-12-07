@@ -37,8 +37,8 @@
 //! merged, as before.
 
 use super::{
-    CellMeshes, FailedModel, ModelPart, Placed, ResidentModel, asset_material, cell_meshes, merge,
-    placed,
+    CellMeshes, FailedModel, FarMount, IdMap, ModelPart, Placed, ResidentModel, asset_material,
+    cell_meshes, merge, placed,
 };
 use crate::hlod::{Cell, MAX_CELL_VERTICES, Merged};
 use gamecraft_math::StateHasher;
@@ -691,11 +691,12 @@ impl FarCache {
         members: &[EntityId],
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+        mounts: &IdMap<Vec<FarMount>>,
     ) -> CellMeshes {
         if self.files.is_none() {
-            return cell_meshes(members, world, resident);
+            return cell_meshes(members, world, resident, mounts);
         }
-        let (sources, _) = placed(members, world, resident);
+        let (sources, _) = placed(members, world, resident, mounts);
         self.meshes(cell, false, &sources, resident)
     }
 
@@ -829,7 +830,7 @@ mod tests {
 
     fn placed_of(w: &World) -> Vec<Placed> {
         let members: Vec<EntityId> = w.entities().map(|e| e.id).collect();
-        placed(&members, w, &BTreeMap::new()).0
+        placed(&members, w, &BTreeMap::new(), &IdMap::default()).0
     }
 
     fn parts(placed: &[Placed]) -> Vec<Part> {

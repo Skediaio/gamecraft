@@ -91,6 +91,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "animation", 341),
     gpu("gamecraft-render", "attachment_lod", 206),
     gpu("gamecraft-render", "attachments", 529),
+    gpu("gamecraft-render", "attachment_far", 40),
     gpu("gamecraft-render", "cables", 74),
     gpu("gamecraft-render", "cameras", 58),
     gpu("gamecraft-render", "clips", 84),
