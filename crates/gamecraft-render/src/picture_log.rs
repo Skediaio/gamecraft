@@ -285,6 +285,7 @@ mod tests {
         let _log = native::TestLog::unasked_for_test(&path);
         assert!(!path.exists(), "nothing is written before work is done");
         assert!(scope("picture", Some((320, 240))).timing());
+        // (That look was a piece of work too: the first of the eight lines.)
         scope("picture", Some((320, 240)));
         drop(scope("sync", None));
         drop(scope("frame", Some((1920, 1080))));
@@ -295,8 +296,9 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 7, "{text}");
+        assert_eq!(lines.len(), 8, "{text}");
         for (line, (kind, size)) in lines.iter().zip([
+            ("picture", "320x240"),
             ("picture", "320x240"),
             ("sync", "0x0"),
             ("frame", "1920x1080"),
