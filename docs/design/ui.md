@@ -250,7 +250,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `resume` | | Closes the menu (`ui.close`) |
 | `open` | `menu`, `screen?` | Opens that menu at that screen; it must be one the project has |
 | `back` | | Returns to the menu this one replaced, at its screen; closes it when there was none |
-| `command` | `command`, `params?` | Sends it as an agent would; a refusal is the menu's |
+| `command` | `command`, `params?`, `move?` | Sends it as an agent would; a refusal is the menu's. With `move: true` the host sends `sim.step {ticks: 1, move: true}` once the command went through (2026-12-07): the button's command is a move of a world played in turns (`turns.md`, *A move that is no player's control*), so the rules of the command run on that step (one may end the screen the button is on) and the tick comes with the click, under a menu that makes the game wait too |
 | `hud`, `language`, `text_size`, `palette`, `reduce_motion` | `profile`, `lang`, `ui_scale`, `palette`, `on` | Chooses it (`hud.set`, `ui.setting`) |
 | `rebind`, `cancel_rebind` | `action`, `key?` | Makes the menu wait for the key of `action`, or calls it off |
 | `volume` | `bus`, `volume` | `audio.player.set` |
@@ -355,7 +355,9 @@ Back.
 
 Built 2026-12-05: a window opens a game **on the start menu**, over the world shown from its
 starting view, and the simulation waits for **Play** (`resume`: the menu closes and the
-simulation starts). While nothing plays, Escape and the keys of the inventory screen and the
+simulation starts). A pack's own start menu (2026-12-07) closes by the condition it opens on
+once its Play's command changed the world (`var.set` for the phase): the game begins when the
+menu is gone and nothing plays. While nothing plays, Escape and the keys of the inventory screen and the
 map leave the start menu where it is (a game that does not play has no other screen), the
 title does not say the game stopped, and **F5 plays** too. Settings opens from it and comes
 back to it; Quit closes the window. `gamecraft --play` (and the page's `?play=`) starts at
@@ -412,7 +414,7 @@ inventory screen replace each other.
 | `ui.open {menu: "pause", screen?}`, or `{screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
 | `ui.state {}` | What it shows, the oracle: `{open, menu: "pause", screen: "pause", screens, title, columns, foot, foot_refusal, profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}`; `mixer` is `[{bus, label, volume}]` with the label in the language in use, `actions` the rows of the bindings list with their `label_key` |
-| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?}` | `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
+| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?}` | `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
 | `view.render {ui: "pause"}` | A picture with that menu over it, open or not (`ui` is any menu's id); the answer's `ui` says `{screen, drawn}` |
 
 ## Every operation is a command

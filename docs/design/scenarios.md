@@ -173,10 +173,16 @@ After the simulation advances and delivers its other events, it emits a single `
 when at least one tick script is due. A tick script is due at each positive multiple of its
 `period_ticks`. In a world played in turns (`turns.md`) a tick comes only for a move, so a
 `tick` script is the rules of a move; a rule that must answer something that is not a move (a
-menu's choice, a `var.set`) waits on that event instead, because no tick follows it. Scripts can also subscribe to the event patterns available to triggers.
+menu's choice, a `var.set`) waits on that event instead, because no tick follows it (unless a
+script asks for one: `request_turn()`, below). Scripts can also subscribe to the event patterns available to triggers.
 For each event the triggers run in document order, then the matching scripts run in id order.
 Call `emit(command, params)` to queue world commands, `message.show`, `anim.play`,
-`anim.stop`, `timer.start` or `timer.stop`. The script reads the world before its queued commands execute. After the script
+`anim.stop`, `timer.start` or `timer.stop`. In a world played in turns a script may also call
+`request_turn()` (2026-12-07, `turns.md`): when the script ran whole and its commands were
+applied, the next tick that has not begun is a move, so a build that needs another tick asks
+for it and no key is pressed; the script's entry under `fired` says `turn: true`. It is a
+statement, not a function of an expression. The script reads the world before its queued
+commands execute. After the script
 returns successfully, the session runs the queued commands in order as one transaction.
 The journal records the command or tick that caused the script to run, so replay derives
 the emitted commands in the same order.

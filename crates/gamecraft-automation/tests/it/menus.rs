@@ -138,6 +138,167 @@ fn a_command_button_sends_its_command_as_an_agent_would_and_a_refusal_is_the_men
     assert!(e.contains("`menu`"), "{e}");
 }
 
+/// A screen a condition opens (the won screen of a game played in turns), whose *Next level*
+/// button is a command and a move (`move: true` in its `act`).
+fn won_screen_with_a_move() -> gamecraft_project::menu::Catalog {
+    let text = json!({"gamecraft_menu": 1, "id": "won", "pause": true,
+        "opens": {"var": "phase", "op": "==", "value": 2},
+        "screens": [{"id": "main", "title": "Lit", "columns": [{"items": [
+            {"kind": "button", "id": "next", "text": "Next level",
+             "act": {"op": "command", "command": "var.set", "params": {"name": "next", "value": 1}, "move": true}},
+            {"kind": "button", "id": "plain", "text": "No move",
+             "act": {"op": "command", "command": "var.set", "params": {"name": "next", "value": 2}}}
+        ]}], "foot": {"refusal": true, "items": []}}]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "pack",
+        &[std::sync::Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "pack/menus/won.json").unwrap(),
+        )],
+    );
+    catalog
+}
+
+/// A `command` button whose `act` says `move: true` is the move of a world played in turns
+/// (`docs/design/turns.md`): once its command went through, the host sends `sim.step {ticks:
+/// 1, move: true}` as an agent would, so the rules of what the command changed run and the
+/// tick comes though no record was sent. A button without `move` sends its command alone, a
+/// refused one moves nothing, and `move` is checked as the command's parameters are.
+#[test]
+fn a_command_button_that_is_a_move_sends_the_step_of_a_move_after_its_command() {
+    let mut h = host();
+    h.session_mut().set_menus(won_screen_with_a_move());
+    // A rule of the button's command: `next` 1 leaves the won screen (`phase` 1) and asks
+    // for the turn that follows; the tick of the move is where its rule is seen.
+    ok(
+        &mut h,
+        "script.add",
+        json!({"id": "leave", "when": {"event": "var", "name": "next"},
+               "source": "if variable(\"next\") == 1 { emit(\"var.set\", #{name: \"phase\", value: 1}); }"}),
+    );
+    ok(&mut h, "view.set", json!({"turn_based": true}));
+    let started = ok(&mut h, "sim.start", json!({}));
+    assert_eq!(started["hash"], ok(&mut h, "sim.state", json!({}))["hash"]);
+    assert_eq!(
+        ok(&mut h, "sim.step", json!({"ticks": 1}))["tick"],
+        json!(0),
+        "no move, no tick"
+    );
+    ok(&mut h, "var.set", json!({"name": "phase", "value": 2}));
+    assert_eq!(h.session().open_menu(), Some(("won", "main")));
+    assert!(h.session().menu_pauses());
+    // The button's row says what a click sends.
+    let shown = state(&mut h);
+    assert_eq!(
+        shown["columns"][0][0]["act"],
+        json!({"op": "command", "command": "var.set", "params": {"name": "next", "value": 1}, "move": true})
+    );
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "var.set", "params": {"name": "next", "value": 1}, "move": true}),
+    );
+    let sent = answer["sent"].as_array().unwrap();
+    assert_eq!(sent.len(), 2, "{answer}");
+    assert_eq!(sent[0]["command"], json!("var.set"), "{answer}");
+    assert_eq!(sent[0]["ok"], json!(true));
+    assert_eq!(sent[1]["command"], json!("sim.step"), "{answer}");
+    assert_eq!(sent[1]["params"], json!({"ticks": 1, "move": true}));
+    assert_eq!(sent[1]["ok"], json!(true), "{answer}");
+    assert_eq!(sent[1]["result"]["tick"], json!(1), "{answer}");
+    // The rules of the command ran on that step: the screen's condition no longer holds, and
+    // the screen closed by itself.
+    assert_eq!(answer["open"], json!(false), "{answer}");
+    assert_eq!(h.session().open_menu(), None);
+    let now = ok(&mut h, "sim.state", json!({"hash": false}));
+    assert_eq!(now["tick"], json!(1), "the move's tick: {now}");
+    assert_eq!(now["move_pending"], json!(false));
+    assert_eq!(now["turns"], json!(1), "a turn, as a press's");
+    assert_eq!(
+        ok(&mut h, "sim.step", json!({"ticks": 1}))["tick"],
+        json!(1),
+        "nothing else moves"
+    );
+    // A button without `move` sends its command alone: the world changes, and the screen it
+    // closes stays until a step runs the rules.
+    ok(&mut h, "var.set", json!({"name": "phase", "value": 2}));
+    assert!(h.session().menu_open());
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "var.set", "params": {"name": "next", "value": 2}}),
+    );
+    assert_eq!(answer["sent"].as_array().unwrap().len(), 1, "{answer}");
+    assert!(h.session().menu_open(), "nothing ran the rule yet");
+    // A refused command is the menu's refusal and moves nothing.
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "hud.set", "params": {"profile": "nope"}, "move": true}),
+    );
+    let sent = answer["sent"].as_array().unwrap();
+    assert_eq!(sent.len(), 1, "{answer}");
+    assert_eq!(sent[0]["ok"], json!(false));
+    assert_eq!(answer["refusal"], sent[0]["error"]);
+    assert_eq!(
+        ok(&mut h, "sim.state", json!({"hash": false}))["tick"],
+        json!(1)
+    );
+    // `move` is true or false, and is named when it is not.
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "command", "command": "var.set", "move": "yes"}),
+    );
+    assert!(
+        e.contains("`move` must be boolean, got the string \"yes\""),
+        "{e}"
+    );
+    let refused = gamecraft_project::menu::Menu::parse(
+        &json!({"gamecraft_menu": 1, "id": "x", "screens": [{"id": "main", "title": "Go",
+            "columns": [{"items": [
+            {"kind": "button", "id": "b", "text": "Go",
+             "act": {"op": "command", "command": "view.set", "move": 1}}]}]}]})
+        .to_string(),
+        "pack/menus/x.json",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("pack/menus/x.json")
+            && refused.contains("items[0].act: `move` is 1; it is true or false"),
+        "a menu file's button with a `move` that is not true or false is refused, naming it: {refused}"
+    );
+    // In a world that steps by the clock the step is a tick, as any step.
+    let mut h = host();
+    h.session_mut().set_menus(won_screen_with_a_move());
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "var.set", json!({"name": "phase", "value": 2}));
+    assert!(h.session().menu_open());
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "var.set", "params": {"name": "next", "value": 1}, "move": true}),
+    );
+    let sent = answer["sent"].as_array().unwrap();
+    assert_eq!(sent[1]["command"], json!("sim.step"), "{answer}");
+    assert_eq!(sent[1]["result"]["tick"], json!(1), "{answer}");
+    // Without a simulation the step is refused as any step, and said: the menu's refusal.
+    let mut h = host();
+    h.session_mut().set_menus(won_screen_with_a_move());
+    ok(&mut h, "var.set", json!({"name": "phase", "value": 2}));
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "var.set", "params": {"name": "next", "value": 1}, "move": true}),
+    );
+    let sent = answer["sent"].as_array().unwrap();
+    assert_eq!(sent[1]["ok"], json!(false), "{answer}");
+    assert!(
+        sent[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("no simulation is running"),
+        "{answer}"
+    );
+}
+
 #[test]
 fn a_rebinding_through_the_menu_reaches_input_actions_and_the_rows_are_named_by_key() {
     let mut h = host();

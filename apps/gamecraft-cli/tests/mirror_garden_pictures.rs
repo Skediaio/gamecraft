@@ -99,6 +99,27 @@ fn bars() -> Vec<String> {
     names
 }
 
+/// What each bar shows now: a bar the rules keep hidden (light that is not on the board,
+/// the level before) must stay hidden once a picture with every bar hidden is taken.
+fn bars_shown(s: &mut Server) -> Vec<bool> {
+    bars()
+        .iter()
+        .map(|name| {
+            let entity = s.ok("entity.get", json!({"id": name}));
+            entity["components"]
+                .as_array()
+                .is_some_and(|cs| cs.iter().all(|c| c["visible"].as_bool().unwrap_or(true)))
+        })
+        .collect()
+}
+
+/// Gives the bars back what they showed (`bars_shown`).
+fn show_bars(s: &mut Server, shown: &[bool]) {
+    for (name, visible) in bars().iter().zip(shown) {
+        s.ok("entity.set", json!({"id": name, "visible": visible}));
+    }
+}
+
 /// Pixels of the board that differ between two pictures and carry a light colour in the
 /// first: what a lit crystal's gem covers (a gem without light is dark and is not counted).
 fn lit_pixels(a: &Picture, b: &Picture) -> usize {
@@ -294,12 +315,67 @@ fn the_stills_show_the_start_screen_a_level_in_play_and_the_win() {
     let bare = s.ok("view.render", still("bare.png", None));
     assert_eq!(bare["problems"], json!([]), "{bare}");
 
-    // The Next level button, then the first two presses of the second level: it is in play on
-    // level 2; a move taken back leaves one.
+    // The playthrough's keys are let go, as the window does after a tap: a key still held would
+    // turn a piece of the next level in the tick that lights it.
     s.ok(
-        "ui.act",
-        json!({"op": "command", "command": "var.set", "params": {"name": "next", "value": 1}}),
+        "sim.input",
+        json!({"entity": "Player", "actions": {"turn_cw": 0, "turn_ccw": 0, "select_next": 0}}),
     );
+    // The Next level button: its command and the step of its move (`move: true` in the pack's
+    // button), which the host sends; the won screen closes by its rule, and the rules ask for
+    // the ticks the build still needs, so steps alone (no key) light the board. A step gives a
+    // tick only for a pending move, so the steps past the build's last tick change nothing.
+    let next = s.ok("ui.state", json!({}))["foot"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "next")
+        .unwrap()["act"]
+        .clone();
+    assert_eq!(next["move"], json!(true), "{next}");
+    let tick = s.ok("sim.state", json!({"hash": false}))["tick"].clone();
+    let clicked = s.ok("ui.act", next);
+    assert_eq!(
+        clicked["sent"].as_array().unwrap().len(),
+        2,
+        "the command and the step of its move: {clicked}"
+    );
+    assert_eq!(
+        clicked["open"],
+        json!(false),
+        "the won screen is gone: {clicked}"
+    );
+    for _ in 0..12 {
+        s.ok("sim.step", json!({"ticks": 1}));
+    }
+    let state = s.ok("hud.state", json!({"profile": "mirror-garden"}));
+    assert_eq!(widget(&state, "var.level"), json!(2.0), "{state}");
+    assert_eq!(
+        widget(&state, "var.moves"),
+        json!(0.0),
+        "lit with no move made: {state}"
+    );
+    assert!(
+        s.ok("sim.state", json!({"hash": false}))["tick"]
+            .as_u64()
+            .unwrap()
+            > tick.as_u64().unwrap(),
+        "the button's move ticked"
+    );
+    let next_level = s.ok("view.render", still("next-level.png", None));
+    assert_eq!(next_level["problems"], json!([]), "{next_level}");
+    // The same board with every bar hidden: what the two differ in, in a light colour, is
+    // the light the rules drew before any key was pressed. What each bar showed is given
+    // back after: the level before stays hidden.
+    let shown = bars_shown(&mut s);
+    for name in bars() {
+        s.ok("entity.set", json!({"id": name, "visible": false}));
+    }
+    let next_unlit = s.ok("view.render", still("next-level-unlit.png", None));
+    assert_eq!(next_unlit["problems"], json!([]), "{next_unlit}");
+    show_bars(&mut s, &shown);
+    // Then the first two presses of the second level: it is in play on level 2; a move taken
+    // back leaves one.
     let second = &steps[level_end + 1..];
     assert!(second.len() >= two, "{}", second.len());
     for (command, params) in &second[..two] {
@@ -344,17 +420,21 @@ fn the_stills_show_the_start_screen_a_level_in_play_and_the_win() {
         pic("level2.png"),
     );
     let unlit = pic("unlit.png");
+    let (next_level, next_unlit) = (pic("next-level.png"), pic("next-level-unlit.png"));
     let whole = (0_u32, 0, 1280, 720);
-    let (light_play, light_solved, light_level2, lost, lit) = (
+    let (light_play, light_solved, light_level2, lost, lit, light_next, next_lost) = (
         coloured_pixels(&play),
         coloured_pixels(&solved),
         coloured_pixels(&level2),
         differing(&level2, &unlit, BOARD),
         lit_pixels(&solved, &bare),
+        coloured_pixels(&next_level),
+        differing(&next_level, &next_unlit, BOARD),
     );
     println!(
         "stills: light pixels in play {light_play}, solved {light_solved}, on level 2 \
-         {light_level2}, of which the lit crystals {lit}, lost with every bar hidden {lost}; \
+         {light_level2}, right after Next level {light_next}, of which the lit crystals {lit}, \
+         lost with every bar hidden {lost}, after Next level {next_lost}; \
          the start screen differs between languages in {} pixels",
         differing(&start, &start_nl, whole)
     );
@@ -372,6 +452,16 @@ fn the_stills_show_the_start_screen_a_level_in_play_and_the_win() {
     assert!(
         (1_000..20_000).contains(&light_level2),
         "not the lit bars alone on level 2: {light_level2}"
+    );
+    // Right after the button, with no key pressed, the new board is lit: its bars carry the
+    // light, as level 2's do two presses later.
+    assert!(
+        (1_000..20_000).contains(&light_next),
+        "the board after Next level is not lit: {light_next}"
+    );
+    assert!(
+        next_lost > 300,
+        "the bars of the board after Next level were not on the picture: {next_lost}"
     );
     assert!(
         differing(&start, &start_nl, whole) > 200,

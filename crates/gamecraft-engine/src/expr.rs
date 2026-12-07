@@ -1268,7 +1268,7 @@ fn scan_inner(source: &str, statements: bool) -> Result<Scanned, Fault> {
                         true,
                         _,
                     ) if statements => {}
-                    ("emit", true, _) if statements => {}
+                    ("emit" | "request_turn", true, _) if statements => {}
                     (_, true, _) => {
                         if !known_function(&word) {
                             return Err(Fault::at(unknown_function(&word), line, column));
