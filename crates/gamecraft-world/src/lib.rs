@@ -200,9 +200,9 @@ pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
     Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DEFAULT_CONCEALED_FIRE_RANGE_M,
     DEFAULT_WARY_S, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Incapacitation,
-    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts, Recoil,
-    Select, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons,
-    is_event_name,
+    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts,
+    Penetration, Recoil, Select, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle,
+    WeaponSlot, Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
@@ -323,7 +323,9 @@ pub use treatment::{
     Treatment, TreatmentKind,
 };
 pub use vault::Vault;
-pub use vehicle::{AntiRollBar, SEAT_ROLES, Seat, Vehicle, Wheel};
+pub use vehicle::{
+    AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Vehicle, VehicleZone, Wheel, ZoneBox,
+};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
