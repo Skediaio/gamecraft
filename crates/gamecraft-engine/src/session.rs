@@ -672,6 +672,17 @@ impl Session {
         }
     }
 
+    /// How deep the ground is sank at the point `x`, `z` of the ground plane, in a rut the
+    /// wheels of the run left in soft ground: 0 where none is. While the world plays the
+    /// simulation's deformation layer, sprung back to the tick; else the document's
+    /// (`design/vehicle-dynamics.md`, *Step 4*).
+    pub fn current_rut_depth(&self, x: f64, z: f64) -> f64 {
+        match &self.live {
+            Some(sim) => sim.rut_depth_at(x, z),
+            None => self.document.rut_depth_at(x, z),
+        }
+    }
+
     /// Grows with every change of the document (commands, undo, redo, `sim.stop` with
     /// `keep`, `replace_document`).
     pub fn revision(&self) -> u64 {

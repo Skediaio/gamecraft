@@ -127,8 +127,10 @@ fn ground_height_spec() -> CommandSpec {
         "The terrain's height, surface normal and slope at a point of the ground plane of the \
          current world, and whether the point is under water (a `water` component: the surface \
          there is \"water\" and `water_depth_m` how deep the ground is under it, else the \
-         surface is \"ground\" and both are null). Terrain only (shapes are not ground); null \
-         outside the terrain or without one.",
+         surface is \"ground\" and both are null). A rut the wheels of the run left in soft \
+         ground (`design/vehicle-dynamics.md`, *Step 4*) is taken off the height, and \
+         `rut_depth_m` says how deep: 0 where none is. Terrain only (shapes are not ground); \
+         null outside the terrain or without one.",
         vec![
             param("x", T::Number, "East-west coordinate.")
                 .required()
@@ -139,21 +141,23 @@ fn ground_height_spec() -> CommandSpec {
         ],
         "{x, z, height_m: number | null, normal: [x, y, z] | null, slope_deg: number | null, \
          surface: \"ground\" | \"water\" | null, water_level_m: number | null, water_depth_m: \
-         number | null}",
+         number | null, rut_depth_m: number | null}",
         json!({"x": 8, "z": -10}),
     )
     .query()
 }
 
-/// The ground at `x`, `z` of `field`, with the water of `areas` over it: the answer of
-/// `query.ground_height` for one point (nulls without ground).
+/// The ground at `x`, `z` of `field`, with the water of `areas` over it and a rut `rut_m`
+/// deep taken off it: the answer of `query.ground_height` for one point (nulls without
+/// ground).
 fn ground_point(
     field: Option<&gamecraft_world::HeightField>,
     areas: &[WaterArea],
     x: f64,
     z: f64,
+    rut_m: f64,
 ) -> Value {
-    let height = field.and_then(|f| f.height_at(x, z));
+    let height = field.and_then(|f| f.height_at(x, z)).map(|h| h - rut_m);
     let normal = field.and_then(|f| f.normal_at(x, z));
     let slope = normal.map(|[nx, ny, nz]| rad_to_deg((nx * nx + nz * nz).sqrt().patan2(ny)));
     // Under water when a water area covers the point and its surface is above the ground.
@@ -168,6 +172,7 @@ fn ground_point(
         "surface": height.map_or(Value::Null, |_| if wet.is_some() { json!("water") } else { json!("ground") }),
         "water_level_m": level,
         "water_depth_m": wet,
+        "rut_depth_m": height.map(|_| rut_m),
     })
 }
 
@@ -175,7 +180,8 @@ fn ground_height(session: &Session, p: Params<'_>) -> Result<Value, CommandError
     let x = p.f64("x")?.ok_or_else(|| bad("missing `x`"))?;
     let z = p.f64("z")?.ok_or_else(|| bad("missing `z`"))?;
     let areas = water_areas(session.current_world());
-    Ok(ground_point(session.current_heights(), &areas, x, z))
+    let rut = session.current_rut_depth(x, z);
+    Ok(ground_point(session.current_heights(), &areas, x, z, rut))
 }
 
 fn ground_spec() -> CommandSpec {
@@ -183,7 +189,8 @@ fn ground_spec() -> CommandSpec {
         "query.ground",
         "Ground at Points",
         "The terrain's height, surface normal and slope at many points of the ground plane \
-         of the current world, in one call, and for each whether it is under water: \
+         of the current world, in one call, and for each whether it is under water, a rut \
+         taken off the height as `query.ground_height` does: \
          query.ground_height for a list of points, for the generator of a large map (where a \
          pier ends, where a building must not stand). Terrain only (shapes are not ground); \
          null, point by point, outside the terrain or without one.",
@@ -201,7 +208,8 @@ fn ground_spec() -> CommandSpec {
         ],
         "{points: [{x, z, height_m: number | null, normal: [x, y, z] | null, slope_deg: \
          number | null, surface: \"ground\" | \"water\" | null, water_level_m: number | null, \
-         water_depth_m: number | null}, ...]}: one per point given, in order",
+         water_depth_m: number | null, rut_depth_m: number | null}, ...]}: one per point \
+         given, in order",
         json!({"points": [[8, -10], [12, -4], [500, 500]]}),
     )
     .query()
@@ -238,7 +246,13 @@ fn ground(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 .filter(|n| n.is_finite() && n.abs() <= MAX_POINT_COORDINATE_M)
                 .ok_or_else(|| wrong(&crate::spec::kind_of(item)))?;
         }
-        points.push(ground_point(field, &areas, xz[0], xz[1]));
+        points.push(ground_point(
+            field,
+            &areas,
+            xz[0],
+            xz[1],
+            session.current_rut_depth(xz[0], xz[1]),
+        ));
     }
     Ok(json!({ "points": points }))
 }

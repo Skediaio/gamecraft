@@ -81,6 +81,7 @@ mod scripts;
 mod seats;
 mod session;
 mod skirmish;
+mod soft_ground;
 mod sound;
 mod sound_emit;
 mod spatial_index;
