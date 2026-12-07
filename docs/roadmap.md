@@ -1446,16 +1446,23 @@ Bounding through cover in depth is done (2026-12-07, `design/ai.md`, *Teams*,
 threat (`CoverAsk::towards`), so the way to and the peek of a row ahead are looked for (by
 score alone the nearest covers took the budget, and a team could not bound through two rows);
 the next cover of a bound is chosen by what bounding needs (protection from at least half the
-threats known, a metre on at least, not where a team mate stands or is going: the most
-progress, then the shorter way), and for a team a cover is a point sheltered by the solid it
-rings (`BOUND_BEHIND_M`), so that neither the taking of cover nor a bound ends in the shade of
-a far row, in front of a wall or beside its end; a mover keeps the cover of its bound while it
+threats known, a metre on at least, not where a team mate stands or is going nor whose peek
+is: the most progress in steps of 2 m on the bearing to the threat, then the shorter way),
+the taking of cover by what taking it needs (the nearest cover of the team that no team mate
+stands on or is going to, kept while it protects), and for a team a cover is a point sheltered
+by the solid it rings (`BOUND_BEHIND_M`), so that neither the taking of cover nor a bound
+ends in the shade of a far row, in front of a wall or beside its end; a mover keeps the cover of its bound while it
 still protects; a mover with nothing to peek from goes on, a member on its
 way when its half's step ends finishes its bound instead of stopping in the open, a member
 that knows no enemy yet is not settled in the open, a mover without a cover ahead holds behind
 the one it has, and the solids of the query are taken nearest first (the cap left out the
-ones made last). Nobody of a team fires while a team mate is within 5° of its line to the
-target and nearer along it (`HOLD_FIRE_ANGLE_DEG`) or beside its bore (`HOLD_FIRE_BESIDE_M`), and `query.cover` says
+ones made last; asked for a bound, a solid counts nearer by half of how far it lies towards
+the place to make progress towards, since from behind the second row the rows beside and
+behind took the whole cap). Nobody of a team fires while a team mate is within 5° of its line
+to the target and nearer along it (`HOLD_FIRE_ANGLE_DEG`) or beside its bore
+(`HOLD_FIRE_BESIDE_M`), and a character whose behaviour decides its input fires only when the
+behaviour pulls the trigger in that tick (a shot asked for while it ran was fired by the
+raise, beside the team mate it was holding its fire for); `query.cover` says
 which solid protects a candidate (`protected_by`). Oracles: `gamecraft-sim/tests/it/teams.rs` (three rows
 of walls, every soldier down behind a cover of each band in turn, all behind the last row
 within 50 s, no friendly hit, the same hash for the same run; a friend crossing the line) and

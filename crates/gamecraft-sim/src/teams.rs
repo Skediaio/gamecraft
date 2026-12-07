@@ -56,6 +56,12 @@ pub const BOUND_MIN_PROTECTION: f64 = 0.5;
 /// How far the next cover of a bound lies at least from where a team mate stands or is
 /// going: a cover is for one (2026-12-07).
 pub const BOUND_FRIEND_M: f64 = 2.0;
+/// The step in which the progress of the next cover of a bound is counted, metres on towards
+/// the threat: of the covers that gain as much (one step), the one with the shorter way is
+/// taken, since the length of the way is the exposure of a bound. Without it a diagonal bound
+/// of 15 m beat one straight ahead of 10 m by three decimetres of progress, and a team closed
+/// in on the place an enemy was seen at (2026-12-07).
+pub const BOUND_BAND_M: f64 = 2.0;
 /// How far behind the centre of the solid that protects it the next cover of a bound lies at
 /// least, as the threat sees it (2026-12-07): a point beside the end of a wall is sheltered
 /// by it, but is no place of the row, and one on the enemy's side is sheltered only by the

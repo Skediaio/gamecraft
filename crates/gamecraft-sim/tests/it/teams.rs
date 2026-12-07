@@ -1061,6 +1061,7 @@ fn a_team_bounds_through_three_rows_of_cover_to_the_last_row() {
 /// past it.
 #[test]
 fn a_soldier_holds_its_fire_while_a_team_mate_crosses_its_line() {
+    use gamecraft_math::Portable;
     let mut w = range();
     let a = soldier(
         &mut w,
@@ -1103,8 +1104,10 @@ fn a_soldier_holds_its_fire_while_a_team_mate_crosses_its_line() {
         },
     )
     .unwrap();
+    // The half-width of the cone `along` metres from the bore: the tangent of the angle,
+    // through the engine's own portable tangent.
     let cone = |along: f64| {
-        (gamecraft_sim::teams::HOLD_FIRE_ANGLE_DEG * std::f64::consts::PI / 180.0).tan() * along
+        (gamecraft_sim::teams::HOLD_FIRE_ANGLE_DEG * std::f64::consts::PI / 180.0).ptan() * along
     };
     let (mut fired_before, mut held, mut fired_after) = (0, 0, 0);
     let mut widest_held = 0.0_f64;

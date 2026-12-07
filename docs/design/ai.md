@@ -169,7 +169,11 @@ named constants of `cover.rs`:
    box's sides and corners, eight points around a round solid), the solids nearest the
    character first and by id among equals (since 2026-12-07: before, by id alone, and where
    more than seven solids were near, the cap left out the ones made last, whoever stood
-   beside them); for the 16 nearest plants of a species the table knows whose crown covers a standing
+   beside them). Asked for a bound, a solid counts nearer by half of how far it lies on
+   towards the place to make progress towards (2026-12-07: from behind the second of three
+   rows, the eight walls of the two rows beside and behind it were all nearer than the row
+   ahead, took the whole cap, and the cover to bound to was never a candidate); for the 16
+   nearest plants of a species the table knows whose crown covers a standing
    chest, the plant's own place and the point behind it, away from the first threat, just
    clear of the leaves (`source: "plant"`; none with a `concealment_weight` of 0); and two
    rings of 12 points at half and at all of the search radius, which find the relief of the
@@ -195,9 +199,11 @@ named constants of `cover.rs`:
    threat scores 2; a bush that hides fully scores 1 at the default weight: hard cover
    first, and a bush only where there is none in reach.
 4. **The way there**, for the eight best, and, when a team's bound asks the query with the
-   place to make progress towards (`CoverAsk::towards`, *Teams*), for as many more that lie
-   most towards it among the covers a bound can go to (*Teams*: sheltered by the solid they
-   ring) (2026-12-07): clear at knee height
+   place to make progress towards (`CoverAsk::towards`, *Teams*), for as many more among the
+   covers a bound can go to (*Teams*: sheltered by the solid they ring) that gain the most
+   ground towards it, in steps of `BOUND_BAND_M` (2 m), of equal step the nearer, never the
+   better by score (2026-12-07: so a member's own wall, crowded in the score by the covers
+   next to it, is checked too): clear at knee height
    (0.5 m) against the solids, straight or round one or two corners of the solid in the way;
    the distance is then the length of that way, and a point it cannot reach scores 10 less.
    The best by score are the nearest: with cover in depth every point between the rows is
@@ -376,13 +382,18 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
 
 1. **Taking cover** (at most 15 s, the cover cycle's own limit): every member with
    `cover_search_m` goes to a cover, kept or changed as out of a team, but for a team a
-   cover is a place **behind a solid that shelters it**: the candidate rings that solid, the
-   solid is the one that protects it, and the point lies at least `BOUND_BEHIND_M` (0.5 m)
-   behind the solid's centre as the first threat sees it (2026-12-07). The best by score it
-   can reach among those; where none is in reach, the cycle's own choice among all. Where a
-   soldier stands in the shade of a far row is protected, and the cycle leaves it there (its
-   point scores best of all); for a team that is no cover, and it went to the nearest wall.
-   A holder without a cover takes one the same way. A member
+   cover is a place **behind a solid that shelters it**: the candidate rings that solid, and
+   the point lies at least `BOUND_BEHIND_M` (0.5 m) behind the solid's centre as the first
+   threat sees it (2026-12-07). Among those it can reach that protect from at least
+   `BOUND_MIN_PROTECTION`, it takes **the nearest that no team mate stands on or is going
+   to** (`BOUND_FRIEND_M`), of equal length of the way the better protecting and the better
+   by score; where a friend is on every one, the nearest all the same (2026-12-07: by score,
+   whose crowding is soft, a member that was told of the enemy last found the wall next to
+   it taken and walked ten metres along the row to an uncrowded point). Chosen, a cover is
+   kept while it protects as a bound needs; one that is not a cover of the team (where the
+   soldier stands in the shade of a far row, a bush) is left for one as soon as the team has
+   one in reach, and where none is, the cycle's own choice among all. A holder without a
+   cover takes one the same way. A member
    still reacting has not settled, nor has one that knows no enemy yet: the team is in
    contact, so it is told within `share_delay_s` and takes cover then (2026-12-07; before it
    counted as settled in the open, and the bounds began with it standing there). The bounds
@@ -397,10 +408,15 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
    sheltered by it, but is no place of the row), that the member can reach, that protect
    from at least half the threats it knows (`BOUND_MIN_PROTECTION`), that lie at least a
    metre on towards the first threat, and that no team mate stands on or is going to
-   (`BOUND_FRIEND_M`, 2 m): the one with the most
-   progress towards the threat, of equal progress the shorter way (the length of the way is
-   the exposure of a bound: nothing hides between two covers), of equal length the better
-   score. The query is asked with the threat as the place to make progress towards, so that
+   (`BOUND_FRIEND_M`, 2 m), nor whose peek is where a team mate stands or is going (within
+   `COVER_ARRIVE_M`: the peek is where its holder stands to fire; two covers 4 m apart have
+   peeks 1.5 m apart and are two covers). Progress is measured along the bearing to the
+   threat and counted in steps of `BOUND_BAND_M` (2 m): of the covers that gain as much,
+   **the one with the shorter way** (the length of the way is the exposure of a bound:
+   nothing hides between two covers), of equal length the better score (2026-12-07: as the
+   distance closed to the place the enemy was seen at, and to the decimetre, a diagonal
+   bound of 15 m beat one straight ahead of 10 m, and the members closed in on that place
+   and chose walls beside each other). The query is asked with the threat as the place to make progress towards, so that
    the way to and the peek of the covers that lie towards it are looked for (*The query*).
    At each it hides 2 s, then peeks as out of a team: steps out, spots, fires, ducks, and
    goes on when the peek is over, or at once when the cover has nothing to peek from (before,
@@ -426,7 +442,12 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
    point stand this close, and the first round took the friend's arm). It aims on and
    holds its trigger until the friend is past, from cover, from a peek or in the open, with
    the skill numbers or without: whoever has a team. A character without a team holds for
-   nobody.
+   nobody. Holding the trigger is decided every tick, and a shot the behaviour asked for
+   earlier is not kept for it: a character whose behaviour decides its input fires only when
+   the behaviour pulls the trigger in that tick and its weapon is up. Before 2026-12-07 a
+   soldier that asked to fire while it ran to its cover (weapon down) fired that shot in
+   the tick the weapon came up, beside the team mate it was then holding its fire for
+   (`held-weapon.md`: a player's asked shot is kept, and still is).
 
 A cover is a place no threat sees, neither its eyes nor its chest, so nobody fires from
 behind one without stepping out: in a team too, the fire comes from the peeks (2026-12-06;

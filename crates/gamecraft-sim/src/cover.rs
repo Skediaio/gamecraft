@@ -11,7 +11,9 @@
 //!    points [`COVER_CLEARANCE_M`] beyond its radius around every solid shape and solid model
 //!    near it (a box's four sides and four corners, eight points around a round solid), the
 //!    solids nearest it first and by id among equals (so the cap leaves out the farthest, not
-//!    the ones made last); for at most [`MAX_PLANT_CANDIDATES`] plants near it whose crown
+//!    the ones made last; asked for a bound, a solid counts nearer by half of how far it lies
+//!    on towards the place to make progress towards, so that the cap keeps the solids ahead
+//!    too); for at most [`MAX_PLANT_CANDIDATES`] plants near it whose crown
 //!    covers a standing character's chest (a bush, a hedge: not a tree whose leaves begin
 //!    above it, nor grass), in the plants' id order, the plant's own position (in it) and a
 //!    point clear of its crown on the side away from the first threat (behind it); and two
@@ -37,9 +39,10 @@
 //!    that what hides it fully is worth half a wall), and crowding the sum over the friends
 //!    of `1 - distance / FRIEND_SPACING_M` within [`FRIEND_SPACING_M`].
 //! 5. **The way there**, for the [`MAX_PATH_CHECKS`] best, and, when the ask names a place
-//!    `towards` (a team's bound, [`CoverAsk::towards`]), for as many more that lie most
-//!    towards it among those that protect from a threat (the best covers by score are the
-//!    nearest ones, and a row of cover ahead never was among them: a team could not bound
+//!    `towards` (a team's bound, [`CoverAsk::towards`]), for as many more among the covers
+//!    to bound to that gain the most ground towards it, in steps of
+//!    [`crate::teams::BOUND_BAND_M`], of equal step the nearer (the best covers by score are
+//!    the nearest ones, and a row of cover ahead never was among them: a team could not bound
 //!    through two rows, 2026-12-07): clear at knee height ([`KNEE_HEIGHT_M`], against solids
 //!    only), straight or round one or two corners of the solid in the way; the distance is
 //!    then the length of that way, and a point it cannot reach scores [`UNREACHABLE_PENALTY`]
@@ -165,8 +168,9 @@ pub struct CoverAsk<'a> {
     pub concealment_weight: f64,
     /// A place to make progress towards, the next cover of a team's bound looked for (a
     /// threat's last known place): besides the best candidates by score, the way to and the
-    /// peek of the [`MAX_PATH_CHECKS`] that lie most towards it among those that protect are
-    /// looked for. `None` for the cycle of a character on its own and for `query.cover`.
+    /// peek of the [`MAX_PATH_CHECKS`] that gain the most ground towards it among the covers
+    /// to bound to are looked for, and the solids ahead count nearer when the candidates are
+    /// capped. `None` for the cycle of a character on its own and for `query.cover`.
     pub towards: Option<[f64; 3]>,
 }
 
@@ -201,6 +205,16 @@ pub struct CoverPoint {
     pub protected_by: Option<EntityId>,
     /// The solid the point was made around (`source: Solid`); `None` for every other source.
     pub around: Option<EntityId>,
+}
+
+/// The unit bearing on the ground from `from` to `to`; `None` for a `to` that is not finite
+/// or lies where `from` stands. Progress towards a place is measured along it, not as the
+/// distance closed to that place: the distance closed favours every step in on it, and the
+/// members of a team converged on the place an enemy was seen at (2026-12-07).
+pub(crate) fn bearing(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 2]> {
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let d = (dx * dx + dz * dz).sqrt();
+    (d.is_finite() && d > 0.0).then_some([dx / d, dz / d])
 }
 
 /// How far behind its solid a candidate lies as `threat` sees it: metres along the threat's
@@ -354,39 +368,50 @@ impl Picker<'_> {
         points
     }
 
-    /// Whether a candidate is a cover to bound to: it rings a solid, that solid protects
-    /// it ([`CoverPoint::protected_by`]), and it lies at least [`crate::teams::BOUND_BEHIND_M`]
-    /// behind the solid's centre as `threat` sees it. A point on the enemy's side of a wall is
-    /// protected too where a further row shades it, and by progress it comes first: a bound
-    /// there is a bound past the row, into the open.
+    /// Whether a candidate is a cover to bound to: it rings a solid and lies at least
+    /// [`crate::teams::BOUND_BEHIND_M`] behind the solid's centre as `threat` sees it (that it
+    /// is protected is asked in the score, and by the member that chooses). A point on the
+    /// enemy's side of a wall is protected too where a further row shades it, and by progress
+    /// it comes first: a bound there is a bound past the row, into the open.
     fn a_bound_cover(&self, c: &CoverPoint, threat: [f64; 3]) -> bool {
         c.around.is_some()
-            && c.protected_by == c.around
             && shelter_m(self.solids, c, threat).is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
     }
 
     /// The candidates whose way is checked (and whose peek is looked for when they can be
     /// reached): the [`MAX_PATH_CHECKS`] best by score, and, when the ask names a `towards`
-    /// (the next cover of a team's bound), as many more that lie most towards it among the
-    /// covers to bound to ([`Picker::a_bound_cover`]; equals: the better score, then the
-    /// order they were made in). The best by score are the nearest: with cover in depth, the
-    /// row ahead was never among them, and its way was never checked (2026-12-07).
+    /// (the next cover of a team's bound), as many more among the covers to bound to
+    /// ([`Picker::a_bound_cover`]) that gain the most ground towards it: by step of
+    /// [`crate::teams::BOUND_BAND_M`] of progress, of equal step the nearer, then the order
+    /// they were made in. The best by score are the nearest: with cover in depth, the row
+    /// ahead was never among them, and its way was never checked (2026-12-07).
     fn checked(&self, points: &[CoverPoint]) -> Vec<usize> {
         let mut checked: Vec<usize> = (0..points.len().min(MAX_PATH_CHECKS)).collect();
         let Some(towards) = self.ask.towards.filter(|p| p.iter().all(|v| v.is_finite())) else {
             return checked;
         };
-        let d_here = horizontal(self.ask.feet, towards);
-        let progress = |c: &CoverPoint| d_here - horizontal(c.point, towards);
+        let Some(bearing) = bearing(self.ask.feet, towards) else {
+            return checked;
+        };
+        let progress = |c: &CoverPoint| {
+            (c.point[0] - self.ask.feet[0]) * bearing[0]
+                + (c.point[2] - self.ask.feet[2]) * bearing[1]
+        };
+        // Progress in steps of [`crate::teams::BOUND_BAND_M`]: covers that gain as much count
+        // as equals, and the nearest is checked first, as the member chooses (a bound takes
+        // the shorter way, the taking of cover the nearest). Not by score: a member's own wall
+        // points, crowded by the covers next to them, lost the forward set to the far ones
+        // (2026-12-07).
+        let band = |p: f64| (p / crate::teams::BOUND_BAND_M).floor();
         let mut forward: Vec<(f64, f64, usize)> = points
             .iter()
             .enumerate()
             .filter(|(_, c)| self.a_bound_cover(c, towards))
-            .map(|(i, c)| (progress(c), score_key(c), i))
+            .map(|(i, c)| (band(progress(c)), c.distance_m, i))
             .collect();
         forward.sort_by(|a, b| {
             b.0.total_cmp(&a.0)
-                .then(b.1.total_cmp(&a.1))
+                .then(a.1.total_cmp(&b.1))
                 .then(a.2.cmp(&b.2))
         });
         for (_, _, i) in forward.into_iter().take(MAX_PATH_CHECKS) {
@@ -412,13 +437,22 @@ impl Picker<'_> {
         // The solids nearest the character first (equals: the lower id). Where more solids
         // are near than the cap has points for, it is the farthest that go without, not the
         // ones made last (2026-12-07: the last row of a team's three rows of walls was made
-        // last, and was never a candidate).
+        // last, and was never a candidate). Asked for a bound ([`CoverAsk::towards`]), a solid
+        // counts nearer by half of how far it lies on towards the place to make progress
+        // towards: from behind the second of three rows every wall of the two rows behind and
+        // beside was nearer than the row ahead, took the whole cap, and the query never saw
+        // the cover to bound to (2026-12-07).
+        let bearing = self.ask.towards.and_then(|t| bearing(self.ask.feet, t));
         let mut near: Vec<(f64, EntityId, &crate::solid::Solid)> = self
             .solids
             .with_owners()
             .filter_map(|(id, s)| {
                 let [cx, cz] = s.centre();
                 let d = horizontal(self.ask.feet, [cx, self.ask.feet[1], cz]);
+                let d = match bearing {
+                    Some([ux, uz]) if d.is_finite() => d - ((cx - fx) * ux + (cz - fz) * uz) / 2.0,
+                    _ => d,
+                };
                 d.is_finite().then_some((d, id, s))
             })
             .collect();

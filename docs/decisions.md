@@ -7364,16 +7364,45 @@ form. Not named here: the game that asked.
   wall is protected where the row beyond shades it, and by progress it comes first; one
   beside the end of a wall is sheltered by it but is no place of the row; and the ground a
   team stands on in the open is protected too by the far rows. So for a team in contact a
-  cover is a point that rings a solid, is protected by that solid (`protected_by`, the
-  entity that blocks the lines of the most threats it is hidden from), and lies at least
-  `BOUND_BEHIND_M` (0.5 m) behind the solid's centre as the first threat sees it. The taking
-  of cover goes to the best by score among those it can reach (the cycle's rule, kept or
-  changed, among them; where none is in reach, the cycle's own choice among all; before, a
-  soldier that stood in a shade was left there, its own point scoring best of all). The next
-  cover of a bound is chosen among them: reachable, protecting from at least half the threats
-  known (`BOUND_MIN_PROTECTION`), a metre on at least, not where a team mate stands or is
-  going (`BOUND_FRIEND_M`, 2 m); then the most progress, of equal progress the shorter way
-  (the length of the way is the exposure of a bound), of equal length the better score.
+  cover is a point that rings a solid and lies at least `BOUND_BEHIND_M` (0.5 m) behind the
+  solid's centre as the first threat sees it (that the solid it rings is the one that
+  protects it was asked at first too, and dropped: from 60 m off at an angle only the middle
+  of the back of each wall was, and four soldiers had three covers); which solid protects a
+  point the query tells apart (`protected_by`, the entity that blocks the lines of the most
+  threats it is hidden from). The next cover of a bound is chosen among them: reachable,
+  protecting from at least half the threats known (`BOUND_MIN_PROTECTION`), a metre on at
+  least, not where a team mate stands or is going (`BOUND_FRIEND_M`, 2 m), nor whose peek
+  is; then the most progress, of equal progress the shorter way (the length of the way is
+  the exposure of a bound), of equal length the better score.
+- **The taking of cover goes to the nearest, not to the best score** (2026-12-07). The
+  first run let the members choose by score among the covers of the team, as the cycle
+  does. The soldier on the flank sees no enemy through the far rows and is told last; when
+  it chose, the soldier next to it had taken the middle of *its* wall, the points of that
+  wall scored lowest of all (crowding counts friends' covers within 3 m), and by score it
+  walked ten metres along the row to an uncrowded point behind another's wall, while the
+  corner of its own stood free. A member now takes the nearest cover of the team that no
+  team mate stands on or is going to, of equal length of the way the better protecting, the
+  better by score; and keeps it while it protects.
+- **The cap starved the row ahead** (2026-12-07). With the forward set the query checked
+  the row ahead, from the first row. From behind the second row it did not: the eight walls
+  of the two rows beside and behind were all nearer than the four of the row ahead, and
+  their 64 points were the whole list of candidates. Asked for a bound, a solid now counts
+  nearer by half of how far it lies on towards the place to make progress towards.
+- **"The most progress", to the decimetre** (2026-12-07). Progress was the distance closed
+  to the place the enemy was seen at, later its projection on the bearing to it: a diagonal
+  bound of 15 m towards the enemy's line beat one straight ahead of 10 m by three
+  decimetres, and the members closed in on that place and chose walls beside each other.
+  Progress is now counted in steps of `BOUND_BAND_M` (2 m): of the covers that gain as
+  much, the one with the shorter way; the same step orders the forward set, and within a
+  step the nearest first, not the better score: by score, a member's own wall points,
+  crowded by the covers next to them, lost the forward set to points ten metres off (seen
+  in a still of a member that was told of the enemy last: it ran along the row).
+- **The peek is part of a cover** (2026-12-07). Two soldiers chose two points behind one
+  row, 2.1 m apart: free by the rule. The first one's peek was the second one's cover
+  itself, and when the first stepped out to fire they stood 0.36 m apart. A cover is free
+  only when its peek is not where a team mate stands or is going, within arrival distance
+  (`COVER_ARRIVE_M`; not the 2 m of the cover itself: two covers 4 m apart have peeks
+  1.5 m apart, and are two covers).
 - **A bound, once begun, is kept.** (1) A mover on its way asked the cycle every 30 ticks,
   as out of a team, and the cycle's best was the nearest protected point: the ground it had
   just left, in the shade of the row ahead. It walked 2.5 m, arrived there, went on, and was
@@ -7405,7 +7434,12 @@ form. Not named here: the game that asked.
   graph is not touched: the trigger is held where every aim is written). The team test of
   2026-12-06 gave both sides a health nothing brought down because a holder fired through a
   bounding friend; the soldiers have their 100 again and the test stops on any round of a
-  friend hitting home.
+  friend hitting home. With the trigger held, a round still went home on a friend 0.58 m
+  from the bore: the shot had been asked for while the soldier ran to its cover with its
+  weapon down, and the raise fired it (`held-weapon.md`) in the tick the weapon came up,
+  beside the team mate, whatever the behaviour decided that tick. A character whose
+  behaviour decides its input now fires only when the behaviour pulls the trigger in that
+  tick and the weapon is up; a player's asked shot is kept as before.
 - **A candidate says which shape protects it** (`query.cover`'s `protected_by`, asked by the
   game): the entity of the solid that blocks the lines of the most threats the point is
   hidden from; null for the relief of the terrain or without protection.

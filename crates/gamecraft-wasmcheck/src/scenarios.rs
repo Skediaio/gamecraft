@@ -5766,7 +5766,9 @@ pub fn ai_bound_depth(hashes: &mut Hashes) -> Result<(), String> {
             }
         }
         checkpoint(&play, hashes)?;
-        for (i, &id) in red.iter().enumerate() {
+        for ((&id, soldier_rows), last_row) in
+            red.iter().zip(rows.iter_mut()).zip(last_row_at.iter_mut())
+        {
             let v = run(&mut play, "ai.inspect", &json!({"entity": id}))?;
             let down_behind = v
                 .get("cover")
@@ -5778,11 +5780,11 @@ pub fn ai_bound_depth(hashes: &mut Hashes) -> Result<(), String> {
                 })
                 .map(|c| row_behind(c.get("point")))
                 .unwrap_or('-');
-            if down_behind != '-' && rows[i].last() != Some(&down_behind) {
-                rows[i].push(down_behind);
+            if down_behind != '-' && soldier_rows.last() != Some(&down_behind) {
+                soldier_rows.push(down_behind);
             }
-            if down_behind == 'c' && last_row_at[i].is_none() {
-                last_row_at[i] = Some(tick);
+            if down_behind == 'c' && last_row.is_none() {
+                *last_row = Some(tick);
             }
         }
     }
@@ -5800,7 +5802,11 @@ pub fn ai_bound_depth(hashes: &mut Hashes) -> Result<(), String> {
         .and_then(|team| team.get("members"))
         .and_then(Value::as_array)
         .ok_or_else(|| format!("no members in {t}"))?;
-    for (i, &id) in red.iter().enumerate() {
+    for (i, (&id, (soldier_rows, last_row_at))) in red
+        .iter()
+        .zip(rows.iter().zip(last_row_at.iter()))
+        .enumerate()
+    {
         let down = members
             .iter()
             .find(|m| m.get("id").and_then(Value::as_u64) == Some(id))
@@ -5810,7 +5816,7 @@ pub fn ai_bound_depth(hashes: &mut Hashes) -> Result<(), String> {
         if down {
             return Err(format!("tick {END_TICK}: red {i} went down"));
         }
-        let gone: String = rows[i].iter().collect();
+        let gone: String = soldier_rows.iter().collect();
         hashes.push((format!("red {i} down behind the rows"), hash_text(&gone)));
         if gone != "abc" {
             return Err(format!(
@@ -5818,13 +5824,16 @@ pub fn ai_bound_depth(hashes: &mut Hashes) -> Result<(), String> {
                  cover from the first to the last"
             ));
         }
-        let at = last_row_at[i].ok_or_else(|| format!("red {i} never was behind the last row"))?;
+        let at = last_row_at.ok_or_else(|| format!("red {i} never was behind the last row"))?;
         hashes.push((
             format!("red {i} behind the last row at tick"),
             hash_text(&at.to_string()),
         ));
     }
-    hashes.push(("no round of a friend hit home", hash_text("true")));
+    hashes.push((
+        "no round of a friend hit home".to_owned(),
+        hash_text("true"),
+    ));
     Ok(())
 }
 

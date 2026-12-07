@@ -4209,8 +4209,15 @@ impl Sim {
                     .kits
                     .get(&id)
                     .is_some_and(|kit| kit.trigger_held_through);
-            let held =
-                gate.fires || (gate.up && !through && input.as_ref().is_some_and(|i| i.fire));
+            // A shot asked for while the weapon was down fires in the tick the weapon is up,
+            // whether the trigger was a click or is held ([`lower`] docs), for a player. A
+            // character whose behaviour decides its input (not taken over) holds or pulls its
+            // trigger by that decision of the tick: the asked shot fires only if it pulls then
+            // (2026-12-07: a soldier that held its fire for a team mate beside it still fired
+            // the shot it had asked for while it ran to its cover).
+            let decides = self.brains.contains_key(&id) && !self.taken_over.contains(&id);
+            let held = (gate.fires && !decides)
+                || (gate.up && !through && input.as_ref().is_some_and(|i| i.fire));
             // A launcher with fire modes has a trigger: what its mode makes of the press and
             // the hold. It is kept (and hashed) from the first tick `fire` is held.
             let mut trigger: Option<(Settings, weapon::Pull, bool)> = None;

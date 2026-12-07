@@ -1273,14 +1273,27 @@ impl Mind<'_> {
             >= teams::BOUND_MIN_PROTECTION
     }
 
-    /// A cover to bound to, or to take as a team in contact: the candidate rings a solid, that
-    /// solid protects it, and it lies at least [`teams::BOUND_BEHIND_M`] behind the solid's
-    /// centre as the first threat sees it ([`cover::shelter_m`]). A point on the enemy's side
-    /// of a wall is protected too where a further row shades it, and by progress it comes
-    /// first: a bound there is a bound past the row into the open (2026-12-07).
+    /// Whether a cover of the team ([`Mind::a_team_cover`]) that protects from as many
+    /// threats as a bound needs is in the member's reach, for one that stands or goes for
+    /// a cover that is not one.
+    fn has_team_cover(&self, threats: &[Threat], mine: Option<InCover>) -> bool {
+        let first = threats.first().map(|t| t.point);
+        self.cover_candidates(threats, mine, first).iter().any(|c| {
+            c.reachable == Some(true)
+                && c.protection >= teams::BOUND_MIN_PROTECTION
+                && self.a_team_cover(c, first)
+        })
+    }
+
+    /// A cover to take as a team in contact, or to bound to: the candidate rings a solid and
+    /// lies at least [`teams::BOUND_BEHIND_M`] behind the solid's centre as the first threat
+    /// sees it ([`cover::shelter_m`]); that it is protected, by that solid or by a row beyond,
+    /// is asked separately. A point on the enemy's side of a wall is protected too where a
+    /// further row shades it, and by progress it comes first: a bound there is a bound past the
+    /// row into the open; one beside the end of a wall is sheltered by it, but is no place of
+    /// the row (2026-12-07).
     fn a_team_cover(&self, c: &cover::CoverPoint, threat: Option<[f64; 3]>) -> bool {
         c.around.is_some()
-            && c.protected_by == c.around
             && threat.is_some_and(|t| {
                 cover::shelter_m(self.solids, c, t).is_some_and(|s| s >= teams::BOUND_BEHIND_M)
             })
@@ -1288,10 +1301,14 @@ impl Mind<'_> {
 
     /// Asks for cover for a member of a team in contact, for its part ([`crate::teams`]).
     /// Not `towards`, while the team takes cover or for a holder without a cover: behind a
-    /// solid that shelters it from the threats ([`Mind::a_team_cover`]), the best by score it
-    /// can reach, kept or changed as [`ai::keep_or_switch`] says among those; a cover that is
-    /// not one (where it stands in the shade of a far row, a bush) is left for one; where no
-    /// such cover is in reach, the cycle's own choice among all. `towards`: the next cover of
+    /// solid, on its far side ([`Mind::a_team_cover`]) and protecting from at least
+    /// [`teams::BOUND_MIN_PROTECTION`] of the threats, ranked by what taking cover needs
+    /// (2026-12-07): the nearest that no team mate stands on or is going to
+    /// ([`teams::BOUND_FRIEND_M`]), of equal length of the way the better protecting and the
+    /// better by score; where a friend is on every one, the nearest all the same. Chosen, it
+    /// is kept while it protects ([`Mind::keeps_bound`]); a cover that is not one (where it
+    /// stands in the shade of a far row, a bush) is left for one as soon as the team has one
+    /// in reach; where none is, the cycle's own choice among all. `towards`: the next cover of
     /// a **bound**, ranked by what bounding needs (2026-12-07): among the covers to bound to
     /// that the member can reach, that protect from at least [`teams::BOUND_MIN_PROTECTION`]
     /// of the threats and lie at least [`ARRIVE_M`] on towards the first threat, and that no
@@ -1302,16 +1319,17 @@ impl Mind<'_> {
     /// threats (nothing to bound to), else it takes the best protecting cover it can reach
     /// that is not where it stands (one to bound to first); without one, what it has. The
     /// query is asked with the threat as the place to make progress towards, so that the way
-    /// to and the peek of the covers that lie towards it are looked for too
+    /// to and the peek of the covers that gain ground towards it are looked for too
     /// ([`CoverAsk::towards`]): ranked by score alone, the nearest covers took the whole
-    /// budget and a row of cover ahead was never checked, so a team could not bound through
-    /// two rows. A member fires from a peek of its cover, as out of a team
+    /// budget, a row of cover ahead was never checked (a team could not bound through two
+    /// rows), and the points behind a member's own wall, crowded in the score, went unchecked
+    /// too. A member fires from a peek of its cover, as out of a team
     /// ([`Mind::take_cover`]): a cover is a place no threat sees, so none can be fired from
     /// without stepping out (until 2026-12-06 only the chest had to be hidden, and a member
     /// behind a low wall was "in cover" with its eyes over the top).
     fn choose_team_cover(&self, ai: &mut Ai, threats: &[Threat], towards: bool) {
         let first = threats.first().map(|t| t.point);
-        let found = self.cover_candidates(threats, ai.cover, if towards { first } else { None });
+        let found = self.cover_candidates(threats, ai.cover, first);
         let moving_to = |at: cover::CoverPoint| InCover {
             at,
             via_passed: 0,
@@ -1322,36 +1340,78 @@ impl Mind<'_> {
         let a_team_cover = |c: &cover::CoverPoint| self.a_team_cover(c, first);
         let weight = self.behaviour.concealment_weight;
         if !towards {
-            // `found` is best first: the first of the covers to bound to is the best.
-            let best = found.iter().find(|c| {
-                c.reachable == Some(true)
-                    && c.protection >= teams::BOUND_MIN_PROTECTION
-                    && a_team_cover(c)
-            });
+            // Ranked by what taking cover needs (2026-12-07): the nearest cover of the team
+            // it can reach that no team mate stands on or is going to; where a friend is on
+            // every one, the nearest all the same. By score, whose crowding is soft, a member
+            // whose own wall had just been taken walked along the row to an uncrowded point
+            // ten metres off while the corner of its own wall stood free.
+            let friends = self.friends(ai.cover);
+            let free = |c: &cover::CoverPoint| {
+                friends
+                    .iter()
+                    .all(|f| horizontal(c.point, [f[0], c.point[1], f[1]]) > teams::BOUND_FRIEND_M)
+            };
+            // (a friend is on it, length of the way, protection, score)
+            let mut best: Option<(bool, f64, f64, f64, cover::CoverPoint)> = None;
+            for c in found
+                .iter()
+                .filter(|c| {
+                    c.reachable == Some(true) && c.protection >= teams::BOUND_MIN_PROTECTION
+                })
+                .filter(|c| a_team_cover(c))
+            {
+                let key = (!free(c), c.distance_m, -c.protection, -c.score);
+                if best.as_ref().is_none_or(|b| key < (b.0, b.1, b.2, b.3)) {
+                    best = Some((key.0, key.1, key.2, key.3, *c));
+                }
+            }
+            let best = best.map(|(_, _, _, _, c)| c);
             let kept = ai.cover;
             let at_one = kept.is_some_and(|c| a_team_cover(&c.at));
             ai.cover = match (best, kept) {
-                (Some(c), None) => Some(moving_to(*c)),
-                (Some(c), Some(_)) if !at_one => Some(moving_to(*c)),
+                (Some(c), None) => Some(moving_to(c)),
+                (Some(c), Some(_)) if !at_one => Some(moving_to(c)),
                 (_, _) => ai::keep_or_switch(kept, &found, weight),
             };
             return;
         }
         let here = self.me.position;
         let at_here = |c: &cover::CoverPoint| horizontal(here, c.point) <= ai::COVER_ARRIVE_M;
-        let threat = first.unwrap_or(here);
-        let to_threat = |p: [f64; 3]| horizontal(p, threat);
-        let d_here = to_threat(here);
-        // Not where a friend stands or is going: a cover is for one.
+        // Progress is measured along the bearing from here to the first threat, not as the
+        // distance closed to the place it is seen at (2026-12-07): that favoured every step in
+        // on the place, the members converged on it and two chose walls beside each other. On
+        // the bearing, to the decimetre, a diagonal bound of 15 m still beat one straight
+        // ahead of 10 m: so it is counted in steps ([`teams::BOUND_BAND_M`]) below, and of the
+        // covers that gain as much the shorter way wins. With the threat where it stands
+        // there is no bearing, and nothing is progress.
+        let bearing = first
+            .and_then(|t| cover::bearing(here, t))
+            .unwrap_or([0.0, 0.0]);
+        let progress_of =
+            |p: [f64; 3]| (p[0] - here[0]) * bearing[0] + (p[2] - here[2]) * bearing[1];
+        // Not where a friend stands or is going: a cover is for one. Nor one whose peek is
+        // where a friend stands or is going ([`ai::COVER_ARRIVE_M`]: the peek is where its
+        // holder stands to fire, and two on one spot stand in each other's way; two covers
+        // four metres apart have peeks a metre and a half apart, and are two covers)
+        // (2026-12-07).
         let friends = self.friends(ai.cover);
-        let free = |c: &cover::CoverPoint| {
+        let clear_of_friends = |p: [f64; 3], within: f64| {
             friends
                 .iter()
-                .all(|f| horizontal(c.point, [f[0], c.point[1], f[1]]) > teams::BOUND_FRIEND_M)
+                .all(|f| horizontal(p, [f[0], p[1], f[1]]) > within)
+        };
+        let free = |c: &cover::CoverPoint| {
+            clear_of_friends(c.point, teams::BOUND_FRIEND_M)
+                && c.peek
+                    .is_none_or(|p| clear_of_friends(p, ai::COVER_ARRIVE_M))
         };
         let reachable =
             |c: &cover::CoverPoint| c.reachable == Some(true) && c.protection > 0.0 && !at_here(c);
-        // (progress, way, score, candidate)
+        // (step of progress, way, score, candidate): the most progress in steps of
+        // [`teams::BOUND_BAND_M`], of equal step the shorter way, of equal length the better
+        // score. To the decimetre, "the most progress" took a diagonal bound of 15 m over one
+        // straight ahead of 10 m (2026-12-07).
+        let band = |p: f64| (p / teams::BOUND_BAND_M).floor();
         let mut best: Option<(f64, f64, f64, cover::CoverPoint)> = None;
         for c in found
             .iter()
@@ -1359,22 +1419,20 @@ impl Mind<'_> {
             .filter(|c| a_team_cover(c))
             .filter(|c| free(c))
         {
-            let progress = d_here - to_threat(c.point);
+            let progress = progress_of(c.point);
             if progress.is_nan() || progress < ARRIVE_M {
                 continue;
             }
-            let better = best.as_ref().is_none_or(|(p, way, score, _)| {
-                progress > *p
-                    || (progress == *p
+            let step = band(progress);
+            let better = best.as_ref().is_none_or(|(s, way, score, _)| {
+                step > *s
+                    || (step == *s
                         && (c.distance_m < *way || (c.distance_m == *way && c.score > *score)))
             });
             if better {
-                best = Some((progress, c.distance_m, c.score, *c));
+                best = Some((step, c.distance_m, c.score, *c));
             }
         }
-        // No cover lies on towards the threat that it can reach: where it stands protects
-        // from as many threats as a bound needs, it holds (nothing to bound to), and peeks
-        // from there as a holder does.
         let stands = found
             .iter()
             .find(|c| c.source == cover::CoverSource::Here && at_here(c))
@@ -1498,9 +1556,12 @@ impl Mind<'_> {
             .is_some_and(|c| !matches!(c.phase, CoverPhase::Move { .. }));
         // As the cycle does, it asks for cover in turn. A holder keeps what it has (without
         // a cover it takes one), and so does a member down behind its cover until its peek is
-        // over; one on its way keeps the cover of its bound while it still protects (a new
-        // threat may see it); then, when it is its half's turn, the next cover towards the
-        // threat.
+        // over; one on its way to a cover of the team keeps it while it still protects (a new
+        // threat may see it): the cycle's keep-or-change would have it turn back to the
+        // nearest point that protects, which with cover in depth is the ground it just left,
+        // in the shade of the row ahead (2026-12-07). While the team takes cover, a cover
+        // that is not one of the team's is left for one as soon as there is one in reach.
+        // Without a cover, when it is its half's turn, the next cover towards the threat.
         if ai.cover_eval_in == 0 && !down && (!holding || ai.cover.is_none()) {
             let ticks = f64::from(ai::COVER_EVAL_TICKS) * time_factor;
             ai.cover_eval_in = if ticks.is_finite() && ticks >= 1.0 {
@@ -1508,18 +1569,16 @@ impl Mind<'_> {
             } else {
                 ai::COVER_EVAL_TICKS
             };
-            if taking && ai.cover.is_some() {
-                // While the team takes cover, the cycle's own choice, kept or changed.
-                let found = self.cover_candidates(&threats, ai.cover, None);
-                ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
-            } else if let Some(current) = ai.cover.as_ref()
-                && !self.keeps_bound(&threats, current)
-            {
-                // On its way to the cover of its bound, it keeps that cover while it still
-                // protects as a bound needs (a threat it came to know may see it): the
-                // cycle would have it turn back to the nearest point that protects, which
-                // with cover in depth is the ground it just left, in the shade of the row
-                // ahead (2026-12-07).
+            let stray = |c: &InCover| {
+                taking
+                    && !self.a_team_cover(&c.at, first)
+                    && self.has_team_cover(&threats, ai.cover)
+            };
+            let keeps = ai
+                .cover
+                .as_ref()
+                .is_some_and(|c| self.keeps_bound(&threats, c) && !stray(c));
+            if !keeps && ai.cover.is_some() {
                 ai.cover = None;
                 ai.cover_eval_in = 0;
             } else if ai.cover.is_none() {
