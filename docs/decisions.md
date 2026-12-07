@@ -8,6 +8,15 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: A test runs the renderer's clock without drawing
+
+`skinned_clips` drew a picture every 1/60 s only to move the animation clock, which made it the
+floor of the CI gate (5001 s by weight, over two hours on a hosted runner).
+`WorldRenderer::advance(camera, time_s)` now poses the scene at a time exactly as a picture
+would (the clips, the bodies, what they hold) and draws nothing; a test draws only the stills it
+looks at. The entries above that keep twelve shards because of `skinned_clips` hold for other
+reasons now: no picture binary is over the 25-minute target.
+
 ### 2026-12-07: Linux release binaries need glibc 2.35, built on the oldest hosted image, and a failed start without a terminal is shown in a dialog
 
 A player on a current Fedora could not start a game's AppImage of v0.1.0-showcase.29: the
