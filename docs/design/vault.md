@@ -1,9 +1,11 @@
 # Vaulting: over a wall, onto a block
 
-Status: built 2026-11-29 in the simulation (M10, the owner's play test, item 1). A character
-walks up to a wall it could step over with its hands, presses `vault` (V in the window), and
-is over it or on top of it in about a second. Everything here is state of the simulation, not
-of the document; `gamecraft-sim/src/vault.rs` holds the numbers.
+Status: built 2026-11-29 in the simulation (M10, the owner's play test, item 1); the numbers
+became the character's and `jump` asks for a vault on 2026-12-06. A character walks up to a
+wall it could step over with its hands, presses `vault` (V in the window) or `jump` (Space),
+and is over it or on top of it in about a second. The move is state of the simulation, not of
+the document; `gamecraft-sim/src/vault.rs` holds the move, the character's `vault` block the
+numbers.
 
 ## The press
 
@@ -17,21 +19,46 @@ The press finds an obstacle when the character:
 
 - stands on the ground (not in a jump, not already vaulting);
 - is not prone (a crouch may vault: the body stands up as it goes);
-- has, along the facing of that tick, within **0.8 m** of its circle, a solid whose top is
-  **more than a step (0.35 m) and at most 1.3 m** above its feet and whose body the standing
-  character spans. A tipped box is not vaulted. Nothing else may stand in the way up to it: a
+- has, along the facing of that tick, within the **reach** of its circle (0.8 m unless its
+  `vault` block says otherwise), a solid whose top is **more than a step (0.35 m) and at most
+  the height its block allows** (1.3 m unless it says otherwise) above its feet and whose body
+  the standing character spans. A tipped box is not vaulted. Nothing else may stand in the way up to it: a
   higher wall in front of a low one, a ramp, anything the standing circle would have to walk
   through, refuses the press.
 
 Otherwise nothing happens: a 2 m wall, a wall out of reach, a wall beside the character, a
 press in the air or prone. A ledge grab for higher walls may come later; it is not here.
 
+**A jump asks for the same** (2026-12-06, from the owner's keys: one key, Space, for jumping
+and for taking what is ahead, as most current shooters do). `sim.input {jump: true}` first
+looks for a vault exactly as the press does, along the facing of the tick: an obstacle it may
+take is taken instead of the jump; none, and it jumps. A `jump` held on keeps asking, as a
+held jump keeps jumping. `vault` and `jump` on one input therefore do one thing, not two; a
+pack that wants the old two keys binds them apart.
+
+## The numbers
+
+A character's `vault` block gives what its body takes. Each field is written only when it is
+not the engine's own number; a character without the block takes what it always did:
+
+| Field | Meaning | Range | Default |
+|---|---|---|---|
+| `max_height_m` | The highest top it takes, metres, above its feet | `VAULT_HEIGHT_MIN_M` 0.1 to `VAULT_HEIGHT_MAX_M` 3.0 (a door's height) | `VAULT_HEIGHT_DEFAULT_M` 1.3 |
+| `reach_m` | How far ahead of its circle it looks for the obstacle, metres | `VAULT_REACH_MIN_M` 0.1 to `VAULT_REACH_MAX_M` 5.0 | `VAULT_REACH_DEFAULT_M` 0.8 |
+| `room_beyond_m` | How far beyond the far side it looks for standing room to go **over** to; nearer than that it climbs **onto** the top | `VAULT_ROOM_MIN_M` 0.1 to `VAULT_ROOM_MAX_M` 20.0 | `VAULT_ROOM_DEFAULT_M` 1.5 |
+
+A short reach makes a press in front of a wall too far for its circle do nothing; a low
+`max_height_m` makes a chest-high wall a wall and not a vault; a small `room_beyond_m` makes a
+narrow gap beyond a wall standing room. The time of the move follows the height of the top as
+below, whatever the block says.
+
 ## Over it, or onto it
 
 - **Over** it when there is standing room beyond: the nearest place from a circle's radius
-  (0.3 m) to 1.5 m beyond the obstacle's far side, in steps of 0.1 m, where the character
-  stands whole (its circle free, full head room) on ground that is level with the obstacle's
-  top or lower by at most those 1.5 m (no cliff), with the way on from the far side free at
+  (0.3 m) to `room_beyond_m` (1.5 m unless the block says otherwise) beyond the obstacle's
+  far side, in steps of 0.1 m, where the character stands whole (its circle free, full head
+  room) on ground that is level with the obstacle's top or lower by at most that much (no
+  cliff), with the way on from the far side free at
   the obstacle's top; and the body a vault lifts (the feet 0.25 m over the top) fits whole,
   with room above it, over the obstacle's middle. A low crate beyond the wall is a step, not
   a wall: it is landed on.
@@ -93,7 +120,9 @@ a world where nobody vaults keeps the hash it had, and a refused press never sho
 
 ## Tests
 
-`gamecraft-sim/tests/vault.rs`: a 1.0 m wall with room beyond goes over in 61 ticks and ends
+`gamecraft-sim/tests/it/recoil.rs`: a jump in front of a wall takes it and a jump where there
+is none jumps; a reach too short for the wall in front takes nothing; a block that allows
+less height than the wall takes nothing. `gamecraft-sim/tests/vault.rs`: a 1.0 m wall with room beyond goes over in 61 ticks and ends
 on the far side; a 1.0 m block with a wall behind is climbed onto; a 2 m wall, a higher wall in
 front of a low one, a wall out of reach, a wall beside the character, prone and the air are
 refused and nothing moves; a crouched character stands up as it vaults; nothing fires on the

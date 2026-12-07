@@ -1012,8 +1012,10 @@ impl Host {
             exposure: None,
             reloads: self.live_reloads(),
             downs: self.live_downs(),
+            plays: self.live_plays(),
             bodies,
             wheels: self.live_wheels(),
+            ruts: self.live_ruts(),
             hands: self.live_hands(),
             lamps: std::collections::BTreeMap::new(),
             lamp_look: None,
@@ -1092,6 +1094,15 @@ impl Host {
 
     /// What the simulation has of each character's body, for a renderer to pose a model
     /// skinned on the canonical skeleton; nothing when nothing plays.
+    /// The ruts the wheels of the run left in soft ground, as the layer stands; `None` when
+    /// nothing plays or no wheel sank.
+    pub(crate) fn live_ruts(&self) -> Option<gamecraft_sim::Ruts> {
+        self.session
+            .live()
+            .filter(|sim| !sim.ruts().is_empty())
+            .map(|sim| sim.ruts().clone())
+    }
+
     /// What the simulation has of each vehicle's wheels, by entity, in the order of its
     /// `vehicle` component ([`gamecraft_sim::Sim::vehicle`]); empty when nothing plays.
     pub(crate) fn live_wheels(&self) -> Vec<(EntityId, Vec<gamecraft_sim::WheelState>)> {
@@ -1186,6 +1197,19 @@ impl Host {
                     .filter_map(|(id, _)| {
                         Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
                     })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The clips characters play by name (`anim.play`), as the simulation says of them, for
+    /// a renderer to lay over the locomotion; nothing when nobody plays.
+    fn live_plays(&self) -> Vec<(EntityId, crate::host::PlayState)> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.clips_playing()
+                    .map(|(id, run)| (id, crate::host::PlayState::of(run)))
                     .collect()
             })
             .unwrap_or_default()
@@ -1518,6 +1542,7 @@ impl Host {
             camera,
             time_s,
             hidden,
+            plays: self.live_plays(),
             aiming,
             reload,
             focus,
@@ -1532,6 +1557,7 @@ impl Host {
             down,
             bodies,
             wheels: self.live_wheels(),
+            ruts: self.live_ruts(),
             hands: self.live_hands(),
             lamps,
             lamp_look,
@@ -2136,6 +2162,8 @@ impl Host {
                 world.set_model_sockets(crate::assets::sockets(&catalog));
                 world.set_model_holds(crate::assets::held(&catalog));
                 world.set_model_nodes(crate::assets::nodes(&catalog));
+                let clips = crate::assets::clips(&catalog, &|p| self.read_inside(p).ok());
+                world.set_model_clips(clips);
                 let dir_text = dir.display().to_string();
                 // What the pack chain's `sounds` hold, layered (a project's `project.info`
                 // says the same of its sounds): what a bundle's check compares.

@@ -721,8 +721,9 @@ fn a_wheel_rolling_on_soft_ground_raises_dust_and_stops_when_it_stops() {
     run(&mut s, "sim.step", json!({"seconds": 2}));
     assert!(runs_of(&mut s).is_empty(), "hard ground raises nothing");
     // A material's effect says what the wheels raise instead. The material is one of the world's
-    // own, not a surface the engine knows by name: on the engine's "mud" (rolling resistance 0.2)
-    // this car does not get up to the speed at which a wheel raises anything in two seconds.
+    // own, not a surface the engine knows by name: on the engine's "mud" (soft ground since
+    // step 4, its rut holding the car back) this car does not get up to the speed at which a
+    // wheel raises anything in two seconds.
     let mut w = range();
     if let Some(t) = w.terrain.as_mut() {
         t.material = Some("clay".into());

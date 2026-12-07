@@ -57,6 +57,10 @@ pub const FILE_FORMAT: Format = Format {
 pub const BINDINGS_KEY: &str = "bindings";
 /// The key of the actions a controls file declares.
 pub const ACTIONS_KEY: &str = "actions";
+/// The key of the rules a controls file declares (*A rule: an action that means another*).
+pub const RULES_KEY: &str = "rules";
+/// Most rules one controls file declares.
+pub const MAX_RULES: usize = 16;
 /// The largest controls file read, bytes: a safety net, not a limit of the design.
 pub const MAX_CONTROLS_BYTES: usize = 1024 * 1024;
 /// Most bindings one action may have.
@@ -384,6 +388,12 @@ pub enum Trigger {
     DoubleTap,
     /// Fires once after [`LONG_PRESS_MS`], for one tick, held on or not.
     LongPress,
+    /// A press let go within the hold's time fires once, for one tick, on its release; a
+    /// longer press is no tap (it is a [`Trigger::Hold`]'s or a [`Trigger::LongPress`]'s, on
+    /// another action or this one's binding), and nothing is on while it is held. Beside a
+    /// `hold` or a `long_press` of another action on one input it is no conflict: a press is
+    /// one or the other (`docs/design/controls.md`, *A tap beside a hold*).
+    Tap,
 }
 
 impl Trigger {
@@ -396,6 +406,7 @@ impl Trigger {
         Trigger::Toggle,
         Trigger::DoubleTap,
         Trigger::LongPress,
+        Trigger::Tap,
     ];
 
     /// Its name in files and commands.
@@ -408,6 +419,7 @@ impl Trigger {
             Trigger::Toggle => "toggle",
             Trigger::DoubleTap => "double_tap",
             Trigger::LongPress => "long_press",
+            Trigger::Tap => "tap",
         }
     }
 
@@ -496,6 +508,55 @@ impl Input {
         }
         text.push_str(self.name());
         text
+    }
+}
+
+/// The state a [`Rule`] names: what the character is doing, as the input record says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuleState {
+    /// The character aims down its sights: the record's `aiming` is on.
+    Aiming,
+}
+
+impl RuleState {
+    /// Every state, as in JSON.
+    pub const NAMES: [&'static str; 1] = ["aiming"];
+
+    /// The name as in JSON.
+    pub const fn name(self) -> &'static str {
+        match self {
+            RuleState::Aiming => "aiming",
+        }
+    }
+
+    /// The state of a name, `None` for any other.
+    pub fn parse(name: &str) -> Option<RuleState> {
+        (name == "aiming").then_some(RuleState::Aiming)
+    }
+}
+
+/// A rule of a controls file (`docs/design/controls.md`, *A rule: an action that means
+/// another*): while the character is in the state `while`, the button `action` means `means`
+/// instead: it turns the one off and the other on, as if `means` were pressed. `means` left
+/// out (`null` in a file) takes the rule of the layers below away for that state and action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    /// The state the rule holds in.
+    pub while_: RuleState,
+    /// The action that is pressed.
+    pub action: String,
+    /// The action it means instead; `None` takes the rule away.
+    pub means: Option<String>,
+}
+
+impl Rule {
+    /// The rule as a controls file writes it.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "while": self.while_.name(),
+            "action": self.action,
+            "means": self.means,
+        })
     }
 }
 
@@ -1849,6 +1910,8 @@ pub struct Layer {
     hold_ms: Option<f64>,
     /// The actions the layer's file declares, in the file's order.
     declared: Vec<Decl>,
+    /// The rules the layer's file declares, in the file's order ([`Rule`]).
+    rules: Vec<Rule>,
 }
 
 impl Layer {
@@ -1862,9 +1925,13 @@ impl Layer {
         self.bindings.get(action).map(Vec::as_slice)
     }
 
-    /// Whether the layer says nothing: no binding, no hold's time and no declared action.
+    /// Whether the layer says nothing: no binding, no hold's time, no declared action and
+    /// no rule.
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.hold_ms.is_none() && self.declared.is_empty()
+        self.bindings.is_empty()
+            && self.hold_ms.is_none()
+            && self.declared.is_empty()
+            && self.rules.is_empty()
     }
 
     /// How many bindings the layer holds.
@@ -1919,6 +1986,16 @@ impl Layer {
         self.declared.push(decl);
     }
 
+    /// The rules the layer's file declares, in the file's order.
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    /// Gives the layer exactly these rules.
+    pub fn set_rules(&mut self, rules: Vec<Rule>) {
+        self.rules = rules;
+    }
+
     /// The layer of a controls file's text (`docs/design/controls.md`). A bad entry is an
     /// error that names it: `bindings.jump[1]: unknown input ...`. Nothing is taken from a
     /// file that has an error. The file may bind the engine's actions and the ones it declares
@@ -1966,14 +2043,17 @@ impl Layer {
         for key in object.keys() {
             if !matches!(
                 key.as_str(),
-                FILE_KEY | BINDINGS_KEY | HOLD_MS_KEY | ACTIONS_KEY
+                FILE_KEY | BINDINGS_KEY | HOLD_MS_KEY | ACTIONS_KEY | RULES_KEY
             ) {
                 return Err(
-                    match nearest(key, [FILE_KEY, BINDINGS_KEY, ACTIONS_KEY].into_iter()) {
+                    match nearest(
+                        key,
+                        [FILE_KEY, BINDINGS_KEY, ACTIONS_KEY, RULES_KEY].into_iter(),
+                    ) {
                         Some(near) => format!("unknown key `{key}`; did you mean `{near}`?"),
                         None => format!(
                             "unknown key `{key}`; a controls file has {FILE_KEY}, `{HOLD_MS_KEY}`, \
-                         `{ACTIONS_KEY}` and {BINDINGS_KEY}"
+                         `{ACTIONS_KEY}`, `{RULES_KEY}` and {BINDINGS_KEY}"
                         ),
                     },
                 );
@@ -2020,6 +2100,26 @@ impl Layer {
                     ));
                 }
                 layer.declare(decl, bindings);
+            }
+        }
+        // The rules: an action that means another in a named state.
+        if let Some(value) = object.get(RULES_KEY).filter(|v| !v.is_null()) {
+            let Value::Array(list) = value else {
+                return Err(format!(
+                    "`{RULES_KEY}` must be a list of rules, got {}",
+                    value_kind(value)
+                ));
+            };
+            if list.len() > MAX_RULES {
+                return Err(format!(
+                    "`{RULES_KEY}` declares {} rules; at most {MAX_RULES}",
+                    list.len()
+                ));
+            }
+            for (index, value) in list.iter().enumerate() {
+                layer
+                    .rules
+                    .push(rule_from_json(index, value, &layer, declared)?);
             }
         }
         let empty = Map::new();
@@ -2099,6 +2199,12 @@ impl Layer {
                 .collect();
             file.insert(ACTIONS_KEY.into(), Value::Array(actions));
         }
+        if !self.rules.is_empty() {
+            file.insert(
+                RULES_KEY.into(),
+                Value::Array(self.rules.iter().map(Rule::to_json).collect()),
+            );
+        }
         file.insert(BINDINGS_KEY.into(), Value::Object(bindings));
         Value::Object(file)
     }
@@ -2107,6 +2213,84 @@ impl Layer {
     pub fn to_text(&self) -> String {
         serde_json::to_string_pretty(&self.to_json()).unwrap_or_default()
     }
+}
+
+/// One rule of a controls file (`rules[i]`): `{while, action, means}`, where `while` is a
+/// state the engine knows, and `action` and `means` name buttons the simulation acts on.
+fn rule_from_json(
+    index: usize,
+    value: &Value,
+    layer: &Layer,
+    declared: &dyn Fn(&str) -> Option<Kind>,
+) -> Result<Rule, String> {
+    let path = format!("{RULES_KEY}[{index}]");
+    let Value::Object(object) = value else {
+        return Err(format!(
+            "`{path}` must be an object {{while, action, means}}, got {}",
+            value_kind(value)
+        ));
+    };
+    for key in object.keys() {
+        if !matches!(key.as_str(), "while" | "action" | "means") {
+            return Err(format!(
+                "`{path}` has no `{key}`; a rule is {{while, action, means}}"
+            ));
+        }
+    }
+    let name_of = |key: &str| -> Result<String, String> {
+        let Some(value) = object.get(key) else {
+            return Err(format!("`{path}` has no `{key}`"));
+        };
+        let Some(name) = value.as_str() else {
+            return Err(format!(
+                "`{path}.{key}` must be an action's name, got {}",
+                value_kind(value)
+            ));
+        };
+        Ok(name.to_owned())
+    };
+    let while_ = name_of("while")?;
+    let state = RuleState::parse(&while_).ok_or_else(|| {
+        match nearest(&while_, RuleState::NAMES.iter().copied()) {
+            Some(near) => format!("`{path}.while` `{while_}` is not known; did you mean `{near}`?"),
+            None => format!(
+                "`{path}.while` `{while_}` is not a state a rule knows; the states are {}",
+                RuleState::NAMES.join(", ")
+            ),
+        }
+    })?;
+    let button = |key: &str, name: String| -> Result<Action, String> {
+        let action = known_action(&name, layer, declared).ok_or_else(|| unknown_action(&name))?;
+        if action.kind != Kind::Button {
+            return Err(format!(
+                "`{path}.{key}` `{name}` is a {} and not a button; a rule names buttons the \
+                 simulation acts on",
+                action.kind.name()
+            ));
+        }
+        if action.output != Output::Input {
+            return Err(format!(
+                "`{path}.{key}` `{name}` is a button the window acts on; a rule names buttons \
+                 the simulation acts on (`sim.input`)"
+            ));
+        }
+        Ok(action)
+    };
+    let action = name_of("action")?;
+    button("action", action.clone())?;
+    let means = match object.get("means") {
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            let means = name_of("means")?;
+            button("means", means.clone())?;
+            Some(means)
+        }
+    };
+    Ok(Rule {
+        while_: state,
+        action,
+        means,
+    })
 }
 
 /// The action `id` names for a file that declares the actions of `layer`, above layers whose
@@ -2467,6 +2651,26 @@ pub fn install_driving(map: &mut ActionMap, driving: bool) {
 
 impl ActionMap {
     /// The built-in defaults, no pack, no mode and no user.
+    /// The rules that hold: the pack's, each mode's on top of them and the user's on top of
+    /// all, each rule for the same state and action in place of the one below, and a rule
+    /// without a `means` taking it away (`docs/design/controls.md`, *A rule: an action that
+    /// means another*).
+    pub fn rules(&self) -> Vec<Rule> {
+        let mut rules: Vec<Rule> = Vec::new();
+        for layer in std::iter::once(&self.pack)
+            .chain(self.modes.iter().map(|(_, layer)| layer))
+            .chain(std::iter::once(&self.user))
+        {
+            for rule in &layer.rules {
+                rules.retain(|kept| kept.while_ != rule.while_ || kept.action != rule.action);
+                if rule.means.is_some() {
+                    rules.push(rule.clone());
+                }
+            }
+        }
+        rules
+    }
+
     pub fn defaults() -> ActionMap {
         ActionMap {
             pack: Layer::new(),
@@ -2847,12 +3051,16 @@ impl ActionMap {
     }
 }
 /// Whether a press of one input can act on both `a` and `b`: it cannot for a `click` and a
-/// `hold` (the click is over before the hold begins, and a press that lasts is no click).
+/// `hold` (the click is over before the hold begins, and a press that lasts is no click), nor
+/// for a `tap` beside a `hold` or a `long_press` (the tap is over before either begins, and a
+/// press that lasts is no tap).
 fn shares_a_press(a: Trigger, b: Trigger) -> bool {
-    matches!(
-        (a, b),
-        (Trigger::Click, Trigger::Hold) | (Trigger::Hold, Trigger::Click)
-    )
+    let short = |t: Trigger| matches!(t, Trigger::Click | Trigger::Tap);
+    let long = |t: Trigger| matches!(t, Trigger::Hold | Trigger::LongPress);
+    (a == Trigger::Click && b == Trigger::Hold)
+        || (b == Trigger::Click && a == Trigger::Hold)
+        || (short(a) && long(b))
+        || (short(b) && long(a))
 }
 
 /// The bindings an error names: `` `Space`, `PadSouth` ``, or `none`.
@@ -3193,12 +3401,13 @@ impl Resolver {
                 Outcome::Nothing
             }
             Trigger::Release | Trigger::Hold => Outcome::Nothing,
-            // Pressed before the map moved: its release is no click (the latch starts over).
-            Trigger::Click if quiet => {
+            // Pressed before the map moved: its release is no click and no tap (the latch
+            // starts over).
+            Trigger::Click | Trigger::Tap if quiet => {
                 state.since_ms = now_ms - self.hold_ms;
                 Outcome::Nothing
             }
-            Trigger::Click => Outcome::Nothing,
+            Trigger::Click | Trigger::Tap => Outcome::Nothing,
             Trigger::Toggle if quiet => Outcome::Nothing,
             Trigger::Toggle => {
                 state.latched = !state.latched;
@@ -3252,14 +3461,15 @@ impl Resolver {
                 Outcome::Nothing
             }
             Trigger::Toggle | Trigger::DoubleTap => Outcome::Nothing,
-            // A click: let go before the hold's time. A press that lasted is none: it was the
-            // hold's, on this binding's action or another's.
-            Trigger::Click
+            // A click or a tap: let go before the hold's time. A press that lasted is none: it
+            // was the hold's, on this binding's action or another's. A tap fires once, for
+            // one tick; a click flips its latch.
+            Trigger::Click | Trigger::Tap
                 if !forced
                     && now_ms >= state.since_ms
                     && now_ms - state.since_ms < self.hold_ms =>
             {
-                if cycle {
+                if binding.trigger == Trigger::Tap || cycle {
                     Outcome::Pulse
                 } else {
                     state.latched = !state.latched;
@@ -3270,7 +3480,7 @@ impl Resolver {
                     }
                 }
             }
-            Trigger::Click => Outcome::Nothing,
+            Trigger::Click | Trigger::Tap => Outcome::Nothing,
         };
         if let Some(held) = self.state.get_mut(index) {
             *held = state;
@@ -3625,6 +3835,57 @@ mod tests {
         r.button(Input::AltLeft, false, 2100.0);
         r.advance(2300.0);
         assert!(!r.level("free_look"));
+    }
+
+    #[test]
+    fn a_tap_fires_once_on_a_release_before_the_hold_s_time_beside_a_hold() {
+        // A tap of C reloads and a hold of C interacts (`docs/design/controls.md`,
+        // *Bindings*): one press is one or the other by its time, so the two are no conflict.
+        let mut map = ActionMap::defaults();
+        map.set_user(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "hold_ms": 200, "bindings": {
+                    "reload": [{"input": "KeyC", "trigger": "tap"}],
+                    "interact": [{"input": "KeyC", "trigger": "hold"}]}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
+        let mut r = Resolver::new(&map);
+        // The press alone is nothing.
+        r.button(Input::KeyC, true, 1000.0);
+        assert!(!r.level("reload") && !r.level("interact"));
+        assert!(r.take_fired().is_empty());
+        // Let go one millisecond before the hold's time: a tap. It is on from its release,
+        // for one tick, and is no hold. Both act on the simulation, so the window hears of
+        // neither: it reads their levels.
+        r.button(Input::KeyC, false, 1199.0);
+        assert!(r.level("reload"), "a tap is on from its release");
+        assert!(!r.level("interact"), "and is no hold");
+        assert!(r.take_fired().is_empty());
+        r.ticked();
+        assert!(!r.level("reload"), "a tap is one tick long");
+        // Held past the hold's time and let go exactly at it: no tap. The hold is on from
+        // its time and off on the release, which is nobody's tap.
+        r.button(Input::KeyC, true, 2000.0);
+        r.advance(2000.0 + 199.0);
+        assert!(!r.level("reload") && !r.level("interact"));
+        r.advance(2000.0 + 200.0);
+        assert!(r.level("interact"), "the hold turns on at its time");
+        assert!(!r.level("reload"));
+        r.ticked();
+        assert!(r.level("interact"), "held on, it stays on");
+        r.button(Input::KeyC, false, 2200.0 + 200.0);
+        assert!(!r.level("interact"), "let go: the hold is off");
+        assert!(!r.level("reload"), "a press that lasted is no tap");
+        // A press that lasts a tick past the hold's time is no tap either, whatever the
+        // window asked in between (it ticks between the two).
+        r.button(Input::KeyC, true, 3000.0);
+        r.advance(3000.0 + 216.0);
+        assert!(r.level("interact") && !r.level("reload"));
+        r.ticked();
+        r.button(Input::KeyC, false, 3300.0);
+        assert!(!r.level("interact") && !r.level("reload"));
     }
 
     #[test]
@@ -4419,8 +4680,8 @@ mod tests {
                 .contains("unknown input `Spce`; did you mean `Space`?")
         );
         assert!(
-            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "KeyX", "trigger": "tap"}]}}"#)
-                .contains("`bindings.jump[1]`: `trigger` `tap` is not known")
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "KeyX", "trigger": "jerk"}]}}"#)
+                .contains("`bindings.jump[1]`: `trigger` `jerk` is not known")
         );
         assert!(
             bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "PadLeftStickX"}]}}"#)

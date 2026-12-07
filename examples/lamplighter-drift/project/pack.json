@@ -1,0 +1,88 @@
+{
+  "gamecraft_pack": 1,
+  "id": "lamplighter-drift",
+  "name": "Lamplighter Drift",
+  "version": "0.1.0",
+  "worlds": [
+    "drift"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/lamplighter.json"
+    ],
+    "default": "lamplighter"
+  },
+  "sounds": {
+    "events": {
+      "lamplighter.lamp": {
+        "loudness_db": 86.0,
+        "layers": [
+          {
+            "name": "chime",
+            "files": [
+              "assets/audio/lamp.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      },
+      "lamplighter.crash": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "thud",
+            "files": [
+              "assets/audio/crash.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      },
+      "lamplighter.won": {
+        "loudness_db": 92.0,
+        "layers": [
+          {
+            "name": "jingle",
+            "files": [
+              "assets/audio/won.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      },
+      "lamplighter.lost": {
+        "loudness_db": 92.0,
+        "layers": [
+          {
+            "name": "jingle",
+            "files": [
+              "assets/audio/lost.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

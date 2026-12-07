@@ -8,15 +8,65 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
+
+Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted
+foot pinned by the leg* (`feat/anim-play`; `design/animation.md`, *Playing a clip by name*,
+and `design/mocap.md`):
+
+- **The simulation keeps no pose; it keeps what plays.** A play is a record on the character:
+  the clip, its layer, whether it loops, the fades, the tick it began and the tick it ends. The
+  clip's time is the simulation's (ticks times the step), so the same commands give the same
+  clip time and the same `clip_ended` events on every machine, natively and as wasm, and a
+  replay ends on the same hash. The records are part of the state hash from the moment a clip
+  plays, so a world where none plays hashes as before. Chosen over a clock of the renderer or
+  of the host: a picture must show what the simulation says, and a headless world must know
+  when a clip ends.
+- **A played clip is a layer over the locomotion, not a state of its graph.** `layer` says
+  which joints it takes: `body` (the whole character), `upper_body` (the hips' subtree without
+  the legs: a wave keeps walking), `arms` (the shoulder chains) or `channels` (the clip's own
+  channels). The picture samples the clip and blends it over the locomotion's pose by the
+  play's weight; the procedural corrections on a covered joint (feet on the ground, hands on a
+  weapon) count for what is left of the weight. The graph goes on underneath, so nothing has
+  to find its way back into step when the clip ends, and a one-shot is not tied to the graph's
+  data. Chosen over a state the graph enters and leaves: that needs a transition back with
+  phase matching for every clip, and a pack could not play a clip without editing the graph.
+- **One clip plays on a character at a time.** A new `anim.play` cuts the one it played
+  (`clip_ended`, reason `replaced`); `anim.stop` fades it out over the play's `blend_out_s`
+  (`stopped`); a clip of known length ends on a whole tick (`ended`). Without a length it is
+  a pose that holds until stopped and gives no event. A character that goes down loses its
+  play.
+- **The host hands the model's clips over as derived data** (`Session::set_model_clips`): the
+  project's readers give the file's animations (their length, and whether they loop, from the
+  clip's extras) and the clips the list beside the model rebuilds (a recipe has no length
+  before it is built, so its plays hold until stopped). With them a clip's name is checked and
+  the nearest is named, and length and loop are the defaults; without them (a headless host, a
+  test) the play takes `duration_s` or holds. Nothing of it is in the document (rule 2).
+- **Triggers and scripts play and stop clips.** `clip_ended {who?, clip?, reason?}` is an
+  event pattern as the others (`scenarios.md`); `anim.play` and `anim.stop` are play commands
+  a trigger's `do` and a script's `emit` may send, and the journal records them.
+- **A planted foot is pinned by the leg, on the contacts of the capture.** Which frames a foot
+  is planted come from the capture itself (low and still in the source's own travel), not from
+  the retargeted clip, so the pin cannot depend on what it is meant to fix. The pin is a
+  two-bone solve from the hip to the landing place, moved back at the clip's speed while the
+  body passes over it; the lower joint keeps its own rotation, and the frame after a run is
+  left alone (a soft toe-off). Measured on the wide walk: without it a planted foot wanders
+  1 cm and slides 7 cm/s; with it the foot stays within 5 mm (`PIN_TOLERANCE_M`) and slides
+  under 1 cm/s.
+
 ### 2026-12-07: A cell's far level merges its plants at their farthest level, without wind, and an impostor is never merged
 
-A cell's far level merged its static shapes and models, not its plants: beyond the plants'
-own draw distances a forest vanished while the houses beside it stayed. A plant is merged now
-as a shape is: its entity takes part in the plan of its cell (a plant alone gives its cell a
+A cell's far level merged its static shapes and models, not its plants: a plant's own items
+never ended by distance, so a forest was drawn plant by plant from anywhere (300 instances of
+a 7000-triangle level from 3 km) while the houses beside it were one merged mesh. A plant is
+merged now as a shape is: its entity takes part in the plan of its cell (a plant alone gives its cell a
 far level; a planter with a shrub merges both), the cell's meshes hold its triangles beside the
 shapes' and the models', and the horizon level of a block merges them once more. They are
 rebuilt only for the cells an edit of a plant touches, and `view.render`'s `stats.hlod` says
 how many plants the merged meshes drew and their triangles (`plants`, `plant_triangles`).
+Measured on the oracle's forest of 300 plants beside a house, from 3 km (`tests/hlod_plants.rs`):
+before 119 draws, 625 instances and 2172166 view triangles; after 68 draws, 13 instances and
+992032, the forest one merged item beside the house's.
 
 - **The level is VisionCraft's `Lod2`**, the farthest of a plant ("a few large cards and a
   simplified trunk", 3000 triangles for an oak against 12000 for `Lod0` and 7000 for `Lod1`),
@@ -7391,3 +7441,127 @@ captures found may be shipped under rule 15. The developer chooses:
    `asset.credits`), a walk in place of 2 s whose speed nobody knows (so `speed_mps` is a
    guess), on 19 joints (no twist joints, simple fingers: they follow their parents). It shows
    the mechanism on a file from outside; it does not make a better default.
+
+### 2026-12-06: Soft ground is a soil's constants in the surfaces, a rut is paid for once over fresh ground, and the layer is the running world's until a run is kept
+
+Vehicle dynamics step 4 (`design/vehicle-dynamics.md`, *Step 4* and *As built*), built in
+`gamecraft-world` (`surface.rs`'s `SoftGround`, `deformation.rs`), `gamecraft-sim`
+(`vehicle_dynamics.rs`, `ruts.rs`, `physics.rs`), the engine's commands and the renderer.
+
+- **Data first: the soil, in the surface.** A surface of the world's `surfaces` takes a `soft`
+  block with Bekker's `n`, `k_c_pa` and `k_phi_pa`, the soil's `cohesion_pa` and
+  `friction_angle_deg`, and `slip_sinkage_m` and `recovery_mps`, each with its default and its
+  range. Chosen over a separate soil table that surfaces would name: a tyre finds a surface,
+  and that is the one place its constants belong. A world's entry for `mud` with no block is
+  firm ground, as it was: a pack chooses whether its mud is soft.
+- **The engine's rows are chosen in the simulation, not from the table alone.** The rows of the
+  literature are plate tests under off-road tyres at low pressure; which one the engine's `mud`
+  is was decided by what the default car does on it: it drives on mud (a damp loam, 2.5 to
+  3.9 cm of rut, slower than on a road), sand, a ploughed field and a snow road, and bogs down
+  in deep mud. A saturated clay tried first had so little shear strength beside what its rut
+  costs that the car could not move at all. With that a soft surface's `friction` names no
+  less than its soil's shear strength (mud 0.6, deep mud 0.8, sand 0.55, a ploughed field 0.75,
+  a snow road 0.4: before, mud and sand named 0.35), and its `rolling_resistance` only what
+  the tyre pays of its own in a rut (0.02; deep mud 0.03; a snow road 0.015: before, mud and
+  sand named 0.2, a stand-in for the sinkage that is modelled now). No pinned scene drove on
+  mud or sand, so no hash moved for it.
+- **Tyre pressure moves the sinkage only where the tyre is the softer of the two.** A round
+  tyre's sinkage is the ground's answer to the load alone; a flattened one's, where the ground
+  bears less than the inflation pressure and the carcass's part, is the pressure's. Chosen over
+  a pressure term in the round mode's relation: it would have made a lower pressure sink less
+  on any ground, which the literature does not say and a test on sand would have faked.
+- **The rut's work is a force over fresh ground, paid once.** `b k' z^(n+1) / (n+1)` (round) or
+  `b p z` (flat), from the depth a cell had when the wheel came into it, over the length of the
+  cell as the wheel rolls over it; a wheel that follows in a rut pays only what it sinks beyond
+  it, and one that stands and spins nothing. Chosen over paying it while a cell is first
+  pressed: at speed a cell lasts a tick and a half, and three quarters of the resistance went
+  unpaid (the car crossed deep mud at 10 m/s); and over a force at any speed, a standing wheel
+  included: a car braked on fresh ground would have shivered on its rut for good, the impulse
+  capped by the step before. The impulse is capped by the body's forward momentum as the step
+  left it, and what the wheels read is what was applied.
+- **The ground's answer and the spring that asks for it are a loop, stepped once a tick.** A
+  wheel closes at most half the loop's gain (the sinkage a newton buys there, times the
+  stiffness the strut answers a sinkage with) of its distance to the answer in a tick, and
+  1 m/s at most; within a tenth of a micron of the answer it stands still. Chosen after a car
+  on deep mud rocked from its bump stops, tick by tick, and was launched: the loop's gain is
+  three on that ground and seventy on a bump stop, and an explicit step is at rest only under
+  two. A slower fixed rate alone would have held the car back from its rut for seconds on any
+  ground.
+- **The layer belongs to the running world.** `Ruts`: cells of 0.25 m, at most 65 536 (the cell
+  stood in longest ago makes room; `sim.state` says how many went), each springing back at its
+  ground's rate, hashed under a mark of its own while it has cells, written into the document's
+  `deformation` by `sim.stop` with `keep` and read back by the next run (AGENTS.md rule 6).
+  Chosen over cells in the terrain document while playing: the terrain is compared whole for a
+  rebuild, and a rut a tick would have rebuilt it every tick. The terrain itself is not
+  displaced: the ground queries answer the rut and the renderer draws it as a dark band per
+  depth over the ground. Chosen over displacing the height field: a cell is 0.25 m against the
+  field's metres, and a rut is a mark of the run, not of the world.
+- **The self-aligning moment is read, not applied.** `vehicle.inspect` gives each wheel's
+  `aligning_torque_nm` from its pneumatic trail (8 % of the radius, shrinking with the slip to
+  the peak of the sideways force). Applying it would move every turning car's hash and needs a
+  steering model with compliance first (step 8).
+- **Hard-ground worlds keep their hashes bit for bit.** The sinkage, the rut cell, the fresh
+  ground left and the load are hashed under a mark of their own only while a wheel sank; the
+  layer under its own only while it has cells; on firm ground no cast is made for it. A new
+  scene, `vehicle-soft-ground` of `gamecraft-wasmcheck`, pins the step natively and in wasm.
+- **Not in this step, and said so in the design.** A second pass over the same mud sinks as
+  deep as the first (it pays no new rut); a differential lock does not get a car out of deep
+  mud, whose soil has grip to spare: the rut holds it. A tow (step 7), letting air out by a
+  command and a pass that packs a soil further are what would show them.
+
+### 2026-12-06: Recoil and the sway of the sight line are the simulation's, with numbers of their own; a world that declares no recoil keeps its hash, and every world's sight line wanders
+
+Eight engine requests from the first game's play tests, built together because they touch one
+picture: the line a round leaves along (`design/ballistics.md`, *The sway of the sight line*,
+*Recoil*, *Hold breath*, *A reload*; `design/vault.md`; `design/ai.md`, *The fire mode by
+range*; `design/controls.md`, *A rule*). In `gamecraft-world` the data, in `gamecraft-sim` the
+model, in the engine the commands, in the window the picture.
+
+- **The kick is the aim's, not the picture's.** Each shot of a launcher with a `recoil` block
+  kicks the aim of its shooter, a character or a behaviour, and the next shot leaves along the
+  kicked look. The kick adds to what is left of the kicks before it and the whole comes back
+  linearly over `recovery_s` from the latest shot, so a burst climbs to a steady kick (one and
+  a half kicks at ten shots a second and 0.25 s); it never takes an axis past
+  `RECOIL_MAX_MRAD`. Chosen over replacing the kick with each shot (no climb) and over a
+  recovery that is a share of the kick a second (a never-ending tail: a hash that never comes
+  back). The kick is hashed only while any is left: a world without `recoil` keeps every hash.
+  `query.aim` has `recoil: false` for a gun test, since the zero is solved for the look.
+- **The wander is a function of the time, kept nowhere.** Two sines of incommensurate periods
+  on each axis, phased by the seed and the character's id, times the amplitude: the stance's
+  number, the breath's share, the load's, and the run's factor. Chosen over state that is
+  stepped: nothing can drift between platforms, the window samples the same function between
+  two ticks (`Sim::sway_at`), and no hash moves but through the rounds. Only the share a run
+  leaves is state, hashed while it is not nothing.
+- **Every character wanders by default: 2, 1.2 and 0.5 mrad, ×2.5 after a run.** The estimates
+  the request names, to be matched by a play test; a `sway` block replaces them, and a block of
+  zeros is a rifle in a rest (the tests of dispersion, stance, pace and wounds give theirs
+  one). Chosen over a default of nothing: the request asks for the simulation to have the
+  wander the window pretended to, and a character that declares nothing is a person holding a
+  weapon, not a rifle in a rest. The cost is paid once: every world in which somebody fires
+  hashes differently from 2026-12-06 on (the pinned fights, the fixed scenario, the loose
+  parts and the directed journal were written again, each checked against what it measures).
+  The orchestrator may still turn the defaults to zero before the merge; then only those four
+  pins go back.
+- **The window draws where the rounds go.** The camera turns with the wander and the kick,
+  hip or aimed, reduced motion or not; the window's own sway of walking (2026-12-02), which put
+  the dot where no shot went, is removed from the renderer. The picture's sway (the lag behind
+  a turn, the bob) stays the picture's.
+- **A breath let go before its limit costs nothing.** The steadiness eases out over
+  `BREATH_PAUSE_S` 0.5 s and nothing is kept once it has; the penalty follows a breath held to
+  its end, as before. Taken again in the pause, the hold starts from the steadiness there is.
+- **A rate keeps the fraction of a tick.** The wait after a shot is the rate less what the
+  cycle before ran over. A whole-tick rate fires as it did.
+- **One key jumps and takes what is ahead.** `jump` asks for a vault first, in the simulation
+  where what is in reach is known; none, and it jumps. Chosen over a rule of the controls
+  (`vault` when it can): a controls file knows a button and a state of the character, not what
+  stands ahead of it. The numbers of a vault are the character's (`vault` block).
+- **A rule of the controls is `{while, action, means}`.** One state, `aiming`, and buttons the
+  simulation acts on; the window applies it where it builds the record. Chosen over giving
+  `hold_breath` the run key by default: a player who binds `run` elsewhere keeps his keys, and
+  the same rule says anything of the kind later (a state is one enum entry, a button any field
+  of `sim.input`). The engine ships no rule: a pack or a player declares it.
+- **A `tap` is a trigger**, beside a `hold` or a `long_press` of another action on one input
+  without a conflict, since a press is one or the other by its time.
+- **A behaviour selects its fire mode by range**, by rules, and fires as the mode asks with a
+  shot interval of its own; a launcher starts on its `start_mode`. Chosen over default rules
+  for every behaviour: a behaviour without rules fires as it always did and keeps its hash.

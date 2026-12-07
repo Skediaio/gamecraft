@@ -768,7 +768,13 @@ fn inspect_spec() -> CommandSpec {
          cylinder (`cast`): how \
          far the tyre is squashed (`tyre_deflection_m`), its `tyre_pressure_kpa` and \
          `tyre_stiffness_n_per_m`, how often its rim has met the ground (`rim_strikes`) and \
-         whether it is on it now (`on_rim`). The vehicle's `substeps`, and `problem`: null, \
+         whether it is on it now (`on_rim`). On soft ground (*Step 4*): how far it has sunk \
+         (`sinkage_m`), the depth of the rut under it (`rut_depth_m`), the resistance of the \
+         rut it compacts (`compaction_n`), the pressure it puts on the ground \
+         (`ground_pressure_pa`), what the soil leaves of the tyre's grip (`soil_friction`, \
+         null on firm ground) and the tyre's moment about its steering axis from its pneumatic \
+         trail (`aligning_torque_nm`: positive to the left, so negative in a turn to the left; \
+         read, not applied). The vehicle's `substeps`, and `problem`: null, \
          or why its wheels were not stepped in a tick. And its `seats` with whoever sits in \
          each (`occupant`, null when free). Before the first step the wheels are not on the \
          ground.",
@@ -782,8 +788,9 @@ fn inspect_spec() -> CommandSpec {
          spin_rad_s, slip_ratio, slip_angle_deg, slip_mps, spin_deg, longitudinal_force_n, \
          lateral_force_n, surface, grip, forward_impulse_ns, side_impulse_ns, skid, \
          drive_torque_nm, brake_torque_nm, tyre_deflection_m, \
-         tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim}], seats: [{id, role, \
-         occupant}], enter_reach_m, enter_prompt}",
+         tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim, sinkage_m, \
+         rut_depth_m, compaction_n, ground_pressure_pa, soil_friction, aligning_torque_nm}], \
+         seats: [{id, role, occupant}], enter_reach_m, enter_prompt}",
         json!({"entity": "Crate"}),
     )
     .play()
@@ -850,6 +857,12 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                 "on_rim": wheel.on_rim,
                 "drive_torque_nm": wheel.drive_torque_nm,
                 "brake_torque_nm": wheel.brake_torque_nm,
+                "sinkage_m": wheel.sinkage_m,
+                "rut_depth_m": wheel.rut_depth_m,
+                "compaction_n": wheel.compaction_n,
+                "ground_pressure_pa": wheel.ground_pressure_pa,
+                "soil_friction": wheel.soil_friction,
+                "aligning_torque_nm": wheel.aligning_torque_nm,
             })
         })
         .collect();

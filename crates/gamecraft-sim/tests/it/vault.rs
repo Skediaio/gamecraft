@@ -336,11 +336,12 @@ fn prone_is_refused_and_in_the_air_too() {
     let a = add_character(&mut world, [0.0, 0.0, 0.0]);
     let mut sim = Sim::new(world).unwrap();
     settle(&mut sim);
-    // In the air, after a jump: refused.
+    // In the air, after a jump away from the wall (a jump towards it takes the wall): refused.
     sim.set_input(
         a,
         Input {
             jump: true,
+            yaw_deg: 180.0,
             ..Input::default()
         },
     )
@@ -348,6 +349,7 @@ fn prone_is_refused_and_in_the_air_too() {
     sim.step(1);
     sim.set_input(a, Input::default()).unwrap();
     assert!(!sim.body(a).unwrap().grounded);
+    assert!(vaults(&sim.take_events()).is_empty());
     sim.set_input(a, press()).unwrap();
     sim.step(1);
     assert!(vaults(&sim.take_events()).is_empty(), "in the air: refused");

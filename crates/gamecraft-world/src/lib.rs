@@ -112,6 +112,7 @@ mod component;
 pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
+mod deformation;
 pub mod door;
 pub mod drivetrain;
 mod effect;
@@ -152,6 +153,7 @@ pub mod statemachine;
 mod store;
 mod stowage;
 mod surface;
+pub mod sway;
 pub mod swim;
 pub mod task;
 pub mod team;
@@ -162,6 +164,7 @@ mod tilemap;
 pub mod tiles;
 mod transfer;
 pub mod treatment;
+pub mod vault;
 pub mod vehicle;
 pub mod vehicle_nodes;
 mod view;
@@ -193,8 +196,8 @@ pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
     Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DEFAULT_CONCEALED_FIRE_RANGE_M,
     DEFAULT_WARY_S, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Incapacitation,
-    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts,
-    SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons,
+    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts, Recoil,
+    Select, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons,
     is_event_name,
 };
 pub use component::{
@@ -202,6 +205,7 @@ pub use component::{
     ZoneShape, cone_solid_angle,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
+pub use deformation::{Deformation, RutCell};
 pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
     sweep_meets_from, within_reach, within_reach_from,
@@ -261,9 +265,10 @@ pub use mixer::{
     gain_of_db, is_bus_name, is_sample_path,
 };
 pub use model::{
-    EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
-    MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, NodeBounds,
-    NodePart, NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
+    EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_CLIP_DURATION_S,
+    MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds,
+    ModelBox, ModelClip, ModelClips, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes,
+    is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
@@ -274,8 +279,8 @@ pub use road::{
 };
 pub use scale::Scale;
 pub use scenario::{
-    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Script, ScriptWhen,
-    Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
+    CLIP_END_REASONS, CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX,
+    Script, ScriptWhen, Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
 };
 pub use sculpt::{
     LAYER_MATERIAL_FADE_M, LAYER_MATERIAL_STRENGTH, LAYER_MATERIAL_TILE_M, PaintRule, TerrainEdit,
@@ -287,7 +292,8 @@ pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_shee
 pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
-pub use surface::{RAIN_GRIP_LOSS, Surface};
+pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};
+pub use sway::Sway;
 pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
 pub use team::Team;
@@ -304,6 +310,7 @@ pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
+pub use vault::Vault;
 pub use vehicle::{AntiRollBar, SEAT_ROLES, Seat, Vehicle, Wheel};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};

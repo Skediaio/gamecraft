@@ -249,15 +249,17 @@ fn green(p: &Picture) -> usize {
 /// The mean colour of a rectangle of a picture, in shares of its width and height.
 fn mean(p: &Picture, x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 3] {
     let (w, h) = (p.width as usize, p.height as usize);
-    let (x0, x1) = ((x0 * w as f64) as usize..(x1 * w as f64) as usize);
-    let (y0, y1) = ((y0 * h as f64) as usize..(y1 * h as f64) as usize);
+    let x0 = (x0 * w as f64) as usize;
+    let x1 = (x1 * w as f64) as usize;
+    let y0 = (y0 * h as f64) as usize;
+    let y1 = (y1 * h as f64) as usize;
     let mut sum = [0_u64; 3];
     let mut n = 0;
     for row in 0..h {
         if row < y0 || row >= y1 {
             continue;
         }
-        for col in x0.clone() {
+        for col in x0..x1 {
             let px = &p.rgba[(row * w + col) * 4..(row * w + col) * 4 + 3];
             for c in 0..3 {
                 sum[c] += u64::from(px[c]);
@@ -281,7 +283,7 @@ fn shows_the_forest(p: &Picture) -> Result<[f64; 3], String> {
         mean(p, 0.30, 0.468, 0.408, 0.514),
         mean(p, 0.592, 0.468, 0.70, 0.514),
     ];
-    let earth = std::array::from_fn(|c| (earth[0][c] + earth[1][c]) / 2.0);
+    let earth: [f64; 3] = std::array::from_fn(|c| (earth[0][c] + earth[1][c]) / 2.0);
     let dark = earth.iter().sum::<f64>() - forest.iter().sum::<f64>();
     if forest[1] < forest[0] + 6.0 {
         return Err(format!(

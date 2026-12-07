@@ -1,0 +1,27 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "nl-BE",
+  "messages": {
+    "ld.again": "Opnieuw zweven",
+    "ld.hud_lamps": "Lampen {value} / {lamps}",
+    "ld.hud_oil": "Olie voor nog {value} valpartijen",
+    "ld.hud_night": "De nacht valt over {value}",
+    "ld.keys": "Omhoog / W en omlaag / S: stampen.  Esc: pauze.",
+    "ld.lost": "De lamp gaat uit",
+    "ld.lost_night": "De nacht viel",
+    "ld.lost_why": "Drie valpartijen: de olie is op.",
+    "ld.lost_why_night": "Het stadje werd donker voor elke lamp brandde.",
+    "ld.lost_score": "{lit} van de {lamps} lampen aan",
+    "ld.msg_crash": "Een valpartij! Olie voor nog {value}",
+    "ld.msg_go": "Steek ze allemaal aan voor de nacht valt",
+    "ld.msg_lamp": "Een lamp brandt",
+    "ld.rules1": "Zweef op de avondwind boven het stadje en steek zijn {lamps} daklampen aan: de hoge op de torens, de lage op de ruggen.",
+    "ld.rules2": "Omhoog: trek op (trager).  Omlaag: duik (sneller).",
+    "ld.rules3": "Rook markeert een thermiek: vlieg boven een schoorsteen om te stijgen.",
+    "ld.rules4": "De wind draait; de rook toont waarheen hij waait.",
+    "ld.rules5": "Een valpartij morst olie. Na drie valpartijen is je olie op.",
+    "ld.title": "Lamplighter Drift",
+    "ld.won": "Het stadje is verlicht",
+    "ld.won_score": "Score {score}"
+  }
+}

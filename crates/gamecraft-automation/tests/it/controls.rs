@@ -326,9 +326,9 @@ fn a_bad_action_input_or_trigger_is_an_error_that_names_it() {
     let e = err(
         &mut h,
         "input.bind",
-        json!({"action": "jump", "binding": {"input": "KeyX", "trigger": "tap"}}),
+        json!({"action": "jump", "binding": {"input": "KeyX", "trigger": "jerk"}}),
     );
-    assert!(e.contains("`trigger` `tap` is not known"), "{e}");
+    assert!(e.contains("`trigger` `jerk` is not known"), "{e}");
     let e = err(&mut h, "input.bind", json!({"action": "jump"}));
     assert!(e.contains("missing `binding`"), "{e}");
     let e = err(

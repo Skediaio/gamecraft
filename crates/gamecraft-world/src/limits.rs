@@ -284,6 +284,42 @@ pub const MAX_SURFACES: usize = 64;
 pub const SURFACE_FRICTION_MAX: f64 = 5.0;
 /// Largest `rolling_resistance` of a surface, a share of the weight (a ploughed field is 0.2).
 pub const SURFACE_ROLLING_RESISTANCE_MAX: f64 = 1.0;
+/// Least `n` of soft ground, the exponent of its pressure-sinkage relation
+/// (`docs/design/vehicle-dynamics.md`, *Step 4*): 0.1 for a saturated clay, 1.1 for dry sand.
+/// Above zero, so the pressure rises from the surface.
+pub const SOFT_SINKAGE_EXPONENT_MIN: f64 = 0.05;
+/// Largest `n` of soft ground: the tables of the literature end at 1.6.
+pub const SOFT_SINKAGE_EXPONENT_MAX: f64 = 3.0;
+/// Least `k_c` of soft ground, pascals per metre to the `n + 1` (Bekker's cohesive modulus):
+/// a fit may be small, never negative here.
+pub const SOFT_K_C_MIN_PA: f64 = 0.0;
+/// Least `k_phi` of soft ground, pascals per metre to the `n + 2` (Bekker's frictional
+/// modulus): `k_c / b + k_phi` is what sinks the wheel, so one of the two is at least this.
+pub const SOFT_K_PHI_MIN_PA: f64 = 1.0;
+/// Largest of either modulus of soft ground, pascals per metre to its power: firm ground
+/// sinks nothing and is not soft.
+pub const SOFT_MODULUS_MAX_PA: f64 = 1.0e12;
+/// Largest `cohesion_pa` of soft ground (Mohr-Coulomb): a heavy clay has 69 kPa.
+pub const SOFT_COHESION_MAX_PA: f64 = 200.0e3;
+/// Largest `friction_angle_deg` of soft ground (Mohr-Coulomb): dry sand has 28 to 35.
+pub const SOFT_FRICTION_ANGLE_MAX_DEG: f64 = 80.0;
+/// Largest `slip_sinkage_m` of soft ground, metres of extra sinkage per unit of slip.
+pub const SOFT_SLIP_SINKAGE_MAX_M: f64 = 0.5;
+/// Largest `recovery_mps` of soft ground, metres a rut springs back per second: a centimetre
+/// a second recovers a rut in seconds, which is not slow.
+pub const SOFT_RECOVERY_MAX_MPS: f64 = 0.01;
+/// The side of a cell of the deformation layer, metres (`crate::deformation`): the least
+/// spacing of a terrain's samples, so a rut is never finer than the ground it is in.
+pub const RUT_CELL_M: f64 = 0.25;
+/// Largest index of a cell of the deformation layer on either axis.
+pub const RUT_CELL_INDEX_MAX: i64 = 1 << 24;
+/// Deepest rut a cell keeps, metres.
+pub const RUT_DEPTH_MAX_M: f64 = 2.0;
+/// Largest ground pressure a cell keeps, pascals.
+pub const RUT_PRESSURE_MAX_PA: f64 = 20.0e6;
+/// Most cells the deformation layer keeps: the oldest rut is dropped for a new one past this
+/// (`docs/design/vehicle-dynamics.md`, *Step 4*). Two wheel tracks 0.5 m wide, 4 km long.
+pub const DEFORMATION_CELLS_MAX: usize = 65_536;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;
@@ -1021,3 +1057,45 @@ pub fn is_action_name(name: &str) -> bool {
     }
     true
 }
+
+/// Largest kick of one shot (`launcher.recoil.up_max_mrad` and `side_mrad`), milliradians:
+/// about 6 degrees, more than any weapon a character carries kicks once.
+pub const RECOIL_MAX_MRAD: f64 = 100.0;
+/// How far the sight line of a character sways when its `sway` block gives none, milliradians:
+/// standing, crouched and prone (an **estimate**, from the groups a rested shooter prints at
+/// 100 m). A block that gives a number replaces it.
+pub const SWAY_STAND_MRAD: f64 = 2.0;
+pub const SWAY_CROUCH_MRAD: f64 = 1.2;
+pub const SWAY_PRONE_MRAD: f64 = 0.5;
+/// Largest sway a character's `sway` block may give, milliradians: the widest cone a launcher
+/// may disperse over.
+pub const SWAY_MAX_MRAD: f64 = DISPERSION_MAX_MRAD;
+/// What the sway is multiplied by at most after a run, and over how many seconds it builds up
+/// while the run lasts and wears off once it stops, when the `sway` block gives neither (an
+/// **estimate**: a sprint's heaving breath).
+pub const SWAY_AFTER_RUN: f64 = 2.5;
+pub const SWAY_FADE_S: f64 = 10.0;
+/// Largest `character.sway.after_run` and largest `character.sway.fade_s`, seconds.
+pub const SWAY_AFTER_RUN_MAX: f64 = 10.0;
+pub const SWAY_FADE_MAX_S: f64 = 600.0;
+/// How high a top a character vaults when its `vault` block gives none (`max_height_m`), and
+/// how far ahead it finds the obstacle (`reach_m`), metres: the engine's own numbers
+/// (`gamecraft_sim::vault`).
+pub const VAULT_HEIGHT_DEFAULT_M: f64 = 1.3;
+pub const VAULT_REACH_DEFAULT_M: f64 = 0.8;
+/// Smallest and largest `character.vault.max_height_m`, metres: from a knee-high sill to a
+/// door's height.
+pub const VAULT_HEIGHT_MIN_M: f64 = 0.1;
+pub const VAULT_HEIGHT_MAX_M: f64 = 3.0;
+/// Smallest and largest `character.vault.reach_m`, metres.
+pub const VAULT_REACH_MIN_M: f64 = 0.1;
+pub const VAULT_REACH_MAX_M: f64 = 5.0;
+/// How far beyond the far side of an obstacle a character looks for standing room to vault
+/// **over** it when its `vault` block gives none (`room_beyond_m`), metres: nearer than that,
+/// it climbs **onto** the top instead.
+pub const VAULT_ROOM_DEFAULT_M: f64 = 1.5;
+/// Smallest and largest `character.vault.room_beyond_m`, metres.
+pub const VAULT_ROOM_MIN_M: f64 = 0.1;
+pub const VAULT_ROOM_MAX_M: f64 = 20.0;
+/// Most rules by which a behaviour chooses its launcher's fire mode (`behaviour.select`).
+pub const SELECT_RULES_MAX: usize = 4;

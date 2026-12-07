@@ -37,9 +37,23 @@ use gamecraft_gm::State;
 use gamecraft_math::DVec3;
 use gamecraft_sim::DT;
 use gamecraft_world::{
-    Behaviour, Character, Component, EntityDraft, EntityId, Prefab, Shape, Terrain, TerrainSource,
-    View, ViewMode, World,
+    Behaviour, Character, Component, EntityDraft, EntityId, Prefab, Shape, Sway, Terrain,
+    TerrainSource, View, ViewMode, World,
 };
+
+/// A character whose sight line is in a rest (`sway` all zero): the cameras here are the game
+/// master's, and a sight line that wanders moves any camera that follows a character.
+fn at_rest() -> Character {
+    Character {
+        sway: Some(Sway {
+            stand_mrad: 0.0,
+            crouch_mrad: 0.0,
+            prone_mrad: 0.0,
+            ..Sway::default()
+        }),
+        ..Character::default()
+    }
+}
 use serde_json::{Value, json};
 
 /// The window the clicks are placed in, pixels.
@@ -68,7 +82,7 @@ fn skirmish(view: View) -> World {
                 name: name.into(),
                 position,
                 components: vec![
-                    Component::Character(Character::default()),
+                    Component::Character(at_rest()),
                     Component::Behaviour(Behaviour::default()),
                 ],
                 ..EntityDraft::default()
@@ -79,7 +93,7 @@ fn skirmish(view: View) -> World {
         .add_entity(EntityDraft {
             name: "Walker".into(),
             position: [2.0, 0.0, 7.0],
-            components: vec![Component::Character(Character::default())],
+            components: vec![Component::Character(at_rest())],
             ..EntityDraft::default()
         })
         .unwrap();

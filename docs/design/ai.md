@@ -146,7 +146,49 @@ While the behaviour keeps reacting to the same enemy, its aim error falls linear
 `aim_error_mrad` to `aim_error_floor_mrad` over `aim_settle_s`; a lost enemy starts it over.
 With the defaults (3 mrad, floor 0, 0 s) nothing settles and every shot is as wild as the
 first. Precision and stress scale the error of the moment (above). The error is a uniform
-cone around the firing solution, as it always was.
+cone around the firing solution, as it always was. Since 2026-12-06 the kick of its shots
+moves its aim as it moves a player's ([`ballistics.md`](ballistics.md), *Recoil*), and its
+sight line wanders like any character's (*The sway of the sight line*).
+
+## The fire mode by range
+
+A launcher starts on its `start_mode`, else on the first of its `fire_modes`
+([`ballistics.md`](ballistics.md), *Fire modes and zeroes*), and a behaviour never touched the
+selector: it held `fire`, whatever the mode. Since 2026-12-06 a behaviour may say how it
+chooses, in two fields of the `behaviour` component:
+
+| Field | Unit | Range | Default | What it does |
+|---|---|---|---|---|
+| `select` | – | at most `SELECT_RULES_MAX` (4) rules | none | How it chooses the fire mode by the range to what it fires at |
+| `shot_interval_s` | s | 0 to 3600 | none | Seconds between the presses of `fire` when it selects (0: as fast as the launcher cycles) |
+
+A rule is `{mode, within_m?}`: `mode` is one its launcher has (`safe`, `semi`, `burst`,
+`auto`), and `within_m` the range it holds in, metres, above 0 and at most
+`BEHAVIOUR_RANGE_MAX_M` (10000). The **first rule whose `within_m` covers the range** names
+the mode; a rule without `within_m` (which only the last may leave out) covers any range. The
+range is to the enemy it fires at, or to the one its state tracks before it fires: an alert
+guard already selects for what it has in view. So a list reads from near to far:
+
+```json
+"select": [{"mode": "burst", "within_m": 50}, {"mode": "semi", "within_m": 200}, {"mode": "auto"}]
+```
+
+The behaviour **steps the selector** with `fire_mode` until its launcher is on the mode the
+rule names, and **fires nothing until it is**; a launcher without modes, or one that has none
+of the modes its rules name, is left alone and the behaviour fires as it always did. On the
+mode, it fires as the mode asks:
+
+- `auto`: as it decided to, `fire` held while it has the target;
+- `semi`: one aimed shot a press: `fire` for one tick, again when `shot_interval_s` has passed
+  and the launcher is ready (left out: the launcher's own `rate_s`);
+- `burst`: a burst a press, `fire` for one tick, the next press after `shot_interval_s` (left
+  out: a burst's time and one shot's, `rate_s * (burst_shots + 1)`);
+- `safe`: nothing.
+
+A behaviour without `select` never touches the selector and holds `fire`, as every behaviour
+did before, and its hash does not move. With rules, the tick of its last press is kept
+(`HASH_MARK_RHYTHM`, in `lib.rs`) and hashed only while some behaviour has rules: a world whose
+behaviours select none of the modes keeps every hash.
 
 ## Cover
 
@@ -479,8 +521,17 @@ written only while a behaviour runs a pack's graph: where it is in that machine 
 was fed. The engine's own graph is not hashed: its state is the doing, which the brain's state
 already says, so every world on it hashes as it did.
 
+The rhythm of a behaviour that selects its fire mode has a mark of its own
+(`HASH_MARK_RHYTHM`, in `lib.rs`), written only while a behaviour has rules: the tick of its
+last press of `fire`. A world without rules keeps every hash.
+
 ## Proven by
 
+- `gamecraft-sim/tests/it/recoil.rs`: a launcher starts on its `start_mode` and else on the
+  first of its modes; a behaviour puts its selector on the mode its rules choose by range
+  (over `safe` from `auto` to `semi`: nothing leaves the muzzle before it is there), fires
+  aimed shots half a second apart in `semi`, bursts of three half a second apart in `burst`,
+  and at the launcher's rate in `auto`.
 - `gamecraft-sim/tests/it/ai.rs`: the knowledge rises to 1 in `spot_time_s` under full
   visibility and never above, and decays to 0 in `calm_s`; an enemy behind a wall is never
   spotted; a near miss raises the stress and the stress decays; a behaviour that sets none of

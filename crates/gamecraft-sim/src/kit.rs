@@ -580,20 +580,31 @@ impl Sim {
             ("weapon_slot", input.weapon_slot.is_some()),
             ("weapon_switch", input.weapon_switch),
             ("weapon_previous", input.weapon_previous),
-            ("reload", input.reload),
         ]
         .into_iter()
         .find_map(|(field, on)| on.then_some(field));
-        match asked {
-            Some(field) if !self.world.entity(id).is_some_and(is_kit) => {
-                Err(SimError::BadInput(format!(
-                    "`{field}` of the input for entity {id} asks for a weapon slot, but the \
-                     entity has no `container` with weapon slots; give a slot a `weapon_key` \
-                     with entity.set_component"
-                )))
-            }
-            _ => Ok(()),
+        if let Some(field) = asked
+            && !self.world.entity(id).is_some_and(is_kit)
+        {
+            return Err(SimError::BadInput(format!(
+                "`{field}` of the input for entity {id} asks for a weapon slot, but the \
+                 entity has no `container` with weapon slots; give a slot a `weapon_key` \
+                 with entity.set_component"
+            )));
         }
+        // A press of `reload` is for any launcher in the hands ([`Sim::begin_reload`]): a fed
+        // weapon takes a magazine, a plain launcher or a slot refills.
+        if input.reload
+            && !self.world.entity(id).is_some_and(is_kit)
+            && self.launcher_of(id).is_none()
+        {
+            return Err(SimError::BadInput(format!(
+                "`reload` of the input for entity {id} asks for a reload, but the entity has no \
+                 launcher to reload: no `launcher`, no `weapons` and no `container` with \
+                 weapon slots"
+            )));
+        }
+        Ok(())
     }
 
     /// Whether the character `id` is switching or reloading its weapon: it fires and aims at
@@ -771,12 +782,16 @@ impl Sim {
         std::mem::take(&mut self.kit_events)
     }
 
-    /// Starts a reload of the weapon held by `id`: the fullest magazine of the reload slots,
-    /// when it is any use (`manual` reloads need one fuller than the magazine in the well).
-    /// Nothing for a weapon that is not fed, a reload already under way, a switch under way, a
-    /// character that is down or no magazine to take.
+    /// Starts a reload of the launcher that acts for `id` on a press of `reload`, or when
+    /// an empty one was pulled (`manual` false). A fed weapon held as an item takes the
+    /// fullest magazine of the reload slots, when it is any use (a manual reload needs one
+    /// fuller than the magazine in the well); any other launcher in the hands, a plain one's
+    /// or a slot's or an item's without a well, refills its magazine with rounds left or
+    /// empty ([`Sim::reload_magazine`]). Nothing for a reload already under way, a switch
+    /// under way, a character that is down or no magazine to take.
     pub(crate) fn begin_reload(&mut self, id: EntityId, manual: bool) {
         let Some(entity) = self.world.entity(id).filter(|e| !e.is_down() && is_kit(e)) else {
+            self.reload_magazine(id, manual);
             return;
         };
         let Some(weapon_id) = held_weapon(&self.world, entity) else {
@@ -786,6 +801,7 @@ impl Sim {
             return;
         }
         let Some(weapon) = self.world.entity(weapon_id).filter(|w| w.is_fed()) else {
+            self.reload_magazine(id, manual);
             return;
         };
         let Some(launcher) = weapon.launcher() else {

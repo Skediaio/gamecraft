@@ -467,6 +467,41 @@ pub type Nodes = BTreeMap<String, NodeParts>;
 /// nodes has none beyond the first, said by the host).
 pub const MAX_MODEL_NODES: usize = 4096;
 
+/// A clip a model's file holds, as the host read it: what `anim.play` needs to time a play of
+/// it (how long it is, whether it was made to loop). Derived data, handed over with
+/// [`crate::World::set_model_clips`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelClip {
+    /// Its name, as the file names the animation.
+    pub name: String,
+    /// Its length in seconds, 0 to [`MAX_CLIP_DURATION_S`].
+    pub duration_s: f64,
+    /// Whether it was made to loop (`extras.gamecraft.loop`).
+    pub loops: bool,
+}
+
+impl ModelClip {
+    /// Whether its name is not empty, its length is finite and in range: what is kept of what
+    /// the host handed over.
+    pub fn is_valid(&self) -> bool {
+        !self.name.trim().is_empty()
+            && self.duration_s.is_finite()
+            && (0.0..=MAX_CLIP_DURATION_S).contains(&self.duration_s)
+    }
+}
+
+/// The clips of one model asset, in the file's order.
+pub type ModelClipsOfAsset = Vec<ModelClip>;
+
+/// Every clip of every model asset the host read: by asset path.
+pub type ModelClips = BTreeMap<String, ModelClipsOfAsset>;
+
+/// Most clips kept of one asset.
+pub const MAX_MODEL_CLIPS: usize = 512;
+
+/// The longest clip the host hands over, seconds: a longer one is left out.
+pub const MAX_CLIP_DURATION_S: f64 = 3600.0;
+
 /// A model's collider in the world: a box turned like its entity. The parts of an asset are
 /// boxes in the asset's own axes, unturned (every angle 0).
 #[derive(Clone, Copy, Debug, PartialEq)]

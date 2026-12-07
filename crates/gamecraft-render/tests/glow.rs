@@ -644,6 +644,24 @@ fn a_wall_with_three_lit_windows_at_dusk() {
             at.1
         );
     }
+    // A pane hidden (visible: false, what entity.set with `visible` does) is as gone as a
+    // removed one: nothing is drawn and its place is the wall.
+    for name in ["West window", "Middle window", "East window"] {
+        let id = world.find(name).unwrap();
+        world.entity_mut(id).unwrap().glow_mut().unwrap().visible = false;
+    }
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    assert_eq!(
+        (r.glow_items(), r.glow_instances()),
+        (0, 0),
+        "a hidden pane is not drawn"
+    );
+    let h = picture(&mut r, face);
+    let dark = luma(mean_around(&h, centre.0, centre.1, 12));
+    assert!(
+        dark * 1.7 < luma(m),
+        "a hidden window glows nowhere: {dark} against the lit pane {m:?}"
+    );
     // The glow lights nothing: the wall well under a window is the wall. (That is a `light`'s
     // work.) Half a metre below the middle window's lower edge, against the same height
     // between the windows, clear of the bloom of the panes.

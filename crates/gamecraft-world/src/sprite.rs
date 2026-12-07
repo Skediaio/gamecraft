@@ -344,6 +344,17 @@ pub struct Sprite {
     /// The frame mirrored top to bottom about its pivot. Default false; written only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub flip_y: bool,
+    /// Whether the sprite is drawn. Default true; written only when it is false.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub visible: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn is_world(v: &SpriteFacing) -> bool {
@@ -375,6 +386,7 @@ impl Sprite {
             filter: SpriteFilter::Linear,
             flip_x: false,
             flip_y: false,
+            visible: true,
         }
     }
 

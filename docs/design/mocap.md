@@ -52,10 +52,27 @@ threads. It is the picture's, as every clip is: the state hash does not move.
    its rest rotation and follows its parent (a twist joint, a finger). The root's track is
    its position, scaled, in the model's own units (a model drawn at 0.01 gets keys in
    centimetres, like the clips of its file).
-5. **On the ground, and the contacts.** The lowest foot is put on the skeleton's ground. A
-   foot is a **contact** while it is low (under `contact_height_m`, 0.08 m) and still in the
-   world (slower than `contact_speed_mps`, 0.25 m/s, the body's own speed taken off) for 0.1 s
-   or more; the report gives each run with how fast the foot slides.
+5. **A planted foot pinned by the leg.** Directions copied joint for joint land a planted
+   foot somewhere else every frame on a skeleton of other proportions (the rig's hip joints
+   sit about 10 cm from where the skeleton's do: the synthetic walk slid 7 cm/s). So the
+   **capture itself** says when a foot is a **contact**: its foot (the joint the skeleton's
+   foot was) and what is under it low over the capture's floor (under `contact_height_m`,
+   0.08 m) and still in the capture's world (slower than `contact_speed_mps`, 0.25 m/s; a
+   capture in place, in the world it walks through at its speed), for 0.1 s or more. However
+   far the copying then moved that foot on the skeleton, each frame of the contact after its
+   first, the leg is solved with the two-bone
+   solve of the foot IK (`retarget::leg::two_bone`, the law of cosines, in `f64`; the knee
+   bends as the clip has it, a straight leg takes the hips' forward) from the hip as the clip
+   has it to the ankle's place of the first frame, moved back through the clip at its speed
+   along the way the body goes (the clip is in place, and a point of the world travels the
+   other way through it at the speed the body walks at). The foot
+   keeps its turn. The report's `pinned` says how far each ankle stayed from where it landed
+   (`drift_m`, within `PIN_TOLERANCE_M` 5 mm where the leg reaches; a capture given a speed
+   it did not walk at cannot reach further than its bones, and a note says so). The frame a
+   swing starts from is not touched: the swing keeps the pose the directions gave. The clip's
+   own contacts, as `check` finds them, are the report's `contacts`, with their slide.
+6. **On the ground.** The lowest foot of the clip as pinned is put on the skeleton's ground.
+   The report gives each contact with how fast the foot slides (0 once pinned).
 
 ## The check
 
@@ -162,8 +179,16 @@ commands never panic on a parameter or a file (`anim_commands_take_hostile_param
   rig with other rest rotations under a wrapper node that turns it 180 degrees and scales it
   from centimetres: both give the same clip (scale within 1e-6, speed within 1e-5). The clip
   scales onto the mannequin by 1 and keeps its 1.2 m/s; the feet are contacts from 0 to 0.47 s
-  and from 0.53 s to the end, sliding 7 cm/s (the rig's hip joints sit elsewhere than the
-  skeleton's and the pelvis twists 4 degrees; pinning a planted foot with the leg is not done).
+  and from 0.53 s to the end. Directions copied joint for joint slid them 7 cm/s (the rig's
+  hip joints sit elsewhere than the skeleton's and the pelvis twists 4 degrees: a planted
+  ankle wandered 10 mm over a contact); with the leg pinning it
+  (`a_planted_foot_stays_where_it_landed`, red before green) every planted ankle stays within
+  5 mm of where it landed, on both readers, and the slide is under 0.01 m/s. The contact is
+  the capture's own: the walk with its pelvis twisting 25 degrees and its legs sagittal has
+  still feet, and copied onto the skeleton they slide at 0.36 m/s, a contact only in the
+  middle of each stance
+  (`a_contact_is_found_in_the_capture_however_the_copying_moved_the_foot`); from the
+  capture's contacts the whole stance is pinned.
 - Read with a clip list beside it, the mannequin plays the retargeted walk in place of its own
   (`tests/skinned_parse.rs`): declared at 1.2 m/s where its own says 1.6, its pose another
   than the file's at the same moment, a cycle of 1 s that closes. A recipe that does not build
@@ -197,10 +222,10 @@ without breaking what the licence allows.
 
 ## Not yet
 
-- **Foot pinning.** Directions are copied joint for joint, so a capture whose leg has other
-  proportions than the skeleton's slides its planted feet (0.07 m/s on the synthetic walk,
-  more on another rig). The two-bone solver of the foot IK can pin a planted foot to its
-  contact; not done.
+- **A soft toe-off after a pin.** The pin ends with the contact: the frame a swing starts from
+  has the copied pose, so a foot jumps by what the pin moved it (a centimetre on the synthetic
+  walk; it is also the clip's seam when a contact runs to the last frame). Blending the
+  correction out over the first frames of the swing would take it away.
 - **Directional variants, turns in place, jumps and landings** need captures, not code: the
   locomotion graph plays them by name as soon as a list gives them.
 - **Upper-body layers** on a retargeted clip (a reload while walking): the pose maths of

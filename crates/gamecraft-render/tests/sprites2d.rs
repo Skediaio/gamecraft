@@ -460,6 +460,73 @@ fn a_wall_of_tiles_and_standing_sprites_are_seen_from_the_side_and_a_box_hides_a
 }
 
 #[test]
+fn a_hidden_sprite_or_map_leaves_the_picture_and_comes_back_without_a_rebuild() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    r.provide_asset(IMAGE, sheet_png());
+    let (mut world, hf) = street();
+    let cam = side();
+    let p = settled(&mut r, &world, &hf, cam);
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (2, 1));
+    shows(&p, &cam, [9.0, 1.0, 0.0], 2, "the sign");
+    shows(&p, &cam, [1.5, 2.5, 0.0], 1, "the wall's cell (1, 0)");
+
+    // Hidden (what entity.set with visible: false does): gone from the picture and the count,
+    // and nothing else is placed again.
+    let (facade, sign) = (world.find("Facade").unwrap(), world.find("Sign").unwrap());
+    world
+        .entity_mut(sign)
+        .unwrap()
+        .sprite_mut()
+        .unwrap()
+        .visible = false;
+    world
+        .entity_mut(facade)
+        .unwrap()
+        .tile_map_mut()
+        .unwrap()
+        .visible = false;
+    let builds = r.rebuild_count();
+    let (writes, _) = r.tile_uploads();
+    let q = settled(&mut r, &world, &hf, cam);
+    assert_eq!(
+        r.rebuild_count(),
+        builds,
+        "hiding a picture rebuilds nothing"
+    );
+    assert_eq!(r.tile_uploads().0, writes, "hiding a map writes no tiles");
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (1, 0));
+    hides_frame(&q, &cam, [9.0, 1.0, 0.0], 2, "the hidden sign");
+    hides_frame(
+        &q,
+        &cam,
+        [1.5, 2.5, 0.0],
+        1,
+        "the hidden wall's cell (1, 0)",
+    );
+    shows(&q, &cam, [6.0, 1.0, 0.0], 6, "the tree, still drawn");
+
+    // Shown again: both are back where they were.
+    world
+        .entity_mut(sign)
+        .unwrap()
+        .sprite_mut()
+        .unwrap()
+        .visible = true;
+    world
+        .entity_mut(facade)
+        .unwrap()
+        .tile_map_mut()
+        .unwrap()
+        .visible = true;
+    let q = settled(&mut r, &world, &hf, cam);
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (2, 1));
+    shows(&q, &cam, [9.0, 1.0, 0.0], 2, "the sign again");
+    shows(&q, &cam, [1.5, 2.5, 0.0], 1, "the wall's cell (1, 0) again");
+}
+
+#[test]
 fn a_changed_cell_costs_its_chunk_one_write_and_no_rebuild_and_a_sprite_follows_its_entity() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
@@ -566,23 +633,50 @@ fn a_changed_cell_costs_its_chunk_one_write_and_no_rebuild_and_a_sprite_follows_
         off(pixel(&q, x, y, COLOURS[1]), COLOURS[1]) > 90,
         "the sprite is still drawn where the walker was"
     );
-    // A static entity moved: a rebuild, and the sprite is where the entity went.
+    // A picture that is only a picture moves without a rebuild: the sign, a standing card
+    // seen from a camera that looks down at it at an angle, and a map whose entity a script
+    // slides (a layer of parallax): the map costs one write, nothing is rebuilt.
     let sign = add(
         &mut world,
         "Sign",
         [4.0, 0.0, 8.0],
-        vec![Component::Sprite(Sprite::new("town", 0, [1.0, 1.0]))],
+        vec![Component::Sprite(Sprite::new("town", 6, [1.0, 1.0]))],
+    );
+    let slide = add(
+        &mut world,
+        "Slide",
+        [10.0, 0.04, 6.0],
+        vec![tile_map(TilePlane::Ground, [2, 2], [1.0, 1.0], vec![5; 4])],
     );
     let _ = settled(&mut r, &world, &hf, cam);
-    assert_eq!(r.sprite_count(), 2);
+    assert_eq!((r.sprite_count(), r.tile_map_count()), (2, 2));
+    let slide_cam = Camera {
+        position: [5.0, 9.0, 17.0],
+        target: [5.0, 0.5, 8.0],
+        fov_y_deg: 60.0,
+    };
+    let p = picture(&mut r, slide_cam, 0.0);
+    shows(&p, &slide_cam, [4.0, 0.5, 8.0], 6, "the sign");
+    let before = r.tile_uploads().0;
     world.entity_mut(sign).unwrap().position = [6.0, 0.0, 8.0];
+    world.entity_mut(slide).unwrap().position = [12.0, 0.04, 6.0];
     let builds = r.rebuild_count();
-    let q = settled(&mut r, &world, &hf, cam);
-    assert!(
-        r.rebuild_count() > builds,
-        "a static entity's move rebuilds"
+    let q = settled(&mut r, &world, &hf, slide_cam);
+    assert_eq!(
+        r.rebuild_count(),
+        builds,
+        "a picture that moves rebuilds nothing"
     );
-    shows(&q, &cam, [6.0, 0.0, 8.0], 0, "the sign, moved");
+    assert_eq!(
+        r.tile_uploads().0,
+        before + 1,
+        "a map that moves is one write"
+    );
+    shows(&q, &slide_cam, [6.0, 0.5, 8.0], 6, "the sign, moved");
+    hides_frame(&q, &slide_cam, [4.0, 0.5, 8.0], 6, "where the sign was");
+    let there = over([12.5, 0.0, 6.5]);
+    let p = picture(&mut r, there, 0.0);
+    shows(&p, &there, [12.5, 0.04, 6.5], 5, "the slid map");
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 use crate::attachments::{Socket, Sockets};
 use crate::audio::AudioEnvironment;
+use crate::deformation::Deformation;
 use crate::error::Ctx;
 use crate::format::{Format, Read};
 use crate::held::{HeldModel, HeldModels};
@@ -13,7 +14,10 @@ use crate::limits::{
 };
 use crate::material::{Material, unknown_material};
 use crate::mixer::Audio;
-use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, Nodes};
+use crate::model::{
+    MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelClip, ModelClips, ModelCollider,
+    NodePart, Nodes,
+};
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
@@ -132,6 +136,10 @@ pub struct World {
     /// resistance. Empty: the engine's surfaces by name and full grip for any other, and the
     /// file writes none.
     pub surfaces: BTreeMap<String, Surface>,
+    /// The ruts the wheels of a run left in soft ground ([`crate::deformation`]): state of
+    /// the running world, which the document holds only where a session kept the result of a
+    /// run. `None`: no rut is kept, and the file writes none.
+    pub deformation: Option<Deformation>,
     /// The sheets of the world, by name: the images of its packs cut into frames, which the
     /// `sprite` and `tilemap` components show ([`crate::sprite`]). Empty: the file writes
     /// none.
@@ -162,6 +170,9 @@ pub struct World {
     /// and the box around its triangles): by asset path, then by base name. What a launcher's
     /// loose parts start from ([`crate::Ejects`]). Derived data, never written to the file.
     model_nodes: Nodes,
+    /// The clips of the model assets the host read (name, length, whether it loops): by asset
+    /// path. What `anim.play` times a play with. Derived data, never written to the file.
+    model_clips: ModelClips,
     /// The ammunition catalog the host handed over ([`World::set_ammo_catalog`]): a pack's
     /// rounds by id, which a launcher's `ammo`, `loadout` and `pattern` name. Data of the pack,
     /// not of the document: never written to the file, and not part of any hash by itself.
@@ -243,6 +254,10 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub surfaces: BTreeMap<String, Surface>,
+    /// Absent when the document keeps no rut, so a world without a deformation layer writes
+    /// the text it always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deformation: Option<Deformation>,
     /// Absent when the world has no sheets, so it writes the text it always did
     /// (`docs/design/sprites.md`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -488,6 +503,7 @@ impl World {
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            deformation: None,
             sheets: BTreeMap::new(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
@@ -497,6 +513,7 @@ impl World {
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
             model_nodes: BTreeMap::new(),
+            model_clips: BTreeMap::new(),
 
             ammo: BTreeMap::new(),
             markings: BTreeMap::new(),
@@ -724,6 +741,33 @@ impl World {
                 (asset, map)
             })
             .filter(|(_, map)| !map.is_empty())
+            .collect();
+    }
+
+    /// The clips of the model asset `asset` as the host read them, in the file's order;
+    /// `None` when the host gave none or the file has none.
+    pub fn model_clips(&self, asset: &str) -> Option<&[ModelClip]> {
+        self.model_clips.get(asset).map(Vec::as_slice)
+    }
+
+    /// Every clip of every model asset the host read, by asset path.
+    pub fn all_model_clips(&self) -> &ModelClips {
+        &self.model_clips
+    }
+
+    /// Hands over the clips of the model assets (by asset path), which the host read from
+    /// their files: each animation's name and length, and whether it loops. Derived data: it
+    /// is not written to the file and does not change the document's text. A clip without a
+    /// name or with a length that is not finite is left out, and so is an asset with more
+    /// than [`MAX_MODEL_CLIPS`] clips.
+    pub fn set_model_clips(&mut self, clips: ModelClips) {
+        self.model_clips = clips
+            .into_iter()
+            .filter(|(_, list)| list.len() <= MAX_MODEL_CLIPS)
+            .map(|(asset, list)| {
+                let list: Vec<ModelClip> = list.into_iter().filter(|c| c.is_valid()).collect();
+                (asset, list)
+            })
             .collect();
     }
 
@@ -1615,6 +1659,9 @@ impl World {
         }
         self.check_materials()?;
         self.check_surfaces()?;
+        if let Some(deformation) = &self.deformation {
+            deformation.validate("deformation")?;
+        }
         self.check_sheets()?;
         self.environment.validate()?;
         self.view.validate()?;
@@ -2220,6 +2267,7 @@ impl World {
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             surfaces: self.surfaces.clone(),
+            deformation: self.deformation.clone(),
             sheets: self.sheets.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
@@ -2384,6 +2432,7 @@ impl World {
             prefabs: document.prefabs,
             materials: document.materials,
             surfaces: document.surfaces,
+            deformation: document.deformation,
             sheets: document.sheets,
             sound: document.sound,
             audio_environment: document.audio_environment,
@@ -2397,6 +2446,7 @@ impl World {
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
             model_nodes: BTreeMap::new(),
+            model_clips: BTreeMap::new(),
 
             ammo: BTreeMap::new(),
             markings: BTreeMap::new(),

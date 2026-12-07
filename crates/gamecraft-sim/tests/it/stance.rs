@@ -920,7 +920,7 @@ fn prone_shoots_steadier_and_moving_shoots_worse() {
             &mut world,
             [0.0, 0.0, 0.0],
             vec![
-                Component::Character(Character::default()),
+                Component::Character(crate::common::at_rest(Character::default())),
                 Component::Launcher(rifle(2.0)),
             ],
         );

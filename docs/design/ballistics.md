@@ -238,6 +238,7 @@ and no hash moves:
 | Field | Meaning | Typical |
 |---|---|---|
 | `fire_modes` | 1 to 4 of `safe`, `semi`, `burst`, `auto`, each once, in the order the `fire_mode` action steps through them; the launcher starts on the first. `safe` fires nothing, `semi` one shot for each press of `fire` (a hold gives one), `burst` its `burst_shots` for each press at `rate_s`, `auto` while `fire` is held | `["safe", "semi", "auto"]` for a modern rifle; a machine gun `["safe", "auto"]` |
+| `start_mode` | The mode the launcher starts on: one of `fire_modes`, so a list may keep the selector lever's own order (safe first) and the character still fires in the mode it is meant to. Left out: the first of `fire_modes`. The declared lever ([`clips.md`](clips.md), *The selector and the fire mode*) starts there too | a player's rifle `"semi"`, a machine gun `"auto"`, with the list in the lever's order |
 | `burst_shots` | Shots of one press in `burst`, 1 to 1000. Left out: 3 | 3 |
 | `zeros_m` | 1 to 32 settings of the zero, metres, each above 0 and at most 2000 and further than the one before: the `zero_up` and `zero_down` actions step through them, and the bore is raised over the aim by the elevation of the one chosen. A character starts on the setting that is its `zero_m` when the list has it, else on the first. Left out: `zero_m` alone, fixed | `[100, 200, 300]` for iron sights; an optic `[100, 300, 500, 800]` |
 
@@ -255,6 +256,108 @@ The impact moves by the range times the difference of the two settings' tangents
 hit 4.2 cm higher with the far setting, and one at 300 m 12.5 cm higher (the drop is the same
 shot; `crates/gamecraft-sim/tests/weapon_settings.rs` checks it to 2 cm and 2 percent).
 
+**The rate keeps the fraction of a tick.** A shot is due `rate_s` after the one before it,
+and the simulation steps whole ticks: the wait after a shot is the rate less the fraction of
+a tick the cycle before ran over ([`gamecraft_sim::combat::next_wait_s`]), so a published rate
+is the rate on the field. A rate of 0.092 s is 652 rounds a minute and one of 0.086 s 698,
+where six whole ticks gave 600 for both (`crates/gamecraft-sim/tests/it/recoil.rs` checks 650,
+800 and 950 a minute over a second). Before 2026-12-06 every wait was a whole number of ticks.
+
+### The sway of the sight line
+
+A character that holds a launcher has a sight line that **wanders**: a slow, seeded drift of
+its aim, by stance, that every shot leaves along and the window puts its dot and its view on
+([`held-weapon.md`](held-weapon.md)). It is not the dispersion (the cone a shot is drawn in
+around the aim) and not the kick (*Recoil*): it is where the aim itself stands this tick. The
+data is the character's, with **estimates** to be matched by a play test:
+
+| Field of `character.sway` | Meaning | Default |
+|---|---|---|
+| `stand_mrad`, `crouch_mrad`, `prone_mrad` | The amplitude of the wander in each stance, milliradians, 0 to `DISPERSION_MAX_MRAD` | `SWAY_STAND_MRAD` 2, `SWAY_CROUCH_MRAD` 1.2, `SWAY_PRONE_MRAD` 0.5 |
+| `after_run` | What the amplitude comes to at most once a run has gone on long enough, as a factor, 1 to `SWAY_AFTER_RUN_MAX` (10) | `SWAY_AFTER_RUN` 2.5 |
+| `fade_s` | Over how many seconds the run's share builds up while the character runs and wears off once it stops | `SWAY_FADE_S` 10 |
+
+A character without the block sways by the engine's numbers; a block of zeros is a rifle
+fixed in a rest. Each field is written only when it is not the engine's own.
+
+The **mechanism** (`gamecraft_sim::sway`): the offset of the sight line from the look, `[pitch,
+yaw]` in milliradians, is a function of the time and of nothing that is kept. On each axis it
+is the sum of two sines of incommensurate periods (4 s, a breath at rest, and 1.3 s at 0.4 of
+the first, so the pattern does not repeat in a breath), phased by the world's seed and the
+character's id (`LABEL_SWAY`), so two characters do not wander alike and the same character
+wanders the same every run. The amplitude is the stance's number, times the share of the
+dispersion the character's breath leaves ([`Breath::spread`](#hold-breath): 0.4 while a breath
+is held, 1.6 once it is spent), times what the load it carries does to its aim
+([`inventory.md`](inventory.md)), times the run's factor in the share of it the character
+still carries: the share rises by a `fade_s`'s worth a tick while it moves on the ground
+faster than it walks and falls by the same once it stops.
+
+**Nothing of the wander is kept**: the offset follows from the tick, so no state hash moves
+but through the rounds that fly along it; only the run's share is state, and it is hashed only
+while it is not nothing (`HASH_MARK_WIND`), so a world where nobody ran hashes as it did.
+Every shot, a character's or a behaviour's, leaves along the look turned by the offset of its
+tick and the kick. `query.aim` takes the kick off its answer (`recoil: false`) but never the
+wander: a launcher's zero is solved for the look. `sim.state` says `sway_mrad: [pitch, yaw]`
+while the character has a launcher and any sway, and `Sim::sway_at` gives the window the same
+function between two ticks, so the dot and the camera are on the line the rounds take, at the
+hip as much as aimed.
+
+Before 2026-12-06 the simulation had no wander: the window's own sway was the picture's and a
+shot left along the look wherever the dot stood.
+
+### Recoil
+
+Every shot of a launcher with a `recoil` block **kicks** the aim of whoever fired it, a
+character or a behaviour: the next shot leaves along the look turned by the kick, and the kick
+comes back towards the look. The numbers are the weapon's (**estimates** from the free-recoil
+method, to settle in play); nothing here names one:
+
+| Field of `launcher.recoil` | Meaning | M4A1, M16A4 (M855) | AKM (M43) |
+|---|---|---|---|
+| `up_min_mrad`, `up_max_mrad` | The kick up of one shot, drawn uniformly between the two, milliradians, 0 to `RECOIL_MAX_MRAD` (100: about 6 degrees) | 1.0, 2.0 | 1.5, 2.5 |
+| `side_mrad` | How far sideways a shot kicks, milliradians, 0 to `RECOIL_MAX_MRAD`: the radius of a uniform draw to either side | 0.6 | 0.9 |
+| `recovery_s` | How long the kick takes to come back to nothing, counted from the latest shot, above 0 and at most `LAUNCHER_TIME_MAX_S` | 0.25 | 0.25 |
+
+A launcher without the block kicks nothing, as every launcher did before 2026-12-06.
+
+The **mechanism** (`gamecraft_sim::weapon`, `Kick`): each shot draws its kick from the world's
+seeded stream, forked by the label `LABEL_KICK`, the shooter and the number of its shot, like
+the dispersion, so the same shot of the same world kicks the same on every platform. The kick
+up is a pitch and the kick sideways a yaw, positive up and to the left. A shot's kick **adds to
+what is left** of the kicks before it, and the whole comes back to nothing linearly over
+`recovery_s` from the latest shot: a burst climbs, and fire faster than the recovery climbs to
+a steady kick (a shot every 0.1 s, each kicking 2 mrad back over 0.25 s: a shot reads 0, 1.2,
+1.92, 2.352 ... mrad and settles at 3, one and a half kicks). A stacked kick never takes an
+axis past `RECOIL_MAX_MRAD`.
+
+The kick is simulation state, in the state hash only while any is left (`HASH_MARK_KICK`): a
+world whose launchers declare no `recoil` hashes as before. `sim.state` says it as `kick_mrad:
+[up, side]`; `query.aim` takes it off its answer unless `recoil` is false (the look that hits
+when nothing kicked the aim, for a gun test). The window's camera turns with it, always, since
+it is where the next round goes; the picture's own kick of the held model (2 degrees up, 5 cm
+back; [`held-weapon.md`](held-weapon.md)) stays and is still dropped by reduced motion.
+
+### A reload
+
+`sim.input {reload: true}` is a press, spent in the tick it is tried. It reloads whatever
+launcher acts for the character:
+
+- a **held fed weapon** (an item with a magazine well) takes the fullest magazine of the
+  container's `reload_from` slots, in `reload_s` plus the source slot's `access_s`
+  ([`inventory.md`](inventory.md), *Weapons*), as before;
+- a **plain `launcher`**, a `weapons` slot, or a held weapon **without a well** is refilled in
+  `reload_s` with rounds left (the magazine is topped up), and after its last round in
+  `reload_empty_s` (the launcher's own when it sets one, else `reload_s`), never less than
+  `rate_s`.
+
+Nothing fires until it is done; `sim.state` says how far it is (`reload: {done, total_s, left_s,
+empty}`, as an item launcher's). A press changes nothing while a reload is under way, while a
+switch is, or when the magazine is full; a character that is down reloads nothing. Rounds come
+from what the carrier has: without an inventory, as many as the magazine takes. The window's
+held model plays its reload motion for all of them. Before 2026-12-06 a plain launcher refilled
+by itself 2.5 s after its last round, at one time for empty and part-full, and refused the
+press.
+
 ### Hold breath
 
 A character that holds its breath (`hold_breath`, a held button) **while it aims** shoots
@@ -270,14 +373,20 @@ with **estimates** to be matched by a play test:
 | Held, up to the limit | 0.4 | `BREATH_STEADY` 0.4, `BREATH_LIMIT_S` 8 s |
 | Held past the limit | 1.6 (worse than before) | `BREATH_SPENT` 1.6 |
 | Let go after a whole breath: recovering | 1.6 easing back to 1 over 6 s | `BREATH_RECOVER_S` 6 s |
+| Let go **before** the limit | 0.4 easing back to 1 over half a second: it costs nothing | `BREATH_PAUSE_S` 0.5 |
 
 The recovery takes in proportion to what was used: a tenth of the limit, a tenth of the time.
-Holding again while the breath recovers steadies nothing, and the recovery waits until the
-breath is let go. A character that is down holds nothing. The breath (how long held, how long
-before it is back) is simulation state, hashed only while something of it is kept; `sim.state`
-says it as `breath {held_s, recover_s, spread}` while it is, and the window's picture of the
-held weapon sways with the same share (the lag `steadied` gives, times the share;
-`held-weapon.md`).
+A breath let go before its limit is a breath in its natural pause: nothing was spent, the
+steadiness eases out over `BREATH_PAUSE_S` and nothing is kept once it has (so the hash of the
+world returns to the one of a world where nothing was held). Holding again while the pause
+eases out starts from the steadiness there is: nothing jumps. Holding again while a spent
+breath recovers steadies nothing, and the recovery waits until the breath is let go. A
+character that is down holds nothing. The breath (how long held, how long before it is back,
+the steadiness left from a pause) is simulation state, hashed only while something of it is
+kept; `sim.state` says it as `breath {held_s, recover_s, spread}` while it holds its breath or
+gets it back, and the window's picture of the held weapon sways with the same share (the lag
+`steadied` gives, times the share; `held-weapon.md`), as does the wander of the sight line
+(*The sway of the sight line*).
 
 ## Health and damage
 
@@ -1875,3 +1984,27 @@ hash did not change.
   the state, a trigger on `died` and on `revived`, the catalog, every refusal, the same
   hash twice) and the wasmcheck scenario `revive-downed`. The pins of every other scenario,
   `treat-wounds` among them, did not move.
+
+## As built: recoil, the sway of the sight line, the breath's pause, a rate's fraction and a plain launcher's reload (2026-12-06)
+
+- `launcher.recoil {up_min_mrad, up_max_mrad, side_mrad, recovery_s}` and
+  `character.sway {stand_mrad, crouch_mrad, prone_mrad, after_run, fade_s}` are data,
+  validated with an error that names the field; `start_mode` on a launcher and `select` with
+  `shot_interval_s` on a behaviour ([`ai.md`](ai.md), *The fire mode by range*).
+- `gamecraft-sim/src/weapon.rs` (`Kick`, `kick_of`, `Breath`, `Magazine::wait`),
+  `gamecraft-sim/src/sway.rs`, `Sim::reload_magazine`, `Sim::kick`, `Sim::sway_mrad`,
+  `Sim::sway_at`, `Sim::after_run`; `gamecraft-engine`: `kick_mrad` and `sway_mrad` in
+  `sim.state`, `recoil` on `query.aim`.
+- `gamecraft-sim/tests/it/recoil.rs`, each red with the kick or the wander turned off: a burst
+  climbs by the closed form of the stacking kicks and is back within `recovery_s`, the same
+  burst the same hash; a kick is drawn inside its bounds from its shooter's and shot's own
+  stream; a round leaves exactly along the swayed sight line of its tick; the sway is greater
+  after a run and wears off; a rate of 650, 800 and 950 rounds a minute is that rate; the
+  reload of a plain launcher with rounds left and when it is empty; a jump that asks for a
+  vault and jumps where there is none; a breath let go before the limit costs nothing and
+  nothing jumps when it is taken again; a launcher starts on its `start_mode`; a behaviour
+  puts its selector where its rules say and fires as the mode asks.
+- The tests of dispersion, stance, pace, wounds, zeroing and the hit lookup give their
+  shooters a sight line in a rest (`common::at_rest`): they measure their own mechanism. The
+  pinned hashes of a fight, of the fixed scenario and of the loose parts changed, as every
+  firing world's does: its rounds leave along a sight line that wanders by default.

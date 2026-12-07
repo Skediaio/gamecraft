@@ -93,7 +93,12 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      `design/ballistics.md`, *Treatment and healing*), \
      fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
      zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
-     it holds its breath or gets it back), lamp_on?: boolean (only while it carries a light), \
+     it holds its breath or gets it back), sway_mrad?: [pitch, yaw] (where its sight line \
+     wanders from its look this tick, milliradians: by stance, its breath, its load and the run \
+     it took; what its shots leave along; only while it has a launcher to act and any sway: \
+     `design/ballistics.md`, *The sway of the sight line*), kick_mrad?: [up, side] (how far the \
+     shots of a launcher with `recoil` kicked its aim, positive up and to the left; only while \
+     any is left: `design/ballistics.md`, *Recoil*), lamp_on?: boolean (only while it carries a light), \
      actions?: {name: value} (the actions a pack declares that are on), weapons?: {active, \
      switching_s?, slots: [{name, rounds}]} (the weapons it carries, `design/held-weapon.md`, \
      *Carried in slots*: the slot in its hands, the switch under way while one is, and the \
@@ -385,6 +390,24 @@ fn characters(sim: &Sim) -> Vec<Value> {
                         "left_s": reload.left_s,
                         "empty": reload.empty,
                     }),
+                );
+            }
+            // Where its rounds leave from its look: the wander of its sight line while it has a
+            // launcher to act and any sway, and the kick of its shots while any is left.
+            if sim.launcher_of(id).is_some() {
+                let sway = sim.sway_mrad(id);
+                if sway.iter().any(|v| *v != 0.0)
+                    && let Value::Object(fields) = &mut listed
+                {
+                    fields.insert("sway_mrad".to_owned(), json!([sway[0], sway[1]]));
+                }
+            }
+            if let Some(kick) = sim.kick(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert(
+                    "kick_mrad".to_owned(),
+                    json!([kick.up_mrad, kick.side_mrad]),
                 );
             }
             // Only while its weapon is down or coming up: what put it down, for the picture.
@@ -1302,14 +1325,18 @@ fn input_spec() -> CommandSpec {
             param(
                 "reload",
                 T::Boolean,
-                "True for one tick: the character reloads the fed weapon in its hands (an item \
-                 with a `well` slot) with the fullest magazine of the slots its container's \
-                 `reload_from` names, when that one holds more rounds than the one in the well. \
-                 It takes `reload_s` (`reload_empty_s` for an empty weapon) plus the source \
-                 slot's `access_s`, in whole ticks, during which nothing fires; then the old \
-                 magazine goes back to the slot the new one came from and `reloaded` is said. An \
-                 empty weapon reloads by itself from the last round on and on a pull of the \
-                 trigger. Refused for a character without weapon slots.",
+                "True for one tick: the character reloads the launcher in its hands. A fed weapon \
+                 (an item with a `well` slot) takes the fullest magazine of the slots its \
+                 container's `reload_from` names, when that one holds more rounds than the one \
+                 in the well: it takes `reload_s` (`reload_empty_s` for an empty weapon) plus the \
+                 source slot's `access_s`, in whole ticks, during which nothing fires; then the \
+                 old magazine goes back to the slot the new one came from and `reloaded` is \
+                 said. Any other launcher (a plain `launcher` component, a `weapons` slot, an \
+                 item without a well) refills: `reload_s` with rounds left, `reload_empty_s` \
+                 when empty (else `reload_s`; never less than `rate_s`); `reload` in sim.state \
+                 says how far it is. A press during a reload, during a switch, on a full \
+                 magazine or by a character that is down changes nothing. Refused for an entity \
+                 without a launcher to reload.",
             ),
             param(
                 "raise_held",
@@ -2100,7 +2127,7 @@ fn state_spec() -> CommandSpec {
              trigger_errors: [{{trigger or script, tick, error}}], \
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
-             wheel_casts}}}}, clock: {{date, time_of_day_h, \
+             wheel_casts}}}}, ruts: {{cells, cap, evicted}}, clock: {{date, time_of_day_h, \
              time_scale}}, turns?}}"
         ),
         json!({}),
@@ -2143,10 +2170,16 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
         "clock": crate::world_cmds::clock_json(&sim.world().environment),
         "timers": crate::timer_cmds::timers_json(sim.world(), Some(sim)),
+        "clips": crate::anim_cmds::plays_json(sim),
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
         "script_budget": {"limit": limit, "used": used, "remaining": limit.saturating_sub(used)},
         "work": work_json(sim),
+        "ruts": {
+            "cells": sim.ruts().len(),
+            "cap": gamecraft_sim::Ruts::cap(),
+            "evicted": sim.ruts().evicted(),
+        },
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         put_hash(map, sim, &p)?;

@@ -54,7 +54,8 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # VisionCraft's renderer and plant generator (MIT).
-allow-git = ["https://github.com/Skediaio/visioncraft"]
+# 3DCraft, the modelling library VisionCraft's effects build on (MIT).
+allow-git = ["https://github.com/Skediaio/visioncraft", "https://github.com/johancoppens/3dcraft"]
 
 # cfg_block (a dependency of Turso) has no `license` field; its LICENSE file is Apache-2.0.
 [[licenses.clarify]]

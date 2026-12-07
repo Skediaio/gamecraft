@@ -13,8 +13,9 @@ use crate::limits::{
     FRAGMENTS_MAX, HEALTH_MAX, INCAPACITATION_BLEED_OUT_MAX_S, INCAPACITATION_DAMAGE_MAX,
     LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
     MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
-    SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, RECOIL_MAX_MRAD,
+    SELECT_RULES_MAX, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M,
+    ZERO_RANGE_MAX_M,
 };
 use crate::{AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
@@ -165,13 +166,19 @@ pub struct Launcher {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound_event: Option<String>,
     /// The fire modes the launcher has, in the order the `fire_mode` action steps through them
-    /// (`safe`, `semi`, `burst`, `auto`), each at most once: 1 to 4. It starts on the first.
-    /// Without a `fire_modes` a launcher fires while `fire` is held, as every launcher did
-    /// before modes, and `fire_mode` changes nothing. A declared selector lever
-    /// ([`Parts::selector`]) follows the mode. Left out: not said. Not written when left out
-    /// (`docs/design/ballistics.md`, *Fire modes and zeroes*).
+    /// (`safe`, `semi`, `burst`, `auto`), each at most once: 1 to 4. It starts on
+    /// [`start_mode`](Self::start_mode), else on the first. Without a `fire_modes` a launcher
+    /// fires while `fire` is held, as every launcher did before modes, and `fire_mode`
+    /// changes nothing. A declared selector lever ([`Parts::selector`]) follows the mode.
+    /// Left out: not said. Not written when left out (`docs/design/ballistics.md`, *Fire
+    /// modes and zeroes*).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fire_modes: Option<Vec<FireMode>>,
+    /// The fire mode the launcher starts on: one of `fire_modes`, so a list may keep its
+    /// selector's own order (safe first) and the character still fires in the mode it is
+    /// meant to. Left out: the first of `fire_modes`. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_mode: Option<FireMode>,
     /// Shots of one press in the `burst` mode, 1 to 1000. Default
     /// [`Launcher::DEFAULT_BURST_SHOTS`], 3. Written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,10 +207,16 @@ pub struct Launcher {
     #[serde(default, skip_serializing_if = "is_false")]
     pub chamber: bool,
     /// Seconds a reload takes when the weapon is empty (no round in the magazine or the
-    /// chamber), 0 to 3600; a reload of a weapon with rounds left takes `reload_s`. Only a fed
-    /// launcher takes it. Left out: `reload_s` for both. Written only when set. Default none.
+    /// chamber), 0 to 3600; a reload of a weapon with rounds left takes `reload_s`. Left out:
+    /// `reload_s` for both. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_empty_s: Option<f64>,
+    /// The recoil of a shot: the kick it gives the aim, up and sideways, and how the kick
+    /// comes back (`docs/design/ballistics.md`, *Recoil*). Left out: a shot leaves along the
+    /// aim and kicks nothing, as every launcher did before recoil. Written only when set.
+    /// Boxed, as `parts` and `ejects` are, to keep the component small. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recoil: Option<Box<Recoil>>,
     /// Seconds the weapon takes to come up, from lowered (`sim.input`'s `raise_held`) or
     /// from the run's pose, above 0 and at most [`LAUNCHER_TIME_MAX_S`]; nothing fires until
     /// it is up, and a shot asked meanwhile fires once it is (`docs/design/held-weapon.md`,
@@ -466,6 +479,57 @@ pub struct Fragmentation {
     pub fragment_depth_m: f64,
 }
 
+/// The recoil of a [`Launcher`] (`docs/design/ballistics.md`, *Recoil*): every shot kicks
+/// the aim up and sideways, and the kick comes back towards where the shooter looks. The
+/// numbers are the weapon's; nothing here names one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recoil {
+    /// The smallest kick up of one shot, milliradians, 0 to [`RECOIL_MAX_MRAD`]: each shot
+    /// draws its kick up uniformly from here to `up_max_mrad`, from the world's seeded stream.
+    pub up_min_mrad: f64,
+    /// The largest kick up of one shot, milliradians, at most [`RECOIL_MAX_MRAD`] and at
+    /// least `up_min_mrad`.
+    pub up_max_mrad: f64,
+    /// How far sideways a shot kicks, milliradians, 0 to [`RECOIL_MAX_MRAD`]: the radius of
+    /// a uniform draw to either side, left or right.
+    pub side_mrad: f64,
+    /// How long the kick takes to come back to nothing, seconds, above 0 and at most
+    /// [`LAUNCHER_TIME_MAX_S`], counted from the latest shot: a shot before then adds to what
+    /// is left, so automatic fire climbs.
+    pub recovery_s: f64,
+}
+
+impl Recoil {
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        for (field, value) in [
+            ("launcher.recoil.up_min_mrad", self.up_min_mrad),
+            ("launcher.recoil.up_max_mrad", self.up_max_mrad),
+            ("launcher.recoil.side_mrad", self.side_mrad),
+        ] {
+            ctx.range(field, value, 0.0, RECOIL_MAX_MRAD, " milliradians")?;
+        }
+        if self.up_max_mrad < self.up_min_mrad {
+            return Err(ctx.invalid(
+                "launcher.recoil.up_max_mrad",
+                self.up_max_mrad,
+                format!(
+                    "it must be at least launcher.recoil.up_min_mrad ({}): the kick up is drawn \
+                     between the two",
+                    self.up_min_mrad
+                ),
+            ));
+        }
+        above_zero(
+            ctx,
+            "launcher.recoil.recovery_s",
+            self.recovery_s,
+            LAUNCHER_TIME_MAX_S,
+            " seconds",
+        )
+    }
+}
+
 impl Launcher {
     /// The sound pressure level at 1 m of a shot of a launcher that says none: a rifle of
     /// about 5.56 to 7.62 mm (`docs/design/sound.md`).
@@ -510,6 +574,8 @@ impl Default for Launcher {
             pattern: None,
             chamber: false,
             reload_empty_s: None,
+            recoil: None,
+            start_mode: None,
             raise_s: None,
         }
     }
@@ -532,6 +598,19 @@ impl Launcher {
     /// The shots of one press in the `burst` mode.
     pub fn burst(&self) -> u32 {
         self.burst_shots.unwrap_or(Self::DEFAULT_BURST_SHOTS)
+    }
+
+    /// The index in `fire_modes` of the mode the launcher starts on: that of
+    /// [`start_mode`](Self::start_mode) when the list has it, else 0 (the first). 0 without
+    /// a list.
+    pub fn start_mode_index(&self) -> u8 {
+        let Some(mode) = self.start_mode else {
+            return 0;
+        };
+        self.fire_modes
+            .as_ref()
+            .and_then(|modes| modes.iter().position(|m| *m == mode))
+            .map_or(0, |at| at.min(u8::MAX as usize) as u8)
     }
 
     /// The setting of the zero a character with this launcher starts on: the index of its
@@ -618,6 +697,9 @@ impl Launcher {
                 " seconds",
             )?;
         }
+        if let Some(recoil) = &self.recoil {
+            recoil.validate(ctx)?;
+        }
         if let Some(seconds) = self.raise_s {
             ctx.positive("launcher.raise_s", seconds, " seconds")?;
             ctx.range(
@@ -689,6 +771,30 @@ impl Launcher {
                     ));
                 }
             }
+            if let Some(start) = self.start_mode
+                && !modes.contains(&start)
+            {
+                return Err(ctx.invalid(
+                    "launcher.start_mode",
+                    start.name(),
+                    format!(
+                        "it must be one of launcher.fire_modes ({}); add it to the list or \
+                         start on one of these",
+                        modes
+                            .iter()
+                            .map(|mode| mode.name())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ));
+            }
+        } else if let Some(start) = self.start_mode {
+            return Err(ctx.invalid(
+                "launcher.start_mode",
+                start.name(),
+                "it names a fire mode but the launcher declares no `fire_modes`; give the list \
+                 it starts in, or leave `start_mode` out",
+            ));
         }
         if let Some(shots) = self.burst_shots
             && (shots == 0 || shots > BURST_SHOTS_MAX)
@@ -1644,6 +1750,33 @@ pub struct Behaviour {
     /// 15.
     #[serde(skip_serializing_if = "is_fifteen")]
     pub wary_s: f64,
+    /// How it chooses the fire mode of its launcher by the range to what it fires at
+    /// (`docs/design/ai.md`, *The fire mode by range*): the first rule whose `within_m`
+    /// covers the range names the mode, and a rule without `within_m` (the last) any range.
+    /// It presses `fire_mode` until its launcher is on that mode, and fires as the mode asks:
+    /// in `semi` one aimed shot a press at `shot_interval_s`, in `burst` a burst then a
+    /// pause, in `auto` while it has the target. Empty: it never touches the selector and
+    /// holds `fire`, as every behaviour did before. Default none; written only when there is
+    /// one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub select: Vec<Select>,
+    /// Seconds between the presses of `fire` of a behaviour that selects its fire mode, 0
+    /// (as fast as the launcher cycles) to 3600. Left out: the launcher's own cycle in
+    /// `semi`, a burst's time and a shot's in `burst`. Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shot_interval_s: Option<f64>,
+}
+
+/// One rule of a [`Behaviour::select`]: the fire mode to use within a range.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Select {
+    /// The mode the launcher is put on.
+    pub mode: FireMode,
+    /// Up to which range to the target, metres, above 0 and at most [`BEHAVIOUR_RANGE_MAX_M"].
+    /// Left out on the last rule only: any range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_m: Option<f64>,
 }
 
 /// The default of [`Behaviour::calm_s`], seconds.
@@ -1787,11 +1920,19 @@ impl Default for Behaviour {
             wary_pace: 0.5,
             wary_pause_s: 2.0,
             wary_s: DEFAULT_WARY_S,
+            select: Vec::new(),
+            shot_interval_s: None,
         }
     }
 }
 
 impl Behaviour {
+    /// Whether it chooses its launcher's fire mode by range ([`Behaviour::select`]): then
+    /// the simulation keeps its trigger rhythm.
+    pub fn selects_mode(&self) -> bool {
+        !self.select.is_empty()
+    }
+
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         if self.route.len() > MAX_ROUTE_POINTS {
             return Err(ctx.invalid(
@@ -1909,6 +2050,47 @@ impl Behaviour {
             ("behaviour.wary_s", self.wary_s),
         ] {
             ctx.range(field, value, 0.0, BEHAVIOUR_TIME_MAX_S, " seconds")?;
+        }
+        if let Some(seconds) = self.shot_interval_s {
+            ctx.range(
+                "behaviour.shot_interval_s",
+                seconds,
+                0.0,
+                BEHAVIOUR_TIME_MAX_S,
+                " seconds",
+            )?;
+        }
+        if self.select.len() > SELECT_RULES_MAX {
+            return Err(ctx.invalid(
+                "behaviour.select",
+                format!("{} rules", self.select.len()),
+                format!("it lists at most {SELECT_RULES_MAX} rules, one per fire mode"),
+            ));
+        }
+        for (at, rule) in self.select.iter().enumerate() {
+            if self
+                .select
+                .get(..at)
+                .is_some_and(|before| before.iter().any(|r| r.mode == rule.mode))
+            {
+                return Err(ctx.invalid(
+                    format!("behaviour.select[{at}].mode"),
+                    rule.mode.name(),
+                    format!("`{}` is listed twice", rule.mode.name()),
+                ));
+            }
+            if let Some(within_m) = rule.within_m {
+                let field = format!("behaviour.select[{at}].within_m");
+                ctx.positive(field.clone(), within_m, " metres")?;
+                ctx.range(field, within_m, 0.0, BEHAVIOUR_RANGE_MAX_M, " metres")?;
+            } else if at != self.select.len() - 1 {
+                return Err(ctx.invalid(
+                    format!("behaviour.select[{at}].within_m"),
+                    "left out",
+                    "only the last rule may leave `within_m` out (any range): give the range \
+                     this rule covers, or move it to the end",
+                ));
+            }
         }
         if self.wary_at.rank() > self.alert_at.rank() {
             return Err(ctx.invalid(

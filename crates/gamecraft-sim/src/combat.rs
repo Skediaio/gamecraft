@@ -281,25 +281,36 @@ impl Magazine {
         self.ready_in_s <= READY_EPSILON_S && self.left > 0
     }
 
-    /// One tick of waiting.
-    pub(crate) fn wait(&mut self, dt: f64, launcher: &Launcher) {
-        self.ready_in_s = (self.ready_in_s - dt).max(0.0);
+    /// One tick of waiting: how much the wait ran past nothing by, less than a tick, on the
+    /// tick it reaches nothing (0 on every other tick). A shot in that tick carries the
+    /// overshoot into its own wait ([`next_wait_s`]), so a rate that is not a whole number of
+    /// ticks keeps its fraction; a tick in which nothing fires drops it, and the next shot
+    /// starts a fresh cycle.
+    pub(crate) fn wait(&mut self, dt: f64, launcher: &Launcher) -> f64 {
+        let before = self.ready_in_s;
+        let next = before - dt;
+        self.ready_in_s = next.max(0.0);
         if self.reloading && self.ready_in_s <= READY_EPSILON_S {
             self.left = launcher.magazine;
             self.reloading = false;
             self.ready_in_s = 0.0;
         }
+        if before > READY_EPSILON_S && next < 0.0 {
+            -next
+        } else {
+            0.0
+        }
     }
 
     /// Whether the shot that emptied the magazine started a reload.
-    pub(crate) fn shoot(&mut self, launcher: &Launcher) -> Fired {
-        self.count(launcher, Fired::FIRE)
+    pub(crate) fn shoot(&mut self, launcher: &Launcher, overshoot_s: f64) -> Fired {
+        self.count(launcher, Fired::FIRE, overshoot_s)
     }
 
     /// The same count for a round that is cycled out of the chamber without a shot (an
     /// inert round, [`Fires::None`]): a dry pull, and the reload when it was the last.
-    pub(crate) fn cycle_out(&mut self, launcher: &Launcher) -> Fired {
-        self.count(launcher, Fired::DRY)
+    pub(crate) fn cycle_out(&mut self, launcher: &Launcher, overshoot_s: f64) -> Fired {
+        self.count(launcher, Fired::DRY, overshoot_s)
     }
 
     /// The index of the round this magazine fires next, from a full one: how many of its
@@ -310,18 +321,32 @@ impl Magazine {
 
     /// Takes one round off the magazine for what the launcher did (`fired`), and says whether
     /// the magazine ran empty: the reload that refills it then begins.
-    fn count(&mut self, launcher: &Launcher, fired: Fired) -> Fired {
+    fn count(&mut self, launcher: &Launcher, fired: Fired, overshoot_s: f64) -> Fired {
         self.left = self.left.saturating_sub(1);
         self.shots = self.shots.saturating_add(1);
         if self.left == 0 {
             self.reloading = true;
-            self.ready_in_s = launcher.reload_s.max(launcher.rate_s);
+            self.ready_in_s = empty_reload_s(launcher).max(launcher.rate_s);
             fired.with(Fired::RELOAD)
         } else {
-            self.ready_in_s = launcher.rate_s;
+            self.ready_in_s = next_wait_s(overshoot_s, launcher.rate_s);
             fired
         }
     }
+}
+
+/// The wait after a shot fired in the tick the wait before it ran `overshoot_s` past nothing
+/// (less than a tick; [`Magazine::wait`]): the rate less what the last cycle ran over, so a
+/// rate that is not a whole number of ticks keeps its fraction and the mean rate over a
+/// second is the stated one.
+pub(crate) fn next_wait_s(overshoot_s: f64, rate_s: f64) -> f64 {
+    (rate_s - overshoot_s.clamp(0.0, rate_s)).max(0.0)
+}
+
+/// How long the reload after the last round takes: `reload_empty_s` where the launcher has
+/// one, else `reload_s`.
+pub(crate) fn empty_reload_s(launcher: &Launcher) -> f64 {
+    launcher.reload_empty_s.unwrap_or(launcher.reload_s)
 }
 
 /// What a launcher did, as the picture takes it (a weapon's clip, a muzzle flash, a kick):
@@ -426,6 +451,12 @@ pub(crate) struct Shot {
     /// How far the bore is raised over the look, degrees: the elevation of the launcher's zero
     /// ([`crate::Sim::zero_elevation_deg`]), 0 without one.
     pub(crate) elevation_deg: f64,
+    /// How far the shots before kicked the shooter's aim off the look, milliradians
+    /// `[up, side]` ([`crate::weapon::Kick`]): the round leaves along the kicked aim.
+    pub(crate) kick_mrad: [f64; 2],
+    /// Where the sway of the shooter's sight line is at this tick, milliradians `[pitch, yaw]`
+    /// ([`crate::sway`]): the round leaves along the swayed line.
+    pub(crate) sway_mrad: [f64; 2],
 }
 
 /// What a shot flies with: the launcher's own numbers, or the card of the round it names.
@@ -559,14 +590,19 @@ pub(crate) fn launch(
         1.0
     };
     let (dy, dp) = cone_offset(&mut rng, launcher.dispersion_mrad * shot.spread * aim_share);
-    let yaw = shot.yaw_deg + dy.to_degrees();
+    // The kick of the shots before and the sway of the sight line turn the look, in degrees;
+    // both nothing, the yaw is the one it always was, bit for bit.
+    let [kick_up, kick_side] = shot.kick_mrad;
+    let [sway_pitch, sway_yaw] = shot.sway_mrad;
+    let turn = |mrad: f64| (mrad * 1e-3).to_degrees();
+    let yaw = shot.yaw_deg + dy.to_degrees() + turn(kick_side + sway_yaw);
     // The bore over the look; without a zero the pitch is the look's own bits.
     let look = if shot.elevation_deg == 0.0 {
         shot.pitch_deg
     } else {
         shot.pitch_deg + shot.elevation_deg
     };
-    let pitch = look + dp.to_degrees();
+    let pitch = look + dp.to_degrees() + turn(kick_up + sway_pitch);
     let [dx, up, dz] = aim_direction(yaw, pitch);
     let v = card.muzzle_velocity_mps;
     Projectile {
@@ -628,6 +664,7 @@ pub(crate) fn try_fire(
     launcher: &Launcher,
     magazine: &mut Magazine,
     mut shot: Shot,
+    overshoot_s: f64,
 ) -> Option<Result<PulledShot, String>> {
     if !magazine.ready() {
         return None;
@@ -647,7 +684,7 @@ pub(crate) fn try_fire(
                 &Card::of(launcher),
                 None,
             ))),
-            magazine.shoot(launcher),
+            magazine.shoot(launcher, overshoot_s),
             None,
         ),
         Round::Flies(card, case) => (
@@ -658,11 +695,15 @@ pub(crate) fn try_fire(
                 &card,
                 round.clone(),
             ))),
-            magazine.shoot(launcher),
+            magazine.shoot(launcher, overshoot_s),
             case,
         ),
-        Round::Blank(case) => (Pulled::Blank, magazine.shoot(launcher), case),
-        Round::Inert(case) => (Pulled::Cycled, magazine.cycle_out(launcher), case),
+        Round::Blank(case) => (Pulled::Blank, magazine.shoot(launcher, overshoot_s), case),
+        Round::Inert(case) => (
+            Pulled::Cycled,
+            magazine.cycle_out(launcher, overshoot_s),
+            case,
+        ),
         Round::Unknown(id) => return Some(Err(id)),
     };
     Some(Ok(PulledShot {
