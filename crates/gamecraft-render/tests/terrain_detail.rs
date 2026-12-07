@@ -1,13 +1,16 @@
 //! Terrain surface detail on a real GPU: a layer's `material` shows its image near the eye
 //! and fades to the layer's flat colour by its `fade_m`; a layer whose image is missing is its
 //! flat colour, exactly, and said; a road's `ruts` darken and sink its wheel tracks and change
-//! nothing else of its picture. The tests skip without an adapter (and fail with
-//! `GAMECRAFT_REQUIRE_GPU=1`). They write `out/terrain-detail-near.png` (eye height: the
-//! ground up close shows its image, the ground afar is the flat colour),
+//! nothing else of its picture; a road's markings follow its ruts: the paint in a rut is on
+//! the sunk surface, seen from above and from the side. The tests skip without an adapter (and
+//! fail with `GAMECRAFT_REQUIRE_GPU=1`). They write `out/terrain-detail-near.png` (eye height:
+//! the ground up close shows its image, the ground afar is the flat colour),
 //! `out/terrain-detail-top-8m.png`, `-24m.png` and `-160m.png` (the same ground from three
 //! heights: full, half and none of the detail), `out/terrain-detail-ruts.png` and
-//! `out/terrain-detail-ruts-plain.png` (a dirt lane with and without ruts) for a person to
-//! look at.
+//! `out/terrain-detail-ruts-plain.png` (a dirt lane with and without ruts),
+//! `out/terrain-detail-ruts-markings.png` and `out/terrain-detail-markings.png` (the lane
+//! with a line on its middle and one in a rut, with and without ruts, from its side) and
+//! `out/terrain-detail-ruts-markings-top.png` for a person to look at.
 
 #![allow(
     clippy::unwrap_used,
@@ -19,8 +22,8 @@
 
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::{
-    Component, EntityDraft, HeightField, Road, RoadEnds, RoadRuts, Terrain, TerrainLayer,
-    TerrainLayerMaterial, TerrainSource, World,
+    Component, EntityDraft, HeightField, Road, RoadEnds, RoadMarking, RoadRuts, Terrain,
+    TerrainLayer, TerrainLayerMaterial, TerrainSource, World, limits::MARKING_LIFT_M,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -515,5 +518,189 @@ fn ruts_darken_and_sink_the_wheel_tracks_and_change_nothing_else() {
     save(
         "terrain-detail-ruts.png",
         &settle(&mut r, &world, &hf, &shot),
+    );
+}
+
+/// The dirt lane of [`lane`] with two white lines: the engine's centre line on the middle of
+/// the lane and one over the centre of a track (z = 1, where a rut sinks it).
+fn marked_lane(ruts: Option<RoadRuts>) -> (World, HeightField) {
+    let (mut world, hf) = lane(ruts);
+    let id = world.entities().next().unwrap().id;
+    world.entity_mut(id).unwrap().road_mut().unwrap().markings = vec![
+        RoadMarking::new("centre"),
+        RoadMarking {
+            kind: "centre".into(),
+            offset_m: Some(1.0),
+            from_m: None,
+            to_m: None,
+        },
+    ];
+    (world, hf)
+}
+
+/// The row of the world point `point` in the picture of `camera`, in pixels (a row is as
+/// high as it is wide: from the top edge of the picture).
+fn row_of(p: &Picture, camera: &Camera, point: [f64; 3]) -> f64 {
+    let aspect = f64::from(p.width) / f64::from(p.height);
+    let [_, y] = camera.project(point, aspect).expect("the point is in view");
+    (0.5 - y * 0.5) * f64::from(p.height)
+}
+
+/// The first and the last row (in pixels, as [`row_of`]) of the white line that crosses the
+/// column of the world point `at`: the rows within `around` rows of it, in that column, that
+/// are more paint than not. The paint is the brightest thing there (the lane is dirt): a row
+/// counts from half way between the darkest and the brightest of the column.
+fn paint_rows(p: &Picture, camera: &Camera, at: [f64; 3], around: f64) -> (f64, f64) {
+    let aspect = f64::from(p.width) / f64::from(p.height);
+    let [x, _] = camera.project(at, aspect).expect("the point is in view");
+    let px = ((x * 0.5 + 0.5) * f64::from(p.width)) as usize;
+    let row = row_of(p, camera, at);
+    let mut rows: Vec<(usize, f64)> = Vec::new();
+    let (from, to) = (
+        (row - around).max(0.0) as usize,
+        (row + around).min(f64::from(p.height) - 1.0),
+    );
+    for yy in from..=to as usize {
+        let i = (yy * p.width as usize + px) * 4;
+        rows.push((yy, luminance([p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]])));
+    }
+    let high = rows.iter().map(|r| r.1).fold(0.0, f64::max);
+    let low = rows.iter().map(|r| r.1).fold(f64::MAX, f64::min);
+    let cut = (high + low) / 2.0;
+    let paint: Vec<f64> = rows
+        .iter()
+        .filter(|r| r.1 > cut)
+        .map(|r| r.0 as f64)
+        .collect();
+    assert!(paint.len() >= 3 && paint.len() < rows.len() / 2, "{rows:?}");
+    (*paint.first().unwrap(), *paint.last().unwrap())
+}
+
+#[test]
+fn paint_follows_the_ruts_it_crosses() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    // Seen from above: the line in a rut is on the sunk surface, as bright as the line on
+    // the middle of the lane (the crease of a rut is flat along the road, lit as the lane
+    // is) and as it was before the ruts; it is seen, not hidden under its road (the
+    // darkened dirt of the track).
+    let top = Camera {
+        position: [0.0, 10.0, 0.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 40.0,
+    };
+    let shot = request(640, 360, top);
+    let (world, hf) = marked_lane(None);
+    let plain = settle(&mut r, &world, &hf, &shot);
+    let (world, hf) = marked_lane(Some(RoadRuts {
+        depth_m: 0.08,
+        width_m: 0.6,
+    }));
+    let rutted = settle(&mut r, &world, &hf, &shot);
+    save("terrain-detail-ruts-markings-top.png", &rutted);
+    let middle = luma_at(&rutted, &top, [0.0, 0.1, 0.0], 1);
+    let in_rut = luma_at(&rutted, &top, [0.0, 0.02, 1.0], 0);
+    let track = luma_at(&rutted, &top, [0.0, 0.02, 1.2], 0);
+    let middle_plain = luma_at(&plain, &top, [0.0, 0.1, 0.0], 1);
+    let in_rut_plain = luma_at(&plain, &top, [0.0, 0.1, 1.0], 0);
+    println!(
+        "markings: in a rut {in_rut} (the lane without ruts {in_rut_plain}), on the middle \
+         {middle} (without ruts {middle_plain}), the dirt of the track {track}"
+    );
+    assert!(
+        in_rut > 0.9 * middle,
+        "the paint in a rut is as bright as on the middle: {in_rut} against {middle}"
+    );
+    assert!(
+        (middle - middle_plain).abs() < 0.05 * middle_plain,
+        "the line on the middle is what it was: {middle} against {middle_plain}"
+    );
+    assert!(
+        in_rut > 1.3 * track,
+        "the paint in a rut is seen, not hidden under its road: {in_rut} against the \
+         dirt of the track {track}"
+    );
+    // From the side, low over the lane: the lane without ruts carries its line flat, a lift
+    // above it. A rut is a groove with a crease on the centre of its track, and the line
+    // that crosses it (0.12 m wide, 6 cm either side of the crease; the groove rises 8 cm
+    // over the 30 cm from its crease to its edge, so 1.6 cm over half the line) lies in it:
+    // its far and its near edge are drawn where the surface is 6 cm from the crease, and
+    // between them the paint runs down into the crease and up again. Both edges are a rut's
+    // depth less that rise under where the lane without ruts carries them: 12 rows here.
+    let side = Camera {
+        position: [0.0, 2.2, 5.0],
+        target: [0.0, 0.05, 0.0],
+        fov_y_deg: 30.0,
+    };
+    let shot = request(960, 540, side);
+    let (world, hf) = marked_lane(None);
+    let plain = settle(&mut r, &world, &hf, &shot);
+    save("terrain-detail-markings.png", &plain);
+    let (world, hf) = marked_lane(Some(RoadRuts {
+        depth_m: 0.08,
+        width_m: 0.6,
+    }));
+    let rutted = settle(&mut r, &world, &hf, &shot);
+    save("terrain-detail-ruts-markings.png", &rutted);
+    let lift = MARKING_LIFT_M;
+    let flat = 0.1 + lift;
+    let crease = [0.0, 0.1 - 0.08 + lift, 1.0];
+    let rise = 0.08 * 0.06 / 0.3;
+    let sunk_far = [0.0, 0.1 - 0.08 + rise + lift, 0.94];
+    let sunk_near = [0.0, 0.1 - 0.08 + rise + lift, 1.06];
+    let (plain_far, plain_near) = ([0.0, flat, 0.94], [0.0, flat, 1.06]);
+    let at = [0.0, flat, 1.0];
+    let (a_first, a_last) = paint_rows(&plain, &side, at, 40.0);
+    let (b_first, b_last) = paint_rows(&rutted, &side, crease, 40.0);
+    let (want_a, want_b) = (
+        (
+            row_of(&plain, &side, plain_far),
+            row_of(&plain, &side, plain_near),
+        ),
+        (
+            row_of(&rutted, &side, sunk_far),
+            row_of(&rutted, &side, sunk_near),
+        ),
+    );
+    println!(
+        "the line in the rut from the side: rows {b_first} to {b_last} (the sunk surface \
+         {:.1} to {:.1}, its crease {:.1}); on the lane without ruts rows {a_first} to \
+         {a_last} (the lane {:.1} to {:.1})",
+        want_b.0,
+        want_b.1,
+        row_of(&rutted, &side, crease),
+        want_a.0,
+        want_a.1
+    );
+    assert!(
+        (a_first - want_a.0).abs() <= 1.5 && (a_last - want_a.1).abs() <= 1.5,
+        "without ruts the line is on the lane: {a_first} to {a_last} against {:.1} to {:.1}",
+        want_a.0,
+        want_a.1
+    );
+    assert!(
+        want_b.0 - want_a.0 >= 10.0,
+        "a rut's depth is {:.1} rows here",
+        want_b.0 - want_a.0
+    );
+    assert!(
+        (b_first - want_b.0).abs() <= 1.5 && (b_last - want_b.1).abs() <= 1.5,
+        "in the rut the line is on the sunk surface: {b_first} to {b_last} against {:.1} to \
+         {:.1} (on the lane without ruts it would be {:.1} to {:.1})",
+        want_b.0,
+        want_b.1,
+        want_a.0,
+        want_a.1
+    );
+    // The line on the middle of the lane, seen from the side, is where it was.
+    let m = [0.0, flat, 0.0];
+    let (a, b) = (
+        paint_rows(&plain, &side, m, 40.0),
+        paint_rows(&rutted, &side, m, 40.0),
+    );
+    assert!(
+        (a.0 - b.0).abs() <= 1.0 && (a.1 - b.1).abs() <= 1.0,
+        "{a:?} against {b:?}"
     );
 }
