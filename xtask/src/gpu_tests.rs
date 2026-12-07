@@ -949,7 +949,8 @@ mod tests {
         ] {
             assert!(parse(args).is_err());
         }
-        let error = require_binary(Path::new("no-such-prebuilt-directory"), &GPU[0]).unwrap_err();
+        let animation = GPU.iter().find(|g| g.file == "animation").unwrap();
+        let error = require_binary(Path::new("no-such-prebuilt-directory"), animation).unwrap_err();
         assert!(error.contains("gamecraft-render::animation"));
     }
 

@@ -5,6 +5,7 @@ max-threads = 2
 
 [[profile.gate.overrides]]
 filter = '''
+binary_id(=gamecraft-render::anim_play) |
 binary_id(=gamecraft-render::animation) |
 binary_id(=gamecraft-render::attachment_lod) |
 binary_id(=gamecraft-render::attachments) |
