@@ -91,7 +91,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "cameras", 72),
     gpu("gamecraft-render", "clips", 114),
     gpu("gamecraft-render", "colliders", 294),
-    gpu("gamecraft-render", "decals", 1065),
+    // Measured at 1065 s before two tests came on 2026-12-07 (a decal at 50 to 1 500 m, a tide
+    // mark: 15 syncs and 33 frames more, some 326 s more by their first estimate).
+    gpu("gamecraft-render", "decals", 1391),
     gpu("gamecraft-render", "depth", 637),
     gpu("gamecraft-render", "echo", 74),
     gpu("gamecraft-render", "emissive", 145),

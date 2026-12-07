@@ -781,6 +781,17 @@ const DECAL_FIELDS: &[Field] = &[
         "alpha: blended over what is behind it, soft edges (stains); cutout: cut below 0.5 \
          alpha, hard edges (a poster, a bullet pock). Default alpha.",
     ),
+    field(
+        "repeat_m",
+        "[rw, rh]",
+        Some("m"),
+        "The size of one repeat of the image along the quad's width and height, metres, \
+         before the entity's scale: the image is shown again at every multiple of it, so a \
+         stain size_m [30, 0.6] with repeat_m [1, 0.6] repeats its image 30 times along a \
+         wall's foot and shows it once from the ground up. 0.01 to 1000 each, and at most \
+         4096 repeats along a side (size_m over repeat_m). Default none: the image once over \
+         the quad.",
+    ),
 ];
 
 const GLOW_FIELDS: &[Field] = &[
@@ -2131,16 +2142,17 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         kind: "decal",
-        summary: "A flat image lying on a surface: a stain, a poster, a bullet pock. An image \
-                  of the pack, size_m [w, h], centred on the entity's position and facing \
-                  `normal` (+Y: on the ground; a wall: facing out of it), following its entity. \
-                  Drawn lifted off its surface by what the depth buffer resolves at its \
-                  distance, up to 200 m away, one draw item per image. It collides with \
-                  nothing: no ray, line of sight or projectile hits it, and nothing stands on \
-                  it.",
+        summary: "A flat image lying on a surface: a stain, a poster, a bullet pock, a tide \
+                  mark repeating along a wall's foot (repeat_m). An image of the pack, size_m \
+                  [w, h], centred on the entity's position and facing `normal` (+Y: on the \
+                  ground; a wall: facing out of it), following its entity. Drawn lifted off \
+                  its surface by what the depth buffer resolves at its distance, as far as a \
+                  model of its size (a decal a metre square until 331 m), one draw item per \
+                  image and repeat count. It collides with nothing: no ray, line of sight or \
+                  projectile hits it, and nothing stands on it.",
         fields: DECAL_FIELDS,
         minimal: || json!({"type": "decal", "image": "decals/dirt.png", "size_m": [2, 1]}),
-        example: || json!({"type": "decal", "image": "decals/poster.png", "size_m": [0.6, 0.9], "offset": [0, 1.6, 0.51], "normal": [0, 0, 1], "rotation_deg": 90, "tint": [0.5, 0.25, 1], "opacity": 0.8, "blend": "cutout"}),
+        example: || json!({"type": "decal", "image": "decals/poster.png", "size_m": [0.6, 0.9], "offset": [0, 1.6, 0.51], "normal": [0, 0, 1], "rotation_deg": 90, "tint": [0.5, 0.25, 1], "opacity": 0.8, "blend": "cutout", "repeat_m": [0.3, 0.45]}),
     },
     Kind {
         kind: "material",

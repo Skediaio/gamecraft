@@ -44,6 +44,21 @@ fn poster() -> Value {
         "tint": [0.5, 0.25, 1.0],
         "opacity": 0.8,
         "blend": "cutout",
+        "repeat_m": [0.3, 0.45],
+    })
+}
+
+/// A stain 36 m long and 0.6 m tall along the foot of a wall's south face, its image repeated
+/// every 1.2 m: the tide mark of a wall base.
+fn tide_mark() -> Value {
+    json!({
+        "type": "decal",
+        "image": "decals/grime.png",
+        "size_m": [36.0, 0.6],
+        "offset": [0.0, 0.3, 0.51],
+        "normal": [0.0, 0.0, 1.0],
+        "repeat_m": [1.2, 0.6],
+        "blend": "cutout",
     })
 }
 
@@ -159,7 +174,8 @@ fn component_list_describes_the_decal_and_its_example_is_accepted() {
             "rotation_deg",
             "tint",
             "opacity",
-            "blend"
+            "blend",
+            "repeat_m"
         ]
     );
     // The six optional fields are written only when they are not the default, so there is no
@@ -230,6 +246,39 @@ fn every_hostile_decal_is_refused_by_its_field_and_changes_nothing() {
         ),
         (json!({"size_m": [1.0]}), &["components[0]"][..]),
         (json!({"image": 5}), &["components[0]"][..]),
+        // The repeat of a tiled decal: a size in metres, and not so small that the image
+        // repeats more than 4096 times along the quad's 2 m.
+        (
+            json!({"repeat_m": [0, 0.5]}),
+            &["decal.repeat_m[0]", "from 0.01 to 1000 metres"][..],
+        ),
+        (
+            json!({"repeat_m": [0.5, 1e9]}),
+            &["decal.repeat_m[1]", "to 1000"][..],
+        ),
+        (
+            json!({"repeat_m": [null, 0.5]}),
+            &["components[0]", "repeat_m"][..],
+        ),
+        (
+            json!({"repeat_m": [0.5]}),
+            &["components[0]", "repeat_m"][..],
+        ),
+        (
+            // The base stain is 2 m wide and a repeat is at least a centimetre, so 200 is its
+            // most: this one is 60 m wide.
+            json!({"size_m": [60.0, 1.0], "repeat_m": [0.01, 0.5]}),
+            &[
+                "decal.repeat_m[0]",
+                "6000 times",
+                "more than 4096",
+                "0.0146 metres",
+            ][..],
+        ),
+        (
+            json!({"repeat_m": [0.5, -1.0]}),
+            &["decal.repeat_m[1]", "from 0.01 to 1000 metres"][..],
+        ),
     ] {
         refuse(&mut s, "entity.add", stain(extra), needles);
     }
@@ -241,6 +290,101 @@ fn every_hostile_decal_is_refused_by_its_field_and_changes_nothing() {
         json!({"id": "Wall", "component": {"type": "decal", "image": "decals/dirt.png", "size_m": [2.0, 1.0], "opacity": -1.0}}),
         &["decal.opacity", "from 0 to 1"][..],
     );
+}
+
+#[test]
+fn a_stain_repeats_its_image_along_a_wall_base_and_a_world_without_a_repeat_keeps_its_text() {
+    let mut s = flat();
+    s.run("entity.add", &wall()).unwrap();
+    // The wall is 4 m wide: a 36 m stain would stand out of it, so the tide mark gets a wall
+    // of its own, 40 m long.
+    s.run(
+        "entity.add",
+        &json!({"name": "Long wall", "position": [10.0, 0.0, 5.0], "components": [{"type": "shape", "kind": "box", "size": [40.0, 3.0, 1.0], "color": [0.5, 0.5, 0.5], "solid": true}]}),
+    )
+    .unwrap();
+    let added = s
+        .run(
+            "entity.add",
+            &json!({"name": "Tide mark", "position": [10.0, 0.0, 5.0], "components": [tide_mark()]}),
+        )
+        .unwrap();
+    let id = added["id"].as_u64().unwrap();
+    let e = s.run("entity.get", &json!({"id": id})).unwrap();
+    assert_eq!(e["components"][0], tide_mark(), "{e}");
+    // The file carries the repeat, written only when set; a save and a reload keep it.
+    let text = s.document().to_json().unwrap();
+    assert_eq!(components_of(&text, "Tide mark"), json!([tide_mark()]));
+    let reloaded = World::from_json(&text).unwrap();
+    assert_eq!(&reloaded, s.document());
+    let decal = s
+        .document()
+        .entity(gamecraft_world::EntityId(id))
+        .unwrap()
+        .decal()
+        .unwrap()
+        .clone();
+    assert_eq!(decal.repeat_m, Some([1.2, 0.6]));
+    // How many times the image shows: 30 along, once up.
+    let repeats = decal.repeats();
+    assert!((repeats[0] - 30.0).abs() < 1e-9 && (repeats[1] - 1.0).abs() < 1e-9);
+    // Changed in place to a plain stain: the repeat is gone from the component and the file.
+    s.run(
+        "entity.set_component",
+        &json!({"id": id, "component": {"type": "decal", "image": "decals/grime.png", "size_m": [36.0, 0.6]}}),
+    )
+    .unwrap();
+    assert_eq!(
+        s.run("entity.get", &json!({"id": id})).unwrap()["components"][0],
+        json!({"type": "decal", "image": "decals/grime.png", "size_m": [36.0, 0.6]})
+    );
+    assert!(!s.document().to_json().unwrap().contains("repeat_m"));
+    // A decal takes no part in the simulation: a tiled one neither. The same walker and wall
+    // as below, with the tide mark: the same states, tick for tick.
+    let walker = |with_mark: bool| {
+        let mut s = flat();
+        s.run("entity.add", &wall()).unwrap();
+        s.run(
+            "entity.add",
+            &json!({"name": "Walker", "at": [10.0, -20.0], "components": [{"type": "character"}]}),
+        )
+        .unwrap();
+        if with_mark {
+            let mut mark = tide_mark();
+            mark["size_m"] = json!([4.0, 0.6]);
+            mark["repeat_m"] = json!([0.5, 0.6]);
+            s.run(
+                "entity.add",
+                &json!({"name": "Tide mark", "position": [10.0, 0.0, 5.0], "components": [mark]}),
+            )
+            .unwrap();
+        }
+        s.run("sim.start", &Value::Null).unwrap();
+        s.run(
+            "sim.input",
+            &json!({"entity": "Walker", "forward": 1, "yaw_deg": 180}),
+        )
+        .unwrap();
+        s
+    };
+    // The hash covers the world's entities, and a world with the tide mark is another world;
+    // so the walker is stepped in a third, equal world with the tide mark, and that one must
+    // land on b's hash tick for tick.
+    let (mut a, mut b, mut c) = (walker(false), walker(true), walker(true));
+    for _ in 0..6 {
+        let sa = a.run("sim.step", &json!({"seconds": 4})).unwrap();
+        let sb = b.run("sim.step", &json!({"seconds": 4})).unwrap();
+        let sc = c.run("sim.step", &json!({"seconds": 4})).unwrap();
+        assert_eq!(
+            sa["characters"], sb["characters"],
+            "a tiled decal changes no character"
+        );
+        assert_eq!(sa["events"], sb["events"], "a tiled decal changes no event");
+        assert_eq!(
+            sb["hash"], sc["hash"],
+            "a world with a tiled decal replays to its hash"
+        );
+    }
 }
 
 #[test]

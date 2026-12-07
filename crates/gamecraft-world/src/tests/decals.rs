@@ -1,7 +1,7 @@
 //! Decals: the checks of the component (each field refused, naming it), the file format with
 //! the defaults left out, and a world whose text does not change without one.
 
-use crate::limits::{DECAL_NORMAL_MIN, DECAL_SIZE_MAX_M, DECAL_SIZE_MIN_M};
+use crate::limits::{DECAL_NORMAL_MIN, DECAL_REPEATS_MAX, DECAL_SIZE_MAX_M, DECAL_SIZE_MIN_M};
 use crate::{Component, Decal, DecalBlend, EntityDraft, World};
 use serde_json::json;
 
@@ -41,7 +41,19 @@ fn every_field_of_a_decal_is_checked_and_named() {
             tint: [0.5, 0.5, 0.5],
             opacity: 0.5,
             blend: DecalBlend::Cutout,
+            repeat_m: None,
         })
+        .is_ok()
+    );
+    // A stain repeating its image along a wall's foot: every field set, tiled two and a half
+    // times along its width and once up.
+    assert!(
+        with(
+            Decal::new("decals/dirt.png", [30.0, 0.6])
+                .at([0.0, 0.3, 0.5])
+                .facing([0.0, 0.0, 1.0])
+                .tiled([12.0, 0.6])
+        )
         .is_ok()
     );
 
@@ -78,6 +90,52 @@ fn every_field_of_a_decal_is_checked_and_named() {
     let mut d = ok.clone();
     d.size_m[0] = f64::NAN;
     refused(d, "decal.size_m[0]", "finite");
+
+    // The repeat of a tiled decal: a size in metres, as `size_m`, and not so small that the
+    // image repeats more times than the GPU's texture coordinates tell apart.
+    let mut d = ok.clone();
+    d.repeat_m = Some([0.0, 1.0]);
+    refused(
+        d,
+        "decal.repeat_m[0]",
+        &format!("from {DECAL_SIZE_MIN_M} to {DECAL_SIZE_MAX_M} metres"),
+    );
+    let mut d = ok.clone();
+    d.repeat_m = Some([1.0, 1e9]);
+    refused(d, "decal.repeat_m[1]", &format!("to {DECAL_SIZE_MAX_M}"));
+    let mut d = ok.clone();
+    d.repeat_m = Some([f64::NAN, 1.0]);
+    refused(d, "decal.repeat_m[0]", "finite");
+    let mut d = ok.clone();
+    d.repeat_m = Some([f64::INFINITY, 1.0]);
+    refused(d, "decal.repeat_m[0]", "finite");
+    // A 2 m quad tiled every 0.01 m repeats 200 times: allowed (under 4096); a 60 m quad
+    // tiled every 0.01 m repeats 6000 times: refused, naming the least repeat that passes
+    // (60 / 4096 = 0.0146 m) and the axis.
+    let mut d = ok.clone();
+    d.repeat_m = Some([0.01, 1.0]);
+    assert!(with(d.clone()).is_ok(), "200 repeats along 2 m");
+    let mut long = Decal::new("decals/dirt.png", [60.0, 1.0]);
+    long.repeat_m = Some([0.01, 1.0]);
+    refused(
+        long,
+        "decal.repeat_m[0]",
+        &format!("more than {DECAL_REPEATS_MAX}"),
+    );
+    let mut long = Decal::new("decals/dirt.png", [1.0, 60.0]);
+    long.repeat_m = Some([1.0, 0.01]);
+    refused(long, "decal.repeat_m[1]", "0.0146 metres");
+    // A repeat larger than the quad shows a part of the image: allowed.
+    let mut d = ok.clone();
+    d.repeat_m = Some([50.0, 50.0]);
+    assert!(with(d.clone()).is_ok(), "a crop of the image");
+    // The repeat count is size over tile, once without a tile.
+    let mut d = ok.clone();
+    d.repeat_m = Some([0.8, 0.5]);
+    let repeats = d.repeats();
+    assert!((repeats[0] - 2.5).abs() < 1e-12 && (repeats[1] - 2.0).abs() < 1e-12);
+    assert_eq!(ok.repeats(), [1.0, 1.0]);
+    assert_eq!(d.repeats(), [2.5, 2.0]);
 
     let mut d = ok.clone();
     d.offset[2] = 2e6;
@@ -145,6 +203,7 @@ fn a_decal_is_written_with_its_defaults_left_out_and_reads_back() {
         tint: [0.5, 0.25, 1.0],
         opacity: 0.5,
         blend: DecalBlend::Cutout,
+        repeat_m: None,
     };
     let json = serde_json::to_string(&Component::Decal(all.clone())).unwrap();
     assert_eq!(
@@ -153,6 +212,32 @@ fn a_decal_is_written_with_its_defaults_left_out_and_reads_back() {
     );
     let parsed: Component = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, Component::Decal(all));
+    // A tiled stain along a wall's foot: the repeat is written last, and reads back.
+    let mut stain = Decal::new("decals/dirt.png", [30.0, 0.6])
+        .at([0.0, 0.3, 0.5])
+        .facing([0.0, 0.0, 1.0]);
+    stain.blend = DecalBlend::Cutout;
+    stain.repeat_m = Some([12.0, 0.6]);
+    let json = serde_json::to_string(&Component::Decal(stain.clone())).unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"decal","image":"decals/dirt.png","size_m":[30.0,0.6],"offset":[0.0,0.3,0.5],"normal":[0.0,0.0,1.0],"blend":"cutout","repeat_m":[12.0,0.6]}"#
+    );
+    let parsed: Component = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, Component::Decal(stain));
+    // `repeat_m: null` is the default too: read as not set, and not written back.
+    let parsed: Component = serde_json::from_str(
+        r#"{"type":"decal","image":"decals/a.png","size_m":[1,1],"repeat_m":null}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        Component::Decal(Decal::new("decals/a.png", [1.0, 1.0]))
+    );
+    assert!(
+        !serde_json::to_string(&parsed).unwrap().contains("repeat_m"),
+        "a world without a repeat keeps its text"
+    );
     // Left out, the fields take their defaults; an unknown field or blend is refused.
     let parsed: Component =
         serde_json::from_str(r#"{"type":"decal","image":"decals/a.png","size_m":[1,1]}"#).unwrap();

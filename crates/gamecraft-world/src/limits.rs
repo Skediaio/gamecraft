@@ -516,6 +516,10 @@ pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
 /// Shortest length of a `decal`'s `normal`: it is normalised when drawn, so only its direction
 /// counts.
 pub const DECAL_NORMAL_MIN: f64 = 1e-6;
+/// Most times a `decal`'s image repeats along a side (its `size_m` over its `tile_m`): beyond
+/// it the texture coordinates the GPU interpolates as `f32` no longer tell the image's texels
+/// apart close up.
+pub const DECAL_REPEATS_MAX: f64 = 4096.0;
 /// Shortest side of a `glow` (width or height), metres, before the entity's scale: an
 /// indicator light, a lamp's filament.
 pub const GLOW_SIZE_MIN_M: f64 = 0.01;

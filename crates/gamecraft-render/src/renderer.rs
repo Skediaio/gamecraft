@@ -356,6 +356,9 @@ fn walks(e: &Entity) -> bool {
 /// An image uploaded for decals, kept from one rebuild to the next.
 struct ResidentImage {
     texture: vc::TextureId,
+    /// Whether the texture repeats outside 0..1: an image some decal tiles is; it is uploaded
+    /// again when that changes ([`upload_decals`]).
+    repeat: bool,
 }
 
 /// Why a decal image could not be read or uploaded (it depends on its one file alone).
@@ -4293,8 +4296,8 @@ impl WorldRenderer {
     }
 
     /// Lifts the holes of the marks of the last effects off their surfaces by what the depth
-    /// buffer resolves at the camera's distance ([`decals::lift_m`], as the decals are), and
-    /// leaves out those too far to draw. Before every frame and picture.
+    /// buffer resolves at the camera's distance ([`decals::lift_m`], as the decals are).
+    /// Before every frame and picture.
     fn place_holes(&mut self, eye: DVec3) {
         let Some(items) = &self.mark_items else {
             return;
@@ -7136,17 +7139,16 @@ impl WorldRenderer {
     }
 
     /// Moves every decal's quad off its surface by what the depth buffer resolves at the
-    /// camera's distance from it ([`decals::lift_m`]), and leaves out those too far to draw
-    /// ([`decals::DRAW_M`]). Before every frame and picture: it depends on the camera. A
-    /// view whose decals are all placed as before uploads nothing.
+    /// camera's distance from its farthest corner ([`decals::lift_m`]). Before every frame
+    /// and picture: it depends on the camera. How far away a decal is drawn is the item's own
+    /// distance ([`Scene::decals`]), which culls its cells. A view whose decals are all
+    /// placed as before uploads nothing.
     fn place_decals(&mut self, eye: DVec3) {
         for group in &mut self.built.decals {
             let mut instances = Vec::with_capacity(group.placed.len());
             for p in &group.placed {
-                let distance = (p.placed.centre - eye).length();
-                if let Some(lift) =
-                    decals::lift_m(distance, decals::largest_coordinate(p.placed.centre))
-                {
+                let (farthest, largest) = decals::sight(&p.placed, eye);
+                if let Some(lift) = decals::lift_m(farthest, largest) {
                     instances.push(decals::matrix(&p.placed, lift));
                 }
             }
@@ -8737,37 +8739,54 @@ fn upload_surfaces(
 }
 
 /// Uploads every image the world's decals and road markings show that is not resident yet
-/// (one upload per image, and again after its file changes).
+/// (one upload per image, and again after its file changes), and again an image whose way of
+/// sampling must change: an image that a decal tiles (its `repeat_m` repeats it along the quad)
+/// is uploaded to repeat outside 0..1, every other one to clamp to its edge.
 fn upload_decals(
     r: &mut vc::Renderer,
     world: &World,
     images: &mut BTreeMap<String, Result<ResidentImage, FailedImage>>,
     files: &BTreeMap<String, Vec<u8>>,
 ) {
-    let mut wanted: BTreeSet<&str> = BTreeSet::new();
+    // The images decals show, and whether one of them is tiled (the first tiled decal's
+    // repeat count stands for the image: the texture only needs to wrap or not).
+    let mut wanted: BTreeMap<&str, bool> = BTreeMap::new();
     for e in world.entities() {
         if let Some(d) = e.decal() {
-            wanted.insert(d.image.as_str());
+            let tiles = wanted.entry(d.image.as_str()).or_default();
+            *tiles |= DecalKey::of(d).repeats_image();
         }
     }
     let markings: Vec<String> = crate::roads::marking_images(world).into_iter().collect();
     for image in &markings {
-        wanted.insert(image.as_str());
+        wanted.entry(image.as_str()).or_insert(false);
     }
-    for image in wanted {
-        if images.contains_key(image) {
-            continue;
+    for (image, repeat) in wanted {
+        match images.get(image) {
+            // Resident as it must be: kept.
+            Some(Ok(resident)) if resident.repeat == repeat => continue,
+            // Resident another way: freed, and uploaded again below.
+            Some(Ok(resident)) => {
+                let texture = resident.texture;
+                images.remove(image);
+                r.remove_texture(texture);
+            }
+            // A failed upload is tried again only when its file changes (`forget_asset`).
+            Some(Err(_)) => continue,
+            None => {}
         }
-        images.insert(image.to_string(), upload_image(r, image, files));
+        images.insert(image.to_string(), upload_image(r, image, files, repeat));
     }
 }
 
 /// Reads the image `path` from the handed-over `files` and uploads it as an sRGB texture
-/// that does not repeat. Errors say why it cannot be drawn.
+/// that repeats outside 0..1 when `repeat` is set and otherwise clamps to its edge. Errors
+/// say why it cannot be drawn.
 fn upload_image(
     r: &mut vc::Renderer,
     path: &str,
     files: &BTreeMap<String, Vec<u8>>,
+    repeat: bool,
 ) -> Result<ResidentImage, FailedImage> {
     let Some(bytes) = files.get(path) else {
         return Err(
@@ -8783,10 +8802,10 @@ fn upload_image(
             height: image.height,
             rgba8: &image.pixels,
             color_space: vc::ColorSpace::Srgb,
-            repeat: false,
+            repeat,
         })
         .map_err(|e| format!("the image could not be uploaded: {e}"))?;
-    Ok(ResidentImage { texture })
+    Ok(ResidentImage { texture, repeat })
 }
 
 /// Uploads every image the world's sheets show that is not resident yet (one upload per
@@ -8802,7 +8821,7 @@ fn upload_sheet_images(
         if images.contains_key(image) {
             continue;
         }
-        images.insert(image.to_string(), upload_image(r, image, files));
+        images.insert(image.to_string(), upload_image(r, image, files, false));
     }
 }
 
@@ -11855,32 +11874,36 @@ impl Scene<'_> {
 }
 
 impl Scene<'_> {
-    /// Decals: one item per image, blend, tint and opacity ([`DecalKey`]), an instance per
-    /// decal, drawn until [`decals::DRAW_M`] (with the renderer's dissolve where a cell
-    /// crosses it). The instances are not set here: they carry the lift, which depends on
-    /// where the camera is ([`WorldRenderer::place_decals`]). A decal that cannot be placed is
-    /// a problem line; an image that cannot be drawn is one line per image that names it,
-    /// how many decals show it and why.
+    /// Decals: one item per image, blend, tint, opacity and repeat count ([`DecalKey`]; a
+    /// tiled decal has its own mesh, whose texture coordinates span the image as many times
+    /// as `repeat_m` repeats it), an instance per
+    /// decal, drawn until the distance of the largest decal among them
+    /// ([`decals::draw_distance_m`]: as far as a model of its size; with the renderer's
+    /// dissolve where a cell crosses it, and the quality's share and the field of the view
+    /// scaling it, as every level's end). The instances are not set here: they carry the
+    /// lift, which depends on where the camera is ([`WorldRenderer::place_decals`]). A decal
+    /// that cannot be placed is a problem line; an image that cannot be drawn is one line per
+    /// image that names it, how many decals show it and why.
     fn decals(
         &mut self,
         world: &World,
         images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
     ) {
-        let mut groups: BTreeMap<DecalKey, Vec<PlacedDecal>> = BTreeMap::new();
+        let mut groups: BTreeMap<DecalKey, (Vec<PlacedDecal>, f64)> = BTreeMap::new();
         let mut shown_by: BTreeMap<&str, usize> = BTreeMap::new();
         for e in world.entities() {
             let Some(d) = e.decal() else { continue };
             match decals::place(e, d) {
                 Some(placed) => {
                     *shown_by.entry(d.image.as_str()).or_default() += 1;
-                    groups
-                        .entry(DecalKey::of(d))
-                        .or_default()
-                        .push(PlacedDecal {
-                            id: e.id,
-                            placed,
-                            walks: walks(e),
-                        });
+                    let drawn = decals::draw_distance_m(placed.width_m, placed.height_m);
+                    let (list, until) = groups.entry(DecalKey::of(d)).or_default();
+                    *until = until.max(drawn);
+                    list.push(PlacedDecal {
+                        id: e.id,
+                        placed,
+                        walks: walks(e),
+                    });
                 }
                 None => self.problems.push(format!(
                     "Entity {} \"{}\" has a decal that cannot be placed (a number of it is not \
@@ -11892,11 +11915,13 @@ impl Scene<'_> {
         if groups.is_empty() {
             return;
         }
-        let Some(quad) = self.add_mesh(&mesh::decal_quad(), "the decals") else {
-            return;
-        };
         let mut said: BTreeSet<String> = BTreeSet::new();
-        for (key, placed) in groups {
+        for (key, (placed, until)) in groups {
+            // The quad of this item: the image as many times along it as the key repeats it.
+            let [u, v] = key.mesh_repeats();
+            let Some(quad) = self.add_mesh(&mesh::decal_quad_repeating(u, v), "the decals") else {
+                continue;
+            };
             let texture =
                 match images.get(&key.image) {
                     Some(Ok(image)) => image.texture,
@@ -11926,9 +11951,7 @@ impl Scene<'_> {
                     }
                 };
             let material = self.add_material(&decal_material(&key, texture));
-            let item = self
-                .r
-                .add_lod_item(&[(quad, material, decals::DRAW_M as f32)], &[]);
+            let item = self.r.add_lod_item(&[(quad, material, until as f32)], &[]);
             self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
             self.built.items.push(item);
             self.built.decals.push(DecalItem {
