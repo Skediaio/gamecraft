@@ -39,7 +39,12 @@ a newer engine reads an older file and brings it up to date (`decisions.md`, 202
    record) is made again rather than saved, so there an extra key is ignored. Data inside a
    model's glTF `extras` is the exception, by glTF's rule: it is read key by key, a key this
    engine does not know is reported as a warning and ignored, and the engine never writes a
-   model file, so nothing is dropped.
+   model file, so nothing is dropped. **A card of a pack is refused the same way by every
+   reader** (2026-12-07): a round, a marking kind, a widget of a HUD profile, a pane of the
+   inventory screen, an item of a menu, an entity of a layer file, a terrain edit, a state of a
+   machine, a licence record: the sentence names the file, the card by its place and by its id
+   where it has one (`ammo[2] ("ball"): unknown field ...`), the field and the fields that card
+   has. One test holds every reader to it (`gamecraft-project`, `tests/it/cards.rs`).
 7. **The version lives in the file, not in the world.** `World` has no version field: the
    state hash is taken over the text this engine writes, whose version line is a constant of
    the engine. A world read from a file without the key, from a compact file, or from an older
@@ -87,8 +92,8 @@ as an unknown field.
 | HUD profile | `hud/<id>.json` | `"gamecraft_hud": 1` (`HUD_VERSION`), on `HUD_FORMAT`; may be absent | The same sentence, naming the file | The same | Refused, naming the field |
 | Inventory layout | `ui/inventory.json` | `"gamecraft_inventory": 1` (`LAYOUT_VERSION`), on `LAYOUT_FORMAT`; may be absent | The same | The same | Refused, naming the field |
 | Map notes | a player's notes of a sheet | `"gamecraft_map_notes": 1`, on `NOTES_FORMAT`; may be absent | The same | The same | Refused, naming the field |
-| Ammunition catalog | `ammo.json` | `"gamecraft_ammo": 1` (`AMMO_VERSION`), on `AMMO_FORMAT`; may be absent | An engine of before: `unknown field gamecraft_ammo` | The same; read typed, round by round | Refused: `unknown field …` |
-| Marking catalog | `markings.json` | `"gamecraft_markings": 1` (`MARKINGS_VERSION`), on `MARKINGS_FORMAT`; may be absent | An engine of before: `unknown field gamecraft_markings` | The same; read typed | Refused: `unknown field …` |
+| Ammunition catalog | `ammo.json` | `"gamecraft_ammo": 1` (`AMMO_VERSION`), on `AMMO_FORMAT`; may be absent | An engine of before: `unknown field gamecraft_ammo` | The same; read typed, round by round | Refused: `ammo[i] ("id"): unknown field …`. A round's `meta` is known: an uninterpreted JSON object, kept as its own text and compared as the JSON it says (below) |
+| Marking catalog | `markings.json` | `"gamecraft_markings": 1` (`MARKINGS_VERSION`), on `MARKINGS_FORMAT`; may be absent | An engine of before: `unknown field gamecraft_markings` | The same; read typed, kind by kind | Refused: `markings[i] ("id"): unknown field …` (2026-12-07; before, serde's line and column alone said where) |
 | Vector map file | the file a sheet's `vector` names in `pack.json` | `"gamecraft_map_vector": 1`, on `VECTOR_FORMAT`; may be absent | An engine of before: `` vector.gamecraft_map_vector is not a known field `` | The same | Refused: `` <field> is not a known field `` |
 | Joint map | `<model>.joints.json` | `"gamecraft_joint_map": 1`, on `JOINT_MAP_FORMAT`; may be absent. The key sits beside the entries | An engine of before reads the key as an entry, says so and leaves it out | The same | The file is a map of names: every key but this one is an entry |
 | A sheet of the manifest | `maps[i]` of `pack.json` | The manifest's: a sheet has no key of its own | The manifest's refusal | The same | Refused: `` maps[0].<field> is not a known field `` |
@@ -110,7 +115,13 @@ else: when that is what is wrong with it (newer, or not a version), the framewor
 the error and nothing else of the file is reported; when it is older, it goes through the value
 path and the steps; else the reader's own sentence, as it always was. A well-formed file pays
 nothing. The probe of a typed reader reads an explicit `null` as a value, which is not a version
-(`gamecraft_world::format::present`), never as an absent key. A save comes as the value
+(`gamecraft_world::format::present`), never as an absent key.
+
+**A card's `meta` is the same object however it is written** (2026-12-07). The typed reader
+keeps a round's `meta` as its own text, spacing and order included, and so does the journal
+file; a save is a JSON value, where it comes back compact with its keys sorted. Two cards are
+compared by what their `meta` says (`AmmoMeta`), never by that text, so the journal of a save
+is the beginning of the run's journal whichever way each read its cards. `meta` is in no hash. A save comes as the value
 `sim.load` was given, so its reader checks that value's key first, then reads the rest typed
 (`gamecraft_engine::save::Save::read`).
 

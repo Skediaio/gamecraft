@@ -66,7 +66,9 @@ found these gaps, now part of the milestones named:
   `sim.load`, `sim.saves`), lies in one folder for every host, the open project's
   `saves/<world>/`, else one of the user's data for the open world, an exported game's under
   its pack's id and never in its bundle; the window's quick save is the slot `quick` there
-  (`design/save.md`, *The save root*; `decisions.md`).
+  (`design/save.md`, *The save root*; `decisions.md`). Fixed 2026-12-07: a save of a pack whose
+  cards carry a `meta` replays from its save (`replay --from` compared the text of the `meta`,
+  which a save does not keep).
 - **A game's own assets** (M11): **done 2026-12-04.** A licence record takes any SPDX id, a
   `LicenseRef-` of the game's own, or `proprietary` (whose source may be empty); the record
   stays required for every asset. `asset.credits` keeps its credit lines and lists every other
