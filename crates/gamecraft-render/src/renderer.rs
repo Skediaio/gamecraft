@@ -194,6 +194,24 @@ impl UnitMeshes {
     }
 }
 
+/// The ruts of the run as the renderer has them ([`WorldRenderer::set_ruts`]).
+#[derive(Default)]
+struct RutDrawn {
+    /// The revision of the simulation's layer the cells were read at: they are read again
+    /// only when it moved (a wheel pressed a cell, a rut sprang back whole).
+    seen: Option<u64>,
+    /// Each cell with how deep it is drawn there, metres.
+    cells: Vec<([i64; 2], f64)>,
+    /// The items that draw the bands, with their mesh and material; made again when the cells
+    /// change and after every rebuild, which frees the scene.
+    items: Vec<(vc::ItemId, vc::MeshId, vc::MaterialId)>,
+    /// How many cells the items draw.
+    drawn: usize,
+    /// Whether the items are out of date: cells changed, or none could be made for want of a
+    /// height field.
+    dirty: bool,
+}
+
 /// What the last sync added to the renderer, freed by the next rebuild.
 #[derive(Default)]
 struct Built {
@@ -2341,6 +2359,12 @@ pub struct WorldRenderer {
     /// ([`WorldRenderer::set_wheels`]); a vehicle not in it shows its wheels as the document
     /// has them, at rest.
     wheels: BTreeMap<EntityId, Vec<WheelPose>>,
+    /// The ruts the wheels of the run left in soft ground, as the host last handed them
+    /// ([`WorldRenderer::set_ruts`]) and as they are drawn.
+    ruts: RutDrawn,
+    /// The height field of the last build when the host gave none (the renderer built the
+    /// ground itself): what the ruts are laid on between rebuilds.
+    own_field: Option<std::sync::Arc<HeightField>>,
     /// Terrain chunks are shaded by the layers; the renderer still wants a material per item.
     terrain_material: vc::MaterialId,
     /// The material of every pond ([`crate::water::pond_material`]), kept for the renderer's life.
@@ -3007,6 +3031,8 @@ impl WorldRenderer {
             units,
             wheel_meshes,
             wheels: BTreeMap::new(),
+            ruts: RutDrawn::default(),
+            own_field: None,
             terrain_material,
             pond_material,
             sea_of: None,
@@ -3232,6 +3258,12 @@ impl WorldRenderer {
         self.move_decals(world);
         self.move_glows(world);
         self.move_sprites(world);
+        if self.ruts.dirty {
+            let mut problems = std::mem::take(&mut self.problems);
+            let own = self.own_field.clone();
+            self.place_ruts(heights.or(own.as_deref()), &mut problems);
+            self.problems = problems;
+        }
         self.problems()
     }
 
@@ -3878,6 +3910,87 @@ impl WorldRenderer {
     /// said anything.
     pub fn wheel_poses(&self) -> &BTreeMap<EntityId, Vec<WheelPose>> {
         &self.wheels
+    }
+
+    /// Says where the wheels of the run left ruts in soft ground, for the next frame or
+    /// picture: the simulation's deformation layer ([`gamecraft_sim::Sim::ruts`]) as it
+    /// stands at `tick`, or `None` when nothing plays. The cells are read again only when the
+    /// layer moved; then the ruts are made again as one mesh per depth band lying on the
+    /// height field, at the next sync ([`crate::ruts`]). A rebuild makes them again too, and
+    /// frees the ones before.
+    pub fn set_ruts(&mut self, ruts: Option<(&gamecraft_sim::Ruts, u64)>) {
+        let Some((ruts, tick)) = ruts else {
+            if self.ruts.seen.take().is_some() || !self.ruts.cells.is_empty() {
+                self.ruts.cells.clear();
+                self.ruts.dirty = true;
+            }
+            return;
+        };
+        if self.ruts.seen == Some(ruts.revision()) {
+            return;
+        }
+        self.ruts.seen = Some(ruts.revision());
+        self.ruts.cells = ruts.read(tick).map(|rut| (rut.cell, rut.depth_m)).collect();
+        self.ruts.dirty = true;
+    }
+
+    /// How many rut cells the items of the last sync draw.
+    pub fn rut_cells_drawn(&self) -> usize {
+        self.ruts.drawn
+    }
+
+    /// How many items draw the ruts: one per depth band that has a cell.
+    pub fn rut_items(&self) -> usize {
+        self.ruts.items.len()
+    }
+
+    /// Removes the items of the ruts, their meshes and their materials: before a rebuild
+    /// frees the scene, and before the ruts are made again.
+    fn clear_ruts(&mut self) {
+        for (item, mesh, material) in self.ruts.items.drain(..) {
+            self.renderer.remove_item(item);
+            self.renderer.remove_mesh(mesh);
+            self.renderer.remove_material(material);
+        }
+        self.ruts.drawn = 0;
+        // To be made again as a field comes: a rebuild frees the scene under them.
+        self.ruts.dirty = !self.ruts.cells.is_empty();
+    }
+
+    /// Makes the items of the ruts when they are out of date and `field` is a height field
+    /// to lay them on; else they stay out of date until a sync brings one.
+    fn place_ruts(&mut self, field: Option<&HeightField>, problems: &mut Vec<String>) {
+        if !self.ruts.dirty {
+            return;
+        }
+        self.clear_ruts();
+        let Some(field) = field else {
+            return;
+        };
+        self.ruts.dirty = false;
+        if self.ruts.cells.is_empty() {
+            return;
+        }
+        let meshes = crate::ruts::meshes(self.ruts.cells.iter().copied(), field);
+        self.ruts.drawn = meshes.cells;
+        for (band, mesh) in meshes.bands.into_iter().enumerate() {
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            match upload_mesh(&mut self.renderer, &mesh) {
+                Ok(id) => {
+                    let material = self.renderer.add_material(&crate::ruts::material(band));
+                    let item = self
+                        .renderer
+                        .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
+                    self.ruts.items.push((item, id, material));
+                }
+                Err(e) => problems.push(format!(
+                    "The ruts of depth band {band} could not be uploaded, so they are not \
+                         drawn: {e}."
+                )),
+            }
+        }
     }
 
     /// The muzzle of the held weapon in the world at the last frame one was placed: where
@@ -7440,6 +7553,9 @@ impl WorldRenderer {
         );
         // The tile maps of the build before: kept where all but the tiles is the same.
         let old_maps = std::mem::take(&mut self.built.tile_maps);
+        // The ruts are not of the scene's build, so the build does not free them: they go
+        // here and are made again below, on the new ground.
+        self.clear_ruts();
         free(&mut self.renderer, &mut self.built);
         // Every item of the scene is new: nothing posed is left to put back, and the items
         // that drew loose parts are gone ([`WorldRenderer::place_loose`] makes them again).
@@ -7605,6 +7721,17 @@ impl WorldRenderer {
                 self.renderer.remove_material(material.id);
             }
         }
+        // The ruts on the ground of this build; without a host's field the one built here is
+        // what they are laid on between rebuilds.
+        self.own_field = match &field {
+            Some(Cow::Owned(built)) if heights.is_none() => {
+                Some(std::sync::Arc::new(built.clone()))
+            }
+            _ => None,
+        };
+        let own = self.own_field.clone();
+        let field = heights.or(own.as_deref());
+        self.place_ruts(field, &mut problems);
         self.problems = problems;
     }
 

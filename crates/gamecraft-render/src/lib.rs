@@ -122,6 +122,7 @@ pub mod reticle;
 pub mod rig;
 pub mod road_surface;
 pub mod roads;
+pub mod ruts;
 mod scope;
 mod shadows;
 pub mod sheets;
