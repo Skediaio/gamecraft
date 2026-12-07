@@ -227,8 +227,17 @@ fn profile(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     Ok(json!({
         "id": id.0,
         "profile": read.kind.name(),
-        "max_grade": road.flatten.as_ref().and_then(|f| f.max_grade),
-        "balance_window_m": road.flatten.as_ref().and_then(|f| f.balance_window_m),
+        // The defaults when left out, as the ground was levelled with them.
+        "max_grade": road
+            .flatten
+            .as_ref()
+            .and_then(|f| f.max_grade)
+            .unwrap_or(gamecraft_world::limits::ROAD_GRADE_DEFAULT_PCT),
+        "balance_window_m": road
+            .flatten
+            .as_ref()
+            .and_then(|f| f.balance_window_m)
+            .unwrap_or(gamecraft_world::limits::ROAD_BALANCE_WINDOW_DEFAULT_M),
         "max_grade_seen_pct": max_grade * 100.0,
         "cut_m3": cut,
         "fill_m3": fill,

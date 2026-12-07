@@ -207,8 +207,8 @@ fn the_profile_of_a_balanced_road_keeps_its_grade_and_balances_cut_and_fill() {
     let out = s.run("query.road_profile", &json!({"id": id})).unwrap();
     assert_eq!(out["id"].as_u64().unwrap(), id);
     assert_eq!(out["profile"], json!("balanced"));
-    assert_eq!(out["max_grade"], json!(8));
-    assert_eq!(out["balance_window_m"], json!(100));
+    assert_eq!(out["max_grade"].as_f64(), Some(8.0));
+    assert_eq!(out["balance_window_m"].as_f64(), Some(100.0));
     let stations = out["stations"].as_array().unwrap();
     // 80 m at 4 m a station, and the end: the 21st is the 20th step's.
     assert_eq!(stations.len(), 21, "{out}");
@@ -242,15 +242,18 @@ fn the_profile_of_a_following_road_is_the_ground() {
     );
     let out = s.run("query.road_profile", &json!({"id": id})).unwrap();
     assert_eq!(out["profile"], json!("follow"));
-    assert!(out["max_grade"].is_null());
+    // What a balanced profile would have had: the defaults.
+    assert_eq!(out["max_grade"].as_f64(), Some(8.0));
+    assert_eq!(out["balance_window_m"].as_f64(), Some(100.0));
     for st in out["stations"].as_array().unwrap() {
         assert!(
             (f64_of(st, "height_m") - f64_of(st, "ground_m")).abs() < 1e-6,
             "{st}"
         );
     }
-    assert!(f64_of(&out, "cut_m3").abs() < 1e-6);
-    assert!(f64_of(&out, "fill_m3").abs() < 1e-6);
+    // The field keeps f32 samples: what is left is rounding, far under a litre.
+    assert!(f64_of(&out, "cut_m3").abs() < 0.01, "{}", out["cut_m3"]);
+    assert!(f64_of(&out, "fill_m3").abs() < 0.01, "{}", out["fill_m3"]);
 }
 
 #[test]
