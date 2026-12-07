@@ -252,6 +252,8 @@ impl Game {
         // A row's command may load a save (a Load button, a saved game of the list): the
         // presentation is the loaded world's, as after a quick load.
         let resume = self.session().resume_revision();
+        // The start menu as it was before the act (below).
+        let at_start = self.showing_start();
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
@@ -260,8 +262,11 @@ impl Game {
         if let Err(why) = &answer {
             self.told.push(format!("The menu: {why}"));
         }
-        // Play on the start menu is `resume`: the menu closes and the game begins.
-        if act.get("op").and_then(Value::as_str) == Some("resume")
+        // Play on the start menu is `resume`: the menu closes and the game begins. A pack's
+        // Play is a command (`var.set phase 1`, as every example's is) that closes the menu
+        // by its `opens` condition: the game begins then too, as nothing else would start it
+        // (2026-12-07: until then the window sat stopped behind the closed menu).
+        if (act.get("op").and_then(Value::as_str) == Some("resume") || at_start)
             && !self.menu_open()
             && !self.session().is_playing()
         {

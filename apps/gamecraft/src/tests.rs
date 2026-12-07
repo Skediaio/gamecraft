@@ -7303,6 +7303,49 @@ fn the_quick_save_keys_restore_the_saved_tick_and_hash() {
     );
 }
 
+/// A pack's start menu whose Play is a command (`var.set phase 1`, as every example's is)
+/// starts the simulation: the command closes the menu by its `opens` condition, and the game
+/// begins as the engine's own Play (`resume`) makes it. Until 2026-12-07 the window sat
+/// stopped behind the closed menu (the title said "F6 starts").
+#[test]
+fn a_pack_s_play_that_is_a_command_starts_the_simulation() {
+    let menu = gamecraft_project::menu::Menu::parse(
+        r#"{"gamecraft_menu": 1, "id": "start", "pause": true,
+            "opens": {"var": "phase", "op": "==", "value": 0},
+            "screens": [{"id": "start", "title": "Ridge", "columns": [{"items": [
+                {"kind": "button", "id": "drive", "text": "Drive",
+                 "act": {"op": "command", "command": "var.set",
+                         "params": {"name": "phase", "value": 1}}}]}]}]}"#,
+        "pack/menus/start.json",
+    )
+    .unwrap();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack("", &[std::sync::Arc::new(menu)]);
+    let mut game = Game::open(example_world(), &Start::default()).unwrap();
+    assert!(game.at_start_menu());
+    game.host_mut().session_mut().set_menus(catalog);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let at = placed.row("drive").unwrap().area.centre();
+    let answer = game
+        .menu_click([f64::from(at[0]), f64::from(at[1])])
+        .unwrap()
+        .unwrap();
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert!(!game.menu_open(), "the command closed the menu");
+    assert!(
+        game.session().is_playing(),
+        "Play starts the game: {}",
+        game.title()
+    );
+    let tick = game.session_mut().run("sim.state", &json!({})).unwrap()["tick"].clone();
+    game.frame(DT);
+    assert_ne!(
+        game.session_mut().run("sim.state", &json!({})).unwrap()["tick"],
+        tick
+    );
+}
+
 /// The records of the player's runs are kept beside the saves of the world
 /// (`docs/design/records.md`): a `record.set` while playing is `records.json` in the save
 /// root by the next frame, the next window on the same data folder starts with it, and the
