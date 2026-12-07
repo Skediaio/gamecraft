@@ -346,7 +346,7 @@ fn a_played_clip_is_drawn_over_the_pose_on_its_layer_by_its_weight() {
     assert_eq!(said.len(), 1, "{:?}", unknown.problems);
     assert!(
         said[0].contains(
-            "`Body` plays the clip \"moonwalk\", which its model `characters/mannequin.glb` \\
+            "`Body` plays the clip \"moonwalk\", which its model `characters/mannequin.glb` \
              does not hold"
         ),
         "{}",
