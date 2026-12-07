@@ -5,10 +5,11 @@
 //! seconds went, which a picture test on a software adapter needs (a 1280x720 picture costs
 //! seconds there, a renderer its pipelines).
 //!
-//! A line is `t=<microseconds since the log opened> <kind> [<width>x<height>]
-//! us=<microseconds> thr=<thread>`, with the kinds `adapter`, `renderer`, `sync`, `advance`,
-//! `picture` and `frame`. Nothing is written unless the variable is set, and then it cannot
-//! fail: a file that cannot be written is said once on stderr and nothing more is counted.
+//! A line is `t=<microseconds since the log opened> <kind> <width>x<height>
+//! us=<microseconds> pid=<process> thr=<thread>` (a size of `0x0` for what draws nothing),
+//! with the kinds `adapter`, `renderer`, `sync`, `advance`, `pose`, `picture` and `frame`.
+//! Nothing is written unless the variable is set, and then it cannot fail: a file that cannot
+//! be written is said once on stderr and nothing more is counted.
 
 use std::time::Instant;
 
@@ -68,7 +69,7 @@ mod native {
     use std::fs::{File, OpenOptions};
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
     /// Where the lines go.
@@ -88,17 +89,18 @@ mod native {
 
     static SINK: Mutex<Sink> = Mutex::new(Sink::Unasked);
 
+    /// The path the tests give in place of the variable.
+    #[cfg(test)]
+    static TEST_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
     pub(crate) fn scope(kind: &'static str, size: Option<(u32, u32)>) -> Scope {
+        let unasked = matches!(&*lock(), Sink::Unasked);
+        if unasked {
+            ask();
+        }
         let started = match &*lock() {
             Sink::Open { .. } => Some(Instant::now()),
-            Sink::Off | Sink::Failed => None,
-            Sink::Unasked => {
-                ask();
-                match &*lock() {
-                    Sink::Open { .. } => Some(Instant::now()),
-                    _ => None,
-                }
-            }
+            Sink::Off | Sink::Failed | Sink::Unasked => None,
         };
         Scope {
             kind,
@@ -107,15 +109,28 @@ mod native {
         }
     }
 
-    fn lock() -> std::sync::MutexGuard<'static, Sink> {
+    fn lock() -> MutexGuard<'static, Sink> {
         SINK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The file the variable names, once. A test gives it in place of the variable.
+    fn asked_path() -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(path) = TEST_PATH
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Some(path);
+        }
+        std::env::var_os(ENV).map(PathBuf::from)
     }
 
     /// Reads the variable once and opens the file.
     fn ask() {
         let mut sink = lock();
         if matches!(&*sink, Sink::Unasked) {
-            *sink = match std::env::var_os(ENV).map(PathBuf::from) {
+            *sink = match asked_path() {
                 Some(path) => open(&path),
                 None => Sink::Off,
             };
@@ -150,9 +165,10 @@ mod native {
         };
         let (width, height) = size.unwrap_or((0, 0));
         let line = format!(
-            "t={} {kind} {width}x{height} us={} thr={:?}\n",
+            "t={} {kind} {width}x{height} us={} pid={} thr={:?}\n",
             since.elapsed().as_micros(),
             elapsed.as_micros(),
+            std::process::id(),
             std::thread::current().id()
         );
         if let Err(e) = handle.write_all(line.as_bytes()) {
@@ -164,46 +180,59 @@ mod native {
         }
     }
 
-    /// The log of the tests: [`super::scope`] counts into `path` until the guard is dropped.
+    /// The log of the tests: [`super::scope`] counts as the guard says until it is dropped.
     #[cfg(test)]
     pub(crate) struct TestLog {
         before: Sink,
     }
 
     #[cfg(test)]
-    impl Drop for TestLog {
-        fn drop(&mut self) {
-            *lock() = std::mem::replace(&mut self.before, Sink::Unasked);
+    impl TestLog {
+        /// Nothing asked yet, and the variable gives `path`: the way of a process started
+        /// with the variable set.
+        pub(crate) fn unasked_for_test(path: &Path) -> TestLog {
+            *TEST_PATH.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.to_path_buf());
+            let mut sink = lock();
+            let before = std::mem::replace(&mut *sink, Sink::Unasked);
+            drop(sink);
+            TestLog { before }
+        }
+
+        /// A log that counts nothing, whatever the variable says.
+        pub(crate) fn off_for_test() -> TestLog {
+            let mut sink = lock();
+            let before = std::mem::replace(&mut *sink, Sink::Off);
+            drop(sink);
+            TestLog { before }
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn open_for_test(path: &Path) -> TestLog {
-        let mut sink = lock();
-        let before = std::mem::replace(&mut *sink, Sink::Unasked);
-        *sink = open(path);
-        TestLog { before }
-    }
-
-    /// A log that counts nothing, whatever the variable says.
-    #[cfg(test)]
-    pub(crate) fn off_for_test() -> TestLog {
-        let mut sink = lock();
-        let before = std::mem::replace(&mut *sink, Sink::Off);
-        TestLog { before }
+    impl Drop for TestLog {
+        fn drop(&mut self) {
+            *TEST_PATH.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *lock() = std::mem::replace(&mut self.before, Sink::Unasked);
+        }
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     /// The tests share the one sink: one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());
 
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A path for a log of this test, in the temporary directory.
-    fn temp_log(name: &str) -> std::path::PathBuf {
+    fn temp_log(name: &str) -> PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -213,54 +242,90 @@ mod tests {
         ))
     }
 
+    /// Whether each field of a line is what it should be: `t=<n> <kind> <w>x<h> us=<n>
+    /// pid=<n> thr=ThreadId(<n>)`.
+    fn check(line: &str, kind: &str, size: &str) {
+        let body = line
+            .strip_prefix("t=")
+            .and_then(|l| l.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("not a line of the log: {line}"));
+        let fields: Vec<&str> = body.split_whitespace().collect();
+        assert_eq!(fields.len(), 6, "{line}");
+        assert_eq!((fields[1], fields[2]), (kind, size), "{line}");
+        assert!(
+            fields[0].parse::<u128>().is_ok(),
+            "{line}: the time since the log opened"
+        );
+        assert!(
+            fields[3]
+                .strip_prefix("us=")
+                .is_some_and(|us| us.parse::<u128>().is_ok()),
+            "{line}: the time the work took"
+        );
+        assert_eq!(
+            fields[4],
+            format!("pid={}", std::process::id()),
+            "{line}: the process"
+        );
+        assert!(
+            fields[5]
+                .strip_prefix("thr=ThreadId(")
+                .is_some_and(|n| n.parse::<u64>().is_ok()),
+            "{line}: the thread"
+        );
+    }
+
+    /// The way of a process started with the variable set: the first piece of work opens the
+    /// file, and every line names its kind, its size, its time and its thread. The kinds that
+    /// draw have a size; the others `0x0`.
     #[test]
-    fn a_scope_writes_its_line() {
-        let _serial = SERIAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let path = temp_log("lines");
-        let _log = native::open_for_test(&path);
+    fn the_variable_names_the_log_and_every_line_says_its_work() {
+        let _serial = serial();
+        let path = temp_log("asked");
+        let _log = native::TestLog::unasked_for_test(&path);
+        assert!(!path.exists(), "nothing is written before work is done");
         assert!(scope("picture", Some((320, 240))).timing());
         scope("picture", Some((320, 240)));
         drop(scope("sync", None));
         drop(scope("frame", Some((1920, 1080))));
+        drop(scope("renderer", None));
+        drop(scope("advance", None));
+        drop(scope("adapter", None));
+        drop(scope("pose", Some((64, 64))));
         let text = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        for (line, kind) in lines.iter().zip(["picture", "sync", "frame"]) {
-            assert!(
-                line.starts_with("t=")
-                    && line.contains(&format!(" {kind} "))
-                    && line.contains(" us="),
-                "{line}"
-            );
-            assert!(line.contains("thr=ThreadId("), "{line}");
+        assert_eq!(lines.len(), 7, "{text}");
+        for (line, (kind, size)) in lines.iter().zip([
+            ("picture", "320x240"),
+            ("sync", "0x0"),
+            ("frame", "1920x1080"),
+            ("renderer", "0x0"),
+            ("advance", "0x0"),
+            ("adapter", "0x0"),
+            ("pose", "64x64"),
+        ]) {
+            check(line, kind, size);
         }
-        assert!(lines[0].contains(" picture 320x240 us="), "{text}");
-        assert!(lines[1].contains(" sync 0x0 us="), "{text}");
-        assert!(lines[2].contains(" frame 1920x1080 us="), "{text}");
     }
 
+    /// A file that cannot be written is said once on stderr, nothing is counted, and a piece
+    /// of work still ends.
     #[test]
-    fn a_file_that_cannot_be_written_is_said_once_and_nothing_panics() {
-        let _serial = SERIAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let path = std::env::temp_dir().join("no-such-folder-7f3a/picture.log");
-        let _log = native::open_for_test(&path);
-        // The sink failed: a scope counts nothing and still drops.
+    fn a_file_that_cannot_be_written_counts_nothing_and_nothing_hangs() {
+        let _serial = serial();
+        let path = Path::new("no-such-folder-7f3a").join("picture.log");
+        let _log = native::TestLog::unasked_for_test(&std::env::temp_dir().join(path));
         assert!(!scope("picture", Some((1280, 720))).timing());
         drop(scope("picture", Some((1280, 720))));
-        assert!(!path.exists());
+        drop(scope("sync", None));
     }
 
+    /// Without the variable nothing is counted and no time is taken.
     #[test]
-    fn nothing_is_counted_while_the_log_is_off() {
-        let _serial = SERIAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _log = native::off_for_test();
+    fn nothing_is_counted_while_nothing_is_asked() {
+        let _serial = serial();
+        let _log = native::TestLog::off_for_test();
         assert!(!scope("picture", None).timing());
         drop(scope("renderer", None));
     }
