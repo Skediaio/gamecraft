@@ -95,6 +95,15 @@ A release has one file that runs the window and the CLI without an install:
 and an icon, and nothing of a system: no C library, no Vulkan loader, no graphics driver. So,
 like the plain window binary, **it needs a Vulkan driver** (on Debian and Ubuntu
 `mesa-vulkan-drivers`, or the driver of the GPU), and it runs where the plain binaries run.
+It holds no C library, so **it needs glibc 2.35 or newer** (Ubuntu 22.04, Debian 12, Fedora
+36 and later): the `build` job runs on the `ubuntu-22.04` image for that reason, and its step
+*The glibc the binaries need* fails a release whose binaries ask for a newer one. The games'
+AppImages hold the same binaries, so the same floor holds for them.
+
+Started from a file manager, without a terminal, the window's messages go to
+`$XDG_STATE_HOME/gamecraft/last-run.log` (`~/.local/state/gamecraft/last-run.log`), and a start
+that fails shows the end of that log in a dialog (`zenity`, `kdialog` or `notify-send`, whichever
+the desktop has). From a terminal everything is printed there, as before.
 
 1. Make it executable, once: `chmod +x gamecraft-v0.1.0-x86_64.AppImage`.
 2. Double-click it, or run it: the window opens the engine's example world. A world file or a

@@ -8,6 +8,25 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: Linux release binaries need glibc 2.35, built on the oldest hosted image, and a failed start without a terminal is shown in a dialog
+
+A player on a current Fedora could not start a game's AppImage of v0.1.0-showcase.29: the
+binaries, built on `ubuntu-latest`, asked for `GLIBC_2.43`, newer than the player's system. And
+started from the file manager, nothing at all was shown. An AppImage holds no C library, so the
+glibc the binaries were linked against is the oldest one they run on.
+
+- **The floor is glibc 2.35**, the glibc of Ubuntu 22.04, the oldest image GitHub still hosts;
+  Debian 12 and Fedora 36 have it or newer. The release's `build` job runs there; it builds
+  every Linux binary of the release, and the games' AppImages take the same binaries. A step
+  reads the newest `GLIBC_` symbol version each binary needs (`objdump -T`) and fails the
+  release above the floor. Chosen over a container with an older glibc or `cargo zigbuild`
+  (a new tool) because it needs nothing new: when GitHub retires the image, the floor moves to
+  the next oldest image, or to a container then.
+- **Every AppRun shows a failed start.** Without a terminal on stderr, the window's messages go
+  to `$XDG_STATE_HOME/gamecraft/last-run.log`, and an exit other than 0 (127 is the loader's,
+  for a missing library or symbol) shows the end of the log in `zenity`, else `kdialog`, else
+  `notify-send`. From a terminal the window runs in the script's place, as before.
+
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
 Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted
