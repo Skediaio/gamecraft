@@ -368,7 +368,9 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     {\"event\": \"interact\", \"target\"?, \"who\"?}, {\"event\": \"time\", \"at_s\"}, \
     {\"event\": \"timer\", \"timer\"} (the timer's id), {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, or {\"event\": \"hit\"|\"down\", \
     \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"heard\", \
-    \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
+    \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"nav.held\", \"who\"? (a character held \
+    back on its way over the navigation mesh), \"target\"? (what holds it, when it is known; \
+    design/navigation.md, *Held back by what the mesh does not know*)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
     {\"event\": \"picked_up\"|\"put_down\"|\"thrown\", \"who\"? (the character), \"target\"? (the rigid \
     body it took in its hands, put down or threw: design/physics.md, Pick up and throw)}, \
     {\"event\": \"action\", \"name\", \"on\"?, \"who\"?} (an action the pack declares turned on or \

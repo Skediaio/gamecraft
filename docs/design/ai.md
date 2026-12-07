@@ -49,6 +49,8 @@ file only when it is not the default:
 | `wary_pace` | – | 0.25 to 1 | 0.5 | The pace of a wary patrol, a share of its walking speed |
 | `wary_pause_s` | s | 0 to 3600 | 2 | How long a wary patrol stands at each corner of its route, and on hearing a shot |
 | `wary_s` | s | 0 to 3600 | 15 | How long a patrol remembers a shot it heard |
+| `held.after_s` | s | 0.1 to 60 | 1 | How long a character that walks the mesh makes less than a quarter of its way before it says it is held back by something the mesh does not know ([`navigation.md`](navigation.md), *Held back by what the mesh does not know*) |
+| `held.tries` | – | 0 to 10 | 2 | How many times it is got round what holds it (a sidestep, then a new way) before its order fails; 0: it only says so |
 
 Two numbers of the behaviour that were already there take part, and `ai.set` sets them too:
 `reaction_s` (seconds between seeing an enemy and firing, 0.6 by default) and `aim_error_mrad`
@@ -514,7 +516,8 @@ found when the world is taken over, so a tick never walks the world for them.
   character without a behaviour gets one with the defaults. The rest of the behaviour (team,
   mode, route, ranges) stays. The numbers of concealment and of a patrol's alertness
   (`concealment_weight`, `concealed_fire_range_m`, `wary_at`, `alert_at`, `wary_pace`,
-  `wary_pause_s`, `wary_s`) are set the same way; `alert_at` below `wary_at` is refused,
+  `wary_pause_s`, `wary_s`) are set the same way, as are the numbers of its `held` block
+  (`held_after_s`, `held_tries`); `alert_at` below `wary_at` is refused,
   naming `behaviour.alert_at`. `graph` names the state machine it decides with (a graph of
   `graph.list` with `behaviour: true`, or `behaviour` for the engine's own): whether it is
   there and can be run is said when the simulation starts, in its problems. Refused, naming

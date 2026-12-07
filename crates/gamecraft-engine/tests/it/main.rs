@@ -43,6 +43,7 @@ mod graph_cmds;
 mod ground;
 mod healing;
 mod heightmap;
+mod held;
 mod hit_zones;
 mod hud_cmds;
 mod hud_scripts;

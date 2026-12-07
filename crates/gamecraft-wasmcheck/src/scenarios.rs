@@ -875,6 +875,185 @@ pub fn walking(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The character named `name` in the answer of `sim.state`.
+fn who<'a>(state: &'a Value, name: &str) -> Result<&'a Value, String> {
+    state["characters"]
+        .as_array()
+        .and_then(|cs| cs.iter().find(|c| c["name"] == name))
+        .ok_or_else(|| format!("no {name} in sim.state"))
+}
+
+/// How far a character of `sim.state` is from the ground point (`x`, `z`), metres.
+fn from(state: &Value, name: &str, [x, z]: [f64; 2]) -> Result<f64, String> {
+    let p = who(state, name)?["position"]
+        .as_array()
+        .ok_or("no position")?;
+    let (px, pz) = (
+        p.first().and_then(Value::as_f64).ok_or("no x")?,
+        p.get(2).and_then(Value::as_f64).ok_or("no z")?,
+    );
+    let (dx, dz) = (px - x, pz - z);
+    Ok((dx * dx + dz * dz).sqrt())
+}
+
+/// A character held back by something the navigation mesh does not know
+/// (`docs/design/navigation.md`, *Held back by what the mesh does not know*): a crate dropped
+/// on a scout's way after the mesh was built holds it, it says so by that crate, is got round
+/// it and arrives; a guard standing in the only gate of a courtyard holds a second one, and
+/// its order fails naming the guard. Both orders' answers, what `sim.state` says when the
+/// scout arrived, and the state hash at every second: the finding, the tries and the walking
+/// are the same natively and in the browser.
+pub fn held_back(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("held", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    // A closed courtyard east of the scout's way, with one gate, 1.5 m wide, in its east wall:
+    // too narrow to squeeze past a character that stands in it.
+    for (name, position, size) in [
+        ("North", json!([30, 0, -10]), json!([21, 3, 1])),
+        ("South", json!([30, 0, 10]), json!([21, 3, 1])),
+        ("West", json!([20, 0, 0]), json!([1, 3, 20])),
+        ("East North", json!([40, 0, -5.375]), json!([1, 3, 9.25])),
+        ("East South", json!([40, 0, 5.375]), json!([1, 3, 9.25])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": position,
+                "components": [{"type": "shape", "kind": "box", "size": size, "solid": true}],
+            }),
+        )?;
+    }
+    for (name, at) in [("Scout", json!([-10, 0])), ("Second", json!([48, 0]))] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "at": at,
+                "components": [{"type": "character"}, {"type": "behaviour"}],
+            }),
+        )?;
+    }
+    // A character with no behaviour stands where it is.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [40, 0], "components": [{"type": "character"}]}),
+    )?;
+    // A heavy crate parked far from the way: the mesh was built without it.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Crate",
+            "position": [40, 1, 40],
+            "components": [
+                {"type": "shape", "kind": "box", "size": [2, 2, 2], "solid": true},
+                {"type": "body", "mass_kg": 2000}
+            ],
+        }),
+    )?;
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    let order = run(
+        &mut play.session,
+        "gm.order",
+        &json!({"entity": "Scout", "order": "move", "point": [10, 0], "path": "nav"}),
+    )?;
+    play.hashes
+        .push(("scout ordered".to_owned(), hash_text(&order.to_string())));
+    play.step(3 * CHECKPOINT_TICKS)?;
+    // The crate lands on the way. Nothing edited the world: the mesh does not know.
+    run(
+        &mut play.session,
+        "body.teleport",
+        &json!({"entity": "Crate", "position": [0, 5, 0]}),
+    )?;
+    play.mark("crate dropped")?;
+    // Held by the crate within six seconds, then got round it and arrived within thirteen.
+    let mut held_at = None;
+    let mut state = Value::Null;
+    for second in 1..=13u64 {
+        play.step(CHECKPOINT_TICKS)?;
+        state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        if let Some(held) = who(&state, "Scout")?.get("nav.held") {
+            if held.pointer("/by/name").and_then(Value::as_str) != Some("Crate") {
+                return Err(format!("held by something else: {held}"));
+            }
+            held_at = Some(second);
+        }
+    }
+    let held_at = held_at.ok_or("the scout was never held by the crate")?;
+    if !(3..=6).contains(&held_at) {
+        return Err(format!("held after {held_at} s, not within six"));
+    }
+    if from(&state, "Scout", [10.0, 0.0])? > 1.0 {
+        return Err(format!(
+            "not arrived thirteen seconds after the crate: {state}"
+        ));
+    }
+    if who(&state, "Scout")?.get("nav.held").is_some() {
+        return Err(format!("still held at the end of its way: {state}"));
+    }
+    play.hashes
+        .push(("scout arrived".to_owned(), hash_text(&state.to_string())));
+    // The second one is sent into the courtyard: the only way in is the gate, where the
+    // guard stands. Held by the guard, tried twice, and the order fails naming it.
+    let order = run(
+        &mut play.session,
+        "gm.order",
+        &json!({"entity": "Second", "order": "move", "point": [34, 0], "path": "nav"}),
+    )?;
+    play.hashes
+        .push(("second ordered".to_owned(), hash_text(&order.to_string())));
+    let mut failed_at = None;
+    for second in 1..=16u64 {
+        play.step(CHECKPOINT_TICKS)?;
+        let overview = run(&mut play.session, "gm.overview", &json!({}))?;
+        if let Some(reason) = who(&overview, "Second")?
+            .pointer("/walk/blocked")
+            .and_then(Value::as_str)
+            && failed_at.is_none()
+        {
+            failed_at = Some((second, reason.to_owned()));
+        }
+    }
+    state = run(&mut play.session, "sim.state", &json!({}))?;
+    let (failed_at, reason) = failed_at.ok_or("the second one's order never failed")?;
+    // Eight metres to the gate at a patrol's pace, a second before it says so, a sidestep
+    // that finds nothing in a gate of 1.5 m, a second, and a new way that finds none: the
+    // seventh second after its order.
+    if failed_at != 7 {
+        return Err(format!(
+            "the order failed after {failed_at} s, not at the seventh"
+        ));
+    }
+    if !reason.contains("held back by the character `Guard`") {
+        return Err(format!("failed for another reason: {reason}"));
+    }
+    let second = who(&state, "Second")?;
+    let Some(held) = second.get("nav.held") else {
+        return Err(format!("not held any more at the gate: {state}"));
+    };
+    if held.pointer("/by/name").and_then(Value::as_str) != Some("Guard")
+        || held.pointer("/tries").and_then(Value::as_u64) != Some(2)
+    {
+        return Err(format!("not held by the guard after two tries: {held}"));
+    }
+    if from(&state, "Second", [40.0, 0.0])? > 2.0 {
+        return Err(format!("not held at the gate: {state}"));
+    }
+    play.mark("second failed")?;
+    Ok(())
+}
+
 /// Characters steer towards what moves over the navigation mesh
 /// (`docs/design/navigation.md`, *Steering towards what moves*): two pairs of riflemen on
 /// either side of a parapet with a gate, seen over it, closing on each other through the gate

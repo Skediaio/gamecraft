@@ -15,7 +15,8 @@
 //! - a character that no longer patrols a route (hold, guard) loses its walk.
 //!
 //! The ways towards what moves (fighting, searching, returning) are planned between the ticks
-//! by [`crate::steer`], which runs after this.
+//! by [`crate::steer`], which runs after this; a character held back by something the mesh
+//! does not know is got round by [`crate::held`], after both.
 //!
 //! All of that is decided before any path is planned: a tile rebuilt for one character's way
 //! must not hide the edit from another's. The first stretch is planned from where the
@@ -49,6 +50,7 @@ pub(crate) fn asks(behaviour: Option<&Behaviour>) -> bool {
 pub(crate) fn sync_walks(session: &mut Session) {
     sync_the_walks(session);
     crate::steer::sync(session);
+    crate::held::sync(session);
 }
 
 /// The walks on their own: nothing when no character asks for the mesh or has a walk.
@@ -145,6 +147,7 @@ fn decide(
                     entity,
                     sim.brain(id).map_or(0, |b| b.waypoint),
                     heights,
+                    false,
                 ),
             ));
         }
@@ -168,12 +171,13 @@ fn agent_key(entity: &Entity) -> Option<AgentKey> {
 /// it heads for (`waypoint`), then from each point of the route to the next, round the lap.
 /// `None` when there is nothing to plan over (no ground, no valid agent): the character walks
 /// in a straight line.
-fn plan(
+pub(crate) fn plan(
     src: &mut Source<'_>,
     who: EntityId,
     entity: &Entity,
     waypoint: usize,
     heights: Option<&gamecraft_world::HeightField>,
+    keep_first: bool,
 ) -> Option<Vec<Stretch>> {
     let behaviour = entity.behaviour()?;
     if !asks(Some(behaviour)) {
@@ -204,7 +208,12 @@ fn plan(
             stretch
         };
     let &first_point = route.get(first)?;
-    stretches.push(budget(here, first_point, first, &mut total));
+    if keep_first {
+        // The caller brings the first stretch (`crate::held`): the rest of the lap is planned.
+        stretches.push(Stretch::blocked_stretch(first, "not planned here"));
+    } else {
+        stretches.push(budget(here, first_point, first, &mut total));
+    }
     if n >= 2 {
         for i in 0..n {
             let from = (first + i) % n;

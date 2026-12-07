@@ -427,6 +427,19 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A character that walks the navigation mesh is held back by something the mesh does
+    /// not know (`docs/design/navigation.md`, *Held back by what the mesh does not know*):
+    /// `who` is the character, `target` what holds it when the collision or the avoidance
+    /// named it (nothing did: a trigger with a `target` waits for one that does).
+    #[serde(rename = "nav.held")]
+    NavHeld {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this entity, or entities with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A projectile went through a solid layer of a material and flies on. `who` is the
     /// shooter, `target` the entity it went through.
     Penetrate {
@@ -682,6 +695,7 @@ impl When {
             When::Hit { .. } => "hit",
             When::Down { .. } => "down",
             When::Heard { .. } => "heard",
+            When::NavHeld { .. } => "nav.held",
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
@@ -736,6 +750,7 @@ impl When {
                 | When::TreatmentInterrupted { .. }
                 | When::Died { .. }
                 | When::Revived { .. }
+                | When::NavHeld { .. }
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
@@ -779,6 +794,7 @@ impl When {
             | When::Hit { who, target }
             | When::Down { who, target }
             | When::Heard { who, target }
+            | When::NavHeld { who, target }
             | When::Penetrate { who, target }
             | When::Ricochet { who, target }
             | When::Fragment { who, target }

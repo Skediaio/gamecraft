@@ -511,6 +511,15 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   heard, and home, a new way planned every tick it needs one; with no way it holds and
   `gm.overview`'s `steer.blocked` says why. Characters that walk the mesh give way to each
   other and never walk through one another (`design/navigation.md`, *Local avoidance*).
+- A character that walks the mesh and is held back by something the mesh does not know (one
+  that stands in its way, a vehicle, a crate dropped on its way after the mesh was built) says
+  so after a second: `nav.held` in `sim.state`, `entity.get` and `gm.overview` says since when,
+  `by` (the entity, or `unknown`), where it stood and how many tries were made, and a `nav.held`
+  event is raised (`{"event": "nav.held", "who", "target"}`). By default the engine gets it
+  round it: a sidestep, then a new way with what holds it kept out; when there is none the
+  order fails and `walk.blocked` or `steer.blocked` says by what. `ai.set {held_after_s,
+  held_tries}` changes the numbers per behaviour; `held_tries: 0` only reports, for a rule of
+  your own on the trigger (`design/navigation.md`, *Held back by what the mesh does not know*).
 - A character leaves a surface by a link too (`design/navigation.md`, *Off-mesh links*): it
   jumps down a ledge of at most its `max_drop_m` (2 m; `character.max_drop_m`), and climbs a
   ladder or vaults a fence declared as a `nav_link` component when its `can` names the kind

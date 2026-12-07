@@ -320,6 +320,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
             | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
+            | (Happening::Sim(EventKind::NavHeld { .. }), When::NavHeld { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
@@ -925,6 +926,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Died { who, target }
         | When::Revived { who, target }
         | When::Heard { who, target }
+        | When::NavHeld { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
         | When::Fragment { who, target }

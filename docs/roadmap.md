@@ -48,7 +48,7 @@ What is left, per milestone (the details are in each section):
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 5: a game that shows it; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); the weapon frame that follows the stance (the opens named in its items) |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07) built | |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done |
@@ -532,10 +532,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    every span that crosses a surface. The same day: a tile border listed its edges by
    rectangle, and the pairing with the border across the line skipped pairs, so walkable
    ground on both sides of a tile line had no way between them; the edges are listed by
-   place. Open: a character held back by something the mesh does not know, which now holds
-   without saying why; merging rectangles into larger polygons; a region counted over the
-   tiles it crosses; a copy of the mesh in a project; jumping down and ladders (off-mesh
-   links).
+   place. A character held back by something the mesh does not know (a character, a vehicle,
+   a crate dropped on its way after the tile was built) says so since 2026-12-06 and is got
+   round it: M7, *Held back by what the mesh does not know*. Open: merging rectangles into
+   larger polygons; a region counted over the tiles it crosses; a copy of the mesh in a
+   project; jumping down and ladders (off-mesh links).
 5. ~~**A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
    (frame, terrain, roads, building footprints, water, licence records); rules of a place stay in
    the game.~~ Done 2026-12-05: `geodata.import` (a command of the host) and
@@ -1499,6 +1500,20 @@ of walls, every soldier down behind a cover of each band in turn, all behind the
 within 50 s, no friendly hit, the same hash for the same run; a friend crossing the line) and
 the `ai-bound-depth` scenario, natively and in wasm. Open: a bound along the relief where
 there is no cover, crouching behind a low wall.
+
+**Held back by what the mesh does not know** is done (2026-12-06,
+`design/navigation.md`, *Held back by what the mesh does not know*; `decisions.md` of that
+date): a character that walks the mesh and makes less than a quarter of the progress it set
+out to make for `after_s` (a `held` block on its behaviour, `ai.set`; 1 s by default) is held:
+a `nav.held` event is raised and `sim.state`, `entity.get` and `gm.overview` say since when,
+by what (`by`, or `unknown`), where, and how often it was tried. One that waits for a
+character still on its way is held by it and nothing is planned against it (a queue files
+through a doorway); the first try is a sidestep with the footprints of what holds it kept out
+of the tiles the detour meets, every later try a new way to the same goal, and after `tries`
+(2 by default) the order fails and says by what; `tries: 0` only says so, for a script on the
+`nav.held` trigger. A world where nobody is held back hashes as it did. Open: a hold in a
+character that does not walk the mesh (a player's, one that walks straight), a rejoin of the
+sidestep chosen on the way itself rather than at fixed distances beside it.
 
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an

@@ -94,6 +94,11 @@
 //! the stops, the ball and the rays. So the hull a platform builds from a mesh is the same
 //! hull on every target: its own quickhull decides where a character stops.
 //!
+//! Held back by what the mesh does not know (`held-back`, 2026-12-06): a crate dropped on a
+//! scout's way after the mesh was built holds it, it says so by that crate and is got round
+//! it; a guard in the only gate holds a second one and its order fails. Hashes every second,
+//! the two orders, the state at the arrival and at the failure.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -215,6 +220,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "walk-the-mesh",
         run: scenarios::walking,
+    },
+    Scenario {
+        name: "held-back",
+        run: scenarios::held_back,
     },
     Scenario {
         name: "steer-the-mesh",

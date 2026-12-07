@@ -85,12 +85,40 @@ struct Mover {
     closes_on: Option<EntityId>,
 }
 
+/// The course a character that gives way walks this tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Course {
+    /// The unit vector on the ground plane it walks along.
+    pub dir: (f64, f64),
+    /// It stopped advancing for another character with the right of way: it steps aside, or
+    /// waits ([`crate::avoid`], step 2), instead of bending its course (step 1).
+    pub waiting: bool,
+    /// The character it waits for, when it is: the threat it could not clear in time.
+    pub waits_for: Option<EntityId>,
+}
+
+/// What a character that walks the mesh set out to do this tick ([`Crowd::intent`]): the step
+/// its input asks for, before anybody gives way, and the course avoidance chose for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Intent {
+    /// The speed it set out at, metres per second: the length of the velocity its input asks
+    /// for.
+    pub speed: f64,
+    /// The unit vector it walks along this tick: avoidance's course where there is one, else
+    /// where its input points.
+    pub dir: (f64, f64),
+    /// Whether it stopped advancing for another character ([`Course::waiting`]).
+    pub waiting: bool,
+    /// The character it waits for ([`Course::waits_for`]).
+    pub waits_for: Option<EntityId>,
+}
+
 /// The characters of the running world this tick, with the course each one that gives way
 /// walks.
 pub(crate) struct Crowd {
     movers: Vec<Mover>,
-    /// The course (a unit vector on the ground plane) of each character that gives way.
-    courses: BTreeMap<EntityId, (f64, f64)>,
+    /// The course of each character that gives way.
+    courses: BTreeMap<EntityId, Course>,
 }
 
 /// `p` pushed out of the disc of radius `r` at (`cx`, `cz`) as a solid pushes a character's
@@ -113,9 +141,9 @@ pub fn out_of_disc(p: [f64; 2], radius: f64, cx: f64, cz: f64, r: f64) -> [f64; 
     }
 }
 
-/// The course (a unit vector) the character at `me` walks when it gives way to the movers
-/// around it (the crate docs). `None` when it does not move this tick.
-fn course(me: &Mover, movers: &[Mover]) -> Option<(f64, f64)> {
+/// The course of the character at `me` when it gives way to the movers around it (the crate
+/// docs), `None` when it does not move this tick.
+fn course_of(me: &Mover, movers: &[Mover]) -> Option<Course> {
     let (vx, vz) = (me.vx, me.vz);
     let speed = (vx * vx + vz * vz).sqrt();
     if !(speed.is_finite() && speed > 0.0) {
@@ -124,8 +152,9 @@ fn course(me: &Mover, movers: &[Mover]) -> Option<(f64, f64)> {
     // The right-hand side of its course: facing north (-z) it is east (+x).
     let (rx, rz) = (-vz / speed, vx / speed);
     let mut sideways = 0.0f64;
-    // The nearest threat it cannot clear in time: when it comes, and to which side it steps.
-    let mut give_way: Option<(f64, f64)> = None;
+    // The nearest threat it cannot clear in time: when it comes, to which side it steps, and
+    // which character it is.
+    let mut give_way: Option<(f64, f64, EntityId)> = None;
     let own_reach = me.disc.radius + AVOID_CLEARANCE_M;
     for other in movers {
         if other.id == me.id || (other.avoids && other.id > me.id) || me.closes_on == Some(other.id)
@@ -156,8 +185,8 @@ fn course(me: &Mover, movers: &[Mover]) -> Option<(f64, f64)> {
                     let hand = if px * rx + pz * rz > 0.0 { -1.0 } else { 1.0 };
                     let need = (reach - miss) / tau;
                     if need > speed {
-                        if give_way.is_none_or(|(t0, _)| tau < t0) {
-                            give_way = Some((tau, hand));
+                        if give_way.is_none_or(|(t0, _, _)| tau < t0) {
+                            give_way = Some((tau, hand, other.id));
                         }
                     } else {
                         sideways += hand * need;
@@ -167,17 +196,25 @@ fn course(me: &Mover, movers: &[Mover]) -> Option<(f64, f64)> {
         }
     }
     Some(match give_way {
-        Some((_, hand)) => (rx * hand, rz * hand),
-        None => {
-            let sideways = sideways.clamp(-speed, speed);
-            let (nx, nz) = (vx + rx * sideways, vz + rz * sideways);
-            let n = (nx * nx + nz * nz).sqrt();
-            if n.is_finite() && n > 0.0 {
-                (nx / n, nz / n)
-            } else {
-                (vx / speed, vz / speed)
-            }
-        }
+        Some((_, hand, waits_for)) => Course {
+            dir: (rx * hand, rz * hand),
+            waiting: true,
+            waits_for: Some(waits_for),
+        },
+        None => Course {
+            dir: {
+                let sideways = sideways.clamp(-speed, speed);
+                let (nx, nz) = (vx + rx * sideways, vz + rz * sideways);
+                let n = (nx * nx + nz * nz).sqrt();
+                if n.is_finite() && n > 0.0 {
+                    (nx / n, nz / n)
+                } else {
+                    (vx / speed, vz / speed)
+                }
+            },
+            waiting: false,
+            waits_for: None,
+        },
     })
 }
 
@@ -247,7 +284,7 @@ impl Crowd {
         let mut courses = BTreeMap::new();
         for me in &movers {
             if me.avoids
-                && let Some(walk) = course(me, &movers)
+                && let Some(walk) = course_of(me, &movers)
             {
                 courses.insert(me.id, walk);
             }
@@ -258,7 +295,28 @@ impl Crowd {
     /// The course (a unit vector on the ground plane) the character `id` walks this tick,
     /// `None` when it keeps the course of its input.
     pub(crate) fn course(&self, id: EntityId) -> Option<(f64, f64)> {
-        self.courses.get(&id).copied()
+        self.courses.get(&id).map(|c| c.dir)
+    }
+
+    /// What the character `id` set out to do this tick ([`Intent`]): `None` when it does not
+    /// walk the mesh.
+    pub(crate) fn intent(&self, id: EntityId) -> Option<Intent> {
+        let me = self.movers.iter().find(|m| m.id == id && m.avoids)?;
+        let (vx, vz) = (me.vx, me.vz);
+        let speed = (vx * vx + vz * vz).sqrt();
+        if !(speed.is_finite() && speed > 0.0) {
+            return None;
+        }
+        let (dir, waiting, waits_for) = match self.courses.get(&id) {
+            Some(c) => (c.dir, c.waiting, c.waits_for),
+            None => ((vx / speed, vz / speed), false, None),
+        };
+        Some(Intent {
+            speed,
+            dir,
+            waiting,
+            waits_for,
+        })
     }
 
     /// The characters with the right of way over the character `id` that gives way whose disc,
@@ -277,7 +335,7 @@ impl Crowd {
 
 #[cfg(test)]
 mod tests {
-    use super::{AVOID_CLEARANCE_M, Mover, course, out_of_disc};
+    use super::{AVOID_CLEARANCE_M, Mover, course_of, out_of_disc};
     use gamecraft_world::EntityId;
 
     fn mover(id: u64, at: [f64; 2], velocity: [f64; 2], avoids: bool) -> Mover {
@@ -323,27 +381,53 @@ mod tests {
             mover(1, [0.0, -2.0], [0.0, 1.6], true),
             mover(2, [0.0, 0.0], [0.0, -1.6], true),
         ];
-        let (dx, dz) = course(&movers[1], &movers).unwrap();
+        let (dx, dz) = course_of(&movers[1], &movers).map(|c| c.dir).unwrap();
         assert!(dx > 0.0 && dz < 0.0, "bent to its right: {dx} {dz}");
-        let (dx, dz) = course(&movers[0], &movers).unwrap();
+        let (dx, dz) = course_of(&movers[0], &movers).map(|c| c.dir).unwrap();
         assert_eq!((dx, dz), (0.0, 1.0), "the lower id keeps its course");
         // Closing on that one: it is where the fighter goes, not given way to.
         let mut hunter = movers[1];
         hunter.closes_on = Some(movers[0].id);
-        assert_eq!(course(&hunter, &movers), Some((0.0, -1.0)));
+        assert_eq!(
+            course_of(&hunter, &movers).map(|c| c.dir),
+            Some((0.0, -1.0))
+        );
         // The other a little to its right: it steps to its left.
         let movers = [
             mover(1, [0.1, -2.0], [0.0, 1.6], true),
             mover(2, [0.0, 0.0], [0.0, -1.6], true),
         ];
-        let (dx, dz) = course(&movers[1], &movers).unwrap();
+        let (dx, dz) = course_of(&movers[1], &movers).map(|c| c.dir).unwrap();
         assert!(dx < 0.0 && dz < 0.0, "bent to its left: {dx} {dz}");
         // One that walks the mesh too but has the higher id gives way to this one: nothing to do.
         let movers = [
             mover(1, [0.0, 0.0], [0.0, -1.6], true),
             mover(2, [0.0, -2.0], [0.0, 1.6], true),
         ];
-        assert_eq!(course(&movers[0], &movers), Some((0.0, -1.0)));
+        assert_eq!(
+            course_of(&movers[0], &movers).map(|c| c.dir),
+            Some((0.0, -1.0))
+        );
+    }
+
+    #[test]
+    fn a_character_that_cannot_clear_in_time_waits_for_the_one_it_named() {
+        // A metre apart, closing: the one that gives way steps aside and knows for whom.
+        let movers = [
+            mover(1, [0.0, -1.0], [0.0, 5.0], false),
+            mover(2, [0.0, 0.0], [0.0, -5.0], true),
+        ];
+        let waited = course_of(&movers[1], &movers).unwrap();
+        assert_eq!(waited.dir, (1.0, 0.0));
+        assert!(waited.waiting);
+        assert_eq!(waited.waits_for, Some(movers[0].id));
+        // One that bends its course does not wait.
+        let movers = [
+            mover(1, [0.1, -2.0], [0.0, 0.0], false),
+            mover(2, [0.0, 0.0], [0.0, -1.6], true),
+        ];
+        let bent = course_of(&movers[1], &movers).unwrap();
+        assert!(!bent.waiting && bent.waits_for.is_none());
     }
 
     #[test]
@@ -354,9 +438,15 @@ mod tests {
             mover(1, [0.0, -1.0], [0.0, 5.0], false),
             mover(2, [0.0, 0.0], [0.0, -5.0], true),
         ];
-        assert_eq!(course(&movers[1], &movers), Some((1.0, 0.0)));
+        assert_eq!(
+            course_of(&movers[1], &movers).map(|c| c.dir),
+            Some((1.0, 0.0))
+        );
         // Standing still: nothing to bend.
-        assert_eq!(course(&mover(1, [0.0, 0.0], [0.0, 0.0], true), &[]), None);
+        assert_eq!(
+            course_of(&mover(1, [0.0, 0.0], [0.0, 0.0], true), &[]).map(|c| c.dir),
+            None
+        );
     }
 
     #[test]
@@ -367,7 +457,7 @@ mod tests {
             mover(1, [0.1, -2.0], [0.0, 0.0], false),
             mover(2, [0.0, 0.0], [0.0, -1.6], true),
         ];
-        let (dx, dz) = course(&movers[1], &movers).unwrap();
+        let (dx, dz) = course_of(&movers[1], &movers).map(|c| c.dir).unwrap();
         assert!(
             dx < 0.0 && dx > -0.5 && dz < -0.9,
             "a small bend to its left: {dx} {dz}"
@@ -377,13 +467,19 @@ mod tests {
             mover(1, [0.0, -0.7], [0.0, -1.6], false),
             mover(2, [0.0, 0.0], [0.0, -1.6], true),
         ];
-        assert_eq!(course(&movers[1], &movers), Some((0.0, -1.0)));
+        assert_eq!(
+            course_of(&movers[1], &movers).map(|c| c.dir),
+            Some((0.0, -1.0))
+        );
         // On another layer: no conflict.
         let mut above = mover(1, [0.0, -1.0], [0.0, 0.0], false);
         above.disc.feet = 3.0;
         above.disc.top = 4.8;
         let movers = [above, mover(2, [0.0, 0.0], [0.0, -1.6], true)];
-        assert_eq!(course(&movers[1], &movers), Some((0.0, -1.0)));
+        assert_eq!(
+            course_of(&movers[1], &movers).map(|c| c.dir),
+            Some((0.0, -1.0))
+        );
         assert!((0.3 + 0.3 + AVOID_CLEARANCE_M - 0.8).abs() < 1e-12);
     }
 }
