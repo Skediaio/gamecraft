@@ -1,5 +1,6 @@
 mod ammo;
 mod assets;
+mod cards;
 mod cells;
 mod colliders;
 #[path = "../common/mod.rs"]
