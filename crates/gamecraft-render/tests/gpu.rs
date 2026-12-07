@@ -439,18 +439,19 @@ fn a_second_sync_leaves_no_stale_items() {
     r.sync(&busy, Some(&hf));
     // One terrain chunk, the apron, red boxes, the blue box, the sphere, the character, the
     // birch, the far level of the cell the shapes are in (one item, three colours) and the
-    // far level of its block.
-    assert_eq!(r.item_count(), 9);
+    // far level of its block, and since the far levels merge a cell's plants
+    // (`decisions.md`, 2026-12-07) the birch's merged meshes there: two items more.
+    assert_eq!(r.item_count(), 11);
     r.sync(&quiet, Some(&hf));
     // One terrain chunk, the apron, the cylinder, the far level of its cell and that of its
     // block.
     assert_eq!(r.item_count(), 5);
     r.sync(&busy, Some(&hf));
-    assert_eq!(r.item_count(), 9);
+    assert_eq!(r.item_count(), 11);
     // An unchanged world is not rebuilt; an environment change is no rebuild either.
     busy.environment.time_of_day_h = 18.0;
     r.sync(&busy, Some(&hf));
-    assert_eq!(r.item_count(), 9);
+    assert_eq!(r.item_count(), 11);
     r.sync(&World::new("nothing", 0), None);
     assert_eq!(r.item_count(), 0);
     drop(gpu);
