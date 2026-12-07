@@ -39,7 +39,9 @@
 //! and the stick's look axes turn nothing at all, the head included.
 
 use gamecraft_engine::Session;
-use gamecraft_engine::controls::{ACTIONS, ActionMap, Input, Kind, Output, Resolver, action_of};
+use gamecraft_engine::controls::{
+    ACTIONS, ActionMap, Input, Kind, Output, Resolver, Rule, RuleState, action_of,
+};
 use gamecraft_math::wrap_deg;
 use gamecraft_world::{CameraLook, EntityId};
 use serde_json::{Value, json};
@@ -595,6 +597,50 @@ pub struct Controls {
     /// The actions the map's files declare ([`ActionMap::declared`]), by name with their
     /// kind: what [`Controls::record`] reads as `actions`.
     declared: Vec<(String, Kind)>,
+    /// The rules that hold in the map ([`ActionMap::rules`], `docs/design/controls.md`, *A
+    /// rule: an action that means another*): what [`Controls::ruled`] applies to a record.
+    rules: Vec<Rule>,
+}
+
+/// Whether the button `action` is on in the record: `None` for no button of the record
+/// (its own fields that are buttons, or an extra action that is one).
+fn button(record: &InputRecord, action: &str) -> Option<bool> {
+    match action {
+        "aim" => Some(record.aiming),
+        "run" => Some(record.run),
+        "jump" => Some(record.jump),
+        "interact" => Some(record.interact),
+        "fire" => Some(record.fire),
+        other => match record.extra.get(other) {
+            Some(Value::Bool(on)) => Some(*on),
+            _ => None,
+        },
+    }
+}
+
+/// Puts the button `action` of the record on or off ([`button`]); nothing for no button of
+/// the record.
+fn set_button(record: &mut InputRecord, action: &str, on: bool) {
+    match action {
+        "aim" => record.aiming = on,
+        "run" => record.run = on,
+        "jump" => record.jump = on,
+        "interact" => record.interact = on,
+        "fire" => record.fire = on,
+        other => {
+            // The name of an extra action is the engine's own, shared by every map.
+            let Some(known) = gamecraft_engine::controls::action_of(other)
+                .and_then(|a| (a.kind == Kind::Button).then_some(a.id.as_ref()))
+            else {
+                return;
+            };
+            if on {
+                record.extra.insert(known, Value::Bool(true));
+            } else {
+                record.extra.remove(known);
+            }
+        }
+    }
 }
 
 /// The actions the layers of `map` declare, by name with their kind, in the listing's order.
@@ -620,6 +666,7 @@ impl Controls {
     /// As [`Controls::new`], with the map of a host (what its layers say).
     pub fn with_map(yaw_deg: f64, map: Arc<ActionMap>) -> Controls {
         let declared = declared_of(&map);
+        let rules = map.rules();
         Controls {
             resolver: Resolver::new(&map),
             map,
@@ -643,6 +690,7 @@ impl Controls {
             actions: VecDeque::new(),
             mode_fired: VecDeque::new(),
             declared,
+            rules,
         }
     }
 
@@ -656,6 +704,7 @@ impl Controls {
     pub fn set_map(&mut self, map: Arc<ActionMap>) {
         self.resolver.rebind(map.as_ref());
         self.declared = declared_of(&map);
+        self.rules = map.rules();
         self.cycle_synced = false;
         self.map = map;
     }
@@ -1083,7 +1132,7 @@ impl Controls {
         let asked = self.stance_asked();
         let pace = self.pace_asked();
         let stands_up = self.stands_up(now);
-        InputRecord {
+        let mut record = InputRecord {
             forward: self.resolver.axis("move_forward"),
             right: self.resolver.axis("move_right"),
             yaw_deg: self.yaw_deg,
@@ -1148,6 +1197,26 @@ impl Controls {
             },
             actions: self.declared_on(),
             weapon: self.weapon_asked(),
+        };
+        self.ruled(&mut record);
+        record
+    }
+
+    /// The rules that hold, on a record ([`Rule`], `docs/design/controls.md`, *A rule: an
+    /// action that means another*): while the character is in the rule's state and the
+    /// rule's button is on, that button goes off and the one it means comes on, as if it
+    /// were pressed. A button of the record's own is its field; any other is an extra action.
+    fn ruled(&self, record: &mut InputRecord) {
+        for rule in &self.rules {
+            let in_state = match rule.while_ {
+                RuleState::Aiming => record.aiming,
+            };
+            if in_state && button(record, &rule.action) == Some(true) {
+                set_button(record, &rule.action, false);
+                if let Some(means) = &rule.means {
+                    set_button(record, means, true);
+                }
+            }
         }
     }
 
