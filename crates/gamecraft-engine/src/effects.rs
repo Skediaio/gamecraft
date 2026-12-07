@@ -499,7 +499,7 @@ impl Raised {
         let Some(emitter) = world.resolve_effect(effect).ok().flatten() else {
             return Raised::default();
         };
-        let hit = hit_of(emitter.clone(), IMPACT_DUST_COUNT);
+        let hit = Some(hit_of(emitter.clone(), IMPACT_DUST_COUNT));
         let wheels = if hard {
             None
         } else {
@@ -577,6 +577,7 @@ pub fn impact_dust(world: &World) -> Emitter {
             lifetime_s: Some([0.5, 1.1]),
             speed_mps: Some([1.0, 3.0]),
             size_m: Some([0.08, 0.4]),
+            ..Effect::default()
         }),
     )
 }
@@ -589,6 +590,7 @@ pub fn impact_sparks(world: &World) -> Emitter {
         Effect::new("sparks").with(&Effect {
             count: Some(IMPACT_SPARKS_COUNT),
             speed_mps: Some([2.0, 6.0]),
+            ..Effect::default()
         }),
     )
 }
@@ -603,6 +605,7 @@ pub fn wheel_dust(world: &World) -> Emitter {
             lifetime_s: Some([0.8, 1.8]),
             speed_mps: Some([0.5, 1.5]),
             size_m: Some([0.15, 0.8]),
+            ..Effect::default()
         }),
     )
 }
@@ -843,11 +846,17 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
             .entity(target)
             .is_some_and(|e| e.character().is_some())
     };
-    let mut raise = |material: &Option<String>, point: [f64; 3], normal: [f64; 3]| {
-        if let Some(emitter) = Raised::of(world, material.as_deref()).hit {
+    fn raise(
+        world: &World,
+        bursts: &mut Vec<Burst>,
+        material: Option<&str>,
+        point: [f64; 3],
+        normal: [f64; 3],
+    ) {
+        if let Some(emitter) = Raised::of(world, material).hit {
             bursts.push((emitter, point, frame_up(normal), Source::Impact));
         }
-    };
+    }
     for event in events {
         match &event.kind {
             // A round that stopped in something: where it struck.
@@ -862,7 +871,7 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
                 if zone.is_some() || target.is_some_and(is_body) {
                     continue;
                 }
-                raise(material, *point, *normal);
+                raise(world, &mut bursts, material.as_deref(), *point, *normal);
             }
             // A round that went through: where it went in, and where it came out with the
             // far side facing away.
@@ -878,8 +887,14 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
                 if zone.is_some() || is_body(*target) {
                     continue;
                 }
-                raise(material, *point, *normal);
-                raise(material, *exit, [-normal[0], -normal[1], -normal[2]]);
+                raise(world, &mut bursts, material.as_deref(), *point, *normal);
+                raise(
+                    world,
+                    &mut bursts,
+                    material.as_deref(),
+                    *exit,
+                    [-normal[0], -normal[1], -normal[2]],
+                );
             }
             // A round that glanced off: a short burst at the glancing point, along the way it
             // flies on (a direction that is not usable is up).

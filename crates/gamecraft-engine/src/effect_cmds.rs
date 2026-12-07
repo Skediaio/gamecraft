@@ -529,11 +529,20 @@ fn particles(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let world = session.current_world();
         checked(world.check_effect(&effect, "emitter"))?;
         let emitter = checked(world.resolve_effect(&effect))?.ok_or_else(|| {
-            bad("`preset` is \"none\"; name a preset: smoke, dust, sparks or splash")
+            let names: Vec<String> = world
+                .effect_presets()
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            bad(format!(
+                "`preset` is \"none\"; name a preset: {}",
+                names.join(", ")
+            ))
         })?;
         let origin = world
-            .effect_preset(&preset)
-            .map_or("engine", |found| found.pack);
+            .effect_preset(preset)
+            .map(|found| found.pack)
+            .unwrap_or_else(|| "engine".to_owned());
         return Ok(json!({ "preset": preset, "origin": origin, "emitter": emitter }));
     }
     let tick = session.live().map(Sim::tick).unwrap_or(0);
