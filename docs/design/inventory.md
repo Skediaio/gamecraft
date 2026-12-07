@@ -3,7 +3,8 @@
 Status: slice 1 of the inventory built 2026-12-03 (M5). What a game world carries, as data:
 `item`, `magazine` and `container` components, named slots with accept rules and capacities,
 and four commands for a game master. Weapons and switching, moves by a character with reach and
-time, carried weight and the screens are later slices.
+time, carried weight and the screens are later slices; a dropped item as a rigid body is slice
+6 (2026-12-07).
 
 ## Components (`gamecraft-world/src/inventory.rs`)
 
@@ -165,6 +166,53 @@ A two-pane screen over these containers, laid out by a pack and driven only by
 `design/ui.md`. A container inside a container is shown folded there, one row with a count of
 what it holds, until a press unfolds it (2026-12-06); `item.starts_folded` says how a kind
 starts, and the fold is the window's state, never the world's.
+
+## A dropped item falls (slice 6)
+
+**A loose item is a rigid body.** When a drop or a throw lands, after the slot's access time,
+the item is let go where the hand holds a body (`design/physics.md`, *Pick up and throw*: ahead
+of the capsule by its radius, a fixed distance and the item's extent, a fixed distance under
+the eye), turned as the character faces, with a `body` of what it weighs: its `mass_kg` times
+its `count`, never less than the least mass a body has. Its collider is its `shape` or the box
+of its `model` when it has either, else a cube of its `volume_l` a side from 1 cm to 2 m
+(`item_collider`), standing on the entity's base and sized by its `scale`. It falls, tumbles,
+slides and sleeps like any body. The tick it lies still it is an item on the ground again: the
+same id, pickable, its `body` gone, its resting pose kept, said with `item_landed`. An item in
+a slot is never a rigid body: `stow` takes the `body` off, and a document that puts one back is
+refused (`an item in a slot is not a rigid body`). A `body` on an item that gives no mass
+weighs the item.
+
+**A drop** (`inventory.drop`) keeps the vertical motion of the hand and replaces its horizontal
+motion by what brings the item to `at` in the time of its fall, in closed form; an `at` at or
+above the hand, or not a place, keeps the hand's motion. A thrown one lands on a table when a
+table stands in the way: it starts at the hand, not at the ground.
+
+**A throw** is `inventory.throw {who, item, speed_mps, toward?}`: the hand's velocity plus
+`speed_mps` (0.1 to 60 m/s) along the line from the hand to `toward`, a point at least 0.5 m
+from the entity, or along the look without it. It is checked and queued like a move and lands
+out of the slot at the character's feet. It needs a running simulation, since nothing falls on
+a document: there it is refused. Events `item_thrown {who, item, from, velocity, speed_mps}`
+when it leaves the hand and `item_landed {who?, item, position, speed_mps}` (the fastest it
+went) when it lies still; `item_dropped` carries `from` and `velocity` too. A trigger waits for
+`item_thrown` and `item_landed` as for `item_picked`. The character that let go may be gone by
+the landing: `who` is then null. A jointed item is refused every move, pick up, drop and throw
+with the reason `attached`.
+
+**Picking up while it moves** is allowed, out of the air too (decided 2026-12-07): the item
+leaves the loose items and never lands; no `item_landed` follows.
+
+**What a character passes over.** `physics.loose_items.pass_over_kg`, 0 to 100, 5 unless the
+world says so (`physics.set {pass_over_kg}`; `layers` may then be left out). A loose item
+without a `collision` component that weighs at most that is passed over by walking characters:
+its body is kept from their capsules, so it is something to step over, not an obstacle. A
+heavier one is met. A plain item on the ground never was an obstacle, and a loose one is again
+one once it lies still.
+
+**State.** `sim.state` lists `loose_items: [{item, who, ticks, speed_mps, fastest_mps}]`, the
+items still moving, in id order. In the state hash the loose items follow a mark of their own,
+each its id, who let go, the tick and its fastest speed, only while any is loose: a world
+without one hashes as before. The `item-tumble` scenario of `gamecraft-wasmcheck` drops a
+magazine onto a table, throws one over it and slides a crate off a ramp, natively and as wasm.
 
 ## Hashes
 

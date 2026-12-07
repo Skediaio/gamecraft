@@ -1039,7 +1039,7 @@ the journal (`design/scenarios.md`, *Scripts*; the `tick-scripts` scenario of
 
 **Inventories, asked for on 2026-12-03** (the sandbox game's contract *Inventory, looting and a
 HUD as data*, its engine requests 33 to 37; the owner wants them fast): the engine holds the
-mechanisms, a pack the things. In five slices, each a showcase release:
+mechanisms, a pack the things. In six slices, each a showcase release:
 
 1. **Items and containers**, done 2026-12-03 (`design/inventory.md`): the `item`, `magazine`
    and `container` components, item prefabs, named slots with accept rules on tags and
@@ -1058,9 +1058,17 @@ mechanisms, a pack the things. In five slices, each a showcase release:
    carried load as a curve on speed, sway and fatigue.
 4. **The HUD as data** (M10): see there.
 5. **The inventory screen** (M10): see there.
+6. **A dropped item falls**, done 2026-12-07 (`design/inventory.md`, *A dropped item falls*):
+   a dropped or thrown item is a rigid body at the hand's pose, of its mass, a cube of its
+   volume, that falls, tumbles, slides off a slope, rests on a table and sleeps; asleep it is
+   an item on the ground again, the same id. `inventory.throw`, `item_thrown` and
+   `item_landed`, `sim.state` lists the loose items, a character passes what weighs less than
+   `physics.loose_items.pass_over_kg` and meets the rest; the `item-tumble` scenario of
+   `cargo xtask wasm-hash`.
 
 Open: bleeding, which a HUD binding can read once wounds exist (a binding reads null until
-then); a dropped item rests on the ground where it lands, without tumbling, in these slices.
+then); ~~a dropped item rests on the ground where it lands, without tumbling, in these
+slices~~: it falls, tumbles and rests as a rigid body since 2026-12-07 (slice 6).
 
 Pulled forward on 2026-11-29 for the play tests (realism first; the ballistics research of that
 day):
