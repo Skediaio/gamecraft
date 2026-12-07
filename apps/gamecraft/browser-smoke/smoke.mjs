@@ -202,9 +202,11 @@ const second = await screenshot('window-browser-walked.png');
 check('the walk changed the picture', first !== second);
 
 // Save after the walk so the HUD does not affect the walk's screenshot comparison. Chromium
-// starts with a fresh profile: the first F5 must create exactly one world-scoped slot.
+// starts with a fresh profile: the first F5 must create exactly one world-scoped slot. The
+// world's index of its slots (`gamecraft.saves.<world>.slots`) is kept beside them and is not one.
 const saveSlot = () => evaluate(`(() => {
-  const keys = Object.keys(localStorage).filter(key => key.startsWith('gamecraft.saves.'));
+  const keys = Object.keys(localStorage)
+    .filter(key => key.startsWith('gamecraft.saves.') && !key.endsWith('.slots'));
   if (keys.length !== 1) return null;
   const [key] = keys;
   const {gamecraft_save: version, tick, hash} = JSON.parse(localStorage.getItem(key));
