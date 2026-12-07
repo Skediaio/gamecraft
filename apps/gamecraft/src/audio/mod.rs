@@ -129,11 +129,13 @@ impl Shooter {
         // The round's speed at this launcher's barrel (`docs/design/ballistics.md`, *The
         // barrel*), else the launcher's own round at it (a round whose card gives no speed is
         // as none).
+        let own = |round: Option<f64>, of: fn(&Launcher) -> f64| round.or_else(|| launcher.map(of));
         let speed_mps = round
             .filter(|round| round.muzzle_velocity_mps.is_some())
             .zip(launcher)
             .map(|(round, launcher)| launcher.muzzle_velocity_of(round))
-            .or_else(|| launcher.map(Launcher::own_muzzle_velocity_mps));
+            .or_else(|| launcher.map(Launcher::own_muzzle_velocity_mps))
+            .or_else(|| round.and_then(|r| r.muzzle_velocity_mps));
         Shooter {
             weapon: model.map(str::to_owned),
             calibre_mm: own(

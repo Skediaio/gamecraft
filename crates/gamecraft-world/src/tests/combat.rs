@@ -1605,9 +1605,9 @@ fn a_rounds_speed_at_a_barrel_is_the_cards_and_the_slopes() {
     .unwrap();
     // The same round from a 0.51 m and a 0.37 m barrel: 922 m/s and 922 - 300 * 0.14 = 880.
     assert_eq!(card.muzzle_velocity_at(Some(0.51)), 922.0);
-    let carbine = card.muzzle_velocity_at(Some(0.37));
-    assert!((carbine - 880.0).abs() < 1e-9, "{carbine}");
-    assert_eq!(carbine, 922.0 + 300.0 * (0.37 - 0.51));
+    let short = card.muzzle_velocity_at(Some(0.37));
+    assert!((short - 880.0).abs() < 1e-9, "{short}");
+    assert_eq!(short, 922.0 + 300.0 * (0.37 - 0.51));
     // A longer barrel than the reference goes faster; a signed slope the other way.
     assert_eq!(card.muzzle_velocity_at(Some(0.61)), 952.0);
     // Without a barrel the speed is the card's number, bit for bit.
@@ -1634,15 +1634,15 @@ fn a_rounds_speed_at_a_barrel_is_the_cards_and_the_slopes() {
     }))
     .unwrap();
     assert_eq!(rifle.shot_velocity_mps(Some(&card)), 922.0);
-    assert_eq!(carbine.shot_velocity_mps(Some(&card)), carbine);
+    assert_eq!(carbine.shot_velocity_mps(Some(&card)), short);
     // The launcher's own round: at its barrel where its card says how the speed changes.
     let own: Launcher = serde_json::from_value(serde_json::json!({
         "muzzle_velocity_mps": 922, "barrel_m": 0.37, "reference_barrel_m": 0.51,
         "velocity_per_barrel_m": 300.0
     }))
     .unwrap();
-    assert_eq!(own.own_muzzle_velocity_mps(), carbine);
-    assert_eq!(own.shot_velocity_mps(None), carbine);
+    assert_eq!(own.own_muzzle_velocity_mps(), short);
+    assert_eq!(own.shot_velocity_mps(None), short);
     // Without the fields, the launcher's own number, bit for bit: the launcher of before.
     let before = Launcher::default();
     assert_eq!(
@@ -1820,7 +1820,7 @@ fn bad_barrel_values_name_the_card_and_the_field() {
         .unwrap();
     let error = world.validate().unwrap_err().to_string();
     assert!(
-        error.contains("weapons.slots[0].launcher.barrel_m") && error.contains(id.to_string()),
+        error.contains("weapons.slots[0].launcher.barrel_m") && error.contains(&id.to_string()),
         "{error}"
     );
 }

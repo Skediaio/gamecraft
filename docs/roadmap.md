@@ -1806,6 +1806,20 @@ the run key hold the breath on the sights. Open: the recoil and sway numbers to 
 a play test; the kick not scaled by a support (a bipod, a rest) the engine does not have yet;
 one state for a rule; a spent breath's picture beyond the sway.
 
+Added 2026-12-07: **the muzzle velocity comes from the weapon's barrel and the round together**
+(`design/ballistics.md`, *The barrel*; `decisions.md`, 2026-12-07). A round card states the
+barrel its `muzzle_velocity_mps` holds at (`reference_barrel_m`) and how much the speed changes
+per metre of barrel (`velocity_per_barrel_m`, signed); a launcher states `barrel_m`, and the
+same two of its own round. The shot leaves at the card's speed at the launcher's barrel: the
+same round at 922 m/s from a 0.51 m barrel and 880 m/s from a 0.37 m one; `query.aim`'s drop
+and time of flight follow, and a shot fired as it says passes within 3 cm of its point where
+the other speed misses. `query.aim`, `sim.state` and `sim.fire` say `muzzle_velocity_mps`;
+`query.flight_table` flies the launcher's own round at its barrel. A suppressor adds no rifled
+length. A card or a launcher without the fields flies and hashes as it did. Bad values are
+refused naming the card and the field, and a round that would leave a barrel at nothing is
+refused naming the round and the barrel. Open: the zero of a launcher that names a round of
+another card is still its own round's; a table for a card whose speed curves with the barrel.
+
 Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
 done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,
 the eye kept out of walls, falls and the reload's simulation (its picture is being built).

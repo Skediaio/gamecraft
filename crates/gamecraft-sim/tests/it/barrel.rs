@@ -257,7 +257,8 @@ fn the_drop_at_300_m_differs_as_the_flight_time_says() {
     let (long, short) = (drops[0], drops[1]);
     assert!(short > long, "{short} vs {long}");
     // As the flight time says: the drops are as the squares of their times.
-    let ratio = (922.0 / m855_at(0.37)).powi(2);
+    let times = 922.0 / m855_at(0.37);
+    let ratio = times * times;
     assert!(
         (short / long - ratio).abs() <= 2e-3 * ratio,
         "{short} / {long} vs {ratio}"
@@ -435,7 +436,7 @@ fn the_zero_is_solved_for_the_launchers_own_round_at_its_barrel() {
             }),
         )),
     );
-    let mut sim = Sim::new(w).unwrap();
+    let sim = Sim::new(w).unwrap();
     let of = |id| sim.zero_elevation_deg(id, &launcher_of(&sim, id));
     let (plain, carbine, rifle) = (of(plain), of(carbine), of(rifle));
     assert!(

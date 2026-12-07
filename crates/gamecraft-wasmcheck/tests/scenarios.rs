@@ -127,8 +127,42 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "behaviour-graph",
             "prism-footprint",
             "save-resume",
+            "barrel-velocity",
         ]
     );
+}
+
+/// The barrel scenario (`barrel-velocity`) hashes tick 0, four `query.aim` answers with the
+/// hits of the shots fired as they say, a character's next shot and its shot, the two
+/// refusals, and the tick a second after them.
+#[test]
+fn the_barrel_scenario_hashes_the_answers_the_hits_and_the_refusals() {
+    let o = outcome("barrel-velocity");
+    let mut expected: Vec<String> = [
+        "query.aim Rifle",
+        "the Rifle's hit",
+        "query.aim Carbine",
+        "the Carbine's hit",
+        "query.aim Plain",
+        "the Plain's hit",
+        "query.aim Own",
+        "the Own's hit",
+        "Scout's next shot",
+        "Scout's shot",
+        "query.aim refused",
+        "sim.fire refused",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    expected.insert(0, "tick 0".to_owned());
+    let labels = labels(&o);
+    assert_eq!(labels.len(), expected.len() + 1, "{labels:?}");
+    for (label, want) in labels.iter().zip(&expected) {
+        assert_eq!(label, want);
+    }
+    let last = labels.last().unwrap();
+    assert!(last.starts_with("tick "), "{last}");
 }
 
 /// The prism scenario (`prism-footprint`) hashes every second for ten seconds, then where

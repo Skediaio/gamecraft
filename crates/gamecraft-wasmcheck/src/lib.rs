@@ -381,6 +381,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "save-resume",
         run: save_resume::scenario,
     },
+    Scenario {
+        name: "barrel-velocity",
+        run: scenarios::barrel_velocity,
+    },
 ];
 
 /// Plays one scenario.

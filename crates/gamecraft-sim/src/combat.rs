@@ -496,7 +496,7 @@ impl Card {
     /// coefficient where its own were and nothing left of its barrel's arithmetic (so nothing
     /// is added twice). What a firing solution ([`crate::aim::solve`]) and a flight table
     /// take; its zero is still the launcher's.
-    pub(crate) fn gun(&self, launcher: &Launcher) -> Launcher {
+    pub fn gun(&self, launcher: &Launcher) -> Launcher {
         let mut gun = launcher.clone();
         gun.muzzle_velocity_mps = self.muzzle_velocity_mps;
         gun.ballistic_coefficient = self.ballistic_coefficient;
@@ -594,8 +594,10 @@ pub(crate) enum Refusal {
     Speed(String),
 }
 
-/// The sentence that refuses a round that would leave a launcher's barrel at nothing or less.
-fn slow_round(world: &World, launcher: &Launcher, id: &str, speed: f64) -> String {
+/// The sentence that refuses a round that would leave a launcher's barrel at nothing or less:
+/// it names the round, the launcher's barrel and the card's numbers. What a pull answers
+/// ([`Refusal::Speed`]) and `query.aim` says of the same shot.
+pub fn slow_round(world: &World, launcher: &Launcher, id: &str, speed: f64) -> String {
     let Some(ammo) = world.ammo(id) else {
         return format!("the round \"{id}\" would leave at {speed} m/s; it must be above 0");
     };

@@ -268,7 +268,7 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     // The shot is the launcher's next: its own round, or the one its magazine names next,
     // each at its barrel (`docs/design/ballistics.md`, *The barrel*). While the world plays
     // the simulation says which round that is; on the document it is the first of a full
-    // magazine, and the launcher of another entity fires its own round, from `from`'s bore.
+    // magazine (the launcher of another entity fires its next round, from `from`'s bore).
     let card = match session.live() {
         Some(sim)
             if sim
@@ -282,9 +282,19 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let gun = card.map_or_else(|| launcher.clone(), |card| card.gun(launcher));
     let speed = gun.muzzle_velocity_mps;
     if !(speed.is_finite() && speed > 0.0) {
+        // The sentence names the round where the launcher names one.
+        let world = session.current_world();
+        let named = session
+            .live()
+            .and_then(|sim| sim.next_round(from_id))
+            .or_else(|| gamecraft_world::round_at(launcher, 0))
+            .map(str::to_owned);
+        let why = named.map_or_else(
+            || format!("its own round would leave at {speed} m/s; it must be above 0"),
+            |round| gamecraft_sim::combat::slow_round(world, launcher, &round, speed),
+        );
         return Err(failed(format!(
-            "`launcher`: the next shot of entity {from_id} (\"{}\") would leave at {speed} m/s; \
-             it must be above 0: give the launcher a longer `barrel_m`, or name another round",
+            "the next shot of entity {from_id} (\"{}\") cannot leave: {why}",
             from.name
         )));
     }

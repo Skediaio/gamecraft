@@ -45,7 +45,7 @@ pub(crate) fn validate(
         above_zero(ctx, || at("barrel_m"), barrel)?;
     }
     if let Some(reference) = reference_barrel_m {
-        above_zero(ctx, || at("reference_barrel_m"), reference);
+        above_zero(ctx, || at("reference_barrel_m"), reference)?;
     }
     if let Some(per_barrel) = velocity_per_barrel_m {
         ctx.range(
