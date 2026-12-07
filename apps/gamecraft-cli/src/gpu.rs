@@ -216,6 +216,10 @@ impl Pictures for GpuPictures {
                 })
                 .collect(),
         );
+        // The ruts the wheels of the run left in soft ground, as the layer stands at the
+        // picture's tick.
+        gpu.renderer
+            .set_ruts(request.ruts.as_ref().map(|ruts| (ruts, request.tick)));
         let rehidden = gpu.hidden != request.hidden;
         gpu.hidden = request.hidden;
         if rehidden {

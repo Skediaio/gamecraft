@@ -343,6 +343,10 @@ pub struct RenderRequest {
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// The ruts the wheels of the run left in soft ground ([`gamecraft_sim::Sim::ruts`]), as
+    /// the layer stands at `tick`; `None` when nothing plays or no wheel sank. A renderer
+    /// applies them as `gamecraft_render::WorldRenderer::set_ruts`.
+    pub ruts: Option<gamecraft_sim::Ruts>,
     /// What the simulation has of each vehicle's wheels ([`gamecraft_sim::WheelState`]), in
     /// the order of its `vehicle` component; empty when nothing plays. A renderer applies
     /// them as `gamecraft_render::WorldRenderer::set_wheels`; a vehicle left out shows its

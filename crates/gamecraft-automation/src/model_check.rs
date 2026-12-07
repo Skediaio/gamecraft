@@ -512,6 +512,7 @@ impl Host {
             downs: Vec::new(),
             bodies: Vec::new(),
             wheels: Vec::new(),
+            ruts: None,
             hands: Default::default(),
             lamps: Default::default(),
             lamp_look: None,

@@ -1014,6 +1014,7 @@ impl Host {
             downs: self.live_downs(),
             bodies,
             wheels: self.live_wheels(),
+            ruts: self.live_ruts(),
             hands: self.live_hands(),
             lamps: std::collections::BTreeMap::new(),
             lamp_look: None,
@@ -1092,6 +1093,15 @@ impl Host {
 
     /// What the simulation has of each character's body, for a renderer to pose a model
     /// skinned on the canonical skeleton; nothing when nothing plays.
+    /// The ruts the wheels of the run left in soft ground, as the layer stands; `None` when
+    /// nothing plays or no wheel sank.
+    pub(crate) fn live_ruts(&self) -> Option<gamecraft_sim::Ruts> {
+        self.session
+            .live()
+            .filter(|sim| !sim.ruts().is_empty())
+            .map(|sim| sim.ruts().clone())
+    }
+
     /// What the simulation has of each vehicle's wheels, by entity, in the order of its
     /// `vehicle` component ([`gamecraft_sim::Sim::vehicle`]); empty when nothing plays.
     pub(crate) fn live_wheels(&self) -> Vec<(EntityId, Vec<gamecraft_sim::WheelState>)> {
@@ -1532,6 +1542,7 @@ impl Host {
             down,
             bodies,
             wheels: self.live_wheels(),
+            ruts: self.live_ruts(),
             hands: self.live_hands(),
             lamps,
             lamp_look,

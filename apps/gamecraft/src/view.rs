@@ -191,6 +191,9 @@ impl GameView {
                     })
                     .collect()
             }));
+        // Where the wheels of the run left ruts in soft ground, as the layer stands now.
+        self.renderer
+            .set_ruts(game.session().live().map(|sim| (sim.ruts(), sim.tick())));
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);
