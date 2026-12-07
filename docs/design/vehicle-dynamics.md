@@ -213,8 +213,9 @@ our own measurements, never from another engine's code, files or numbers.
     of the tyre's grip (`friction`) and a rolling resistance in place of the vehicle's own.
     The engine knows the table above by name (asphalt and concrete 1 and 0.012, gravel 0.6
     and 0.025, grass 0.45 and 0.065, mud and sand 0.35 and 0.2, snow 0.25 and 0.03, ice 0.1
-    and 0.01), so a world whose terrain names `ice` slides without an entry; an entry of the
-    world's replaces the engine's. A wheel reads the material of the entity it stands on, else
+    and 0.01; since step 4 the soft ones are soft ground, and name no less than their soil's
+    shear strength and only the tyre's own rolling resistance: *Step 4*), so a world whose
+    terrain names `ice` slides without an entry; an entry of the world's replaces the engine's. A wheel reads the material of the entity it stands on, else
     the ground's; a material of neither keeps the whole of its grip. On a surface of the share
     `s` the tyre's whole curve is `s` times itself, so it slides at the same slip and gives
     `s` of everything. Rain wets every surface at once: the share times `1 - 0.3 rain`. The
@@ -351,6 +352,96 @@ our own measurements, never from another engine's code, files or numbers.
 - **Oracles.** Sinkage under a static load matches the relation per surface; a car that drives
   over the same mud twice sinks less the second time; on deep mud an open differential stalls
   and a locked one crosses; halving the tyre pressure lowers the sinkage.
+- **As built (2026-12-06).**
+  - **The soil is data.** A surface of a world takes a `soft` block (`gamecraft-world`'s
+    `SoftGround`): Bekker's pressure–sinkage relation, `p = (k_c / b + k_phi) z^n`, by `n`,
+    `k_c_pa` and `k_phi_pa`; the soil's shear by Mohr–Coulomb, `cohesion_pa` and
+    `friction_angle_deg`; `slip_sinkage_m` and `recovery_mps`. Every field has its default and
+    its range, validated by member path. The engine's rows are rows of the literature's table
+    (`vehicle-dynamics-research.md`, *4.2*), chosen that the default car (1200 kg, its rear
+    wheels driven, tyres at 220 kPa) drives on mud, sand, a ploughed field and a snow road and
+    bogs down in deep mud: mud is a damp loam (a sandy loam at 15 % moisture), deep mud the same
+    soil saturated (22 %), sand is dry sand, a ploughed field a firm tilled loam (23 %); the
+    snow road is an estimate, since no row of the table lets a car tyre sink under 40 cm in
+    natural snow. A soft surface's `friction` names no less than its soil's shear strength, and
+    its `rolling_resistance` (0.02; deep mud 0.03, a snow road 0.015) only what the tyre pays of
+    its own in a rut: the rut's compaction is a resistance of its own. Before this step mud and
+    sand named 0.35 and 0.2: stand-ins for what is modelled now.
+  - **Sinkage.** A wheel on soft ground sinks until the ground carries what its strut gives:
+    the spring, the stop and the anti-roll bar, followed at 12 kN/s, for Bekker's relation is
+    for a load that stays and not for the spike of a car settling onto its springs. Two modes: a
+    round tyre where the ground bears less than the tyre carries (the closed form of the rigid
+    wheel, `z = (3 W / ((3 - n) b sqrt(D) k'))^(2 / (2n + 1))` with `k' = k_c / b + k_phi`), and
+    a flattened one where the ground bears the inflation pressure and the carcass's part
+    (`p_i + p_c`, `p_c = 33.8 kPa m / (2.75 sqrt(W D))`): a lower tyre pressure sinks less only
+    there, on firm but yielding ground or under a heavier vehicle. The sinkage is capped at the
+    wheel's radius, and the plane the wheel stands on is lowered by it. A wheel in a rut sinks
+    at least to the rut. The ground's answer and the spring that asks for it are a loop stepped
+    once a tick: a wheel closes at most half the loop's gain (the sinkage a newton buys, times
+    the stiffness the strut answers a sinkage with) of its distance to the answer in a tick, and
+    1 m/s at most. Without it a wheel on ground as weak as deep mud rocked its car from its
+    stops, tick by tick, and launched it (found 2026-12-06); with it a wheel creeps into a deep
+    rut in half a second. Within a tenth of a micron of the answer a wheel stands still, so a
+    parked car's state holds still, on deep mud with the rest.
+  - **Grip.** The soil's shear strength, `c / p + tan(phi)`, caps the tyre's grip: a narrow, hard
+    tyre finds less, as its pressure is higher. Where the soil gives way before the rubber does,
+    a sliding contact shears the soil, and its thrust grows with the slip displacement along the
+    patch to the soil's full strength (Janosi and Hanamoto: `1 - (1 - e^(-j/K)) / (j/K)`, the
+    contact taken as 15 `K` long), whatever share of its peak the tyre's curve leaves a slide.
+  - **The rut's resistance.** The work of a rut is a force on a wheel that rolls over fresh
+    ground: `b k' z^(n + 1) / (n + 1)` for a round tyre, `b p z` for a flat one, from the depth
+    the cell had when the wheel came into it. It is paid over the length of the cell as the wheel
+    rolls over it, once: a wheel that follows in a rut pays only what it sinks beyond it, and a
+    wheel that stands and spins nothing. The adapter gives it as one impulse at the centre of
+    mass, against the way the body rolls, never more than what stops the body, and what the
+    wheels read is what was applied.
+  - **The layer.** `Ruts` (`gamecraft-sim`'s `ruts` module): cells of 0.25 m with their depth,
+    the pressure that sank them and the tick they were last stood in; at most 65 536, the cell
+    stood in longest ago making room (`sim.state` says how many went). A cell springs back at its
+    ground's `recovery_mps`, exactly, and a wheel that stands in a rut keeps it. Hashed under a
+    mark of its own only while there are cells; `sim.stop` with `keep` writes them into the
+    document's `deformation`, and a run starts from them (AGENTS.md rule 6). While a run plays
+    the terrain itself is not touched: `query.ground_height` answers `rut_depth_m` and its
+    height less the rut, `world.inspect` the layer's cells and its deepest rut, and the renderer
+    draws the layer over the terrain (`gamecraft-render`'s `ruts`), a dark band per depth, as
+    the host hands it the layer. In a rut that is deeper than its load digs, a wheel stands in
+    ground that was packed before it came: the pressure read is the relation's for its own
+    load's sinkage.
+  - **The self-aligning moment.** A tyre's pneumatic trail is 8 % of its radius while it hardly
+    slides, and shrinks to nothing at the slip where its sideways force peaks; the moment of the
+    trail about the steering axis is `aligning_torque_nm` of `vehicle.inspect`, to the right in a
+    turn to the left. It is read and not applied: applying it would move every turning car's
+    hash, and the steering has no model of its own yet (step 8).
+  - **Not modelled, and said so.** The ruts do not change the grip or the sinkage of the ground
+    beside them (multiple passes pack a soil further; a second wheel finds the cell as the first
+    left it, and no more); nothing tows a car yet, rocks it or lets air out of its tyres by a
+    command; what a wheel's slip digs is transient, and the rut keeps the load's depth. Two
+    oracles of the list above are not what this ground shows: a second pass over the same mud
+    pays no new rut but sinks as deep as the first, and on deep mud the soil has grip to spare
+    (a sandy loam's angle of shear), so the rut holds the car and not a spinning wheel: a
+    differential lock changes nothing there. The rest are tests (`gamecraft-world`:
+    the block's defaults, ranges and rows; `gamecraft-sim`: unit tests of the closed forms and
+    `tests/it/soft_ground.rs`; `gamecraft-engine`: `tests/it/soft_ground.rs`): under a wheel of
+    2943 N, the default car's, the mud gives 2.9 cm at 130.5 kPa, deep mud 20.6 cm, sand 8.0 cm
+    at 95.6 kPa, a ploughed field 1.5 cm at 161.4 kPa and a snow road 2.3 cm, where the tyre
+    flattens; a 3 t vehicle on the mud 6.2 cm at 220 kPa and 2.3 cm at 110 kPa; a tyre 10 cm wide
+    sinks 5.3 cm where one of 20.5 cm sinks 2.9, and a heavier load sinks deeper; only new depth
+    is paid for, and a flat tyre's rut as `b p z`; a parked car stands within what its load sinks
+    and a third more (the rut it dug as it was set down it keeps), the ground under it carries
+    what the relation gives, to the pascal, and it holds still to the bit, deep mud with the
+    rest; the default car drives on mud, slower than on a road, in ruts of 2.5 and 3.9 cm, and
+    bogs down in deep mud, to its hubs, under 0.6 of the way it made on mud; a rut holds a
+    coasting car back harder than a road, and sand harder than mud; the wheels that follow in a
+    rut pay under half of what the first pays; a rut springs back whole in the time its recovery
+    names; half the tyre pressure sinks 0.6 cm for 1.5 cm on a ploughed field and the same rut
+    on sand; two runs bit-identical; the kept document carries the layer, a new run starts from
+    it, an undo takes it out, a save and its load agree on it and on every hash after; on firm
+    ground no sinkage, no rut, no soil, and the example world's hashes are those it had.
+  - **The hashes.** A wheel's sinkage, its rut cell, the fresh ground left in it and its load are
+    hashed under a mark of their own, only while a wheel sank; the layer under its own, only
+    while it has cells: no scene on firm ground moved. `cargo xtask wasm-hash` (2026-12-06):
+59 scenarios, 2273 hashes, natively and in wasm bit-identical, 15 of them this scene's
+    (`vehicle-soft-ground`, new); the pins of every other scene are those of before.
 
 ## Step 5: a game that shows it
 
