@@ -4629,8 +4629,8 @@ mod tests {
                 .contains("unknown input `Spce`; did you mean `Space`?")
         );
         assert!(
-            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "KeyX", "trigger": "tap"}]}}"#)
-                .contains("`bindings.jump[1]`: `trigger` `tap` is not known")
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "KeyX", "trigger": "jerk"}]}}"#)
+                .contains("`bindings.jump[1]`: `trigger` `jerk` is not known")
         );
         assert!(
             bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "PadLeftStickX"}]}}"#)
