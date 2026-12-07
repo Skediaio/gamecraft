@@ -8002,3 +8002,47 @@ Item 11's open points: a turned mesh got the box around it, and a default collid
 - **A model with `body` and one hull is a body of that hull**, in its own frame, its default
   mass the volume of the hull at the default density; with more hulls, or none handed over yet,
   it is the box, as before.
+
+### 2026-12-07: A round's speed is its card's number at the barrel that fires it, by a slope; a launcher without a barrel is at the card's reference, and a world that says no barrel keeps its hash
+
+Game request 97 of the first game: one round, two weapons, two speeds. Built as a general
+mechanism (`AGENTS.md`, rule 16): a card and a launcher say numbers, no weapon is named
+(`design/ballistics.md`, *The barrel*).
+
+- **A slope, not a table.** A card states `muzzle_velocity_mps` at `reference_barrel_m` and,
+  in `velocity_per_barrel_m`, how much the speed changes per metre of barrel from there; the
+  speed at a barrel is the sum. Chosen over a table of barrel lengths and speeds: one signed
+  number, which a pack author gets from two published figures (a manual's muzzle velocity and
+  the maker's figure per inch of barrel), where a table needs a measurement at every length; a
+  straight line is within a cartridge's own spread over the barrels one family of weapons
+  spans (0.2 to 0.7 m), and curves away only beyond them. A table can come as another field
+  when a pack needs it. At the reference barrel the sum is the card's number, bit for bit.
+- **A reference alone changes nothing; a change needs a reference.** A change without the
+  barrel it counts from is refused, naming both. A launcher without `barrel_m` fires the card
+  at its reference barrel, so a launcher of before fires the card's number, bit for bit, and
+  every hash of a world that says no barrel is the one it was.
+- **The launcher's own card gets the same two fields.** A launcher's own numbers are one round
+  (*The round in the shot*), and a prefab family can vary the barrel on an instance. A
+  launcher that names ammunition fires the round's card at the launcher's `barrel_m`, and
+  never its own reference.
+- **`barrel_m` is the rifled length.** A suppressor or a muzzle device adds none: the pressure
+  is spent where they sit. So the suppressor of the request leaves the speed, and a part that
+  lengthens the barrel is the barrel.
+- **A round that would leave at nothing is refused**, not clamped: a launcher whose own round
+  would is refused as it is added; a named round when it is pulled (`sim.fire` an error, a
+  held trigger one problem) and when `query.aim` is asked for it, each naming the round and
+  the barrel. The catalog is the host's and launchers change while the world plays, so the
+  named round cannot be checked earlier.
+- **The zero stays the launcher's own round's.** Where a launcher names a round of another
+  card, its zero (and a behaviour's allowance) is solved from the launcher's own card at its
+  barrel, as since 2026-12-02; `query.aim` subtracts the elevation the simulation applies, so
+  it is right for the shot as it flies. Solving the zero from the named round's card would be
+  truer and would move the hashes of packs that give such a launcher a zero; nothing in this
+  repository does, and it is left to a request.
+- **Hashes.** No state hash moves: every pinned tick of the wasmcheck scenarios stands. What
+  moves is the text of two answers, hashed whole by two pinned tests of `gamecraft-wasmcheck`
+  (re-pinned natively on 2026-12-07): `query.aim`'s answer, which gains `muzzle_velocity_mps`
+  (`zeroed-shot`, and the `query-aim` scenario), and a character's `sim.state` entry, which
+  says it while a launcher acts (`recoil-and-sway`: its "kick and sway" checkpoints). The
+  other scenarios' checkpoints are state hashes and stand.
+

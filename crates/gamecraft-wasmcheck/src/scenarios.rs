@@ -1292,6 +1292,215 @@ pub fn zeroed(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A round's speed at the barrel that fires it (`docs/design/ballistics.md`, *The barrel*): one
+/// card, 922 m/s at a 0.51 m barrel and 300 m/s per metre from there, from a 0.51 m barrel, a
+/// 0.37 m one, a launcher of before and one whose own card says the same, each at a screen
+/// 300 m away: `query.aim`'s answers as JSON and the points the shots hit, the speed
+/// `sim.state` says of a character's next shot and the one `sim.fire` answers, and the two
+/// sentences that refuse a round leaving at nothing; the state every second.
+pub fn barrel_velocity(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("barrel", 7));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 2048, "cell_m": 8}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0}),
+    )?;
+    let card = |id: &str, speed: f64, reference: f64, slope: f64| {
+        serde_json::from_value::<gamecraft_world::Ammo>(json!({
+            "id": id, "name": id, "calibre": "5.56", "muzzle_velocity_mps": speed,
+            "mass_kg": 0.004, "ballistic_coefficient": 135,
+            "reference_barrel_m": reference, "velocity_per_barrel_m": slope
+        }))
+        .map_err(|e| format!("the card of the {id}: {e}"))
+    };
+    session.set_ammo_catalog(vec![
+        card("m855", 922.0, 0.51, 300.0)?,
+        card("slow", 100.0, 1.0, -200.0)?,
+    ]);
+    let base = json!({
+        "type": "launcher", "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30,
+        "reload_s": 2.5, "muzzle_height_m": 1.5, "max_flight_s": 60
+    });
+    let with = |fields: Value| {
+        let mut all = base.clone();
+        if let (Some(fields), Some(object)) = (fields.as_object(), all.as_object_mut()) {
+            for (key, value) in fields {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+        all
+    };
+    // The name, the lane, the launcher's fields and the speed its shot leaves at.
+    let shooters = [
+        (
+            "Rifle",
+            0.0,
+            with(json!({"ammo": "m855", "barrel_m": 0.51})),
+            922.0,
+        ),
+        (
+            "Carbine",
+            10.0,
+            with(json!({"ammo": "m855", "barrel_m": 0.37})),
+            880.0,
+        ),
+        (
+            "Plain",
+            20.0,
+            with(
+                json!({"muzzle_velocity_mps": 922, "mass_kg": 0.004, "ballistic_coefficient": 135}),
+            ),
+            922.0,
+        ),
+        (
+            "Own",
+            30.0,
+            with(json!({
+                "muzzle_velocity_mps": 922, "mass_kg": 0.004, "ballistic_coefficient": 135,
+                "barrel_m": 0.37, "reference_barrel_m": 0.51, "velocity_per_barrel_m": 300
+            })),
+            880.0,
+        ),
+    ];
+    for (name, x, launcher, _) in shooters.clone() {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": [x, 0], "components": [launcher]}),
+        )?;
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": format!("Screen {name}"),
+                "position": [x, 0, -300.005],
+                "components": [{"type": "shape", "kind": "box", "size": [8, 30, 0.01], "solid": true}],
+            }),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Scout", "at": [40, 0], "components": [
+            {"type": "character"},
+            with(json!({
+                "barrel_m": 0.37, "magazine": 3,
+                "loadout": [{"ammo": "m855", "n": 2}, {"ammo": "slow", "n": 1}]
+            }))
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Short", "at": [50, 0], "components": [
+            with(json!({"ammo": "slow", "barrel_m": 1.5}))
+        ]}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for (name, x, _, speed) in shooters {
+        let answer = run(
+            &mut play,
+            "query.aim",
+            &json!({"from": name, "to": [x, 1.5, -300]}),
+        )?;
+        let said = number(&answer, "muzzle_velocity_mps")?;
+        if (said - speed).abs() > 1e-9 {
+            return Err(format!(
+                "the {name}'s shot would leave at {said} m/s, not {speed}"
+            ));
+        }
+        hashes.push((format!("query.aim {name}"), hash_text(&answer.to_string())));
+        let (yaw, pitch) = (number(&answer, "yaw_deg")?, number(&answer, "pitch_deg")?);
+        run(
+            &mut play,
+            "sim.fire",
+            &json!({"entity": name, "yaw_deg": yaw, "pitch_deg": pitch}),
+        )?;
+        let mut hit = None;
+        for _ in 0..90 {
+            let answer = run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+            if let Some(hit_at) = first_hit(&answer) {
+                hit = hit_at.get("point").cloned();
+                break;
+            }
+        }
+        let hit = hit.ok_or_else(|| format!("the {name}'s shot hit nothing"))?;
+        let off = |at: usize| {
+            hit.get(at)
+                .and_then(Value::as_f64)
+                .map(|value| value - if at == 0 { x } else { 1.5 })
+                .ok_or_else(|| format!("the {name}'s hit has no point: {hit}"))
+        };
+        let (side, high) = (off(0)?, off(1)?);
+        if side.abs() > 0.03 || high.abs() > 0.03 {
+            return Err(format!(
+                "the {name}'s shot passed {side} m beside and {high} m over the point aimed at"
+            ));
+        }
+        hashes.push((format!("the {name}'s hit"), hash_text(&hit.to_string())));
+    }
+    // A character's next shot, and the shot itself.
+    let state = run(&mut play, "sim.state", &json!({}))?;
+    let scout = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|characters| {
+            characters
+                .iter()
+                .find(|entry| entry.get("name").is_some_and(|name| name == "Scout"))
+        })
+        .ok_or_else(|| "sim.state lists no Scout".to_owned())?;
+    let said = number(scout, "muzzle_velocity_mps")?;
+    if (said - 880.0).abs() > 1e-9 {
+        return Err(format!(
+            "Scout's next shot would leave at {said} m/s, not 880"
+        ));
+    }
+    hashes.push((
+        "Scout's next shot".to_owned(),
+        hash_text(&json!(said).to_string()),
+    ));
+    let answer = run(
+        &mut play,
+        "sim.fire",
+        &json!({"entity": "Scout", "yaw_deg": 0, "pitch_deg": 0}),
+    )?;
+    hashes.push(("Scout's shot".to_owned(), hash_text(&answer.to_string())));
+    // A round that would leave the barrel at nothing: refused by name, twice.
+    let aimed = play.run(
+        "query.aim",
+        &json!({"from": "Short", "to": [50, 1.5, -100]}),
+    );
+    let Err(refused) = aimed else {
+        return Err("query.aim solved a round that leaves at nothing".to_owned());
+    };
+    hashes.push((
+        "query.aim refused".to_owned(),
+        hash_text(&refused.to_string()),
+    ));
+    let fired = play.run(
+        "sim.fire",
+        &json!({"entity": "Short", "yaw_deg": 0, "pitch_deg": 0}),
+    );
+    let Err(refused) = fired else {
+        return Err("sim.fire fired a round that leaves at nothing".to_owned());
+    };
+    hashes.push((
+        "sim.fire refused".to_owned(),
+        hash_text(&refused.to_string()),
+    ));
+    run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+    checkpoint(&play, hashes)?;
+    Ok(())
+}
+
 /// A burst through walls and a round off a plate, in a world with materials
 /// (`docs/design/ballistics.md`): four rounds of a 5.56 through a board of drywall and a
 /// wooden door into a concrete block behind them, and one round at a grazing angle on a sheet

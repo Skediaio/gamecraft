@@ -6,6 +6,7 @@ mod ambience;
 mod anim_cmds;
 mod attachments;
 mod audio_mixer;
+mod barrel_velocity;
 mod behaviour_graph;
 mod bleed_out;
 mod bodies;

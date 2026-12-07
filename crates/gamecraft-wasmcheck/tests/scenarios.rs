@@ -129,8 +129,42 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "prism-footprint",
             "convex-hulls",
             "save-resume",
+            "barrel-velocity",
         ]
     );
+}
+
+/// The barrel scenario (`barrel-velocity`) hashes tick 0, four `query.aim` answers with the
+/// hits of the shots fired as they say, a character's next shot and its shot, the two
+/// refusals, and the tick a second after them.
+#[test]
+fn the_barrel_scenario_hashes_the_answers_the_hits_and_the_refusals() {
+    let o = outcome("barrel-velocity");
+    let mut expected: Vec<String> = [
+        "query.aim Rifle",
+        "the Rifle's hit",
+        "query.aim Carbine",
+        "the Carbine's hit",
+        "query.aim Plain",
+        "the Plain's hit",
+        "query.aim Own",
+        "the Own's hit",
+        "Scout's next shot",
+        "Scout's shot",
+        "query.aim refused",
+        "sim.fire refused",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    expected.insert(0, "tick 0".to_owned());
+    let labels = labels(&o);
+    assert_eq!(labels.len(), expected.len() + 1, "{labels:?}");
+    for (label, want) in labels.iter().zip(&expected) {
+        assert_eq!(label, want);
+    }
+    let last = labels.last().unwrap();
+    assert!(last.starts_with("tick "), "{last}");
 }
 
 /// The prism scenario (`prism-footprint`) hashes every second for ten seconds, then where
@@ -404,7 +438,9 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// (`docs/design/ballistics.md`, *The sway of the sight line*): in the hit-zones play the
 /// shooter's rounds are at other places in the air at ticks 180 and 240 (the events are the
 /// same thirteen), and in the zeroed-shot play every hit is at another place of its screen
-/// (the elevation and `query.aim` are the look's, as they were).
+/// (the elevation and `query.aim` are the look's, as they were). Re-pinned 2026-12-07: only
+/// the zeroed-shot `query.aim` moved, its answer saying `muzzle_velocity_mps` since the
+/// barrel (`decisions.md`, 2026-12-07); every state hash and every hit stands.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 3] = [
@@ -448,7 +484,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "elevation",
                 "69659aa12c4cd51b",
                 "query.aim",
-                "1ef38c7f27f990f7",
+                "2db393ebd35cc198",
                 "hit at 100 m",
                 "38eebf8c79a4fcc9",
                 "hit at 200 m",
@@ -2199,30 +2235,32 @@ fn the_save_resume_scenario_compares_each_tick() {
 /// ballistics.md`, *Recoil*, *The sway of the sight line*): a burst of fifteen rounds with a
 /// kick of 2 mrad a shot, the trigger let go, and the breath held and let go. They move only
 /// when the recoil, the wander, the breath, the commands or the maths they are made of change:
-/// re-pin them then, natively and in CI's `wasm-hash` job.
+/// re-pin them then, natively and in CI's `wasm-hash` job. Re-pinned 2026-12-07: every state
+/// hash stands; the hashes of the shooter's `sim.state` entry moved because it says
+/// `muzzle_velocity_mps` since the barrel (`decisions.md`, 2026-12-07).
 #[test]
 fn recoil_and_sway_hashes_as_pinned() {
     let o = outcome("recoil-and-sway");
     let pinned = [
         ("tick 16", "7d3808fc81a11331"),
-        ("kick and sway at tick 16", "59b7755ddd21a3b4"),
+        ("kick and sway at tick 16", "4fea161d69495a28"),
         ("tick 31", "42b47dce822b5e50"),
-        ("kick and sway at tick 31", "b0ad6c3ef005e5f1"),
+        ("kick and sway at tick 31", "ea8b9af239bc96fd"),
         ("tick 46", "89c92754748d3a21"),
-        ("kick and sway at tick 46", "31f5c7315040c1c8"),
+        ("kick and sway at tick 46", "6b6756003b53cbdc"),
         ("tick 61", "390b6c0235dd788f"),
-        ("kick and sway at tick 61", "9968cdf85c2a0f45"),
+        ("kick and sway at tick 61", "3c03a1b54b3e6399"),
         ("tick 76", "5d196db38e4016d8"),
-        ("kick and sway at tick 76", "ce34d9a0f006791c"),
+        ("kick and sway at tick 76", "73f1650b35022cf0"),
         ("tick 91", "ff617a5710bbc1c0"),
-        ("kick and sway at tick 91", "1584242bdd515f80"),
+        ("kick and sway at tick 91", "81a25c50ebed23f4"),
         ("shots", "370f926972297284"),
         ("kicks", "1bd08a2778430d52"),
         ("tick 106", "f04b62e6eaa50e9f"),
         ("breath held, tick 136", "0329e11dabc90560"),
-        ("held", "460d588166929767"),
+        ("held", "be3565cd5f29afbb"),
         ("breath let go, tick 196", "f041de492eadec3d"),
-        ("let go", "41886749f1cb9ffb"),
+        ("let go", "d4d9f7d124463b3f"),
     ];
     let got: Vec<(&str, &str)> = o
         .hashes

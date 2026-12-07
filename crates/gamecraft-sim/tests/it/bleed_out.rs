@@ -21,6 +21,9 @@ use gamecraft_world::{
 /// (`None`: it stops in the first zone).
 fn m855(depth: Option<f64>) -> Launcher {
     Launcher {
+        barrel_m: None,
+        reference_barrel_m: None,
+        velocity_per_barrel_m: None,
         muzzle_velocity_mps: 922.0,
         mass_kg: 0.00402,
         ballistic_coefficient: 135.0,

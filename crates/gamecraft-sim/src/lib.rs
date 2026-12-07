@@ -2243,6 +2243,24 @@ impl Sim {
             .and_then(|(launcher, index)| gamecraft_world::round_at(launcher, index))
     }
 
+    /// The card of the next shot of the launcher that acts for `id`, as the simulation
+    /// flies it ([`gamecraft_sim::combat::Card`]): the round its magazine names next, at the
+    /// launcher's barrel, else its own round at it; where that round flies nothing (a blank, an
+    /// inert round, one without a card) or the magazine is empty, the launcher's own. `None`
+    /// when no launcher acts for the entity. Its speed is what `query.aim` solves with and
+    /// `sim.state` says as `muzzle_velocity_mps`.
+    pub fn next_card(&self, id: EntityId) -> Option<combat::Card> {
+        let launcher = self.launcher_of(id)?;
+        let index = self.next_round_of(id).map_or(0, |(_, index)| index);
+        Some(combat::shot_card(self.world(), launcher, index))
+    }
+
+    /// The speed the next shot of the launcher that acts for `id` leaves its barrel at,
+    /// metres per second ([`Self::next_card`]); `None` when no launcher acts for the entity.
+    pub fn shot_velocity_mps(&self, id: EntityId) -> Option<f64> {
+        self.next_card(id).map(|card| card.muzzle_velocity_mps)
+    }
+
     /// The launcher of `id` and the index of its magazine's next round, when it has a round.
     fn next_round_of(&self, id: EntityId) -> Option<(&Launcher, u32)> {
         let launcher = self.launcher_of(id)?;
@@ -2511,7 +2529,7 @@ impl Sim {
             // The allowance is the bore's; a zero already raises the bore over the look.
             let elevation = self.zero_elevation_deg(id, launcher);
             turned.pitch_deg =
-                behaviour::aim_pitch_deg(from, to, launcher.muzzle_velocity_mps) - elevation;
+                behaviour::aim_pitch_deg(from, to, launcher.own_muzzle_velocity_mps()) - elevation;
         }
         if turned != input {
             self.inputs.insert(id, turned);
@@ -3558,9 +3576,13 @@ impl Sim {
     /// 90), with its dispersion. The projectile flies from the next tick; the shot is heard at
     /// once. Returns the projectile's id, or `None` when nothing left the muzzle: the round
     /// was a blank (the report of a shot, nothing that flies) or an inert one (a dry pull
-    /// that cycled it out; [`Sim::last_shot`] says which, naming the round). An error when the
+    /// that cycled it out; [`Sim::last_shot`] says which, naming the round). The projectile
+    /// leaves at the speed of the launcher's own round at its barrel, or of the round its
+    /// magazine names at it (`docs/design/ballistics.md`, *The barrel*). An error when the
     /// entity has no launcher, is down, the launcher is not ready (it names how long to
-    /// wait), or the launcher names a round the host handed no card of (it names the round).
+    /// wait), the launcher names a round the host handed no card of (it names the round), or
+    /// the round would leave the launcher's barrel at nothing (it names the round and the
+    /// barrel).
     pub fn fire(
         &mut self,
         id: EntityId,
@@ -3666,7 +3688,10 @@ impl Sim {
             0.0,
         ) {
             Some(Ok(shot)) => shot,
-            Some(Err(round)) => return Err(SimError::BadInput(unknown_round(id, &round))),
+            Some(Err(combat::Refusal::Unknown(round))) => {
+                return Err(SimError::BadInput(unknown_round(id, &round)));
+            }
+            Some(Err(combat::Refusal::Speed(why))) => return Err(SimError::BadInput(why)),
             None => {
                 return Err(SimError::NotReady(format!(
                     "the launcher of entity {id} is not ready"
@@ -4137,7 +4162,7 @@ impl Sim {
                 me,
                 behaviour,
                 muzzle_velocity_mps: launcher_in(&self.world, self.slot_in_hands(id), id)
-                    .map(|l| l.muzzle_velocity_mps),
+                    .map(Launcher::own_muzzle_velocity_mps),
                 launcher: launcher_in(&self.world, self.slot_in_hands(id), id),
                 mode: self.fire_mode(id),
                 ready_in_s: self
@@ -4417,14 +4442,19 @@ impl Sim {
             };
             let mut unknown: Option<String> = None;
             // What the pull did: a shot, of the launcher's own round or of the one its
-            // magazine names; the name of a round the host handed no card of; nothing when
-            // nothing was pulled.
+            // magazine names; the name of a round the host handed no card of, or the sentence
+            // that refuses a round which would leave at nothing; nothing when nothing was
+            // pulled.
             let pulled: Option<combat::PulledShot> = match pulled {
                 Some(Ok(shot)) => Some(shot),
-                // The launcher names a round the host handed no card of: said once for a
-                // launcher and a round, and the magazine stands until the world is mended.
-                Some(Err(round)) => {
-                    unknown = Some(round);
+                // The launcher names a round the host handed no card of, or names one that
+                // would leave its barrel at nothing: said once for a launcher and a round,
+                // and the magazine stands until the world is mended.
+                Some(Err(refusal)) => {
+                    unknown = Some(match refusal {
+                        combat::Refusal::Unknown(round) => unknown_round(id, &round),
+                        combat::Refusal::Speed(why) => why,
+                    });
                     None
                 }
                 None => None,

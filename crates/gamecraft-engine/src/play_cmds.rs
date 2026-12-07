@@ -293,6 +293,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
             if let Some(zero_m) = sim.zero_range(id) {
                 fields.insert("zero_m".to_owned(), json!(zero_m));
             }
+            // The speed its next shot leaves at: the round's card at its launcher's barrel
+            // (`docs/design/ballistics.md`, *The barrel*), while a launcher acts for it.
+            if let Some(speed) = sim.shot_velocity_mps(id) {
+                fields.insert("muzzle_velocity_mps".to_owned(), json!(speed));
+            }
             if let Some(breath) = sim.breath(id) {
                 fields.insert(
                     "breath".to_owned(),
