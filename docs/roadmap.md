@@ -420,7 +420,8 @@ the project's `ENGINE-WISHLIST.md`):
   (`docs/design/projects.md`; `decisions.md`). 2026-11-28: a `_LOD<n>` name with no coarser
   twin is drawn at its own level only, near and in the far levels, and `lod_warnings` names
   the levels it lacks. No mesh is simplified yet; plants still have
-  one level in the adapter (VisionCraft's application gives them levels and impostors).
+  one level in the adapter for their own items (VisionCraft's application gives them levels and
+  impostors), and their farthest level, `Lod2`, is what a cell's far level merges (2026-12-07).
 - ~~**Model collision finer than the bounding box**~~: done 2026-11-26: a model with the collider
   `mesh` collides with its own geometry (a box per `*_collider` or `*-collider` node of its
   file, else per mesh), so recessed doorways are walked through and balconies stood on.
@@ -489,7 +490,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    (`decisions.md`). 2026-12-07: a cell's far level and the horizon level merge their plants
    too, each at its farthest level (a mesh per species' material; no wind in a merged mesh),
    rebuilt only for the cells an edit of a plant touches, and `stats.hlod` counts the plants
-   they drew with their triangles (`decisions.md`). Open: VisionCraft
+   they drew with their triangles (`decisions.md`); a forest of 300 plants beside a house, from
+   3 km: 119 draws and 625 instances before, 68 and 13 after. Open: VisionCraft
    refreshing the cascades itself when an item's first cascade is set (today every live frame
    draws every cascade again, because the shadow distance is set each frame).
 3. ~~**Terrain from a DEM at full resolution:**~~ Done 2026-11-25: a heightmap in tiles of 128 cells
