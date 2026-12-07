@@ -450,6 +450,39 @@ An example game of the engine's own design built on steps 1 to 4: a short off-ro
 course with a goal, a timer and a score, menus and the controls shown, held to the definition of
 done of every example (`roadmap.md`, *What done means for an example*).
 
+Built 2026-12-08 as **Ridgeback Run** (`examples/ridgeback-run`; its README has the rules): a
+time trial of one lap, 1.2 km, across a generated ridge, through eight gates in order and
+before four minutes; a missed gate or a reset costs ten seconds, and a car on its side or its
+roof for ten seconds has lost. Dry and in the rain, with a best time per weather.
+
+- **The car is the engine's, as it is:** 1350 kg on four wheels of step 1 (a tyre that holds
+  air on a spring and a damper), the forces of step 2 from slip, the drivetrain of step 3 (a
+  torque curve, a five-gear automatic gearbox, a locked transfer box, limited-slip
+  differentials, the rear one lockable from the key) and the soft ground of step 4: in the mud
+  of the hollow the wheels sink 2.5 to 4 cm and the soil's shear strength bounds what they
+  give.
+- **The ground is three of the engine's surfaces:** gravel on the road (friction 0.6), grass
+  off it (0.45: leaving the road costs grip), mud in the hollow (0.6, but soft ground). A
+  terrain layer says what it is made of (`made_of`), and a wheel finds the material of the
+  layer painted under it (`World::ground_material_at`; the `material` of `query.ground` and of
+  each wheel of `vehicle.inspect`). In the rain every surface holds 0.7 of its friction.
+- **A lap driven by a script of inputs is bit-exact.** `tools/drive.py` drives with the engine
+  in the loop (pure pursuit on a bicycle model, a corner speed from the curvature of the road
+  ahead, the throttle held back while a wheel slips) and writes what it sent; `play` replays
+  it to one state hash, natively and as wasm (`gamecraft-wasmcheck`:
+  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 94.1 s
+  dry and 109.9 s in the rain.
+- **What the game asked of the engine**, built with it: the material and surface commands and
+  a layer's `made_of`; a vehicle held at rest noticing ground that turns soft under it;
+  `body.teleport {still: true}`, which a rule may run (the reset key, `decisions.md`); the
+  expressions `speed`, `tilt` and `facing`; the HUD bindings `vehicle.speed_kmh`,
+  `vehicle.gear` and `vehicle.engine_rpm`; records kept with `keep: "min"` (the best time of
+  each weather, `design/records.md`); and a character that is not drawn (`visible: false`:
+  the driver, for whom the engine has no seated pose).
+
+Not done here: a seated pose and a model for the driver, a driver's seat that looks around
+with the mouse, damage, pace notes, a second car on the course.
+
 ## Later
 
 - **Bodies that deform** (`soft-body-vehicles.md`). A vehicle body as a mesh of masses and beams that bend and break,

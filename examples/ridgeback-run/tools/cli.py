@@ -19,7 +19,12 @@ class Cli:
     """A `serve` process. `ask(command, **params)` sends one line and returns the reply;
     a reply that is not `ok` raises with its error."""
 
-    def __init__(self, root, cli="target/debug/gamecraft-cli", file_=None, extra=(), pre=()):
+    def __init__(self, root, cli="target/debug/gamecraft-cli", file_=None, extra=(), pre=(),
+                 write=False):
+        """`write`: the server may read files of the checkout and write into it
+        (`--automation-read-root` and `--automation-write-root`): pictures, saves, imports."""
+        if write:
+            extra = ("--automation-read-root", ".", "--automation-write-root", ".") + tuple(extra)
         # `pre` are the words before `serve`: `cli` for the `AppRun` of an exported bundle.
         cmd = [os.path.join(root, cli), *pre, "serve"]
         if file_:

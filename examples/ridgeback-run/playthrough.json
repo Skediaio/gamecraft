@@ -1,0 +1,13865 @@
+[
+ [
+  "var.set",
+  {
+   "name": "phase",
+   "value": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "diff_lock": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "diff_lock": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 59
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.004410156181631767,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.003947962182407046,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0034165029303100977,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0029608979962893415,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0025559141601985253,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0021997175544227034,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0018901170139062672,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0016431494108525562,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0015167810566095409,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0011410918490331213,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0028716552583570674,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.003140121915239066,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0033671285092343167,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.004005010817875098,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.004579659381398708,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.004985098553810721,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.010068984372611538,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.010280615301384436,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.010224341979223719,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.010034189822480215,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.01595771726815269,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.01564752294551926,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.014991711612828735,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.014993508929580682,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.022728679722656298,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.022715307523548268,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02224211206326859,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03178401316360368,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03135599557309219,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03060137462579466,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.044208313331021674,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.044272694729768816,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.05799867910206566,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.05730575165865273,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.056644804994576754,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07022221144837648,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0700842637876377,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.08061952891707531,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08054341831516479,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.08932099317814783,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.08740477319383438,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08487497208493563,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09238774511454033,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.0927608687537021,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09614441948145275,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0895926560798937,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08401302623142097,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08510850525287622,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08114909414871688,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0767118179963893,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07475102349448215,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0684355988574268,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0694479595004465,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07189580178686024,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07519508672891728,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07136367153129848,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06998456217927142,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06815880356487587,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06868637895098909,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06880525001042738,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06306445187529154,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06314783213971666,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0662589397835416,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07366988110215648,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08719756499899949,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0945412544747361,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.10516334435218787,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.11173433625342158,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.11905372624396127,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.12372787556634021,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.1231607354054663,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11931044682547694,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.12314432111562461,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1257295161373786,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12427847854663944,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1219630889941841,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12498412529394093,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13034703211674337,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13383629647261222,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.13079776399177453,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.12909492173888124,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.13357718506575092,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.1353644995384105,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1388861202061609,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12986837579914653,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13199403995872502,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14670898157787599,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.15391741866881836,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16283417865751185,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1748758979229844,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.187456303721333,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.20790518559799595,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.22569294142579713,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.22830277488122544,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.23464187435285144,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.2435753831063162,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.24348453063762918,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.24915667106316597,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.24479066620243717,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.24413865393836703,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.2408697434951758,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.21859515648595113,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.21770404900459273,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.21984884970165733,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.22574595353532223,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.19149639422249085,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.18417600730758854,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.16700559597918224,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09547397238898417,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07216581163414802,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.058955707810180856,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04556250847817282,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.012667745488015046,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.01973121035129638,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.023196552799632744,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06391121967337493,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06196844694028515,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05767881920592725,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08341405174824512,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08105448898492097,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.07502041492418961,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08814666892211535,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08682889948631052,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09824085093302803,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09468345132559022,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09372805572243874,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10201000568453679,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10067382380009421,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.09982491144287074,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.09208697813599784,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08933400922100393,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0906794042675334,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09167687643458898,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08750178431367756,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.07820948354734363,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.07216918229931298,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06517835352658553,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06330226330083036,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05767224438000267,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05001181803970212,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0467659251870998,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04121175039726694,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04017700667627841,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.036045028628891126,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.032432692032581735,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03138356038784861,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.02844897150408076,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.026216038718310714,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.02547187188050619,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.023410531471294186,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.021804701331317608,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0218039321964376,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.021538434436625443,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.020120580472493176,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.01919657195080897,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.016044762298009344,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.013298418694680904,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.012726226540070188,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.01152223176935054,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.010253137132499831,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.010679040664731547,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.009258934129158755,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0077547693191912055,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.006407940778181353,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.00740007909023571,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0047725171369269025,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0010044704322202192,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0005056909374044227,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.007345743597222352,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0158293976536711,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.021428848269446826,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.024066565397070413,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.02517265989629269,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.02482282376057598,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.03107908836632555,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.03566621300507975,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.0383133639023829,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04162775183421684,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04507804430627152,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.046281136524469725,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03997515637463636,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03692301859507434,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.029355002963367863,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.027434495112461106,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.02348878008720064,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.016310101101682337,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.017634924227743005,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.004882266332311941,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.005629378505498775,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.0050308021687527045,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.00197049023508939,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.017987251474968963,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.019463096040140272,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.03482467441492981,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0355228458165629,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.049395537052560265,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.050637137413079424,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.06399646674079709,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.06638077232660347,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.0812430457699634,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.08558117048952693,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.09735882315096375,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10023095331613813,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10964243912417128,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10851371354202013,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10707051235405216,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.11227180891817959,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10794563640974031,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10183583444071999,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09835616279391306,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09151150426707837,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08795793350414452,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0779432265851837,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.07091332799630455,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06140684284356934,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05039825682185231,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03737613981242206,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.022510645664214436,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.010606678331929105,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.004937079501097029,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.019863449849732512,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.026887227591583542,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.041924094687298845,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.05780616501420509,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0626499907753826,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.05750264110631653,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04924048907397091,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.017837428554729168,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0037136378566689113,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.01899777624028969,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.041514230317147856,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04524452489770567,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05469271613636881,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06009803843069247,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06428171949667426,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09104526080900145,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10258325723098713,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10920210216462117,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.12749309584543872,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.13043508818835378,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.14315443268327266,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.14386859225842094,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.1446479361078696,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.1572166138056513,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.15721664197520313,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.1661699995656022,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.18493811908705768,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.18644471869857906,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.17475171148563226,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.17267718878035274,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.18372137766550425,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.20267097719494323,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.19757539937188356,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.1888935412789471,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.1737746389799963,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.14017462579226778,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.11168129171374197,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.09331722178630722,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.08231132150752402,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06944253578081155,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.04978219996512859,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.023651383955555,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0025053684738432767,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.004595093084488677,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.00557218894593872,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.0004963127127785789,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.0097786711411979,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.028397504596038754,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.022533119436143154,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.024937347906591925,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02305950431229767,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.010440631353333745,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.013767510921077775,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.019654400083435213,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.007695692224285662,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.008463248798350193,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.01086129044288326,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0023564186312985255,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.001885221280216353,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0031460349969940934,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.015476370010768665,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.016635944284067682,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.02675376721143123,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.027039406641771888,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.024263297191445748,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.02494521729626044,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.019148745557296357,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.024019470635510312,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.025371903418734514,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03590029524114857,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03753937903366025,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03593135246172888,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.041740005071602075,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.038041463747627326,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.042184774867717184,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04071105885699488,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04748136768298869,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04724269422850916,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.04899896246438422,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.048592760725564815,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0457995513085792,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.041159509077698754,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04006341843675934,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0373791826847682,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03285097523536633,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.031260965107974686,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.022170634904696642,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.019775201402746908,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.013790118584348959,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.01201030241791584,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.009382399353521285,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.003997841726592983,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0080668184617539,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.022725159407734816,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.027442567923536332,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04205679288887404,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.047010556392564816,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06393734608873328,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07346976795138264,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08684673450890575,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0890677956488201,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.09566890308037758,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09729798084196863,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09549355133041387,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09100736940455247,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08687508432714992,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08797348266388509,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08831374296678089,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08501570385791997,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08041228121883667,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07453154308582305,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07593471353779141,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0837835219758633,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09270072972076843,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10146878324532237,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11661104150979774,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11930530510571441,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11850493205874923,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11946901037463584,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11718750050699892,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12392337446718756,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13002260615593242,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14144355842784553,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14509992057582485,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14461766084816075,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1489711487667815,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.15311348602085248,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.14943388874601699,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.1506051522921847,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.15136086542355653,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.15136737785031032,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.1461438273222857,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.1308511795092762,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1164642234702154,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.102935802610553,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.09738104104505814,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.10713408505664415,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.10578593110436046,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.10148857922520521,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.12028339737366672,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.11837980284000005,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.11505533221796453,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13949404051655787,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13521667062532225,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1302894251105774,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1601753107101795,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1570511754404014,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.15216318039821924,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.18508753966512223,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.1844954786646615,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.17978096023770362,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.2074612881032521,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.19906747638435396,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.1929319667461552,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.1874724419764005,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.2168248046048848,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.20994782991644165,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.2026662144554821,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1945758318937689,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.21806576158491325,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.20846926215712017,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.19714478286858206,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.19032519341926565,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.20315546037018614,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.19304946230237155,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18218205977710245,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1754389983019801,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.18297334202608073,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.17268532198407127,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.16062539791392097,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.16273793122388003,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.1575045719188889,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.14848440935396695,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.15083293861546634,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.15211408248683786,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.15928605953651834,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.16272940179127846,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.15880892522956008,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.15048152863065553,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.14184779992388508,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.1385074993827123,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.13548573485537962,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.1269871117381855,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11710306983226203,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09924441965743015,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09291184037144183,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07849073000713361,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.060032828433465725,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.049506745086937066,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03153697288855585,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.012903369345546487,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.00013001399722256692,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.014210900962622,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.02435294932872972,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.031025305909231773,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.04310551803660259,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.05876983504993955,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.05800955448779003,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.06714028312188701,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08047159267060904,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09427162282535209,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09899184399412851,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10394395426651132,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.106905493260601,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10670215248687191,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10248915223621131,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09862769232510916,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.09456532229359844,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.08275672319127551,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.07205855592494184,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06478362779076094,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06090603975228327,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.059241318218040934,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05866602090471936,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05325338899548091,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.054419420737266085,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05364881148042756,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05779487278145284,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05629598262457415,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06014357074829657,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05680504778578307,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.059862763704510207,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05745124301570275,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.05995978921933769,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.11217741159736137,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.14301627181763366,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.17796917312384475,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.3,
+   "steer": -0.16091939828053184,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.14860448964395173,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.12847443202392986,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.12189144045190473,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.10218276158507261,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.08300424839448403,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.08091560588033014,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.06492232501460236,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.06571116449436515,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.050051587582885054,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.05268373681107742,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.04135209251661784,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.049548243309361396,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.03432804804988648,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.03686140935834821,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.016836257387083883,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.017572901991657862,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.020013676782707546,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.002040004561445064,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0007813440593015144,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.025921337647260255,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.026742936526020628,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.05607223854219791,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.060403567289679466,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0659176581292251,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.09595813022751712,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.09700691518342086,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.12750710503367013,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.13052430971957493,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.15096606908088278,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.14872200815776349,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.1661919177062706,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.16555720177450114,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18075873149359967,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.17421200993154648,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18047746331622572,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1819278164305623,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.1862071601819135,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.20457024778977653,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.20780124222398774,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.20844728128963955,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.3,
+   "steer": 0.21477178927727764,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.3,
+   "steer": 0.2137967619174205,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.3,
+   "steer": 0.2145514124608156,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.2094444006937215,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.20721902847326304,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.2002279450400621,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.19658604972455623,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.2003741087240749,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.19782249404644367,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.19338636923275662,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.19249424978750362,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18675801093588357,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1834264683961705,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18509372538701296,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18130119013587692,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.17717332245381634,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.17759626223671898,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.17151118049687392,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1665268648065661,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16908642718607766,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16429626942011755,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16064257223547107,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16878021071850308,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16469998727999655,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16040267318027318,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.17221090439128225,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16948097262708148,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.16652774638551696,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.18041979107742429,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.17641109446153797,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.1868935703095676,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.18122871727889833,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.17896866281432244,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18957132551351208,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.18196922311686828,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1750091249240745,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16852103901130705,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.17447436305774155,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1678383023571999,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.16115822189886125,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1651524393647368,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.15899293110658796,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1530688133199291,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.155070391754505,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1489184211187133,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14298429897818016,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.14269841396030788,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.13426655080937136,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12293368420443859,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11817056297444631,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11393577579328203,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10976488565085882,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10300571447814527,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.095776084969366,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08935931153070847,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08112737835746835,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0751863508788683,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07013188449715888,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06131546832894953,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.05683342111531829,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.051473996945631234,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04805691700208147,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04643312557593599,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.043862750163935656,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04186016528855309,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04247609333026563,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04083411097764164,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04192470319858052,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.041282094890823975,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.043380325657992,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04475740058125163,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.043991204939555266,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.04457237865607428,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.04493905999181966,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.04521074075090543,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.04544386835443897,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04542888872877662,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04413393614178915,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.038772303093344375,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03597291205935382,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.030095889756827508,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.027575552813324758,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.021182078354049328,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.018510475155816115,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.011818398911485496,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.010399574694141373,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.007321428784735203,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.007789933881025299,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.009428519425203287,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.013338950154822617,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.014950702341481291,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.014230122121431269,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.011878902822184255,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.0111495644388226,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.00998901330213342,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.009482645019631707,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.002627981568487483,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.0022240595305651934,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.001092891835670738,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0014188106911649815,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.00648625970653735,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0009833800289191664,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.004224222501182525,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.001002006313816327,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.0114383255774234,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.010010603545970786,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.02504187862513124,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.02322900110768346,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.043728771326259325,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.04748179963319959,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.060855270487755346,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.05103125577786635,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.06473283358600919,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.06576792984740933,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.08695232739174891,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.08789811002498568,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0967134673552759,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.12178778999543886,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.1255087048604447,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.14750326193323887,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.14865465970901123,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.16947580268015466,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.16984956518634642,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.17233699599536462,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.1879041940157153,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.19215184230694793,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.20125483465487326,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.20915534615708534,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.22400471322744167,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.3,
+   "steer": -0.2398888811383713,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.3,
+   "steer": -0.23462058600434274,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.22767919277933688,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.21368845604977987,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.19535607754629425,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.16837190094036114,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.1540837340537584,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.14471659724463373,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.1216371024797843,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.11247759471864044,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.10174638673939534,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.07621566361106732,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06578556677984088,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05414161225577693,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.02882907098207495,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.019563164490123856,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.018569888121089506,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.003813143993000513,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0022131087499575367,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.001508532070555087,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02048982733424592,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.021791232746231917,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03384055379862481,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.033610747953128545,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.037361458925943204,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02940219703221874,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.023258659593651244,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.026308229073136815,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.027344707704314818,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.02525898424625271,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.024142608677386268,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02555256408108529,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02646161972445465,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.02496672219619375,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.026588120107011046,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.026989517914722982,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03047750166277838,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03099019698075169,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03534377990011375,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03525281568310548,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.04125563267380976,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.050464485606101624,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.04983088154604615,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.05777116495667373,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.05586418377553363,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06526728126287905,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0636106208284442,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0629341695070006,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07315135966337856,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07251121803996033,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08282120803443799,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08248670929093828,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.09108415963664902,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.09148314843732099,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.09872649934332593,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09699647925656524,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.10232182901667711,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.10322328665809574,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.10498151246946981,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10381260065627614,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09431601768683158,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08878970845679952,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09138899645310646,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09408372190597308,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09161241651557966,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08532702474185992,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07441241431971067,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.062302793616460996,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.05337321671874894,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0564043184631082,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06518686878386637,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07259554226239337,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08509918675419037,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08700778092109467,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09603656846598387,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09377770358861201,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.1041025087426035,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10541793436717503,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11485467754721339,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.11716252197549995,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10562076432167283,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.09543405833862556,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07155305036696333,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06258710114899446,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.050479236148729775,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04054693029615993,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04074189162509158,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.033224766648060705,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0334044247925775,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02770626978277886,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.02217871688763345,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.021994910413577654,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.01589192537413424,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.01045082537353132,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.010457961501470112,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0038955135457247733,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.0018552761453177167,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.007876836090309352,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.008645411187872024,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.012717726322692345,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.016300073167746107,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.015175387036135555,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.01793959409987221,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.023091560271592967,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.02092293642417099,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.01856330343264121,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.015162316627693065,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.01433309099790548,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.011941021000188366,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.013686243637168666,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.011203414357848076,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.011808939665736963,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.006575777301871764,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.006459667566401388,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.001635559154900774,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.0013603043758377705,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.010883818820674433,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.02126963338361558,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.020947239608184332,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03132569862237291,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.031459516767627524,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04231759200219382,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04186836743689889,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.052402940945809356,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.05325530952754505,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0522962162061526,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.061062114801308964,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.060146703091391966,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.06955082807830403,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.07356768054810532,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08225779796853866,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08056743030858185,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08555601457584942,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08278384929165267,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0778273823136913,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07738696895909075,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07134946446557792,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07074900813536607,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06417804972855612,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0652114532187199,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06609248780557414,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07176186741732136,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07224527596712232,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07473395255560339,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08070245904775673,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08224608410099526,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.08799482286570927,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09129510221873308,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.0975689940283386,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.09888187092210346,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10731947351158692,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10274731518553502,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1079563874418841,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.10534101485309122,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.10496071029671326,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.11435579071289213,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.11463229015936098,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.12317149335190367,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.12188952777804984,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.12014412015968245,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12469661198328257,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11918862078733433,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12123571608603188,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.12041679902161216,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11677612626464401,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11503299974157333,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11350133767307706,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.11082448134625301,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.10679237621076348,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.1014131574111863,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.0877783698368246,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08128776748233559,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07547990878967953,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.061794805506411365,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.05519499424805046,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.036988581888998597,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03151867339514937,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.014393450490754946,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.011483183651944544,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.009060068553871606,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.007806866879923765,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.010553778002198536,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.025320853708099816,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.026294112960436586,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.03714776323491576,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.046443888483105704,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": -0.04628018309807899,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.05312510300687182,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": -0.05302527977167979,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.05845539018894056,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.05794827788534725,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": -0.05754221983431965,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.06102048086642088,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.058675298895204876,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05744347967700825,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05433922971341907,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05238899020159445,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.05171069188966741,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04939105561201082,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.04706931934840875,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.041709159245945225,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03985279415943305,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03501327132982522,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.03377646523658723,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.027152278322844593,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.02424028100570027,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.01909538770669142,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.01802713189692804,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.010273215914500257,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": -0.0036301663522045075,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.00048549126617278466,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.008165844576137792,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.013340343640304054,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.020423470851513567,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.025984916241740284,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03375394709110858,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04122070018410157,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.046432649139094645,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.05436986908442805,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06132147137368739,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06905096026503578,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07442929853019292,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07633135171022358,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08053882589290595,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.08251100854021125,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08479485850168866,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08449886799761622,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08256155765077551,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08215931667052942,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.08027897983993956,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07513048372314529,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06909744787841604,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06551236466356238,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06447055550168812,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06533204996666381,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06678957103688174,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0684180701570585,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06929815312778868,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.06970815064137914,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.06972241070754552,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.07127002279325184,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.07153060495919515,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.07217605526816678,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.07141204921288873,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.07181969292854094,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.07024489483705684,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06645005615718146,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.06298379714170353,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.060609638624583746,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.05703922208595596,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.051862007876889084,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04918031760294897,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.045441353309338545,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.04275986909768704,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03903419041874719,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03590512160353253,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 1.0,
+   "steer": 0.03495717881154921,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0337990807774989,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.02983939892903155,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.028165408407067598,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03394094654788718,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.03706103066229577,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.037956174348493264,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04419198406412159,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0445536011854305,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04923949371219431,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.04521243814822287,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.04984506006100875,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.059229744215255425,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.06421506316321746,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.07056786130067907,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.07073645604703367,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07754576914937449,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07552765838476573,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07704313717150804,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08272112203499025,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0792008901180797,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.07992663193003335,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08601928132873238,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.08534131225340275,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.08765103220526985,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08746938572364833,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.08666537092982232,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.09536836811771698,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.0909084409634067,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.10145402967111442,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.09963920099056187,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.09745330003042957,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.11923817827403733,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.11681779205773503,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.11300317441807452,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13866294253101333,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.13255362221722333,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.1556748862943556,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.15218893616459933,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14751630413405234,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.16280451677305796,
+   "brake": 1.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.16117767230471586,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.15,
+   "steer": 0.15834732789999734,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.15199474432404914,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.15506768838431828,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14988895133556387,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14564565196075177,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.25,
+   "steer": 0.14331149213375063,
+   "brake": 0.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Driver",
+   "throttle": 0.0,
+   "steer": 0.0,
+   "brake": 1.0
+  }
+ ]
+]

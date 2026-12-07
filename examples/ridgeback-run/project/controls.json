@@ -1,0 +1,120 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {
+      "name": "reset",
+      "kind": "button",
+      "label": "Put the car back on the road",
+      "group": "vehicles",
+      "bindings": [
+        {
+          "input": "KeyR"
+        },
+        {
+          "input": "PadWest"
+        }
+      ]
+    }
+  ],
+  "bindings": {
+    "throttle": [
+      {
+        "input": "KeyW",
+        "scale": 1
+      },
+      {
+        "input": "ArrowUp",
+        "scale": 1
+      },
+      {
+        "input": "KeyS",
+        "scale": -1
+      },
+      {
+        "input": "ArrowDown",
+        "scale": -1
+      },
+      {
+        "input": "PadLeftStickY",
+        "scale": 1
+      }
+    ],
+    "steer": [
+      {
+        "input": "KeyA",
+        "scale": 1
+      },
+      {
+        "input": "ArrowLeft",
+        "scale": 1
+      },
+      {
+        "input": "KeyD",
+        "scale": -1
+      },
+      {
+        "input": "ArrowRight",
+        "scale": -1
+      },
+      {
+        "input": "PadLeftStickX",
+        "scale": -1
+      }
+    ],
+    "brake": [
+      {
+        "input": "Space",
+        "scale": 1
+      },
+      {
+        "input": "PadSouth",
+        "scale": 1
+      }
+    ],
+    "handbrake": [
+      {
+        "input": "KeyH",
+        "scale": 1
+      },
+      {
+        "input": "ShiftLeft",
+        "scale": 1
+      },
+      {
+        "input": "PadRightThumb",
+        "scale": 1
+      }
+    ],
+    "gear_up": [],
+    "gear_down": [],
+    "clutch": [],
+    "move_forward": [],
+    "move_right": [],
+    "run": [],
+    "jump": [],
+    "vault": [],
+    "pace_adjust": [],
+    "interact": [],
+    "fire": [],
+    "aim": [],
+    "focus": [],
+    "flashlight": [],
+    "weapon_switch": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "raise_held": [],
+    "toggle_view": [],
+    "map": [],
+    "map_tool": [],
+    "map_erase": [],
+    "restart": [],
+    "quick_save": [],
+    "quick_load": []
+  }
+}

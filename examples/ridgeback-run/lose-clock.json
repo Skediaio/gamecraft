@@ -1,0 +1,21 @@
+[
+ [
+  "var.set",
+  {
+   "name": "phase",
+   "value": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 14460
+  }
+ ]
+]

@@ -45,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05), saves by slot from a data menu with the list of the saved games, and one save root for slots and relative paths (2026-12-06) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 5: a game that shows it; the rest of step 8 as the example games ask for it |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06) built | |
@@ -139,7 +139,11 @@ found these gaps, now part of the milestones named:
   built*), the four scenes with a car re-pinned natively and in wasm; **grip per surface**
   (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
   asphalt to ice, wet under rain, read by every wheel. Open of it: the self-aligning moment
-  and a handbrake turn. Steps 3 to 5 are open.
+  and a handbrake turn. Steps 3 and 4 are done (2026-12-06: the M4 row above).
+  **Step 5, a game that shows it, is done (2026-12-08)**: Ridgeback Run
+  (`examples/ridgeback-run`, example 4), a time trial whose car is these four steps as they
+  are, on three of the engine's surfaces, dry and in the rain; what it asked of the engine is
+  in `design/vehicle-dynamics.md`, *Step 5*.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -1966,7 +1970,14 @@ condition.
    `caught.json`, `lost.json`, `time-up.json`, in `courier_pictures`), and its controls list
    has no mouse look.
 4. **Ridge**, a vehicle game: a time trial over hills in a four-wheeled vehicle. Tests
-   vehicles, seats and the vehicle's camera (M4 step 8).
+   vehicles, seats and the vehicle's camera (M4 step 8). **Done 2026-12-08**
+   (`examples/ridgeback-run`, Ridgeback Run): one lap of 1.2 km across a generated ridge,
+   through eight gates in order and before four minutes, on gravel, grass and the soft mud of
+   a hollow, dry and in the rain; the car is the engine's vehicle dynamics as they are and
+   the course is terrain built by commands; the rules are five pack scripts and a trigger (the
+   reset key runs `body.teleport`), the best time of each weather a record; the laps of
+   `tools/drive.py` (94.1 s dry, 109.9 s in the rain) replay to one state hash natively and
+   as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
    carrying a token between them. Tests M9.
 

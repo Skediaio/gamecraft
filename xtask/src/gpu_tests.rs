@@ -179,6 +179,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "mirror_garden_pictures", 40),
     gpu("gamecraft-cli", "lamplighter_pictures", 150),
     gpu("gamecraft-cli", "reimport", 120),
+    gpu("gamecraft-cli", "ridgeback_pictures", 150),
     gpu("gamecraft-cli", "skyllop_pictures", 25),
     gpu("gamecraft-cli", "sights", 140),
     gpu("gamecraft-cli", "stackfall_pictures", 56),

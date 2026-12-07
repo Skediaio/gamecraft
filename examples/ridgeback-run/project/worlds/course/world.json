@@ -1,0 +1,221 @@
+{
+  "gamecraft_world": 1,
+  "name": "Ridgeback Run",
+  "seed": 12,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 2.0,
+    "layers": [
+      {
+        "color": [
+          0.36,
+          0.52,
+          0.24
+        ],
+        "made_of": "grass",
+        "name": "grass",
+        "roughness": 0.9
+      },
+      {
+        "color": [
+          0.52,
+          0.4,
+          0.26
+        ],
+        "made_of": "gravel",
+        "name": "track",
+        "roughness": 0.9
+      },
+      {
+        "color": [
+          0.33,
+          0.25,
+          0.16
+        ],
+        "made_of": "mud",
+        "name": "mud",
+        "roughness": 0.9
+      }
+    ],
+    "material": "grass",
+    "size_m": 480.0,
+    "source": {
+      "feature_m": 170.0,
+      "kind": "noise",
+      "octaves": 3,
+      "relief_m": 34.0,
+      "roughness": 0.4,
+      "seed": 12
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.25,
+    "date": "2026-08-22",
+    "day_of_year": 234,
+    "exposure": 0.9,
+    "latitude_deg": 50.8,
+    "longitude_deg": 4.4,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 15.4,
+    "turbidity": 3.2,
+    "utc_offset_h": 2.0,
+    "wind_direction_deg": 270.0,
+    "wind_speed_mps": 3.0
+  },
+  "view": {
+    "camera": {
+      "follow_height_m": 0.8,
+      "mode": "follow",
+      "offset": [
+        0.0,
+        2.0,
+        8.0
+      ],
+      "target": "Car",
+      "turn_with_entity": true
+    }
+  },
+  "vars": {
+    "best_text": "",
+    "clock_text": "0:00.0",
+    "gate": 0.0,
+    "has_best": 0.0,
+    "lost_reason": 0.0,
+    "next": 0.0,
+    "penalty_s": 0.0,
+    "phase": 0.0,
+    "pitch0": 0.863,
+    "pitch1": -3.894,
+    "pitch2": 0.13,
+    "pitch3": 10.159,
+    "pitch4": -4.841,
+    "pitch5": -0.014,
+    "pitch6": -5.497,
+    "pitch7": 1.19,
+    "pitch8": 2.546,
+    "roll0": -0.138,
+    "roll1": -0.454,
+    "roll2": 0.017,
+    "roll3": 4.562,
+    "roll4": 0.159,
+    "roll5": -0.0,
+    "roll6": 1.068,
+    "roll7": 0.385,
+    "roll8": 1.743,
+    "rolled_since": 0.0,
+    "t0": -1.0,
+    "time_s": 0.0,
+    "time_text": "",
+    "wet": 0.0,
+    "yaw0": -99.188,
+    "yaw1": -17.245,
+    "yaw2": -32.256,
+    "yaw3": -130.668,
+    "yaw4": -1.266,
+    "yaw5": 93.787,
+    "yaw6": 79.571,
+    "yaw7": 113.697,
+    "yaw8": 156.003
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "course",
+      "status": "open",
+      "title": "Drive the Ridge course through all 8 gates before the clock runs out"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "lost_reason",
+            "value": 2
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 4
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "time-is-up",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "timer",
+        "timer": "limit"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "race",
+      "source": "// What happens when the game turns: the race begins (the driver gets in, the clock starts),\n// the course is done (the time is kept as the player's best) or the race is lost.\nif variable(\"phase\") == 1 {\n  emit(\"vehicle.enter\", #{entity: \"Driver\", vehicle: \"Car\"});\n  emit(\"var.set\", #{name: \"t0\", value: event.tick});\n  emit(\"var.set\", #{name: \"next\", value: 1});\n  emit(\"var.set\", #{name: \"gate\", value: 0});\n  emit(\"var.set\", #{name: \"penalty_s\", value: 0});\n  emit(\"var.set\", #{name: \"rolled_since\", value: 0});\n  emit(\"var.set\", #{name: \"time_s\", value: 0});\n  emit(\"timer.start\", #{id: \"limit\"});\n  emit(\"message.show\", #{text: #{key: \"rr.msg_go\"}, seconds: 3, role: \"objective\"});\n}\nif variable(\"phase\") == 3 {\n  emit(\"objective.set\", #{id: \"course\", status: \"done\"});\n  emit(\"timer.stop\", #{id: \"limit\"});\n  if variable(\"wet\") == 1 {\n    emit(\"record.set\", #{name: \"best_wet_s\", value: variable(\"time_s\"), keep: \"min\"});\n  } else {\n    emit(\"record.set\", #{name: \"best_dry_s\", value: variable(\"time_s\"), keep: \"min\"});\n  }\n  emit(\"message.show\", #{text: #{key: \"rr.msg_won\"}, seconds: 4, role: \"objective\"});\n}\nif variable(\"phase\") == 4 {\n  emit(\"objective.set\", #{id: \"course\", status: \"failed\"});\n  emit(\"timer.stop\", #{id: \"limit\"});\n}\n",
+      "when": {
+        "event": "var",
+        "name": "phase"
+      }
+    },
+    {
+      "id": "clock",
+      "source": "// The clock of the race, ten times a second: the time in seconds and as words for the HUD.\nif variable(\"phase\") == 1 {\n  let t = (event.tick - whole(variable(\"t0\"))) / 60.0 + variable(\"penalty_s\");\n  let m = floor(t / 60.0);\n  let r = t - m * 60.0;\n  let w = floor(r);\n  let d = round((r - w) * 10.0);\n  if d >= 10.0 { d = 0.0; w = w + 1.0; }\n  let a = text(w);\n  if w < 10.0 { a = \"0\" + a; }\n  emit(\"var.set\", #{name: \"time_s\", value: t});\n  emit(\"var.set\", #{name: \"clock_text\", value: text(m) + \":\" + a + \".\" + text(d)});\n}\n// The player's best time over this course, in this weather, as words for the screens.\nlet best = \"best_dry_s\";\nif variable(\"wet\") == 1 { best = \"best_wet_s\"; }\n// `has_best` says whether there is one, for the HUD (a widget bound to an empty text would\n// show its label with nothing after it).\nif has_record(best) == 1 {\n  let b = record(best);\n  let bm = floor(b / 60.0);\n  let br = b - bm * 60.0;\n  let bw = floor(br);\n  let bd = round((br - bw) * 10.0);\n  if bd >= 10.0 { bd = 0.0; bw = bw + 1.0; }\n  let ba = text(bw);\n  if bw < 10.0 { ba = \"0\" + ba; }\n  emit(\"var.set\", #{name: \"best_text\", value: text(bm) + \":\" + ba + \".\" + text(bd)});\n  if variable(\"has_best\") == 0 {\n    emit(\"var.set\", #{name: \"has_best\", value: 1});\n  }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "gates",
+      "source": "// The gates of the course, ten times a second: the car takes them in their order or misses\n// one (a penalty), it reaches the finish, or it stays on its roof too long and the race is\n// lost.\nif variable(\"phase\") == 1 {\n  let n = whole(variable(\"next\"));\n  if n <= 8 {\n    if distance(\"Car\", \"Gate \" + text(n)) < 9.0 {\n      emit(\"var.set\", #{name: \"gate\", value: n});\n      emit(\"var.set\", #{name: \"next\", value: n + 1});\n      emit(\"message.show\", #{text: #{key: \"rr.msg_gate\", args: #{n: n, count: 8}}, seconds: 2, role: \"objective\"});\n    } else if n < 8 {\n      if distance(\"Car\", \"Gate \" + text(n + 1)) < 9.0 {\n        emit(\"var.set\", #{name: \"penalty_s\", add: 10.0});\n        emit(\"var.set\", #{name: \"gate\", value: n});\n        emit(\"var.set\", #{name: \"next\", value: n + 2});\n        emit(\"message.show\", #{text: #{key: \"rr.msg_missed\", args: #{n: n, penalty: 10.0}}, seconds: 3, role: \"warning\"});\n      }\n    }\n  } else {\n    if distance(\"Car\", \"Finish\") < 9.0 {\n      emit(\"var.set\", #{name: \"time_text\", value: variable(\"clock_text\")});\n      emit(\"var.set\", #{name: \"phase\", value: 3});\n    }\n  }\n\n  if tilt(\"Car\") > 100.0 {\n    if variable(\"rolled_since\") == 0 {\n      emit(\"var.set\", #{name: \"rolled_since\", value: event.tick});\n      emit(\"message.show\", #{text: #{key: \"rr.msg_rolled\"}, seconds: 4, role: \"warning\"});\n    } else if event.tick - whole(variable(\"rolled_since\")) > 600 {\n      emit(\"var.set\", #{name: \"lost_reason\", value: 1});\n      emit(\"var.set\", #{name: \"phase\", value: 4});\n    }\n  } else {\n    if variable(\"rolled_since\") != 0 {\n      emit(\"var.set\", #{name: \"rolled_since\", value: 0});\n    }\n  }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "reset",
+      "source": "// The reset key during a race: the car goes back to the road just before the last gate it\n// took, at rest, facing the way the course runs and level with the road there, on its wheels\n// again however it lay, for a penalty of time. The heading and the slope of each spot are the\n// world's: tools/slopes.py measured the road under the car's wheels when the world was built.\nif variable(\"phase\") == 1 {\n  let g = whole(variable(\"gate\"));\n  let spot = \"Reset \" + text(g);\n  let p = position(spot);\n  emit(\"body.teleport\", #{entity: \"Car\", position: [p[0], p[1] + 0.39, p[2]],\n                          yaw_deg: variable(\"yaw\" + text(g)),\n                          pitch_deg: variable(\"pitch\" + text(g)),\n                          roll_deg: variable(\"roll\" + text(g)), still: true});\n  emit(\"var.set\", #{name: \"penalty_s\", add: 10.0});\n  emit(\"var.set\", #{name: \"rolled_since\", value: 0});\n  emit(\"message.show\", #{text: #{key: \"rr.msg_reset\", args: #{penalty: 10.0}}, seconds: 3, role: \"warning\"});\n}\n",
+      "when": {
+        "event": "action",
+        "name": "reset",
+        "on": true
+      }
+    },
+    {
+      "id": "weather",
+      "source": "// The weather is the player's choice on the start menu: a race in the rain begins when `wet`\n// is set, and the rain makes the ground grip less (the engine's `rain`), so the times differ.\nif variable(\"wet\") == 1 {\n  emit(\"environment.set\", #{rain: 1.0, cloud_cover: 0.9, wind_speed_mps: 6.0, mist: 0.15});\n} else {\n  emit(\"environment.set\", #{rain: 0.0, cloud_cover: 0.25, wind_speed_mps: 3.0, mist: 0.0});\n}\nif variable(\"phase\") == 0 {\n  emit(\"var.set\", #{name: \"phase\", value: 1});\n}\n",
+      "when": {
+        "event": "var",
+        "name": "wet"
+      }
+    }
+  ],
+  "timers": [
+    {
+      "duration_s": 240.0,
+      "id": "limit"
+    }
+  ],
+  "materials": {
+    "grass": {
+      "resistance_mpa": 100.0
+    },
+    "gravel": {
+      "resistance_mpa": 100.0
+    },
+    "mud": {
+      "resistance_mpa": 100.0
+    }
+  }
+}
