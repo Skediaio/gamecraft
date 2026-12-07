@@ -39,8 +39,9 @@
 //! - **Decals** ([`decals`]): the `decal` component as a flat quad showing an image of the
 //!   pack, lit and shadowed like the surface it lies on, one item per image, blend, tint and
 //!   opacity with an instance per decal, following its entity. Each quad is lifted off its
-//!   surface by what the depth buffer resolves at the distance the camera is from it, so it
-//!   never fights the surface, up to 200 m away; it takes no part in the far levels of cells.
+//!   surface by what the reversed-Z depth buffer resolves at the distance the camera is from
+//!   it, so it never fights the surface at any distance; it is drawn as far as a model of its
+//!   size, and takes no part in the far levels of cells.
 //! - **Glows** ([`glow`]): the `glow` component as an emissive quad at its entity's pose, a
 //!   lit window or a lamp that is no model, one item per colour, strength and sides with an
 //!   instance per glow, following its entity, drawn until the far plane and casting no shadow.
