@@ -52,8 +52,8 @@ name no theme (AGENTS.md rule 16):
     `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
     text of an expression (*Expressions*).
   - `do` is a list of **commands**, exactly as an agent sends them (`environment.set`,
-    `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`, ...), and
-    `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
+    `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`,
+    `body.teleport`, ...), and `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
     caused the event and the entity it was about.
 - **Messages**: `message.show {text, to?, seconds?, role?}` puts a line on the players' screens
   (a notice of the HUD, `design/hud.md`, *Notices*) and in `sim.state`; it is how a scenario, a
@@ -182,7 +182,10 @@ when at least one tick script is due. A tick script is due at each positive mult
 menu's choice, a `var.set`) waits on that event instead, because no tick follows it. Scripts can also subscribe to the event patterns available to triggers.
 For each event the triggers run in document order, then the matching scripts run in id order.
 Call `emit(command, params)` to queue world commands, `message.show`, `anim.play`,
-`anim.stop`, `timer.start` or `timer.stop`. The script reads the world before its queued commands execute. After the script
+`anim.stop`, `timer.start` or `timer.stop`, and the other commands of play a rule may run, as a
+trigger's `do` may (`control-protocol.md`, `trigger.add`): music, sound, effects,
+`vehicle.enter`, `vehicle.exit`, `ai.drive`, `record.set`, `record.remove` and `body.teleport`
+(the reset of a car that rolled, `examples/ridgeback-run`, with `still: true`). The script reads the world before its queued commands execute. After the script
 returns successfully, the session runs the queued commands in order as one transaction.
 The journal records the command or tick that caused the script to run, so replay derives
 the emitted commands in the same order.

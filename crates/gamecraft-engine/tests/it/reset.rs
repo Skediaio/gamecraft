@@ -377,3 +377,63 @@ fn the_hud_shows_the_seated_driver_s_speed_and_gear() {
         "{widgets:?}"
     );
 }
+
+/// The reset of a car is a rule of a pack (`examples/ridgeback-run`): a trigger's `do` and a
+/// script's steps may run `body.teleport`, the command that puts a body somewhere else between
+/// two ticks (2026-12-07). Before, both refused it as a play command a rule may not run.
+#[test]
+fn a_rule_of_the_pack_puts_the_car_back_on_the_road() {
+    let teleport = json!({"entity": "Car", "position": [4, 1.0, 30], "yaw_deg": 90, "still": true});
+    for how in ["trigger", "script"] {
+        let mut s = car("asphalt");
+        run(&mut s, "var.set", json!({"name": "penalty_s", "value": 0}));
+        let when = json!({"event": "var", "name": "reset"});
+        match how {
+            "trigger" => run(
+                &mut s,
+                "trigger.add",
+                json!({"id": "reset", "when": when, "once": false, "do": [
+                    {"command": "body.teleport", "params": teleport},
+                    {"command": "var.set", "params": {"name": "penalty_s", "add": 10}}]}),
+            ),
+            _ => run(
+                &mut s,
+                "script.add",
+                json!({"id": "reset", "when": when, "source": r#"
+if variable("reset") == 1 {
+  emit("body.teleport", #{entity: "Car", position: [4, 1.0, 30], yaw_deg: 90.0, still: true});
+  emit("var.set", #{name: "penalty_s", add: 10});
+}"#}),
+            ),
+        };
+        throttle(&mut s, 1.0, 120);
+        let moving = body(&mut s);
+        assert!(speed(&moving) > 3.0, "{how}: {moving}");
+        // R: the car is back on the road, at rest, the way the course runs, for ten seconds.
+        run(&mut s, "var.set", json!({"name": "reset", "value": 1}));
+        ticks(&mut s, 1);
+        let state = run(&mut s, "sim.state", json!({"for": "Driver", "hash": false}));
+        assert_eq!(state["trigger_errors"], json!([]), "{how}: {state}");
+        let back = body(&mut s);
+        // A tick later the car has started to settle onto its springs: nearly at rest.
+        assert!(speed(&back) < 0.5, "{how}: {back}");
+        let at = back["position"].as_array().unwrap();
+        assert!(
+            (at[0].as_f64().unwrap() - 4.0).abs() < 1e-6,
+            "{how}: {back}"
+        );
+        assert!(
+            (at[2].as_f64().unwrap() - 30.0).abs() < 1e-6,
+            "{how}: {back}"
+        );
+        assert!(
+            (back["rotation_y_deg"].as_f64().unwrap() - 90.0).abs() < 1e-6,
+            "{how}: {back}"
+        );
+        assert!(
+            matches!(s.current_world().vars["penalty_s"], gamecraft_world::VarValue::Number(p) if p == 10.0),
+            "{how}: {:?}",
+            s.current_world().vars["penalty_s"]
+        );
+    }
+}

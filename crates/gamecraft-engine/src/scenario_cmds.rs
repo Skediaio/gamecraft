@@ -10,7 +10,7 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session, registered, registered_names};
 use crate::spec::{CommandSpec, ParamType as T, Scope, excerpt, nearest, param, spec};
-use crate::triggers::{Keyed, MAX_MESSAGES, MESSAGE_COMMAND, Message, Recipient, TARGET, WHO};
+use crate::triggers::{Keyed, MAX_MESSAGES, Message, Recipient, TARGET, WHO};
 use gamecraft_project::locale::{Translate, keyed};
 use gamecraft_sim::TICK_HZ;
 use gamecraft_world::limits::MAX_TEXT_CHARS;
@@ -487,11 +487,9 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
         };
         if scope != Scope::World && !crate::triggers::runs_in_a_trigger(command) {
             return Err(bad(format!(
-                "{at}: a {} command cannot run in a trigger; a trigger runs world commands, \
-                 {MESSAGE_COMMAND}, the timer commands, music.play, music.stop, sound.emit, \
-                 effect.emit, effect.burst, effect.stop, effect.clear, record.set or \
-                 record.remove",
-                scope.name()
+                "{at}: a {} command cannot run in a trigger; a trigger runs world commands, {}",
+                scope.name(),
+                crate::triggers::rule_commands()
             )));
         }
         let Value::Object(params) = &step.params else {
