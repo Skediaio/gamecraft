@@ -35,7 +35,7 @@ def main():
     # is an input and the tick it gives.
     (start, two) = (1, 4)
     # What the window's frames send: a step each, which ticks while a move is pending.
-    settle = [{"command": "sim.step", "params": {"ticks": 1}}] * 12
+    settle = [("sim.step", {"ticks": 1})] * 12
     lines = []
 
     def ask(command, params):
@@ -73,6 +73,9 @@ def main():
     picture("mid-game")
     picture("mid-game-deuteranopia", palette="deuteranopia")
     press(play[start + two:level_end])
+    # The keys of the playthrough are let go, as the window does after a tap: a key still held
+    # would turn a piece of the next level in the tick that lights it.
+    ask("sim.input", {"entity": "Player", "actions": {"turn_cw": 0, "turn_ccw": 0, "select_next": 0}})
     picture("won", "won")
     picture("solved")
     # The Next level button: its command and the step of its move (what the pack's button
