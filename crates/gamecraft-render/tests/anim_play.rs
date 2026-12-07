@@ -80,9 +80,9 @@ fn still(r: &mut WorldRenderer, camera: Camera, time_s: f64, name: &str) -> Pict
     p
 }
 
-/// Pixels of `a` that differ from `b` in the rows from `from` down, by more than two levels
-/// in a channel.
-fn differing_from_row(a: &Picture, b: &Picture, from: usize) -> usize {
+/// Pixels of `a` that differ from `b` in the rows `rows`, by more than two levels in a
+/// channel.
+fn differing_in_rows(a: &Picture, b: &Picture, rows: std::ops::Range<usize>) -> usize {
     let w = a.width as usize;
     a.rgba
         .as_chunks::<4>()
@@ -91,7 +91,7 @@ fn differing_from_row(a: &Picture, b: &Picture, from: usize) -> usize {
         .zip(b.rgba.as_chunks::<4>().0)
         .enumerate()
         .filter(|(i, (p, q))| {
-            i / w >= from && p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2)
+            rows.contains(&(i / w)) && p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2)
         })
         .count()
 }
@@ -252,25 +252,21 @@ fn a_played_clip_is_drawn_over_the_pose_on_its_layer_by_its_weight() {
     assert!(covered > 3000, "the body is in the picture: {covered}");
     let height = mask.height();
     let (waist, knees) = (mask.y0 + height / 2, mask.y0 + height * 65 / 100);
-    let torso =
-        differing_from_row(&upper, &idle, mask.y0) - differing_from_row(&upper, &idle, waist);
-    let legs = differing_from_row(&upper, &idle, knees);
+    // The legs, from the knees to above the ground's shading under the feet: what a body
+    // changes on the ground (a leaning torso's, a raised arm's shadow) is no leg.
+    let ground = mask.y1.saturating_sub(height / 10);
+    let torso = differing_in_rows(&upper, &idle, mask.y0..waist);
+    let legs = differing_in_rows(&upper, &idle, knees..ground);
     println!(
         "upper body: the torso differs in {torso} pixels, the legs in {legs} (rows {}..{}, \
-         waist {waist}, knees {knees})",
+         waist {waist}, knees {knees}, ground {ground})",
         mask.y0, mask.y1
     );
     assert!(
         torso > covered / 16,
         "the run's arms move: {torso} of {covered}"
     );
-    // The ground's soft shadow under the body goes with the torso: a few per cent of the
-    // body's pixels below the knees, where a running pair of legs would move most of them.
-    assert!(legs < covered / 10, "the legs keep the idle stance: {legs}");
-    assert!(
-        legs * 5 < torso,
-        "the legs move far less than the torso: {legs} against {torso}"
-    );
+    assert!(legs < covered / 20, "the legs keep the idle stance: {legs}");
 
     // The wave, on the upper body, while the legs walk on. The host handed the clip over as
     // one made to loop, and `loop` was left out: the play loops by its make; the default fade
@@ -307,17 +303,16 @@ fn a_played_clip_is_drawn_over_the_pose_on_its_layer_by_its_weight() {
     // The same time again: the walk is where it was, and only the arm changes.
     let waving = still(&mut r, whole(), 0.5, "wave.png");
     assert!(waving.problems.is_empty(), "{:?}", waving.problems);
-    let torso = differing_from_row(&waving, &walking, mask.y0)
-        - differing_from_row(&waving, &walking, waist);
-    let legs = differing_from_row(&waving, &walking, knees);
+    let torso = differing_in_rows(&waving, &walking, mask.y0..waist);
+    let legs = differing_in_rows(&waving, &walking, knees..ground);
     println!("wave over the walk: the arm differs in {torso} pixels, the legs in {legs}");
     assert!(
         torso > covered / 12,
         "the arm comes up: {torso} of {covered}"
     );
     assert!(
-        legs * 8 < torso,
-        "the legs keep their walk: {legs} against {torso}"
+        legs < covered / 20,
+        "the legs keep their walk: {legs} of {covered}"
     );
     // The still: the same pose, large.
     let big = still(&mut r, front_right(), 0.5, "anim-play-wave.png");
