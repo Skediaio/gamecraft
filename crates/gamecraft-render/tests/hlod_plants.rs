@@ -368,9 +368,19 @@ fn a_forest_beside_a_house_is_there_from_three_kilometres_by_one_merged_item() {
     // Before the far levels took plants this view drew 300 instances of the plants' own items
     // (2172166 view triangles, 625 instances, 119 draws on the same machine); now the forest is
     // one instance: its cell's.
+    // One instance per part of the forest's cell (its four: bark and leaves of two species),
+    // and its draws in the view and the cascades it casts into: 4 instances and 12 draws
+    // where the plants' own items were 300 instances and 63 draws.
     assert!(
         p.stats.instances < alone.instances + 20,
         "no plant's own instance draws: {:?} against the house alone {:?}",
+        p.stats,
+        alone
+    );
+    assert!(
+        p.stats.draws > alone.draws && p.stats.draws < alone.draws + 20,
+        "the forest's cell costs its parts' draws, not its plants': {:?} against the house \
+         alone {:?}",
         p.stats,
         alone
     );
