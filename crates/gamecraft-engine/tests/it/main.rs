@@ -54,6 +54,7 @@ mod joints;
 mod journal;
 mod lantern;
 mod layers;
+mod loose_items;
 mod lower;
 mod marking_cmds;
 mod menus;

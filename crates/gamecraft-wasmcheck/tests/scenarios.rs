@@ -88,6 +88,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "steer-the-mesh",
             "steer-offmesh",
             "loot-and-load",
+            "item-tumble",
             "physics-600-ticks",
             "physics-pile",
             "scatter-slope",
@@ -1395,6 +1396,110 @@ fn the_hit_zones_are_hashed_every_second_and_their_events_are_listed() {
     assert!(labels[5].ends_with(" events"), "{labels:?}");
     assert_eq!(labels[6], "limbs");
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The golden hashes of `item-tumble` while three items fall, tumble and lie still: its
+/// checkpoint at tick 0 and every second to 21 s.
+const ITEM_TUMBLE_TICKS: [&str; 22] = [
+    "0a7be2a9b81da0bc",
+    "e9cecb8aeecbae04",
+    "9041781ae37e7c79",
+    "2bb761000726f0cd",
+    "3cbc969136b63531",
+    "47ee92fe94e38356",
+    "5c2356a15e264512",
+    "937bd9dbc79472b3",
+    "9dd27346ce4b3ae9",
+    "781c1a3b648af1a4",
+    "005fa1f46953f228",
+    "fad826f561c4f98c",
+    "d8564392ea00e2b0",
+    "0ac2565a0e22a23c",
+    "3f53e722b11523a6",
+    "abd749db607f85e8",
+    "ce7fe9b182837d44",
+    "dcbd0f151f089610",
+    "cd71207525461ec5",
+    "e99a9dcd4d012f79",
+    "afb15992adf6b4cd",
+    "b961dd5601ba2ea1",
+];
+/// The hash of its events, and of where each item lies still.
+const ITEM_TUMBLE_EVENTS: &str = "4e14a43d998d2227";
+const ITEM_TUMBLE_AT_REST: &str = "f23bf0e6b27c3b3b";
+
+/// The dropped, thrown and sliding items of `item-tumble` tell their story in order: a hash
+/// every second for 21 seconds, the events and where each lies still, then readings in
+/// thousandths an agent can check: the dropped magazine on the table (0.800 m), the thrown one
+/// 10.677 m over it, the crate off the ramp on the ground past its end, everything flat on a
+/// face and asleep, nothing loose and nothing gone wrong.
+#[test]
+fn the_item_tumble_scenario_hashes_as_pinned_and_every_item_lies_still() {
+    let o = outcome("item-tumble");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(22),
+        [
+            "events",
+            "loose items at the end",
+            "item_dropped events",
+            "item_thrown events",
+            "item_landed events",
+            "at rest",
+            "height of the dropped magazine at rest, thousandths of a metre",
+            "tilt of the dropped magazine at rest, thousandths of a degree",
+            "distance the thrown magazine flew, thousandths of a metre",
+            "tilt of the thrown magazine at rest, thousandths of a degree",
+            "height of the crate at rest, thousandths of a metre",
+            "crate past the ramp's north end at rest, thousandths of a metre",
+            "tilt of the crate at rest, thousandths of a degree",
+            "problems",
+        ],
+        "{labels:?}"
+    );
+    assert_eq!(labels, TICK_LABELS[..22], "{labels:?}");
+    let got: Vec<&str> = o.hashes[..22].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(
+        got, ITEM_TUMBLE_TICKS,
+        "golden hash changed: {:#?}",
+        o.hashes
+    );
+    assert_eq!(o.hashes[22].1, ITEM_TUMBLE_EVENTS, "golden hash changed");
+    assert_eq!(o.hashes[27].1, ITEM_TUMBLE_AT_REST, "golden hash changed");
+    let read = |i: usize| o.hashes[i].1.parse::<i64>().unwrap();
+    // Nothing is loose at the end: two drops, one throw, three landings.
+    assert_eq!(read(23), 0);
+    assert_eq!(read(24), 2);
+    assert_eq!(read(25), 1);
+    assert_eq!(read(26), 3);
+    // On the table (its top at 0.8 m), flat on a face.
+    let height = read(28);
+    assert!((785..=815).contains(&height), "{height}");
+    assert!(
+        read(29) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(29)
+    );
+    // Level at 10 m/s from the hand: 5 m of flight (10.677 m with the slide after it), flat
+    // on the ground.
+    let flew = read(30);
+    assert!((4_000..=20_000).contains(&flew), "{flew}");
+    assert!(
+        read(31) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(31)
+    );
+    // Off the ramp: on the ground, past its north end (0.25 m: it tumbled over the edge),
+    // flat. A cube on a side has its centre where its base was: 0.136 m.
+    let height = read(32);
+    assert!((-15..=150).contains(&height), "{height}");
+    assert!(read(33) >= 100, "{} past the end of the ramp", read(33));
+    assert!(
+        read(34) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(34)
+    );
+    assert_eq!(read(35), 0, "problems");
 }
 
 #[test]

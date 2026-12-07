@@ -24,7 +24,7 @@ use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
 use crate::surface::Surface;
 use crate::{
-    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, MarkingKind,
+    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, Inside, MarkingKind,
     ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer,
     Trigger, VarValue, View, WorldError,
 };
@@ -2199,6 +2199,15 @@ impl World {
                 return Err(body_with_children(parent, entity));
             }
             if entity.body().is_some() {
+                // An item in a slot is carried, not moved by the physics: a body on it would
+                // stand at a position that means nothing while it is stowed. A pick up takes
+                // the `body` off ([`crate::World::stow`]); a document that keeps one is
+                // refused here.
+                if let Some(inside) = self.inside(entity.id)
+                    && let Err(e) = self.check_not_stowed_body(entity, inside)
+                {
+                    return Err(e);
+                }
                 bodies.push(entity.id);
             }
         }
@@ -2214,6 +2223,26 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// The error for a `body` on the item `entity`, which sits in the slot `inside`: an item
+    /// in a slot is not a rigid body.
+    fn check_not_stowed_body(&self, entity: &Entity, inside: Inside) -> Result<(), WorldError> {
+        let slot = self
+            .entity(inside.container)
+            .and_then(Entity::container)
+            .and_then(|c| c.slots.get(inside.slot))
+            .map_or_else(String::new, |s| s.name.clone());
+        let ctx = crate::error::Ctx::entity(entity.id);
+        Err(ctx.invalid(
+            "components",
+            "{\"type\": \"body\"}",
+            format!(
+                "an item in a slot is not a rigid body: entity {} is in slot {slot:?} of \
+                 entity {}; take the `body` off, or the item out of the slot",
+                entity.id, inside.container
+            ),
+        ))
     }
 
     /// The joints of the entities `checked`: each names, when it names another entity, one

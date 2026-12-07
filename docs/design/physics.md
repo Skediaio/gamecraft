@@ -1073,6 +1073,14 @@ physics' own step (four substeps of semi-implicit Euler a tick, gravity as the w
 every 0.3 m up to 128 points and 5 s, ended where the body's centre comes to the ground. It
 lands within 2 cm of the closed form and of where a thrown body lands in the simulation.
 
+**A loose item** (2026-12-07) is an item a character dropped or threw: a rigid body of its
+mass from the same hand point until it sleeps, then a plain item on the ground again
+(`design/inventory.md`, *A dropped item falls*). A character passes one that weighs less than
+`physics.loose_items.pass_over_kg`: its body is kept from the characters' capsules while it is
+loose, so the walk steps over it instead of meeting it. The passed-over loose items leave the
+solids once around each pass over the characters in a tick and come back after it, never once a
+character: 200 characters that each dropped one cost 3.9 ms a tick while they fall.
+
 ### Performance and limits (2026-12-06)
 
 **What a tick did is counted, as `Sim::solid_tests` counts pushes**, and `sim.state` reports it

@@ -108,9 +108,10 @@ fn physics_set_names_the_layers_of_the_document_and_takes_them_away() {
     let answer = s
         .run("physics.set", &json!({"layers": ["props", "fx"]}))
         .unwrap();
+    // The weight a character passes a loose item under is said with the layers (5 unless set).
     assert_eq!(
         answer,
-        json!({"physics": {"layers": ["default", "props", "fx"]}})
+        json!({"physics": {"layers": ["default", "props", "fx"], "pass_over_kg": 5.0}})
     );
     assert_eq!(layers(&mut s), json!(["default", "props", "fx"]));
     assert_eq!(undo_depth(&s), 1);
@@ -118,7 +119,10 @@ fn physics_set_names_the_layers_of_the_document_and_takes_them_away() {
     let answer = s
         .run("physics.set", &json!({"layers": ["default", "fx"]}))
         .unwrap();
-    assert_eq!(answer, json!({"physics": {"layers": ["default", "fx"]}}));
+    assert_eq!(
+        answer,
+        json!({"physics": {"layers": ["default", "fx"], "pass_over_kg": 5.0}})
+    );
     // A layer an entity still names cannot go.
     let id = add_shape(
         &mut s,
@@ -143,7 +147,10 @@ fn physics_set_names_the_layers_of_the_document_and_takes_them_away() {
     )
     .unwrap();
     let answer = s.run("physics.set", &json!({"enabled": false})).unwrap();
-    assert_eq!(answer, json!({"physics": {"layers": ["default"]}}));
+    assert_eq!(
+        answer,
+        json!({"physics": {"layers": ["default"], "pass_over_kg": 5.0}})
+    );
     assert_eq!(layers(&mut s), json!(["default"]));
 }
 

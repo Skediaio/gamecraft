@@ -172,6 +172,64 @@ form (AGENTS.md rule 16: to pass a turn is a capability, not a thing of a game).
 
 ### 2026-12-07: A card is compared by the JSON its `meta` says, not by the text it keeps; every card reader of a pack names the card it refuses
 
+### 2026-12-07: A dropped or thrown item is a rigid body until it lies still, a throw is a command of its own, and what a character passes over is data
+
+Roadmap M5's item *a dropped or thrown item falls, tumbles and rests as a rigid body*
+(`feat/item-tumble`; `design/inventory.md`, *A dropped item falls*):
+
+- **A loose item is a rigid body, and asleep it is an item again.** When its transfer lands,
+  the item gets a `body` of what it weighs, at the hand's pose; the physics moves it; the
+  tick it sleeps, the `body` goes and it is a plain item on the ground again: the same id,
+  pickable, its resting pose kept, said with `item_landed`. Chosen over keeping the body:
+  everything of an item on the ground (the pick up prompt, `interact`, the screen,
+  `entity.find`) worked for an item without one, and a document may not hold a `body` in a
+  slot. An item held by a joint is refused every move, pick up, drop and throw (`attached`).
+- **Its collider is a cube of its volume**, a side from 1 cm to 2 m, when it has neither a
+  `shape` nor a `model`: with either, that is its collider. A `body` on an item that gives no
+  mass weighs the item.
+- **It is let go at the hand, not on the ground.** A drop on a document still places the item
+  on the ground at once. In a running world the item leaves the hand where `body.pick_up`
+  holds a body, aimed in closed form to come down on `at` (the hand's own vertical motion
+  kept); a throw adds `speed_mps` toward a point. The first implementation released it at the
+  ground under the table it was dropped on.
+- **`inventory.throw` is a command of its own**, not a `throw_mps` of `inventory.drop`: a
+  throw needs a direction and a running simulation, a drop works on a document too. It is a
+  World command on the running world, as rule 6 says (refused on a document: *needs a running
+  simulation*), checked and queued like a move. Chosen over a Play command like `body.throw`:
+  the queue, the reach and the journal are the inventory's, and a pack's script triggers on
+  `item_thrown` as on `item_picked`.
+- **Picking up a moving item is allowed**, out of the air too; it then never lands. Chosen
+  over a refusal: an agent that sees in `sim.state` the magazine it needs should be able to
+  take it, and a refusal would need a rule for "near enough to be still".
+- **What a character passes over is data**: `physics.loose_items.pass_over_kg`, 0 to 100, 5
+  unless the world says so. A loose item without a `collision` component up to that weight is
+  kept from the characters' capsules, a step and not an obstacle; a heavier one is met. Chosen
+  over "every loose item blocks": a dropped magazine under foot must not stop a walk, while
+  the request asks that a crate does. The limit is read again while items move
+  (`physics.set {pass_over_kg}`).
+- **The loose items are in the state hash behind a mark of their own, only while any is
+  loose**, so every world without one hashes as it did. The pinned scenarios did not move
+  natively; `item-tumble` is pinned (`crates/gamecraft-wasmcheck/tests/scenarios.rs`).
+- **Found on the way:** a world without a dynamic body kept no fixed colliders, and the
+  change that gave it its first one made a fixed collider again only for the entities it
+  touched, so that body fell through every table. The take-over that finds none kept now
+  makes every entity's, as a whole take-over does.
+- **A loose item leaves the solids once around a pass over the characters, not once a
+  character.** The walk took every body the layers kept from a character out of the solids
+  and made it a solid again for each character on its own: with loose items that is every
+  light dropped item in the world times every character. Measured with 200 characters that
+  each let go of a magazine: 60 ms a tick while they fell (the solids made and unmade
+  120,000 times a tick) against 1 ms for the same bodies with nobody near them. Each of the
+  three passes over the characters in a tick (the walk, placing the capsules, the carry) now
+  takes the loose items out once before and puts them back once after: 3.9 ms a tick for
+  that world, 0.3 ms once they lie still. The clock is looked at, never asserted (2026-12-06);
+  the test counts 200 loose and awake, then 200 landed and no body left. What remains is
+  older: `walked_through` still walks every rigid body for every character (200 by 200 is
+  about 3 ms a tick); a world of many characters and many bodies pays it with or without
+  loose items.
+
+### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
+
 A report from a game built on the engine (showcase 29): a project whose `ammo.json` holds
 cards with a `meta` object opens and plays, but `gamecraft-cli replay JOURNAL --from SAVE`
 refused every save with "its journal is not a prefix of the replay journal", even where no

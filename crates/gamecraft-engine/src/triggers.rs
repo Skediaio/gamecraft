@@ -349,6 +349,8 @@ impl Happening {
                 When::DoorLockedRefused { .. },
             )
             | (Happening::Sim(EventKind::ItemDropped { .. }), When::ItemDropped { .. })
+            | (Happening::Sim(EventKind::ItemThrown { .. }), When::ItemThrown { .. })
+            | (Happening::Sim(EventKind::ItemLanded { .. }), When::ItemLanded { .. })
             | (Happening::Sim(EventKind::InventoryFailed { .. }), When::InventoryFailed { .. })
             | (Happening::Start, When::Start) => true,
             (Happening::Sim(EventKind::Action { name, .. }), When::Action { name: n, .. }) => {
@@ -881,6 +883,32 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
             return Ok((passes_item(world, *item, want.as_ref())?
                 && passes(world, Some(*actor), by.as_ref(), "who")?)
             .then_some((Some(*actor), Some(*item))));
+        }
+        (
+            When::ItemThrown {
+                item: want,
+                who: by,
+            },
+            EventKind::ItemThrown {
+                who: actor, item, ..
+            },
+        ) => {
+            return Ok((passes_item(world, *item, want.as_ref())?
+                && passes(world, Some(*actor), by.as_ref(), "who")?)
+            .then_some((Some(*actor), Some(*item))));
+        }
+        (
+            When::ItemLanded {
+                item: want,
+                who: by,
+            },
+            EventKind::ItemLanded {
+                who: actor, item, ..
+            },
+        ) => {
+            return Ok((passes_item(world, *item, want.as_ref())?
+                && passes(world, *actor, by.as_ref(), "who")?)
+            .then_some((*actor, Some(*item))));
         }
         (
             When::InventoryFailed {

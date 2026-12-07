@@ -3161,8 +3161,41 @@ impl Physics {
 
     /// Gives the colliders of entity `id`, fixed or dynamic, their collision layers, from now
     /// on: what they meet is what lets them through, both ways. Called right after the body
-    /// is added, or when a running world's layers change.
+    /// is added, or when a running world's layers change. A body kept from characters
+    /// ([`Physics::keep_from_characters`]) stays so.
     pub fn set_groups(&mut self, id: EntityId, groups: Groups) -> Result<(), SimError> {
+        let kept = self.kept_from_characters(id)?;
+        self.set_groups_as(id, groups, kept)
+    }
+
+    /// Puts the colliders of the dynamic body `id` on the upper copy of its layers
+    /// ([`HIGH`]), where a character's capsule never meets it, or back on the layers
+    /// themselves; it goes on meeting the world and the other bodies as before. What a loose
+    /// item light enough to be passed over has ([`crate::loose`]), as a body too heavy to push
+    /// has by its mass. [`SimError::NoBody`] without a dynamic body.
+    pub fn keep_from_characters(&mut self, id: EntityId, keep: bool) -> Result<(), SimError> {
+        let groups = self.groups(id)?;
+        self.set_groups_as(id, groups, keep)
+    }
+
+    /// Whether the colliders of entity `id` are on the upper copy of their layers.
+    fn kept_from_characters(&self, id: EntityId) -> Result<bool, SimError> {
+        let is_dynamic = self.kind(id) == Some(Kind::Dynamic);
+        let handle = *self.bodies.get(&id).ok_or(SimError::NoBody(id))?;
+        let Some(body) = self.world.bodies.get(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        let on_upper = body
+            .colliders()
+            .first()
+            .and_then(|c| self.world.colliders.get(*c))
+            .is_some_and(|c| c.collision_groups().memberships.bits() & HIGH != 0);
+        Ok(is_dynamic && on_upper)
+    }
+
+    /// [`Physics::set_groups`] with the upper copy decided by the caller: a body on it stays
+    /// there, a fixed collider never is.
+    fn set_groups_as(&mut self, id: EntityId, groups: Groups, upper: bool) -> Result<(), SimError> {
         let handle = *self.bodies.get(&id).ok_or(SimError::NoBody(id))?;
         let Some(body) = self.world.bodies.get(handle) else {
             return Err(SimError::NoBody(id));
@@ -3173,9 +3206,7 @@ impl Physics {
             if let Some(collider) = self.world.colliders.get_mut(collider) {
                 // A body too heavy to push stays on the upper copy: [`Physics::add_dynamic`]
                 // put it there. A fixed collider never is.
-                let heavy =
-                    is_dynamic && collider.collision_groups().memberships.bits() & HIGH != 0;
-                collider.set_collision_groups(groups.interaction(heavy));
+                collider.set_collision_groups(groups.interaction(upper && is_dynamic));
             }
         }
         Ok(())

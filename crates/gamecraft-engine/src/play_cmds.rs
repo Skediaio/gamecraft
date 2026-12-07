@@ -2130,7 +2130,9 @@ fn state_spec() -> CommandSpec {
          the vehicles (speed, yaw rate, input and each wheel's contact and suspension; \
          vehicle.inspect reads one), the doors (how far the panel has turned, whether it is \
          on its way, who asked and who holds it; door.inspect reads one), the rigid bodies \
-         (pose, velocity, sleeping), what could \
+         (pose, velocity, sleeping), the items a character dropped or threw and that are still \
+         moving (`loose_items`: who let go, how long ago, how fast now and at its fastest; the \
+         same items as `bodies`), what could \
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \
          inputs, objectives, timers \
@@ -2159,7 +2161,8 @@ fn state_spec() -> CommandSpec {
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
              {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], bodies: [{BODY_DOC}], problems: \
              [sentences], problems_omitted?, \
-             projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], inputs: [{INPUT_DOC}], \
+             projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], loose_items: [{{item, who, \
+             ticks, speed_mps, fastest_mps}}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger or script, tick, error}}], \
@@ -2204,6 +2207,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "bodies": bodies_json(sim),
         "projectiles": projectiles_json(sim),
         "loose": crate::parts_cmds::loose_json(sim),
+        "loose_items": serde_json::to_value(sim.loose_items()).map_err(failed)?,
         "inputs": inputs,
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
         "clock": crate::world_cmds::clock_json(&sim.world().environment),
