@@ -1870,7 +1870,11 @@ Later examples, each for what the first five do not test (the order follows the 
 
 6. **Lamplighter Drift**, a side-view glider: ride updrafts from chimneys and light rooftop
    lamps before night falls, in the world's own wind. Tests 2D sprites, parallax and a side
-   camera.
+   camera. **Done 2026-12-06** (`examples/lamplighter-drift`): the town, its street and the
+   houses and hills behind as tile maps of sheets the pack draws by script, the glider, the
+   lamps and the chimneys as sprites; a lamp shown and hidden with `entity.set {visible}`;
+   an orthographic side camera; two game-over menus by the reason, and stills from its
+   exported bundle.
 7. **Mirror Garden**, a turn-based optics puzzle on a hex grid: turn mirrors and prisms until
    the coloured beams reach their crystals, levels made from seeds. Tests turn-based input,
    undo per move and generated levels.
