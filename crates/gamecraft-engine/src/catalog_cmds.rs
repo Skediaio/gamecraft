@@ -1145,7 +1145,35 @@ const LAUNCHER_FIELDS: &[Field] = &[
         "muzzle_velocity_mps",
         "number",
         Some("mps"),
-        "Speed of the projectile leaving the muzzle (the bore), above 0 and at most 3000.",
+        "Speed of the launcher's own projectile leaving the muzzle (the bore), above 0 and at \
+        most 3000: at reference_barrel_m where that is set with velocity_per_barrel_m, and \
+        taken at barrel_m. A launcher that names ammunition fires the round's card instead, at \
+        its barrel.",
+    ),
+    field(
+        "barrel_m",
+        "number",
+        Some("m"),
+        "Length of the launcher's rifled barrel, above 0 and at most 20: the barrel the round's \
+        speed is taken at, where the round's card says at which barrel its number holds and how \
+        it changes (a suppressor adds no rifled length). Left out: the card's reference barrel, \
+        and the speed is as it always was.",
+    ),
+    field(
+        "reference_barrel_m",
+        "number",
+        Some("m"),
+        "The barrel muzzle_velocity_mps is given at, above 0 and at most 20 (the launcher's own \
+        round). Left out, or set without velocity_per_barrel_m: the speed does not change with \
+        the barrel.",
+    ),
+    field(
+        "velocity_per_barrel_m",
+        "number",
+        Some("mps/m"),
+        "How much the speed of the launcher's own round changes per metre of barrel, signed \
+        (a rifle's round loses some 40 m/s from a 0.51 m barrel to a 0.37 m one at -300), from \
+        reference_barrel_m; it needs it. Left out: the speed does not change with the barrel.",
     ),
     field(
         "mass_kg",
@@ -2028,7 +2056,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "raise_s": 0.3, "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
+        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "raise_s": 0.3, "muzzle_velocity_mps": 790, "barrel_m": 0.508, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
     },
     Kind {
         kind: "weapons",

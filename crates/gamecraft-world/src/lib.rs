@@ -104,6 +104,7 @@ mod ammo;
 pub mod attachments;
 pub mod audio;
 mod bake;
+mod barrel;
 pub mod body;
 pub mod cable;
 pub mod camera;
@@ -186,6 +187,7 @@ pub use audio::{
     HDR_WINDOW_DEFAULT_DB, environment_at, environment_outside_zones, is_environment_name,
 };
 pub use bake::Baked;
+pub use barrel::velocity_at_barrel;
 pub use body::{
     Body, DEFAULT_DENSITY_KG_M3, DEFAULT_EVENT_IMPULSE_NS, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
     EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateFacing,

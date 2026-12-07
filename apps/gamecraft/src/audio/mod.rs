@@ -126,7 +126,14 @@ impl Shooter {
         model: Option<&str>,
         round: Option<&Ammo>,
     ) -> Shooter {
-        let own = |round: Option<f64>, of: fn(&Launcher) -> f64| round.or_else(|| launcher.map(of));
+        // The round's speed at this launcher's barrel (`docs/design/ballistics.md`, *The
+        // barrel*), else the launcher's own round at it (a round whose card gives no speed is
+        // as none).
+        let speed_mps = round
+            .filter(|round| round.muzzle_velocity_mps.is_some())
+            .zip(launcher)
+            .map(|(round, launcher)| launcher.muzzle_velocity_of(round))
+            .or_else(|| launcher.map(Launcher::own_muzzle_velocity_mps));
         Shooter {
             weapon: model.map(str::to_owned),
             calibre_mm: own(
@@ -140,9 +147,7 @@ impl Shooter {
                 .or_else(|| launcher.and_then(|l| l.sound_event.clone())),
             shot_db: launcher.map(|l| gamecraft_sim::sound::shot_level_db(entity, l)),
             unsilenced_db: launcher.map(|l| l.shot_db()),
-            speed_mps: own(round.and_then(|r| r.muzzle_velocity_mps), |l| {
-                l.muzzle_velocity_mps
-            }),
+            speed_mps,
         }
     }
 

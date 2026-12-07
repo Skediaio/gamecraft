@@ -41,6 +41,20 @@ pub struct Ammo {
     /// inert round it may be absent or `null` (a number given is kept as it is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muzzle_velocity_mps: Option<f64>,
+    /// The barrel `muzzle_velocity_mps` is given at, metres, above 0 and at most 20: a
+    /// launcher's shot gets the round's speed at its own barrel ([`Self::muzzle_velocity_at`],
+    /// `docs/design/ballistics.md`, *The barrel*). Left out, or set without
+    /// `velocity_per_barrel_m`: the speed is the card's at any barrel, as it always was.
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_barrel_m: Option<f64>,
+    /// How much the speed changes per metre of barrel, metres per second per metre, signed (a
+    /// rifle's round loses some 40 m/s from a 0.51 m barrel to a 0.37 m one at -300), from
+    /// `reference_barrel_m`: at that barrel the speed is `muzzle_velocity_mps` itself. Needs
+    /// `reference_barrel_m`. Left out: the speed does not change with the barrel. Written only
+    /// when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity_per_barrel_m: Option<f64>,
     /// Projectile mass, kilograms, as [`Self::muzzle_velocity_mps`] is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mass_kg: Option<f64>,
@@ -284,7 +298,9 @@ impl Ammo {
                     ),
                 ));
             }
-            return self.validate_presentation();
+            return self
+                .validate_barrel()
+                .and_then(|()| self.validate_presentation());
         }
         let required = |field: &str, value: Option<f64>| match value {
             Some(value) => Ok(value),
@@ -299,6 +315,8 @@ impl Ammo {
             muzzle_velocity_mps: required("muzzle_velocity_mps", self.muzzle_velocity_mps)?,
             mass_kg: required("mass_kg", self.mass_kg)?,
             ballistic_coefficient: required("ballistic_coefficient", self.ballistic_coefficient)?,
+            reference_barrel_m: self.reference_barrel_m,
+            velocity_per_barrel_m: self.velocity_per_barrel_m,
             diameter_mm: self.diameter_mm,
             penetrator: self.penetrator,
             tissue_depth_m: self.tissue_depth_m,
@@ -321,6 +339,32 @@ impl Ammo {
             other => other,
         })?;
         self.validate_presentation()
+    }
+
+    /// The barrel fields of this round's card, checked as a launcher's are (`launcher.validate`):
+    /// the errors name the round and the field.
+    fn validate_barrel(&self) -> Result<(), WorldError> {
+        crate::barrel::validate(
+            Ctx::WORLD,
+            |field| self.field(field),
+            self.muzzle_velocity_mps.unwrap_or(0.0),
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            None,
+        )
+    }
+
+    /// The speed this round leaves a launcher's barrel of `barrel_m` at, metres per second
+    /// (`gamecraft_world::velocity_at_barrel`): the card's `muzzle_velocity_mps` at the
+    /// reference barrel it names, changed by `velocity_per_barrel_m` per metre from there where
+    /// the card says both and the barrel is given; the card's own number otherwise, bit for bit.
+    pub fn muzzle_velocity_at(&self, barrel_m: Option<f64>) -> f64 {
+        crate::barrel::velocity_at_barrel(
+            self.muzzle_velocity_mps.unwrap_or(0.0),
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            barrel_m,
+        )
     }
 
     /// Checks the tracer, the tip colour and the case, whatever the round does when fired.
