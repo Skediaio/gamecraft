@@ -118,6 +118,26 @@ fn session_with_hands(held: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a road that flattens the ground: the example world has no
+/// road (giving it one would change its hash), so they run on the example world with a road
+/// called `Lane` laid over its terrain by `road.add`, flattening the ground with a wall; a
+/// query is no undo step.
+const NEEDS_LANE: &str = "query.road_";
+
+fn session_with_lane() -> Session {
+    let mut s = Session::new(example().document().clone());
+    s.run(
+        "road.add",
+        &serde_json::json!({
+            "name": "Lane",
+            "points": [[20, 40], [60, 40]],
+            "flatten": {"shoulder_m": 8, "wall": {"above_m": 0.5}}
+        }),
+    )
+    .unwrap();
+    s
+}
+
 /// Commands whose example needs a joint: as the body commands', and with the crate hinged to
 /// the world about Y at the middle of its bottom edge (`joint.add` replaces that joint,
 /// `joint.set` changes it, `joint.inspect` reads it).
@@ -526,6 +546,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         Session::new(world)
     } else if name == "sim.undo" {
         session_with_a_turn()
+    } else if name.starts_with(NEEDS_LANE) {
+        session_with_lane()
     } else if needs_timer {
         session_with_timer(scope == Scope::Play)
     } else if name.starts_with(NEEDS_INVENTORY) {

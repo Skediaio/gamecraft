@@ -229,6 +229,7 @@ const MODULES: &[&[Registration]] = &[
     crate::team_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
+    crate::road_junction_cmds::SPECS,
     crate::marking_cmds::SPECS,
     crate::water_cmds::SPECS,
     crate::attachment_cmds::SPECS,
@@ -686,6 +687,16 @@ impl Session {
         }
     }
 
+    /// The ground of the current world: its height field and, while roads flatten it, the
+    /// terrain's own field beside it ([`gamecraft_world::Ground`]); `None` without terrain.
+    /// What the queries over roads that flatten the ground read.
+    pub fn current_ground(&self) -> Option<Ground> {
+        match &self.live {
+            Some(sim) => sim.ground(),
+            None => self.heights.ground.clone(),
+        }
+    }
+
     /// How deep the ground is sank at the point `x`, `z` of the ground plane, in a rut the
     /// wheels of the run left in soft ground: 0 where none is. While the world plays the
     /// simulation's deformation layer, sprung back to the tick; else the document's
@@ -909,15 +920,6 @@ impl Session {
     /// the simulation so it does not build the terrain again. `None` without terrain.
     pub(crate) fn document_ground_shared(&self) -> Option<Ground> {
         self.heights.ground.clone()
-    }
-
-    /// The ground of [`Session::current_world`], `None` without terrain: the height field and
-    /// the terrain's own field, shared.
-    pub(crate) fn current_ground(&self) -> Option<Ground> {
-        match &self.live {
-            Some(sim) => sim.ground(),
-            None => self.heights.ground.clone(),
-        }
     }
 
     /// The height field of the document (not of a running world), `None` without terrain: the
