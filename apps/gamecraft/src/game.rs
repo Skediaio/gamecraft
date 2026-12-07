@@ -2294,10 +2294,10 @@ impl Game {
             });
         let aim = self.aim.amount();
         let focus = self.focus.amount();
-        // The weapon's lag behind a turn is the picture's own. The sway of the sight line is
-        // the simulation's (`gamecraft_sim::sway`): by stance, steadied by the held breath,
+        // The weapon's lag behind a turn is the picture's own. The wander of the sight line
+        // is the simulation's (`gamecraft_sim::sway`): by stance, steadied by the held breath,
         // greater after a run; the camera turns with it ([`Game::sight_offset_deg`]), so the
-        // picture shows where the rounds go and draws no sway of its own.
+        // picture shows where the rounds go and draws no wander of its own.
         self.lag_deg = steadied(
             self.sway.lag_deg(
                 self.controls.view_yaw_deg(),
@@ -2309,6 +2309,28 @@ impl Game {
             self.view_focus.0,
             self.view_focus.1,
         );
+        // The breath the character holds (`hold_breath`, the simulation's) steadies the
+        // weapon by the simulation's own share of the dispersion, and sways it worse once it
+        // is spent: the picture follows where the shots go (`docs/design/held-weapon.md`).
+        let breath = self.breath_share();
+        if breath != 1.0 {
+            self.lag_deg = [self.lag_deg[0] * breath, self.lag_deg[1] * breath];
+        }
+    }
+
+    /// The share of its dispersion the player's character shoots with from its breath
+    /// ([`gamecraft_sim::weapon::Breath::spread`]): 1 with nothing held and nothing to
+    /// recover, under 1 while the held breath steadies it, over 1 once it is spent.
+    fn breath_share(&self) -> f64 {
+        let share = self
+            .player()
+            .and_then(|id| self.session().live().and_then(|sim| sim.breath(id)))
+            .map_or(1.0, |b| b.spread());
+        if share.is_finite() {
+            share.clamp(0.0, 4.0)
+        } else {
+            1.0
+        }
     }
 
     /// Where the simulation's sight line of the player stands from its look at the time
