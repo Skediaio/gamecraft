@@ -490,7 +490,8 @@ fn the_examples_of_the_example_world_run() {
     for (c, p) in [
         (
             "ai.set",
-            json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5}),
+            json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5,
+                   "held_after_s": 0.5, "held_tries": 1}),
         ),
         ("ai.inspect", json!({"entity": "Scout"})),
         (

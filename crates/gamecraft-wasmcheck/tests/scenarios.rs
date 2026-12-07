@@ -84,9 +84,11 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "road-flatten",
             "navigation",
             "walk-the-mesh",
+            "held-back",
             "steer-the-mesh",
             "steer-offmesh",
             "loot-and-load",
+            "item-tumble",
             "physics-600-ticks",
             "physics-pile",
             "scatter-slope",
@@ -121,24 +123,58 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-skill",
             "treat-wounds",
             "ai-teams",
+            "ai-bound-depth",
             "ai-vegetation",
             "leaves-and-season",
             "revive-downed",
             "behaviour-graph",
             "prism-footprint",
+            "convex-hulls",
             "save-resume",
+            "barrel-velocity",
             "attachment-body",
         ]
     );
 }
 
+/// The barrel scenario (`barrel-velocity`) hashes tick 0, four `query.aim` answers with the
+/// hits of the shots fired as they say, a character's next shot and its shot, the two
+/// refusals, and the tick a second after them.
+#[test]
+fn the_barrel_scenario_hashes_the_answers_the_hits_and_the_refusals() {
+    let o = outcome("barrel-velocity");
+    let mut expected: Vec<String> = [
+        "query.aim Rifle",
+        "the Rifle's hit",
+        "query.aim Carbine",
+        "the Carbine's hit",
+        "query.aim Plain",
+        "the Plain's hit",
+        "query.aim Own",
+        "the Own's hit",
+        "Scout's next shot",
+        "Scout's shot",
+        "query.aim refused",
+        "sim.fire refused",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    expected.insert(0, "tick 0".to_owned());
+    let labels = labels(&o);
+    assert_eq!(labels.len(), expected.len() + 1, "{labels:?}");
+    for (label, want) in labels.iter().zip(&expected) {
+        assert_eq!(label, want);
+    }
+    let last = labels.last().unwrap();
+    assert!(last.starts_with("tick "), "{last}");
+}
+
 /// The attachment with a collider and a mass (`attachment-body`, 2026-12-07) hashes every
-/// second for 10 s and then what its rays, its bodies and its three actors say. Pinned the
-/// day the scenario was written, natively and as wasm; when the commands, the colliders or
-/// the physics change on purpose, re-pin them then, natively and in CI's `wasm-hash` job.
-/// The hashes of `attachment-body` natively, the day the scenario was written; `cargo xtask
-/// wasm-hash` found the same bits as wasm. When the commands, the colliders or the physics
-/// change on purpose, re-pin them then, natively and in CI's `wasm-hash` job.
+/// second for 10 s and then what its rays, its bodies and its three actors say. The hashes
+/// are those of the day the scenario was written, natively and as wasm; when the commands,
+/// the colliders or the physics change on purpose, re-pin them then, natively and in CI's
+/// `wasm-hash` job.
 const ATTACHMENT_BODY_HASHES: [&str; 15] = [
     "75a821a953221674",
     "12d63c1dbe4c4e94",
@@ -179,6 +215,40 @@ fn the_prism_scenario_hashes_each_second_the_stops_and_the_rays() {
     assert_eq!(labels(&outcome("prism-footprint")), expected);
 }
 
+/// The native checkpoints of `convex-hulls`, pinned on 2026-12-07: a wedge and a ramp met at
+/// the hulls of their meshes, two walkers stopped at a face of the wedge, a ball rolled off
+/// the ramp. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm.
+const CONVEX_HASHES: [&str; 11] = [
+    "13d3fb96162a12f0",
+    "2004e38fd5657e04",
+    "d86a152d6bad411a",
+    "a51b791f12f0528f",
+    "385203e4ba1124b7",
+    "d468235053a50df5",
+    "f148edf5a2fc5d4c",
+    "f27eb22da9b1a5b7",
+    "a7f3092eb9669a59",
+    "c654707b847bbe81",
+    "28db7e4946d84660",
+];
+
+/// The hulls (`convex-hulls`) hash every second for ten seconds, then where its two walkers
+/// stopped, the ball and the three rays, each checked against the faces by the scenario.
+#[test]
+fn the_convex_scenario_hashes_each_second_the_stops_the_ball_and_the_rays() {
+    let o = outcome("convex-hulls");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        ["where they stopped", "the ball", "the rays"],
+        "{labels:?}"
+    );
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, CONVEX_HASHES, "golden hash changed");
+}
+
 /// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance
 /// to its leader at tick 150, both teams' overwatch and told members at tick 840, and at the
 /// end when each came in contact, each team's first hit and who leads.
@@ -214,6 +284,20 @@ fn the_ai_teams_scenario_hashes_the_file_the_overwatch_and_the_telling() {
         "blue led by at the end".to_owned(),
     ]);
     assert_eq!(labels, expected);
+}
+
+/// A team bounds through three rows of cover (`ai-bound-depth`): the hash every 30 ticks for
+/// 50 s, then for each soldier the rows it was down behind and the tick it first was down
+/// behind the last one, and that no round of a friend hit home.
+#[test]
+fn the_ai_bound_depth_scenario_hashes_each_bound_and_the_last_row() {
+    let mut expected: Vec<String> = (0..=100).map(|i| format!("tick {}", i * 30)).collect();
+    for i in 0..4 {
+        expected.push(format!("red {i} down behind the rows"));
+        expected.push(format!("red {i} behind the last row at tick"));
+    }
+    expected.push("no round of a friend hit home".to_owned());
+    assert_eq!(labels(&outcome("ai-bound-depth")), expected);
 }
 
 /// Concealment and a patrol's alertness (`ai-vegetation`) hash every 30 ticks for 15 s; the
@@ -393,7 +477,9 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// (`docs/design/ballistics.md`, *The sway of the sight line*): in the hit-zones play the
 /// shooter's rounds are at other places in the air at ticks 180 and 240 (the events are the
 /// same thirteen), and in the zeroed-shot play every hit is at another place of its screen
-/// (the elevation and `query.aim` are the look's, as they were).
+/// (the elevation and `query.aim` are the look's, as they were). Re-pinned 2026-12-07: only
+/// the zeroed-shot `query.aim` moved, its answer saying `muzzle_velocity_mps` since the
+/// barrel (`decisions.md`, 2026-12-07); every state hash and every hit stands.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 3] = [
@@ -437,7 +523,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "elevation",
                 "69659aa12c4cd51b",
                 "query.aim",
-                "1ef38c7f27f990f7",
+                "2db393ebd35cc198",
                 "hit at 100 m",
                 "38eebf8c79a4fcc9",
                 "hit at 200 m",
@@ -973,8 +1059,10 @@ fn the_skyllop_playthrough_is_won() {
 }
 
 /// The state hashes after the two Burrow Keeper plays, as the CLI test of the example pins
-/// them (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world.
-const BURROW_KEEPER_END_HASH: &str = "b5b98cfdeabbf066";
+/// them (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world. The
+/// play moves when a worker held by one that stands says so and is got round it
+/// (`design/navigation.md`, *Held back by what the mesh does not know*; last 2026-12-06).
+const BURROW_KEEPER_END_HASH: &str = "a1436b7b88982d48";
 const BURROW_KEEPER_LOST_HASH: &str = "30b32beefffbc56d";
 
 #[test]
@@ -1063,13 +1151,13 @@ fn the_stackfall_playthrough_is_won() {
 fn the_mirror_garden_playthrough_is_won() {
     // Its end, the last of its 24 turns, is hashed: a world that steps on its input is not
     // played on by the clock. The hash is the one `apps/gamecraft-cli` pins for the same
-    // playthrough.
+    // playthrough (moved 2026-12-07 with the world's scripts, for the reason given there).
     let o = outcome("mirror-garden-playthrough");
     assert_eq!(o.hashes.len(), 1 + 1 + 1, "{:?}", labels(&o));
     assert_eq!(o.hashes[0].0, "tick 0");
     assert_eq!(
         o.hashes[1],
-        ("tick 24".to_string(), "24297bbe6fc14752".to_string())
+        ("tick 24".to_string(), "44e244fa8c26a72a".to_string())
     );
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective light");
@@ -1092,7 +1180,7 @@ fn the_mirror_garden_playthrough_of_24_levels_is_won() {
     );
     assert_eq!(
         o.hashes[o.hashes.len() - 2],
-        ("tick 215".to_string(), "2ddb2bc276fc788b".to_string())
+        ("tick 215".to_string(), "c6f1af019c6bff76".to_string())
     );
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective light");
@@ -1230,6 +1318,36 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
+/// The state hash when the scout is got round the crate and has arrived, and when the second
+/// one's order failed at the gate: the finding, the tries and the failure are the same on
+/// every target (the browser's half is `cargo xtask wasm-hash`).
+const HELD_BACK_ARRIVED: &str = "e5ada036144df9f5";
+const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
+
+#[test]
+fn the_held_back_scenario_is_got_round_the_crate_and_fails_at_the_gate() {
+    let o = outcome("held-back");
+    // 32 seconds of play, a hash at every second from tick 0, the two orders, the arrival
+    // and the failure.
+    assert_eq!(o.hashes.len(), 33 + 5, "{:?}", labels(&o)[..8].to_vec());
+    let labels = labels(&o);
+    for (index, label) in [
+        (0, "tick 0"),
+        (1, "scout ordered"),
+        (2, "tick 60"),
+        (5, "crate dropped"),
+        (19, "scout arrived"),
+        (20, "second ordered"),
+        (36, "tick 1920"),
+        (37, "second failed"),
+    ] {
+        assert_eq!(labels[index], label, "{labels:?}");
+    }
+    assert_eq!(o.hashes[19].1, HELD_BACK_ARRIVED, "the arrival changed");
+    assert_eq!(o.hashes[37].1, HELD_BACK_FAILED, "the failure changed");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
 #[test]
 fn the_penetration_burst_is_hashed_every_second_and_its_events_are_listed() {
     let o = outcome("penetration-burst");
@@ -1315,6 +1433,110 @@ fn the_hit_zones_are_hashed_every_second_and_their_events_are_listed() {
     assert!(labels[5].ends_with(" events"), "{labels:?}");
     assert_eq!(labels[6], "limbs");
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The golden hashes of `item-tumble` while three items fall, tumble and lie still: its
+/// checkpoint at tick 0 and every second to 21 s.
+const ITEM_TUMBLE_TICKS: [&str; 22] = [
+    "0a7be2a9b81da0bc",
+    "e9cecb8aeecbae04",
+    "9041781ae37e7c79",
+    "2bb761000726f0cd",
+    "3cbc969136b63531",
+    "47ee92fe94e38356",
+    "5c2356a15e264512",
+    "937bd9dbc79472b3",
+    "9dd27346ce4b3ae9",
+    "781c1a3b648af1a4",
+    "005fa1f46953f228",
+    "fad826f561c4f98c",
+    "d8564392ea00e2b0",
+    "0ac2565a0e22a23c",
+    "3f53e722b11523a6",
+    "abd749db607f85e8",
+    "ce7fe9b182837d44",
+    "dcbd0f151f089610",
+    "cd71207525461ec5",
+    "e99a9dcd4d012f79",
+    "afb15992adf6b4cd",
+    "b961dd5601ba2ea1",
+];
+/// The hash of its events, and of where each item lies still.
+const ITEM_TUMBLE_EVENTS: &str = "4e14a43d998d2227";
+const ITEM_TUMBLE_AT_REST: &str = "f23bf0e6b27c3b3b";
+
+/// The dropped, thrown and sliding items of `item-tumble` tell their story in order: a hash
+/// every second for 21 seconds, the events and where each lies still, then readings in
+/// thousandths an agent can check: the dropped magazine on the table (0.800 m), the thrown one
+/// 10.677 m over it, the crate off the ramp on the ground past its end, everything flat on a
+/// face and asleep, nothing loose and nothing gone wrong.
+#[test]
+fn the_item_tumble_scenario_hashes_as_pinned_and_every_item_lies_still() {
+    let o = outcome("item-tumble");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(22),
+        [
+            "events",
+            "loose items at the end",
+            "item_dropped events",
+            "item_thrown events",
+            "item_landed events",
+            "at rest",
+            "height of the dropped magazine at rest, thousandths of a metre",
+            "tilt of the dropped magazine at rest, thousandths of a degree",
+            "distance the thrown magazine flew, thousandths of a metre",
+            "tilt of the thrown magazine at rest, thousandths of a degree",
+            "height of the crate at rest, thousandths of a metre",
+            "crate past the ramp's north end at rest, thousandths of a metre",
+            "tilt of the crate at rest, thousandths of a degree",
+            "problems",
+        ],
+        "{labels:?}"
+    );
+    assert_eq!(labels, TICK_LABELS[..22], "{labels:?}");
+    let got: Vec<&str> = o.hashes[..22].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(
+        got, ITEM_TUMBLE_TICKS,
+        "golden hash changed: {:#?}",
+        o.hashes
+    );
+    assert_eq!(o.hashes[22].1, ITEM_TUMBLE_EVENTS, "golden hash changed");
+    assert_eq!(o.hashes[27].1, ITEM_TUMBLE_AT_REST, "golden hash changed");
+    let read = |i: usize| o.hashes[i].1.parse::<i64>().unwrap();
+    // Nothing is loose at the end: two drops, one throw, three landings.
+    assert_eq!(read(23), 0);
+    assert_eq!(read(24), 2);
+    assert_eq!(read(25), 1);
+    assert_eq!(read(26), 3);
+    // On the table (its top at 0.8 m), flat on a face.
+    let height = read(28);
+    assert!((785..=815).contains(&height), "{height}");
+    assert!(
+        read(29) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(29)
+    );
+    // Level at 10 m/s from the hand: 5 m of flight (10.677 m with the slide after it), flat
+    // on the ground.
+    let flew = read(30);
+    assert!((4_000..=20_000).contains(&flew), "{flew}");
+    assert!(
+        read(31) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(31)
+    );
+    // Off the ramp: on the ground, past its north end (0.25 m: it tumbled over the edge),
+    // flat. A cube on a side has its centre where its base was: 0.136 m.
+    let height = read(32);
+    assert!((-15..=150).contains(&height), "{height}");
+    assert!(read(33) >= 100, "{} past the end of the ramp", read(33));
+    assert!(
+        read(34) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(34)
+    );
+    assert_eq!(read(35), 0, "problems");
 }
 
 #[test]
@@ -2188,30 +2410,32 @@ fn the_save_resume_scenario_compares_each_tick() {
 /// ballistics.md`, *Recoil*, *The sway of the sight line*): a burst of fifteen rounds with a
 /// kick of 2 mrad a shot, the trigger let go, and the breath held and let go. They move only
 /// when the recoil, the wander, the breath, the commands or the maths they are made of change:
-/// re-pin them then, natively and in CI's `wasm-hash` job.
+/// re-pin them then, natively and in CI's `wasm-hash` job. Re-pinned 2026-12-07: every state
+/// hash stands; the hashes of the shooter's `sim.state` entry moved because it says
+/// `muzzle_velocity_mps` since the barrel (`decisions.md`, 2026-12-07).
 #[test]
 fn recoil_and_sway_hashes_as_pinned() {
     let o = outcome("recoil-and-sway");
     let pinned = [
         ("tick 16", "7d3808fc81a11331"),
-        ("kick and sway at tick 16", "59b7755ddd21a3b4"),
+        ("kick and sway at tick 16", "4fea161d69495a28"),
         ("tick 31", "42b47dce822b5e50"),
-        ("kick and sway at tick 31", "b0ad6c3ef005e5f1"),
+        ("kick and sway at tick 31", "ea8b9af239bc96fd"),
         ("tick 46", "89c92754748d3a21"),
-        ("kick and sway at tick 46", "31f5c7315040c1c8"),
+        ("kick and sway at tick 46", "6b6756003b53cbdc"),
         ("tick 61", "390b6c0235dd788f"),
-        ("kick and sway at tick 61", "9968cdf85c2a0f45"),
+        ("kick and sway at tick 61", "3c03a1b54b3e6399"),
         ("tick 76", "5d196db38e4016d8"),
-        ("kick and sway at tick 76", "ce34d9a0f006791c"),
+        ("kick and sway at tick 76", "73f1650b35022cf0"),
         ("tick 91", "ff617a5710bbc1c0"),
-        ("kick and sway at tick 91", "1584242bdd515f80"),
+        ("kick and sway at tick 91", "81a25c50ebed23f4"),
         ("shots", "370f926972297284"),
         ("kicks", "1bd08a2778430d52"),
         ("tick 106", "f04b62e6eaa50e9f"),
         ("breath held, tick 136", "0329e11dabc90560"),
-        ("held", "460d588166929767"),
+        ("held", "be3565cd5f29afbb"),
         ("breath let go, tick 196", "f041de492eadec3d"),
-        ("let go", "41886749f1cb9ffb"),
+        ("let go", "d4d9f7d124463b3f"),
     ];
     let got: Vec<(&str, &str)> = o
         .hashes

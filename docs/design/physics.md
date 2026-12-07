@@ -386,6 +386,28 @@ ticks (the test of `take_over` with bodies).
   2026-11-29: before, only a whole take-over made it, so the listed and the whole take-over
   of the next change left different fixed colliders, and the state hashes split.)
 - A `model` component with the `box` collider is its asset's bounding box; with `mesh` it is one
+  box per `*_collider` node or per mesh part, as today; with `convex` (2026-12-07) one convex
+  polyhedron per collision mesh, the hull the engine builds from the mesh's vertices
+  (`gamecraft-world`'s `hull.rs`, handed over as derived data by `World::set_model_hulls`), so
+  a body, a ray, a projectile and a swept shape meet its faces and not the box around them. The
+  library meets each hull as its `ConvexPolyhedron`: GJK and EPA against every other convex
+  shape (a character's capsule, a ball, a cuboid, another hull). A dynamic model whose collider
+  is `convex` and has exactly one hull is a body of that hull, in its own frame, with the mass
+  of the hull's volume: a triangle mesh has no volume to give a mass. A model whose collider is
+  `auto` takes the collider its file declares (`asset.extras.gamecraft.collider`,
+  `World::set_model_defaults`), else its box. A mesh with no hull (flat, a line) leaves the
+  model its bounding box, and `sim.state`'s `problems` say which entity and mesh.
+- What a hull costs is the count of its triangles (AGENTS.md rule 18). A ray meets one plane
+  per triangle, after its direction is normalised once: 6 for the box the model had, 8 for a
+  wedge, 76 for a ball of 40 corners, about 45 ns a plane (measured 2026-12-07: 290 ns a box,
+  325 ns a wedge, 3.6 µs the ball). A character's circle is pushed out of the outline of the
+  hull's corners on the ground plane, and what it stands on is found over the triangles above
+  it. The library's GJK and EPA scan the corners for a support point, which is why a hull is
+  capped at 256 corners and a dense mesh is decimated before it is hulled; thirty balls
+  falling onto a slab cost the same a tick as a box (0.06 ms). The oracle across targets is
+  `convex-hulls` of `gamecraft-wasmcheck`: two walkers stopped a radius from a face of a
+  wedge, a ball rolled off a ramp, three rays, hashed every second for ten seconds, its
+  native checkpoints pinned.
   box per `*_collider` node or per mesh part, as today. M4 adds `trimesh`: the host hands over
   the triangles of the `*_collider` nodes as derived data (`World::set_model_meshes`), as it
   hands over boxes now, and a fixed model collides as its geometry. A dynamic model takes the
@@ -393,8 +415,12 @@ ticks (the test of `take_over` with bodies).
 - **The colliders of a model's attachments are the model's (2026-12-06).** An attachment may
   declare a box and a mass (`design/attachments.md`, *A mount's collider and mass*). A fixed
   model is one fixed cuboid per box, its own first and then one per attachment that declares
-  one, each where its socket puts it. A dynamic model is one rigid body with one collider per
-  box: the library sums the mass properties of a body's colliders, so the body's mass and
+  one, each where its socket puts it, whatever the model's own collider is: beside the hulls
+  of a `convex` model the mounted boxes are colliders of the same fixed body, after the hulls
+  (a mount's collider is a box; a hull is never made for it), and a mount's box is added to
+  the box of a `mesh` or `auto` model's parts. A dynamic model is one rigid body with one collider per
+  box, its own shape's (a cuboid's, a ball's, a cylinder's or the hull's of a `convex` model
+  with one hull) first: the library sums the mass properties of a body's colliders, so the body's mass and
   centre of mass are the root's with every mount's `mass_kg` where its box lies, with no
   second bookkeeping of our own; `Physics::mass_properties` hands them to `sim.state`. A mount
   without a mass gives its collider none (it collides, it weighs nothing). The body is rebuilt
@@ -1067,6 +1093,14 @@ same pure function the simulation uses, `gamecraft_sim::throw::arc`, integrated 
 physics' own step (four substeps of semi-implicit Euler a tick, gravity as the world's), sampled
 every 0.3 m up to 128 points and 5 s, ended where the body's centre comes to the ground. It
 lands within 2 cm of the closed form and of where a thrown body lands in the simulation.
+
+**A loose item** (2026-12-07) is an item a character dropped or threw: a rigid body of its
+mass from the same hand point until it sleeps, then a plain item on the ground again
+(`design/inventory.md`, *A dropped item falls*). A character passes one that weighs less than
+`physics.loose_items.pass_over_kg`: its body is kept from the characters' capsules while it is
+loose, so the walk steps over it instead of meeting it. The passed-over loose items leave the
+solids once around each pass over the characters in a tick and come back after it, never once a
+character: 200 characters that each dropped one cost 3.9 ms a tick while they fall.
 
 ### Performance and limits (2026-12-06)
 

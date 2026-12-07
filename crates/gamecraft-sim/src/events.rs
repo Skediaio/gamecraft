@@ -1,4 +1,5 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
+//! a character held back on its way over the navigation mesh,
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
@@ -544,6 +545,20 @@ pub enum EventKind {
         /// How far the obstacle's top is above the feet where the move started, metres.
         height_m: f64,
     },
+    /// The character `who`, walking the navigation mesh, is held back by something the mesh
+    /// does not know (`crate::held_back`): it made less than a quarter of the progress it set
+    /// out to make for the seconds of its behaviour's `held` block. `target` is what holds it
+    /// when the collision or the avoidance named it (a character, a solid, a body), `None`
+    /// when nothing did; `at` is where it stood. Raised once per hold.
+    #[serde(rename = "nav.held")]
+    NavHeld {
+        /// The character (`$who`).
+        who: EntityId,
+        /// What holds it (`$target`), when it is known.
+        target: Option<EntityId>,
+        /// Where it stood, world metres.
+        at: [f64; 3],
+    },
     /// The character `who` took the rigid body `target` in its hands
     /// (`crate::throw` docs): by a press of `interact` or by `body.pick_up`. The body meets
     /// nothing until it leaves them.
@@ -676,14 +691,50 @@ pub enum EventKind {
         /// Where it is now.
         to: ItemPlace,
     },
-    /// The character `who` dropped `item` onto the ground at `position`.
+    /// The character `who` let `item` go above the ground at `position` (where it was aimed
+    /// to come down, world metres): it left its hand at `from` with `velocity`, world metres
+    /// per second, and falls as a rigid body from there (`docs/design/inventory.md`, *A
+    /// dropped item falls*).
     ItemDropped {
         /// The character (`$who`).
         who: EntityId,
         /// The item (`$target`).
         item: EntityId,
+        /// Where it was aimed to come down on the ground, world metres.
+        position: [f64; 3],
+        /// Where it left the hand: the item's position then, world metres.
+        from: [f64; 3],
+        /// How it left the hand, world metres per second: the character's own motion included.
+        velocity: [f64; 3],
+    },
+    /// The character `who` threw `item` out of its hand at `speed_mps`: it left at `from`
+    /// with `velocity`, world metres per second, the character's own motion included
+    /// (`inventory.throw`).
+    ItemThrown {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The item (`$target`).
+        item: EntityId,
+        /// Where it left the hand: the item's position then, world metres.
+        from: [f64; 3],
+        /// How it left the hand, world metres per second.
+        velocity: [f64; 3],
+        /// How fast that is, metres per second.
+        speed_mps: f64,
+    },
+    /// The item `item` a character `who` let go of came to rest at `position` (the item's
+    /// position, world metres), having gone at its fastest `speed_mps` on the way down: an
+    /// item lying in the world again. `who` is absent when that character is gone.
+    ItemLanded {
+        /// The character that let go of it (`$who`); absent when it is gone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityId>,
+        /// The item (`$target`).
+        item: EntityId,
         /// Where it lies, world metres.
         position: [f64; 3],
+        /// How fast it went at its fastest while it moved, metres per second.
+        speed_mps: f64,
     },
     /// A transfer the character `who` had under way did not land: `item` stays where it was.
     InventoryFailed {
@@ -837,11 +888,14 @@ impl EventKind {
             EventKind::ItemMoved { .. } => "item_moved",
             EventKind::ItemPicked { .. } => "item_picked",
             EventKind::ItemDropped { .. } => "item_dropped",
+            EventKind::ItemThrown { .. } => "item_thrown",
+            EventKind::ItemLanded { .. } => "item_landed",
             EventKind::InventoryFailed { .. } => "inventory_failed",
             EventKind::Died { .. } => "died",
             EventKind::Revived { .. } => "revived",
             EventKind::Entered { .. } => "entered",
             EventKind::Exited { .. } => "exited",
+            EventKind::NavHeld { .. } => "nav.held",
         }
     }
 
@@ -872,17 +926,20 @@ impl EventKind {
             | EventKind::ItemMoved { who, .. }
             | EventKind::ItemPicked { who, .. }
             | EventKind::ItemDropped { who, .. }
+            | EventKind::ItemThrown { who, .. }
             | EventKind::InventoryFailed { who, .. }
             | EventKind::Died { who, .. }
             | EventKind::Revived { who, .. }
             | EventKind::Entered { who, .. }
             | EventKind::Exited { who, .. }
-            | EventKind::ClipEnded { who, .. } => Some(*who),
+            | EventKind::ClipEnded { who, .. }
+            | EventKind::NavHeld { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. }
             | EventKind::DoorOpened { who, .. }
             | EventKind::DoorClosed { who, .. }
-            | EventKind::DoorLockedRefused { who, .. } => *who,
+            | EventKind::DoorLockedRefused { who, .. }
+            | EventKind::ItemLanded { who, .. } => *who,
             EventKind::DoorUnlocked { who, .. } => *who,
             EventKind::TaskStarted { who, .. } | EventKind::TaskDone { who, .. } => Some(*who),
             EventKind::Hit { shooter, .. }
@@ -932,11 +989,14 @@ impl EventKind {
             EventKind::ItemMoved { item, .. }
             | EventKind::ItemPicked { item, .. }
             | EventKind::ItemDropped { item, .. }
+            | EventKind::ItemThrown { item, .. }
+            | EventKind::ItemLanded { item, .. }
             | EventKind::InventoryFailed { item, .. } => Some(*item),
             EventKind::Died { target, .. }
             | EventKind::Revived { target, .. }
             | EventKind::Entered { target, .. }
             | EventKind::Exited { target, .. } => Some(*target),
+            EventKind::NavHeld { target, .. } => *target,
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }

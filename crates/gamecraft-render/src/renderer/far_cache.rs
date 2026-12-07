@@ -11,11 +11,12 @@
 //!
 //! The key of a level is a hash of what it is merged from ([`key_of`]): every source as it is
 //! placed for the merge (a shape's matrix, kind and colour; a model's matrix, asset, the
-//! nodes its mounts hide and its `emissive` override where it glows) and a hash of every asset
-//! file handed over so far. A moved box, another colour, another model file (a reimport),
-//! another set of hidden nodes or another override is another key: the file is ignored and the
-//! level merged again. The take-over distance plays no part: it says when the meshes draw,
-//! not what they are.
+//! nodes its mounts hide and its `emissive` override where it glows; a plant's matrix, species,
+//! seed, growth and the version of the plant generator, `plants::GENERATOR_VERSION`) and a
+//! hash of every asset file handed over so far. A moved box, another colour, another model
+//! file (a reimport), another set of hidden nodes, another override, another seed or another
+//! generator is another key: the file is ignored and the level merged again. The take-over
+//! distance plays no part: it says when the meshes draw, not what they are.
 //!
 //! The file (`docs/decisions.md`, *The far levels of a project are cooked to its cache*) is
 //! little-endian: the 8 bytes `GCFARLVL`, the format version (u32), the kind (u8: 0 a cell, 1
@@ -23,10 +24,12 @@
 //! part: what draws it (u8: 0 a colour, then its bits as three u32; 1 a model's material, then
 //! the asset's byte length (u32) and name, and the material's place among the model's (u32);
 //! 2 that material as an `emissive` override glows it, as 1 then the override's bits, its
-//! colour as three u32 and its strength as a u64), its vertices and indices (u32), and its
-//! positions, normals, texture coordinates and indices, as f32 and u32. The format stays 1: a
-//! file without a part of kind 2 reads as before, and an engine that knows no kind 2 takes
-//! such a file for damaged and merges the level again.
+//! colour as three u32 and its strength as a u64; 3 a plant's part, then the species' byte
+//! length (u32) and name, the kind of part (u8: 0 bark, 1 foliage, 2 flowers, 3 twigs) and the
+//! bits of its foliage tint as three u32), its vertices and indices (u32), and its positions,
+//! normals, texture coordinates and indices, as f32 and u32. The format stays 1: a file
+//! without a part of kind 2 or 3 reads as before, and an engine that knows no such kind takes
+//! the file for damaged and merges the level again.
 //!
 //! A file is used only when its head names the level asked for with the key computed now, its
 //! lengths fit its bytes, its numbers are finite and every index points at a vertex. A file
@@ -37,10 +40,11 @@
 //! merged, as before.
 
 use super::{
-    CellMeshes, FailedModel, FarMount, IdMap, ModelPart, Placed, ResidentModel, asset_material,
-    cell_meshes, merge, placed,
+    CellMeshes, FailedModel, FarMount, IdMap, ModelPart, Placed, PlantPart, ResidentModel,
+    asset_material, cell_meshes, merge, placed,
 };
 use crate::hlod::{Cell, MAX_CELL_VERTICES, Merged};
+use crate::plants::{self, Coarsest};
 use gamecraft_math::StateHasher;
 use gamecraft_world::{EntityId, World};
 use std::collections::BTreeMap;
@@ -121,16 +125,21 @@ pub(crate) fn file_name(cell: Cell, block: bool) -> String {
     }
 }
 
-/// One mesh of a cooked far level: the triangles of a colour, or of a model's material (the
+/// One mesh of a cooked far level: the triangles of a colour, of a model's material (the
 /// asset, the material's place among that model's materials, one per prim of its file, and
-/// the `emissive` override it glows with, when the entities it merged glowed).
-#[derive(Debug, PartialEq)]
-pub(crate) enum Part {
+/// the `emissive` override it glows with, when the entities it merged glowed), or of a plant's
+/// part (what names its material: the species, the kind and the foliage tint).
+#[derive(Clone, Debug, PartialEq)]
+enum Part {
     Colour([u32; 3], Merged),
     Model {
         asset: String,
         slot: usize,
         glow: Option<([u32; 3], u64)>,
+        mesh: Merged,
+    },
+    Plant {
+        what: PlantPart,
         mesh: Merged,
     },
 }
@@ -171,6 +180,20 @@ fn key_of(sources: &[Placed], assets: u64) -> u64 {
                     h.write_u64(*strength);
                 }
                 (at, 0, 1)
+            }
+            // A plant is its recipe and the generator's version: another seed, another
+            // growth, another species or another generator is another level.
+            Placed::Plant {
+                at,
+                species,
+                seed,
+                growth,
+            } => {
+                h.write_str(species);
+                h.write_u64(*seed);
+                h.write_u64(*growth);
+                h.write_u64(plants::GENERATOR_VERSION);
+                (at, 4, 3)
             }
             // A prism is its own mesh: the key writes it, so another outline is another level.
             Placed::Prism {
@@ -234,25 +257,33 @@ fn parts_of(meshes: &CellMeshes) -> Option<Vec<Part>> {
             mesh: mesh.clone(),
         });
     }
+    for (what, mesh) in &meshes.plants {
+        if mesh.indices.is_empty() {
+            continue;
+        }
+        parts.push(Part::Plant {
+            what: what.clone(),
+            mesh: mesh.clone(),
+        });
+    }
     Some(parts)
 }
 
-/// The merged meshes of the parts of a file, with the materials of the resident models;
-/// `None` when one of them is not there any more (the file is of another run's models).
+/// The merged meshes of the parts of a file, with the materials of the resident models, and
+/// the plants counted as [`CellMeshes::count_plants`] does over `sources`; `None` when a
+/// model's asset is not there any more (the file is of another run's models).
 fn meshes_of(
     parts: Vec<Part>,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    sources: &[Placed],
 ) -> Option<CellMeshes> {
-    let mut out = CellMeshes {
-        colours: BTreeMap::new(),
-        models: Vec::new(),
-        over: false,
-    };
+    let mut out = CellMeshes::empty();
     for part in parts {
         match part {
             Part::Colour(color, merged) => {
                 out.colours.insert(color, merged);
             }
+            Part::Plant { what, mesh } => out.plants.push((what, mesh)),
             Part::Model {
                 asset,
                 slot,
@@ -265,6 +296,7 @@ fn meshes_of(
             }
         }
     }
+    out.count_plants(sources);
     Some(out)
 }
 
@@ -324,6 +356,7 @@ fn encode(cell: Cell, block: bool, key: u64, parts: &[Part]) -> Vec<u8> {
                 + mesh_bytes(match p {
                     Part::Colour(_, m) => m,
                     Part::Model { mesh: m, .. } => m,
+                    Part::Plant { mesh: m, .. } => m,
                 })
                 + match p {
                     Part::Model {
@@ -332,6 +365,7 @@ fn encode(cell: Cell, block: bool, key: u64, parts: &[Part]) -> Vec<u8> {
                         ..
                     } => asset.len() + 20,
                     Part::Model { asset, .. } => asset.len(),
+                    Part::Plant { what, .. } => what.species.len() + 17,
                     Part::Colour(..) => 0,
                 }
         });
@@ -369,6 +403,16 @@ fn encode(cell: Cell, block: bool, key: u64, parts: &[Part]) -> Vec<u8> {
                         w.u32(*c);
                     }
                     w.u64(*strength);
+                }
+                mesh
+            }
+            Part::Plant { what, mesh } => {
+                w.u8(3);
+                w.u32(what.species.len() as u32);
+                w.bytes.extend_from_slice(what.species.as_bytes());
+                w.u8(what.kind.number());
+                for c in what.tint {
+                    w.u32(c);
                 }
                 mesh
             }
@@ -546,9 +590,39 @@ fn decode(bytes: &[u8], cell: Cell, block: bool, key: u64) -> Result<Vec<Part>, 
                     mesh: merged(&mut r)?,
                 }
             }
+            3 => {
+                let len = r.u32().ok_or_else(|| damaged(CUT_SHORT))? as usize;
+                if len > MAX_NAME_BYTES {
+                    return Err(damaged(CUT_SHORT));
+                }
+                let name = r.take(len).ok_or_else(|| damaged(CUT_SHORT))?;
+                let species = std::str::from_utf8(name)
+                    .map_err(|_| damaged("it names a species that is not UTF-8 text"))?
+                    .to_string();
+                let number = r.u8().ok_or_else(|| damaged(CUT_SHORT))?;
+                let Some(kind) = crate::plants::PartKind::of(number) else {
+                    return Err(damaged(
+                        "it names a plant part that is neither bark, foliage, \
+                                        flowers nor twigs",
+                    ));
+                };
+                let tint = [
+                    r.u32().ok_or_else(|| damaged(CUT_SHORT))?,
+                    r.u32().ok_or_else(|| damaged(CUT_SHORT))?,
+                    r.u32().ok_or_else(|| damaged(CUT_SHORT))?,
+                ];
+                Part::Plant {
+                    what: PlantPart {
+                        species,
+                        kind,
+                        tint,
+                    },
+                    mesh: merged(&mut r)?,
+                }
+            }
             _ => {
                 return Err(damaged(
-                    "it names a part that is neither a colour's nor a model's",
+                    "it names a part that is neither a colour's, a model's nor a plant's",
                 ));
             }
         };
@@ -684,7 +758,7 @@ impl FarCache {
 
     /// A cell's merged meshes for a build: from its file when the host keeps the far levels
     /// and the file matches the cell now, merged otherwise. Without a folder it is
-    /// [`cell_meshes`], as before.
+    /// [`cell_meshes`], as before. The plants' farthest levels come from `coarsest`.
     pub(super) fn cell(
         &mut self,
         cell: Cell,
@@ -692,12 +766,13 @@ impl FarCache {
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
         mounts: &IdMap<Vec<FarMount>>,
+        coarsest: &mut Coarsest,
     ) -> CellMeshes {
         if self.files.is_none() {
-            return cell_meshes(members, world, resident, mounts);
+            return cell_meshes(members, world, resident, mounts, coarsest);
         }
-        let (sources, _) = placed(members, world, resident, mounts);
-        self.meshes(cell, false, &sources, resident)
+        let (sources, _) = placed(members, world, resident, mounts, coarsest);
+        self.meshes(cell, false, &sources, resident, coarsest)
     }
 
     /// The merged meshes of the far level `cell` (a block, or a cell) from its sources
@@ -711,9 +786,10 @@ impl FarCache {
         block: bool,
         sources: &[Placed],
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+        coarsest: &mut Coarsest,
     ) -> CellMeshes {
         if self.files.is_none() {
-            return merge(sources, resident);
+            return merge(sources, resident, coarsest);
         }
         let key = key_of(sources, self.assets_hash());
         let name = file_name(cell, block);
@@ -745,13 +821,13 @@ impl FarCache {
             }
         }
         if let Some(parts) = from_file
-            && let Some(meshes) = meshes_of(parts, resident)
+            && let Some(meshes) = meshes_of(parts, resident, sources)
         {
             self.stats.loaded += 1;
             self.notes.remove(&name);
             return meshes;
         }
-        let meshes = merge(sources, resident);
+        let meshes = merge(sources, resident, coarsest);
         self.stats.merged += 1;
         if !meshes.over
             && self.files.as_ref().is_some_and(|files| files.writable())
@@ -830,12 +906,19 @@ mod tests {
 
     fn placed_of(w: &World) -> Vec<Placed> {
         let members: Vec<EntityId> = w.entities().map(|e| e.id).collect();
-        placed(&members, w, &BTreeMap::new(), &IdMap::default()).0
+        placed(
+            &members,
+            w,
+            &BTreeMap::new(),
+            &IdMap::default(),
+            &mut Coarsest::default(),
+        )
+        .0
     }
 
     fn parts(placed: &[Placed]) -> Vec<Part> {
         let resident = BTreeMap::new();
-        let meshes = merge(placed, &resident);
+        let meshes = merge(placed, &resident, &mut Coarsest::default());
         assert!(!meshes.over);
         parts_of(&meshes).unwrap()
     }
@@ -849,6 +932,7 @@ mod tests {
                 color: [1, 2, 3],
             }],
             &BTreeMap::new(),
+            &mut Coarsest::default(),
         )
         .colours
         .remove(&[1, 2, 3])
@@ -1038,7 +1122,9 @@ mod tests {
         bytes[HEAD_BYTES] = 7;
         assert_eq!(
             why(&bytes),
-            Unused::Damaged("it names a part that is neither a colour's nor a model's".into())
+            Unused::Damaged(
+                "it names a part that is neither a colour's, a model's nor a plant's".into()
+            )
         );
         let mut bytes = encode(cell, false, 42, &[model_part()]);
         bytes[HEAD_BYTES + 1] = 0xff;
@@ -1061,6 +1147,155 @@ mod tests {
         assert_eq!(
             why(&bytes),
             Unused::Damaged("it names an asset that is not UTF-8 text".into())
+        );
+    }
+
+    /// A plant's part: an oak's leaves, as a merge names them.
+    fn plant_part() -> Part {
+        Part::Plant {
+            what: PlantPart {
+                species: "quercus-robur".into(),
+                kind: crate::plants::PartKind::Foliage,
+                tint: [1.0f32.to_bits(); 3],
+            },
+            mesh: model_mesh(),
+        }
+    }
+
+    #[test]
+    fn a_plant_part_reads_back_and_names_its_species_kind_and_tint() {
+        let cell = Cell::of(0.0, 0.0);
+        let part = plant_part();
+        let bytes = encode(cell, false, 42, std::slice::from_ref(&part));
+        assert_eq!(bytes[HEAD_BYTES], 3, "kind 3");
+        assert_eq!(
+            decode(&bytes, cell, false, 42).unwrap(),
+            vec![part],
+            "it reads back with its species, kind and tint"
+        );
+        // The part of a plant in another tint, or another kind, is another part.
+        let other = |kind: crate::plants::PartKind, tint: [f32; 3]| PlantPart {
+            species: "quercus-robur".into(),
+            kind,
+            tint: tint.map(f32::to_bits),
+        };
+        assert_ne!(
+            other(crate::plants::PartKind::Foliage, [1.0; 3]),
+            other(crate::plants::PartKind::Foliage, [0.9, 1.0, 1.0])
+        );
+        assert_ne!(
+            other(crate::plants::PartKind::Foliage, [1.0; 3]),
+            other(crate::plants::PartKind::Bark, [1.0; 3])
+        );
+        // A kind number the engine does not know, and a name that is no text.
+        let mut bytes = encode(cell, false, 42, &[plant_part()]);
+        bytes[HEAD_BYTES + 1 + 4 + "quercus-robur".len()] = 4;
+        assert!(matches!(
+            decode(&bytes, cell, false, 42).unwrap_err(),
+            Unused::Damaged(w) if w.contains("neither bark, foliage, flowers nor twigs")
+        ));
+        let mut bytes = encode(cell, false, 42, &[plant_part()]);
+        bytes[HEAD_BYTES + 1] = 0xff;
+        assert_eq!(
+            decode(&bytes, cell, false, 42).unwrap_err(),
+            Unused::Damaged("it names a species that is not UTF-8 text".into())
+        );
+        // Cut short anywhere: refused, never a panic.
+        let whole = encode(cell, true, 42, &[plant_part()]);
+        for cut in 0..whole.len() {
+            assert!(
+                decode(&whole[..cut], cell, true, 42).is_err(),
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_key_follows_a_plant_recipe_and_a_merge_puts_its_farthest_level_in_its_parts() {
+        let at = Mat4::IDENTITY;
+        let plant = |species: &str, seed: u64, growth: f64| {
+            key_of(
+                &[Placed::Plant {
+                    at,
+                    species: species.into(),
+                    seed,
+                    growth: growth.to_bits(),
+                }],
+                1,
+            )
+        };
+        assert_eq!(
+            plant("quercus-robur", 3, 1.0),
+            plant("quercus-robur", 3, 1.0)
+        );
+        assert_ne!(
+            plant("quercus-robur", 3, 1.0),
+            plant("quercus-robur", 4, 1.0),
+            "seed"
+        );
+        assert_ne!(
+            plant("quercus-robur", 3, 1.0),
+            plant("quercus-robur", 3, 0.5),
+            "growth"
+        );
+        assert_ne!(
+            plant("quercus-robur", 3, 1.0),
+            plant("betula-pendula", 3, 1.0),
+            "species"
+        );
+        assert_ne!(
+            plant("quercus-robur", 3, 1.0),
+            key_of(
+                &[Placed::Model {
+                    at,
+                    asset: "quercus-robur".into(),
+                    hidden: Vec::new(),
+                    emissive: None,
+                }],
+                1
+            ),
+            "a plant is no model"
+        );
+        // A merge: the oak at its farthest level, its bark and its leaves in two parts (no
+        // wind in a merged mesh), counted as one plant; an unknown species merges nothing.
+        let sources = vec![
+            Placed::Plant {
+                at,
+                species: "quercus-robur".into(),
+                seed: 3,
+                growth: 1.0f64.to_bits(),
+            },
+            Placed::Plant {
+                at,
+                species: "quercus-robr".into(),
+                seed: 3,
+                growth: 1.0f64.to_bits(),
+            },
+        ];
+        let meshes = merge(&sources, &BTreeMap::new(), &mut Coarsest::default());
+        assert!(!meshes.over);
+        assert_eq!(meshes.plant_count, 1, "the known species alone");
+        assert_eq!(
+            meshes.plants.len(),
+            2,
+            "bark and foliage: {:?}",
+            meshes
+                .plants
+                .iter()
+                .map(|(p, _)| p.kind)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            meshes
+                .plants
+                .iter()
+                .all(|(p, _)| p.species == "quercus-robur")
+        );
+        let triangles: u64 = meshes.plants.iter().map(|(_, m)| m.triangles()).sum();
+        assert_eq!(meshes.plant_triangles, triangles);
+        assert!(
+            triangles > 1000,
+            "the farthest level of an oak: {triangles}"
         );
     }
 
@@ -1240,16 +1475,16 @@ mod tests {
         let placed = placed_of(&w);
         let sources = placed.as_slice();
         let resident = BTreeMap::new();
-        let merged = merge(sources, &resident);
+        let merged = merge(sources, &resident, &mut Coarsest::default());
         // No folder: merged, and nothing is counted.
         let mut plain = FarCache::new();
-        let _ = plain.meshes(CELL, true, sources, &resident);
+        let _ = plain.meshes(CELL, true, sources, &resident, &mut Coarsest::default());
         assert_eq!(plain.stats, FarCacheStats::default());
 
         // Cold: merged and kept. Warm: loaded, nothing merged or kept, the same meshes.
         let folder = Memory::writable();
         let mut cold = cache_with(Box::new(folder.clone()));
-        let first = cold.meshes(CELL, false, sources, &resident);
+        let first = cold.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert!(same(&first, &merged));
         assert_eq!(
             cold.stats,
@@ -1263,7 +1498,7 @@ mod tests {
         assert_eq!(folder.0.borrow().len(), 1);
         assert!(folder.0.borrow().contains_key("cell_0_0.bin"));
         let mut warm = cache_with(Box::new(folder.clone()));
-        let second = warm.meshes(CELL, false, sources, &resident);
+        let second = warm.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert!(same(&second, &first), "loaded as it was merged");
         assert_eq!(
             warm.stats,
@@ -1281,7 +1516,7 @@ mod tests {
         moved.entity_mut(first_id).unwrap().position[1] = 5.0;
         let other = placed_of(&moved);
         let mut edited = cache_with(Box::new(folder.clone()));
-        let _ = edited.meshes(CELL, false, &other, &resident);
+        let _ = edited.meshes(CELL, false, &other, &resident, &mut Coarsest::default());
         assert_eq!(
             (
                 edited.stats.loaded,
@@ -1294,7 +1529,7 @@ mod tests {
         assert!(edited.notes().is_empty(), "{:?}", edited.notes());
         // Back to the first content: the file that replaced it is stale too.
         let mut back = cache_with(Box::new(folder.clone()));
-        let _ = back.meshes(CELL, false, sources, &resident);
+        let _ = back.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert_eq!((back.stats.loaded, back.stats.merged), (0, 1));
 
         // A damaged file: said of, merged again and kept again, the same meshes.
@@ -1303,7 +1538,7 @@ mod tests {
             .borrow_mut()
             .insert("cell_0_0.bin".into(), b"GCFARLVL and nothing else".to_vec());
         let mut repair = cache_with(Box::new(folder.clone()));
-        let repaired = repair.meshes(CELL, false, sources, &resident);
+        let repaired = repair.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert!(same(&repaired, &first));
         assert_eq!(
             repair.stats,
@@ -1323,7 +1558,7 @@ mod tests {
         );
         // The file that was kept again loads, and the warning goes.
         let mut after = cache_with(Box::new(folder.clone()));
-        let _ = after.meshes(CELL, false, sources, &resident);
+        let _ = after.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert_eq!((after.stats.loaded, after.stats.merged), (1, 0));
         assert!(after.notes().is_empty());
 
@@ -1335,7 +1570,7 @@ mod tests {
             .borrow_mut()
             .insert("cell_0_0.bin".into(), whole[..whole.len() / 2].to_vec());
         let mut cut = cache_with(Box::new(folder.clone()));
-        let _ = cut.meshes(CELL, false, sources, &resident);
+        let _ = cut.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert_eq!(
             (cut.stats.merged, cut.stats.written, cut.stats.damaged),
             (1, 1, 1)
@@ -1350,7 +1585,7 @@ mod tests {
             .borrow_mut()
             .insert("cell_0_0.bin".into(), miscounted);
         let mut miscounted = cache_with(Box::new(folder.clone()));
-        let _ = miscounted.meshes(CELL, false, sources, &resident);
+        let _ = miscounted.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert_eq!(
             (
                 miscounted.stats.merged,
@@ -1365,7 +1600,7 @@ mod tests {
 
         // A block is another file, merged from its sources the same way.
         let mut blocks = cache_with(Box::new(folder.clone()));
-        let _ = blocks.meshes(CELL, true, sources, &resident);
+        let _ = blocks.meshes(CELL, true, sources, &resident, &mut Coarsest::default());
         assert_eq!(
             (
                 blocks.stats.loaded,
@@ -1379,7 +1614,7 @@ mod tests {
         // A folder that may not be written is only read: merged, nothing kept.
         let mut read_only = cache_with(Box::new(Memory::default()));
         read_only.files = Some(Box::new(Memory(Rc::clone(&folder.0), false)));
-        let _ = read_only.meshes(CELL, false, sources, &resident);
+        let _ = read_only.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert_eq!(
             (
                 read_only.stats.loaded,
@@ -1389,7 +1624,7 @@ mod tests {
             (1, 0, 0)
         );
         folder.0.borrow_mut().clear();
-        let _ = read_only.meshes(CELL, false, sources, &resident);
+        let _ = read_only.meshes(CELL, false, sources, &resident, &mut Coarsest::default());
         assert_eq!(
             (
                 read_only.stats.loaded,

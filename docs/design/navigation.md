@@ -526,6 +526,77 @@ the events and a patrol through a locked and an unlocked gate, and `door-close` 
 closes by itself (held by a character in its sweep until it left), a patrol that closes a door
 behind itself and a key holder through a locked gate, natively and in the browser.
 
+## Held back by what the mesh does not know
+
+Built 2026-12-06 (M7; `docs/decisions.md` of that day). The mesh is built from the world's
+solids, once per tile. A character, a vehicle, a shape a body carried somewhere and a shape an
+edit added before its tile is rebuilt are not where the mesh thinks the way is free: a
+character that walks the mesh stands against one of them, and until now did so without a
+word. From here the simulation says so, and the engine gets it round it.
+
+**Detected by the simulation** (`gamecraft_sim::held_back`), every tick, for a character that
+walks the mesh and is given its course by avoidance (`path: "nav"`): it set out to move (faster
+than 0.05 m/s) and made less than a quarter of the progress it set out to make, along that
+course. A tick without progress is counted; after `after_s` of its behaviour's `held` block
+the character is **held**: a `nav.held` event is raised (`{"event": "nav.held", "who", "target",
+"at", "tick"}`, `target` the entity held by or `null` when nothing is named), and `sim.state`,
+`entity.get` and `gm.overview` say it under `nav.held`: `since_s`, `by` (`{"id", "name"}`, or
+`"unknown"`), `at`, `tries` and `blocker_on_its_way`. The field is left out while the character
+is not held, so every other report reads as it did. The hold is over after as many ticks of
+good progress as it took to begin; while the character's order is blocked it stays, so that
+`gm.overview` keeps saying what an order failed on.
+
+**Waiting is no progress.** A character that waits for another with the right of way (*Local
+avoidance*) makes no headway towards where it goes, whatever its course: the tick counts, by
+the one it waits for. Whether that one is on its way is said with the hold
+(`blocker_on_its_way`): a queue files through a doorway and the engine plans nothing against
+the one in front; a character faced with one that stands (a guard at its post, a player's
+character) is got round. A character that does not wait is held by the character with the right
+of way whose disc touches its own, else by the first solid its step was pushed out of, else by
+nothing.
+
+**The rule is data**: a `held` block on a behaviour, taken by `ai.set` as `held_after_s` (0.1
+to 60 s, 1 by default) and `held_tries` (a whole number, 0 to 10, 2 by default), written only
+when it is not the default. A behaviour without one gets the engine's numbers. `tries: 0` only
+says so: a script or the game master decides, on the `nav.held` trigger.
+
+**Got round by the engine** (`gamecraft-engine/src/held.rs`), between the ticks, after the ways
+towards what moves and after every World command on the running world:
+
+1. Nothing while the blocker is a character still on its way.
+2. The first try is a **sidestep**: a detour over the mesh from where the character stands,
+   past what holds it, back to where its plan was going (a patrol's route point, a fighter's
+   goal), with the footprints of everything it was held by kept out of the tiles the detour
+   meets. A character is kept out as the upright cylinder of its disc, from its feet to the top
+   of its standing height; anything else as the raster sees it (`gamecraft_nav::blocker_solids`).
+   The way is rejoined 2 m past the blocker's far side, 8 to 16 m ahead, looked for on both
+   sides: 0.5, 2 and 4 m beside the way, and as far as the blocker is wide. A detour of more
+   than 12 corners, whose way to the rejoin is longer than one and a half times that distance
+   plus 2 m, or which adds more than that to the way that remains, is a way round the block,
+   not a sidestep. One that finds no way changes nothing.
+3. Every later try is **a new way** to the same goal, those footprints kept out. One that finds
+   none fails the order at once.
+4. After `tries` tries the order **fails**: the stretch or the way is blocked with the reason
+   (`held back by the character `Guard` (id 7): no way round it with it kept out (...)`), the
+   character holds where it is, and `gm.order`, `gm.overview` and `sim.state` say why. Only a
+   character that still makes no progress fails; one the last try got moving is let go, and the
+   hold ends by itself.
+
+Each hold counts its own tries, and in the same hold nothing is tried again before the rule's
+seconds went by. What was tried is kept with the plan in hand (`gamecraft_sim::Chain`): a
+plan handed over for any other reason starts over. The tiles a detour meets are built for that
+plan with the footprints kept out and cached no longer than the plan: the mesh the world sees
+is unchanged. A tile the cache rebuilt meanwhile is taken as it is.
+
+Holds and chains are in the state hash under marks of their own, written only while there are
+any; the stalls (the ticks without progress before a hold) are not, being reset by every good
+tick. A world where nobody is held back hashes as it did. The tests are `held.rs` of the
+engine's `it` suite: a crate dropped on a patrol's way after the mesh was built holds it, it says so by
+that crate and gets round it; a guard or a crate in the only gate holds it and the order fails
+naming the guard; a standing character where there is room is walked round and nobody is held;
+a queue is held by the one in front and nothing is tried against it. Their state hashes are
+pinned.
+
 ## What is not here yet
 
 - The pose of a swimming character on the mesh's ways (M6), and a stroke under water: diving,
@@ -565,3 +636,15 @@ behind itself and a key holder through a locked gate, natively and in the browse
   count of organic boundaries; a mesh kept in a project.
 - A region counted over the tiles it crosses: one with less than 2 m² inside a tile is dropped
   there, so a band of one row along a tile's edge ends at the tile (found 2026-11-29).
+- Held back is found in a character that avoidance gives its course: a character a player or
+  an agent drives, and one that walks straight, stands against what the mesh does not know as
+  before. A hold ends by progress only: a character that turns away and stands is held until
+  it moves.
+- One that stands in a corridor too narrow to pass it is got round by the corridor's end: the
+  second try's new way is as long as that (found 2026-12-06: one sent the other out by the end
+  near it and back along the outside). Waiting until it moves is not a try; a sidestep's
+  rejoin chosen on the way itself, not at fixed distances beside it, would be tighter.
+- What holds a character is what the collision or the avoidance names: one that avoidance
+  pushed off its way into the wall beside an opening is held by that wall, although a
+  character standing in the opening is why (found 2026-12-06, entering a gate diagonally).
+  Naming the character ahead in its way when one is would read better.

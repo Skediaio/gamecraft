@@ -110,7 +110,7 @@ fn a_model_that_is_not_solid_or_has_no_bounds_is_walked_through() {
         (true, ModelCollider::Box, false),
     ] {
         let mut world = flat_world(0.0);
-        with_model(&mut world, [0.0, 0.0, -4.0], 0.0, solid, collider);
+        with_model(&mut world, [0.0, 0.0, -4.0], 0.0, solid, collider.clone());
         if give_bounds {
             world.set_model_bounds(bounds());
         }

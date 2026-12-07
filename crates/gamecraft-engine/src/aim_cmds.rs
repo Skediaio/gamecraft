@@ -88,8 +88,13 @@ fn query_flight_table(session: &Session, p: Params<'_>) -> Result<Value, Command
             ))
         })?
     };
-    if !launcher.muzzle_velocity_mps.is_finite() || launcher.muzzle_velocity_mps <= 0.0 {
-        return Err(bad("`launcher.muzzle_velocity_mps` must be above 0"));
+    // The launcher's own round, at its barrel (`docs/design/ballistics.md`, *The barrel*).
+    let speed = launcher.own_muzzle_velocity_mps();
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err(bad(format!(
+            "`launcher`: its own round would leave at {speed} m/s; `launcher.muzzle_velocity_mps` \
+             must be above 0 at `launcher.barrel_m`"
+        )));
     }
     if !launcher.ballistic_coefficient.is_finite() || launcher.ballistic_coefficient <= 0.0 {
         return Err(bad("`launcher.ballistic_coefficient` must be above 0"));
@@ -112,26 +117,20 @@ fn query_flight_table(session: &Session, p: Params<'_>) -> Result<Value, Command
     };
     let mut air = air_at(env, None, [0.0; 3]);
     air.wind_mps = [0.0; 3];
-    let rows: Vec<_> = flight_table(
-        launcher.muzzle_velocity_mps,
-        launcher.ballistic_coefficient,
-        &air,
-        step,
-        max_range,
-    )
-    .into_iter()
-    .map(|r| {
-        json!({
-            "range_m": r.range_m,
-            "time_s": r.time_s,
-            "speed_mps": r.speed_mps,
-            "drop_m": r.drop_m,
+    let rows: Vec<_> = flight_table(speed, launcher.ballistic_coefficient, &air, step, max_range)
+        .into_iter()
+        .map(|r| {
+            json!({
+                "range_m": r.range_m,
+                "time_s": r.time_s,
+                "speed_mps": r.speed_mps,
+                "drop_m": r.drop_m,
+            })
         })
-    })
-    .collect();
+        .collect();
     Ok(json!({
         "rows": rows,
-        "muzzle_velocity_mps": launcher.muzzle_velocity_mps,
+        "muzzle_velocity_mps": speed,
         "ballistic_coefficient": launcher.ballistic_coefficient,
     }))
 }
@@ -149,7 +148,11 @@ fn aim_spec() -> CommandSpec {
              for). It flies trial shots with the simulation's own flight \
              model and corrects the aim until one passes within {AIM_TOLERANCE_M} m of the \
              target, at most 40 trials; the low, direct solution only (pitch at most 45 \
-             degrees). `reachable` is false when the target is beyond the projectile's flight. \
+             degrees). The shot is the one the launcher fires next: the round of its own card, \
+             or the round its magazine names next out of the ammunition catalog, each at the \
+             launcher's barrel, and `muzzle_velocity_mps` is the speed it leaves at; a round \
+             that would leave at nothing is refused, naming the round and the barrel. \
+             `reachable` is false when the target is beyond the projectile's flight. \
              Obstacles, the dispersion, the sway of the sight line and the target's motion are \
              not considered: lead a moving target yourself, and ask query.line_of_sight whether \
              the way is clear. While the world plays and a shot of a launcher with `recoil` \
@@ -177,8 +180,9 @@ fn aim_spec() -> CommandSpec {
                  (default true). False: the look that hits when nothing kicked the aim.",
             ),
         ],
-        "{yaw_deg, pitch_deg, time_of_flight_s, drop_m, drift_m, reachable, miss_m (null when \
-         every trial fell short), from: [x, y, z] (the bore), target: [x, y, z]}",
+        "{yaw_deg, pitch_deg, muzzle_velocity_mps, time_of_flight_s, drop_m, drift_m, \
+         reachable, miss_m (null when every trial fell short), from: [x, y, z] (the bore), \
+         target: [x, y, z]}",
         json!({"from": "Scout", "to": [0, 1, -60]}),
     )
     .query()
@@ -261,7 +265,40 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     };
     let to = target(session, &p, world, from_id)?;
     let muzzle = muzzle(from, launcher, &posture_of(session, from_id));
-    let s = solve(world, session.current_heights(), muzzle, launcher, to);
+    // The shot is the launcher's next: its own round, or the one its magazine names next,
+    // each at its barrel (`docs/design/ballistics.md`, *The barrel*). While the world plays
+    // the simulation says which round that is; on the document it is the first of a full
+    // magazine (the launcher of another entity fires its next round, from `from`'s bore).
+    let card = match session.live() {
+        Some(sim)
+            if sim
+                .launcher_of(from_id)
+                .is_some_and(|l| std::ptr::eq(l, launcher)) =>
+        {
+            sim.next_card(from_id)
+        }
+        _ => gamecraft_sim::combat::card_at(world, launcher, 0),
+    };
+    let gun = card.map_or_else(|| launcher.clone(), |card| card.gun(launcher));
+    let speed = gun.muzzle_velocity_mps;
+    if !(speed.is_finite() && speed > 0.0) {
+        // The sentence names the round where the launcher names one.
+        let world = session.current_world();
+        let named = session
+            .live()
+            .and_then(|sim| sim.next_round(from_id))
+            .or_else(|| gamecraft_world::round_at(launcher, 0))
+            .map(str::to_owned);
+        let why = named.map_or_else(
+            || format!("its own round would leave at {speed} m/s; it must be above 0"),
+            |round| gamecraft_sim::combat::slow_round(world, launcher, &round, speed),
+        );
+        return Err(failed(format!(
+            "the next shot of entity {from_id} (\"{}\") cannot leave: {why}",
+            from.name
+        )));
+    }
+    let s = solve(world, session.current_heights(), muzzle, &gun, to);
     // The kick a shot left on the shooter's aim: the next round leaves along the kicked
     // aim, so it comes off the look, unless the caller says to leave it out.
     let (kick_up_deg, kick_side_deg) = match (p.bool("recoil")?, session.live()) {
@@ -279,6 +316,7 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     Ok(json!({
         "yaw_deg": s.yaw_deg - kick_side_deg,
         "pitch_deg": s.pitch_deg - elevation - kick_up_deg,
+        "muzzle_velocity_mps": speed,
         "time_of_flight_s": s.time_of_flight_s,
         "drop_m": s.drop_m,
         "drift_m": s.drift_m,

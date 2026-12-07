@@ -15,6 +15,11 @@ mod common;
 use common::*;
 use serde_json::json;
 
+/// The OpenStreetMap readers' test fixture: the PBF writer of the hand-written extract
+/// (`crates/gamecraft-project/tests/fixtures/extract.rs`).
+#[path = "../../../crates/gamecraft-project/tests/fixtures/extract.rs"]
+mod pbf;
+
 /// The UTM northing of 3 degrees east, 45 degrees north (zone 31 N): the origin of the DEM.
 const ORIGIN_N: f64 = 4_982_950.4;
 
@@ -280,6 +285,80 @@ fn the_terrain_alone_with_a_window_and_rules() {
         .map(|l| l["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, vec!["buildings", "streets", "water"]);
+}
+
+#[test]
+fn a_pbf_extract_imports_the_project_the_xml_extract_does() {
+    let dir = Temp::new("geodata-pbf");
+    sources(&dir);
+    std::fs::write(dir.path("hill.osm.pbf"), pbf::hill_pbf(&pbf::Writer::new())).unwrap();
+    let args = import(
+        "hill.tif",
+        Some("hill.osm.pbf"),
+        &["--into", "proj", "--id", "hill", "--name", "Hill"],
+        BOTH,
+    );
+    let ran = run_in(&dir.0, &strs(&args));
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let answer = &ran.json_lines()[0];
+    assert!(
+        answer["osm"]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("hill.osm.pbf"),
+        "{}",
+        answer["osm"]["file"]
+    );
+    assert_eq!(answer["osm"]["nodes"], 13);
+    assert_eq!(
+        answer["counts"],
+        json!({"roads": 1, "buildings": 1, "water": 1, "entities": 3})
+    );
+    assert_eq!(answer["skipped"], json!({"landuse": 1}));
+    assert!(dir.path("proj/pack.json").is_file());
+    // The same project as the .osm of the same extract: the world file, byte for byte.
+    let args = import(
+        "hill.tif",
+        Some("hill.osm"),
+        &["--into", "proj-xml", "--id", "hill", "--name", "Hill"],
+        BOTH,
+    );
+    let ran = run_in(&dir.0, &strs(&args));
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let xml = &ran.json_lines()[0];
+    for key in ["counts", "other_counts", "skipped", "warnings"] {
+        assert_eq!(answer[key], xml[key], "{key}");
+    }
+    assert_eq!(answer["osm"]["dropped"], xml["osm"]["dropped"]);
+    assert_eq!(
+        std::fs::read(dir.path("proj/worlds/main/world.json")).unwrap(),
+        std::fs::read(dir.path("proj-xml/worlds/main/world.json")).unwrap()
+    );
+    // A file of a compression the reader does not decode: exit 1, the file and the way out.
+    std::fs::write(
+        dir.path("lzma.osm.pbf"),
+        pbf::hill_pbf(&pbf::Writer {
+            compression: pbf::Compression::Lzma,
+            ..pbf::Writer::new()
+        }),
+    )
+    .unwrap();
+    let args = import(
+        "hill.tif",
+        Some("lzma.osm.pbf"),
+        &["--into", "made", "--id", "x"],
+        BOTH,
+    );
+    let ran = run_in(&dir.0, &strs(&args));
+    assert_eq!(ran.code, 1, "{}", ran.err);
+    assert!(
+        ran.err.contains("lzma.osm.pbf: block 1 (OSMHeader)")
+            && ran.err.contains("lzma_data")
+            && ran.err.contains("--pbf-compression=none"),
+        "{}",
+        ran.err
+    );
+    assert!(!dir.path("made").exists());
 }
 
 #[test]

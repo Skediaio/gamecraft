@@ -20,7 +20,7 @@
 //! found there when a search asks for it. The tile's bytes cover its links.
 
 use crate::raster::{Cell, Raster, TileInput, rasterise};
-use crate::{AgentKey, FIXED, MM_PER_M, VOXEL_M, quantise_mm, to_fixed};
+use crate::{AgentKey, FIXED, MM_PER_M, Solid, VOXEL_M, quantise_mm, to_fixed};
 use gamecraft_math::StateHasher;
 use gamecraft_world::{EntityId, LinkKind};
 
@@ -316,6 +316,23 @@ impl TileMesh {
     /// [`TileInput::links`]).
     pub fn build(input: &TileInput<'_>) -> Result<TileMesh, crate::NavError> {
         let solids = crate::raster::solids(input);
+        let raster = rasterise(input, &solids)?;
+        let mut mesh = TileMesh::from_raster(input.tile, input.n, input.key, &raster);
+        mesh.place_links(input);
+        mesh.place_doors(input);
+        Ok(mesh)
+    }
+
+    /// [`TileMesh::build`] with `extra` solids the world does not hold, kept out of the tile
+    /// for this one build: the footprints of what holds a character back
+    /// (`docs/design/navigation.md`, *Held back by what the mesh does not know*). They come
+    /// after the world's solids, and the raster sorts its spans, so the order changes nothing.
+    pub fn build_without(
+        input: &TileInput<'_>,
+        extra: &[Solid],
+    ) -> Result<TileMesh, crate::NavError> {
+        let mut solids = crate::raster::solids(input);
+        solids.extend(extra.iter().cloned());
         let raster = rasterise(input, &solids)?;
         let mut mesh = TileMesh::from_raster(input.tile, input.n, input.key, &raster);
         mesh.place_links(input);

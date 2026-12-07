@@ -1,18 +1,25 @@
 //! The OpenStreetMap XML reader of the geodata importer (`super`): a streamed pull parser of
 //! our own, for the `.osm` format (version 0.6), and nothing else. No dependency: OSM XML is
-//! plain elements with attributes, and this reads exactly that.
+//! plain elements with attributes, and this reads exactly that. The binary format of real
+//! extracts, `.osm.pbf`, is read by [`pbf`] into the same [`OsmData`], through the same
+//! bookkeeping; [`read_extract`] tells the two by their first bytes.
 //!
 //! Read: `node`, `way` and `relation` elements with their `tag` children, a way's `nd`
 //! references and a relation's `member` references, the file's `bounds` and `generator`.
 //! Comments, processing instructions, DOCTYPE declarations and CDATA sections are skipped;
-//! the five entities and numeric character references are decoded. Not read, and said so:
-//! PBF (its header starts with a 0 length, not `<`).
+//! the five entities and numeric character references are decoded.
 //!
 //! Hostile input: every name, value, list and count has a cap ([`OsmLimits`]), every number is
 //! parsed and checked, and an error names the file, the line and the element. A node whose
 //! coordinate is not a number is an error; a way that refers to a node the file does not
 //! hold is skipped and counted, as is a relation that refers to a way it does not hold, so
-//! one gap in an extract does not stop a map.
+//! one gap in an extract does not stop a map. The PBF reader keeps those rules, with the
+//! block for the line.
+
+#[cfg(test)]
+#[path = "../../tests/fixtures/extract.rs"]
+mod fixture;
+pub mod pbf;
 
 use gamecraft_math::StateHasher;
 use std::collections::HashMap;
@@ -28,8 +35,11 @@ pub const MAX_OSM_RELATIONS: usize = 1_000_000;
 pub const MAX_OSM_WAY_NODES: usize = 100_000;
 /// The most members one relation may hold.
 pub const MAX_OSM_MEMBERS: usize = 100_000;
-/// The most tags one element may hold.
-pub const MAX_OSM_TAGS: usize = 256;
+/// The most tags one element may hold. A country's boundary relations carry hundreds (TMC
+/// location codes; 506 on one of Luxembourg's, 2026-12-07), so a few hundred is too few;
+/// 16 384 is more than any known element and, at two string indices each in PBF and a few
+/// bytes each in XML, bounds nothing a real file holds.
+pub const MAX_OSM_TAGS: usize = 16_384;
 /// The most bytes of a name (of an element or an attribute).
 pub const MAX_OSM_NAME_BYTES: usize = 256;
 /// The most bytes of one attribute value.
@@ -168,9 +178,32 @@ pub struct OsmData {
 /// A tag of an element, as written.
 pub type OsmTag = (String, String);
 
+/// Reads an OpenStreetMap extract from `input` (buffered), XML or PBF, by what its first
+/// bytes say: a PBF file starts with the length of a block header, whose first byte is zero
+/// (a block header is at most 64 KiB); XML starts with `<`, white space or a byte order mark.
+/// `file` names it in errors.
+pub fn read_extract<R: BufRead>(
+    mut input: R,
+    file: &str,
+    limits: &OsmLimits,
+) -> Result<OsmData, String> {
+    let first = input
+        .fill_buf()
+        .map_err(|e| format!("{file}: cannot read the file: {e}"))?
+        .first()
+        .copied();
+    match first {
+        None => Err(format!(
+            "{file}: the file is empty; an extract is an .osm file (XML) or an .osm.pbf file"
+        )),
+        Some(0) => pbf::read_osm_pbf(input, file, limits),
+        Some(_) => read_osm(input, file, limits),
+    }
+}
+
 /// Reads an OpenStreetMap XML file from `input` (buffered): `file` names it in errors, which
-/// say the line. A file that is not XML (a PBF starts with four zero bytes) is an error that
-/// says how to convert it.
+/// say the line. A file that is not XML (a PBF starts with a zero byte) is an error that
+/// names [`read_extract`], which tells both formats apart.
 pub fn read_osm<R: BufRead>(
     mut input: R,
     file: &str,
@@ -184,8 +217,7 @@ pub fn read_osm<R: BufRead>(
     if first == 0 {
         return Err(format!(
             "{file}: this is not an .osm file in XML (its first byte is zero): it looks like \
-             PBF, the binary format; convert it first (for example osmium cat -f osm -o \
-             extract.osm extract.osm.pbf)"
+             PBF, the binary format, which read_extract reads by its first bytes"
         ));
     }
     let mut state = State::default();
@@ -349,10 +381,12 @@ pub fn read_osm<R: BufRead>(
     Ok(state.out)
 }
 
-/// What the reader keeps while it runs.
+/// What both readers keep while they run: the data, and the ids seen, so that a way's or a
+/// relation's references resolve to indices and a duplicate id is counted.
 #[derive(Default)]
 struct State {
     out: OsmData,
+    /// The elements the XML reader is inside (it is empty for the PBF reader).
     open: Vec<Open>,
     node_ids: HashMap<i64, u32>,
     way_ids: HashMap<i64, u32>,
@@ -370,7 +404,7 @@ impl State {
             nodes,
             members,
         } = element;
-        let error = |what: String| format!("line {line}: {what}");
+        let place = format!("line {line}");
         match name.as_str() {
             "osm" => {
                 self.out.generator = attrs
@@ -379,7 +413,8 @@ impl State {
                     .map(|(_, v)| v.clone());
             }
             "bounds" => {
-                let value = |key: &str| coordinate_attr(&attrs, key).map_err(&error);
+                let value =
+                    |key: &str| coordinate_attr(&attrs, key).map_err(|e| format!("{place}: {e}"));
                 self.out.bounds = Some([
                     value("minlat")?,
                     value("minlon")?,
@@ -388,112 +423,164 @@ impl State {
                 ]);
             }
             "node" => {
-                if self.out.nodes.len() >= limits.nodes {
-                    return Err(error(format!(
-                        "the file holds more than {} nodes",
-                        limits.nodes
-                    )));
-                }
-                // An element without an id cannot be referred to: skipped and counted.
-                let Ok(id) = number_attr(&attrs, "id") else {
-                    self.out.dropped.without_id += 1;
-                    return Ok(());
+                // An element without an id cannot be referred to: skipped and counted, before
+                // its coordinates are looked at.
+                let id = number_attr(&attrs, "id").ok();
+                let named = format!("<node id=\"{}\">", id.unwrap_or_default());
+                let coordinates = || {
+                    let coordinate = |key: &str| match attrs.iter().find(|(k, _)| k == key) {
+                        Some((_, text)) => parse_coordinate(text, key, id.unwrap_or_default()),
+                        None => Err(format!("{named} states no `{key}`")),
+                    };
+                    let lat = coordinate("lat")?;
+                    let lon = coordinate("lon")?;
+                    Ok([lon, lat])
                 };
-                if self.node_ids.contains_key(&id) {
-                    self.out.dropped.duplicate_ids += 1;
-                    return Ok(());
-                }
-                let coordinate = |key: &str| match attrs.iter().find(|(k, _)| k == key) {
-                    Some((_, text)) => parse_coordinate(text, key, id),
-                    None => Err(format!("<node id=\"{id}\"> states no `{key}`")),
-                };
-                let lat = coordinate("lat").map_err(&error)?;
-                let lon = coordinate("lon").map_err(&error)?;
-                if lat.abs() > 90.0 {
-                    return Err(error(format!(
-                        "<node id=\"{id}\"> at line {line} has latitude {lat}, outside -90 to 90"
-                    )));
-                }
-                if lon.abs() > 180.0 {
-                    return Err(error(format!(
-                        "<node id=\"{id}\"> at line {line} has longitude {lon}, outside -180 to \
-                         180"
-                    )));
-                }
-                self.node_ids.insert(id, self.out.nodes.len() as u32);
-                self.out.nodes.push([lon, lat]);
+                self.add_node(id, coordinates, limits, &place)?;
             }
-            "way" => {
-                if self.out.ways.len() >= limits.ways {
-                    return Err(error(format!(
-                        "the file holds more than {} ways",
-                        limits.ways
-                    )));
-                }
-                let Ok(id) = number_attr(&attrs, "id") else {
-                    self.out.dropped.without_id += 1;
-                    return Ok(());
-                };
-                if self.way_ids.contains_key(&id) {
-                    self.out.dropped.duplicate_ids += 1;
-                    return Ok(());
-                }
-                self.way_ids.insert(id, self.out.ways.len() as u32);
-                let missing = nodes.iter().any(|n| n.index.is_none());
-                let resolved: Vec<u32> = nodes.iter().filter_map(|n| n.index).collect();
-                let short = resolved.len() < 2;
-                if missing || short {
-                    self.out.dropped.ways_unusable += 1;
-                }
-                self.out.ways.push(OsmWay {
-                    id,
-                    nodes: if missing || short {
-                        Vec::new()
-                    } else {
-                        resolved
-                    },
-                    tags,
-                });
-            }
-            "relation" => {
-                if self.out.relations.len() >= limits.relations {
-                    return Err(error(format!(
-                        "the file holds more than {} relations",
-                        limits.relations
-                    )));
-                }
-                let Ok(id) = number_attr(&attrs, "id") else {
-                    self.out.dropped.without_id += 1;
-                    return Ok(());
-                };
-                if self.relation_ids.contains_key(&id) {
-                    self.out.dropped.duplicate_ids += 1;
-                    return Ok(());
-                }
-                self.relation_ids
-                    .insert(id, self.out.relations.len() as u32);
-                let mut kept = Vec::with_capacity(members.len());
-                let mut missing = false;
-                for m in members {
-                    match m.kind {
-                        MemberKind::Node => self.out.dropped.node_members += 1,
-                        _ => match m.index {
-                            Some(_) => kept.push(m),
-                            None => missing = true,
-                        },
-                    }
-                }
-                if missing {
-                    self.out.dropped.relations_unusable += 1;
-                }
-                self.out.relations.push(OsmRelation {
-                    id,
-                    members: if missing { Vec::new() } else { kept },
-                    tags,
-                });
-            }
+            "way" => self.add_way(number_attr(&attrs, "id").ok(), nodes, tags, limits, &place)?,
+            "relation" => self.add_relation(
+                number_attr(&attrs, "id").ok(),
+                members,
+                tags,
+                limits,
+                &place,
+            )?,
             _ => {}
         }
+        Ok(())
+    }
+
+    /// A node as it was read: `id` is `None` when the element states none (it is dropped and
+    /// counted, as a duplicate id is), `coordinates` gives `[lon, lat]` in degrees or says
+    /// what is wrong (it runs for a node that is kept), `place` names where in the file.
+    fn add_node(
+        &mut self,
+        id: Option<i64>,
+        coordinates: impl FnOnce() -> Result<[f64; 2], String>,
+        limits: &OsmLimits,
+        place: &str,
+    ) -> Result<(), String> {
+        if self.out.nodes.len() >= limits.nodes {
+            return Err(format!(
+                "{place}: the file holds more than {} nodes",
+                limits.nodes
+            ));
+        }
+        let Some(id) = id else {
+            self.out.dropped.without_id += 1;
+            return Ok(());
+        };
+        if self.node_ids.contains_key(&id) {
+            self.out.dropped.duplicate_ids += 1;
+            return Ok(());
+        }
+        let [lon, lat] = coordinates().map_err(|what| format!("{place}: {what}"))?;
+        if lat.abs() > 90.0 {
+            return Err(format!(
+                "{place}: <node id=\"{id}\"> has latitude {lat}, outside -90 to 90"
+            ));
+        }
+        if lon.abs() > 180.0 {
+            return Err(format!(
+                "{place}: <node id=\"{id}\"> has longitude {lon}, outside -180 to 180"
+            ));
+        }
+        self.node_ids.insert(id, self.out.nodes.len() as u32);
+        self.out.nodes.push([lon, lat]);
+        Ok(())
+    }
+
+    /// A way as it was read: its references resolved to the file's nodes by index, its tags.
+    /// A way that refers to a node the file does not hold, or holds fewer than two nodes, is
+    /// kept without its nodes and counted.
+    fn add_way(
+        &mut self,
+        id: Option<i64>,
+        nodes: Vec<NodeRef>,
+        tags: Vec<OsmTag>,
+        limits: &OsmLimits,
+        place: &str,
+    ) -> Result<(), String> {
+        if self.out.ways.len() >= limits.ways {
+            return Err(format!(
+                "{place}: the file holds more than {} ways",
+                limits.ways
+            ));
+        }
+        let Some(id) = id else {
+            self.out.dropped.without_id += 1;
+            return Ok(());
+        };
+        if self.way_ids.contains_key(&id) {
+            self.out.dropped.duplicate_ids += 1;
+            return Ok(());
+        }
+        self.way_ids.insert(id, self.out.ways.len() as u32);
+        let missing = nodes.iter().any(|n| n.index.is_none());
+        let resolved: Vec<u32> = nodes.iter().filter_map(|n| n.index).collect();
+        let short = resolved.len() < 2;
+        if missing || short {
+            self.out.dropped.ways_unusable += 1;
+        }
+        self.out.ways.push(OsmWay {
+            id,
+            nodes: if missing || short {
+                Vec::new()
+            } else {
+                resolved
+            },
+            tags,
+        });
+        Ok(())
+    }
+
+    /// A relation as it was read: its way and relation members resolved by index, its tags.
+    /// One that refers to a way or a relation the file does not hold is kept without its
+    /// members and counted; a node member is left out and counted (nodes are not areas).
+    fn add_relation(
+        &mut self,
+        id: Option<i64>,
+        members: Vec<OsmMember>,
+        tags: Vec<OsmTag>,
+        limits: &OsmLimits,
+        place: &str,
+    ) -> Result<(), String> {
+        if self.out.relations.len() >= limits.relations {
+            return Err(format!(
+                "{place}: the file holds more than {} relations",
+                limits.relations
+            ));
+        }
+        let Some(id) = id else {
+            self.out.dropped.without_id += 1;
+            return Ok(());
+        };
+        if self.relation_ids.contains_key(&id) {
+            self.out.dropped.duplicate_ids += 1;
+            return Ok(());
+        }
+        self.relation_ids
+            .insert(id, self.out.relations.len() as u32);
+        let mut kept = Vec::with_capacity(members.len());
+        let mut missing = false;
+        for m in members {
+            match m.kind {
+                MemberKind::Node => self.out.dropped.node_members += 1,
+                _ => match m.index {
+                    Some(_) => kept.push(m),
+                    None => missing = true,
+                },
+            }
+        }
+        if missing {
+            self.out.dropped.relations_unusable += 1;
+        }
+        self.out.relations.push(OsmRelation {
+            id,
+            members: if missing { Vec::new() } else { kept },
+            tags,
+        });
         Ok(())
     }
 }
@@ -927,45 +1014,9 @@ mod tests {
     use super::*;
 
     /// A small hand-written extract: a road, a building with its levels, a multipolygon with
-    /// a hole, a lake, a way with a missing node.
-    const SAMPLE: &str = "<?xml version='1.0' encoding='UTF-8'?>
-<!DOCTYPE osm [ <!ENTITY e \"x\"> ]>
-<osm version=\"0.6\" generator=\"hand\" timestamp=\"2026-12-05T00:00:00Z\">
-  <!-- a comment with > and < inside -->
-  <bounds minlat=\"51.0\" minlon=\"3.0\" maxlat=\"51.01\" maxlon=\"3.01\"/>
-  <node id=\"1\" lat=\"51.000\" lon=\"3.000\"/>
-  <node id=\"2\" lat=\"51.000\" lon=\"3.005\" version='1' user=\"a > b\"/>
-  <node id=\"3\" lat=\"51.005\" lon=\"3.005\"/>
-  <node id=\"4\" lat=\"51.005\" lon=\"3.000\"/>
-  <node id=\"10\" lat=\"51.001\" lon=\"3.001\"/>
-  <node id=\"11\" lat=\"51.001\" lon=\"3.002\"/>
-  <node id=\"12\" lat=\"51.002\" lon=\"3.002\"/>
-  <node id=\"13\" lat=\"51.002\" lon=\"3.001\"/>
-  <node id=\"20\" lat=\"51.003\" lon=\"3.003\"><tag k=\"amenity\" v=\"bench\"/></node>
-  <?processing instruction?>
-  <way id=\"100\">
-    <nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/>
-    <tag k=\"highway\" v=\"primary\"/>
-    <tag k=\"name\" v=\"Hoofdstraat &amp; co\"/>
-  </way>
-  <way id=\"101\">
-    <nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/>
-    <tag k=\"building\" v=\"yes\"/><tag k=\"building:levels\" v=\"3\"/>
-  </way>
-  <way id=\"102\"><nd ref=\"1\"/><nd ref=\"99\"/><nd ref=\"3\"/><tag k=\"highway\" v=\"track\"/></way>
-  <way id=\"103\"><nd ref=\"1\"/><nd ref=\"2\"/><tag k=\"highway\" v=\"path\"/><tag k=\"name\" v=\"A &quot;quoted&quot; &#x27;name&#x27;\"/></way>
-  <way id=\"110\"><nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/><tag k=\"building\" v=\"yes\"/></way>
-  <way id=\"111\"><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/></way>
-  <way id=\"104\"><nd ref=\"20\"/></way>
-  <relation id=\"200\">
-    <member type=\"way\" ref=\"110\" role=\"outer\"/>
-    <member type=\"node\" ref=\"20\" role=\"label\"/>
-    <member type=\"way\" ref=\"111\" role=\"inner\"/>
-    <tag k=\"type\" v=\"multipolygon\"/><tag k=\"building\" v=\"yes\"/><tag k=\"height\" v=\"12.5 m\"/>
-  </relation>
-  <relation id=\"201\"><member type=\"way\" ref=\"999\" role=\"outer\"/><member type=\"relation\" ref=\"200\" role=\"subarea\"/><tag k=\"type\" v=\"multipolygon\"/><tag k=\"natural\" v=\"water\"/></relation>
-</osm>
-";
+    /// a hole, a lake, a way with a missing node. The PBF reader's tests read the same extract
+    /// through the fixture's writer.
+    const SAMPLE: &str = fixture::SAMPLE_XML;
 
     fn read(text: &str, limits: &OsmLimits) -> Result<OsmData, String> {
         read_osm(text.as_bytes(), "extract.osm", limits)
@@ -1103,18 +1154,50 @@ mod tests {
     }
 
     #[test]
-    fn a_pbf_file_is_refused_with_the_way_to_convert_it() {
+    fn a_pbf_file_is_read_as_pbf_whatever_its_name() {
+        let limits = OsmLimits::default();
+        // The XML reader alone refuses PBF by its first byte, and says who reads it.
         let error = read_osm(
             &[0u8, 0, 0, 20, b'O', b'S', b'M'][..],
             "extract.osm",
-            &OsmLimits::default(),
+            &limits,
         )
         .unwrap_err();
         assert!(
             error.starts_with("extract.osm: this is not an .osm file in XML"),
             "{error}"
         );
-        assert!(error.contains("PBF") && error.contains("osmium"), "{error}");
+        assert!(
+            error.contains("PBF") && error.contains("read_extract"),
+            "{error}"
+        );
+        // The PBF reader, by the first bytes: a file cut inside its first header is an error
+        // of the block, never a panic.
+        let error = read_extract(
+            &[0u8, 0, 0, 20, b'O', b'S', b'M'][..],
+            "extract.osm",
+            &limits,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "extract.osm: the file ends inside the header of block 1: it says 20 bytes, 3 \
+                 came"
+            ),
+            "{error}"
+        );
+        // A PBF file named .osm reads as PBF; XML named .osm.pbf reads as XML.
+        let pbf = fixture::Writer::new().sample();
+        let data = read_extract(&pbf[..], "extract.osm", &limits).unwrap();
+        assert_eq!(data.nodes.len(), 9);
+        assert_eq!(data.bytes, pbf.len() as u64);
+        let data = read_extract(SAMPLE.as_bytes(), "extract.osm.pbf", &limits).unwrap();
+        assert_eq!(data.bytes, SAMPLE.len() as u64);
+        let error = read_extract(&b"\xff\xfe<"[..], "extract.osm", &limits).unwrap_err();
+        assert!(
+            error.contains("extract.osm: ") && !error.contains("PBF"),
+            "{error}"
+        );
     }
 
     #[test]

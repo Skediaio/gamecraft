@@ -58,6 +58,10 @@ fn session_with_timer(playing: bool) -> Session {
     s
 }
 
+/// World commands whose example needs a running simulation, where a World command changes the
+/// running world and is no undo step of the document (so the undo test leaves them out).
+const WORLD_EXAMPLE_WHILE_PLAYING: [&str; 1] = ["inventory.throw"];
+
 /// Commands whose example needs a body: the example world's crate has none (giving it one
 /// would change its hash), so they run on the example world with a `body` component on the
 /// crate added to the document before the session starts, which is no undo step.
@@ -528,6 +532,10 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_a_turn()
     } else if needs_timer {
         session_with_timer(scope == Scope::Play)
+    } else if WORLD_EXAMPLE_WHILE_PLAYING.contains(&name) {
+        // A thrown item is a rigid body until it lies still: nothing falls on a document, so
+        // the example needs the example world playing.
+        common::with_inventory(true)
     } else if name.starts_with(NEEDS_INVENTORY) {
         common::with_inventory(scope == Scope::Play)
     } else if name.starts_with(NEEDS_SCREEN) {
@@ -606,7 +614,9 @@ fn every_world_example_is_one_exact_undo_step() {
     let specs: Vec<_> = base
         .specs()
         .into_iter()
-        .filter(|s| s.scope == Scope::World)
+        .filter(|s| {
+            s.scope == Scope::World && !WORLD_EXAMPLE_WHILE_PLAYING.contains(&s.name.as_str())
+        })
         .cloned()
         .collect();
     for spec in specs {

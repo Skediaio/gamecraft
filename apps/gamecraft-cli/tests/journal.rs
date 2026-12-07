@@ -224,3 +224,121 @@ fn replay_from_a_save_can_open_the_worlds_heightmap() {
     assert_eq!(replay["entries_run"], 1);
     assert_eq!(replay["hash"], expected["hash"]);
 }
+
+/// A pack's `ammo.json` as a pack writes it by hand: cards with a `meta` object over several
+/// lines, keys unsorted, and nothing in the world that names a round. The project opens and
+/// plays; a save of that play is the beginning of its journal, so `replay JOURNAL --from SAVE`
+/// checks the rest to the same hash, with and without `--file PROJECT`. Before 2026-12-07 the
+/// journal of the save was compared with the run's by the text of each card's `meta`, which a
+/// save (a JSON value) does not keep, so every save was refused.
+#[test]
+fn replay_from_a_save_of_a_project_whose_cards_carry_a_meta() {
+    use serde_json::json;
+
+    let temp = Temp::new("journal-noted-cards");
+    let root = text(&temp.0);
+    let mut server = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &temp.0,
+    );
+    server.ok("file.new", json!({"name": "Range", "seed": 7}));
+    server.ok(
+        "project.new",
+        json!({"path": "range", "id": "range", "name": "Range", "world": "main"}),
+    );
+    std::fs::write(
+        temp.path("range/ammo.json"),
+        r#"{
+  "ammo": [
+    {"id": "note", "name": "a noted round", "calibre": "standard",
+     "muzzle_velocity_mps": 800.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0,
+     "meta": {
+       "z": [1, 2],
+       "a": "notes"
+     }},
+    {"id": "noted", "name": "a second noted round", "calibre": "standard",
+     "muzzle_velocity_mps": 790.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0,
+     "meta": {
+       "a": "more notes",
+       "z": [3]
+     }},
+    {"id": "plain", "name": "a round without notes", "calibre": "standard",
+     "muzzle_velocity_mps": 780.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0}
+  ]
+}"#,
+    )
+    .unwrap();
+    let opened = server.ok("project.open", json!({"path": "range"}));
+    assert_eq!(opened["packs"], json!(["range"]));
+    server.ok("sim.start", json!({}));
+    server.ok("sim.step", json!({"ticks": 12}));
+    server.ok("sim.save", json!({"slot": "1"}));
+    server.ok("sim.step", json!({"ticks": 3}));
+    let expected = server.ok("sim.state", json!({}));
+    server.ok("journal.save", json!({"path": "run.json"}));
+    assert!(server.finish());
+    let save = temp.path("range/saves/main/1.json");
+    assert!(save.is_file(), "the save root of the project");
+    let journal = temp.path("run.json");
+    let journal = text(&journal);
+    let save = text(&save);
+    let project = text(&temp.path("range"));
+    let with_file = vec!["--file", project.as_str()];
+    for extra in [Vec::<&str>::new(), with_file] {
+        let mut args = vec![
+            "replay",
+            journal.as_str(),
+            "--from",
+            save.as_str(),
+            "--check",
+        ];
+        args.extend(extra);
+        let ran = run(&args);
+        assert_eq!(ran.code, 0, "{args:?}: {}{}", ran.out, ran.err);
+        let replay = one_json(&ran);
+        assert_eq!(replay["entries_run"], json!(1), "{args:?}: {replay}");
+        assert_eq!(replay["hash"], expected["hash"], "{args:?}: {replay}");
+        assert_eq!(replay["matches"], true, "{args:?}: {replay}");
+    }
+
+    // A save of another run is no checkpoint of the journal. The sentence says so and names
+    // both files; before, every problem of `--from` was "the journal cannot start".
+    let mut server = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &temp.0,
+    );
+    server.ok("file.new", json!({"name": "Range", "seed": 8}));
+    server.ok("sim.start", json!({}));
+    server.ok("sim.step", json!({"ticks": 12}));
+    server.ok("sim.save", json!({"path": text(&temp.path("other.json"))}));
+    assert!(server.finish());
+    let other = text(&temp.path("other.json"));
+    let ran = run(&[
+        "replay",
+        journal.as_str(),
+        "--from",
+        other.as_str(),
+        "--check",
+    ]);
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    assert!(
+        ran.err
+            .contains(&format!("cannot replay `{journal}` from `{other}`"))
+            && ran.err.contains("no checkpoint of this journal")
+            && ran.err.contains("first 1 entries"),
+        "{}",
+        ran.err
+    );
+}

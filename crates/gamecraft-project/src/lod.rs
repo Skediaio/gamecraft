@@ -491,6 +491,9 @@ pub struct Plan {
     pub colliders_outside_scene: BTreeSet<usize>,
     /// `asset.extras.gamecraft`: what of it could be read.
     pub settings: LodOverride,
+    /// `asset.extras.gamecraft.collider`: the collider a model of the asset takes when its
+    /// component says `auto` ([`crate::inspect`]); `None` when the file says nothing.
+    pub collider: Option<gamecraft_world::ModelCollider>,
     /// What is broken in the file, as sentences.
     pub warnings: Vec<String>,
     /// The nodes a mount hides ([`Plan::hide`]): never drawn, at any level, and nothing
@@ -510,6 +513,7 @@ impl Default for Plan {
             source: None,
             coverage: None,
             settings: LodOverride::default(),
+            collider: None,
             warnings: Vec::new(),
             hidden: BTreeSet::new(),
         }
@@ -679,8 +683,8 @@ impl Plan {
         };
         let Some(fields) = settings.as_object() else {
             self.warn(format!(
-                "asset.extras.{SETTINGS_KEY} is not an object with lod_distances_m and \
-                 draw_distance_m; it is ignored"
+                "asset.extras.{SETTINGS_KEY} is not an object with lod_distances_m, \
+                 draw_distance_m and collider; it is ignored"
             ));
             return;
         };
@@ -716,11 +720,29 @@ impl Plan {
                     )),
                     Err(why) => self.warn(format!("`{field}` {why}; it is ignored")),
                 },
+                // The collider a model of this asset takes when its component says `auto`
+                // (`ModelSummary::default_collider`).
+                "collider" => {
+                    match serde_json::from_value::<gamecraft_world::ModelCollider>(value.clone()) {
+                        Ok(collider @ gamecraft_world::ModelCollider::Convex { .. })
+                        | Ok(collider @ gamecraft_world::ModelCollider::Box)
+                        | Ok(collider @ gamecraft_world::ModelCollider::Mesh)
+                        | Ok(collider @ gamecraft_world::ModelCollider::None) => {
+                            self.collider = Some(collider);
+                        }
+                        Ok(gamecraft_world::ModelCollider::Auto) | Err(_) => self.warn(format!(
+                            "`{field}` ({}) is not a collider: `box`, `mesh`, `none`, `convex` or \
+                         {{\"shape\": \"convex\", \"from\": \"<a mesh of this file>\"}}; it \
+                         is ignored",
+                            short(value)
+                        )),
+                    }
+                }
                 // What gear hides of its wearer is read with the skins (`skin::gear_hides`).
                 "gear" if value.is_object() => (),
                 other => self.warn(format!(
                     "`asset.extras.{SETTINGS_KEY}.{other}` is not known; lod_distances_m, \
-                     draw_distance_m and gear are read"
+                     draw_distance_m, collider and gear are read"
                 )),
             }
         }

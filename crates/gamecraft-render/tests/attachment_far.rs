@@ -2,9 +2,10 @@
 //! merged like the model's own parts, on a real GPU; a mount that ended earlier, at its own
 //! draw distance, is not put back far away; and the merged mesh is made again when a mount
 //! comes off. Asserted on the numbers the renderer reports with a picture (`Picture::stats`)
-//! and a still (`attachment-far.png`, with a near one beside it to compare). The GPU test
-//! skips without an adapter (and fails with `GAMECRAFT_REQUIRE_GPU=1`). The models are built
-//! in the test: unit cubes, in nodes named `<object>_LOD<n>`.
+//! and a still (`attachment-far.png`, with a near one beside it to compare). A plant in the
+//! rigs' cell is in the merged mesh with the mounts (`hlod_plants.rs` has the plants alone).
+//! The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The
+//! models are built in the test: unit cubes, in nodes named `<object>_LOD<n>`.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,7 +17,7 @@
 
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::attachments::{Attachment, DrawDistance, Socket};
-use gamecraft_world::{Component, EntityDraft, Model, World};
+use gamecraft_world::{Component, EntityDraft, Model, Plant, World};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -384,4 +385,81 @@ fn a_mount_drawn_as_far_as_its_root_is_merged_into_the_far_level_with_it() {
         ),
         "{seen:?}"
     );
+}
+
+/// What the far view says of a world's merged meshes: the triangles of its far levels, how
+/// many plants they hold and the triangles of those.
+fn far_level(r: &mut WorldRenderer, w: &World) -> (u64, usize, u64) {
+    assert_eq!(r.sync(w, None), Vec::<String>::new());
+    let p = picture(r, looking_from(FAR_M), (320, 240));
+    (
+        p.stats.hlod.triangles,
+        p.stats.hlod.plants,
+        p.stats.hlod.plant_triangles,
+    )
+}
+
+/// A plant in the rigs' cell, beside them: the merged mesh of the far level holds the plant's
+/// farthest level and the mounts together, the plants since 2026-12-07 (`hlod_plants.rs`),
+/// the mounts since the same day (this file): the level's triangles are the rigs' and the
+/// mounts' and the plant's, and taking the mounts off takes exactly the mounts' triangles
+/// out of it, the plant's staying what they were.
+#[test]
+fn a_plant_and_the_mounts_of_one_cell_are_both_in_its_far_level() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    r.provide_asset(
+        RIG,
+        glb(
+            &[
+                node("Rig_LOD0", 3, [1.0; 3]),
+                node("Rig_LOD1", 1, [3.0, 1.0, 1.0]),
+            ],
+            Some(TOP),
+            None,
+        ),
+    );
+    r.provide_asset(
+        CAP,
+        glb(
+            &[node("Cap_LOD0", 2, [0.3; 3]), node("Cap_LOD1", 1, [0.6; 3])],
+            None,
+            Some(CAP_DRAW_M),
+        ),
+    );
+    let with_a_plant = |first: Option<DrawDistance>, second: Option<DrawDistance>| {
+        let mut w = world(first, second);
+        w.add_entity(EntityDraft {
+            name: "Oak".into(),
+            // The rigs' cell: between the two of them.
+            position: [60.0, 0.0, 60.0],
+            components: vec![Component::Plant(Plant {
+                species: "quercus-robur".into(),
+                seed: 7,
+                growth: 1.0,
+                leaf_density_per_m: None,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+        w
+    };
+    // Both caps drawn as far as their roots: in the merged mesh with the rigs and the oak.
+    let (mounted, plants, plant_triangles) = far_level(
+        &mut r,
+        &with_a_plant(Some(DrawDistance::Root), Some(DrawDistance::Root)),
+    );
+    assert_eq!(plants, 1, "the oak is in the far level");
+    assert!(plant_triangles > 0, "{plant_triangles}");
+    assert_eq!(
+        mounted,
+        2 * RIG_TRIANGLES[1] + 2 * CAP_TRIANGLES[1] + plant_triangles,
+        "the rigs, both caps and the oak"
+    );
+    // The caps off: the rigs and the oak. The oak's triangles are what they were: the mounts
+    // changed nothing of the plants.
+    let (bare, plants, oak_again) = far_level(&mut r, &with_a_plant(None, None));
+    assert_eq!((plants, oak_again), (1, plant_triangles));
+    assert_eq!(bare, mounted - 2 * CAP_TRIANGLES[1], "only the caps left");
 }

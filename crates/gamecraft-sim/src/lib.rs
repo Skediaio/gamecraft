@@ -263,9 +263,11 @@ pub mod drive;
 pub mod drivetrain;
 mod events;
 pub mod falls;
+pub mod held_back;
 mod incapacity;
 pub mod index;
 mod kit;
+pub mod loose;
 mod lower;
 mod motion;
 pub mod pace;
@@ -318,8 +320,15 @@ pub use drive::{
 };
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
+pub use held_back::{
+    Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
+    MAX_CHAIN_BLOCKERS, SIDESTEP_M, Stall, after_ticks,
+};
 pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
+pub use loose::{
+    HASH_MARK_LOOSE_ITEMS, LooseItem, is_loose_item, item_mass_kg, loose_item_passed_over,
+};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
@@ -368,11 +377,13 @@ pub fn is_solid(world: &World, entity: &Entity) -> bool {
 /// feet, a held weapon's ray), so the two cannot disagree. Passed over: the character itself,
 /// another character (characters do not collide with each other), anything that is no
 /// collider at all (a `shape` that is not solid, a `nav_link`, a trigger, a zone, a model
-/// without boxes), a body whose `collision` component and the character's do not let each
-/// other through ([`physics::meet`], by the `layers` of the world), and an entity that is
-/// not in the world. Met: a fixed solid, whatever its layer (the walk's circle stops at it
-/// whatever the capsule's pairs), and a body on a layer they share. `character` not being
-/// in the world passes over everything.
+/// without boxes), a loose item light enough to be passed over
+/// ([`loose_item_passed_over`], by its mass and the world's `physics.loose_items`), a body
+/// whose `collision` component and the character's do not let each other through
+/// ([`physics::meet`], by the `layers` of the world), and an entity that is not in the world.
+/// Met: a fixed solid, whatever its layer (the walk's circle stops at it whatever the
+/// capsule's pairs), a heavier loose item, and a body on a layer they share. `character` not
+/// being in the world passes over everything.
 pub fn collisions_pass_over(
     world: &World,
     layers: &LayerTable,
@@ -390,6 +401,11 @@ pub fn collisions_pass_over(
     }
     if other.body().is_none() {
         return !is_solid(world, other);
+    }
+    // A loose item light enough to be passed over is no obstacle, whatever the layers say
+    // (`loose` docs); its body is kept from the capsules too.
+    if loose_item_passed_over(world, other) {
+        return true;
     }
     !physics::meet(
         groups_of_masks(layers.masks(me.collision())),
@@ -1407,6 +1423,13 @@ pub struct Sim {
     /// ([`avoid`]): they walk over the mesh towards something. Decided every tick; not in
     /// the state hash.
     steering: BTreeMap<EntityId, Option<EntityId>>,
+    /// The characters held back by something the navigation mesh does not know, since when
+    /// and by what ([`held_back`]): runtime state, in the state hash under its own mark and
+    /// only while there are any.
+    held_back: BTreeMap<EntityId, held_back::HeldBack>,
+    /// The ticks without progress of every character that walks the mesh and is not held yet
+    /// ([`held_back`]): runtime state, not in the state hash (the holds are).
+    stalls: BTreeMap<EntityId, held_back::Stall>,
     /// The characters whose behaviour asks for a ladder this tick, with the landing of the
     /// link they reached ([`climb`]). Decided every tick; not in the state hash (the climb
     /// itself is).
@@ -1517,6 +1540,9 @@ pub struct Sim {
     /// The rigid body in the hands of each character that holds one, by character
     /// ([`throw`] docs): part of the state hash while there is any.
     holding: BTreeMap<EntityId, throw::Holding>,
+    /// The items a character dropped or threw and that are still moving, by item ([`loose`]
+    /// docs): part of the state hash while there is any.
+    loose_items: BTreeMap<EntityId, loose::Loose>,
     /// The bodies in somebody's hands that a take-over made again, in id order: let go of
     /// once the physics is brought up to date ([`Sim::take_over`]).
     unheld: Vec<EntityId>,
@@ -1769,6 +1795,8 @@ impl Sim {
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
             steering: BTreeMap::new(),
+            held_back: BTreeMap::new(),
+            stalls: BTreeMap::new(),
             climb_asks: BTreeMap::new(),
             doors: BTreeMap::new(),
             door_asks: BTreeMap::new(),
@@ -1802,6 +1830,7 @@ impl Sim {
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
+            loose_items: BTreeMap::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
@@ -2250,6 +2279,24 @@ impl Sim {
             .and_then(|(launcher, index)| gamecraft_world::round_at(launcher, index))
     }
 
+    /// The card of the next shot of the launcher that acts for `id`, as the simulation
+    /// flies it ([`gamecraft_sim::combat::Card`]): the round its magazine names next, at the
+    /// launcher's barrel, else its own round at it; where that round flies nothing (a blank, an
+    /// inert round, one without a card) or the magazine is empty, the launcher's own. `None`
+    /// when no launcher acts for the entity. Its speed is what `query.aim` solves with and
+    /// `sim.state` says as `muzzle_velocity_mps`.
+    pub fn next_card(&self, id: EntityId) -> Option<combat::Card> {
+        let launcher = self.launcher_of(id)?;
+        let index = self.next_round_of(id).map_or(0, |(_, index)| index);
+        Some(combat::shot_card(self.world(), launcher, index))
+    }
+
+    /// The speed the next shot of the launcher that acts for `id` leaves its barrel at,
+    /// metres per second ([`Self::next_card`]); `None` when no launcher acts for the entity.
+    pub fn shot_velocity_mps(&self, id: EntityId) -> Option<f64> {
+        self.next_card(id).map(|card| card.muzzle_velocity_mps)
+    }
+
     /// The launcher of `id` and the index of its magazine's next round, when it has a round.
     fn next_round_of(&self, id: EntityId) -> Option<(&Launcher, u32)> {
         let launcher = self.launcher_of(id)?;
@@ -2518,7 +2565,7 @@ impl Sim {
             // The allowance is the bore's; a zero already raises the bore over the look.
             let elevation = self.zero_elevation_deg(id, launcher);
             turned.pitch_deg =
-                behaviour::aim_pitch_deg(from, to, launcher.muzzle_velocity_mps) - elevation;
+                behaviour::aim_pitch_deg(from, to, launcher.own_muzzle_velocity_mps()) - elevation;
         }
         if turned != input {
             self.inputs.insert(id, turned);
@@ -3565,9 +3612,13 @@ impl Sim {
     /// 90), with its dispersion. The projectile flies from the next tick; the shot is heard at
     /// once. Returns the projectile's id, or `None` when nothing left the muzzle: the round
     /// was a blank (the report of a shot, nothing that flies) or an inert one (a dry pull
-    /// that cycled it out; [`Sim::last_shot`] says which, naming the round). An error when the
+    /// that cycled it out; [`Sim::last_shot`] says which, naming the round). The projectile
+    /// leaves at the speed of the launcher's own round at its barrel, or of the round its
+    /// magazine names at it (`docs/design/ballistics.md`, *The barrel*). An error when the
     /// entity has no launcher, is down, the launcher is not ready (it names how long to
-    /// wait), or the launcher names a round the host handed no card of (it names the round).
+    /// wait), the launcher names a round the host handed no card of (it names the round), or
+    /// the round would leave the launcher's barrel at nothing (it names the round and the
+    /// barrel).
     pub fn fire(
         &mut self,
         id: EntityId,
@@ -3673,7 +3724,10 @@ impl Sim {
             0.0,
         ) {
             Some(Ok(shot)) => shot,
-            Some(Err(round)) => return Err(SimError::BadInput(unknown_round(id, &round))),
+            Some(Err(combat::Refusal::Unknown(round))) => {
+                return Err(SimError::BadInput(unknown_round(id, &round)));
+            }
+            Some(Err(combat::Refusal::Speed(why))) => return Err(SimError::BadInput(why)),
             None => {
                 return Err(SimError::NotReady(format!(
                     "the launcher of entity {id} is not ready"
@@ -4144,7 +4198,7 @@ impl Sim {
                 me,
                 behaviour,
                 muzzle_velocity_mps: launcher_in(&self.world, self.slot_in_hands(id), id)
-                    .map(|l| l.muzzle_velocity_mps),
+                    .map(Launcher::own_muzzle_velocity_mps),
                 launcher: launcher_in(&self.world, self.slot_in_hands(id), id),
                 mode: self.fire_mode(id),
                 ready_in_s: self
@@ -4374,8 +4428,15 @@ impl Sim {
                     .kits
                     .get(&id)
                     .is_some_and(|kit| kit.trigger_held_through);
-            let held =
-                gate.fires || (gate.up && !through && input.as_ref().is_some_and(|i| i.fire));
+            // A shot asked for while the weapon was down fires in the tick the weapon is up,
+            // whether the trigger was a click or is held ([`lower`] docs), for a player. A
+            // character whose behaviour decides its input (not taken over) holds or pulls its
+            // trigger by that decision of the tick: the asked shot fires only if it pulls then
+            // (2026-12-07: a soldier that held its fire for a team mate beside it still fired
+            // the shot it had asked for while it ran to its cover).
+            let decides = self.brains.contains_key(&id) && !self.taken_over.contains(&id);
+            let held = (gate.fires && !decides)
+                || (gate.up && !through && input.as_ref().is_some_and(|i| i.fire));
             // A launcher with fire modes has a trigger: what its mode makes of the press and
             // the hold. It is kept (and hashed) from the first tick `fire` is held.
             let mut trigger: Option<(Settings, weapon::Pull, bool)> = None;
@@ -4417,14 +4478,19 @@ impl Sim {
             };
             let mut unknown: Option<String> = None;
             // What the pull did: a shot, of the launcher's own round or of the one its
-            // magazine names; the name of a round the host handed no card of; nothing when
-            // nothing was pulled.
+            // magazine names; the name of a round the host handed no card of, or the sentence
+            // that refuses a round which would leave at nothing; nothing when nothing was
+            // pulled.
             let pulled: Option<combat::PulledShot> = match pulled {
                 Some(Ok(shot)) => Some(shot),
-                // The launcher names a round the host handed no card of: said once for a
-                // launcher and a round, and the magazine stands until the world is mended.
-                Some(Err(round)) => {
-                    unknown = Some(round);
+                // The launcher names a round the host handed no card of, or names one that
+                // would leave its barrel at nothing: said once for a launcher and a round,
+                // and the magazine stands until the world is mended.
+                Some(Err(refusal)) => {
+                    unknown = Some(match refusal {
+                        combat::Refusal::Unknown(round) => unknown_round(id, &round),
+                        combat::Refusal::Speed(why) => why,
+                    });
                     None
                 }
                 None => None,
@@ -4891,6 +4957,9 @@ impl Sim {
             );
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
+            // Who set out to walk the mesh and what came of it ([`held_back`]).
+            let mut walked: Vec<crate::held_back::Walked> = Vec::new();
+            let mut progresses: BTreeMap<EntityId, f64> = BTreeMap::new();
             let tests = Cell::new(0u64);
             let mut vaults: Vec<EventKind> = Vec::new();
             // The throws of this tick: spent in the loop, said after it.
@@ -4911,6 +4980,9 @@ impl Sim {
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
             let mut pushes = Vec::new();
+            // The loose items every character passes over are no obstacle for any walk in
+            // this loop, and nothing anybody stands on: out of the solids until it stepped.
+            let loose = self.take_out_loose();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -5123,11 +5195,67 @@ impl Sim {
                     course,
                     &discs,
                 );
+                // What it set out to do and what came of it, for who is held back
+                // ([`held_back`]): read before its place moves, after every character did.
+                let set_out = crowd.as_ref().map(|crowd| {
+                    let intent = crowd.intent(id);
+                    let own = match (input.as_ref(), intent) {
+                        (Some(input), None) => {
+                            let (vx, vz) = motion::wanted_velocity(
+                                input,
+                                character,
+                                &state.body.posture,
+                                state.body.limbs.speed_share(),
+                                None,
+                            );
+                            let speed = (vx * vx + vz * vz).sqrt();
+                            (speed.is_finite() && speed > 0.0)
+                                .then(|| (speed, (vx / speed, vz / speed)))
+                        }
+                        _ => None,
+                    };
+                    // On its feet, not on a vault or a ladder before the step: a body in
+                    // the air, or carried over a link, makes no progress to count.
+                    let on_foot = state.body.grounded
+                        && state.body.vaulting.is_none()
+                        && state.body.climbing.is_none();
+                    (intent, own, on_foot)
+                });
+                let stood = [state.position[0], state.position[1], state.position[2]];
+                let height = state.body.posture.collider_height(character);
+                let radius_m = character.radius_m;
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
                 self.bodies.insert(id, next.body);
+                if let Some((intent, own, on_foot)) = set_out {
+                    let (speed, dir) = match (intent, own) {
+                        (Some(intent), _) => (intent.speed, intent.dir),
+                        (None, Some(own)) => own,
+                        (None, None) => (0.0, (0.0, 0.0)),
+                    };
+                    let (dx, dz) = (next.position[0] - stood[0], next.position[2] - stood[2]);
+                    let progress = if speed >= crate::held_back::HELD_MIN_SPEED_MPS {
+                        dx * dir.0 + dz * dir.1
+                    } else {
+                        0.0
+                    };
+                    progresses.insert(id, progress);
+                    let landed = next.body.grounded
+                        && next.body.vaulting.is_none()
+                        && next.body.climbing.is_none();
+                    if let (Some(intent), true, true) = (intent, on_foot, landed) {
+                        walked.push(crate::held_back::Walked {
+                            id,
+                            from: [stood[0], stood[2]],
+                            intent,
+                            feet: stood[1],
+                            height,
+                            radius: radius_m,
+                        });
+                    }
+                }
                 // With a body in its hands, the primary action charges a throw and letting it
                 // go throws the body along the look ([`throw`] docs).
                 if let Some(i) = input.as_ref()
@@ -5147,6 +5275,7 @@ impl Sim {
                     self.solids.update_body(&self.world, *body);
                 }
             }
+            self.put_back_loose(&loose);
             // What the presses of the loop asked of a character's slots: the fire mode of the
             // one in the hands, then the switches, in id order of the characters.
             for id in modes {
@@ -5196,8 +5325,12 @@ impl Sim {
             for (id, wanted) in pushes {
                 self.physics.push_from_character(id, wanted);
             }
+            // Every character moved: who is held back, and by what, is read from all of them.
+            let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
             self.step_rigids();
             self.contact_hits();
+            // The loose items that came to rest in the step lie still from now on.
+            let landed = self.settle_loose();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
             for (id, speed_mps) in landings {
@@ -5229,6 +5362,12 @@ impl Sim {
             self.detect(&ids);
             let tick = self.tick;
             for kind in transfers {
+                self.push_event(tick, kind);
+            }
+            for kind in held_events {
+                self.push_event(tick, kind);
+            }
+            for kind in landed {
                 self.push_event(tick, kind);
             }
             for kind in downs.drain(..) {
@@ -6144,7 +6283,9 @@ impl Sim {
     fn listed(&self, world: &World) -> Option<gamecraft_world::Changes> {
         let changes = world.changes_since(&self.world)?;
         let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
-            && world.all_model_parts() == self.world.all_model_parts();
+            && world.all_model_parts() == self.world.all_model_parts()
+            && world.all_model_hulls() == self.world.all_model_hulls()
+            && world.all_model_defaults() == self.world.all_model_defaults();
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
 
@@ -6452,6 +6593,22 @@ impl Sim {
             .retain(|id, _| world.entity(*id).and_then(Entity::task).is_some());
         self.steering
             .retain(|id, _| self.brains.contains_key(id) || self.workers.contains(id));
+        // Who is held back goes with the character, its behaviour and its `path`: one that
+        // no longer walks the mesh is not held, and its count of ticks without progress goes
+        // with it.
+        let mesh_walkers: BTreeSet<EntityId> = self
+            .characters
+            .iter()
+            .copied()
+            .filter(|id| {
+                world
+                    .entity(*id)
+                    .and_then(crate::held_back::rule_of)
+                    .is_some()
+            })
+            .collect();
+        self.held_back.retain(|id, _| mesh_walkers.contains(id));
+        self.stalls.retain(|id, _| mesh_walkers.contains(id));
         self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
         // with the character, its behaviour or its `path`.
@@ -6578,6 +6735,8 @@ impl Sim {
             self.re_layer();
             // The bodies in the hands meet nothing, whatever layers were given again.
             self.rehold();
+            // A loose item is passed over by its mass against the limit as it stands now.
+            self.reloose();
         }
         // What cannot hold any longer lets go.
         for kind in self.keep_holdings() {
@@ -6863,8 +7022,27 @@ impl Sim {
         merged
     }
 
+    /// Takes the loose items every character passes over out of the solids, for the whole
+    /// pass over the characters that follows: no obstacle for anybody's walk, and nothing
+    /// anybody stands on. [`Sim::put_back_loose`] makes them solids again when it is done.
+    fn take_out_loose(&mut self) -> Vec<EntityId> {
+        let passed = loose_passed_over(&self.world, &self.rigids, &self.solids);
+        for body in &passed {
+            self.solids.remove_body(*body);
+        }
+        passed
+    }
+
+    /// Makes the loose items [`Sim::take_out_loose`] took out solids again.
+    fn put_back_loose(&mut self, passed: &[EntityId]) {
+        for body in passed {
+            self.solids.update_body(&self.world, *body);
+        }
+    }
+
     /// Place the kinematic capsules and record the supports before the bodies move.
     fn place_character_colliders(&mut self) -> BTreeMap<EntityId, (EntityId, [f64; 3])> {
+        let loose = self.take_out_loose();
         let world = &self.world;
         // A seated character has no capsule of its own: it neither collides with its
         // vehicle nor stands on anything ([`seats`] docs).
@@ -6919,6 +7097,7 @@ impl Sim {
                 self.solids.update_body(&self.world, *body);
             }
         }
+        self.put_back_loose(&loose);
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
         riders
     }
@@ -6926,6 +7105,7 @@ impl Sim {
     /// Carry grounded characters by their support's translation, then make room for a
     /// solid that moved into anyone's movement footprint during the rigid-body step.
     fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
+        let loose = self.take_out_loose();
         let tests = Cell::new(0);
         for (&id, body) in &mut self.bodies {
             if body.seated.is_some() {
@@ -6980,6 +7160,7 @@ impl Sim {
                 self.solids.update_body(&self.world, *body);
             }
         }
+        self.put_back_loose(&loose);
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
     }
 
@@ -7166,7 +7347,9 @@ impl Sim {
             // Whether the entity is the very one of the world before, the box of its model
             // too: what a body goes on flying on after a whole take-over, and what a body
             // that could not be built is tried again as.
-            let unchanged = before.entity(id) == Some(entity) && self.same_box(before, entity);
+            let unchanged = before.entity(id) == Some(entity)
+                && self.same_box(before, entity)
+                && self.same_model_collider(before, entity);
             let goes_on = built && touched.is_none() && unchanged;
             if goes_on {
                 kept.push(id);
@@ -7180,6 +7363,8 @@ impl Sim {
             self.written.remove(&id);
             // What it meets: its collision layers, given as soon as it exists.
             let groups = self.groups_of(entity);
+            // A body of a `convex` model whose hull is not there is its box: said once, below.
+            let trouble = self.world.model_hull_trouble(entity);
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
                     .add_dynamic_mounted(
@@ -7201,6 +7386,8 @@ impl Sim {
                 Ok(pose) => {
                     self.written.insert(id, pose);
                     kept.push(id);
+                    // A loose item light enough is kept from the characters (`loose` docs).
+                    self.item_layers(id);
                     // A body in somebody's hands that the change made again starts where the
                     // world puts it: out of the hands, once the take-over is done.
                     if self.holder_of(id).is_some() {
@@ -7214,6 +7401,9 @@ impl Sim {
                     }
                     kept.push(id);
                 }
+            }
+            if let Some(trouble) = trouble {
+                self.problem(trouble);
             }
         }
         self.rigids = kept;
@@ -7388,6 +7578,29 @@ impl Sim {
         })
     }
 
+    /// Whether the model of `entity` has the collider data now that it had in `before`: the
+    /// default collider of its file when it says `auto`, and the hulls of its asset when its
+    /// collider is `convex` (a comparison of the hulls themselves, so only where it is one).
+    fn same_model_collider(&self, before: &World, entity: &Entity) -> bool {
+        let Some(model) = entity.model() else {
+            return true;
+        };
+        let asset = &model.asset;
+        if model.collider == gamecraft_world::ModelCollider::Auto
+            && before.model_default(asset) != self.world.model_default(asset)
+        {
+            return false;
+        }
+        let convex = |w: &World| {
+            matches!(
+                w.model_collider(entity),
+                Some(gamecraft_world::ModelCollider::Convex { .. })
+            )
+        };
+        !((convex(&self.world) || convex(before))
+            && before.model_hulls(asset) != self.world.model_hulls(asset))
+    }
+
     /// The terrain collider, made again when the ground is another height field than the one
     /// it was made from.
     fn sync_terrain(&mut self) {
@@ -7459,7 +7672,11 @@ impl Sim {
         }
         self.statics.retain(|id| !sorted_has(&renewed, *id));
         self.collider_reads = 0;
-        if !self.statics_made || touched.is_none() || self.physics.has_room() {
+        // Whether the fixed colliders are kept at all: a world without a dynamic body keeps
+        // none ([`Sim::drop_statics`]), so the change that gives it its first one makes every
+        // entity's again, in id order, as a whole take-over would.
+        let none_kept = !self.statics_made;
+        if none_kept || touched.is_none() || self.physics.has_room() {
             self.statics_made = true;
             // Every entity the first time and after a whole take-over; a change joins the
             // entities it touched and those that waited when the physics has room for one.
@@ -7467,9 +7684,10 @@ impl Sim {
             self.collider_reads = self.collider_reads.saturating_add(waited.len());
             let order = match touched {
                 None => self.world.entities().map(|e| e.id).collect(),
-                Some(touched) => {
+                Some(touched) if !none_kept => {
                     merged_ids(touched.to_vec(), waited.iter().map(|w| w.id).collect())
                 }
+                Some(_) => self.world.entities().map(|e| e.id).collect(),
             };
             self.make_statics(&order, true, waited);
         } else {
@@ -7495,6 +7713,7 @@ impl Sim {
         entity.model().is_some_and(|model| {
             before.model_bounds(&model.asset) != self.world.model_bounds(&model.asset)
                 || before.model_parts(&model.asset) != self.world.model_parts(&model.asset)
+                || !self.same_model_collider(before, entity)
         })
     }
 
@@ -7559,6 +7778,15 @@ impl Sim {
         if sorted_has(&self.statics, id) {
             return Ok(());
         }
+        // A `convex` collider whose hulls are not there meets as the box: said once, naming
+        // the entity and the mesh.
+        if let Some(trouble) = self
+            .world
+            .entity(id)
+            .and_then(|entity| self.world.model_hull_trouble(entity))
+        {
+            self.problem(trouble);
+        }
         let Some(entity) = self.world.entity(id) else {
             return Ok(());
         };
@@ -7585,6 +7813,9 @@ impl Sim {
             colliders::Fixed::Boxes { boxes, own } => self
                 .physics
                 .add_fixed_cuboids_mounted(id, &boxes, own, material),
+            colliders::Fixed::Hulls { hulls, mounted } => {
+                self.physics.add_fixed_hulls(id, &hulls, &mounted, material)
+            }
             colliders::Fixed::Prism { pose, mesh } => {
                 self.physics.add_fixed_prism(id, pose, &mesh, material)
             }
@@ -7694,6 +7925,10 @@ impl Sim {
         // before: the vehicle's body is in the bodies' mark.
         self.hash_seats(&mut hasher);
         self.hash_drives(&mut hasher);
+        // Written only while any item a character let go of is still moving, so a world where
+        // nobody drops anything hashes as it did before the mechanism existed (`loose` docs):
+        // the item's own pose is in the bodies' mark.
+        self.hash_loose(&mut hasher);
         // Written only while anybody holds a body in its hands, so a world where nobody does
         // hashes as it did before the mechanism existed: the body's own pose is in the
         // bodies' mark.
@@ -8652,6 +8887,7 @@ impl Sim {
             }
             hasher.write_u64(walk.next as u64);
             hasher.write_u64(walk.corner as u64);
+            crate::held_back::write_chain(hasher, &walk.chain);
         }
         // The links on routes, and the crossings in progress, under their own mark and only
         // for a world where a route has any: every other world hashes as it did.
@@ -8755,6 +8991,15 @@ impl Sim {
                 None => hasher.write_u64(steer.next as u64),
             }
         }
+        for (id, steer) in &self.steers {
+            if !steer.chain.is_empty() {
+                hasher.write_u64(id.0);
+                crate::held_back::write_chain(hasher, &steer.chain);
+            }
+        }
+        // Who is held back by what the mesh does not know, under its own mark and only while
+        // anybody is.
+        self.write_held_back(hasher);
         // The links on ways and the crossings in progress, as for routes.
         let linked = self
             .steers
@@ -9214,10 +9459,14 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
     }
 }
 
-/// The bodies a character's walk takes no notice of, by the collision layers
-/// ([`collisions_pass_over`]): the rigid bodies it passes over. They are no obstacles for
-/// its circle: it neither stops at them nor pushes them, and the physics gives its capsule
-/// no pair with them either. Only bodies that are among the solids; in id order.
+/// The bodies a character's walk takes no notice of by the collision layers
+/// ([`collisions_pass_over`]): the rigid bodies the layers keep from it. They are no
+/// obstacles for its circle: it neither stops at them nor pushes them, and the physics gives
+/// its capsule no pair with them either. Only bodies that are among the solids; in id order.
+/// The loose items every character passes over are not among them: those are taken out of
+/// the solids once around a whole pass ([`Sim::take_out_loose`]), never once a character, or
+/// a world of many characters and many dropped items would make and unmake every item's
+/// solid for every character.
 fn walked_through(
     world: &World,
     layers: &LayerTable,
@@ -9233,8 +9482,25 @@ fn walked_through(
         .copied()
         .filter(|id| {
             solids.moving(*id).is_some()
-                && world.entity(*id).is_some()
+                && world
+                    .entity(*id)
+                    .is_some_and(|entity| !loose_item_passed_over(world, entity))
                 && collisions_pass_over(world, layers, character, *id)
+        })
+        .collect()
+}
+
+/// The loose items every character passes over, whatever the layers
+/// ([`loose_item_passed_over`]): among the solids, in id order.
+fn loose_passed_over(world: &World, rigids: &[EntityId], solids: &solid::Solids) -> Vec<EntityId> {
+    rigids
+        .iter()
+        .copied()
+        .filter(|id| {
+            solids.moving(*id).is_some()
+                && world
+                    .entity(*id)
+                    .is_some_and(|entity| loose_item_passed_over(world, entity))
         })
         .collect()
 }

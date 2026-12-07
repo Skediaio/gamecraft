@@ -166,6 +166,70 @@ action; a launcher's `loadout` or `pattern` says in which order its magazine hol
   burnout. `gamecraft-sim` (`tests/parts.rs`): the case is the round's. `gamecraft-render`
   (`tests/tracers.rs`, a GPU): a still by day and one at night, with the numbers.
 
+## The barrel: the round's speed at the one that fires it
+
+A card's `muzzle_velocity_mps` is a number *at a barrel*. The same round leaves a 0.51 m barrel
+at 922 m/s and a 0.37 m one at about 880: the powder burns while the bullet is still in the
+barrel, and a shorter one lets the pressure out sooner. Built 2026-12-07 (game request 97):
+until then every launcher fired a round at the number of its card, whatever its barrel.
+
+### The data
+
+- A card (`Ammo`) gains two optional fields, written only when set: `reference_barrel_m`, the
+  barrel `muzzle_velocity_mps` is given at (above 0, at most 20 m), and
+  `velocity_per_barrel_m`, how much the speed changes per metre of barrel from there, signed
+  (at most 10 000 m/s per metre either way). A reference alone changes nothing; a change
+  without a reference is refused, naming both fields.
+- A launcher (`Launcher`) gains `barrel_m`, the length of its rifled barrel (above 0, at most
+  20 m), and the same two fields for *its own round*. A field left out is as if it never was: a
+  card or a launcher without them flies and hashes as it did, bit for bit.
+- `barrel_m` is the rifled length. A suppressor, a flash hider or a muzzle brake adds none:
+  they sit where the pressure is already spent. A part that lengthens the barrel is the barrel.
+
+### The mechanism
+
+`crates/gamecraft-world/src/barrel.rs` (the sum and the validation),
+`crates/gamecraft-sim/src/combat.rs` (the card of the shot):
+
+- **The sum.** `gamecraft_world::velocity_at_barrel`: the card's number plus its change times
+  the barrel's distance from the reference, where the card says a reference and a change and
+  the launcher a barrel; the card's own number, its bits, anywhere else. At the reference
+  barrel the sum is that number, bit for bit.
+- **Whose card.** A launcher that names ammunition fires the round's card, the round's
+  reference and the round's change, at the launcher's `barrel_m`; a launcher that names none
+  fires its own card at its own barrel. A launcher without `barrel_m` is at the card's
+  reference barrel. The card of a shot is `combat::Card` (`Sim::next_card`); its speed is what
+  `query.aim` solves with and answers, what `sim.state` says of a character's next shot and
+  `sim.fire` of the shot (`muzzle_velocity_mps`), and what the window takes for the sound of
+  a crack.
+- **A round that would leave at nothing** (a change larger than the card's number over the
+  barrel's distance from the reference) is refused. A launcher whose own round would is
+  refused as it is added, `launcher.barrel_m` naming the field and the sentence giving the
+  numbers; a named round is refused when it is pulled (`sim.fire` answers an error, a held
+  trigger says it once as a problem) and when `query.aim` is asked for it, both naming the
+  round and the barrel. The magazine stands.
+- **The zero** of a launcher is solved for its own round at its barrel, as a behaviour's
+  allowance is. Where a launcher names a round of another card, the zero stays its own
+  round's, as since 2026-12-02: `query.aim` subtracts the elevation the simulation will
+  apply, so its answer is right for the shot as it flies.
+- **Determinism, hash and cost.** One multiplication and two additions where the card of the
+  shot is looked up; nothing is kept, nothing is drawn, no order changes. A world where no
+  card and no launcher says a barrel hashes as it did. No cost to speak of.
+- **Tests.** `gamecraft-world` (`tests/combat.rs`): the fields round-trip and are written only
+  when set; the sum in closed form (922 at 0.51 m, 880 at 0.37 m, 952 at 0.61 m; the card's
+  bits without a barrel); the refusals naming the card and the field, from a weapon slot too.
+  `gamecraft-sim` (`tests/barrel.rs`): the same round from two barrels leaves at the two speeds
+  of its card; the drop at 300 m is as the flight time says (a dragless card is the vacuum
+  parabola at each speed); a launcher of before flies the same bits, with a barrel alone and at
+  the reference barrel; a round leaving at nothing is refused, once; the
+  zero of a launcher's own round at its barrel; the barrel of a `weapons` slot.
+  `gamecraft-engine` (`tests/barrel_velocity.rs`): `query.aim` answers the speed and a shot
+  fired as it says passes within 3 cm of the point aimed at, where the other barrel's speed
+  misses by more; the document and tick 0 agree; `sim.state` and `sim.fire` say the speed of a
+  loadout's rounds and nothing for a blank; the refusals; `component.list`. The
+  `barrel-velocity` scenario of `gamecraft-wasmcheck` hashes all of it, natively and in the
+  browser.
+
 ## The sight: its height over the bore and its zero
 
 A real launcher's sight line does not run along its bore: it passes a few centimetres over it,
@@ -2008,3 +2072,15 @@ hash did not change.
   shooters a sight line in a rest (`common::at_rest`): they measure their own mechanism. The
   pinned hashes of a fight, of the fixed scenario and of the loose parts changed, as every
   firing world's does: its rounds leave along a sight line that wanders by default.
+
+## As built: the barrel (2026-12-07)
+
+- `Ammo.reference_barrel_m` and `Ammo.velocity_per_barrel_m`; `Launcher.barrel_m`,
+  `Launcher.reference_barrel_m` and `Launcher.velocity_per_barrel_m`; written only when set.
+- The sum is `gamecraft_world::velocity_at_barrel`; the card of a shot `combat::Card`
+  (`Sim::next_card`), its speed `Sim::shot_velocity_mps`.
+- `query.aim`, `sim.state` and `sim.fire` say `muzzle_velocity_mps`; `query.flight_table`
+  flies the launcher's own round at its barrel.
+- Tests: `crates/gamecraft-world/src/tests/combat.rs`, `crates/gamecraft-sim/tests/barrel.rs`,
+  `crates/gamecraft-engine/tests/barrel_velocity.rs` and the `barrel-velocity` scenario of
+  `gamecraft-wasmcheck`.

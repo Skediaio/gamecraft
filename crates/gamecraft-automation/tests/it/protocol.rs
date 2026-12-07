@@ -508,6 +508,11 @@ fn every_listed_example_runs() {
                 json!({"id": loose["id"], "name": "Loose Magazine"}),
             );
         }
+        // The throw's example needs the game playing: a thrown item is a rigid body until it
+        // lies still, and nothing falls on a document.
+        if id == "inventory.throw" {
+            ok(&mut fresh, "sim.start", json!({}));
+        }
         // The graph.state example needs a picture that posed the character first.
         if id == "graph.state" {
             ok(&mut fresh, "view.render", json!({}));

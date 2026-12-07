@@ -50,6 +50,9 @@ pub enum Reason {
     Moving,
     /// The item is no longer where the transfer found it, or is gone.
     Missing,
+    /// The item is held by a joint in the physics world (a lantern on a rope), so it cannot
+    /// be taken out of the world into a slot.
+    Attached,
 }
 
 impl Reason {
@@ -68,6 +71,7 @@ impl Reason {
             Reason::Busy => "busy",
             Reason::Moving => "moving",
             Reason::Missing => "missing",
+            Reason::Attached => "attached",
         }
     }
 }
@@ -518,6 +522,14 @@ impl World {
             .map_or(1, |i| i.count);
         self.check_stow(item, container, slot, units)?;
         self.unstow(item);
+        // An item that goes into a slot is carried from now on: it is no rigid body any
+        // longer, however it came to be one (a drop in flight, picked out of the air). Its
+        // entity keeps the pose it had.
+        if let Some(entity) = self.entity_mut(item)
+            && entity.body().is_some()
+        {
+            entity.remove_component("body");
+        }
         self.list(item, container, slot)
     }
 
