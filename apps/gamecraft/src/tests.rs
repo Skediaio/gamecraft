@@ -2868,12 +2868,22 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
     game.fire(true);
     // Level, due north: the wall line 60 m ahead stops the shot.
-    let (mut tracers, mut impacts) = (0, 0);
+    let (mut tracers, mut impacts, mut bursts) = (0, 0, 0);
     for _ in 0..240 {
         game.frame(DT);
         let effects = game.effects();
         tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
         impacts = impacts.max(effects.impacts.len());
+        // What the engine raises where the round hit: the burst of the hit, drawn once.
+        let particles = game.session().run("query.particles", &json!({})).unwrap();
+        bursts = bursts.max(
+            particles["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["source"] == "impact")
+                .count(),
+        );
         let streaks = effects
             .tracers
             .iter()
@@ -2894,7 +2904,11 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert_eq!(state["inputs"][0]["fire"], json!(false));
     assert!(tracers >= 1, "a tracer was in the air");
-    assert!(impacts >= 1, "a shot hit the wall or the ground");
+    // The wall is nobody's body: the engine's burst draws the hit and the window's own puff
+    // stays out of it (before the engine raised bursts there, the window drew every hit as a
+    // puff of its own).
+    assert!(bursts >= 1, "the engine raised a burst where the shot hit");
+    assert_eq!(impacts, 0, "the same hit is not drawn twice");
     // A second after the last hit the puffs are gone; a restart clears at once.
     game.restart();
     assert_eq!(game.effects(), gamecraft_render::Effects::default());

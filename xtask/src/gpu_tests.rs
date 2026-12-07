@@ -166,6 +166,9 @@ const GPU: &[Gpu] = &[
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate
     // replaces it with what it reports.
     gpu("gamecraft-render", "sprites2d", 260),
+    // Four pictures of 640x360 with two shots: an estimate (the 31 of `gm_pictures`, halved for
+    // pictures of a third of the size) until its first gate reports its seconds.
+    gpu("gamecraft", "effect_pictures", 15),
     gpu("gamecraft", "far_levels", 36),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 31),
