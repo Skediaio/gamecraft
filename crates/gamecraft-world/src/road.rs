@@ -66,16 +66,18 @@
 use crate::error::Ctx;
 use crate::limits::{MARKING_LIFT_M, MARKING_PIECE_MIN_M, MARKING_PIECES_MAX, MARKING_ZONE_STEP_M};
 use crate::limits::{
-    MAX_COORDINATE_M, ROAD_CUT_MAX_M, ROAD_DRAPE_WORK_MAX, ROAD_LIFT_MAX_M, ROAD_LIFT_MIN_M,
+    MAX_COORDINATE_M, ROAD_BALANCE_WINDOW_MAX_M, ROAD_BALANCE_WINDOW_MIN_M, ROAD_CUT_MAX_M,
+    ROAD_DRAPE_WORK_MAX, ROAD_GRADE_MAX_PCT, ROAD_LIFT_MAX_M, ROAD_LIFT_MIN_M,
     ROAD_POINT_GAP_MIN_M, ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_RUT_DEPTH_MAX_M,
     ROAD_RUT_DEPTH_MIN_M, ROAD_RUT_WIDTH_MAX_M, ROAD_RUT_WIDTH_MIN_M, ROAD_SHOULDER_MAX_M,
     ROAD_SHOULDER_MIN_M, ROAD_TIER_MAX, ROAD_TIER_STEP_M, ROAD_TILE_ALONG_M, ROAD_TILE_MAX_M,
-    ROAD_TILE_MIN_M, ROAD_WEAR_SCALE_MAX_M, ROAD_WEAR_SCALE_MIN_M, ROAD_WEAR_STRENGTH_MAX,
-    ROAD_WIDTH_MAX_M, ROAD_WIDTH_MIN_M,
+    ROAD_TILE_MIN_M, ROAD_WALL_MAX_M, ROAD_WALL_MIN_M, ROAD_WEAR_SCALE_MAX_M,
+    ROAD_WEAR_SCALE_MIN_M, ROAD_WEAR_STRENGTH_MAX, ROAD_WIDTH_MAX_M, ROAD_WIDTH_MIN_M,
 };
 use crate::marking::{MarkingPaint, RoadMarking, validate_markings};
 use crate::{
-    Entity, EntityId, HeightField, MAX_ASSET_PATH_CHARS, World, WorldError, is_image_path,
+    Entity, EntityId, HeightField, MAX_ASSET_PATH_CHARS, MAX_LAYER_NAME_CHARS, World, WorldError,
+    is_image_path, is_terrain_layer_name,
 };
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
@@ -374,7 +376,7 @@ fn across_dir(map: &Map, segments: &[Segment], p: [f64; 2]) -> [f64; 2] {
         Map::Segment(k) => segments.get(k).map_or([0.0, 0.0], |s| perp(s.u)),
         Map::Join { at, sign, .. } => unit(sub(p, at)).map_or([0.0; 2], |d| scale(d, sign)),
         Map::Lateral { u, .. } => perp(u),
-        Map::Marking { .. } => [0.0, 0.0],
+        Map::Marking { .. } | Map::Planar { .. } => [0.0, 0.0],
     }
 }
 
@@ -397,6 +399,69 @@ impl RoadUv {
     }
 }
 
+/// How the height of a flattening road's bed is chosen along the road ([`RoadFlatten::profile`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoadProfile {
+    /// The ground under the centre line, read every few metres and smoothed along the road
+    /// ([`crate::flatten`]): the road goes over the ground as it is.
+    #[default]
+    Follow,
+    /// A profile of its own: the mean ground over a window centred at each station, so that cut
+    /// and fill balance over the window, brought under `max_grade` everywhere
+    /// ([`crate::flatten`], *A balanced profile*).
+    Balanced,
+}
+
+impl RoadProfile {
+    /// Both, in the order the engine lists them.
+    pub const ALL: [RoadProfile; 2] = [RoadProfile::Follow, RoadProfile::Balanced];
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            RoadProfile::Follow => "follow",
+            RoadProfile::Balanced => "balanced",
+        }
+    }
+
+    fn is_follow(&self) -> bool {
+        *self == RoadProfile::Follow
+    }
+}
+
+fn default_wall_color() -> [f32; 3] {
+    // Concrete, linear.
+    [0.2, 0.19, 0.17]
+}
+
+fn is_default_wall_color(c: &[f32; 3]) -> bool {
+    *c == default_wall_color()
+}
+
+/// A retaining wall along a road that flattens the ground ([`RoadFlatten::wall`]): where the
+/// road's bed would stand more than `above_m` above or below the ground beside it, the
+/// shoulder is not a slope but a wall ([`crate::flatten`], *Retaining walls*): the ground steps
+/// at the road's edge, and the step is drawn with this look and is solid.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadWall {
+    /// The height difference, metres, 0.25 to 1000, above which the shoulder is a wall.
+    pub above_m: f64,
+    /// Linear RGB of the wall without a `material`. Default concrete `[0.2, 0.19, 0.17]`.
+    #[serde(
+        default = "default_wall_color",
+        skip_serializing_if = "is_default_wall_color"
+    )]
+    pub color: [f32; 3],
+    /// Images of the pack's assets on the wall, in tiles with a tint, as a road's `material`
+    /// names them: `u` the metres along the wall's top edge, `v` the metres up it; on its top
+    /// `u` and `v` the metres along x and z. Left out, the flat `color`. Not written when left
+    /// out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<RoadMaterial>,
+}
+
 /// How a road levels the ground under it ([`Road::flatten`]): the ground takes the height of
 /// the road's centre line, smoothed along the road, and blends back to the terrain over a
 /// shoulder (`crate::flatten`).
@@ -411,6 +476,45 @@ pub struct RoadFlatten {
     /// left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cut_m: Option<f64>,
+    /// How the bed's height is chosen along the road. Default `follow`; not written then.
+    #[serde(default, skip_serializing_if = "RoadProfile::is_follow")]
+    pub profile: RoadProfile,
+    /// Of a `balanced` profile: the steepest grade it may have, percent (8: 8 m of rise over
+    /// 100 m), above 0 to 100. Default 8. Read only with `profile: "balanced"`, and refused
+    /// with `follow`. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_grade: Option<f64>,
+    /// Of a `balanced` profile: the metres of road cut and fill are balanced over, centred on
+    /// each station, 8 to 10000. Default 100. Read only with `profile: "balanced"`, and refused
+    /// with `follow`. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_window_m: Option<f64>,
+    /// A retaining wall where the bed stands high above or deep below the ground beside it.
+    /// Left out: a slope everywhere. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall: Option<RoadWall>,
+    /// The terrain layer (`terrain.layers`, by name) the road's shoulder is painted with: the
+    /// ground beside the road, out to half the shoulder, and fading to nothing at its end. A
+    /// layer the terrain does not have paints nothing. Left out: nothing is painted. Not written
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shoulder_layer: Option<String>,
+}
+
+impl RoadFlatten {
+    /// The flattening of `shoulder_m` and `max_cut_m` with every other option as it is by
+    /// default: the ground follows, no wall, nothing painted.
+    pub const fn new(shoulder_m: f64, max_cut_m: Option<f64>) -> RoadFlatten {
+        RoadFlatten {
+            shoulder_m,
+            max_cut_m,
+            profile: RoadProfile::Follow,
+            max_grade: None,
+            balance_window_m: None,
+            wall: None,
+            shoulder_layer: None,
+        }
+    }
 }
 
 /// A road: a centre line with a width, lying on the terrain.
@@ -612,6 +716,129 @@ impl Road {
                 ROAD_CUT_MAX_M,
                 " metres",
             )?;
+        }
+        for (name, value) in [
+            ("road.flatten.max_grade", f.max_grade),
+            ("road.flatten.balance_window_m", f.balance_window_m),
+        ] {
+            let Some(v) = value else { continue };
+            if f.profile == RoadProfile::Follow {
+                return Err(ctx.invalid(
+                    name,
+                    v,
+                    "it is read only with profile \"balanced\", which it belongs to; leave it out \
+                     with profile \"follow\"",
+                ));
+            }
+        }
+        if let Some(grade) = f.max_grade {
+            ctx.range(
+                "road.flatten.max_grade",
+                grade,
+                0.0,
+                ROAD_GRADE_MAX_PCT,
+                " percent",
+            )?;
+            if grade == 0.0 {
+                return Err(ctx.invalid(
+                    "road.flatten.max_grade",
+                    0.0,
+                    "a grade above 0 percent: a road may not be level over every ground \
+                     (use a small one, 0.1, for a nearly level road)",
+                ));
+            }
+        }
+        if let Some(window) = f.balance_window_m {
+            ctx.range(
+                "road.flatten.balance_window_m",
+                window,
+                ROAD_BALANCE_WINDOW_MIN_M,
+                ROAD_BALANCE_WINDOW_MAX_M,
+                " metres",
+            )?;
+        }
+        if let Some(wall) = &f.wall {
+            ctx.range(
+                "road.flatten.wall.above_m",
+                wall.above_m,
+                ROAD_WALL_MIN_M,
+                ROAD_WALL_MAX_M,
+                " metres",
+            )?;
+            if let Some(material) = &wall.material
+                && material.base.is_none()
+                && material.normal.is_none()
+            {
+                return Err(ctx.invalid(
+                    "road.flatten.wall.material",
+                    "no image".to_string(),
+                    "it names `base` (a colour image) or `normal` (a normal map) by its path \
+                     inside the pack's assets/ folder, or is left out for the flat color",
+                ));
+            }
+            if let Some(material) = &wall.material {
+                for (name, image) in [("base", &material.base), ("normal", &material.normal)] {
+                    let Some(path) = image else { continue };
+                    if !is_image_path(path) {
+                        let shown: String = path.chars().take(MAX_ASSET_PATH_CHARS + 8).collect();
+                        return Err(ctx.invalid(
+                            || format!("road.flatten.wall.material.{name}"),
+                            format!("{shown:?}"),
+                            format!(
+                                "it must be a path inside the pack's assets/ folder ending in .png, \
+                                 .jpg or .jpeg, 1 to {MAX_ASSET_PATH_CHARS} ASCII letters, digits, \
+                                 `-`, `_`, `.` and `/`, without `..`, such as \"walls/concrete.png\""
+                            ),
+                        ));
+                    }
+                }
+                if let Some([along, across]) = material.repeat_m {
+                    ctx.range(
+                        "road.flatten.wall.material.repeat_m[0]",
+                        along,
+                        ROAD_TILE_MIN_M,
+                        ROAD_TILE_MAX_M,
+                        " metres",
+                    )?;
+                    ctx.range(
+                        "road.flatten.wall.material.repeat_m[1]",
+                        across,
+                        ROAD_TILE_MIN_M,
+                        ROAD_TILE_MAX_M,
+                        " metres",
+                    )?;
+                }
+                for (channel, &c) in material.tint.iter().enumerate() {
+                    ctx.range(
+                        || format!("road.flatten.wall.material.tint[{channel}]"),
+                        f64::from(c),
+                        0.0,
+                        1.0,
+                        " (linear RGB)",
+                    )?;
+                }
+            }
+            for (channel, &c) in wall.color.iter().enumerate() {
+                ctx.range(
+                    || format!("road.flatten.wall.color[{channel}]"),
+                    f64::from(c),
+                    0.0,
+                    1.0,
+                    " (linear RGB)",
+                )?;
+            }
+        }
+        if let Some(layer) = &f.shoulder_layer
+            && !is_terrain_layer_name(layer)
+        {
+            return Err(ctx.invalid(
+                "road.flatten.shoulder_layer",
+                layer,
+                format!(
+                    "a terrain layer's name: 1 to {MAX_LAYER_NAME_CHARS} ASCII letters, digits, \
+                         `-` and `_`, such as \"dirt\"; the layer is one of terrain.layers"
+                ),
+            ));
         }
         Ok(())
     }
@@ -1566,7 +1793,7 @@ fn rut_bands(pieces: Vec<GroundPiece>, ruts: Option<&RoadRuts>) -> Vec<GroundPie
                     }
                 }
             }
-            Map::Marking { .. } => out.push(GroundPiece {
+            Map::Marking { .. } | Map::Planar { .. } => out.push(GroundPiece {
                 ring,
                 map,
                 wall: None,
@@ -1617,6 +1844,14 @@ impl Map {
                 dot(d, *dir) / along,
             ];
         }
+        if let Map::Planar { at, tile } = self {
+            let tile = if tile.iter().all(|t| t.is_finite() && *t > 0.0) {
+                *tile
+            } else {
+                [ROAD_TILE_ALONG_M; 2]
+            };
+            return [(p[0] - at[0]) / tile[0], (p[1] - at[1]) / tile[1]];
+        }
         let [s, across, width] = self.at(segments, p);
         match tile {
             None => [s, across],
@@ -1629,7 +1864,7 @@ impl Map {
     /// perpendicular onto the centre line.
     fn at(&self, segments: &[Segment], p: [f64; 2]) -> [f64; 3] {
         match self {
-            Map::Marking { .. } => [0.0, 0.5, 1.0],
+            Map::Marking { .. } | Map::Planar { .. } => [0.0, 0.5, 1.0],
             Map::Segment(k) => {
                 let zero = [0.0, 0.5, 2.0];
                 let Some(seg) = segments.get(*k) else {
@@ -1991,6 +2226,9 @@ enum Map {
         half: f64,
         u: [f64; 2],
     },
+    /// A junction patch ([`drape_patch`]): an image laid on the ground plane with its corner
+    /// at `at`; `u` the metres along x over `tile[0]`, `v` the metres along z over `tile[1]`.
+    Planar { at: [f64; 2], tile: [f64; 2] },
 }
 
 /// The centre line on an entity with its pieces.
@@ -2094,6 +2332,49 @@ fn road_too_big_expected() -> String {
     format!(
         "a road may cover at most {ROAD_DRAPE_WORK_MAX} terrain triangles; split it into \
          shorter roads"
+    )
+}
+
+/// The same of a junction patch.
+fn junction_too_big_expected() -> String {
+    format!(
+        "a junction patch may cover at most {ROAD_DRAPE_WORK_MAX} terrain triangles; give the \
+         roads that meet a smaller width"
+    )
+}
+
+/// The surface of a junction patch (`crate::junction`): the convex `ring` on the ground plane,
+/// draped over the terrain `field` as a road's surface is ([`drape_pieces`]), every vertex at
+/// the ground plus `lift`, with the texture coordinates of an image laid on the ground plane
+/// from `at`, a tile being `tile` metres along x and z. Owned by the road `entity`, for its
+/// errors. An error, before anything is emitted, when it would take more than
+/// [`ROAD_DRAPE_WORK_MAX`] clips.
+pub(crate) fn drape_patch(
+    ring: &[[f64; 2]],
+    at: [f64; 2],
+    tile: [f64; 2],
+    lift: f64,
+    entity: EntityId,
+    field: &HeightField,
+    emit: &mut dyn FnMut(&DrapedPolygon<'_>),
+) -> Result<DrapeStats, WorldError> {
+    if !drapable(field) {
+        return Ok(DrapeStats::default());
+    }
+    let expected = junction_too_big_expected();
+    let pieces = vec![Piece::Round(ring.to_vec(), Map::Planar { at, tile })];
+    let sliced = slice_pieces(pieces, field.cell_m(), entity, "road.junction", &expected)?;
+    drape_pieces(
+        field,
+        &[],
+        sliced,
+        None,
+        lift,
+        None,
+        entity,
+        "road.junction",
+        &expected,
+        &mut |_, p| emit(p),
     )
 }
 

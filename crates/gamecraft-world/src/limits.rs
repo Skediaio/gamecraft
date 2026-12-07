@@ -453,6 +453,39 @@ pub const ROAD_FLATTEN_SMOOTH_STATIONS: usize = 4;
 /// segments' boxes (with the shoulder), plus its profile's stations. About a second of work;
 /// like [`ROAD_DRAPE_WORK_MAX`] it is checked before anything is built.
 pub const ROAD_FLATTEN_WORK_MAX: u64 = 1 << 24;
+/// Largest `max_grade` of a balanced profile, percent (`road.flatten.max_grade`): 100 is a
+/// climb of 45 degrees.
+pub const ROAD_GRADE_MAX_PCT: f64 = 100.0;
+/// The `max_grade` of a balanced profile left out, percent: a main road's limit.
+pub const ROAD_GRADE_DEFAULT_PCT: f64 = 8.0;
+/// Shortest window of cut and fill balance of a balanced profile, metres
+/// (`road.flatten.balance_window_m`): two stations.
+pub const ROAD_BALANCE_WINDOW_MIN_M: f64 = 2.0 * ROAD_FLATTEN_STEP_M;
+/// Longest window of cut and fill balance, metres.
+pub const ROAD_BALANCE_WINDOW_MAX_M: f64 = 10_000.0;
+/// The window of cut and fill balance left out, metres.
+pub const ROAD_BALANCE_WINDOW_DEFAULT_M: f64 = 100.0;
+/// Most sweeps of the grade limit over a balanced profile: each moves a profile that is not
+/// within the limit towards the nearest one that is, whole stretches first and then single
+/// increments from both ends in turn (`crate::grade`); the profile is exact when a sweep
+/// moves nothing, which a few sweeps do.
+pub const ROAD_GRADE_CYCLES_MAX: usize = 32;
+/// A sweep that moves no increment by more than this, metres, is the last.
+pub const ROAD_GRADE_CYCLE_MOVE_M: f64 = 1e-9;
+/// Largest height difference a road's wall stands in for, metres (`road.flatten.wall.above_m`).
+pub const ROAD_WALL_MAX_M: f64 = 1000.0;
+/// Least height difference a road's wall stands in for, metres: below a step's height the
+/// ground is a slope however narrow.
+pub const ROAD_WALL_MIN_M: f64 = 0.25;
+/// The sides of a junction patch's outline: a regular polygon whose chords stay under a
+/// hundredth of its radius from the circle (`road_junctions`, `crate::junction`).
+pub const ROAD_JUNCTION_EDGES: usize = 24;
+/// How far apart the ends of two roads, or an end and a crossing, may lie and still be one
+/// meeting place of a junction patch, metres.
+pub const ROAD_JUNCTION_TOLERANCE_M: f64 = 2.0;
+/// Most roads that may meet at one junction patch; more make none (the roads keep the tier
+/// rule).
+pub const ROAD_JUNCTION_ROADS_MAX: usize = 16;
 
 /// Least metres one tile of a terrain layer's images covers (`terrain.layers[].material.tile_m`).
 pub const LAYER_TILE_MIN_M: f64 = 0.05;
