@@ -292,7 +292,7 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     draw(&mut game, &mut view);
     let after = read_back(&device, &queue, &texture);
     save("effects-splash.png", &after);
-    let pixel = gamecraft_gm::pixel(game.camera(SIZE[0] / SIZE[1]), splash, SIZE).unwrap();
+    let pixel = gamecraft_gm::pixel(&game.camera(SIZE[0] / SIZE[1]), splash, SIZE).unwrap();
     let elsewhere = [pixel[0] + 175.0, pixel[1]];
     let (near, far) = (
         changed_near(&before, &after, pixel),
@@ -313,16 +313,16 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     // A sheet of hard steel that bounces a round below 20 degrees, and the shooter a metre in
     // front of it, firing east and a little into it: the round glances off.
     let mut world = field([-9.0, 0.0, -9.0]);
-    world.materials.insert(
-        "sheet".into(),
-        Material {
-            resistance_mpa: 5400.0,
-            hard: true,
-            ricochet_deg: 20.0,
-            deflect_mrad_per_m: 100.0,
-            ..Material::default()
-        },
-    );
+    let sheet = Material {
+        effect: None,
+        resistance_mpa: 5400.0,
+        hard: true,
+        ricochet_deg: 20.0,
+        deflect_mrad_per_m: 100.0,
+        density_kg_m3: None,
+        wear: None,
+    };
+    world.materials.insert("sheet".into(), sheet);
     world
         .add_entity(EntityDraft {
             name: "Sheet".into(),
@@ -387,7 +387,7 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     draw(&mut game, &mut view);
     let after = read_back(&device, &queue, &texture);
     save("effects-ricochet.png", &after);
-    let pixel = gamecraft_gm::pixel(game.camera(SIZE[0] / SIZE[1]), glancing, SIZE).unwrap();
+    let pixel = gamecraft_gm::pixel(&game.camera(SIZE[0] / SIZE[1]), glancing, SIZE).unwrap();
     // Below the sheet: the ground before it, off the round's way (the streak of the round that
     // flies on is drawn through both pictures' difference where the round went).
     let elsewhere = [pixel[0], pixel[1] + 100.0];

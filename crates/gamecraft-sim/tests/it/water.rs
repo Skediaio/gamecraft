@@ -283,7 +283,7 @@ fn hostile_outlines_and_depths_never_panic() {
 }
 
 /// A launcher on a post at `at`, firing an M855 without spread.
-fn gun(w: &mut World, at: [f64; 3]) -> EntityId {
+fn add_gun(w: &mut World, at: [f64; 3]) -> EntityId {
     w.add_entity(EntityDraft {
         name: "gun".into(),
         position: at,
@@ -327,7 +327,7 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
     // The pond is 1 m deep from x = 2 to 12. A round from the origin, east and 10 degrees
     // down, leaves the muzzle 1.5 m up and crosses the level 2.84 m along its way.
     let mut w = pond(1.0);
-    let gun = gun(&mut w, [0.0, 0.0, 0.0]);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
     let (sim, events) = shoot(w, gun, -90.0, -10.0);
     let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
     assert_eq!(names, ["splash", "hit"], "{events:?}");
@@ -342,7 +342,7 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
         panic!("{events:?}")
     };
     assert_eq!(*who, gun);
-    assert_eq!(projectile.is_some(), true);
+    assert!(projectile.is_some());
     assert!(
         sim.world()
             .entity(*target)
@@ -353,7 +353,7 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
         "{point:?}"
     );
     assert!((point[2]).abs() < 1e-6, "{point:?}");
-    assert!(speed_mps > 900.0 && speed_mps < 922.0, "{speed_mps}");
+    assert!(*speed_mps > 900.0 && *speed_mps < 922.0, "{speed_mps}");
     // It flew on through the water and stopped in the bed under the pond.
     let EventKind::Hit { point: bed, .. } = &events[1].kind else {
         panic!("{events:?}")
@@ -363,7 +363,7 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
 
     // The same shot outside the pond's outline (30 m to the side): no splash, a hit alone.
     let mut w = pond(1.0);
-    let gun = gun(&mut w, [0.0, 0.0, 30.0]);
+    let gun = add_gun(&mut w, [0.0, 0.0, 30.0]);
     let (_sim, events) = shoot(w, gun, -90.0, -10.0);
     assert_eq!(
         events.iter().map(|e| e.kind.name()).collect::<Vec<_>>(),
@@ -379,7 +379,7 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
         ..EntityDraft::default()
     })
     .unwrap();
-    let gun = gun(&mut w, [0.0, 0.0, 0.0]);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
     let (_sim, events) = shoot(w, gun, -90.0, -10.0);
     let splashes: Vec<&Event> = events
         .iter()
@@ -395,7 +395,7 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
         ..EntityDraft::default()
     })
     .unwrap();
-    let gun = gun(&mut w, [0.0, 0.0, 0.0]);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
     let (_sim, events) = shoot(w, gun, -90.0, -10.0);
     assert_eq!(
         events.iter().map(|e| e.kind.name()).collect::<Vec<_>>(),
@@ -438,7 +438,7 @@ fn a_character_that_lands_in_water_splashes_where_its_feet_went_in() {
         panic!("{all:?}")
     };
     assert_eq!(*who, id);
-    assert_eq!(projectile, None);
+    assert_eq!(*projectile, None);
     assert!(
         sim.world()
             .entity(*target)
@@ -448,7 +448,7 @@ fn a_character_that_lands_in_water_splashes_where_its_feet_went_in() {
         (point[0] - 7.0).abs() < 0.01 && (point[1] - 1.0).abs() < 1e-9,
         "{point:?}"
     );
-    assert!(speed_mps > 7.0 && speed_mps < 7.8, "{speed_mps}");
+    assert!(*speed_mps > 7.0 && *speed_mps < 7.8, "{speed_mps}");
 
     // Stepping on the spot on dry land lands nothing and splashes nothing.
     let mut w = pond(1.0);

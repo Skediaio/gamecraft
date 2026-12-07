@@ -1002,10 +1002,8 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
         run(&mut s, "effect.clear", json!({}));
         run(&mut s, "sim.fire", json!({"entity": gun}));
         run(&mut s, "sim.step", json!({"ticks": 45}));
-        let impacts: Vec<&Value> = runs_of(&mut s)
-            .iter()
-            .filter(|r| r["source"] == "impact")
-            .collect();
+        let found = runs_of(&mut s);
+        let impacts: Vec<&Value> = found.iter().filter(|r| r["source"] == "impact").collect();
         assert!(
             !impacts.is_empty(),
             "the hit raises something: {:?}",
@@ -1029,7 +1027,7 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
     let text = journal.to_json().unwrap();
     assert!(text.contains("\"presets\": ["), "the presets are written");
     assert!(text.contains("\"id\":\"campfire\"") || text.contains("\"id\": \"campfire\""));
-    let read = gamecraft_engine::Journal::from_json(&text).unwrap();
+    let read = gamecraft_engine::journal::Journal::from_json(&text).unwrap();
     assert_eq!(read.presets.len(), 3);
     let replay = read.replay(None).unwrap();
     assert!(replay.divergence.is_none(), "{:?}", replay.divergence);
@@ -1042,7 +1040,7 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
 
 /// A pond 1 m deep from x = 2 to 12, around the z axis, with the material `material` when it
 /// names one.
-fn pond(w: &mut World, material: Option<&str>) -> u64 {
+fn add_pond(w: &mut World, material: Option<&str>) -> gamecraft_world::EntityId {
     let mut components = vec![Component::Water(gamecraft_world::Water::new(
         0.0,
         vec![[-5.0, -20.0], [5.0, -20.0], [5.0, 20.0], [-5.0, 20.0]],
@@ -1058,8 +1056,6 @@ fn pond(w: &mut World, material: Option<&str>) -> u64 {
         components,
         ..gamecraft_world::EntityDraft::default()
     })
-    .unwrap()
-    .get()
     .unwrap()
 }
 
@@ -1087,7 +1083,7 @@ fn shoot_into(s: &mut Session, gun: u64) -> (Option<Value>, Vec<Value>) {
 #[test]
 fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
     let mut w = range();
-    let pond = pond(&mut w, None);
+    let pond = add_pond(&mut w, None);
     let mut s = Session::new(w);
     let gun = fire(&mut s);
     run(&mut s, "sim.start", json!({}));
@@ -1105,17 +1101,17 @@ fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
     // surface, up, seen by `query.particles` with where it is.
     let splashes: Vec<&Value> = runs.iter().filter(|r| r["source"] == "splash").collect();
     assert_eq!(splashes.len(), 1, "{runs:?}");
-    let run = splashes[0];
-    assert_eq!(run["entity"], json!(pond));
-    let at = run["at"].as_array().unwrap();
-    assert!((at[1].as_f64().unwrap() - 1.0).abs() < 1e-9, "{run}");
-    assert!((at[0].as_f64().unwrap() - x).abs() < 1e-9, "{run}");
+    let row = splashes[0];
+    assert_eq!(row["entity"], json!(pond));
+    let at = row["at"].as_array().unwrap();
+    assert!((at[1].as_f64().unwrap() - 1.0).abs() < 1e-9, "{row}");
+    assert!((at[0].as_f64().unwrap() - x).abs() < 1e-9, "{row}");
     assert_eq!(
-        run["emitter"]["emission"],
+        row["emitter"]["emission"],
         json!({"kind": "burst", "params": {"count": 48}})
     );
     assert_eq!(
-        run["emitter"]["lifetime_s"],
+        row["emitter"]["lifetime_s"],
         json!(gamecraft_world::preset("splash").unwrap().lifetime_s)
     );
     let full = s.effect_runs();
@@ -1137,7 +1133,7 @@ fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
         let mut w = range();
         w.set_effect_presets(pack.unwrap_or_default());
         w.materials.insert("lake".into(), material(effect, false));
-        let pond = pond(&mut w, Some("lake"));
+        let _pond = add_pond(&mut w, Some("lake"));
         let mut s = Session::new(w);
         let gun = fire(&mut s);
         run(&mut s, "sim.start", json!({}));
@@ -1182,7 +1178,7 @@ fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
 
     // A landing in water splashes too: bigger, where the feet went in, of the one who landed.
     let mut w = range();
-    let pond = pond(&mut w, None);
+    let pond = add_pond(&mut w, None);
     let mut s = Session::new(w);
     let diver = run(
         &mut s,
@@ -1228,13 +1224,13 @@ fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
 fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way() {
     // A sheet of hard steel 20 m wide at z = -10 that bounces a round below 20 degrees, and
     // the gun 1 m in front of it, firing east and a little into it: 5 degrees.
-    let shots = |material: Option<&str>| {
+    let shots = |own: Option<&str>| {
         let mut w = range();
         w.materials.insert(
             "sheet".into(),
             Material {
                 ricochet_deg: 20.0,
-                effect: material.and_then(|_| {
+                effect: own.and_then(|_| {
                     Some(Effect::new("sparks").with(&Effect {
                         count: Some(60),
                         ..Effect::default()
@@ -1300,18 +1296,18 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
     let runs = runs_of(&mut s);
     let glancing: Vec<&Value> = runs.iter().filter(|r| r["source"] == "ricochet").collect();
     assert_eq!(glancing.len(), 1, "{runs:?}");
-    let run = glancing[0];
+    let row = glancing[0];
     assert_eq!(
-        run["emitter"]["emission"],
+        row["emitter"]["emission"],
         json!({"kind": "burst", "params": {"count": 8}})
     );
     assert!(
-        run["entity"].is_null(),
-        "no entity: the ground's plate: {run}"
+        row["entity"].is_null(),
+        "no entity: the ground's plate: {row}"
     );
-    assert_eq!(run["at"], point, "{run}");
-    let sparks = gamecraft_engine::impact_sparks(s.current_world());
-    let short = gamecraft_engine::ricochet(s.current_world(), Some("sheet")).unwrap();
+    assert_eq!(row["at"], point, "{row}");
+    let sparks = gamecraft_engine::effects::impact_sparks(s.current_world());
+    let short = gamecraft_engine::effects::ricochet(s.current_world(), Some("sheet")).unwrap();
     assert_eq!(
         short.emission,
         gamecraft_world::Emission::Burst { count: 8 }
@@ -1327,7 +1323,8 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
         .iter()
         .find(|r| {
             r.emitter.emission == gamecraft_world::Emission::Burst { count: 8 }
-                && r.emitter.color == gamecraft_engine::impact_sparks(s.current_world()).color
+                && r.emitter.color
+                    == gamecraft_engine::effects::impact_sparks(s.current_world()).color
         })
         .expect("the run");
     let up = gamecraft_math::DQuat::from_array(ours.origins[0].rotation) * gamecraft_math::DVec3::Y;

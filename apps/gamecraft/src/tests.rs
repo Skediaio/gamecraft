@@ -2875,7 +2875,10 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
         tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
         impacts = impacts.max(effects.impacts.len());
         // What the engine raises where the round hit: the burst of the hit, drawn once.
-        let particles = game.session().run("query.particles", &json!({})).unwrap();
+        let particles = game
+            .session_mut()
+            .run("query.particles", &json!({}))
+            .unwrap();
         bursts = bursts.max(
             particles["runs"]
                 .as_array()
