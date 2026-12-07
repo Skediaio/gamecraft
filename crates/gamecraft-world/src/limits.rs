@@ -637,6 +637,10 @@ pub const EFFECT_SEED_DEFAULT: u64 = 1;
 pub const EFFECT_OFFSET_MAX_M: f64 = 1.0e6;
 /// The name that turns an effect off where one is a default (a material's `effect`).
 pub const EFFECT_NONE: &str = "none";
+/// Most characters in the id of an effect preset (the engine's and a pack's, `effects.json`).
+pub const EFFECT_PRESET_ID_CHARS: usize = 64;
+/// Most effect presets a pack's `effects.json` lists.
+pub const EFFECT_PRESETS_MAX: usize = 128;
 /// Longest `nav_link` (the distance between its two points, before its entity's scale),
 /// metres: a ladder, a fence, not a way across the world.
 pub const NAV_LINK_LENGTH_MAX_M: f64 = 64.0;
