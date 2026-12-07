@@ -299,7 +299,23 @@ fn frames_run_without_drawing_leave_the_next_frame_as_drawn_ones_would() {
             None,
             (WIDTH, HEIGHT),
         );
-        let mut game = Game::new(example_world());
+        // The example valley, and beside its Scout a walker in the mannequin, posed by a
+        // locomotion graph: what the frames played is read for it (the Scout's own model has
+        // no graph, so the valley alone plays nothing the renderer reports).
+        let mut world = example_world();
+        let walker = world
+            .add_entity(EntityDraft {
+                name: "Walker".into(),
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Model(Model::of(BODY_ASSET)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut game = Game::new(world);
+        game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+        view.provide_assets(game.take_assets());
         game.key(Key::Forward, true);
         let started = std::time::Instant::now();
         for k in 0..FRAMES {
@@ -319,10 +335,11 @@ fn frames_run_without_drawing_leave_the_next_frame_as_drawn_ones_would() {
             read_back(&device, &queue, &texture),
             played,
             started.elapsed(),
+            walker,
         )
     };
-    let (drawn, played_drawn, drawn_in) = play(false);
-    let (mixed, played_mixed, mixed_in) = play(true);
+    let (drawn, played_drawn, drawn_in, walker) = play(false);
+    let (mixed, played_mixed, mixed_in, _) = play(true);
     let differ = changed(&drawn, &mixed);
     println!(
         "{FRAMES} frames: every one drawn {:.1} s, {} not drawn and the last drawn {:.1} s; \
@@ -333,7 +350,10 @@ fn frames_run_without_drawing_leave_the_next_frame_as_drawn_ones_would() {
         WIDTH * HEIGHT
     );
     assert_eq!(played_drawn.len(), played_mixed.len());
-    assert!(!played_drawn.is_empty(), "the walk was played");
+    assert!(
+        played_drawn.contains_key(&walker),
+        "the walker was posed by its graph: {played_drawn:?}"
+    );
     for (id, a) in &played_drawn {
         assert_eq!(
             Some(a),
