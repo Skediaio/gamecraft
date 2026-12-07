@@ -151,7 +151,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight but `skinned_clips`, which is said why) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -1991,7 +1991,11 @@ Later examples, each for what the first five do not test (the order follows the 
    the coloured beams reach their crystals, levels made from seeds. Tests turn-based input,
    undo per move and generated levels. **Done 2026-12-06** (`examples/mirror-garden`): a
    turn-based world steps on its input and `sim.undo` takes its turns back
-   (`design/turns.md`); its rules are scripts over world variables, with a Python twin.
+   (`design/turns.md`); its rules are scripts over world variables, with a Python twin. Its
+   open points closed 2026-12-07: a move is also a menu button's command (`move: true`) or a
+   turn a script asked for (`request_turn()`), so after *Next level* and after Play the board
+   is lit with no key pressed, and the window's turn loop is tested (no tick without a move,
+   one a move, one for a button's move).
 8. **Hollow Bell**, first-person exploration of a dark cave where sound shows the space (a bell
    you ring, its echoes). Tests audio as play: reverb zones, music, the mixer. **Done 2026-12-05** (`examples/hollow-bell`).
 9. **Tidecourt**, a two-player versus game in the browser: each side drops weighted blocks on a

@@ -705,10 +705,12 @@ fn step_spec() -> CommandSpec {
         "Advances the simulation by whole ticks of 1/60 s: `ticks`, or `seconds` rounded to \
          whole ticks (not both); at most 36000 ticks (600 s) per call. In a world that steps \
          on its input (`view.turn_based`, design/turns.md) a step is one tick at the most, and \
-         only when an input record stored since the last tick has a control on (a move; a \
-         button let go or a look alone is not one): 0 ticks otherwise, \
+         only for a move: an input record stored since the last tick has a control on (a \
+         button let go or a look alone is none), a script asked for a turn (`request_turn()`), \
+         or this step is asked to be one (`move: true`: the move of a menu's button, of a game \
+         master, of a host that passes a turn). 0 ticks otherwise, \
          whatever `ticks` or `seconds` asks above one; send sim.input, then sim.step for each \
-         move. After each tick the \
+         move, or sim.step with `move: true`. After each tick the \
          scenario's triggers and scripts run for the events of that tick, including due `tick` \
          scripts. Variables changed by commands since the last step fire their rules first. \
          The answer lists the events and the rules that fired (at most 1000 of each; \
@@ -727,6 +729,16 @@ fn step_spec() -> CommandSpec {
         vec![
             param("ticks", T::Integer, "Ticks to advance, 0 to 36000.").default(json!(1)),
             param("seconds", T::Number, "Simulated time to advance, 0 to 600.").unit("s"),
+            param(
+                "move",
+                T::Boolean,
+                "Makes this step a move whatever the records say: in a world that steps on \
+                 its input the tick comes though no record has a control on (the move of a \
+                 menu's button, of a game master, of a host that passes a turn; a menu sends it \
+                 after the button's command); with `ticks` 0 the move waits for the next step. \
+                 In a world that steps by the clock it changes nothing: every step ticks.",
+            )
+            .default(json!(false)),
             hash_param(),
         ],
         &format!(
@@ -736,7 +748,7 @@ fn step_spec() -> CommandSpec {
              mode?, round?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
              timer?, projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
              depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?, script?, \
-             error?}}], fired: [{{trigger or script, tick, event, ok, error?}}]}}"
+             error?}}], fired: [{{trigger or script, tick, event, ok, error?, turn?}}]}}"
         ),
         json!({"seconds": 0.5}),
     )
@@ -810,8 +822,9 @@ pub(crate) fn step_ticks(p: Params<'_>) -> Result<u32, CommandError> {
 fn turns_only(what: &str, given: impl std::fmt::Display) -> CommandError {
     bad(format!(
         "`{what}` is {given}; this world steps on its input (`view.turn_based`), so a step is \
-         one tick at the most, and only for an input record with a control on: send \
-         sim.input, then sim.step for each move (docs/design/turns.md)"
+         one tick at the most, and only for a move: send sim.input, then sim.step for each \
+         move, or sim.step with `move: true` for a move that is no player's control \
+         (docs/design/turns.md)"
     ))
 }
 
@@ -820,6 +833,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let sim = running(session)?;
     needs_ground(sim.world(), "the simulation can step")?;
     let turn_based = sim.world().view.turn_based;
+    let start = sim.tick();
     if turn_based && ticks > 1 {
         return match (p.u64("ticks")?, p.f64("seconds")?) {
             (Some(given), _) => Err(turns_only("ticks", given)),
@@ -827,14 +841,19 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             _ => Err(turns_only("ticks", ticks)),
         };
     }
-    let start = sim.tick();
+    // A step asked to be a move is one, whatever the records say: the move of a menu's button,
+    // of a game master, of a host that passes a turn (`docs/design/turns.md`).
+    if p.bool("move")?.unwrap_or(false) {
+        running(session)?.note_move();
+    }
     triggers::begin_report(session);
     triggers::run_pending(session, start);
     let mut shots = Vec::new();
     for _ in 0..ticks {
-        // A world that steps on its input ticks for a record sent with a control on and for
-        // nothing else (`docs/design/turns.md`); the rules of what changed since the last
-        // step have run above, as for any step.
+        // A world that steps on its input ticks for a move and for nothing else: a record sent
+        // with a control on, a step asked to be one, a turn a script asked for
+        // (`docs/design/turns.md`); the rules of what changed since the last step have run
+        // above, as for any step, and may have asked.
         if turn_based && !session.live().is_some_and(Sim::move_pending) {
             break;
         }
@@ -903,7 +922,8 @@ fn undo_spec() -> CommandSpec {
          and the state hash are those the earlier turn ended with, exactly, as if the moves \
          after it had not been made; a move made again from there gives the same hash again. \
          Only in a world that steps on its input (`view.turn_based`, docs/design/turns.md), \
-         where each tick is a move (a record sent with a control on): the session keeps the \
+         where each tick is a move (a record sent with a control on, a step asked with `move`, \
+         a turn a script asked for): the session keeps the \
          simulation as it stood at the end of each of its last turns, and where the run \
          started (at most 256; `sim.state` says how many under `turns`); what was changed \
          since that turn goes with the turns after it. The journal \
@@ -2108,7 +2128,9 @@ fn state_spec() -> CommandSpec {
          same on every target, where a clock cannot be read) and \
          the clock: the date, the time of day and the rate it runs at while the world plays \
          (`clock.set`, design/clock.md), and in a world that steps on its input how many turns \
-         sim.undo can take back (`turns`). With `for`, the messages are those that character \
+         sim.undo can take back (`turns`) and whether a move waits for its tick (`move_pending`: \
+         a record with a control on not stepped yet, a step asked with `move`, a turn a script \
+         asked for). With `for`, the messages are those that character \
          sees: the ones for everyone, for it, or for a tag it has.",
         vec![
             param(
@@ -2131,7 +2153,7 @@ fn state_spec() -> CommandSpec {
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
              wheel_casts}}}}, ruts: {{cells, cap, evicted}}, clock: {{date, time_of_day_h, \
-             time_scale}}, turns?}}"
+             time_scale}}, turns?, move_pending?}}"
         ),
         json!({}),
     )
@@ -2194,6 +2216,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             && let Some(map) = answer.as_object_mut()
         {
             map.insert("turns".into(), json!(session.turns_kept()));
+            map.insert("move_pending".into(), json!(sim.move_pending()));
         }
     }
     Ok(answer)

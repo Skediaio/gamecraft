@@ -10,7 +10,7 @@ use gamecraft_world::limits::{MAX_EXPR_CHARS, MAX_TRIGGER_STEPS};
 use gamecraft_world::{EntityId, Step};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, INT, ImmutableString, Map};
 use serde_json::Value;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The greatest nesting allowed in the parameters emitted by a script.
@@ -153,6 +153,25 @@ impl ParameterSize {
     }
 }
 
+/// What one run of a script came to: the operations it paid, whether it asked for a turn
+/// (`request_turn()`, counted only when it ran whole) and its queued commands or its error.
+pub(crate) struct ScriptRun {
+    pub(crate) spent: u64,
+    /// `request_turn()` was called; the caller makes it a move only when the commands ran.
+    pub(crate) asked_turn: bool,
+    pub(crate) result: Result<Vec<Step>, ScriptError>,
+}
+
+impl ScriptRun {
+    fn failed(spent: u64, error: ScriptError) -> ScriptRun {
+        ScriptRun {
+            spent,
+            asked_turn: false,
+            result: Err(error),
+        }
+    }
+}
+
 /// Runs one script against the world as it is now, returning paid operations even on failure.
 /// The caller keeps the budget across all events in a tick and applies emitted commands.
 pub(crate) fn evaluate_script(
@@ -162,19 +181,17 @@ pub(crate) fn evaluate_script(
     who: Option<EntityId>,
     target: Option<EntityId>,
     remaining: u64,
-) -> (u64, Result<Vec<Step>, ScriptError>) {
+) -> ScriptRun {
     if remaining == 0 {
-        return (
+        return ScriptRun::failed(
             0,
-            Err(ScriptError::Budget(
-                "the operation budget for this tick is spent".to_string(),
-            )),
+            ScriptError::Budget("the operation budget for this tick is spent".to_string()),
         );
     }
 
     let text = match script_text(source) {
         Ok(text) => text,
-        Err(error) => return (0, Err(ScriptError::Runtime(error))),
+        Err(error) => return ScriptRun::failed(0, ScriptError::Runtime(error)),
     };
     let limit = remaining.min(MAX_EXPR_OPERATIONS);
     let used = Arc::new(AtomicU64::new(0));
@@ -208,10 +225,19 @@ pub(crate) fn evaluate_script(
             Ok(())
         },
     );
+    // `request_turn()`: in a world that steps on its input the script asks for the next turn,
+    // which the next step gives once its commands ran whole (`docs/design/turns.md`). A script
+    // that fails asks nothing: its commands are not applied either.
+    let asked = Arc::new(AtomicBool::new(false));
+    let ask = Arc::clone(&asked);
+    engine.register_fn("request_turn", move || {
+        ask.store(true, Ordering::Relaxed);
+    });
     let mut scope = event_scope(who, target);
     scope.push_constant_dynamic("event", event_value(event));
     let result = engine.run_with_scope(&mut scope, &text);
     let spent = used.load(Ordering::Relaxed);
+    let asked_turn = asked.load(Ordering::Relaxed);
     let result = match result {
         Ok(()) => queued
             .lock()
@@ -237,5 +263,9 @@ pub(crate) fn evaluate_script(
             ))),
         },
     };
-    (spent, result)
+    ScriptRun {
+        spent,
+        asked_turn: asked_turn && result.is_ok(),
+        result,
+    }
 }

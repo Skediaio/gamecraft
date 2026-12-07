@@ -32,7 +32,7 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit (`check`, `check-windows`, `gpu-tests` in twelve shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
+| `gate` | The `ci` workflow on the tagged commit (`check`, `check-windows`, `gpu-tests` in sixteen shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
 | `build-windows` | `gamecraft-cli` and `gamecraft` for Windows x86_64, in release mode, built on a Windows runner with its own toolchain (`x86_64-pc-windows-msvc`, the linker of Visual Studio's build tools), and every game of `examples/exports.json` that lists the windows target as a Windows zip around that window (*The games of a release*). It runs beside the gate too, after `verify` alone. |
 | `export-games` | Every game of `examples/exports.json`, checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made; the Windows zips of `build-windows` are taken in. Then `SHA256SUMS` is written, over all of it. |
@@ -49,20 +49,25 @@ run of the push before it, which it supersedes. The gate of a release is called 
 workflow and has a concurrency group of its own, named after the tag; it is never cancelled, so
 no push to main can cancel a release.
 
+A branch named `gate/<name>` runs the same `ci` workflow as main. A merge is pushed there first,
+and main moves to it (fast-forward) once its run is green, so main only ever holds commits that
+passed the gate on GitHub's hosted runners.
+
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
 time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out. The `gpu-build`
-job builds the listed binaries once with `cargo test --no-run`, and the `gpu-tests` jobs (twelve:
+job builds the listed binaries once with `cargo test --no-run`, and the `gpu-tests` jobs (sixteen:
 `SHARD_COUNT` of `xtask/src/gpu_tests.rs`; a test of `xtask` keeps the matrix of `ci.yml` equal
-to it) download the archive and each run a shard without compiling. They use `RUST_TEST_THREADS=2`:
+to it) download the archive (stripped of debug sections and packed with zstd) and each run a shard without compiling. They use `RUST_TEST_THREADS=2`:
 two picture tests at a time, the memory of a hosted runner. Locally,
-`cargo xtask gpu-tests --shard N/12` still builds its own binaries; `--dry-run` lists them and
+`cargo xtask gpu-tests --shard N/16` still builds its own binaries; `--dry-run` lists them and
 the seconds expected of each shard.
 Every integration test file of `gamecraft-render`, `gamecraft` and
 `gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight: the seconds its
 tests take on a typical hosted runner, so the shards take about the same time; a binary heavier
-than the mean of a shard fills one alone, `skinned_clips` over an hour and a half). No other
-binary is over 25 minutes by weight, and a unit test of `xtask` keeps it so: split a heavier test
+than the mean of a shard fills one alone). No binary is over 25 minutes by weight (the last
+one, `skinned_clips`, drew a picture a frame to run its clock until 2026-12-07; it uses
+`WorldRenderer::advance` now), and a unit test of `xtask` keeps it so: split a heavier test
 file by subject. A file is listed as GPU or as CPU-only; a
 unit test of `xtask` fails for a file in neither list, so a new test file must
 be added there and every test binary runs in exactly one place. `cargo xtask ci` without a flag
@@ -91,6 +96,15 @@ A release has one file that runs the window and the CLI without an install:
 and an icon, and nothing of a system: no C library, no Vulkan loader, no graphics driver. So,
 like the plain window binary, **it needs a Vulkan driver** (on Debian and Ubuntu
 `mesa-vulkan-drivers`, or the driver of the GPU), and it runs where the plain binaries run.
+It holds no C library, so **it needs glibc 2.35 or newer** (Ubuntu 22.04, Debian 12, Fedora
+36 and later): the `build` job runs on the `ubuntu-22.04` image for that reason, and its step
+*The glibc the binaries need* fails a release whose binaries ask for a newer one. The games'
+AppImages hold the same binaries, so the same floor holds for them.
+
+Started from a file manager, without a terminal, the window's messages go to
+`$XDG_STATE_HOME/gamecraft/last-run.log` (`~/.local/state/gamecraft/last-run.log`), and a start
+that fails shows the end of that log in a dialog (`zenity`, `kdialog` or `notify-send`, whichever
+the desktop has). From a terminal everything is printed there, as before.
 
 1. Make it executable, once: `chmod +x gamecraft-v0.1.0-x86_64.AppImage`.
 2. Double-click it, or run it: the window opens the engine's example world. A world file or a

@@ -1058,12 +1058,12 @@ if [ \"${{1-}}\" = cli ]; then
   fi
   exec \"$here/usr/bin/gamecraft-cli\" \"$@\"
 fi
-exec \"$here/usr/bin/gamecraft\" \"$@\"
-",
+{window}",
         name = game.name,
         file = file,
         marker = bundle::MARKER,
         game = bundle::GAME_DIR,
+        window = crate::appimage::window_start(&game.name),
     )
 }
 
@@ -1812,6 +1812,7 @@ mod tests {
             std::process::Command::new(&run)
                 .args(args)
                 .env("APPDIR", &here)
+                .env("XDG_STATE_HOME", dir.join("state"))
                 .current_dir(&dir)
                 .output()
                 .unwrap()

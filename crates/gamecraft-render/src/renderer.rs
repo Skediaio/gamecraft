@@ -7377,6 +7377,38 @@ impl WorldRenderer {
         self.render_view(request, &CameraView::from(request.camera))
     }
 
+    /// Moves the scene to `time_s` as seen from `camera`, as [`Self::render`] would before it
+    /// draws, and draws nothing: the characters' clips, their poses and what they hold are where
+    /// a picture at that moment would show them ([`Self::character_palette`] reads them). A
+    /// host or a test that only needs the clock to run between pictures uses it; on a software
+    /// adapter a picture costs seconds, this costs the posing alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn advance(&mut self, camera: Camera, time_s: f64) -> Result<(), RenderError> {
+        let camera = CameraView::from(camera);
+        camera.validate()?;
+        if !time_s.is_finite() {
+            return Err(RenderError::Failed(format!(
+                "advance: `time_s` is {time_s}; give a finite time in seconds"
+            )));
+        }
+        let field = Self::view_field_scale(&camera);
+        self.renderer.set_view_distance(field);
+        let (_view, proj, eye) = self.aim(
+            &camera,
+            16.0 / 9.0,
+            time_s,
+            field,
+            vc::Quality::HIGH.cascades,
+        );
+        self.restore_poses();
+        self.place_held(&camera.camera, time_s);
+        let lod_distance = LodDistance::for_projection(proj, eye);
+        let bone_frames = self.skin(time_s, lod_distance, field);
+        self.pose(time_s);
+        self.restore_bone_frames(bone_frames);
+        Ok(())
+    }
+
     /// Draws a native still with an authored camera. The request supplies the picture options.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render_view(

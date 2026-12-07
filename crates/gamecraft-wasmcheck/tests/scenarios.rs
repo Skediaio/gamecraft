@@ -1025,13 +1025,13 @@ fn the_stackfall_playthrough_is_won() {
 fn the_mirror_garden_playthrough_is_won() {
     // Its end, the last of its 24 turns, is hashed: a world that steps on its input is not
     // played on by the clock. The hash is the one `apps/gamecraft-cli` pins for the same
-    // playthrough.
+    // playthrough (moved 2026-12-07 with the world's scripts, for the reason given there).
     let o = outcome("mirror-garden-playthrough");
     assert_eq!(o.hashes.len(), 1 + 1 + 1, "{:?}", labels(&o));
     assert_eq!(o.hashes[0].0, "tick 0");
     assert_eq!(
         o.hashes[1],
-        ("tick 24".to_string(), "24297bbe6fc14752".to_string())
+        ("tick 24".to_string(), "44e244fa8c26a72a".to_string())
     );
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective light");
@@ -1054,7 +1054,7 @@ fn the_mirror_garden_playthrough_of_24_levels_is_won() {
     );
     assert_eq!(
         o.hashes[o.hashes.len() - 2],
-        ("tick 215".to_string(), "2ddb2bc276fc788b".to_string())
+        ("tick 215".to_string(), "c6f1af019c6bff76".to_string())
     );
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective light");

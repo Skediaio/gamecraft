@@ -165,7 +165,9 @@ state hash; `sim.state` also counts what the last tick did
 (`work`): the pushes the characters' steps needed, and the physics' awake and sleeping bodies,
 contact pairs, joints and wheel casts, read from the library's own state after the step
 (`design/physics.md`, *Performance and limits*). A world whose view says `turn_based` is
-played in turns: it steps a tick only for a move (an input record sent with a control on),
+played in turns: it steps a tick only for a move (an input record sent with a control on, a
+host's `sim.step {move: true}` for a menu's button, or a turn a script asked for with
+`request_turn()`),
 the session keeps the simulation as it stood at the end of each of its turns and where the
 run started, and `sim.undo` gives an earlier turn back, to the state hash
 (`design/turns.md`). `sim.stop` drops

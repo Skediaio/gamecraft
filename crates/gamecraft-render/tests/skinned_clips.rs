@@ -74,13 +74,15 @@ fn a_prone_body_plays_its_idle_and_crawls() {
     assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
     let mut t = 0.0;
     let step = |r: &mut WorldRenderer, t: &mut f64, seconds: usize| {
+        // The clock runs a frame at a time, as a window's does; nothing is drawn between the
+        // pictures (`WorldRenderer::advance`), which on a software adapter cost seconds each.
         for _ in 0..seconds {
             *t += 1.0 / 60.0;
-            let _ = picture(r, side(), *t);
+            r.advance(side(), *t).unwrap();
         }
     };
     let at = |r: &mut WorldRenderer, t: f64| {
-        let _ = picture(r, side(), t);
+        r.advance(side(), t).unwrap();
         r.character_palette(id).expect("posed").to_vec()
     };
     // The stills are drawn at the clock's own moment: a picture at the same time moves nothing.
