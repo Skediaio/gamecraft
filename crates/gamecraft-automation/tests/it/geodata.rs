@@ -1,10 +1,12 @@
 //! `geodata.import`: a digital elevation model (a projected GeoTIFF in WGS 84 / UTM) and a
 //! hand-written OpenStreetMap extract to a new project of cells, with records of both
 //! sources beside the licences the user gives; `geodata.to_world` projects longitude and
-//! latitude into that world. Bad input (a geographic CRS, an unsupported EPSG code, a raster
-//! without a tie point, a truncated extract, a coordinate that is not a number, a PBF file,
-//! a folder that is not empty, a missing licence) is an error that names the file and the
-//! place, never a panic.
+//! latitude into that world. The same extract as `.osm.pbf` (written by the test fixture's
+//! own writer) imports to the same project, world text and state hash. Bad input (a
+//! geographic CRS, an unsupported EPSG code, a raster without a tie point, a truncated
+//! extract, a coordinate that is not a number, a corrupt or unsupported PBF file, a folder
+//! that is not empty, a missing licence) is an error that names the file and the place,
+//! never a panic.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -21,11 +23,16 @@ use crate::fixtures;
 use common::{TempDir, host_in};
 use fixtures::{DOUBLE, Raster, Sample, geo_keys};
 use gamecraft_math::utm::{UtmZone, WGS84};
+/// The OpenStreetMap readers' test fixture: the hand-written extract and its PBF writer
+/// (`gamecraft-project/tests/fixtures/extract.rs`).
+#[path = "../../../gamecraft-project/tests/fixtures/extract.rs"]
+mod pbf;
 use gamecraft_project::geodata::provenance::GeoSource;
 use gamecraft_project::geotiff::GeoFrame;
+use pbf::{Compression, Node, Way, Writer};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The UTM easting and northing of 3 degrees east, 45 degrees north, by the engine's own
 /// projection: the origin of the DEM below. Everything else is placed in metres from there.
@@ -717,10 +724,10 @@ fn an_extract_that_cannot_be_read_is_refused_with_its_place() {
             && error.contains("not a finite number"),
         "{error}"
     );
-    // A PBF file.
+    // A PBF file cut inside its first block header: the file and the block.
     let error = bad(&[0, 0, 0, 20, b'O', b'S', b'M', 0], "pbf", &mut h);
     assert!(
-        error.contains("pbf.osm") && error.contains("PBF") && error.contains("osmium"),
+        error.contains("pbf.osm: the file ends inside the header of block 1"),
         "{error}"
     );
     // An empty file, and a file that is not there.
@@ -761,6 +768,343 @@ fn an_extract_that_cannot_be_read_is_refused_with_its_place() {
         }),
     );
     assert_eq!(error_free["osm"]["dropped"]["ways_unusable"], 1);
+}
+
+/// The extract of `OSM` as a `.osm.pbf` file written by the fixture's writer: the same
+/// thirteen nodes, six ways and no relation, in the same order.
+fn pbf_of_osm(writer: &Writer) -> Vec<u8> {
+    let nodes: Vec<Node> = [
+        (1, 45.0, 3.0),
+        (2, 45.0, 3.000254),
+        (3, 45.0, 3.000508),
+        (10, 44.999865, 3.00019),
+        (11, 44.999865, 3.000318),
+        (12, 44.999955, 3.000318),
+        (13, 44.999955, 3.00019),
+        (20, 45.000135, 3.000382),
+        (21, 45.000135, 3.000508),
+        (22, 45.000045, 3.000508),
+        (23, 45.000045, 3.000382),
+        (30, 46.0, 3.0),
+        (31, 46.0, 3.001),
+    ]
+    .into_iter()
+    .map(|(id, lat, lon)| Node {
+        id,
+        lat,
+        lon,
+        tags: Vec::new(),
+    })
+    .collect();
+    let tags = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    };
+    let ways = vec![
+        Way {
+            id: 100,
+            refs: vec![1, 2, 3],
+            tags: tags(&[("highway", "secondary")]),
+        },
+        Way {
+            id: 101,
+            refs: vec![10, 11, 12, 13, 10],
+            tags: tags(&[("building", "yes"), ("building:levels", "2")]),
+        },
+        Way {
+            id: 102,
+            refs: vec![20, 21, 22, 23, 20],
+            tags: tags(&[("natural", "water"), ("name", "Mill Pond")]),
+        },
+        Way {
+            id: 103,
+            refs: vec![1, 99, 3],
+            tags: tags(&[("highway", "track")]),
+        },
+        Way {
+            id: 104,
+            refs: vec![30, 31],
+            tags: tags(&[("highway", "residential")]),
+        },
+        Way {
+            id: 105,
+            refs: vec![1, 2],
+            tags: tags(&[("landuse", "grass")]),
+        },
+    ];
+    let mut writer = writer.clone();
+    writer.bbox = Some([2_999_000_000, 3_001_000_000, 45_001_000_000, 44_999_000_000]);
+    writer.write(&nodes, &ways, &[])
+}
+
+/// The files of a project under `relative`, by name and content.
+fn tree(dir: &Path, relative: &str) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, &format!("{prefix}{name}/"), out);
+            } else {
+                out.push((format!("{prefix}{name}"), fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&dir.join(relative), "", &mut out);
+    out
+}
+
+/// The state hash of the open project after a few ticks.
+fn state_hash(h: &mut gamecraft_automation::Host) -> String {
+    ok(h, "sim.start", json!({}));
+    ok(h, "sim.step", json!({"ticks": 5}))["hash"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_pbf_extract_imports_the_same_project_as_the_xml_extract() {
+    let dir = TempDir::new("geodata-pbf");
+    fs::write(dir.join("hill.tif"), dem(true, 32631, 9)).unwrap();
+    fs::write(dir.join("hill.osm"), OSM).unwrap();
+    let file = pbf_of_osm(&Writer::new());
+    fs::write(dir.join("hill.osm.pbf"), &file).unwrap();
+    let mut h = host_in(&dir);
+    let mut xml = params();
+    xml["path"] = json!("xml");
+    xml["id"] = json!("xml");
+    xml["name"] = json!("Hill");
+    let from_xml = ok(&mut h, "geodata.import", xml.clone());
+    let mut pbf_params = xml.clone();
+    pbf_params["osm"] = json!("hill.osm.pbf");
+    pbf_params["path"] = json!("pbf");
+    pbf_params["id"] = json!("pbf");
+    pbf_params["name"] = json!("Hill");
+    let from_pbf = ok(&mut h, "geodata.import", pbf_params.clone());
+    // The same answer, but for the file and the pack's own names.
+    for key in [
+        "counts",
+        "other_counts",
+        "skipped",
+        "warnings",
+        "frame",
+        "dem",
+        "cell_size_m",
+        "world",
+    ] {
+        assert_eq!(from_xml[key], from_pbf[key], "{key}");
+    }
+    for key in ["nodes", "ways", "relations", "dropped"] {
+        assert_eq!(from_xml["osm"][key], from_pbf["osm"][key], "osm.{key}");
+    }
+    assert_eq!(from_xml["osm"]["file"], "hill.osm");
+    assert_eq!(from_pbf["osm"]["file"], "hill.osm.pbf");
+    assert_eq!(from_pbf["osm"]["bounds"], from_xml["osm"]["bounds"]);
+    // The same world: every file of the project but the extract's record, byte for byte.
+    let xml_files = tree(dir.path(), "xml");
+    let pbf_files = tree(dir.path(), "pbf");
+    assert_eq!(xml_files.len(), pbf_files.len(), "{xml_files:?}");
+    for ((a_name, a), (b_name, b)) in xml_files.iter().zip(&pbf_files) {
+        assert_eq!(a_name, b_name);
+        let record = a_name.ends_with("assets/geodata/osm.json") || a_name.ends_with("pack.json");
+        assert!(record || a == b, "{a_name} differs");
+    }
+    let world = "worlds/main/world.json";
+    assert!(xml_files.iter().any(|(n, _)| n == world) && pbf_files.iter().any(|(n, _)| n == world));
+    // The record names the PBF file, with its size and hash.
+    let text = fs::read_to_string(dir.join("pbf/assets/geodata/osm.json")).unwrap();
+    let record = GeoSource::parse(&text, "osm.json").unwrap();
+    assert_eq!(record.file, "hill.osm.pbf");
+    assert_eq!(record.bytes, file.len() as u64);
+    assert_eq!(record.content.len(), 16, "{}", record.content);
+    // The same state hash: the project opened again and stepped.
+    let mut xml_host = host_in(&dir);
+    ok(&mut xml_host, "project.open", json!({"path": "xml"}));
+    let xml_hash = state_hash(&mut xml_host);
+    let mut pbf_host = host_in(&dir);
+    ok(&mut pbf_host, "project.open", json!({"path": "pbf"}));
+    assert_eq!(state_hash(&mut pbf_host), xml_hash);
+    assert_eq!(xml_hash.len(), 16);
+
+    // A single-node, raw, multi-block PBF with a coarser granularity; a file named just
+    // `.pbf`; and a PBF named `.osm`, told by its first bytes: all the same world.
+    let variants: Vec<(&str, Writer)> = vec![
+        (
+            "single.osm.pbf",
+            Writer {
+                single_nodes: true,
+                compression: Compression::Raw,
+                granularity: 1000,
+                ..Writer::new()
+            },
+        ),
+        (
+            "blocks.pbf",
+            Writer {
+                nodes_per_block: 5,
+                ..Writer::new()
+            },
+        ),
+        ("magic.osm", Writer::new()),
+    ];
+    let mut n = 0;
+    for (name, writer) in &variants {
+        n += 1;
+        let file = pbf_of_osm(writer);
+        fs::write(dir.join(name), &file).unwrap();
+        let mut p = xml.clone();
+        p["osm"] = json!(name);
+        p["path"] = json!(format!("v{n}"));
+        p["id"] = json!(format!("v{n}"));
+        p["name"] = json!("Hill");
+        let answer = ok(&mut h, "geodata.import", p);
+        assert_eq!(answer["counts"], from_xml["counts"], "{name}");
+        assert_eq!(
+            answer["osm"]["dropped"], from_xml["osm"]["dropped"],
+            "{name}"
+        );
+        assert_eq!(answer["osm"]["bounds"], from_xml["osm"]["bounds"], "{name}");
+        assert_eq!(answer["osm"]["file"], *name);
+        assert_eq!(
+            fs::read(dir.path().join(format!("v{n}/{world}"))).unwrap(),
+            fs::read(dir.path().join(format!("xml/{world}"))).unwrap(),
+            "{name}"
+        );
+    }
+    // An XML file named .osm.pbf reads as XML, by its first bytes.
+    fs::write(dir.join("really.osm.pbf"), OSM).unwrap();
+    let mut p = xml.clone();
+    p["osm"] = json!("really.osm.pbf");
+    p["path"] = json!("really");
+    p["id"] = json!("really");
+    p["name"] = json!("Hill");
+    let answer = ok(&mut h, "geodata.import", p);
+    assert_eq!(answer["counts"], from_xml["counts"]);
+    assert_eq!(answer["osm"]["file"], "really.osm.pbf");
+    assert_eq!(
+        fs::read(dir.path().join(format!("really/{world}"))).unwrap(),
+        fs::read(dir.path().join(format!("xml/{world}"))).unwrap()
+    );
+}
+
+#[test]
+fn a_pbf_extract_that_cannot_be_read_is_refused_with_its_place() {
+    let dir = TempDir::new("geodata-bad-pbf");
+    fs::write(dir.join("hill.tif"), dem(true, 32631, 9)).unwrap();
+    let (dem_license, osm_license) = licences();
+    let mut n = 0;
+    let mut bad = |file: &str, bytes: &[u8], h: &mut gamecraft_automation::Host| -> String {
+        n += 1;
+        fs::write(dir.join(file), bytes).unwrap();
+        run(
+            h,
+            "geodata.import",
+            json!({
+                "dem": "hill.tif",
+                "osm": file,
+                "path": format!("p{n}"),
+                "id": format!("p{n}"),
+                "name": "Hill",
+                "dem_license": dem_license,
+                "osm_license": osm_license,
+            }),
+        )
+        .unwrap_err()
+    };
+    let mut h = host_in(&dir);
+    // A compression this reader does not decode, with the way out.
+    let writer = Writer {
+        compression: Compression::Lzma,
+        ..Writer::new()
+    };
+    let error = bad("lzma.osm.pbf", &writer.sample(), &mut h);
+    assert!(
+        error.contains("lzma.osm.pbf: block 1 (OSMHeader): its blob is compressed with lzma_data")
+            && error.contains("osmium cat --pbf-compression=none"),
+        "{error}"
+    );
+    // A file of the map's history, and a feature this reader does not know.
+    let writer = Writer {
+        required_features: vec!["OsmSchema-V0.6".into(), "HistoricalInformation".into()],
+        ..Writer::new()
+    };
+    let error = bad("history.osm.pbf", &writer.sample(), &mut h);
+    assert!(
+        error.contains("history.osm.pbf: block 1 (OSMHeader): the file requires the feature")
+            && error.contains("HistoricalInformation"),
+        "{error}"
+    );
+    let writer = Writer {
+        required_features: vec![
+            "OsmSchema-V0.6".into(),
+            "DenseNodes".into(),
+            "TimeTravel".into(),
+        ],
+        ..Writer::new()
+    };
+    let error = bad("feature.osm.pbf", &writer.sample(), &mut h);
+    assert!(
+        error.contains("feature.osm.pbf") && error.contains("`TimeTravel`"),
+        "{error}"
+    );
+    // Cut short, empty, a corrupt checksum, data before the header, a way's node missing.
+    let file = pbf_of_osm(&Writer::new());
+    let error = bad("cut.osm.pbf", &file[..file.len() / 2], &mut h);
+    assert!(
+        error.contains("cut.osm.pbf: the file ends inside the blob of block 2 (OSMData)"),
+        "{error}"
+    );
+    let error = bad("empty.osm.pbf", b"", &mut h);
+    assert!(
+        error.contains("empty.osm.pbf: the file is empty; an extract is"),
+        "{error}"
+    );
+    let mut flipped = file.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 0x01;
+    let error = bad("checksum.pbf", &flipped, &mut h);
+    assert!(
+        error.contains("checksum.pbf: block 2 (OSMData): its blob, zlib-compressed, is corrupt")
+            && error.contains("Adler-32"),
+        "{error}"
+    );
+    let writer = Writer {
+        no_header: true,
+        ..Writer::new()
+    };
+    let error = bad("noheader.pbf", &writer.sample(), &mut h);
+    assert!(
+        error.contains("noheader.pbf: block 1 (OSMData): an OSMData block before any OSMHeader"),
+        "{error}"
+    );
+    // Another extension is refused by name; nothing was made for a failed import.
+    fs::write(dir.join("hill.xml"), OSM).unwrap();
+    let error = run(
+        &mut h,
+        "geodata.import",
+        json!({
+            "dem": "hill.tif",
+            "osm": "hill.xml",
+            "path": "px",
+            "id": "px",
+            "name": "Hill",
+            "dem_license": dem_license,
+            "osm_license": osm_license,
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains(
+            "`hill.xml`: an OpenStreetMap extract is a .osm file (XML) or an .osm.pbf file"
+        ),
+        "{error}"
+    );
+    assert!(!dir.join("p1").exists() && !dir.join("px").exists());
 }
 
 #[test]
