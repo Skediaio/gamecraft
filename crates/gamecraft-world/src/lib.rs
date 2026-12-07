@@ -127,6 +127,7 @@ mod grid_heights;
 pub mod ground;
 pub mod heightmap;
 pub mod held;
+pub mod held_rule;
 pub mod held_view;
 mod instance;
 pub mod inventory;
@@ -235,6 +236,7 @@ pub use held::{
     HeldModels, Hold, LENS_FIELD_OF_VIEW_MAX_DEG, LENS_FIELD_OF_VIEW_MIN_DEG,
     LENS_MAGNIFICATION_MAX, LENS_MAGNIFICATION_MIN, Lens, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
 };
+pub use held_rule::{HELD_AFTER_S_DEFAULT, HELD_TRIES_DEFAULT, HeldRule};
 pub use held_view::{
     BitmapFont, DEFAULT_RAISE_S, DEFAULT_SETTLE_S, DEFAULT_TEXT_FORMAT, FOV_MAX_DEG, FOV_MIN_DEG,
     HeldView, MAX_READOUTS, MILS_PER_TURN, Needle, Readout, ReadoutValue, TurnsWith, ZOOM_MAX,

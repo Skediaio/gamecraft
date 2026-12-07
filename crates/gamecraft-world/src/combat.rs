@@ -1765,6 +1765,13 @@ pub struct Behaviour {
     /// `semi`, a burst's time and a shot's in `burst`. Written only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shot_interval_s: Option<f64>,
+    /// What it does when something the navigation mesh does not know holds its character
+    /// back (`docs/design/navigation.md`, *Held back by what the mesh does not know*): how
+    /// long before it says so and how many times it tries to get round it
+    /// (`gamecraft_world::HeldRule`). Read by a behaviour with `path: "nav"`. Default none:
+    /// the engine's numbers; written only when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<crate::held_rule::HeldRule>,
 }
 
 /// One rule of a [`Behaviour::select`]: the fire mode to use within a range.
@@ -1922,6 +1929,7 @@ impl Default for Behaviour {
             wary_s: DEFAULT_WARY_S,
             select: Vec::new(),
             shot_interval_s: None,
+            held: None,
         }
     }
 }
@@ -2091,6 +2099,9 @@ impl Behaviour {
                      this rule covers, or move it to the end",
                 ));
             }
+        }
+        if let Some(held) = &self.held {
+            held.validate(ctx)?;
         }
         if self.wary_at.rank() > self.alert_at.rank() {
             return Err(ctx.invalid(

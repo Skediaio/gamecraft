@@ -661,6 +661,13 @@ pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
 pub const SWIM_BREATH_MAX_S: f64 = 3600.0;
 /// Shortest `character.swim.breath_s`, seconds.
 pub const SWIM_BREATH_MIN_S: f64 = 0.1;
+/// Longest a character that walks the mesh is held back before it says so
+/// (`behaviour.held.after_s`), seconds: a minute.
+pub const HELD_AFTER_S_MAX: f64 = 60.0;
+/// Shortest `behaviour.held.after_s`, seconds.
+pub const HELD_AFTER_S_MIN: f64 = 0.1;
+/// Most tries to get round what holds a character (`behaviour.held.tries`).
+pub const HELD_TRIES_MAX: u8 = 10;
 /// Longest grace after walking off an edge in which `jump` still jumps
 /// (`character.jump.coyote_ticks`), ticks: a second, far more than a player means.
 pub const JUMP_COYOTE_MAX_TICKS: u32 = 60;

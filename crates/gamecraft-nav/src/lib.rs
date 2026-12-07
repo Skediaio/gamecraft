@@ -672,6 +672,35 @@ pub fn solid_bounds(s: &Solid) -> ([f64; 2], [f64; 2]) {
     s.footprint.bounds()
 }
 
+/// The solids of what holds a character back, to keep out of a way planned round it
+/// (`docs/design/navigation.md`, *Held back by what the mesh does not know*): a character is
+/// the upright cylinder of its disc, from its feet to the top of its standing height, and its
+/// top is no surface to stand on; anything else is what the raster sees in it
+/// ([`solids_of`]). Empty for an entity that is neither, for one whose place is not finite,
+/// and for a character whose numbers are not finite or not above zero.
+pub fn blocker_solids(world: &World, entity: &gamecraft_world::Entity) -> Vec<Solid> {
+    let [x, y, z] = entity.position;
+    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+        return Vec::new();
+    }
+    if let Some(character) = entity.character() {
+        let (r, h) = (character.radius_m, character.height_m);
+        if !(r.is_finite() && h.is_finite() && r > 0.0 && h > 0.0) {
+            return Vec::new();
+        }
+        return vec![Solid {
+            footprint: solid::Footprint::Circle { cx: x, cz: z, r },
+            bottom: y,
+            top: y + h,
+            standable: false,
+            panel: false,
+        }];
+    }
+    let mut out = Vec::new();
+    solids_of(world, entity, &mut out);
+    out
+}
+
 /// The mesh of every tile kept for one world, per agent, with what an edit marked dirty.
 ///
 /// Nothing is built here: [`NavCache::tile_or_build`] asks for a tile that is missing or dirty
