@@ -8,6 +8,56 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields
+
+Roadmap *Open: found by building a large real-place map*, item 5, what was open after
+2026-12-05 (`design/geodata.md`, *The extract*): real extracts come as `.osm.pbf`, ten to
+twenty times smaller than XML. Decisions:
+
+- **The reader is our own**, `gamecraft_project::geodata::osm::pbf`, as the XML reader and the
+  GeoTIFF decoder are: a protobuf or an OSM library is a new dependency, most of what they
+  hold is of no use here, and the wire format is three things (a varint, a run of bytes,
+  fixed 32 or 64 bits). The reader is in L2, pure, and builds for wasm. Written from the
+  public descriptions alone: the OpenStreetMap wiki's *PBF format*, the reference
+  implementation's `.proto` schema and the Protocol Buffers wire format; no code is ported
+  (`ATTRIBUTION.md`).
+- **Both readers feed one bookkeeping** (`osm::State`: ids seen, duplicates, references
+  resolved by index, what is dropped and counted), so a PBF yields what the `.osm` of the
+  same elements yields and nothing of the import changed. The oracle is the project: the
+  same world file, byte for byte, and the same state hash after the same ticks, for an
+  extract written both ways.
+- **The format is told by the file's first bytes**, not by its name (a PBF file starts with
+  the length of a block header, so with a zero byte): a PBF named `.osm` and an XML file
+  named `.osm.pbf` read. The host takes the extensions `.osm` and `.pbf` (so `.osm.pbf` too)
+  and refuses any other by name. Chosen over dispatch by name: a user's file is often
+  misnamed, and guessing wrong gives a confusing error where the bytes decide in one read.
+- **What is refused, by name**: a required feature the reader does not support. `OsmSchema-V0.6`
+  and `DenseNodes` are read; `HistoricalInformation` is refused as a file of the map's history
+  (old versions and deleted elements are not a map); anything else names the feature. A blob
+  compressed with anything but zlib or none is refused with the command that rewrites it
+  (`osmium cat --pbf-compression=none`): all writers must support zlib and none, says the
+  format, and a second decoder per compression is not worth its while. A block of another
+  type is skipped without being looked at, as the format asks.
+- **Nothing a block says about itself is trusted**: the block header's `datasize` and the
+  blob's `raw_size` are capped (64 KiB and 32 MiB, as the format says) before a byte is
+  read; a zlib blob inflates through our own `inflate`, to exactly `raw_size` bytes, with its
+  zlib header and Adler-32 checked; parallel arrays (keys and values, roles, member ids and
+  types, the three columns of a dense group) must agree; every index into a string table is
+  checked; a varint is at most ten bytes and 64 bits. Stricter than a protobuf decoder in two
+  places, both on data no real file holds: a tag index that does not fit in 32 bits is an
+  error where protobuf would truncate it, and a raw blob whose `raw_size` disagrees with its
+  bytes is an error.
+- **The fixture is a writer of our own** (`tests/fixtures/extract.rs`, shared through
+  `#[path]` by the readers' unit tests, the host's and the CLI's): no extract under ODbL is
+  committed, and every byte of the test file is known. It writes dense or single nodes,
+  several blocks, raw blobs or zlib streams of stored blocks (valid zlib, which the reader's
+  inflate walks), and the knobs a hostile test needs. A mutated-bytes test (24 000 seeded
+  mutations of three files) proves that no byte sequence panics the reader and that every
+  error names the file.
+- **Not read, on purpose**: metadata (`Info`, `DenseInfo`: versions, timestamps, users) and
+  the optional feature `LocationsOnWays`; the importer needs none, and a way's nodes are in
+  the file anyway. Open: other projections than UTM.
+
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
 Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted

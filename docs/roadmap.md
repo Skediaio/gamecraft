@@ -535,7 +535,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    outline with their holes since: item 22), water at the median height of its shore,
    each element named by its `name` tag, and a record of each source beside the licence the user
    gives (`design/geodata.md`, `decisions.md`). `geodata.to_world` projects longitude and
-   latitude into that world. Open: OSM PBF, other projections.
+   latitude into that world. 2026-12-07: ~~OSM PBF~~: `geodata.import` and `project
+   import-geodata` read `.osm.pbf` with a reader of our own, to the same project as the
+   `.osm` of the same extract (`design/geodata.md`, *The extract*). Open: other projections.
 6. ~~**A ground-height query while building**, and spans (decks) whose ends snap to the
    ground,~~ done 2026-11-25: `query.ground {points}` gives the ground (height, normal, slope)
    at up to 65 536 points in one call, from the document as it is being built; `at` takes an
