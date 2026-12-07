@@ -645,6 +645,25 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityRef>,
     },
+    /// A character threw an item out of its hand (`inventory.throw`). `target` is the item.
+    ItemThrown {
+        /// Only this item, items of this prefab (`prefab:<id>`) or with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
+    /// A dropped or thrown item came to rest where it is (`docs/design/inventory.md`, *A
+    /// dropped item falls*). `target` is the item; `who` the character that let go of it.
+    ItemLanded {
+        /// Only this item, items of this prefab (`prefab:<id>`) or with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
     /// A transfer a character had accepted did not land. `target` is the item.
     InventoryFailed {
         /// Only this item, items of this prefab (`prefab:<id>`) or with this tag.
@@ -701,6 +720,8 @@ impl When {
             When::ItemMoved { .. } => "item_moved",
             When::ItemPicked { .. } => "item_picked",
             When::ItemDropped { .. } => "item_dropped",
+            When::ItemThrown { .. } => "item_thrown",
+            When::ItemLanded { .. } => "item_landed",
             When::InventoryFailed { .. } => "inventory_failed",
         }
     }
@@ -743,6 +764,8 @@ impl When {
                 | When::ItemMoved { .. }
                 | When::ItemPicked { .. }
                 | When::ItemDropped { .. }
+                | When::ItemThrown { .. }
+                | When::ItemLanded { .. }
                 | When::InventoryFailed { .. }
         )
     }
@@ -814,7 +837,9 @@ impl When {
                     }
                 }
             }
-            When::ItemDropped { item, who } => {
+            When::ItemDropped { item, who }
+            | When::ItemThrown { item, who }
+            | When::ItemLanded { item, who } => {
                 for (name, r) in [("item", item), ("who", who)] {
                     if let Some(r) = r {
                         r.validate(ctx, &field(name))?;

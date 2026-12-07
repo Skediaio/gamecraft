@@ -266,6 +266,7 @@ pub mod falls;
 mod incapacity;
 pub mod index;
 mod kit;
+pub mod loose;
 mod lower;
 mod motion;
 pub mod pace;
@@ -320,6 +321,9 @@ pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
+pub use loose::{
+    HASH_MARK_LOOSE_ITEMS, LooseItem, is_loose_item, item_mass_kg, loose_item_passed_over,
+};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
@@ -368,11 +372,13 @@ pub fn is_solid(world: &World, entity: &Entity) -> bool {
 /// feet, a held weapon's ray), so the two cannot disagree. Passed over: the character itself,
 /// another character (characters do not collide with each other), anything that is no
 /// collider at all (a `shape` that is not solid, a `nav_link`, a trigger, a zone, a model
-/// without boxes), a body whose `collision` component and the character's do not let each
-/// other through ([`physics::meet`], by the `layers` of the world), and an entity that is
-/// not in the world. Met: a fixed solid, whatever its layer (the walk's circle stops at it
-/// whatever the capsule's pairs), and a body on a layer they share. `character` not being
-/// in the world passes over everything.
+/// without boxes), a loose item light enough to be passed over
+/// ([`loose_item_passed_over`], by its mass and the world's `physics.loose_items`), a body
+/// whose `collision` component and the character's do not let each other through
+/// ([`physics::meet`], by the `layers` of the world), and an entity that is not in the world.
+/// Met: a fixed solid, whatever its layer (the walk's circle stops at it whatever the
+/// capsule's pairs), a heavier loose item, and a body on a layer they share. `character` not
+/// being in the world passes over everything.
 pub fn collisions_pass_over(
     world: &World,
     layers: &LayerTable,
@@ -390,6 +396,11 @@ pub fn collisions_pass_over(
     }
     if other.body().is_none() {
         return !is_solid(world, other);
+    }
+    // A loose item light enough to be passed over is no obstacle, whatever the layers say
+    // (`loose` docs); its body is kept from the capsules too.
+    if loose_item_passed_over(world, other) {
+        return true;
     }
     !physics::meet(
         groups_of_masks(layers.masks(me.collision())),
@@ -1510,6 +1521,9 @@ pub struct Sim {
     /// The rigid body in the hands of each character that holds one, by character
     /// ([`throw`] docs): part of the state hash while there is any.
     holding: BTreeMap<EntityId, throw::Holding>,
+    /// The items a character dropped or threw and that are still moving, by item ([`loose`]
+    /// docs): part of the state hash while there is any.
+    loose_items: BTreeMap<EntityId, loose::Loose>,
     /// The bodies in somebody's hands that a take-over made again, in id order: let go of
     /// once the physics is brought up to date ([`Sim::take_over`]).
     unheld: Vec<EntityId>,
@@ -1795,6 +1809,7 @@ impl Sim {
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
+            loose_items: BTreeMap::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
@@ -5191,6 +5206,8 @@ impl Sim {
             }
             self.step_rigids();
             self.contact_hits();
+            // The loose items that came to rest in the step lie still from now on.
+            let landed = self.settle_loose();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
             for (id, speed_mps) in landings {
@@ -5222,6 +5239,9 @@ impl Sim {
             self.detect(&ids);
             let tick = self.tick;
             for kind in transfers {
+                self.push_event(tick, kind);
+            }
+            for kind in landed {
                 self.push_event(tick, kind);
             }
             for kind in downs.drain(..) {
@@ -6571,6 +6591,8 @@ impl Sim {
             self.re_layer();
             // The bodies in the hands meet nothing, whatever layers were given again.
             self.rehold();
+            // A loose item is passed over by its mass against the limit as it stands now.
+            self.reloose();
         }
         // What cannot hold any longer lets go.
         for kind in self.keep_holdings() {
@@ -7190,6 +7212,8 @@ impl Sim {
                 Ok(pose) => {
                     self.written.insert(id, pose);
                     kept.push(id);
+                    // A loose item light enough is kept from the characters (`loose` docs).
+                    self.item_layers(id);
                     // A body in somebody's hands that the change made again starts where the
                     // world puts it: out of the hands, once the take-over is done.
                     if self.holder_of(id).is_some() {
@@ -7681,6 +7705,10 @@ impl Sim {
         // before: the vehicle's body is in the bodies' mark.
         self.hash_seats(&mut hasher);
         self.hash_drives(&mut hasher);
+        // Written only while any item a character let go of is still moving, so a world where
+        // nobody drops anything hashes as it did before the mechanism existed (`loose` docs):
+        // the item's own pose is in the bodies' mark.
+        self.hash_loose(&mut hasher);
         // Written only while anybody holds a body in its hands, so a world where nobody does
         // hashes as it did before the mechanism existed: the body's own pose is in the
         // bodies' mark.

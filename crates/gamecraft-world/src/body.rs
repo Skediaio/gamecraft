@@ -902,8 +902,9 @@ pub const EVENT_IMPULSE_MAX_NS: f64 = 1.0e9;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Body {
-    /// The body's mass, kilograms, [`BODY_MASS_MIN_KG`] to [`BODY_MASS_MAX_KG`]. Left out: its
-    /// shape's volume at [`DEFAULT_DENSITY_KG_M3`]. Written only when set.
+    /// The body's mass, kilograms, [`BODY_MASS_MIN_KG`] to [`BODY_MASS_MAX_KG`]. Left out: what
+    /// an item weighs (`item.mass_kg` times its count), else its shape's volume at
+    /// [`DEFAULT_DENSITY_KG_M3`]. Written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mass_kg: Option<f64>,
     /// Coulomb friction, 0 (no grip) to [`BODY_FRICTION_MAX`]. Left out: [`DEFAULT_FRICTION`].

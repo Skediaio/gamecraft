@@ -13,7 +13,7 @@ use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::{Met, Probe};
-use gamecraft_world::{DEFAULT_LAYER, Layers, MAX_LAYERS};
+use gamecraft_world::{DEFAULT_LAYER, Layers, LooseItems, MAX_LAYERS};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -226,8 +226,11 @@ fn set_spec() -> CommandSpec {
          entity's colliders on one layer and names those it collides with; two colliders meet \
          only when each lets the other through. A world without a table has `default` only. \
          Layers that an entity still names cannot go: the error names the entity and the \
-         layer. The layer order is kept: it gives each its bit. While a simulation runs the \
-         colliders take the new layers at once.",
+         layer. The layer order is kept: it gives each its bit. `pass_over_kg` is the most a \
+         loose item (dropped or thrown) may weigh for a character to pass it over instead of \
+         meeting it, 0 to 100 kg; left out, the setting stays (5 kg unless set). While a \
+         simulation runs the colliders take the new layers at once and the loose items are \
+         judged by the new limit.",
         vec![
             param(
                 "layers",
@@ -239,12 +242,20 @@ fn set_spec() -> CommandSpec {
             param(
                 "enabled",
                 T::Boolean,
-                "false takes the table away: the world has `default` only. true gives or \
-                 changes it.",
+                "false takes the table away: the world has `default` only and a character \
+                 meets a loose item of any weight. true gives or changes it.",
             )
             .default(json!(true)),
+            param(
+                "pass_over_kg",
+                T::Number,
+                "The most a loose item may weigh for a character to pass it over, kilograms, \
+                 0 to 100; left out, the setting stays (5 unless set).",
+            )
+            .unit("kg"),
         ],
-        "{physics: {layers: [names]}}: every layer by bit, `default` first",
+        "{physics: {layers: [names], pass_over_kg}}: every layer by bit, `default` first, and \
+         the limit in force",
         json!({"layers": ["props", "fx"]}),
     )
 }
@@ -252,19 +263,42 @@ fn set_spec() -> CommandSpec {
 fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let enabled = p.bool("enabled")?.unwrap_or(true);
     if !enabled {
-        if p.has("layers") {
+        if p.has("layers") || p.has("pass_over_kg") {
             return Err(bad(
-                "enabled is false, so there are no layers to change: give enabled true (or \
-                 leave it out) to name layers",
+                "enabled is false, so there is no physics table to change: give enabled true \
+                 (or leave it out) to name layers or a limit",
             ));
         }
         edit.world.physics = None;
         return Ok(json!({ "physics": { "layers": layers_json(&edit.world) } }));
     }
+    let pass_over = match p.f64("pass_over_kg")? {
+        None => edit.world.pass_over_kg(),
+        Some(kg) => {
+            if !(kg.is_finite() && (0.0..=gamecraft_world::LOOSE_PASS_OVER_MAX_KG).contains(&kg)) {
+                return Err(bad(format!(
+                    "`pass_over_kg` is {kg}; it must be from 0 to {} kilograms",
+                    gamecraft_world::LOOSE_PASS_OVER_MAX_KG
+                )));
+            }
+            kg
+        }
+    };
+    let kept: Vec<Value> = edit
+        .world
+        .physics
+        .as_ref()
+        .map(|layers| layers.layers.clone())
+        .unwrap_or_default()
+        .iter()
+        .map(|name| Value::String(name.clone()))
+        .collect();
     let list = p
         .value("layers")
         .and_then(Value::as_array)
-        .ok_or_else(|| bad("`layers` must be a list of layer names such as [\"props\", \"fx\"]"))?;
+        .cloned()
+        // Without `layers` the layers stay as they are; only the limit is asked for.
+        .unwrap_or(kept);
     let mut layers: Vec<String> = Vec::with_capacity(list.len());
     for (i, item) in list.iter().enumerate() {
         let Some(name) = item.as_str() else {
@@ -305,8 +339,18 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             layers.len()
         )));
     }
-    edit.world.physics = Some(Layers { layers });
-    Ok(json!({ "physics": { "layers": layers_json(&edit.world) } }))
+    edit.world.physics = Some(Layers {
+        layers,
+        loose_items: Some(LooseItems {
+            pass_over_kg: pass_over,
+        }),
+    });
+    Ok(json!({
+        "physics": {
+            "layers": layers_json(&edit.world),
+            "pass_over_kg": edit.world.pass_over_kg(),
+        }
+    }))
 }
 
 fn shape_cast_spec() -> CommandSpec {

@@ -87,6 +87,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "steer-the-mesh",
             "steer-offmesh",
             "loot-and-load",
+            "item-tumble",
             "physics-600-ticks",
             "physics-pile",
             "scatter-slope",

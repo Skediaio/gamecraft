@@ -97,12 +97,15 @@ impl Sim {
         }
     }
 
-    /// The events of one landed transfer.
+    /// The events of one landed transfer. A drop or a throw that let go of the item from the
+    /// hand (`released`) says where it left and how fast; one that could not (a sentence in
+    /// `problems`) lands as a drop at rest, and says that.
     fn transfer_event(
         who: EntityId,
         kind: TransferKind,
         applied: &Applied,
         world: &gamecraft_world::World,
+        released: Option<&crate::loose::Released>,
     ) -> Option<EventKind> {
         let place = |inside: gamecraft_world::Inside| {
             let slot = world
@@ -116,6 +119,8 @@ impl Sim {
                 index: inside.index,
             }
         };
+        let from = |position: [f64; 3]| released.map_or(position, |r| r.from);
+        let velocity = || released.map_or([0.0; 3], |r| r.velocity);
         match (kind, applied.to, applied.position) {
             (TransferKind::Pickup, Some(to), _) => Some(EventKind::ItemPicked {
                 who,
@@ -128,10 +133,19 @@ impl Sim {
                 from: applied.from.map(place),
                 to: place(to),
             }),
+            (TransferKind::Throw, None, Some(position)) => Some(EventKind::ItemThrown {
+                who,
+                item: applied.item,
+                from: from(position),
+                velocity: velocity(),
+                speed_mps: released.map_or(0.0, |r| r.speed_mps),
+            }),
             (_, None, Some(position)) => Some(EventKind::ItemDropped {
                 who,
                 item: applied.item,
                 position,
+                from: from(position),
+                velocity: velocity(),
             }),
             (_, None, None) => None,
         }
@@ -139,8 +153,10 @@ impl Sim {
 
     /// Lands the first transfer of every character whose tick has come (`stepping` is the tick
     /// about to run), in id order of the characters: made, or refused with an
-    /// `inventory_failed` that names the reason; either way it leaves the queue. The world is
-    /// taken over after each, as after a command. The events, in that order.
+    /// `inventory_failed` that names the reason; either way it leaves the queue. A drop or a
+    /// throw lets go of the item from the hand, where the physics takes it as a rigid body
+    /// until it lies still ([`crate::loose`]). The world is taken over after each, as after a
+    /// command. The events, in that order.
     pub(crate) fn finish_transfers(&mut self, stepping: u64) -> Vec<EventKind> {
         let due: Vec<(EntityId, Transfer)> = self
             .world
@@ -155,8 +171,35 @@ impl Sim {
             let mut next = self.world.clone();
             let outcome = next.apply_transfer(who, &transfer);
             next.pop_transfer(who);
+            // Out of a slot and into the hand: the item is put where the hand is, with a body.
+            let released = match &outcome {
+                Ok(applied) if transfer.kind.releases() => {
+                    let release = match transfer.kind {
+                        TransferKind::Throw => crate::loose::Release::Throw {
+                            speed_mps: transfer.speed_mps.unwrap_or(0.0),
+                            toward: transfer.toward.as_ref(),
+                        },
+                        _ => crate::loose::Release::Drop {
+                            at: transfer.at.as_ref().map_or(&[0.0; 3], |at| at),
+                        },
+                    };
+                    match self.release_item(&mut next, who, applied.item, release) {
+                        Ok(released) => Some(released),
+                        Err(why) => {
+                            self.problem(format!(
+                                "item {} could not be let go from the hand: {why}; it is                                  dropped where it was aimed, at rest",
+                                applied.item
+                            ));
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
             let mut event = match &outcome {
-                Ok(applied) => Self::transfer_event(who, transfer.kind, applied, &next),
+                Ok(applied) => {
+                    Self::transfer_event(who, transfer.kind, applied, &next, released.as_ref())
+                }
                 Err(e) => Some(failure(who, transfer.item, e)),
             };
             if self.replace_world(next).is_err() {
@@ -170,6 +213,9 @@ impl Sim {
                     reason: "invalid".to_owned(),
                     message: "invalid: the world would no longer be valid".to_owned(),
                 });
+            } else if let (Some(released), Ok(applied)) = (released, outcome.as_ref()) {
+                // The body exists now: it leaves the hand with its speed.
+                self.start_loose(who, applied.item, &released);
             }
             events.extend(event);
         }

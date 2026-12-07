@@ -375,7 +375,9 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     off for a character: `on` true or false picks the turn) and {\"event\": \"lamp\", \"target\"?, \
     \"who\"?, \"on\"?} (the `flashlight` action switched a light), \
     {\"event\": \"item_moved\"|\"item_picked\", \"item\"?, \"who\"?, \"to\"? (a container)}, \
-    {\"event\": \"item_dropped\", \"item\"?, \"who\"?} and {\"event\": \"inventory_failed\", \
+    {\"event\": \"item_dropped\"|\"item_thrown\"|\"item_landed\", \"item\"?, \"who\"?} (let go of, \
+    thrown, or come to rest: design/inventory.md, *A dropped item falls*) and {\"event\": \
+    \"inventory_failed\", \
     \"item\"?, \"who\"?, \"reason\"?} (a character's transfer landed or was refused: `who` is the \
     character, `item` an entity or \"prefab:<id>\", `reason` the refusal's name). `zone`, `target` and `who` \
     are entity ids or names, or \"tag:<tag>\".";
@@ -391,7 +393,7 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     for hit, down, heard, vault, picked_up, put_down, thrown, door_opened, door_closed, \
     door_unlocked, door_locked_refused, task_started, task_done and lamp the \
     event's `target`; for item_moved, item_picked, \
-    item_dropped and inventory_failed the item).";
+    item_dropped, item_thrown, item_landed and inventory_failed the item).";
 
 fn trigger_add_spec() -> CommandSpec {
     spec(
