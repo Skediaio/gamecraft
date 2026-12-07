@@ -399,8 +399,14 @@ tier, length_m}`:
   either on a running world too. The image runs on along the centre line, over bends and round
   ends; it steps only on the inside of a sharp bend. A road whose image no pack provides is
   drawn in its flat colour and `view.render` says so.
-- `road.set {id, points?, width_m?, widths_m?, color?, lift_m?, tier?, flatten?}` changes only
-  what it is given; `widths_m` gives a width per point (a road that widens at a junction).
+- `ruts: {depth_m: 0.08, width_m: 0.6}` sinks and darkens two wheel tracks of a dirt lane
+  (`road.add {"points": [[-40, 0], [40, 0]], "color": [0.5, 0.4, 0.26], "lift_m": 0.1, "ruts":
+  {"depth_m": 0.08, "width_m": 0.6}}`): a track is `width_m` wide, a quarter of the road's width
+  in from each edge, sunk to `depth_m` at its centre. A rut may not sink the surface below the
+  ground it lies on, so `depth_m` is at most `lift_m` (3 cm by default: raise it for deeper
+  ruts). `query.raycast` meets the sunk surface. `road.set {id, ruts: null}` removes them.
+- `road.set {id, points?, width_m?, widths_m?, color?, lift_m?, tier?, flatten?, ruts?}` changes
+  only what it is given; `widths_m` gives a width per point (a road that widens at a junction).
   Remove a road with `entity.remove`. Roads work on a running world like every world command.
 - `flatten: {shoulder_m: 4, max_cut_m: 2}` levels the ground under the road
   (`road.add {"points": [[-40, 0], [40, 0]], "flatten": {"shoulder_m": 4}}`): across the road's
@@ -452,6 +458,21 @@ wall is a `shape`; the pictures go over them.
 - All of it works on a running world: a game master changes the tiles under the players, and
   a changed cell costs its chunk of 64 x 64 cells one write. In a picture a sprite follows its
   entity (a character's too, without a rebuild).
+
+## The ground up close
+
+- `terrain.layers {layers: [{name, color, roughness?, material?}]}` paints the ground with
+  layers (`terrain.paint` and `terrain.paint_rule` choose where each shows; the first covers
+  everything else). Up close a flat colour reads as plastic, so a layer takes a `material`:
+  `{"name": "grass", "color": [0.075, 0.13, 0.035], "material": {"base": "terrain/grass.png",
+  "normal": "terrain/grass_n.png", "tile_m": 1.5, "strength": 0.6, "fade_m": 25}}`. The images
+  are assets of the pack, as a road's (`asset.import {file, to: "terrain/grass.png", license,
+  author, source_url}`; `asset.list` names the layers that use one in `used_by_layers`), tiled
+  every `tile_m` metres over the layer's colour: at full strength to 0.6 `fade_m` (15 m here),
+  gone at `fade_m` (25 m), so the field reads as grass at the eye's feet and is its flat colour
+  from afar. Only the image's variation counts (the layer keeps its own brightness), and a
+  layer without a `material` is the picture it always was. A layer whose image no pack provides
+  is drawn in its colour and `view.render` says so.
 
 ## Navigation
 

@@ -1,6 +1,8 @@
-//! Roads as the renderer builds them (no GPU needed): a road without a `material` and `wear`
-//! is the mesh it always was, byte for byte; so is a world without markings, and the markings
-//! of a fixed world hash to a fixed value.
+//! Roads as the renderer builds them (no GPU needed): a road without a `material`, `wear`
+//! and `ruts` is the mesh it always was, byte for byte; so is a world without markings, and the
+//! markings of a fixed world hash to a fixed value; a road with `ruts` sinks its wheel tracks in
+//! meshes of their own and leaves the rest where it was, and the markings of a rutted road
+//! follow the sunk surface.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,8 +12,13 @@
 )]
 
 use gamecraft_math::StateHasher;
-use gamecraft_render::roads::{MarkingChunk, RoadChunk, RoadLook, RoadMeshes, road_meshes};
-use gamecraft_world::{Component, EntityDraft, HeightField, Road, Terrain, TerrainSource, World};
+use gamecraft_render::roads::{
+    MarkingChunk, RoadChunk, RoadLook, RoadMeshes, RutLook, road_meshes,
+};
+use gamecraft_world::{
+    Component, EntityDraft, HeightField, Road, RoadMarking, RoadRuts, Terrain, TerrainSource,
+    World, limits::MARKING_LIFT_M,
+};
 
 /// A slope of 1 in 12 rising to the north with a cross slope, 256 m at 2 m cells.
 fn sloped() -> (World, HeightField) {
@@ -250,6 +257,98 @@ fn a_road_without_a_material_is_the_mesh_it_always_was() {
     assert!(built.markings.is_empty() && built.paint_triangles == 0);
 }
 
+/// A flat world of 200 m at 1 m cells with one lane along x, 4 m wide, lifted 0.1 m, its
+/// ends flat, `ruts` or none.
+fn lane(ruts: Option<(f64, f64)>) -> (World, HeightField) {
+    let terrain = Terrain::new(200.0, 1.0, TerrainSource::Flat { height_m: 0.0 });
+    let field = terrain.build().unwrap();
+    let mut world = World::new("lane", 1);
+    world.terrain = Some(terrain);
+    let mut road = Road::new(vec![[-30.0, 0.0], [30.0, 0.0]]);
+    road.width_m = 4.0;
+    road.lift_m = 0.1;
+    road.ends = gamecraft_world::RoadEnds::Flat;
+    road.ruts = ruts.map(|(depth_m, width_m)| gamecraft_world::RoadRuts { depth_m, width_m });
+    world
+        .add_entity(EntityDraft {
+            components: vec![Component::Road(road)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, field)
+}
+
+#[test]
+fn ruts_sink_the_tracks_in_meshes_of_their_own_and_leave_the_rest() {
+    let (plain, field) = lane(None);
+    let (rutted, _) = lane(Some((0.08, 0.6)));
+    let a = road_meshes(&plain, Some(&field));
+    let b = road_meshes(&rutted, Some(&field));
+    assert!(a.problems.is_empty() && b.problems.is_empty());
+    assert_eq!((a.roads, b.roads), (1, 1));
+    // Without ruts every vertex of the lane is the lift above the flat ground.
+    assert!(!a.chunks.is_empty());
+    for c in &a.chunks {
+        assert!(c.ruts.is_none());
+        for p in &c.mesh.positions {
+            assert!((f64::from(p[1]) - 0.1).abs() < 1e-6, "{p:?}");
+        }
+    }
+    // With ruts the polygons of the two tracks (0.6 m wide, centred 1 m from each edge, so
+    // 0.7 to 1.3 m from the middle of the lane) are in meshes of their own, sunk to the
+    // depth at the centre of a track and back at the lift at its edges; everything else is
+    // where it was.
+    let tracks: Vec<&RoadChunk> = b.chunks.iter().filter(|c| c.ruts.is_some()).collect();
+    assert!(tracks.len() >= 2, "{} chunks of tracks", tracks.len());
+    let (mut north, mut south, mut lowest, mut highest) = (false, false, f32::MAX, f32::MIN);
+    for c in &b.chunks {
+        for p in &c.mesh.positions {
+            if c.ruts.is_some() {
+                let across = f64::from(p[2]).abs();
+                assert!(
+                    across > 0.7 - 1e-5 && across < 1.3 + 1e-5,
+                    "a vertex of a track, {p:?}"
+                );
+                assert!(p[1] <= 0.1 + 1e-6 && p[1] >= 0.1 - 0.08 - 1e-5, "{p:?}");
+                north |= p[2] < 0.0;
+                south |= p[2] > 0.0;
+                lowest = lowest.min(p[1]);
+                highest = highest.max(p[1]);
+            } else {
+                assert!((f64::from(p[1]) - 0.1).abs() < 1e-6, "{p:?}");
+            }
+        }
+    }
+    assert!(north && south, "both tracks are drawn");
+    assert!(
+        (f64::from(lowest) - 0.02).abs() < 1e-4,
+        "the centre of a track is sunk to the depth: {lowest}"
+    );
+    assert!(
+        (f64::from(highest) - 0.1).abs() < 1e-4,
+        "the edges of a track are at the lift: {highest}"
+    );
+    // More polygons than without: each track is cut out of the lane's surface.
+    let polygons = |m: &RoadMeshes| {
+        m.chunks
+            .iter()
+            .map(|c| c.mesh.positions.len())
+            .sum::<usize>()
+    };
+    assert!(polygons(&b) > polygons(&a) + tracks.len() * 8);
+    // The tracks are darkened as the world says of the depth (1 - 0.45 x depth / 0.10 m).
+    let road = rutted.entities().next().unwrap().road().unwrap();
+    let shade = RutLook::of(road).unwrap().shade();
+    assert!((f64::from(shade) - 0.64).abs() < 1e-6, "{shade}");
+    assert!(
+        tracks
+            .iter()
+            .all(|c| c.ruts.as_ref().is_some_and(|r| r.shade() == shade))
+    );
+    // The same world, the same bits.
+    assert_eq!(digest(&b), digest(&road_meshes(&rutted, Some(&field))));
+}
+
 #[test]
 fn the_markings_of_a_fixed_world_hash_to_a_fixed_value() {
     let (world, field) = marked_world();
@@ -276,3 +375,170 @@ fn the_markings_of_a_fixed_world_hash_to_a_fixed_value() {
 
 /// The markings of `marked_world`: `tests/roads.rs`'s world, hashed by `marking_digest`.
 const MARKED_DIGEST: u64 = 0x2ce4_2f60_8da3_d969;
+
+/// The triangles of the roads' meshes of `built`, in the ground plane, each with the heights of
+/// its corners, by 2 m cell of the ones it touches.
+struct RoadTriangles {
+    /// `(a, b, c)`: the ground position of each corner and its height.
+    triangles: Vec<[[f64; 3]; 3]>,
+    /// The indices of the triangles whose box touches a cell.
+    cells: std::collections::BTreeMap<(i64, i64), Vec<usize>>,
+}
+
+impl RoadTriangles {
+    fn of(built: &RoadMeshes) -> Self {
+        let f = |v: f32| f64::from(v);
+        let mut index = RoadTriangles {
+            triangles: Vec::new(),
+            cells: std::collections::BTreeMap::new(),
+        };
+        for c in &built.chunks {
+            let m = &c.mesh;
+            for tri in m.indices.as_chunks::<3>().0 {
+                let tri = [
+                    m.positions[tri[0] as usize],
+                    m.positions[tri[1] as usize],
+                    m.positions[tri[2] as usize],
+                ];
+                let i = index.triangles.len();
+                index
+                    .triangles
+                    .push(tri.map(|p| [f(p[0]), f(p[1]), f(p[2])]));
+                let (lo, hi) = (
+                    [
+                        f(tri[0][0]).min(f(tri[1][0])).min(f(tri[2][0])) - 1e-3,
+                        f(tri[0][2]).min(f(tri[1][2])).min(f(tri[2][2])) - 1e-3,
+                    ],
+                    [
+                        f(tri[0][0]).max(f(tri[1][0])).max(f(tri[2][0])) + 1e-3,
+                        f(tri[0][2]).max(f(tri[1][2])).max(f(tri[2][2])) + 1e-3,
+                    ],
+                );
+                for col in (lo[0] / 2.0).floor() as i64..=(hi[0] / 2.0).floor() as i64 {
+                    for row in (lo[1] / 2.0).floor() as i64..=(hi[1] / 2.0).floor() as i64 {
+                        index.cells.entry((col, row)).or_default().push(i);
+                    }
+                }
+            }
+        }
+        index
+    }
+
+    /// The heights the mesh has at the ground point `p`: one for each triangle that holds it
+    /// or has it within an f32 hair of its edge (more than one where a road overlaps itself,
+    /// at a bend).
+    fn heights(&self, p: [f64; 2]) -> Vec<f64> {
+        let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+        let mut out = Vec::new();
+        let cell = (p[0] / 2.0, p[1] / 2.0);
+        // A point within a hair of a cell's line may be asked of the cell next to it.
+        for col in (cell.0 - 1e-4).floor() as i64..=(cell.0 + 1e-4).floor() as i64 {
+            for row in (cell.1 - 1e-4).floor() as i64..=(cell.1 + 1e-4).floor() as i64 {
+                for &i in self
+                    .cells
+                    .get(&(col, row))
+                    .map_or(&[][..], |v| v.as_slice())
+                {
+                    let t = self.triangles[i];
+                    let (a2, b2) = (
+                        [t[1][0] - t[0][0], t[1][2] - t[0][2]],
+                        [t[2][0] - t[0][0], t[2][2] - t[0][2]],
+                    );
+                    let q = [p[0] - t[0][0], p[1] - t[0][2]];
+                    let (d00, d01, d11) = (dot(a2, a2), dot(a2, b2), dot(b2, b2));
+                    let (d20, d21) = (dot(q, a2), dot(q, b2));
+                    let den = d00 * d11 - d01 * d01;
+                    if !den.is_finite() || den <= 0.0 {
+                        continue;
+                    }
+                    let (u, v) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
+                    // A vertex of paint cut on the edge of a triangle is on it to an f32 ulp of
+                    // its coordinates (a few millionths of a metre at 100 m): a hair, in shares
+                    // of the triangle.
+                    if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0 + 1e-4 {
+                        out.push(t[0][1] + u * (t[1][1] - t[0][1]) + v * (t[2][1] - t[0][1]));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn the_paint_of_the_renderer_lies_on_the_rutted_surface_it_is_drawn_on() {
+    // Every road of the fixed world rutted (8 cm deep, lifted 10 cm for it), a line over the
+    // centre of a track of each added to its markings.
+    let (mut world, field) = marked_world();
+    let ids: Vec<_> = world
+        .entities()
+        .filter_map(|e| e.road().map(|_| e.id))
+        .collect();
+    for id in &ids {
+        let road = world.entity_mut(*id).unwrap().road_mut().unwrap();
+        road.lift_m = 0.1;
+        road.ruts = Some(RoadRuts {
+            depth_m: 0.08,
+            width_m: 0.6,
+        });
+        road.markings.push(RoadMarking {
+            kind: "centre".into(),
+            offset_m: Some(1.0),
+            from_m: None,
+            to_m: None,
+        });
+    }
+    world.validate().unwrap();
+    let built = road_meshes(&world, Some(&field));
+    assert!(built.problems.is_empty(), "{:?}", built.problems);
+    assert!(
+        built.chunks.iter().any(|c| c.ruts.is_some()),
+        "the tracks have meshes of their own"
+    );
+    assert!(built.paint_triangles > 500, "{}", built.paint_triangles);
+    // Every vertex of every mesh of paint lies a lift above a triangle of the roads' meshes:
+    // the paint the renderer draws is the rutted surface it is drawn on, raised.
+    let roads = RoadTriangles::of(&built);
+    assert!(roads.triangles.len() > 100);
+    let (mut checked, mut sunk) = (0, 0);
+    for c in &built.markings {
+        assert!(c.mesh.indices.len() % 3 == 0);
+        for p in &c.mesh.positions {
+            let hs = roads.heights([f64::from(p[0]), f64::from(p[2])]);
+            assert!(!hs.is_empty(), "{p:?} is off the roads' meshes");
+            let y = f64::from(p[1]);
+            let best = hs
+                .iter()
+                .map(|h| (y - h - MARKING_LIFT_M).abs())
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                best < 1e-4,
+                "{p:?}: {best} m off the lift above the roads, {hs:?}"
+            );
+            let above = y - field.height_at(f64::from(p[0]), f64::from(p[2])).unwrap();
+            if above < 0.1 + MARKING_LIFT_M - 0.03 {
+                sunk += 1;
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 1000, "{checked} vertices of paint");
+    assert!(sunk > 100, "{sunk} vertices of paint lie in a rut");
+    // The tracks' meshes are what they were without the markings: the paint moves nothing.
+    let (mut bare, _) = marked_world();
+    for id in &ids {
+        let r = bare.entity_mut(*id).unwrap().road_mut().unwrap();
+        r.lift_m = 0.1;
+        r.ruts = Some(RoadRuts {
+            depth_m: 0.08,
+            width_m: 0.6,
+        });
+    }
+    let bare = road_meshes(&bare, Some(&field));
+    assert_eq!(digest(&built), digest(&bare), "the roads' meshes moved");
+    // The same world, the same bits.
+    assert_eq!(
+        marking_digest(&built),
+        marking_digest(&road_meshes(&world, Some(&field)))
+    );
+}

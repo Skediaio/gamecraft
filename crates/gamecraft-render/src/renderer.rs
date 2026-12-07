@@ -36,6 +36,7 @@ use crate::shadows::{self, ShadowFilter};
 use crate::sheets;
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
+use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
     Camera, CameraView, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError,
@@ -2352,6 +2353,13 @@ pub struct WorldRenderer {
     water_areas: usize,
     /// The painted layers handed to the renderer (empty: the built-in grass, earth and rock).
     layers: gamecraft_world::Shared<TerrainLayer>,
+    /// The images of the layers' materials on the GPU, by the images they were read from: one
+    /// upload per distinct pair, however many layers show it ([`terrain_surface`]).
+    layer_details: LayerDetails,
+    /// Whether the layers are to be handed to the renderer again at the next build although
+    /// the document's did not change: a file of a layer's images came, or one that could not
+    /// be made yet may now be able to.
+    layers_stale: bool,
     built: Built,
     /// The item of impact puffs and its material (kept for the renderer's life), when the
     /// sphere mesh could be uploaded.
@@ -3015,6 +3023,8 @@ impl WorldRenderer {
             sea_of: None,
             water_areas: 0,
             layers: Vec::new().into(),
+            layer_details: LayerDetails::new(),
+            layers_stale: false,
             built: Built::default(),
             puffs,
             puff_instances: Vec::new(),
@@ -4287,10 +4297,12 @@ impl WorldRenderer {
 
     /// Hands over the bytes of an asset file, by its path inside a pack's `assets/` folder
     /// (`models/crate.glb`; a `.gltf`'s buffers under their own paths beside it; the textures
-    /// of the pack's store as `textures/<content-hash>.<ext>`, whatever model refers to them).
-    /// A path with `..` in it is resolved first (`models/../textures/x.png` is
+    /// of the pack's store as `textures/<content-hash>.<ext>`, whatever model refers to them;
+    /// the images a road's material, a decal or a terrain layer's material names under their
+    /// own). A path with `..` in it is resolved first (`models/../textures/x.png` is
     /// `textures/x.png`). A model whose file this replaces, or that refers to it, is read and
-    /// uploaded again at the next [`WorldRenderer::sync`]. The host reads the files (the CLI
+    /// uploaded again at the next [`WorldRenderer::sync`], as are a road's surface or a
+    /// terrain layer's images that read it. The host reads the files (the CLI
     /// and the window from the open project, the browser by fetching them). A state machine
     /// graph of the open project is handed over the same way, by its path in a pack
     /// (`graphs/<id>.json`, `docs/design/state-machines.md`): a model whose
@@ -4340,6 +4352,25 @@ impl WorldRenderer {
         for surface in stale {
             if let Some(Ok(made)) = self.surfaces.remove(&surface) {
                 made.free(&mut self.renderer);
+            }
+        }
+        // The images of a terrain layer's material that read this file are made again, and
+        // so is every one that could not be made yet (it may have been waiting for this
+        // file): the layers are handed to the renderer again at the next build.
+        let stale: Vec<LayerImages> = self
+            .layer_details
+            .iter()
+            .filter(|(key, made)| {
+                key.0.as_deref() == Some(path) || key.1.as_deref() == Some(path) || made.is_err()
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if !stale.is_empty() {
+            self.layers_stale = true;
+            for key in stale {
+                if let Some(Ok(made)) = self.layer_details.remove(&key) {
+                    made.free(&mut self.renderer);
+                }
             }
         }
         // An image decals show is read again from its own file alone.
@@ -7532,17 +7563,33 @@ impl WorldRenderer {
             .as_ref()
             .map(|t| t.layers.clone())
             .unwrap_or_default();
-        if layers != self.layers {
-            let set = if layers.is_empty() {
-                default_layers().to_vec()
-            } else {
-                layers.iter().map(vc_layer).collect()
-            };
-            match self.renderer.set_terrain_layers(&set) {
-                Ok(()) => self.layers = layers.clone(),
+        if layers != self.layers || self.layers_stale {
+            match set_terrain_layers(
+                &mut self.renderer,
+                &layers,
+                &mut self.layer_details,
+                &self.asset_files,
+            ) {
+                Ok(()) => {
+                    self.layers = layers.clone();
+                    self.layers_stale = false;
+                }
                 Err(e) => problems.push(format!(
                     "The terrain's painted layers could not be set up: {e}."
                 )),
+            }
+        }
+        // A layer whose images could not be read is drawn in its flat colour: said by every
+        // build, as a road's missing image is, until its file is handed over.
+        for l in &layers {
+            let Some(material) = &l.material else {
+                continue;
+            };
+            if let Some(Err(failed)) = self.layer_details.get(&terrain_surface::images(material)) {
+                problems.push(format!(
+                    "The terrain layer `{}` is drawn in its flat colour: {}.",
+                    l.name, failed.why
+                ));
             }
         }
         let ground_color = match layers.first() {
@@ -7818,15 +7865,76 @@ fn default_layers() -> [vc::TerrainLayer; mesh::TERRAIN_LAYERS] {
     })
 }
 
-/// A painted layer for the renderer: its colour and roughness (texture maps when assets
-/// exist).
-fn vc_layer(l: &TerrainLayer) -> vc::TerrainLayer {
+/// A painted layer for the renderer: its colour and roughness, and over them near the eye
+/// its material's images ([`terrain_surface`]).
+fn vc_layer(l: &TerrainLayer, detail: Option<vc::TerrainDetail>) -> vc::TerrainLayer {
     let [r, g, b] = l.color.map(|c| c as f32);
     vc::TerrainLayer {
         base_color: [r, g, b, 1.0],
         roughness: l.roughness as f32,
         variation: LAYER_VARIATION,
+        detail,
         ..Default::default()
+    }
+}
+
+/// Hands the terrain's painted layers to the renderer (`layers` empty: the built-in grass,
+/// earth and rock), each with the images of its `material` as VisionCraft's detail of the
+/// layer. The images of a layer's material that are not on the GPU yet are read from `files`
+/// and uploaded; one that cannot be is remembered ([`layer_detail`]) and the layer is drawn in
+/// its flat colour. A layer whose images are not wanted any longer is freed. The error is
+/// VisionCraft's own, when it refuses the layers.
+fn set_terrain_layers(
+    r: &mut vc::Renderer,
+    layers: &[TerrainLayer],
+    details: &mut LayerDetails,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let set: Vec<vc::TerrainLayer> = if layers.is_empty() {
+        default_layers().to_vec()
+    } else {
+        layers
+            .iter()
+            .map(|l| vc_layer(l, layer_detail(r, l, details, files)))
+            .collect()
+    };
+    r.set_terrain_layers(&set)?;
+    // What no layer shows any longer is freed.
+    let wanted: BTreeSet<LayerImages> = layers
+        .iter()
+        .filter_map(|l| l.material.as_ref().map(terrain_surface::images))
+        .collect();
+    let stale: Vec<LayerImages> = details
+        .keys()
+        .filter(|k| !wanted.contains(*k))
+        .cloned()
+        .collect();
+    for key in stale {
+        if let Some(Ok(made)) = details.remove(&key) {
+            made.free(r);
+        }
+    }
+    Ok(())
+}
+
+/// The images of the layer's `material` as the renderer shows them: `None` for a layer
+/// without one, and for one whose images could not be read (kept in `details` as the error,
+/// for the caller to say on every build until its file arrives).
+fn layer_detail(
+    r: &mut vc::Renderer,
+    l: &TerrainLayer,
+    details: &mut LayerDetails,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Option<vc::TerrainDetail> {
+    let material = l.material.as_ref()?;
+    let key = terrain_surface::images(material);
+    if !details.contains_key(&key) {
+        let made = terrain_surface::upload(r, material, files);
+        details.insert(key.clone(), made);
+    }
+    match details.get(&key) {
+        Some(Ok(resident)) => Some(resident.detail(material)),
+        _ => None,
     }
 }
 
@@ -9986,17 +10094,19 @@ impl Scene<'_> {
     ) {
         let built = crate::roads::road_meshes(world, field);
         self.problems.extend(built.problems);
-        let mut materials: BTreeMap<RoadLook, vc::MaterialId> = BTreeMap::new();
+        let mut materials: BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId> =
+            BTreeMap::new();
         for chunk in built.chunks {
             let what = format!("the roads of chunk {:?}", chunk.chunk);
             let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
                 continue;
             };
-            let material = match materials.get(&chunk.look) {
+            let key = (chunk.look.clone(), chunk.ruts);
+            let material = match materials.get(&key) {
                 Some(&m) => m,
                 None => {
-                    let m = self.road_material(&chunk.look, surfaces);
-                    materials.insert(chunk.look.clone(), m);
+                    let m = self.road_material(&chunk.look, chunk.ruts, surfaces);
+                    materials.insert(key, m);
                     m
                 }
             };
@@ -10059,19 +10169,30 @@ impl Scene<'_> {
 
     /// The material of a road look: a flat colour as before the material existed; a
     /// resident surface's images; or, for a surface that could not be made (said once per
-    /// build), the flat colour.
+    /// build), the flat colour. In a road's ruts (`ruts`) the colour, or the material's
+    /// factor, is darkened by how deep they are.
     fn road_material(
         &mut self,
         look: &RoadLook,
+        ruts: Option<crate::roads::RutLook>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
     ) -> vc::MaterialId {
+        let darkened = |c: [f32; 3]| ruts.map_or(c, |r| c.map(|v| v * r.shade()));
         let surface = match look {
-            RoadLook::Flat(color) => return self.flat_road_material(color.map(f32::from_bits)),
+            RoadLook::Flat(color) => {
+                return self.flat_road_material(darkened(color.map(f32::from_bits)));
+            }
             RoadLook::Textured(surface) => surface,
         };
         match surfaces.get(surface) {
             Some(Ok(resident)) => {
-                self.add_material(&road_surface::material(surface, resident, ROAD_ROUGHNESS))
+                let mut material = road_surface::material(surface, resident, ROAD_ROUGHNESS);
+                if let Some(r) = ruts {
+                    for v in &mut material.base_color[..3] {
+                        *v *= r.shade();
+                    }
+                }
+                self.add_material(&material)
             }
             Some(Err(failed)) => {
                 self.problems.push(format!(
@@ -10079,9 +10200,9 @@ impl Scene<'_> {
                     surface.name(),
                     failed.why
                 ));
-                self.flat_road_material(surface.color.map(f32::from_bits))
+                self.flat_road_material(darkened(surface.color.map(f32::from_bits)))
             }
-            None => self.flat_road_material(surface.color.map(f32::from_bits)),
+            None => self.flat_road_material(darkened(surface.color.map(f32::from_bits))),
         }
     }
 

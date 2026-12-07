@@ -814,6 +814,7 @@ fn two_models_with_the_same_image_share_one_texture_file() {
                 "changes": null,
                 "used_by": ["models/a.glb", "models/b.glb"],
                 "used_by_roads": [],
+                "used_by_layers": [],
             }]),
             "{list}"
         );
@@ -1984,6 +1985,151 @@ fn a_road_s_images_are_assets_like_a_model_s_textures() {
     let e = err(&mut h, "project.open", json!({"path": "game"}));
     assert!(
         e.contains("asphalt.png") && e.contains("has no licence record"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_terrain_layer_s_images_are_assets_no_entity_uses() {
+    let (dir, mut h) = project("assets-layer");
+    fs::write(dir.join("downloads/turf.png"), common::PNG_1X1).unwrap();
+    ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/turf.png", "to": "terrain/turf.png",
+               "license": "CC-BY-4.0", "author": "Ada",
+               "source_url": "https://example.org/turf", "title": "Turf"}),
+    );
+    let layers = |material: Value| {
+        json!({"layers": [
+            {"name": "grass", "color": [0.1, 0.2, 0.05], "material": material},
+            {"name": "rock", "color": [0.3, 0.3, 0.3], "roughness": 0.8},
+            {"name": "dirt", "color": [0.2, 0.15, 0.095]}
+        ]})
+    };
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    );
+    ok(
+        &mut h,
+        "terrain.layers",
+        layers(json!({"base": "terrain/turf.png"})),
+    );
+    let list = ok(&mut h, "asset.list", json!({}));
+    let asset = list["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"] == "terrain/turf.png")
+        .unwrap_or_else(|| panic!("{list}"));
+    // Used by no entity, by a layer; credited as the rest.
+    assert_eq!(asset["used_by"], 0);
+    assert_eq!(asset["used_by_layers"], json!(["grass"]));
+    assert!(
+        !list["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| { m["asset"] == "terrain/turf.png" })
+    );
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    assert!(
+        credits["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"Turf\" by Ada, CC BY 4.0"),
+        "{credits}"
+    );
+    // Handed to the renderer once, under its own path; an export needs it with its record.
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+    }));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    let got = given.borrow().clone();
+    assert!(
+        got.contains(&("terrain/turf.png".to_string(), common::PNG_1X1.len())),
+        "{got:?}"
+    );
+    // An image imported and named after the first picture is handed over at the next one:
+    // a layer is no entity, so the walk of the changed entities would miss it.
+    fs::write(dir.join("downloads/stones.png"), common::PNG_1X1).unwrap();
+    ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/stones.png", "to": "terrain/stones.png", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "x"}),
+    );
+    ok(
+        &mut h,
+        "terrain.layers",
+        layers(json!({"base": "terrain/turf.png", "normal": "terrain/stones.png"})),
+    );
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    let got = given.borrow().clone();
+    assert!(
+        got.contains(&("terrain/stones.png".to_string(), common::PNG_1X1.len())),
+        "{got:?}"
+    );
+    // A layer's image no pack has is missing, used by no entity, and the rest is still needed.
+    ok(
+        &mut h,
+        "terrain.layers",
+        json!({"layers": [
+            {"name": "grass", "color": [0.1, 0.2, 0.05],
+             "material": {"base": "terrain/turf.png", "normal": "terrain/stones.png"}},
+            {"name": "rock", "color": [0.3, 0.3, 0.3], "roughness": 0.8,
+             "material": {"base": "terrain/nowhere.png"}},
+            {"name": "dirt", "color": [0.2, 0.15, 0.095]}
+        ]}),
+    );
+    let list = ok(&mut h, "asset.list", json!({}));
+    assert!(
+        list["missing"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"asset": "terrain/nowhere.png", "entities": []})),
+        "{list}"
+    );
+    let out = ok(&mut h, "project.export", json!({"path": "field.gamecraft"}));
+    let needs = out["needs"].as_array().unwrap();
+    assert!(
+        needs.contains(&json!("assets/terrain/turf.png"))
+            && needs.contains(&json!("assets/terrain/turf.png.license.json"))
+            && needs.contains(&json!("assets/terrain/stones.png")),
+        "{out}"
+    );
+    // An OFL image is for fonts: a layer that names one is refused by the asset commands,
+    // naming the field.
+    fs::write(dir.join("downloads/font.png"), common::PNG_1X1).unwrap();
+    ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/font.png", "to": "terrain/font.png", "license": "OFL-1.1",
+               "author": "Ada", "source_url": "x"}),
+    );
+    ok(
+        &mut h,
+        "terrain.layers",
+        layers(json!({"base": "terrain/font.png"})),
+    );
+    let e = err(&mut h, "asset.list", json!({}));
+    assert!(
+        e.contains("font.png") && e.contains("terrain.layers[0].material.base"),
+        "{e}"
+    );
+    ok(
+        &mut h,
+        "terrain.layers",
+        layers(json!({"base": "terrain/turf.png", "normal": "terrain/stones.png"})),
+    );
+    // An image without its licence record: the pack is refused, naming it.
+    fs::remove_file(dir.join("game/assets/terrain/turf.png.license.json")).unwrap();
+    let e = err(&mut h, "project.open", json!({"path": "game"}));
+    assert!(
+        e.contains("turf.png") && e.contains("has no licence record"),
         "{e}"
     );
 }

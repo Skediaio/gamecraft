@@ -336,17 +336,22 @@ pub fn bake(
     })
 }
 
-/// The image averaged down to at most [`MAX_SURFACE_SIDE`] pixels a side (bilinear at the
-/// centres of the smaller image's pixels: a box filter for whole-number ratios); the same
-/// image when it fits.
-fn shrink(img: &Rgba) -> Result<Rgba, String> {
+/// The image averaged down to at most [`MAX_SURFACE_SIDE`] pixels a side ([`shrink_to`]).
+pub(crate) fn shrink(img: &Rgba) -> Result<Rgba, String> {
+    shrink_to(img, MAX_SURFACE_SIDE)
+}
+
+/// The image averaged down to at most `max_side` pixels a side (bilinear at the centres of
+/// the smaller image's pixels: a box filter for whole-number ratios); the same image when it
+/// fits.
+pub(crate) fn shrink_to(img: &Rgba, max_side: u32) -> Result<Rgba, String> {
     if img.width == 0 || img.height == 0 {
         return Err("the image has no pixels".to_string());
     }
-    if img.width <= MAX_SURFACE_SIDE && img.height <= MAX_SURFACE_SIDE {
+    if img.width <= max_side && img.height <= max_side {
         return Ok(img.clone());
     }
-    let share = f64::from(MAX_SURFACE_SIDE) / f64::from(img.width.max(img.height));
+    let share = f64::from(max_side) / f64::from(img.width.max(img.height));
     let width = (f64::from(img.width) * share).round().max(1.0) as u32;
     let height = (f64::from(img.height) * share).round().max(1.0) as u32;
     let mut out = Rgba {

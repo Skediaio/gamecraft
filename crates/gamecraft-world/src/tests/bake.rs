@@ -6,6 +6,7 @@ fn layer(name: &str) -> TerrainLayer {
         name: name.into(),
         color: [0.2, 0.5, 0.1],
         roughness: 0.9,
+        material: None,
     }
 }
 

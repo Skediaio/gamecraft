@@ -3,8 +3,8 @@
 //! An import takes a model's images into the pack's texture store
 //! (`gamecraft_project::textures`): each is stored once, under its content hash, with a licence
 //! record of its own. A PNG or JPEG image is imported as it is, under its own record: a road's
-//! `material` names such images, which are assets like a model's textures (records, listing,
-//! credits, the files a renderer and an export are handed).
+//! `material` and a terrain layer's name such images, which are assets like a model's textures
+//! (records, listing, credits, the files a renderer and an export are handed).
 //!
 //! When a project opens, or a world file finds its pack (`file.open`: the nearest `pack.json`
 //! above the file, the pack the command names, the host's own, or the `assets/` folder an export
@@ -15,8 +15,8 @@
 //! ([`gamecraft_engine::Session::set_model_bounds`], [`gamecraft_engine::Session::set_model_parts`]):
 //! the simulation never reads a file. Before a picture, the host hands the renderer the files of the models
 //! the world shows, the entities' own and those mounted on them, of the images the roads'
-//! materials name and of the decals ([`crate::Pictures::provide_asset`]) and says which of them
-//! no pack provides.
+//! materials and the terrain layers' name and of the decals ([`crate::Pictures::provide_asset`])
+//! and says which of them no pack provides.
 
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
@@ -463,11 +463,33 @@ fn count(out: &mut BTreeMap<String, Vec<EntityId>>, asset: &str, id: EntityId) {
     }
 }
 
+/// The images the terrain's layers' materials name, each with the names of the layers that
+/// use it, in layer order: assets of the world that no entity uses.
+pub(crate) fn layer_images(world: &World) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for layer in world.terrain.iter().flat_map(|t| &t.layers) {
+        if let Some(images) = layer.material.as_ref() {
+            for image in images.images() {
+                match out.entry(image.to_string()) {
+                    std::collections::btree_map::Entry::Vacant(hole) => {
+                        hole.insert(vec![layer.name.clone()]);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut at) => {
+                        at.get_mut().push(layer.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The assets `world` refers to, each with the entities that use it, in id order: the models
 /// (what the entities show, their models' own and every attachment's; an entity counts once for
 /// an asset, whether its model or an attachment on it shows it), and the images the roads'
 /// materials, the decals and the sheets name (a sheet's image is used by every sprite and tile
-/// map that shows the sheet: the sheet table is the world's, an entity's use is what shows).
+/// map that shows the sheet: the sheet table is the world's, an entity's use is what shows); and
+/// the images the terrain's layers' materials name, which no entity uses (an empty list).
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
@@ -501,6 +523,9 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
                 count(&mut out, &sheet.image, e.id);
             }
         }
+    }
+    for image in layer_images(world).into_keys() {
+        out.entry(image).or_default();
     }
     out
 }
@@ -539,11 +564,12 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              them, so a model draws exactly as before. An image (`to` ending in .png, .jpg or \
              .jpeg, the extension of its file, checked by its signature; then `textures` is not \
              read, and the answer has no `triangles` or `bounds` and an empty `textures`) is \
-             copied as it is, under its own record: a road's material or a decal names such \
-             images. A motion capture (`to` ending in .bvh, parsed before anything is written) or \
-             a clip file (`.clip.json`, read as one) is copied as it is under its own record \
-             too (`docs/design/mocap.md`): `anim.import` then retargets it onto a model. Solid \
-             models that use it collide from then on. Needs the project folder \
+              copied as it is, under its own record: a road's material, a terrain \
+              layer's or a decal names such images. A motion capture (`to` ending in .bvh, \
+              parsed before anything is written) or a clip file (`.clip.json`, read as one) is \
+              copied as it is under its own record too (`docs/design/mocap.md`): `anim.import` \
+              then retargets it onto a model. Solid models that use it collide from then on. \
+              Needs the project folder \
              inside the write root.",
             vec![
                 param(
@@ -648,16 +674,18 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              many entities of the world shown use it (an entity's attachments' models are the \
              entity's use too, and so are the roads whose material, the decals and the sprites \
              and tile maps that name an \
-             image). An image (a road material's, a decal's, a sheet's) is an asset of its own: `kind` \
-             `image`. A font file of the interface (`.ttf`, `.otf`; `design/ui.md`, *Fonts*) is \
+             image), and the names of the terrain layers whose material names it \
+             (`used_by_layers`). An image (a road material's, a terrain layer's, a decal's, a \
+             sheet's) is an asset of its own: `kind` `image`. A font file of the interface (`.ttf`, `.otf`; `design/ui.md`, *Fonts*) is \
              `kind` `font`, with what `font` reads of it (its glyph count, the characters its \
              character map covers, its units per em and where its outlines come from) or, for \
              a file that is no font, that as its `problem` (a font a pack's manifest names was \
              refused when the project opened). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
-             models that refer to it and the roads that name it (`used_by_roads`). And the \
-             assets the world refers to (its models, its roads' images and its decal and sheet \
-             images) that no pack has.",
+             models that refer to it, the roads that name it (`used_by_roads`) and the terrain \
+             layers that do (`used_by_layers`). And the assets the world refers to (its models, \
+             its roads' and terrain layers' images and its decal and sheet images) that no pack \
+             has; one that only a terrain layer names has no entities.",
             vec![],
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, font: {glyphs, characters, units_per_em, outlines: \"truetype\" | \
@@ -677,9 +705,9 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
-             used_by}], textures: [{path, \
+             used_by, used_by_layers: [names]}], textures: [{path, \
              pack, bytes, license, author, source_url, title, changes, used_by: [models], \
-             used_by_roads: [entities]}], \
+             used_by_roads: [entities], used_by_layers: [names]}], \
              missing: [{asset, entities}]}",
             json!({}),
         ),
@@ -755,7 +783,8 @@ fn files_with_records(asset: &PackAsset) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The files inside a pack's folder that the models and roads of `world` need: each model's
-/// own files and the files they refer to, and the images of roads' materials, as the catalog
+/// own files and the files they refer to, and the images of roads' and terrain layers'
+/// materials, as the catalog
 /// lists them (`assets/models/crate.glb`, the textures of the store), with the licence record
 /// of each, sorted, each once, and the pack folder each is read from; and the assets no pack
 /// has.
@@ -909,8 +938,10 @@ impl Host {
         let list = |missing: &[(String, usize)]| -> String {
             let names: Vec<String> = missing
                 .iter()
-                .map(|(path, n)| {
-                    format!("`{path}` ({n} entit{})", if *n == 1 { "y" } else { "ies" })
+                .map(|(path, n)| match *n {
+                    0 => format!("`{path}` (a terrain layer)"),
+                    1 => format!("`{path}` (1 entity)"),
+                    n => format!("`{path}` ({n} entities)"),
                 })
                 .collect();
             match names.split_last() {
@@ -936,8 +967,9 @@ impl Host {
             let (it, is) = if one { ("it", "is") } else { ("they", "are") };
             lines.push(format!(
                 "Image{} {}: no pack provides {it} ({why}), so the decals, the sprites and the \
-                 tile maps that show {it} {is} not drawn and the roads whose material names {it} \
-                 are drawn in their flat colour; open the world with --pack DIR (file.open \
+                 tile maps that show {it} and the held views that show {it} {is} not drawn, the \
+                 roads whose material names {it} are drawn in their flat colour and the terrain \
+                 layers whose material names {it} in their colours; open the world with --pack DIR (file.open \
                  `pack`), a folder with a pack.json whose assets/ holds {it}.",
                 if one { "" } else { "s" },
                 list(&images)
@@ -1002,6 +1034,15 @@ impl Host {
                             assets.insert(image.to_string());
                         }
                     }
+                }
+                // The terrain's layers are no entity: when they changed, their images go
+                // with the rest.
+                let layers_before = self
+                    .handed
+                    .as_ref()
+                    .and_then(|before| before.terrain.as_ref().map(|t| &t.layers));
+                if world.terrain.as_ref().map(|t| &t.layers) != layers_before {
+                    assets.extend(layer_images(world).into_keys());
                 }
                 assets.into_iter().collect()
             }
@@ -1119,7 +1160,9 @@ impl Host {
         let catalog = self.catalog()?;
         let uses = used(self.session.current_world());
         // Which models refer to which texture of the store (their files, as the gate lists
-        // them), and which roads name one.
+        // them), which roads name one, and which terrain layers name an image.
+        let layers = layer_images(self.session.current_world());
+        let by_layers = |path: &str| layers.get(path).cloned().unwrap_or_default();
         let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut road_users: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         let prefix = format!("{ASSETS_DIR}/");
@@ -1160,6 +1203,7 @@ impl Host {
                     "changes": r.changes,
                     "used_by": users.get(path.as_str()).cloned().unwrap_or_default(),
                     "used_by_roads": road_users.get(path.as_str()).cloned().unwrap_or_default(),
+                    "used_by_layers": by_layers(path),
                 }));
                 continue;
             }
@@ -1246,6 +1290,7 @@ impl Host {
                 "warnings": warnings,
                 "problem": problem,
                 "used_by": uses.get(path).map_or(0, Vec::len),
+                "used_by_layers": by_layers(path),
             }));
         }
         let missing: Vec<Value> = uses
@@ -1293,7 +1338,8 @@ impl Host {
         Ok(json!({"text": text, "assets": assets, "other": other}))
     }
 
-    /// `asset.import` of a PNG or JPEG image (a road material's image, a decal's image): the
+    /// `asset.import` of a PNG or JPEG image (a road material's image, a terrain layer's, a
+    /// decal's): the
     /// file must be one (by its signature), `to` lies outside the texture store and has the
     /// file's extension; it is copied as `assets/<to>` and its record is written beside it.
     /// Nothing is decoded here: the renderer draws it, or says why it cannot.
@@ -1305,7 +1351,7 @@ impl Host {
             return Err(format!(
                 "`to` {to:?} lies in the pack's texture store (textures/), which holds the \
                  images models share; import the image under a path of its own, such as \
-                 \"decals/dirt.png\" or \"roads/asphalt.png\""
+                 \"decals/dirt.png\", \"terrain/grass.png\" or \"roads/asphalt.png\""
             ));
         }
         let file_extension = file.rsplit_once('.').map_or("", |(_, e)| e);
@@ -1478,8 +1524,8 @@ impl Host {
             copyright: None,
         };
         texture_record.validate()?;
-        // An image (a road material's image, a decal's image): copied as it is, under its own
-        // record.
+        // An image (a road material's image, a terrain layer's, a decal's): copied as it is,
+        // under its own record.
         if is_image_path(to) {
             return self.import_as_is(file, to, record);
         }
