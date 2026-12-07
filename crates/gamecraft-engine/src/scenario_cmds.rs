@@ -389,7 +389,7 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
     for hit, down, heard, vault, picked_up, put_down, thrown, door_opened, door_closed, \
-    door_unlocked, door_locked_refused and lamp the \
+    door_unlocked, door_locked_refused, task_started, task_done and lamp the \
     event's `target`; for item_moved, item_picked, \
     item_dropped and inventory_failed the item).";
 
@@ -488,7 +488,8 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
         if scope != Scope::World && !crate::triggers::runs_in_a_trigger(command) {
             return Err(bad(format!(
                 "{at}: a {} command cannot run in a trigger; a trigger runs world commands, \
-                 {MESSAGE_COMMAND}, the timer commands, music.play, music.stop or sound.emit",
+                 {MESSAGE_COMMAND}, the timer commands, music.play, music.stop, sound.emit, \
+                 effect.emit, effect.burst, effect.stop or effect.clear",
                 scope.name()
             )));
         }

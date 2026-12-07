@@ -11,7 +11,8 @@
         "worn",
         "worn.armour"
       ],
-      "icon": "ui/inventory/vest.png"
+      "icon": "ui/inventory/vest.png",
+      "starts_folded": false
     },
     {
       "type": "container",

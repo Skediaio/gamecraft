@@ -1,0 +1,163 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {
+      "name": "cursor_x",
+      "kind": "axis",
+      "label": "Move the cursor east and west",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "KeyD",
+          "scale": 1
+        },
+        {
+          "input": "KeyA",
+          "scale": -1
+        },
+        {
+          "input": "PadLeftStickX"
+        }
+      ]
+    },
+    {
+      "name": "cursor_y",
+      "kind": "axis",
+      "label": "Move the cursor north and south",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "KeyS",
+          "scale": 1
+        },
+        {
+          "input": "KeyW",
+          "scale": -1
+        },
+        {
+          "input": "PadLeftStickY",
+          "scale": -1
+        }
+      ]
+    },
+    {
+      "name": "mark",
+      "kind": "button",
+      "label": "Mark earth to dig, or ground to till",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "Space"
+        },
+        {
+          "input": "PadSouth"
+        }
+      ]
+    },
+    {
+      "name": "cancel",
+      "kind": "button",
+      "label": "Take a mark back",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "KeyX"
+        },
+        {
+          "input": "PadEast"
+        }
+      ]
+    },
+    {
+      "name": "job_dig",
+      "kind": "button",
+      "label": "The selected worker digs",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "Digit1"
+        },
+        {
+          "input": "PadNorth"
+        }
+      ]
+    },
+    {
+      "name": "job_haul",
+      "kind": "button",
+      "label": "The selected worker hauls roots",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "Digit2"
+        }
+      ]
+    },
+    {
+      "name": "job_farm",
+      "kind": "button",
+      "label": "The selected worker tills ground",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "Digit3"
+        }
+      ]
+    },
+    {
+      "name": "job_rest",
+      "kind": "button",
+      "label": "The selected worker rests",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "Digit4"
+        }
+      ]
+    },
+    {
+      "name": "next_worker",
+      "kind": "button",
+      "label": "Select the next worker",
+      "group": "burrow",
+      "bindings": [
+        {
+          "input": "Tab"
+        },
+        {
+          "input": "KeyQ"
+        },
+        {
+          "input": "PadRightTrigger"
+        }
+      ]
+    }
+  ],
+  "bindings": {
+    "aim": [],
+    "fire": [],
+    "flashlight": [],
+    "focus": [],
+    "interact": [],
+    "map": [],
+    "map_erase": [],
+    "map_tool": [],
+    "move_forward": [],
+    "move_right": [],
+    "pace_adjust": [],
+    "raise_held": [],
+    "toggle_view": [],
+    "vault": [],
+    "run": [],
+    "jump": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "weapon_switch": []
+  }
+}

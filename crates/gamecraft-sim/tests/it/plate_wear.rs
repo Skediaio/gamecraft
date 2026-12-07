@@ -29,6 +29,7 @@ fn ceramic_wear() -> Wear {
 
 fn material(resistance_mpa: f64, wear: Option<Wear>) -> Material {
     Material {
+        effect: None,
         resistance_mpa,
         hard: true,
         ricochet_deg: 0.0,

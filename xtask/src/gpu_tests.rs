@@ -125,10 +125,14 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "map", 313),
     gpu("gamecraft-render", "map_tiles", 78),
     gpu("gamecraft-render", "map_vector", 76),
+    gpu("gamecraft-render", "markings", 90),
+    // An estimate until its first gate reports: four stills and some 120 small pictures.
+    gpu("gamecraft-render", "mocap", 90),
     gpu("gamecraft-render", "models", 240),
     gpu("gamecraft-render", "night", 85),
     gpu("gamecraft-render", "orientation", 50),
     gpu("gamecraft-render", "parts", 224),
+    gpu("gamecraft-render", "particles", 600),
     gpu("gamecraft-render", "weapon_pose", 975),
     gpu("gamecraft-render", "weapon_pose_switch", 783),
     gpu("gamecraft-render", "picture_state_hash", 696),
@@ -136,6 +140,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "reticle", 69),
     gpu("gamecraft-render", "rig_check", 12),
     gpu("gamecraft-render", "shadow_in_the_air", 44),
+    // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
+    // two tests at a time (2026-12-06).
+    gpu("gamecraft-render", "ssao", 364),
     gpu("gamecraft-render", "skinned_poses", 586),
     gpu("gamecraft-render", "skinned_gear", 204),
     gpu("gamecraft-render", "skinned_clips", 5001),

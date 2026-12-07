@@ -11,7 +11,8 @@
         "worn",
         "worn.rig"
       ],
-      "icon": "ui/inventory/rig.png"
+      "icon": "ui/inventory/rig.png",
+      "starts_folded": false
     },
     {
       "type": "container",

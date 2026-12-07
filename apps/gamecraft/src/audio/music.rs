@@ -64,6 +64,20 @@ struct Voice {
     /// An ambience layer (looping its files, its gain the session's share) rather than a
     /// track.
     bed: bool,
+    /// The low-pass the backend was last asked for this voice, hertz; `None`: none.
+    lowpass_hz: Option<f32>,
+}
+
+/// An ambience layer as `audio.ambience.state` names it: its share now and where it goes,
+/// and how it sounds where the listener stands.
+struct HeardLayer {
+    name: String,
+    gain: f64,
+    target: f64,
+    /// The volume now, decibels; `None`: the layer's own.
+    volume_db: Option<f64>,
+    /// The cutoff of its low-pass; `None`: none.
+    lowpass_hz: Option<f32>,
 }
 
 /// What a stream is in the problems told: a track's music or a layer's ambience.
@@ -269,6 +283,7 @@ impl Music {
             fed: (position_s.max(0.0) * f64::from(rate.max(1))) as u64,
             incoming,
             bed: false,
+            lowpass_hz: None,
         };
         backend.play_music(MusicStart {
             voice: voice.id,
@@ -284,8 +299,10 @@ impl Music {
 
     /// Follows `audio.ambience.state` with the layers `layers` of the pack: a layer whose
     /// share is above 0, or on its way up, is a voice looping its files on its bus, its gain
-    /// the layer's volume times its share; one at 0 and going nowhere is stopped. A layer of
-    /// the state the pack has not is a problem, told once.
+    /// the layer's volume times its share; one at 0 and going nowhere is stopped. The volume
+    /// and the low-pass are those the state gives for where the listener stands (the place's,
+    /// moving over a crossfade), the layer's own volume when it gives none. A layer of the
+    /// state the pack has not is a problem, told once.
     pub fn follow_ambience(
         &mut self,
         state: &Value,
@@ -293,35 +310,67 @@ impl Music {
         backend: &mut dyn Backend,
     ) {
         let now = backend.now_s();
-        let heard: Vec<(String, f64, f64)> = state
+        let heard: Vec<HeardLayer> = state
             .get("layers")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|layer| {
-                let name = layer.get("name")?.as_str()?.to_owned();
                 let number = |field: &str| {
                     layer
                         .get(field)
                         .and_then(Value::as_f64)
                         .map_or(0.0, clamp01)
                 };
-                Some((name, number("gain"), number("target")))
+                Some(HeardLayer {
+                    name: layer.get("name")?.as_str()?.to_owned(),
+                    gain: number("gain"),
+                    target: number("target"),
+                    volume_db: layer
+                        .get("volume_db")
+                        .and_then(Value::as_f64)
+                        .filter(|db| db.is_finite()),
+                    lowpass_hz: layer
+                        .get("lowpass_hz")
+                        .and_then(Value::as_f64)
+                        .filter(|hz| hz.is_finite() && *hz > 0.0)
+                        .map(|hz| hz as f32),
+                })
             })
             .collect();
         let mut stopped = Vec::new();
-        for (name, gain, target) in &heard {
-            match self.voices.iter_mut().find(|v| v.bed && v.track == *name) {
+        for layer in &heard {
+            let (gain, target) = (layer.gain, layer.target);
+            match self
+                .voices
+                .iter_mut()
+                .find(|v| v.bed && v.track == layer.name)
+            {
                 Some(voice) => {
-                    if *gain <= 0.0 && *target <= 0.0 {
+                    if gain <= 0.0 && target <= 0.0 {
                         stopped.push(voice.id);
                     } else {
-                        voice.gain = voice.volume * *gain as f32;
+                        let volume = layer.volume_db.map_or(voice.volume, |db| {
+                            gamecraft_world::mixer::gain_of_db(db) as f32
+                        });
+                        voice.gain = volume * gain as f32;
+                        if voice.lowpass_hz != layer.lowpass_hz {
+                            voice.lowpass_hz = layer.lowpass_hz;
+                            backend.set_music_lowpass(voice.id, layer.lowpass_hz);
+                        }
                     }
                 }
                 None => {
-                    if *target > 0.0 || *gain > 0.0 {
-                        self.start_bed(name, layers, *gain, now, backend);
+                    if target > 0.0 || gain > 0.0 {
+                        self.start_bed(
+                            &layer.name,
+                            layers,
+                            gain,
+                            layer.volume_db,
+                            layer.lowpass_hz,
+                            now,
+                            backend,
+                        );
                     }
                 }
             }
@@ -330,7 +379,7 @@ impl Music {
         stopped.extend(
             self.voices
                 .iter()
-                .filter(|v| v.bed && !heard.iter().any(|(name, ..)| name == &v.track))
+                .filter(|v| v.bed && !heard.iter().any(|layer| layer.name == v.track))
                 .map(|v| v.id),
         );
         self.stop(&stopped, backend);
@@ -340,12 +389,16 @@ impl Music {
     }
 
     /// Starts the ambience layer `name` of `layers` at the share `gain`, from the top of its
-    /// files.
+    /// files, at the volume `volume_db` of the place (the layer's own when the state gives
+    /// none) and through the low-pass `lowpass_hz`.
+    #[allow(clippy::too_many_arguments)]
     fn start_bed(
         &mut self,
         name: &str,
         layers: &[AmbienceLayer],
         gain: f64,
+        volume_db: Option<f64>,
+        lowpass_hz: Option<f32>,
         now: f64,
         backend: &mut dyn Backend,
     ) {
@@ -359,20 +412,22 @@ impl Music {
             return;
         };
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        let volume = gamecraft_world::mixer::gain_of_db(layer.volume_db) as f32;
+        let own = gamecraft_world::mixer::gain_of_db(layer.volume_db) as f32;
+        let volume = volume_db.map_or(own, |db| gamecraft_world::mixer::gain_of_db(db) as f32);
         let voice = Voice {
             id: self.next_id,
             track: name.to_owned(),
             bus: layer.bus_or_default().to_owned(),
             buffer: share(buffer),
             loop_: true,
-            volume,
+            volume: own,
             gain: volume * clamp01(gain) as f32,
             start_backend_s: now,
             start_frame: 0,
             fed: 0,
             incoming: false,
             bed: true,
+            lowpass_hz,
         };
         backend.play_music(MusicStart {
             voice: voice.id,
@@ -383,6 +438,7 @@ impl Music {
             gain: voice.volume,
             loop_: true,
         });
+        backend.set_music_lowpass(voice.id, lowpass_hz);
         self.voices.push(voice);
     }
 
@@ -809,6 +865,96 @@ mod tests {
         let problems = music.take_problems();
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("\"nope\""), "{}", problems[0]);
+    }
+
+    /// Two ambience layers of a pack, as its manifest names them: rain at -6 dB on the bus
+    /// `ambience`, birds at their own volume.
+    fn layers() -> Vec<AmbienceLayer> {
+        serde_json::from_str(
+            r#"[{"name": "rain", "files": ["assets/s/amb_rain.wav"], "volume_db": -6,
+                "bus": "ambience"},
+               {"name": "birds", "files": ["assets/s/amb_birds.wav"]}]"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_ambience_layer_sounds_at_the_volume_and_the_lowpass_of_its_place() {
+        let layers = layers();
+        let mut backend = NullBackend::new();
+        let mut music = Music::new();
+        music.set_loader(loader());
+        let layer = |volume_db: f64, lowpass_hz: Option<f64>| {
+            serde_json::json!({
+                "name": "rain", "gain": 1.0, "target": 1.0, "bus": "ambience",
+                "volume_db": volume_db, "lowpass_hz": lowpass_hz, "fade_s": 2.0, "fade": null
+            })
+        };
+        let own = gamecraft_world::mixer::gain_of_db(-6.0) as f32;
+        // In a street the rain is quieter than its own and dulled: the voice's gain is the
+        // place's volume times the share, and the backend is told the cutoff.
+        let state = serde_json::json!({"layers": [layer(-9.0, Some(2500.0))]});
+        music.follow_ambience(&state, &layers, &mut backend);
+        let sounding = music.sounding(0.0);
+        assert_eq!(sounding.len(), 1, "{sounding:?}");
+        let street = gamecraft_world::mixer::gain_of_db(-9.0) as f32;
+        assert!(
+            (sounding[0].gain - street).abs() < 1e-6,
+            "{} against {street}",
+            sounding[0].gain
+        );
+        let lowpasses = |backend: &NullBackend| {
+            backend
+                .music
+                .iter()
+                .filter(|e| matches!(e, MusicEvent::Lowpass { .. }))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lowpasses(&backend),
+            vec![MusicEvent::Lowpass {
+                voice: 1,
+                lowpass_hz: Some(2500.0)
+            }],
+            "{:?}",
+            backend.music
+        );
+        // Into the open: its own volume again, the cutoff swept up, then no filter at all.
+        music.follow_ambience(
+            &serde_json::json!({"layers": [layer(-6.0, Some(7000.0))]}),
+            &layers,
+            &mut backend,
+        );
+        assert!((music.sounding(0.0)[0].gain - own).abs() < 1e-6);
+        music.follow_ambience(
+            &serde_json::json!({"layers": [layer(-6.0, None)]}),
+            &layers,
+            &mut backend,
+        );
+        assert_eq!(
+            lowpasses(&backend).last(),
+            Some(&MusicEvent::Lowpass {
+                voice: 1,
+                lowpass_hz: None
+            }),
+            "{:?}",
+            backend.music
+        );
+        // Asked for the same again: the backend is told nothing new.
+        music.follow_ambience(
+            &serde_json::json!({"layers": [layer(-6.0, None)]}),
+            &layers,
+            &mut backend,
+        );
+        assert_eq!(lowpasses(&backend).len(), 3, "{:?}", backend.music);
+        // A state that gives no volume of the place: the layer's own, as before.
+        music.follow_ambience(
+            &serde_json::json!({"layers": [{"name": "rain", "gain": 0.5, "target": 1.0}]}),
+            &layers,
+            &mut backend,
+        );
+        assert!((music.sounding(0.0)[0].gain - own * 0.5).abs() < 1e-6);
     }
 
     #[test]

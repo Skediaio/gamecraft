@@ -208,6 +208,7 @@ const MODULES: &[&[Registration]] = &[
     crate::scenario_cmds::SPECS,
     crate::script_cmds::SPECS,
     crate::sound_cmds::SPECS,
+    crate::effect_cmds::SPECS,
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,
     crate::ambience_cmds::SPECS,
@@ -218,9 +219,11 @@ const MODULES: &[&[Registration]] = &[
     crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::ai_cmds::SPECS,
+    crate::task_cmds::SPECS,
     crate::team_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
+    crate::marking_cmds::SPECS,
     crate::water_cmds::SPECS,
     crate::attachment_cmds::SPECS,
     crate::terrain_bake_cmds::SPECS,
@@ -425,7 +428,7 @@ impl Session {
             resume_revision: 0,
             in_transaction: false,
             cleared_in_transaction: false,
-            play: PlayLog::default(),
+            play: PlayLog::new(),
             journal: None,
             journal_hashes: true,
             journal_stash: None,
@@ -815,6 +818,8 @@ impl Session {
                     sim.replace_world(world).map_err(failed)?;
                     self.view_revision += 1;
                     self.play.pending_vars.extend(changed);
+                    // An effect may have been added, changed or taken off.
+                    self.play.standing_dirty = true;
                 }
             }
             None => {
@@ -914,7 +919,7 @@ impl Session {
     /// document it started from.
     pub(crate) fn start_live(&mut self, sim: Sim, world: World) {
         self.live = Some(sim);
-        self.play = PlayLog::default();
+        self.play = PlayLog::new();
         self.view_revision += 1;
         let journal = Some(Journal::new(world));
         let old = std::mem::replace(&mut self.journal, journal);
@@ -967,7 +972,7 @@ impl Session {
                 journal.end = end;
             }
         }
-        self.play = PlayLog::default();
+        self.play = PlayLog::new();
         sim
     }
 
@@ -1075,6 +1080,19 @@ impl Session {
     /// `crate::marks`): empty when nothing plays.
     pub fn impact_marks(&self) -> &crate::marks::MarkRing {
         &self.play.marks
+    }
+
+    /// The effects playing ([`crate::effects`]): the runs, what they ask of the caps. Empty
+    /// while nothing plays.
+    pub fn effects(&self) -> &crate::effects::EffectRing {
+        &self.play.effects
+    }
+
+    /// The effect runs for a host that steps particles with VisionCraft
+    /// ([`crate::effects::EffectRun`]), in seconds on the simulation's clock: what the
+    /// running world shows at this tick. Empty while nothing plays.
+    pub fn effect_runs(&self) -> Vec<crate::effects::EffectRun> {
+        self.play.effects.view()
     }
 
     pub(crate) fn play(&self) -> &PlayLog {
@@ -1335,6 +1353,23 @@ impl Session {
         }
     }
 
+    /// Hands over the kinds of road marking the roads' `markings` name (a project's
+    /// `markings.json` files, merged by id; [`gamecraft_world::World::set_marking_catalog`]):
+    /// they replace the document's, those of every world in the history and of the running
+    /// world, and stand over the engine's own kinds of the same id. Data of the packs, not of
+    /// the document: neither revision changes and nothing is undone by it.
+    pub fn set_marking_catalog(&mut self, catalog: Vec<gamecraft_world::MarkingKind>) {
+        self.document.set_marking_catalog(catalog.clone());
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            world.set_marking_catalog(catalog.clone());
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.set_marking_catalog(catalog);
+            let _ = sim.replace_world(running);
+        }
+    }
+
     /// Changes the document through `change`, as a command of the Play scope does when what
     /// it sets is declared in the document rather than in a running simulation: the change is
     /// validated as a change of the document, becomes one undo step and makes the next view
@@ -1361,7 +1396,7 @@ impl Session {
     pub fn replace_document(&mut self, world: World) {
         let ground_changed = !self.document.same_ground(&world);
         self.live = None;
-        self.play = PlayLog::default();
+        self.play = PlayLog::new();
         // Another world: nothing of the one before plays.
         self.mixer.get_mut().reset();
         self.document = world;

@@ -236,7 +236,7 @@ use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
-    PartRole, PartStates, WalkStyle, World,
+    PartRole, PartStates, Task, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -259,6 +259,7 @@ pub mod combat;
 pub mod cover;
 mod doors;
 pub mod drive;
+pub mod drivetrain;
 mod events;
 pub mod falls;
 mod incapacity;
@@ -280,6 +281,7 @@ pub mod sound;
 pub mod stance;
 pub mod steer;
 mod still;
+pub mod tasks;
 pub mod teams;
 pub mod throw;
 mod transfer;
@@ -315,15 +317,16 @@ pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    AntiRollSpec, Cast, Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link,
-    Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity,
-    WheelSpec, WheelState, meet, on_layers,
+    AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse, JointSpec,
+    JointState, Kind, Link, Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec,
+    VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
+pub use tasks::TaskMind;
 pub use teams::Overwatch;
 pub use throw::{
     ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
@@ -541,6 +544,8 @@ const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
 /// Marks the inputs of the vehicles in the state hash, written only where a vehicle was
 /// given one, so every other world hashes as it did.
 const HASH_MARK_VEHICLES: u64 = 0xFE11_1C1E_FE11_1C1E;
+/// The mark of the pedals and the buttons a vehicle's input gained with step 3.
+const HASH_MARK_VEHICLE_PEDALS: u64 = 0xFE11_1C1E_0000_0003;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 
@@ -720,6 +725,30 @@ pub struct Input {
     /// Of a seated driver: the share of the brakes' force, 0 to 1.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub brake: f64,
+    /// Of a seated driver: the handbrake, 0 to 1, as the vehicle's own input
+    /// ([`physics::VehicleInput`]) has it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub handbrake: f64,
+    /// Of a seated driver: the clutch pedal, 0 to 1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clutch: f64,
+    /// Of a seated driver: the gear up button; it shifts once, when it turns true.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub gear_up: bool,
+    /// Of a seated driver: the gear down button, to neutral and to reverse.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub gear_down: bool,
+    /// Of a seated driver: the differential lock button, a toggle on the press.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub diff_lock: bool,
+}
+
+impl Input {
+    /// The three buttons of a driver as they stand: gear up, gear down, the differential
+    /// lock.
+    pub fn buttons(&self) -> [bool; 3] {
+        [self.gear_up, self.gear_down, self.diff_lock]
+    }
 }
 
 /// Whether a number is 0: only another is written.
@@ -790,6 +819,11 @@ impl Default for Input {
             throttle: 0.0,
             steer: 0.0,
             brake: 0.0,
+            handbrake: 0.0,
+            clutch: 0.0,
+            gear_up: false,
+            gear_down: false,
+            diff_lock: false,
         }
     }
 }
@@ -1063,6 +1097,9 @@ pub struct TickWork {
     /// the joints and the wheel casts ([`physics::Work`]). Nothing in a tick the physics did
     /// not step (a world without a dynamic body).
     pub physics: physics::Work,
+    /// How many tasks the workers looked at to find work in the tick ([`tasks`]): the work
+    /// of choosing. Nothing in a world without a worker looking.
+    pub task_looks: u64,
 }
 
 impl TickWork {
@@ -1071,6 +1108,7 @@ impl TickWork {
         solid_tests: 0,
         character_tests: 0,
         physics: physics::Work::ZERO,
+        task_looks: 0,
     };
 }
 
@@ -1244,6 +1282,24 @@ pub struct Sim {
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
+    /// What each worker does with the task it holds ([`tasks`]): the entity carrying it, the
+    /// task as it was taken and its stand point.
+    task_minds: BTreeMap<EntityId, TaskMind>,
+    /// The tasks used up, by entity: one that does not repeat, as its component was when a
+    /// worker finished it, until that component changes.
+    tasks_done: BTreeMap<EntityId, Task>,
+    /// The tasks nobody is to take before a tick, by entity ([`tasks::STALL_TICKS`]).
+    tasks_stalled: BTreeMap<EntityId, u64>,
+    /// The characters of the running world with a `worker` component, in id order: who does
+    /// tasks ([`tasks`]), found when the world is taken over, never by walking it.
+    workers: Vec<EntityId>,
+    /// The entities of the running world with a `task` component, in id order ([`tasks`]).
+    task_entities: Vec<EntityId>,
+    /// The tasks that may have a place as the tick stands ([`tasks::OpenTasks`]): kept
+    /// between the looks of one tick, never hashed.
+    tasks_open: tasks::OpenTasks,
+    /// How many tasks the workers have looked at to find work so far ([`Sim::tick_work`]).
+    task_looks: u64,
     /// The route of corners over the navigation mesh of every character handed one
     /// ([`walk`]).
     walks: BTreeMap<EntityId, Walk>,
@@ -1353,6 +1409,11 @@ pub struct Sim {
     /// read by every tick's step, kept from one take-over to the next while the entity is
     /// still a vehicle.
     vehicle_inputs: BTreeMap<EntityId, VehicleInput>,
+    /// The presses of the three driver's buttons made between two ticks, by sender (a
+    /// vehicle or a seated driver): a button that turned on as its stored input was replaced
+    /// reaches the next tick whole, even when the input is replaced again, off, before a tick
+    /// reads it. Folded into that tick's vehicle inputs and gone with it; not hashed.
+    presses: BTreeMap<EntityId, [bool; 3]>,
     /// The orders that drive, by driver ([`drive`]): read by every tick's step, gone with
     /// the driver's seat or the driver.
     drives: BTreeMap<EntityId, drive::DriveOrder>,
@@ -1595,6 +1656,13 @@ impl Sim {
             graphs_handed: false,
             refusals_said: false,
             teams: BTreeMap::new(),
+            task_minds: BTreeMap::new(),
+            tasks_done: BTreeMap::new(),
+            tasks_stalled: BTreeMap::new(),
+            workers: Vec::new(),
+            task_entities: Vec::new(),
+            tasks_open: tasks::OpenTasks::default(),
+            task_looks: 0,
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
@@ -1628,6 +1696,7 @@ impl Sim {
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
+            presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
             unheld: Vec::new(),
@@ -2175,6 +2244,7 @@ impl Sim {
         self.check_seat_input(id, &input)?;
         // An input of a driver's own ends its order to drive ([`drive`]): the input drives.
         self.drives.remove(&id);
+        let before = self.inputs.get(&id).map(Input::buttons);
         let (forward, right) = clamp_to_disc(input.forward, input.right);
         self.inputs.insert(
             id,
@@ -2217,8 +2287,42 @@ impl Sim {
         if behaves {
             self.taken_over.insert(id);
         }
+        let after = self.inputs.get(&id).map(Input::buttons);
+        self.note_presses(id, before, after);
         self.turn(id);
         Ok(())
+    }
+
+    /// Notes the presses made as the stored input of `id` went from the buttons `before` to
+    /// `after`: each that turned on reaches the next tick ([`Sim::presses`]).
+    fn note_presses(&mut self, id: EntityId, before: Option<[bool; 3]>, after: Option<[bool; 3]>) {
+        let (Some(before), Some(after)) = (before, after) else {
+            return;
+        };
+        let rose: Vec<usize> = before
+            .iter()
+            .zip(after.iter())
+            .enumerate()
+            .filter_map(|(i, (was, now))| (*now && !*was).then_some(i))
+            .collect();
+        if rose.is_empty() {
+            return;
+        }
+        let latched = self.presses.entry(id).or_insert([false; 3]);
+        for (button, latched) in latched.iter_mut().enumerate() {
+            if rose.contains(&button) {
+                *latched = true;
+            }
+        }
+    }
+
+    /// The vehicle a sender of a press drives: itself when it is a vehicle, else the vehicle
+    /// of its seat.
+    fn pressed_vehicle(&self, sender: EntityId) -> Option<EntityId> {
+        if self.vehicle_inputs.contains_key(&sender) {
+            return Some(sender);
+        }
+        self.seated(sender).map(|seated| seated.vehicle)
     }
 
     /// Turns the input of `id` towards what it holds in `face`, if anything (see the crate
@@ -2366,6 +2470,43 @@ impl Sim {
     /// [`Sim::overwatch`] reads them.
     pub fn team_members(&self, team: EntityId) -> Option<(Vec<EntityId>, EntityId)> {
         self.teams.get(&team).map(|m| (m.members.clone(), m.leader))
+    }
+
+    /// What the worker `id` does with the task it holds, as the last tick left it
+    /// ([`tasks`]): `None` before the first tick, and while it holds no task.
+    pub fn task_mind(&self, id: EntityId) -> Option<&TaskMind> {
+        self.task_minds.get(&id)
+    }
+
+    /// Every worker that holds a task, in id order, with what it does ([`Sim::task_mind`]).
+    pub fn task_minds(&self) -> impl Iterator<Item = (EntityId, &TaskMind)> {
+        self.task_minds.iter().map(|(id, m)| (*id, m))
+    }
+
+    /// The workers of the running world, in id order ([`tasks`]).
+    pub fn workers(&self) -> &[EntityId] {
+        &self.workers
+    }
+
+    /// How many workers hold the task on the entity `id`, as the last tick left it.
+    pub fn task_claims(&self, id: EntityId) -> u32 {
+        u32::try_from(self.task_minds.values().filter(|m| m.target == id).count())
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Whether the task on the entity `id` is used up: a worker finished it, it does not
+    /// repeat, and its component has not changed since ([`tasks`]).
+    pub fn is_task_done(&self, id: EntityId) -> bool {
+        self.tasks_done.contains_key(&id)
+    }
+
+    /// Until which tick nobody takes the task on the entity `id`: `None` when it is not
+    /// stalled ([`tasks`]).
+    pub fn task_stalled_until(&self, id: EntityId) -> Option<u64> {
+        self.tasks_stalled
+            .get(&id)
+            .copied()
+            .filter(|until| *until > self.tick)
     }
 
     /// The state of the entity's own `launcher` component, `None` without one (a character
@@ -3690,8 +3831,11 @@ impl Sim {
         }
     }
 
-    /// The behaviours decide: each writes its character's input.
-    fn think(&mut self) {
+    /// The behaviours decide: each writes its character's input, and so does each worker
+    /// ([`tasks`]): the task it goes to or works on. What the workers raised comes back:
+    /// `task_started`, `task_done`.
+    fn think(&mut self) -> Vec<EventKind> {
+        let mut raised = Vec::new();
         let sounds = std::mem::take(&mut self.sounds);
         let mut decided = Vec::new();
         // Where the behaviours that fight from cover chose to stand, as decided before: what
@@ -3725,7 +3869,20 @@ impl Sim {
             &self.taken_over,
             &mut self.teams,
         );
-        let ids: Vec<EntityId> = self.brains.keys().copied().collect();
+        // How many workers hold each task, as the tick began: kept as they take and let go.
+        let mut claims: BTreeMap<EntityId, u32> = BTreeMap::new();
+        for held in self.task_minds.values() {
+            *claims.entry(held.target).or_default() += 1;
+        }
+        let default_behaviour = gamecraft_world::Behaviour::default();
+        let mut ids: Vec<EntityId> = self
+            .brains
+            .keys()
+            .copied()
+            .chain(self.workers.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
         for id in ids {
             if self.taken_over.contains(&id) {
                 continue;
@@ -3733,13 +3890,15 @@ impl Sim {
             // Before `me` is borrowed: the elevation of its zero is solved and kept.
             let zero = self.zero_in_use(id);
             let elevation_deg = self.cached_elevation(zero);
-            let Some(brain) = self.brains.get(&id) else {
-                continue;
-            };
+            let brain = self.brains.get(&id);
             let Some(me) = self.world.entity(id) else {
                 continue;
             };
-            let Some(behaviour) = me.behaviour() else {
+            // A worker without a behaviour walks straight: a behaviour only says how it walks.
+            let Some(behaviour) = me
+                .behaviour()
+                .or_else(|| me.worker().map(|_| &default_behaviour))
+            else {
                 continue;
             };
             if me.character().is_none() || me.is_down() {
@@ -3783,12 +3942,27 @@ impl Sim {
                 teams: &teams,
                 minds: &self.teams,
             };
-            let mut next = brain.clone();
+            let mut next = brain.cloned();
             let walk = self.walks.get_mut(&id);
             // Its way, out of the map for the decision and back in after it: the decision
             // walks it on.
             let mut steer = self.steers.remove(&id);
-            let decision = mind.decide(&mut next, walk, steer.as_mut());
+            let decision = if let Some(worker) = me.worker() {
+                tasks::Tasks {
+                    minds: &mut self.task_minds,
+                    done: &mut self.tasks_done,
+                    stalled: &mut self.tasks_stalled,
+                    claims: &mut claims,
+                    entities: &self.task_entities,
+                    open: &mut self.tasks_open,
+                    looks: &mut self.task_looks,
+                }
+                .work(&mind, worker, &mut steer, &mut raised)
+            } else if let Some(next) = next.as_mut() {
+                mind.decide(next, walk, steer.as_mut())
+            } else {
+                continue;
+            };
             decided.push((id, next, decision, steer));
         }
         // Asked for, giving way and climbing again from this tick on: what the last tick
@@ -3798,7 +3972,9 @@ impl Sim {
         self.climb_asks.clear();
         self.door_asks.clear();
         for (id, brain, decision, steer) in decided {
-            self.brains.insert(id, brain);
+            if let Some(brain) = brain {
+                self.brains.insert(id, brain);
+            }
             for said in &decision.problems {
                 self.problem(format!("the behaviour of entity {id} found {said}"));
             }
@@ -3836,6 +4012,7 @@ impl Sim {
                 self.steers.insert(id, steer);
             }
         }
+        raised
     }
 
     /// The launchers wait a tick, and those whose character holds `fire` shoot: as their mode
@@ -4348,6 +4525,7 @@ impl Sim {
             // What this tick does is counted as it goes ([`Sim::tick_work`]): what the counters
             // stood at when it began.
             let (solids_before, characters_before) = (self.solid_tests, self.character_tests);
+            let looks_before = self.task_looks;
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
@@ -4370,7 +4548,10 @@ impl Sim {
             // in the hands before anybody fires.
             self.count_switches();
             self.count_kits();
-            self.think();
+            // What the workers begin and finish is said before anything moves on it.
+            for kind in self.think() {
+                self.push_event(stepping, kind);
+            }
             self.drive_all();
             self.swing_doors();
             self.turn_all();
@@ -4777,6 +4958,7 @@ impl Sim {
                 solid_tests: self.solid_tests.saturating_sub(solids_before),
                 character_tests: self.character_tests.saturating_sub(characters_before),
                 physics: self.physics.last_work(),
+                task_looks: self.task_looks.saturating_sub(looks_before),
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }
@@ -5716,6 +5898,8 @@ impl Sim {
                 self.joints.clear();
                 self.healths.clear();
                 self.team_entities.clear();
+                self.workers.clear();
+                self.task_entities.clear();
                 self.watch = events::Watch::default();
                 self.solids = solid::Solids::default();
                 let mut ids = Vec::with_capacity(world.entity_count());
@@ -5739,6 +5923,8 @@ impl Sim {
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
+                        &mut self.workers,
+                        &mut self.task_entities,
                         &mut self.watch,
                         &self.world,
                         entity,
@@ -5785,6 +5971,8 @@ impl Sim {
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
+                        &mut self.workers,
+                        &mut self.task_entities,
                         &mut self.watch.zones,
                         &mut self.watch.interactables,
                     ] {
@@ -5806,6 +5994,8 @@ impl Sim {
                             &mut self.rigids,
                             &mut self.healths,
                             &mut self.team_entities,
+                            &mut self.workers,
+                            &mut self.task_entities,
                             &mut self.watch,
                             &self.world,
                             entity,
@@ -5853,11 +6043,28 @@ impl Sim {
         }
         self.strides.retain(|id, _| self.bodies.contains_key(id));
         self.revealed.retain(|id, _| world.entity(*id).is_some());
-        self.wanted.retain(|id, _| self.brains.contains_key(id));
+        self.wanted
+            .retain(|id, _| self.brains.contains_key(id) || self.workers.contains(id));
         // What a team kept goes with its component.
         self.teams
             .retain(|id, _| world.entity(*id).and_then(Entity::team).is_some());
-        self.steering.retain(|id, _| self.brains.contains_key(id));
+        // What a worker does goes with its component, and the task it holds with its own,
+        // as it was taken; a task used up or stalled with its component.
+        self.task_minds.retain(|id, held| {
+            world
+                .entity(*id)
+                .is_some_and(|e| e.character().is_some() && e.worker().is_some())
+                && world
+                    .entity(held.target)
+                    .and_then(Entity::task)
+                    .is_some_and(|task| task == &held.task)
+        });
+        self.tasks_done
+            .retain(|id, task| world.entity(*id).and_then(Entity::task) == Some(task));
+        self.tasks_stalled
+            .retain(|id, _| world.entity(*id).and_then(Entity::task).is_some());
+        self.steering
+            .retain(|id, _| self.brains.contains_key(id) || self.workers.contains(id));
         self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
         // with the character, its behaviour or its `path`.
@@ -6061,7 +6268,10 @@ impl Sim {
             return Err(SimError::NotAVehicle(id));
         }
         let input = physics::check_vehicle_input(id, input)?;
+        let before = self.vehicle_inputs.get(&id).map(VehicleInput::buttons);
         self.vehicle_inputs.insert(id, input);
+        let after = self.vehicle_inputs.get(&id).map(VehicleInput::buttons);
+        self.note_presses(id, before, after);
         Ok(())
     }
 
@@ -6203,7 +6413,27 @@ impl Sim {
             merged = self.merged_vehicle_inputs(&drivers);
             &merged
         };
-        self.physics.step_vehicles(inputs);
+        // The presses made between two ticks reach this one, each sender's to its vehicle.
+        let presses = std::mem::take(&mut self.presses);
+        let mut folded;
+        let inputs = if presses.is_empty() {
+            inputs
+        } else {
+            folded = inputs.clone();
+            for (sender, pressed) in &presses {
+                if let Some(vehicle) = self.pressed_vehicle(*sender)
+                    && let Some(input) = folded.get_mut(&vehicle)
+                {
+                    input
+                        .pressed
+                        .iter_mut()
+                        .zip(pressed)
+                        .for_each(|(to, made)| *to |= *made);
+                }
+            }
+            &folded
+        };
+        self.physics.step_vehicles(inputs, &self.world);
         // The bodies in the hands go back in front of their holders, where they are written.
         self.place_holdings();
         self.settle_rigids();
@@ -6223,6 +6453,12 @@ impl Sim {
                 throttle: own.throttle + ask.throttle,
                 steer: own.steer + ask.steer,
                 brake: own.brake + ask.brake,
+                handbrake: (own.handbrake + ask.handbrake).clamp(0.0, 1.0),
+                clutch: (own.clutch + ask.clutch).clamp(0.0, 1.0),
+                gear_up: own.gear_up || ask.gear_up,
+                gear_down: own.gear_down || ask.gear_down,
+                diff_lock: own.diff_lock || ask.diff_lock,
+                pressed: [false; 3],
             }
             .clamped();
         }
@@ -7030,6 +7266,21 @@ impl Sim {
                 hasher.write_f64(input.throttle);
                 hasher.write_f64(input.steer);
                 hasher.write_f64(input.brake);
+                // The rest only while any is asked, so an input of the first three hashes as
+                // before step 3.
+                if input.handbrake != 0.0
+                    || input.clutch != 0.0
+                    || input.gear_up
+                    || input.gear_down
+                    || input.diff_lock
+                {
+                    hasher.write_u64(HASH_MARK_VEHICLE_PEDALS);
+                    hasher.write_f64(input.handbrake);
+                    hasher.write_f64(input.clutch);
+                    hasher.write_bool(input.gear_up);
+                    hasher.write_bool(input.gear_down);
+                    hasher.write_bool(input.diff_lock);
+                }
             }
         }
         // Written only while anybody sits in a seat, so a world where nobody does hashes as
@@ -8086,6 +8337,29 @@ impl Sim {
                 mind.write_hash(hasher, &self.brains);
             }
         }
+        // What the workers do, and the tasks used up or stalled, under their own mark and
+        // only while some exists: a world without workers hashes as it did.
+        if !(self.task_minds.is_empty()
+            && self.tasks_done.is_empty()
+            && self.tasks_stalled.is_empty())
+        {
+            hasher.write_u64(tasks::HASH_MARK_TASKS);
+            hasher.write_u64(self.task_minds.len() as u64);
+            for (id, held) in &self.task_minds {
+                hasher.write_u64(id.0);
+                held.write_hash(hasher);
+            }
+            hasher.write_u64(self.tasks_done.len() as u64);
+            for (id, task) in &self.tasks_done {
+                hasher.write_u64(id.0);
+                hasher.write_str(&task.kind);
+            }
+            hasher.write_u64(self.tasks_stalled.len() as u64);
+            for (id, until) in &self.tasks_stalled {
+                hasher.write_u64(id.0);
+                hasher.write_u64(*until);
+            }
+        }
         // What the patrols remember, under their own mark and only where a patrol heard a
         // shot, paused or searched: every other world hashes as it did.
         let patrols: Vec<(EntityId, &Patrol)> = self
@@ -8139,6 +8413,8 @@ fn gather(
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
     team_entities: &mut Vec<EntityId>,
+    workers: &mut Vec<EntityId>,
+    task_entities: &mut Vec<EntityId>,
     watch: &mut events::Watch,
     old: &World,
     entity: &Entity,
@@ -8167,6 +8443,12 @@ fn gather(
     }
     if entity.team().is_some() {
         insert_sorted(team_entities, entity.id);
+    }
+    if entity.worker().is_some() && entity.character().is_some() {
+        insert_sorted(workers, entity.id);
+    }
+    if entity.task().is_some() {
+        insert_sorted(task_entities, entity.id);
     }
     if entity.zone().is_some() {
         insert_sorted(&mut watch.zones, entity.id);
@@ -8347,6 +8629,16 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
                 tyre_width_m: wheel.tyre_width_m,
                 tyre_sidewall_m: wheel.tyre_sidewall_m,
                 tyre_damping_n_s_per_m: wheel.tyre_damping_n_s_per_m,
+                peak_friction: wheel.peak_friction,
+                load_sensitivity: wheel.load_sensitivity,
+                reference_load_n: wheel.reference_load_n,
+                cornering_stiffness_n_per_rad: wheel.cornering_stiffness_n_per_rad,
+                slip_stiffness: wheel.slip_stiffness,
+                relaxation_length_m: wheel.relaxation_length_m,
+                lateral_shape: wheel.lateral_shape,
+                lateral_curvature: wheel.lateral_curvature,
+                longitudinal_shape: wheel.longitudinal_shape,
+                longitudinal_curvature: wheel.longitudinal_curvature,
             })
             .collect(),
         substeps: vehicle.wheel_substeps,
@@ -8363,6 +8655,14 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
         brake_force_n: vehicle.brake_force_n,
         rolling_resistance: vehicle.rolling_resistance,
         drag: vehicle.drag,
+        drivetrain: vehicle.drivetrain.as_ref().map(|given| DrivetrainSpec {
+            // The axles as resolved over the wheels: the block's own, or its driven wheels
+            // grouped by their place along the vehicle. The document was validated, so the
+            // grouping cannot fail here; an empty list is refused by the model's fence.
+            axles: given.axles_over(&vehicle.wheels).unwrap_or_default(),
+            given: given.clone(),
+        }),
+        brakes: vehicle.brakes.clone(),
     }
 }
 

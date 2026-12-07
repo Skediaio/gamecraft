@@ -550,7 +550,7 @@ fn extension_of(data: &[u8], mime: Option<&str>) -> Result<&'static str, String>
 
 /// Decodes base64 (the standard alphabet, `=` padding optional). An error for any other
 /// character or a cut short group.
-fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
     let value = |c: u8| -> Option<u32> {
         match c {
             b'A'..=b'Z' => Some(u32::from(c - b'A')),

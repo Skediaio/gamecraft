@@ -264,8 +264,10 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
 /// The state hash after the Courier playthrough and 290 s in all (it ends at 277 s). A change
 /// means the simulation, the triggers or the example changed. The project folder numbers its
 /// entities by layer (a project's entities have string ids), so it has a hash of its own
-/// (`tests/projects.rs`).
-const COURIER_HASH: &str = "7e4e2abb3a90e1a3";
+/// (`tests/projects.rs`). Moved on 2026-12-06: the navigation marks only the tiles where a
+/// removed entity stood (before, every tile went stale and every patrol planned its way again
+/// from where it stood when a parcel left the world).
+const COURIER_HASH: &str = "cf7c7380a0ada92e";
 
 #[test]
 fn courier_world_is_what_its_build_script_builds() {
@@ -300,8 +302,8 @@ fn courier_is_lost_by_standing_in_the_street_until_caught_three_times() {
 }
 
 /// The state hash after Courier's losing script and 120 s in all (the watch has caught the
-/// courier three times by 37 s).
-const COURIER_LOST_HASH: &str = "b6af6f420842bedd";
+/// courier three times by 37 s). Moved with `COURIER_HASH`.
+const COURIER_LOST_HASH: &str = "209e5ad364be398c";
 
 /// The state hash after the Stackfall playthrough and 10 s in all (its playthrough wins at
 /// 6 s). A change means the simulation, the scripts or the example changed. Re-pinned
@@ -388,4 +390,47 @@ fn skyllop_is_lost_when_the_clock_runs_out() {
     assert_eq!(status(&state, "run"), "failed", "{state}");
     assert_eq!(state["trigger_errors"], json!([]), "{state}");
     assert_eq!(state["hash"], SKYLLOP_TIMED_OUT_HASH, "golden hash changed");
+}
+
+/// The state hash after the Burrow Keeper playthrough and 160 s in all (the year ends at
+/// 152 s: six workers, the ring round the chamber dug and tilled, 14 roots left).
+/// The playthrough uses only the keeper's keys, the pack's own actions, as a person plays
+/// it. A change means the simulation, the scripts, the triggers or the example changed.
+const BURROW_KEEPER_HASH: &str = "b5b98cfdeabbf066";
+/// The state hash after the script that leaves the colony alone and 165 s in all: the
+/// chamber alone grows too little, the store comes up short day after day (a worker on the
+/// second day, the fourth and the fifth), and below four workers, at five days, it is lost.
+const BURROW_KEEPER_LOST_HASH: &str = "30b32beefffbc56d";
+
+#[test]
+fn burrow_keeper_world_is_what_its_build_script_builds() {
+    assert_build_matches("burrow-keeper", r#"{"name": "Burrow Keeper", "seed": 10}"#);
+}
+
+#[test]
+fn burrow_keeper_is_won_by_the_keys_and_replays_to_the_same_hash() {
+    let script = text(&game("burrow-keeper").join("playthrough.json"));
+    let first = play("burrow-keeper", Some(&script), "160");
+    assert_eq!(status(&first, "year"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["problems"], json!([]), "{first}");
+    assert_eq!(first["hash"], BURROW_KEEPER_HASH, "golden hash changed");
+    // The keeper and the six workers are all that is left standing.
+    assert_eq!(first["characters"].as_array().unwrap().len(), 7, "{first}");
+    let second = play("burrow-keeper", Some(&script), "160");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn burrow_keeper_is_lost_by_leaving_the_colony_alone() {
+    let script = text(&game("burrow-keeper").join("lose.json"));
+    let state = play("burrow-keeper", Some(&script), "165");
+    assert_eq!(status(&state, "year"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(
+        state["hash"], BURROW_KEEPER_LOST_HASH,
+        "golden hash changed"
+    );
+    // The keeper and three workers: three starved.
+    assert_eq!(state["characters"].as_array().unwrap().len(), 4, "{state}");
 }

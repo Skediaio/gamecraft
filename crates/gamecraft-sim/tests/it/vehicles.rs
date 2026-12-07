@@ -19,7 +19,9 @@
 
 use crate::common;
 use gamecraft_math::Portable;
+use gamecraft_sim::vehicle_dynamics::WHEEL_INERTIA_SHARE;
 use gamecraft_sim::{DT, GRAVITY_MPS2, Sim, VehicleInput};
+use gamecraft_world::limits::WHEEL_MASS_DEFAULT_KG;
 use gamecraft_world::{Body, Component, EntityDraft, EntityId, Shape, ShapeKind, Vehicle, Wheel};
 
 const GROUND: f64 = 0.0;
@@ -37,6 +39,11 @@ const WHEELBASE_M: f64 = 2.6;
 /// above it), so nothing drops.
 const START_Y: f64 = GROUND + REST_M + RADIUS_M;
 const MASS_KG: f64 = 1200.0;
+/// The four wheels' spin as mass: each `0.8 x its mass x (radius over moment arm)^2`, and a
+/// wheel without a tyre turns on its radius. A car that speeds up must spin them up too, and
+/// one that brakes takes its wheels' spin down: `F / (MASS_KG + SPIN_KG)` is how it
+/// accelerates, once the tyres have wound up.
+const SPIN_KG: f64 = 4.0 * WHEEL_INERTIA_SHARE * WHEEL_MASS_DEFAULT_KG;
 
 /// A car: the box with a body of `mass_kg` and a vehicle whose steering wheels are in front
 /// (the entity's -z, its facing) and whose driven wheels are behind, everything else as
@@ -157,7 +164,9 @@ fn a_car_rests_on_its_springs_at_the_predicted_sag() {
 fn full_throttle_reaches_the_speed_its_engine_force_and_its_drag_predict() {
     // Engine 4000 N, drag 40 N per (m/s)^2, rolling resistance the default (0.015): the
     // speed settles where the engine's force equals the rolling resistance and the drag,
-    // `v = sqrt((F - c m g) / drag)`, and rises towards it as `v inf tanh(drag v inf t / m)`.
+    // `v = sqrt((F - c m g) / drag)`, and rises towards it as
+    // `v inf tanh(drag v inf t / (m + the wheels' spin))`, a twentieth slower at first while
+    // the tyres wind up.
     let engine = 4000.0;
     let drag = 40.0;
     let rolling = 0.015;
@@ -185,7 +194,7 @@ fn full_throttle_reaches_the_speed_its_engine_force_and_its_drag_predict() {
     );
     // After a second: the closed form, within a tenth.
     sim.step(60);
-    let after_a_second = v_inf * (drag * v_inf * 1.0 / MASS_KG).ptanh();
+    let after_a_second = v_inf * (drag * v_inf * 1.0 / (MASS_KG + SPIN_KG)).ptanh();
     let now = speed(&sim, car);
     assert!(
         (now - after_a_second).abs() < 0.1 * after_a_second,
@@ -224,8 +233,10 @@ fn full_throttle_reaches_the_speed_its_engine_force_and_its_drag_predict() {
 
 #[test]
 fn full_throttle_without_drag_or_resistance_accelerates_at_the_closed_form() {
-    // Nothing holds it back: `a = F / m`, and the impulse of a tick is in the velocity
-    // before the tick ends, so after a second it goes `a` metres per second.
+    // Nothing holds it back but its wheels' spin: `a = F / (m + the wheels' spin)`. From a
+    // standstill the first sixth of a second spins the wheels up and winds the tyres up, a
+    // lag of a few hundredths of a metre per second that is not made up; what comes after
+    // follows the closed form.
     let engine = 3600.0;
     let (mut sim, car) = sim_of(|v| {
         v.engine_force_n = engine;
@@ -240,14 +251,21 @@ fn full_throttle_without_drag_or_resistance_accelerates_at_the_closed_form() {
         },
     )
     .unwrap();
-    let a = engine / MASS_KG;
-    sim.step(60);
+    let a = engine / (MASS_KG + SPIN_KG);
+    sim.step(12);
+    let sixth = speed(&sim, car);
+    sim.step(48);
     let now = speed(&sim, car);
-    assert!((now - a).abs() < 0.03 * a, "{now} against {a}");
-    // Reverse: it slows to a standstill in a second and backs up at the same rate. Each
-    // leg covers half a second's worth of distance more than the closed form's, the first
-    // tick's impulse moving the body in the tick after it; both legs the same.
-    let after_forward = common::pos(&sim, car);
+    assert!((now - a).abs() < 0.05 * a, "{now} against {a}");
+    assert!(
+        (now - sixth - 0.8 * a).abs() < 0.02 * a,
+        "{now} {sixth}: {} against {}",
+        now - sixth,
+        0.8 * a
+    );
+    // Reverse: a second of it brings it to a standstill (within a tenth of a metre per
+    // second: near the stop the tyres' slip relaxes slowly, so the last of the speed goes
+    // less firmly), and the second after backs it up at nearly the closed form's rate.
     sim.set_vehicle_input(
         car,
         VehicleInput {
@@ -257,24 +275,19 @@ fn full_throttle_without_drag_or_resistance_accelerates_at_the_closed_form() {
     )
     .unwrap();
     sim.step(60);
-    assert!(speed(&sim, car).abs() < 0.05, "{}", speed(&sim, car));
-    let stood = common::pos(&sim, car);
-    let leg = 0.5 * a * 1.0 * 1.0;
-    assert!(
-        ((after_forward[2] - stood[2]) - leg).abs() < 0.1,
-        "{} against {leg}",
-        after_forward[2] - stood[2]
-    );
+    let stood = speed(&sim, car);
+    assert!(stood.abs() < 0.1, "{stood}");
     sim.step(60);
     let now = speed(&sim, car);
-    assert!((now + a).abs() < 0.05 * a, "{now} against {}", -a);
-    // Back level with where the forward second ended, on the same line.
+    assert!(now < -0.9 * a && now > -1.1 * a, "{now} against {}", -a);
+    // On the same line.
     let base = common::pos(&sim, car);
-    assert!(
-        (base[2] - after_forward[2]).abs() < 0.1,
-        "{base:?} against {after_forward:?}"
-    );
     assert!(base[0].abs() < 0.05, "{base:?}");
+    // The wheels that roll undriven give nothing back: a free wheel that rolls with the car
+    // reads no slip.
+    let state = sim.vehicle(car).unwrap();
+    assert!(state.wheels[0].slip_ratio.abs() < 0.01, "{state:?}");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
 #[test]
@@ -336,7 +349,8 @@ fn turned(after: f64, before: f64) -> f64 {
 
 #[test]
 fn full_brake_from_a_known_speed_stops_within_the_distance_its_force_predicts() {
-    // Brakes of 6000 N on 1200 kg: 5 m/s^2, so 10 m/s stops in `v^2 / (2 a)` = 10 m.
+    // Brakes of 6000 N on 1200 kg and its wheels' spin: 4.57 m/s^2, so 10 m/s stops in
+    // `v^2 / (2 a)`: the brake takes the wheels' spin down as well as the car's.
     let brake = 6000.0;
     let (mut sim, car) = sim_of(|v| {
         v.brake_force_n = brake;
@@ -357,13 +371,17 @@ fn full_brake_from_a_known_speed_stops_within_the_distance_its_force_predicts() 
     )
     .unwrap();
     let mut ticks = 0;
+    let mut mid = None;
     while speed(&sim, car) > 0.03 && ticks < 300 {
         sim.step(1);
         ticks += 1;
+        if ticks == 30 {
+            mid = Some(sim.vehicle(car).unwrap());
+        }
     }
     let stopped = common::pos(&sim, car);
     let distance = from[2] - stopped[2];
-    let predicted = v0 * v0 * MASS_KG / (2.0 * brake);
+    let predicted = v0 * v0 * (MASS_KG + SPIN_KG) / (2.0 * brake);
     // Within the predicted distance, and not a metre short of it: one tick of 10 m/s is
     // 17 cm, the last tick's brake cancels what is left.
     assert!(
@@ -372,9 +390,18 @@ fn full_brake_from_a_known_speed_stops_within_the_distance_its_force_predicts() 
     );
     assert!(ticks > 100 && ticks < 130, "{ticks} ticks from {v0} m/s");
     assert!(stopped[0].abs() < 0.05, "{stopped:?}");
-    // The wheels held: nothing slid.
+    // The wheels held: nothing slid. Half-way through the stop each braked wheel reads a
+    // small slip under the brakes, and kept its grip.
     let state = sim.vehicle(car).unwrap();
     assert!(state.speed_mps.abs() < 0.03, "{state:?}");
+    let mid = mid.unwrap();
+    for wheel in &mid.wheels {
+        assert!(
+            wheel.slip_ratio > -0.06 && wheel.slip_ratio < -0.005 && wheel.skid > 0.99,
+            "{wheel:?}"
+        );
+        assert!(wheel.longitudinal_force_n < -0.9 * brake / 4.0, "{wheel:?}");
+    }
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
     // Held on the brakes, it stays where it stopped, to within a hand's width: the braked
     // wheels pin their contact points, and while the nose dive of the stop recovers the body

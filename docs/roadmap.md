@@ -45,13 +45,13 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 2: tyre forces from slip, the drivetrain, soft ground with ruts; the rest of step 8 as the example games ask for it |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 4: soft ground with ruts, and the self-aligning moment of step 2; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) built | retargeted mocap for the clips and `anim.*`; the weapon frame that follows the stance (the opens named in its items) |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) built | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`), a planted foot pinned by the leg, the commands that play a clip by name; the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
-| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
+| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done | |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done | |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -74,7 +74,13 @@ found these gaps, now part of the milestones named:
   or `free`, `none` for a placed camera by default; `decisions.md`, 2026-12-06), so a pack no
   longer unbinds `look_x`, `look_y` and `free_look` to keep a fixed view still. Sprites in the
   world and tile maps still need VisionCraft support.
-- **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
+- **Effects** (M3): **done 2026-12-06.** Particles (smoke, dust, sparks, splashes) as data, drawn
+  by VisionCraft: an `effect` component (a standing emitter), a material's `effect` (what a hit
+  and wheels raise), `effect.emit`/`burst`/`stop`/`clear` while the world plays and
+  `query.particles`; the engine keeps runs and never a particle, nothing of it is in the state
+  hash, and a window and an offscreen picture of one tick show the same particles
+  ([design](design/effects.md)). Open in it: a pack's own named presets, splashes on water,
+  ricochets, and the window's old emissive impact puffs over the new bursts.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
@@ -118,7 +124,17 @@ found these gaps, now part of the milestones named:
   mass, tyres as springs of air that squash by their pressure and strike the rim when soft, a
   body that holds still at rest to the bit, the library's ray-cast controller retired, and the
   oracles of `design/vehicle-dynamics.md` (*As built*) in tests, in the engine's commands and in
-  the `vehicle-suspension-drop` scene, equal natively and in wasm. Steps 2 to 5 are open.
+  the `vehicle-suspension-drop` scene, equal natively and in wasm.
+  **Step 2, tyre forces from slip, is done (2026-12-04)**: each wheel's spin and stored slip
+  as state, the lengthways and sideways force from the Magic Formula of the literature at the
+  tyre's load (six numbers a direction, any wheel's, refused by name), combined slip on the
+  friction ellipse, a relaxation length and damping so that a parked car is bit-identical and
+  holds on a hill, the library's grip retired, the slip and the forces read by `vehicle.inspect`
+  and `sim.state`, and the oracles in tests (`design/vehicle-dynamics.md`, *Step 2*, *As
+  built*), the four scenes with a car re-pinned natively and in wasm; **grip per surface**
+  (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
+  asphalt to ice, wet under rain, read by every wheel. Open of it: the self-aligning moment
+  and a handbrake turn. Steps 3 to 5 are open.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -296,7 +312,18 @@ the flattening: junction patches where three or more roads meet, cut and fill ba
 road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
-there is planned over the ground as it is. Geodata (2026-12-05): `geodata.import` and
+there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
+as data and a host's. An effect is an emitter (a preset of VisionCraft's, smoke, dust, sparks or
+splash, with fields over it); the `effect` component is a standing one on an entity and a
+material's `effect` says what a projectile's hit and wheels rolling on it raise (dust where it is
+soft, sparks where it is hard, `"none"` for nothing: the engine's defaults, a pack's to change).
+While the world plays the engine keeps *runs*, an emitter with where it stood at every tick, when
+it started and stopped, outside the document and outside the state hash; `effect.emit`,
+`effect.burst`, `effect.stop` and `effect.clear` start and end them (a trigger or a script may
+run them, the journal replays them), `query.particles` lists them, and the window and
+`view.render` step them into particles on the simulation's clock with VisionCraft's stepper, so
+two pictures of one tick are the same picture. The caps are VisionCraft's (4096 particles in a
+run, 16 384 over all, 64 runs), and a run that finds no room says so. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
 over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
@@ -349,15 +376,27 @@ the project's `ENGINE-WISHLIST.md`):
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
-  is images of the pack in tiles*). Done 2026-12-06: a terrain layer's `material` (images of
-  the pack as VisionCraft's detail of the layer, tiled in metres, faded out by `fade_m`:
-  `terrain.layers`, `asset.list`'s `used_by_layers`; `decisions.md`, *A terrain layer's material
-  is images of the pack as the layer's detail*) and a road's `ruts` (`{depth_m, width_m}`: two
-  wheel tracks sunk and darkened by the drape, rays following; `road.add`, `road.set`), with the
-  pictures `terrain-detail-*.png`. Open: markings by id, and the terrain's own texture maps (a
-  base map per layer at every distance, for a close third-person camera).
-- **Ambient occlusion** (SSAO or baked per-vertex): facade recesses, lane corners and the ground
-  under cars and gates read flat.
+  is images of the pack in tiles*). Done 2026-12-06: markings by id (a road's `markings` name
+  kinds of road marking (`marking.list`; the engine's centre line, dashed centre line, lane
+  divider and edge lines, a pack's `markings.json` adds and replaces), the paint is derived on
+  the road and drawn a lift above its surface, cut where a road lies on top, and it follows the
+  road's ruts (`decisions.md`, *Road markings are data of the road, the paint is derived* and
+  *Paint follows the ruts*)); a terrain layer's `material` (images of the pack as VisionCraft's
+  detail of the layer, tiled in metres, faded out by `fade_m`: `terrain.layers`, `asset.list`'s
+  `used_by_layers`; `decisions.md`, *A terrain layer's material is images of the pack as the
+  layer's detail*); and a road's `ruts` (`{depth_m, width_m}`: two wheel tracks sunk and
+  darkened by the drape, rays following; `road.add`, `road.set`), with the pictures
+  `terrain-detail-*.png`. Open: the terrain's own texture maps (a base map per layer at every
+  distance, for a close third-person camera).
+- ~~**Ambient occlusion** (SSAO or baked per-vertex)~~: done 2026-12-06 as far as the pinned
+  renderer allows. Screen-space ambient occlusion was on all along, through the presets (8 taps
+  at `medium`, 16 with contact shadows at `high`, every picture at the highest); GameCraft now
+  sets it by its own quality, a world switches it with `environment.set {ambient_occlusion}`,
+  and a GPU test measures the ground at a wall and at a gate a fifth darker in the shade, the
+  open ground unchanged (`decisions.md`, *Ambient occlusion follows the quality*). Open: the
+  radius (0.6 m) and the strength are VisionCraft's constants at v0.2.6, so lane corners at the
+  scale of metres and the ground under a wide car keep reading flat until the renderer exposes
+  them (then they become data of the environment), or sky visibility is baked per cell.
 - ~~**Shared textures between model assets**~~: done 2026-11-25. `asset.import` moves a model's
   images into the pack's texture store (`assets/textures/<content hash>`), each with its own
   licence record, listed once by `asset.list` and `asset.credits` (`docs/design/projects.md`).
@@ -387,15 +426,14 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
   entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
   parabola that follows the entities it hangs from (`design/cables.md`).
-- **Emissive windows** and a cheap interior suggestion for dusk. Partly done 2026-11-27:
-  `emissive` on the `model` component makes one placed model glow with a colour and strength,
-  in place of its asset's (`docs/design/projects.md`, *Emissive*). 2026-12-05: the glow stays
-  through a model's levels of detail and in the merged mesh of its far cell, and a `glow`
-  component is an emissive quad of its own (no collider, never read by the simulation).
-  2026-12-06: `glow.interior {depth_m, seed}` as data (interior mapping); until VisionCraft draws
-  an interior surface it is drawn as the plain glow, and every picture says so. Open: the
-  VisionCraft surface (`vc-interior`), then the atlas per seed and the quad's texture
-  coordinates in GameCraft.
+- ~~**Emissive windows** and a cheap interior suggestion for dusk~~: done 2026-12-06.
+  2026-11-27: `emissive` on the `model` component makes one placed model glow with a colour and
+  strength, in place of its asset's (`docs/design/projects.md`, *Emissive*). 2026-12-05: the
+  glow stays through a model's levels of detail and in the merged mesh of its far cell, and a
+  `glow` component is an emissive quad of its own (no collider, never read by the simulation).
+  2026-12-06: `glow.interior {depth_m, seed}` is drawn as a room behind glass with VisionCraft's
+  interior surface, over an atlas the engine makes from the seed
+  (`docs/decisions.md`, 2026-12-06; its gate is `gamecraft-render/tests/glow.rs`).
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws
   its models from inside that pack or with `--pack DIR`. 2026-11-27: `with_assets` copies the
@@ -912,7 +950,8 @@ vehicle sags by exactly `g / (wheels x stiffness)`. Driving is input by the vehi
 `sim.input {entity, throttle, steer, brake}`, held until replaced (seats are left for later).
 `vehicle.add`, `vehicle.set` and `vehicle.remove` edit the document and the running world takes
 the change over; `vehicle.inspect` and `sim.state` read the speed, the yaw rate, the input and
-each wheel's contact, suspension, steering, force, slip and impulses. The oracles on flat
+each wheel's contact, suspension, steering, force, spin, its tyre's slip and forces, and the
+impulses. The oracles on flat
 ground are tests: a straight line at the closed-form speed (the engine's force against the
 drag and the rolling resistance), a turn of the bicycle radius, a stop within the braking
 distance, the sag, a change while playing equal to the whole take-over. The
@@ -1119,7 +1158,9 @@ its instances' palettes each frame; and the body has procedural locomotion clips
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
-feet on uneven ground, retargeted mocap for the clips, and `anim.*`.
+feet on uneven ground, retargeted mocap for the clips, and `anim.*`. The retargeting and
+its four mocap commands are done since 2026-12-06 (next); the `anim.*` that play a clip are
+still open.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
@@ -1148,6 +1189,24 @@ nothing in its own view. The third person's pictures are byte-identical to the c
 degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is
 the one that puts the stock's butt in the shoulder pocket: within 5 cm standing, measured
 on the mannequin for three stocks; crouched and prone are stated looser.
+
+**Done 2026-12-06: retargeted mocap and `anim.import`, `anim.list`, `anim.get`,
+`anim.check`** (`design/mocap.md`; `decisions.md` of that date; `feat/mocap-retarget`): a BVH
+motion or a glTF animation is put on the canonical skeleton, or on a model's own, by the
+joints' names (five naming schemes and a map as data), with rest-pose alignment, the scale by
+the legs, the root's travel as the clip's speed, the facing found from the travel or the
+format, the lowest foot on the ground and the feet low and still as the contacts. Nothing is
+baked: a recipe in `<model>.clips.json` beside a model rebuilds the clip wherever the model is
+read, in front of the file's own clips (a clip of their name in their place), and `model.check`
+reports the list. The four host commands import, list, get and check, over the read root;
+`asset.import` takes a `.bvh` or a `.clip.json` under a licence record. Proved on a synthetic
+walk of known numbers (31 frames, 1.2 m/s, a planted foot still to a micrometre) as a BVH file
+and as the same walk in a GLB on another rig, and drawn: the stills `mocap-walk-*.png` under
+`out/mocap-evidence/`. **The default character keeps its procedural clips:** no capture found
+may be shipped under rule 15 (CMU is not CC0 or CC-BY; Cesium Man, CC-BY, is in place on 19
+joints); which capture replaces them is open in `decisions.md`. Left: a planted foot pinned by
+the leg (directions copied joint for joint slide 7 cm/s on another rig's proportions), the
+commands that play a clip by name (stage 10).
 
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
@@ -1382,6 +1441,15 @@ tracks as data (`music.add/remove`); the session plays music with an equal-power
 the browser, a native mixer behind `cpal`), decodes a track ahead and loops it as one stream,
 applies the ducks, and the pause menu has the player's own volumes (`audio.player.set`), kept
 in the player's settings with the controls.
+A pack's sounds through the layered catalog, built 2026-12-06 (`design/sound.md`, *The
+samples a pack gives*, *Ambience*; `design/projects.md`, *Layering*; `decisions.md`,
+2026-12-06): the `sounds` of a project's packs are layered by id as its models are, every
+sound file is read from the pack that has it, and a dependency's ambience plays when the
+root pack does not override it; a file no pack has refuses the open, naming the file and the
+packs searched; an ambience layer may sound as its place says (`by_environment`: a volume and
+a low-pass per environment, reported by `audio.ambience.state` and played by the window); an
+export with its assets carries the sound files of every pack and the manifest beside the
+world file, which the exported file and a web export's page read its sounds from.
 
 **Done when:** a world's sounds play in the window, natively and in the browser, with ambience that
 follows weather and place, and an agent reads what is audible where (`sound.audible`, with arrival
@@ -1440,6 +1508,16 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
   **Open:** scrolling a long slot (the rest is counted, "+N more"), egui-winit (the window feeds
   the screen through its own pointer path, `design/ui.md`), a split of a stack on the screen.
+- ~~**Folded containers on the inventory screen**~~: done 2026-12-06 (`design/ui.md`,
+  `decisions.md`, 2026-12-06). An item that holds items and sits in a slot is one row, with a
+  mark, its name and a count of what it holds, until a press unfolds it in place (the key bound
+  to `inventory_fold`, the right mouse button on its row, or `ui.act {op: "fold", item}`) and
+  folds it again; the layout's row budget counts it as one row, so a kit of seven items no
+  longer pushes the containers around it behind `+N more`. The fold is the window's state, per
+  item id: in `ui.state` (`folded`, `holds`, `folded`), never in the world, the hash or the
+  journal. A container starts folded unless its item kind says `starts_folded: false`. The
+  example pack's kit (`examples/inventory-demo`, `evidence-fold.json`). **Open:** unfolding
+  near the bottom of a full list does not scroll its rows into view.
 - ~~**Pack fonts**~~: done 2026-12-05 (`design/ui.md`, *Fonts*; `decisions.md`, 2026-12-05). A
   pack names two fonts by id in `pack.json` (`fonts: {body, title?}`), TrueType or OpenType
   files under `assets/fonts/` with their licence records (CC0 or CC-BY in this repository), and
@@ -1828,7 +1906,11 @@ Later examples, each for what the first five do not test (the order follows the 
    see-saw island, and whoever tips it into the sea loses. Tests rollback over the engine's
    determinism, with physics.
 10. **Burrow Keeper**, a small colony sim: dig tunnels, give workers their jobs, last the
-    seasons. Tests many agents at once, long sessions, and saving and resuming.
+    seasons. Tests many agents at once, long sessions, and saving and resuming. **Done
+    2026-12-06** (`examples/burrow-keeper`): seen from above (an orthographic top-down camera);
+    the engine's `task` and `worker` components (`design/tasks.md`) carry the jobs and the
+    navigation follows the digging; 240 workers step 242 ticks a second in a debug build, and
+    20 000 ticks with a save and a load in between end on the same hash.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). What the examples
 still need beyond the milestones: 2D sprites and tile maps (drawn by VisionCraft),

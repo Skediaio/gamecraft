@@ -7,10 +7,15 @@
 //! ([`gamecraft_world::Road::drape_textured`]); the images themselves are uploaded by
 //! [`crate::road_surface`]. A road without a `material`, `wear` and `ruts` is the mesh it
 //! always was.
+//!
+//! The markings of the roads are meshes of their own ([`marking_meshes`]): the paint of every
+//! road's `markings` ([`gamecraft_world::Road::drape_markings`]) merged per terrain chunk and
+//! look ([`MarkingLook`]: a colour, or an image tinted by one), a lift above the road's own
+//! surface, in its ruts too, as `docs/decisions.md` says (2026-12-06).
 
 use crate::mesh::{self, MeshData};
-use gamecraft_world::{HeightField, Road, World};
-use std::collections::BTreeMap;
+use gamecraft_world::{HeightField, MarkingKind, MarkingPaint, Road, World, road_neighbours};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the surfaces of one chunk look like: a flat colour, or images with a tint and wear.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -141,6 +146,53 @@ impl RutLook {
 /// the ruts it lies in.
 type Place = ((usize, usize), RoadLook, Option<RutLook>);
 
+/// What the paint of one marking kind looks like: its colour, and the image it shows, if any
+/// (tinted by the colour). Every marking that names the same colour and image shares it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MarkingLook {
+    /// The kind's `color`, each channel's bits (linear RGB).
+    pub color: [u32; 3],
+    /// The kind's image, its path inside `assets/`, if any.
+    pub image: Option<String>,
+}
+
+impl MarkingLook {
+    /// The look of a kind.
+    pub fn of(kind: &MarkingKind) -> MarkingLook {
+        MarkingLook {
+            color: kind.color.map(f32::to_bits),
+            image: kind.image.clone(),
+        }
+    }
+
+    /// The path inside `assets/` of its image, if any.
+    pub fn file(&self) -> Option<&str> {
+        self.image.as_deref()
+    }
+
+    /// The linear RGB the image is multiplied by, alpha 1.
+    pub fn factor(&self) -> [f32; 4] {
+        let [r, g, b] = self.color.map(f32::from_bits);
+        [r, g, b, 1.0]
+    }
+
+    /// For a sentence: the image it is known by, or "its colour".
+    pub fn name(&self) -> &str {
+        self.image.as_deref().unwrap_or("its colour")
+    }
+}
+
+/// The paint of one look in one terrain chunk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkingChunk {
+    /// The chunk: its column and row, in chunks of [`mesh::TERRAIN_CHUNK_CELLS`] cells.
+    pub chunk: [usize; 2],
+    /// What it looks like.
+    pub look: MarkingLook,
+    /// The polygons as fans, world positions, with texture coordinates for an image.
+    pub mesh: MeshData,
+}
+
 /// The surfaces of one look in one terrain chunk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoadChunk {
@@ -168,13 +220,25 @@ pub struct RoadMeshes {
     pub clips: u64,
     /// Roads that are not drawn, as sentences.
     pub problems: Vec<String>,
+    /// The markings of every road, in (chunk row, chunk column, look) order.
+    pub markings: Vec<MarkingChunk>,
+    /// Triangles of all marking chunks.
+    pub paint_triangles: u64,
 }
 
 /// The meshes of every road of `world` over `field` (`None`: the world has no terrain, and
-/// roads are not drawn, with a problem line). Deterministic: the same world and field give
-/// the same meshes, to the bit. A road without a `material` and `wear` is the mesh it always
-/// was (no texture coordinates); one with either has them, in tiles of its image.
+/// roads are not drawn, with a problem line), and of their markings ([`marking_meshes`]).
+/// Deterministic: the same world and field give the same meshes, to the bit. A road without a
+/// `material` and `wear` is the mesh it always was (no texture coordinates); one with either
+/// has them, in tiles of its image. A world without markings has no marking chunk.
 pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
+    let mut out = road_surfaces(world, field);
+    marking_meshes(world, field, &mut out);
+    out
+}
+
+/// The surfaces of every road of `world` over `field`: [`road_meshes`] without the markings.
+fn road_surfaces(world: &World, field: Option<&HeightField>) -> RoadMeshes {
     let mut out = RoadMeshes::default();
     let roads: Vec<_> = world
         .entities()
@@ -281,6 +345,128 @@ pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
         }
     }
     out
+}
+
+/// The paths inside `assets/` of the images the markings of `world`'s roads show, each once.
+pub fn marking_images(world: &World) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for e in world.entities() {
+        let Some(road) = e.road() else { continue };
+        for marking in &road.markings {
+            if let Some(image) = world
+                .marking_kind(&marking.kind)
+                .and_then(|kind| kind.image.as_deref())
+            {
+                out.insert(image.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The meshes of the markings of every road of `world` over `field`, added to `out`: per
+/// terrain chunk and look, with the triangles and the problems counted. A road without
+/// markings adds nothing; a marking whose kind the world does not know paints nothing.
+pub fn marking_meshes(world: &World, field: Option<&HeightField>, out: &mut RoadMeshes) {
+    let roads: Vec<(&gamecraft_world::Entity, &Road)> = world
+        .entities()
+        .filter_map(|e| Some((e, e.road()?)))
+        .filter(|(_, r)| !r.markings.is_empty())
+        .collect();
+    if roads.is_empty() {
+        return;
+    }
+    let Some(field) = field else {
+        out.problems.push(format!(
+            "The markings of {} roads are not drawn: a road lies on the terrain and the world \
+             has none; add one with terrain.set",
+            roads.len()
+        ));
+        return;
+    };
+    // Every road by id: the one on top at a junction may carry no marking of its own.
+    let by_id: BTreeMap<gamecraft_world::EntityId, (&gamecraft_world::Entity, &Road)> = world
+        .entities()
+        .filter_map(|e| Some((e.id, (e, e.road()?))))
+        .collect();
+    // For every road, the roads of a higher tier that touch it: its markings stop there.
+    let mut on_top: BTreeMap<gamecraft_world::EntityId, Vec<(&gamecraft_world::Entity, &Road)>> =
+        BTreeMap::new();
+    for (a, b) in road_neighbours(world, 0.0) {
+        let (Some((ea, ra)), Some((eb, rb))) = (by_id.get(&a), by_id.get(&b)) else {
+            continue;
+        };
+        match ra.tier.cmp(&rb.tier) {
+            std::cmp::Ordering::Less => on_top.entry(a).or_default().push((*eb, *rb)),
+            std::cmp::Ordering::Greater => on_top.entry(b).or_default().push((*ea, *ra)),
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+    let mut meshes: BTreeMap<(usize, usize, MarkingLook), MeshData> = BTreeMap::new();
+    for (e, road) in roads {
+        let paints: Vec<MarkingPaint> = road
+            .markings
+            .iter()
+            .filter_map(|m| MarkingPaint::resolve(m, |id| world.marking_kind(id).cloned()))
+            .collect();
+        if paints.is_empty() {
+            continue;
+        }
+        let above = on_top.get(&e.id).map(Vec::as_slice).unwrap_or(&[]);
+        let mut emit = &mut |index: usize, p: &gamecraft_world::DrapedPolygon<'_>| {
+            let Some(paint) = paints.get(index) else {
+                return;
+            };
+            let look = MarkingLook::of(&paint.kind);
+            let m = meshes
+                .entry((
+                    p.row / mesh::TERRAIN_CHUNK_CELLS,
+                    p.col / mesh::TERRAIN_CHUNK_CELLS,
+                    look,
+                ))
+                .or_insert_with(|| MeshData {
+                    uvs: Some(Vec::new()),
+                    ..MeshData::default()
+                });
+            let Ok(base) = u32::try_from(m.positions.len()) else {
+                return;
+            };
+            let Ok(n) = u32::try_from(p.positions.len()) else {
+                return;
+            };
+            if base.checked_add(n).is_none() {
+                return;
+            }
+            m.positions
+                .extend(p.positions.iter().map(|v| v.map(|c| c as f32)));
+            m.normals
+                .extend(p.normals.iter().map(|v| v.map(|c| c as f32)));
+            let Some(uvs) = m.uvs.as_mut() else {
+                return;
+            };
+            uvs.extend(p.uvs.iter().take(n as usize).map(|v| v.map(|c| c as f32)));
+            for i in 1..n.saturating_sub(1) {
+                m.indices.extend([base, base + i, base + i + 1]);
+            }
+        };
+        match road.drape_markings(e, field, &paints, above, &mut emit) {
+            Ok(stats) => out.paint_triangles += stats.triangles,
+            Err(err) => out.problems.push(format!(
+                "The markings of the road of entity {} ({:?}) are not drawn: {err}.",
+                e.id, e.name
+            )),
+        }
+    }
+    for ((row, col, look), mesh) in meshes {
+        if mesh.indices.is_empty() {
+            continue;
+        }
+        out.markings.push(MarkingChunk {
+            chunk: [col, row],
+            look,
+            mesh,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -577,5 +763,160 @@ mod tests {
         assert_eq!(surface.name(), "");
         // The same world, the same bits.
         assert_eq!(road_meshes(&world, Some(&field)), built);
+    }
+
+    /// A yellow paint of a pack, dashed, 0.15 m wide.
+    fn yellow() -> gamecraft_world::MarkingKind {
+        let mut k = gamecraft_world::MarkingKind::new("yellow");
+        k.color = [0.9, 0.75, 0.1];
+        k.width_m = 0.15;
+        k.pattern = Some(gamecraft_world::MarkingPattern {
+            dash_m: 2.0,
+            gap_m: 4.0,
+        });
+        k
+    }
+
+    #[test]
+    fn markings_are_merged_per_chunk_and_look_and_counted() {
+        let (mut world, field) = sloped();
+        let mut main = Road::new(vec![[0.0, 120.0], [0.0, -120.0]]);
+        main.markings = vec![
+            gamecraft_world::RoadMarking::new("centre-dashed"),
+            gamecraft_world::RoadMarking::new("edge-left"),
+            gamecraft_world::RoadMarking::new("edge-right"),
+            // A kind the world does not know: paints nothing, and is no problem.
+            gamecraft_world::RoadMarking::new("nowhere"),
+        ];
+        add(&mut world, main);
+        let mut side = Road {
+            tier: 1,
+            ..Road::new(vec![[-120.0, 3.0], [120.0, -3.0]])
+        };
+        side.markings = vec![gamecraft_world::RoadMarking::new("yellow")];
+        add(&mut world, side);
+        // A road without markings.
+        add(&mut world, Road::new(vec![[20.0, 100.0], [20.0, 60.0]]));
+        world.set_marking_catalog(vec![yellow()]);
+        let built = road_meshes(&world, Some(&field));
+        assert!(built.problems.is_empty(), "{:?}", built.problems);
+        assert_eq!(built.roads, 3);
+        let white = MarkingLook::of(&gamecraft_world::default_marking_kinds()[0]);
+        let gold = MarkingLook::of(&yellow());
+        assert_eq!(
+            white,
+            MarkingLook {
+                color: [0.8f32, 0.8, 0.78].map(f32::to_bits),
+                image: None,
+            }
+        );
+        assert_eq!(gold.factor(), [0.9, 0.75, 0.1, 1.0]);
+        assert_eq!(gold.file(), None);
+        assert_eq!(gold.name(), "its colour");
+        let looks: std::collections::BTreeSet<_> = built.markings.iter().map(|c| &c.look).collect();
+        assert_eq!(looks, std::collections::BTreeSet::from([&white, &gold]));
+        let triangles: u64 = built
+            .markings
+            .iter()
+            .map(|c| c.mesh.triangle_count() as u64)
+            .sum();
+        assert_eq!(triangles, built.paint_triangles);
+        assert!(built.paint_triangles > 200, "{}", built.paint_triangles);
+        // Every vertex lies the marking's lift above its road's surface, itself the road's
+        // lift (and a tier's step) above the ground (f32 at the GPU boundary), with texture
+        // coordinates for an image.
+        for c in &built.markings {
+            let uvs = c.mesh.uvs.as_ref().expect("a marking chunk has uvs");
+            assert_eq!(uvs.len(), c.mesh.positions.len());
+            assert_eq!(c.mesh.normals.len(), c.mesh.positions.len());
+            for p in &c.mesh.positions {
+                let ground = field.height_at(f64::from(p[0]), f64::from(p[2])).unwrap();
+                let above = f64::from(p[1]) - ground;
+                assert!(
+                    (above > 0.032 && above < 0.036) || (above > 0.042 && above < 0.046),
+                    "{p:?}: {above} above the ground"
+                );
+            }
+        }
+        // A look once per chunk.
+        let keys: std::collections::BTreeSet<([usize; 2], String)> = built
+            .markings
+            .iter()
+            .map(|c| (c.chunk, format!("{:?}", c.look)))
+            .collect();
+        assert_eq!(keys.len(), built.markings.len(), "a look once per chunk");
+        // The main road alone paints more: under the side road, which lies on top, its
+        // lines stop short.
+        let mut alone = world.clone();
+        for e in world.entities() {
+            if e.road().is_some_and(|r| r.tier == 1) {
+                alone.remove_entity(e.id).unwrap();
+            }
+        }
+        let less = road_meshes(&alone, Some(&field));
+        assert!(
+            less.paint_triangles < built.paint_triangles,
+            "{} under, {} without the road on top",
+            less.paint_triangles,
+            built.paint_triangles
+        );
+        // The same world, the same bits.
+        assert_eq!(road_meshes(&world, Some(&field)), built);
+        // Without terrain the markings are not drawn, and it says why.
+        let mut bare = world.clone();
+        bare.terrain = None;
+        let none = road_meshes(&bare, None);
+        assert!(none.markings.is_empty() && none.paint_triangles == 0);
+        assert!(
+            none.problems
+                .iter()
+                .any(|p| p.contains("markings of 2 roads") && p.contains("terrain.set")),
+            "{:?}",
+            none.problems
+        );
+        // A world without markings has no marking chunk and the surfaces it always had.
+        let (mut plain, field) = sloped();
+        add(&mut plain, Road::new(vec![[0.0, 120.0], [0.0, -120.0]]));
+        let built = road_meshes(&plain, Some(&field));
+        assert!(built.markings.is_empty() && built.paint_triangles == 0);
+        assert_eq!(built.chunks.len(), 4);
+    }
+
+    #[test]
+    fn an_image_marking_is_a_look_of_its_image_and_its_images_are_listed() {
+        let (mut world, field) = sloped();
+        let mut arrow = gamecraft_world::MarkingKind::new("arrow");
+        arrow.image = Some("markings/arrow.png".into());
+        arrow.width_m = 1.2;
+        arrow.length_m = Some(3.0);
+        let mut road = Road::new(vec![[-100.0, 0.0], [100.0, 0.0]]);
+        road.markings = vec![gamecraft_world::RoadMarking::new("arrow")];
+        add(&mut world, road);
+        // A kind the world does not know shows no image.
+        assert!(marking_images(&world).is_empty());
+        world.set_marking_catalog(vec![arrow.clone()]);
+        assert_eq!(
+            marking_images(&world),
+            std::collections::BTreeSet::from(["markings/arrow.png".to_string()])
+        );
+        world.set_marking_catalog(vec![arrow.clone()]);
+        let built = road_meshes(&world, Some(&field));
+        assert!(built.problems.is_empty(), "{:?}", built.problems);
+        let look = MarkingLook::of(&arrow);
+        assert_eq!(look.file(), Some("markings/arrow.png"));
+        assert_eq!(look.name(), "markings/arrow.png");
+        let chunks: Vec<_> = built.markings.iter().filter(|c| c.look == look).collect();
+        assert_eq!(chunks.len(), 4, "one per chunk the road crosses");
+        // Across the image 0 to 1, along it every 3 m.
+        for c in chunks {
+            for uv in c.mesh.uvs.as_ref().unwrap() {
+                assert!((-1e-4..=1.0 + 1e-4).contains(&uv[0]), "{uv:?}");
+                assert!(uv[1].is_finite() && uv[1] >= -1e-4, "{uv:?}");
+            }
+        }
+        // A road that names no image adds none.
+        let (mut plain, _) = sloped();
+        add(&mut plain, Road::new(vec![[0.0, 10.0], [0.0, -10.0]]));
+        assert!(marking_images(&plain).is_empty());
     }
 }

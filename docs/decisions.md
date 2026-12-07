@@ -8,6 +8,182 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: Ambient occlusion follows the quality, a world may switch it off, and its radius and strength stay the renderer's
+
+The showcase block's open items said (2026-11-24) that facade recesses, lane corners and the
+ground under cars and gates read flat, and asked for ambient occlusion. At the pinned renderer
+(VisionCraft v0.2.6) screen-space ambient occlusion was on all along: the presets the adapter
+hands the renderer carry it (medium: 8 taps at half the resolution; high: 16 taps with the
+sun's contact shadows), and `view.render` draws at the highest quality, so the window above
+`low` and every picture had it. Measured on an integrated GPU (`gamecraft-render`'s `ssao`
+test): the ground 10 cm from a 4 m wall is 17 % darker in the shade than in the same picture
+without it, 19 % at a gate pier's inner face, 6 % beside a 1 m box; in the sun 2 % and 1 %,
+because there the sky is a small share of the light; the open ground and the ground 1.5 m from
+the wall do not change (no halo). What reads flat is beyond the effect's reach: the renderer
+darkens within a radius of 0.6 m only.
+
+- **On above `low`, by GameCraft's own word.** The adapter sets the occlusion from GameCraft's
+  quality instead of inheriting whatever a preset carries (`with_ambient_occlusion` in
+  `gamecraft-render/src/renderer.rs`):
+  none at `low`; the medium preset's amount at `medium`; the high preset's at `high`, contact
+  shadows included; a picture the high preset's. A preset of a later release moves the amounts
+  only where these levels say so, and a unit test pins the mapping.
+- **The world's word is data of the environment: `ambient_occlusion`, null, true or false.**
+  `environment.set` takes it; null (the default, written only when set, so no file and no hash
+  moves) lets the quality decide, true draws it at every quality, false at none, for a flat
+  look or a picture that shows what the occlusion contributes. Pictures only: no tick writes
+  it. It is one setting of the picture, as `turbidity` and `ground_albedo` are, not a
+  component.
+- **A picture without the occlusion is a photo's single sample.** `render_still` is fixed at
+  the highest quality; the only still the pinned renderer draws at a quality of its own is a
+  photo's, which GameCraft already used for a picture with a shadow filter of its own. So that
+  picture keeps the finest levels of plants twice as far, as those do.
+- **Not strength and radius: the pinned renderer keeps them.** `AO_RADIUS` (0.6 m) and
+  `AO_INTENSITY` (1.5) are constants of `visioncraft-render`; a quality says the taps, whether
+  they are taken at the full resolution, and the contact shadows, nothing more. Data GameCraft
+  could not honour would break *nothing is hidden*, so a world that wants a lane's corners
+  darker at the scale of metres, or the ground under a wide car, waits for the renderer:
+  **VisionCraft must expose the occlusion's radius in metres and its strength** (a setter on
+  `Renderer`, or fields of `Quality`; the defaults stay 0.6 m and 1.5), **and a still at a
+  quality of its own**, so a picture takes them without the photo's path. Then they become
+  `ambient_occlusion` as an object (`radius_m`, 0.1 to 5, and `strength`, 0 to 4, with those
+  defaults) beside the boolean, which stays its short form. Baked sky visibility (the
+  renderer's grid over a plot) is the other way to the lanes, and wants a grid per cell.
+- **The cost is three draw calls a frame** (the pass and its two blurs; no triangles of the
+  scene). In a live frame of 1280x720 on the integrated GPU the pass took 0.24 to 0.33 ms at
+  `medium` and 0.58 to 0.73 ms at `high` (three runs), 0.19 to 0.25 ms at `low` where a world
+  asks for it; the forward pass, which reads its result, took 0.4 to 0.7 ms more with it on.
+  Nothing changed for a world that says nothing: the presets already drew it. More taps or the
+  full resolution were not taken: they sharpen the band, they do not widen it.
+
+### 2026-12-06: A room behind a `glow` is drawn with VisionCraft's interior surface over an atlas the engine makes from the seed; there are 64 rooms
+
+The drawing half of *A room behind a `glow`* (2026-12-05), on VisionCraft's `Surface::Interior`
+(pinned since 2026-12-06 at VisionCraft's release `v0.2.7`). Decisions:
+
+- **The pane's frame is the room's.** `mesh::glow_quad` gets texture coordinates that span the
+  quad once: `u` to the viewer's right seen from the front, `v` down from its top. So the
+  room's box is as wide and high as the pane and `depth_m` deep, one cell per pane, and a pane
+  that stands upright in the world has an upright room, its ceiling up and its floor down. A
+  room wider than its window (a cell of a storey's size) would need the pane's place in that
+  cell per instance, and an item's instances carry a transform each: not taken.
+- **The atlas is data, made from the seed, and there are 64 rooms.** `gamecraft-render/src/
+  interior.rs` draws the 3 by 2 atlas VisionCraft reads (the ceiling, the back wall and the
+  floor; the left and the right wall; a spare cell) from the seed with the engine's own `Rng`:
+  a paint, a wooden or a tiled floor, a white ceiling with a lamp, a skirting board and one
+  thing against the back wall (a painting, a doorway, shelves or nothing), a painting on a
+  side wall for some; each face is lit by the lamp with the square of its distance, and a dark
+  room (about a third of the seeds) has its lamp off. A texel is a share of the glow's own
+  `color` and `strength` (white is the plain pane), so no number was added to the data and a
+  world with a room is drawn as it was written. The seed names one of `ROOMS` (64) rooms by its
+  remainder: what a world can ask a renderer to upload is bounded (64 atlases of 192 by 128, 8
+  MB at most) and the picture is a function of the world, never of the order a host first drew
+  its rooms in. An upload is kept for the renderer's life: a rebuild, or a window's seed
+  changed and changed back, uploads nothing again.
+- **Fixed at the pin.** Before `v0.2.7` a side wall, the floor and the ceiling of a room each
+  showed the far edge of its cell, flat (VisionCraft's `room_hit` started every hit's depth at the
+  back wall). VisionCraft fixed it in its shader, with a regression test there, and read the room
+  with its own anisotropy so a software adapter draws it alike; `v0.2.7` has both.
+- **A room is of the glow's key.** Glows that share a colour, a strength, their sides, a depth
+  (as an `f32`, the renderer's) and a room are one item with an instance each: a street of
+  windows that glow alike and show one room is still one draw, and 13 rooms are 13 items. The
+  item casts no shadow, is drawn until the far plane and follows a walking entity, as before.
+- **The pane is clear glass** (roughness 0.06): VisionCraft adds its reflection of the sky, the
+  sun and the lamps over the room, as it does for `Glass`.
+- **The problem line is gone, and the oracle is the gate.** The parallax oracle the first
+  worker wrote and ignored is red on the pin alone (it sees the fallback's line) and green with
+  the adapter: an interior window's halves differ between a front view and a 40-degree view
+  where a plain pane's do not, two seeds read differently, and the same seed is the same
+  picture, byte for byte. An atlas that cannot be uploaded (the renderer's error) leaves the
+  glow a plain glow, and one line names the glows and the error (`glow::atlas_not_uploaded`).
+- **Open**: a room lights nothing but its pane (a `light` at the pane where a room should light
+  the street); the room is as wide as its window; the atlas is the engine's, not a pack's.
+
+### 2026-12-06: An effect is data, its particles are the host's, and the simulation never sees them
+
+Roadmap M3, *Effects*: particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft's
+particle pass (`design/effects.md`). The drawing is built in VisionCraft, not here (rule 13):
+this branch pins its commit with the particles by `rev` until a release tag has it.
+
+- **An effect is an emitter as data, and the world only says where one stands and what it lets
+  out.** One struct, in metres and seconds, with the engine's four presets (`smoke`, `dust`,
+  `sparks`, `splash`) under every override; the same numbers as VisionCraft's presets, kept here
+  so that GameCraft's files, answers and checks name no VisionCraft type. A standing emitter is
+  an `effect` component (a rate: a burst is a command), through the generic component commands
+  as a `glow` is. Decoration: no collider, no ray, not simulated.
+- **The engine never steps a particle; the host that draws does.** Particles are derived (rule
+  2) and belong behind the renderer's adapter: the session keeps **runs** (which emitter, from
+  which tick, stopped when, and where it stood at every tick) as session state, and the host
+  steps them at the picture's time with VisionCraft's system. So the same runs at the same tick
+  give the same picture on every platform, a film's frames render in any order, and the state
+  hash does not move. Chosen over stepping particles in the simulation: nothing would be read
+  of them there, they would cost a fixed-step budget on every platform, and f32 sprite maths
+  would enter the deterministic core for the sake of a picture.
+- **Origins are kept per tick.** A trail behind a moving emitter is particles left where they
+  were born, so a picture taken cold needs the way the emitter went: the engine keeps each
+  run's origin for its longest lifetime plus 2 s (one origin for a still entity), and a host
+  that draws every frame steps forward instead of rebuilding. Chosen over a callback a host
+  makes after every tick: a picture must not depend on which frames were drawn before it.
+- **The defaults are rules by surface, overridable per material.** A hit raises sparks where
+  the material is `hard`, dust where it is not and on ground that names none; a wheel on the
+  terrain raises dust unless the ground's material is `hard`. A material's `effect` (a preset
+  and its overrides, or `none`) is the override: a pack that gives its materials gives their
+  effects, and a mod changes an entity's `material` to change what a hit on it raises. Chosen
+  over a world-level rules block, which only the game's own world could set and a layer file
+  never could.
+- **Caps on what a run demands, not on what is alive.** The engine does not know how many
+  particles are alive (it never steps them), so a run asks for room by its demand (a burst's
+  count, a rate times its longest lifetime): 4096 a run, 16 384 over all, 64 runs; what does
+  not fit is cut and says `capped`.
+- **VisionCraft's pin moves to a commit, by `rev`, and `gamecraft-render` depends on its
+  `visioncraft-core` too**, where the emitter and its system live; `cargo xtask layers` allows
+  it there only. Rule 13 and `development.md` are updated to say so.
+
+### 2026-12-06: Motion capture is retargeted onto a skeleton by the joints' names and kept as a recipe beside a model; the default clips stay
+
+Roadmap M6 asked for retargeted mocap for the clips and `anim.*`. Decisions
+(`design/mocap.md`):
+
+- **The mechanism is the engine's and a pack's captures are its own.** Retargeting is a
+  capability (rule 16), so it lives in the engine, pure and deterministic in
+  `gamecraft-project::retarget`; a game brings the captures it may use (rule 15: CC0 or CC-BY
+  with licence, author and source recorded). The engine ships no capture (next to last bullet).
+- **The bones are mapped by name**, through a naming scheme (`canonical`, `cmu`, `mixamo`,
+  `vrm`, `biped`: the one that maps the most joints when none is given) and a map as data in
+  the form of the `<model>.joints.json` a rig is checked by. Chosen over a retargeting script
+  or an automatic matching by position: names are what every capture has, the canonical names
+  are the engine's contract (`skeleton.md`), and a rig that had to be mapped by hand is mapped
+  the same way a second time. A capture that moves none of the joints a locomotion clip needs
+  is refused by name.
+- **The poses are the capture's, taken from its rest pose to the skeleton's**, joint for
+  joint: how far a joint is turned from its rest in the world turns the skeleton's joint on
+  an aligned rest pose. The clip is scaled by the legs, the root's travel becomes the clip's
+  speed and is taken out, the lowest foot is put on the ground, and the feet that are low and
+  still for 0.1 s or more are the contacts. Measured on a walk of known numbers: a planted
+  foot stays on the ground to a micrometre at every frame and slides 7 cm/s (the rig's hips
+  sit elsewhere than the skeleton's and the pelvis twists). Pinning a planted foot with the
+  two-bone solver is left for later.
+- **A capture in place takes its speed; nothing guesses it from the step length.** A wrong
+  speed shows at once: `anim.check` says a low foot slides in the world, or a planted one
+  slides, naming the clip's speed.
+- **A clip is never baked: a recipe rebuilds it.** `<model>.clips.json` beside a model, as
+  `<model>.joints.json` (rule 2): the source file, the scheme or the map, the numbers that
+  were given. The renderer builds the list when it reads the model and puts its clips in
+  front of the file's own (the first of a name is played, as it always was), so a capture
+  replaces a clip by its name and nothing inside the model changes. A recipe that does not
+  build is a sentence and the file's own clip plays: a list never refuses a model. A path is
+  relative to the model's folder, `..` included as a stored `.gltf` refers to `../textures/`.
+- **Four host commands, native only** (`anim.import`, `anim.list`, `anim.get`,
+  `anim.check`), over the read root, as the file commands are; `anim.import {to: true}` writes
+  the recipe into the open project's pack and the renderer is handed the list from then on.
+  `asset.import` takes a `.bvh` or a `.clip.json` as it takes an image, under its own record.
+  The commands that play a clip by name (`anim.play` and the rest, stage 10) are not these.
+- **The default character keeps its procedural clips.** No capture under a licence the engine
+  may ship fits: the CMU database is free for research, education and personal use only, and
+  Cesium Man (CC-BY-4.0) is the only walk under such a licence that was found, in place, on a
+  rig of 19 joints. Replacing the `walk` the tests pin is the developer's decision
+  (*Retargeted mocap: which capture replaces the default walk and run*, open).
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse
@@ -445,7 +621,10 @@ Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Drivin
   the speed held by the throttle's error and the brakes before the point, over within 2 m at a
   walking pace, given up after 30 s without progress. Chosen over a spline or a behaviour-graph
   state: one closed form, no road network, the same bits in wasm. No nav mesh for vehicles in
-  this step (open).
+  this step (open). Amended 2026-12-04 with the tyres of vehicle dynamics step 2: a car past
+  its point and within the 2 m of the arrival stops there (the stop's curve reads no way
+  left) instead of speeding up again for the way back, which left a car that had rolled a
+  little past circling its point at a metre a second or more.
 - **A seat's camera block follows the vehicle when it names no target**, the one case of the
   camera format where `target` may be left out; the other modes are as for a character on foot.
   Without a block the player's usual camera stands at the seat (a seated pose is open).
@@ -669,6 +848,67 @@ Decisions:
   try, not for the command's success (`Edit::raise_even_when_failed`).
 
 
+### 2026-12-04: A tyre's force comes from its slip by the Magic Formula over a stored slip, and the library's grip is retired
+
+Roadmap M4, vehicle dynamics step 2 (`design/vehicle-dynamics.md`, *Step 2* and *As built*;
+`design/physics.md`, *Vehicles*): the lengthways and sideways forces from the slip ratio and
+the slip angle, the load from the tyre's deflection. Decisions:
+
+- **The Magic Formula, six numbers a direction, from the load.** Over a brush model: it is the
+  literature's curve with published road-car coefficients, smooth and closed form, and with the
+  peak and the slope as data times the load a tyre's grip scales with its size. Chosen over the
+  library's grip (a cap of `friction_slip` on the contact's impulse), which made a tyre a spring
+  along the axle and stopped a car at full lock within a second. The library's controller being
+  retired already, the last of it went: the grip, the side friction stiffness, the roll
+  influence, the halved forward impulse. `friction_slip` stays as data, unread, so that a world
+  written before opens.
+- **A stored slip, a spring over the relaxation length.** The slip ratio read from the rim's
+  speed is `-1` for any braked wheel that stands still: a force read from it jumps in a tick,
+  and a parked car never holds still to the bit. Each wheel keeps a slip that the slip velocity
+  winds into a spring over the relaxation length (0.2 m sideways, 0.05 m lengthways) and the
+  rolling relaxes, exact in closed form in the substep, damped by the slip velocity (10 kN·s/m,
+  fading over the first metre a second), never wound past the adhesion limit. The oracles: a
+  parked car bit-identical with its brakes on or off, on a hill within a micrometre in five
+  seconds, a steady turn within 5 % of `m v` times its turning rate, a locked stop within 5 %
+  of `v^2 m / (2 F)`.
+- **A contact that moves under a tenth of a micrometre a second is still** (1e-7 m/s): at a
+  standstill nothing relaxes the stored slip, and the round-off of a tick wound the tyres up
+  until the state hash never settled.
+- **Every wheel has grip, also one without tyre fields.** Its load is its spring's. An old
+  world's car thus brakes by its tyres and gains its wheels' spin: 112 kg for four 35 kg wheels,
+  a twentieth of the default car's mass. Four scenes with a car moved and were re-pinned natively
+  and in wasm with that reason; every other hash stayed.
+- **The defaults are a road tyre; the default brakes are too strong for their rear.** Full brake
+  (10 kN) locks the rear wheels of the default car under the nose dive (about 1.6 kN on a rear
+  tyre, 4.4 kN on a front one) and stops it a third longer than the closed form. The brakes are
+  left as they are until the drivetrain (step 3) sizes a brake with an engine; see *Open*.
+- **An order that drives stops once it is past its point, within reach of it.** The controller
+  of `ai.drive` read the stop's curve from the distance alone, so a car that had rolled 0.9 m
+  past its point was asked for 1.2 m/s again and drove off to turn round: the order's test of
+  the engine (`seats.rs`) arrived by a hair on the library's grip and no more on tyres, whose
+  wheels' spin makes a car a twentieth slower to speed up and to stop. Within the 2 m of the
+  arrival a standstill is the arrival, so the curve reads no way left there; further back the
+  car still turns round. A unit test of the controller says both (`drive.rs`). The window's
+  test of the seat's view held the body's facing equal over a frame to a billionth of a
+  degree, which a car that never turned by a hair made true; it now holds the body to the
+  car's own turning over that frame, to a millionth.
+- **Grip per surface is the world's `surfaces`, by the name of a material, with the engine's
+  table for eight names.** Chosen over a block inside `materials` (which is a pack's
+  ballistics, and would make a surface that stops no round carry a resistance to be named)
+  and over a per-wheel field (a surface is where a wheel is, not what a vehicle is). A world's
+  entry replaces the engine's whole; a material of neither keeps the whole of its grip, so
+  every world without drives as it did and no hash moved. On a surface of the share `s` the
+  tyre's whole curve is `s` times itself: the simplest statement, and the slip at which it
+  slides stays, so the adhesion fence holds. Rain is read from `environment.rain` at the tick
+  (`1 - 0.3 rain`), with no wetness that builds up or dries: that is state, and waits for a
+  weather that keeps it. The rolling resistance is the mean over the wheels on the ground.
+  No command edits the table, as none edits `materials`: a pack's `world.json` is where it
+  lives (`gamecraft-project` writes and merges it by name).
+- **Open after step 2:** the self-aligning moment (a steering that is itself a state), the
+  limit circle and the handbrake turn as oracles (the latter wants a handbrake input), a
+  wetness that builds up and dries, and why the hold at rest catches a car on a slope on most
+  ticks but not all.
+
 ### 2026-12-04: The wheels are our own model stepped inside the tick, and the library's vehicle controller is retired
 
 Roadmap M4, vehicle dynamics step 1 (`design/vehicle-dynamics.md`, *Step 1* and *As built*;
@@ -776,7 +1016,9 @@ root pack and `file.open` those of the world file's pack to the session as it op
 world without a pack hands none: the pack whose `pack.json` the window reads its bank from,
 so `audio.ambience.state` answers the same headless as in the window, on the same clock. A
 dependency's layers are not read, in a window no more than here: one pack's file is the
-bank's.
+bank's. **Changed 2026-12-06:** the sounds of every pack in load order are the session's and
+the bank's (the decision of that day, *The sounds of a project are layered as its models
+are*).
 
 ### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
 
@@ -6199,8 +6441,71 @@ lens showed them four times as large. Built on `fix/lens-lod`.
   the view before it places anything. Before, the frame stayed on the renderer until a
   view looked through a lens again, so a third-person picture after a look through a scope
   had the scope's black disc over it, in a still and in the window alike.
+### 2026-12-06: The sounds of a project are layered as its models are, an ambience layer sounds as its place says, and an export's folder is a pack
+
+Roadmap M8 (`design/sound.md`, *The samples a pack gives*, *Ambience*; `design/projects.md`,
+*Layering*; `design/formats.md`, *A bundled game*). Decisions:
+
+- **A pack's sound files resolve through the layered asset catalog**, as its models and
+  textures do (`gamecraft_project::SoundCatalog`, `pack_layer`). The `sounds` of the packs
+  are layered in load order: a sound event, an ambience layer, a blast and a crack calibre
+  are overridden by id, whole, as a prefab is; the step and the impact by being named; a
+  file's gain by its path; what a later pack does not name stays. Every file they name is
+  read from the pack that has it last in load order. A pack's reference must resolve in its
+  own `assets/` or in a pack it depends on (earlier in load order); one that is in none is an
+  error of the open naming the file, the field that names it, the pack and the packs
+  searched. Every field that names a file that plays is covered: the blast bands, the crack
+  samples, the step, the impact, the layers of the events and the ambience.
+- **The layered whole is held to what one pack may name** (32 ambience layers, 128 events,
+  64 blasts and 64 crack calibres), with an error of the open. Why: a host's bank holds the
+  layered whole as a window's bank holds one pack's, and the manifest an export writes (below)
+  must parse again as one pack's.
+- **An ambience layer may sound as its place says**: `by_environment` maps the tag of an
+  audio zone's environment to a `volume_db` and a `lowpass_hz`, which stand in for the layer's
+  own volume and for the file as it is; the tags are those of the layer's `environment`, at
+  most 16, each name and each range checked where the manifest is. `audio.ambience.state`
+  gives each layer's `volume_db` and `lowpass_hz` as they sound now, and they move with the
+  share over the layer's `fade_s` when the listener crosses into the place: the volume
+  straight in decibels, the cutoff in octaves. The window follows them as it follows the
+  share: a music voice takes a low-pass (natively the filter is retuned keeping what it
+  holds, so a crossfade sweeps; in Web Audio a biquad node per voice). This is the smallest
+  honest form: the weather already has its share, and a place is where the listener's ears
+  are muffled. Out: more than one filter, a place per weather, a place per bus.
+- **An export's folder with sounds is a pack.** `project.export {with_assets: true}` carries
+  the sound files of every pack with their licence records and the files of the world's music
+  tracks, and when the packs name any sound it writes the layered sounds as `pack.json`
+  beside the world file (the pack `export`, without worlds). `file.open` finds that manifest
+  above the file, as a world file inside a pack finds its pack, so the exported file plays
+  its sounds again; the marker of a web export names it (`sounds`), and the page reads the
+  world's sounds from it as from a pack; `cargo xtask export` compares the sounds the
+  exported file finds with the project's. Without the flag the files are named still
+  (`needs`, and `sounds.files`) and no manifest is written (`sounds.manifest` is null). Why:
+  the page fetches by URL and a chain of packs is not there to walk, and a manifest under
+  `assets/` would be an asset through the licence gate, which it is not.
+
+Why: a scenario pack that depends on a map pack had to copy every ambience file to sound at
+all, while its models and textures already came through the catalog; whatever the engine
+knows an agent can ask for (rule 4): the place's figures are in the state, and `project.info`
+and `file.open` say what the sounds hold; the world document stays the source of truth
+(rule 2): the layered sounds are derived from the manifests and thrown away with them. No
+state hash moves: ambience was never simulation state (2026-12-04).
 
 ## Open
+
+### Brakes and tyres: the default brake locks the rear wheels
+
+Since vehicle dynamics step 2 (2026-12-04) the default `brake_force_n` of 10 kN over four wheels
+is more than the rear tyres' peak under braking's nose dive: full brake locks the rear and the
+car stops a third longer than `v^2 m / (2 F)`. The engine's and the brake's defaults were sized
+for the library's grip. **Proposed:** size and proportion the brake with the engine when the
+drivetrain of step 3 gives a brake a torque and a balance (`design/vehicle-dynamics.md`), until
+then the oracles say what the defaults do. The developer decides whether the default car is
+meant to lock its rear under full brake. **Decided 2026-12-06 by the orchestrator: not meant
+to.** A vehicle takes a `brakes` block since that date, a torque per wheel with the front's
+share: 900 N·m and 0.65 by default, and the car with it brakes with every wheel rolling, in
+gear or out. The force model's 10 kN is left as it is for the worlds that have it, so that
+they keep their hash; a pack moves its cars to the block (*The drivetrain is two blocks*,
+below).
 
 ### Physics: own or an existing library (blocks M4)
 
@@ -6535,6 +6840,141 @@ the season and `query.raycast` reporting the leaves along its way. The model is 
   autumn share), or pick the month with the nearest share (which tints and blooms), or wait
   for flora to grow a plant at a share. No flora code is copied here.
 
+### 2026-12-06: The drivetrain is two blocks of the vehicle and its own model; a world without the blocks keeps its hashes
+
+Vehicle dynamics step 3 (`design/vehicle-dynamics.md`), built in `gamecraft-world`'s
+`drivetrain` module (the data), `gamecraft-sim`'s (the model) and the engine's commands.
+
+- **Data first, the model after.** A `drivetrain` block (an engine with its torque curve, its
+  idle and its limiter, the flywheel, a clutch, a gearbox and the differentials of the axles
+  and between them) and a `brakes` block (a torque per wheel, the front's share, the handbrake)
+  are the vehicle's, validated where they are by member path, every number with a named
+  default so that `{}` is a small car's. Chosen over fields on the wheel (an engine is the
+  vehicle's and a differential an axle's) and over the force on the contact as before.
+- **A world without the blocks keeps the force model and every hash.** `engine_force_n` split
+  over the wheels with `drive` true, `brake_force_n` split evenly, the handbrake on the wheels
+  furthest back: a world written before opens and drives as it did. What a drivetrain keeps
+  from tick to tick is hashed under a mark of its own, and only while the vehicle has the
+  block, so no scene without it moved.
+- **The brake counts in the clutch's lock.** Whether the clutch holds is decided against what
+  holds the wheels back, the tyre and the brake together. The first version left the brake out
+  of it and braked on a locked rear in the sim's own oracle. So a stop in gear is 5 percent
+  longer than one with the clutch down (the flywheel is mass) and a handbrake in gear meets the
+  flywheel's resistance: the handbrake-turn oracle is with the clutch down, and the flywheel
+  has an oracle of its own.
+- **A closed throttle never stalls.** Under its idle the engine's torque comes back over a
+  quarter of the way down, whatever the throttle. Chosen over a stall: there is no starter
+  button, and a car that dies at a junction is a dead end for an agent driving it. A stall can
+  come with an ignition as a command.
+- **Shifts are rev-matched, and the shift points move together.** A shift cuts the throttle and
+  brings the engine to the new gear's input speed over its second half, so the clutch meets
+  the wheels in step instead of at its capacity, which made a car lurch at every shift. The
+  down-shift point is a share of the way between the idle and the up-shift point, and the
+  up-shift point lies further along the more the throttle is open: with the two fixed, a car
+  cruising just under its up-shift point shifted up and, the engine under the down-shift point
+  in the new gear, straight down again, a gear a second; with the pair moving together the
+  gear it has just shifted down into is never past its up-shift point.
+- **The defaults: 900 N·m, 0.65 to the front, a handbrake of twice the torque.** At 1500 N·m
+  the fronts exceeded the ground under any load; at 0.5 the rear locked under the nose dive.
+  The rear's 485 N·m keeps an 11 percent margin on the unloading it gets in a stop. Twice the
+  torque on the handbrake locks both rear tyres on dry ground however the turn loads them. The
+  front wheels are those the block names or those that steer, and the handbrake holds the
+  wheels it names or the wheels furthest back: the block left to its defaults is the default
+  car's brakes, complete.
+- **Off pedals are nothing; a press between two ticks counts.** `handbrake`, `clutch`,
+  `gear_up`, `gear_down` and `diff_lock` are refused, by name, only where one is on and there is
+  nothing to act on (no drivetrain, a gearbox that shifts by itself, no axle marked lockable):
+  a window sends zeros for them with every record of a seated driver, whatever the car. The
+  three buttons are levels that act once each time they turn true, as a window holds a key; a
+  button let go and pressed again between two ticks is noted when the input is replaced and
+  reaches the next tick once, so an agent needs no tick of its own for a press.
+- **The driving layer's keys.** H the handbrake (the pad's right stick pressed), X the clutch,
+  the arrow keys and the pad's cross the gears, G the differential lock: the letters and the
+  arrows are free in the defaults and in the game master's layer. The clutch and the lock get
+  no pad button by default; a pack or a player binds them where its cars need them.
+- **Open after step 3:** soft ground (step 4); the self-aligning moment of step 2; a stall with
+  an ignition; a torque converter for the automatic (it is a clutch that slips on a launch
+  here); what the window shows of it (a tachometer, the gear in hand) is not built.
+
+### 2026-12-06: A container inside a container is folded on the inventory screen, and the fold is the window's
+
+The orchestrator's decision (a roadmap item of the same day): an item that holds items and sits
+in a slot (a kit, a pouch, a box) is drawn as **one row** on the inventory screen, with a count
+of what it holds, until a press unfolds it in place; a press folds it again. Before, every item
+it held was a row of its own, so a kit of seven items pushed the containers around it and the
+ground list behind `+N more` at 1280 x 720.
+
+- **The fold is the window's state, per item id**, as the scroll is: how a person looks, not
+  what the world is. It is in neither the document, the state hash nor the journal, is
+  forgotten when the screen closes, and says itself in `ui.state` (each item's `folded` and
+  `holds`, and `folded`, the ids shown folded). Why not a command of the `inventory.*` family:
+  those change the world and are journaled; the screen's own operations go through `ui.act`,
+  which is not journaled, as its scroll does. `ui.act {op: "fold", item}` toggles; the engine
+  action `inventory_fold` (no default binding: a key, a mouse button or a pad button, as the
+  screen's other keys) and the window's right button do the same on the row under the pointer.
+- **What is inside a folded container is not on the screen**: `ui.state` lists no slot of it, a
+  picture draws none, and a screen operation on an item inside is refused naming `item`. Why:
+  the renderer draws exactly what `ui.state` says (rule 4), and a person cannot act on what is
+  not drawn either. `entity.get` and `inventory.get` still say where the item is, and an
+  agent's own `inventory.move` reaches it as before.
+- **Whether a container starts folded is data.** The engine's default is folded, and an item
+  kind says otherwise with `starts_folded: false` on its `item` component (written only when
+  set; nothing in the state hash). Why there: it is a property of the thing as shown, like its
+  `icon`, set per kind by the pack, not per instance and not per screen. A pack lays out a
+  vest or a rig with a few pouches to start unfolded, where seeing the pouches is the point;
+  a kit starts folded. The engine names no item: it folds whatever has a non-hidden slot.
+- **The layout's row budget counts a folded container as one row**, so `+N more` comes only
+  when the screen is really full, and a scroll after an unfold counts the rows it added.
+- A container whose slots are all hidden (a weapon's well) has nothing to fold; one on the
+  ground is a plain row, as the ground list never showed slots.
+- **Open:** unfolding a container near the bottom of a full list does not scroll to show its
+  rows (the wheel does); a pack may not set the default for a whole screen, only per kind.
+
+### 2026-12-06: Road markings are data of the road, the paint is derived, and it is drawn blended a lift above the road
+
+M3's open item, "markings by id". A road carries its markings as data: a list of kinds by id
+with a place across the road (`offset_m`) and a stretch along it (`from_m`, `to_m`), in the
+`road` component, written only when the list is not empty. A kind is data too: what the paint
+looks like (a solid or dashed line of a width and a colour, or an image of the pack tinted by a
+colour; wear) and where it runs by default (its offset from the centre line or an edge, how far
+it stops before a road lying on top). The engine ships five general kinds (`centre`,
+`centre-dashed`, `lane-dashed`, `edge-left`, `edge-right`); a game's own kinds belong in a pack's
+`markings.json` (rule 16), which adds kinds and replaces an engine kind of the same id. A host
+hands a project's catalog to the session (`Session::set_marking_catalog`): it is data of the
+pack, outside the document, the state hash and the journal, like the ammunition catalog.
+
+- **The paint is derived, never stored** (rule 2). `Road::drape_markings` builds it on the
+  terrain from the road's centre line and the kinds: strips along the road's mitred path, sliced
+  per terrain cell, wedges on the outer side of every bend so a line leaves no gap there, each
+  piece clipped to the road's own footprint (the paint never leaves its road), a dashed kind
+  counted from the road's first point in closed form, wear as a fixed hash that leaves a share of
+  patches out (the same on every run). A marking stops where a road of a higher tier lies on top
+  (bisected to a tenth of a millimetre), `stop_m` before it when the kind says so. The work is
+  capped (`MARKING_PIECES_MAX`, `ROAD_DRAPE_WORK_MAX`): a road that would take more is an error
+  naming `road.markings`, never a slow picture.
+- **It is drawn through the road-mesh path, not the decal path.** A decal is a quad with a lift
+  that follows the camera; a marking is hundreds of small polygons that follow the ground and the
+  road's bends, so it is a mesh of its own per terrain chunk and look (`roads::marking_meshes`),
+  drawn with one material per look. No VisionCraft feature was needed (rule 13).
+- **The lift is 4 mm** (`MARKING_LIFT_M`), above the road's own surface (its `lift_m` and tier)
+  and under the 1 cm tier step, so that at a junction the upper road hides the lower road's
+  paint. The depth buffer tells two surfaces apart by about 2^-24 of their distance (VisionCraft's
+  reversed-Z, v0.2.4), so a 4 mm lift stops resolving at some 60 m.
+- **So the paint is a blended material, with alpha 1 for flat paint.** The transparent pass tests
+  depth with greater-or-equal: the nearer paint wins every tie with its road, where opaque paint
+  in the forward pass (a strict test) would speckle from that distance on. A blended material
+  casts no shadow, which paint this thin should not. An image marking is blended as decals are
+  (soft edges), with the mesh's texture coordinates: 0 to 1 across the line, along it every
+  `length_m` of an unbroken line or once over a dash.
+- **Where two of the road's pieces overlap, at a bend, the paint is handed twice**, as the road's
+  own surface is: harmless for a flat colour, a darker edge for an image with alpha in a sliver
+  at a sharp bend. Not worth a union clip.
+- **A kind the world does not know paints nothing** and is no error in a document (the pack that
+  has it may not be open); `road.add` and `road.set` refuse one, naming the entry and the nearest
+  kind. A station beyond the road's length is refused with the length as the nearest valid value.
+- **A road without markings is the file and the mesh it always was**; no pinned state hash or
+  mesh digest moved (`tests/roads.rs`), and the journal and the simulation do not see markings.
+
 ### 2026-12-06: A terrain layer's material is images of the pack as the layer's detail, and a road's ruts are data the drape sinks
 
 The roadmap's *Road and terrain surface detail* had left terrain layers a colour and a
@@ -6587,3 +7027,63 @@ roughness, and lanes without ruts. Decisions:
   the deepest sinking of the roads that overlap there; a ray that points down by less than a
   tenth is not followed into a groove (it would meet a wall, which the ray does not model).
 
+### 2026-12-06: Paint follows the ruts: a road's markings are cut out of the triangles of its own surface
+
+The merge of ruts (`feat/terrain-detail`) into the integration branch that had markings by id
+(`feat/road-markings`) raised what a line of paint does where it crosses a rut. Decisions:
+
+- **The paint is on the road, so it follows the sunk surface.** A marking that crosses a rut
+  goes down into it and up its far wall, as paint on a rutted road does. It is never drawn flat
+  over the groove (a bridge of paint across it, a band hanging in the air from a low camera),
+  and never under it (hidden by the road: the line breaking at every rut). A road keeps every
+  field of both branches, `material`, `wear`, `ruts` and `markings`, and `road.add` and
+  `road.set` take all of them: a default that is not given is not written, so no file text or
+  hash of a road without one moves.
+- **How: over a rutted road the paint is cut out of the road's own triangles.** Over a road
+  without ruts the paint is draped on the terrain's triangles as its road is
+  (`road::drape_pieces`): both are planes over the same triangle, so the paint lies exactly
+  [`MARKING_LIFT_M`] above the surface. Over a rutted road that no longer holds. The road's
+  pieces are cut into the ruts' bands, and on a round join a band is a flat polygon over a
+  surface that is really a cone (the sinking grows with the distance to the node): the road's
+  mesh is a fan of flat triangles, up to 9 mm off the cone in a 22.5-degree sector of a 7 m road
+  with 8 cm ruts (the slope, 0.08 m over 0.3 m, times a chord's sag, 1.75 m x (1 - cos 11.25
+  degrees)). Paint clipped by the band alone, with vertices of its own, approximates the same
+  cone differently: a vertex of paint in the middle of one of the join's chords (every cut of a
+  dashed line, every cell-long slice) sits on the cone, 9 mm under the road's triangle there,
+  where the road would hide it: a line clipped by the band alone would break at every bend. So
+  `road::paint_over_ruts` builds the road's surface as the
+  renderer gets it and clips every piece of paint against each of its triangles: every vertex
+  of paint lies on its triangle, with the height and the normal interpolated from the
+  triangle's own, a lift above it. The paint is parallel to the mesh it is drawn on, everywhere.
+- **What it costs.** The surface is draped a second time for the paint (the first draping made
+  the road's meshes), and a piece of paint becomes as many polygons as road triangles it
+  crosses: capped at [`MARKING_PIECES_MAX`] as the pieces are, with the same error, and
+  nothing is emitted on an error (the paint is kept until all of it is cut). A road with ruts
+  and no markings pays nothing; a road with markings and no ruts takes the path it had, to the
+  bit: the digest test of `gamecraft-render` does not move.
+- **Where two of a road's pieces overlap (the inside of a bend) the paint is handed twice**, as
+  the road's surface is: each over its own surface. The higher one is seen, as the higher road
+  is, since each lies the same lift above its own.
+- **Rays do not see the paint**: `query.raycast` meets the rutted surface of a road whether it
+  is marked or not (the engine's test).
+- **Proved** in geometry, on a rutted road that widens and bends: every vertex of paint lies
+  [`MARKING_LIFT_M`] above the triangle of its road's mesh under it (`gamecraft-world`), the
+  same of the meshes the renderer builds (`gamecraft-render`, `tests/roads.rs`), and on a GPU
+  the paint in a rut is seen from above nearly as bright as on the flat middle of its road
+  (`terrain_detail`, `terrain-detail-ruts-markings.png`).
+
+### Retargeted mocap: which capture replaces the default walk and run (open since 2026-12-06)
+
+The retargeting is built (`design/mocap.md`) and proved on a synthetic walk; the default
+character still plays the procedural clips its Blender script makes, because none of the
+captures found may be shipped under rule 15. The developer chooses:
+
+1. **Keep the procedural clips** until a capture exists that may be shipped: nothing to do.
+2. **An own recording**, released as CC0 by its makers and cut to the canonical skeleton's
+   joints: `asset.import` it, `anim.import {to: true}` beside a copy of the mannequin, and the
+   test that pins the procedural `walk` pins the new one. Recommended when there is one: a
+   real walk has what the gait lacks (arm twist, a run without sliding feet).
+3. **Cesium Man as an example**, not as the default: CC-BY-4.0 (© 2017 Cesium, attributed in
+   `asset.credits`), a walk in place of 2 s whose speed nobody knows (so `speed_mps` is a
+   guess), on 19 joints (no twist joints, simple fingers: they follow their parents). It shows
+   the mechanism on a file from outside; it does not make a better default.

@@ -80,7 +80,8 @@ impl Repo {
         let manifest = format!(
             "[workspace.package]\nversion = \"{version}\"\n\n[workspace.dependencies]\n\
              visioncraft-render = {{ git = \"https://github.com/Skediaio/visioncraft\", rev = \"{PIN}\" }}\n\
-             visioncraft-flora = {{ git = \"https://github.com/Skediaio/visioncraft\", rev = \"{PIN}\" }}\n"
+             visioncraft-flora = {{ git = \"https://github.com/Skediaio/visioncraft\", rev = \"{PIN}\" }}\n\
+             visioncraft-core = {{ git = \"https://github.com/Skediaio/visioncraft\", rev = \"{PIN}\" }}\n"
         );
         std::fs::write(self.dir.join("Cargo.toml"), manifest).unwrap();
         self.git(&["add", "Cargo.toml"]);

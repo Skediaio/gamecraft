@@ -17,7 +17,11 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 32] = [
+const HOST_COMMANDS: [&str; 36] = [
+    "anim.check",
+    "anim.get",
+    "anim.import",
+    "anim.list",
     "asset.credits",
     "asset.import",
     "asset.list",
@@ -309,8 +313,8 @@ fn every_listed_example_runs() {
     for c in list {
         let id = c["id"].as_str().unwrap();
         // Files need roots (tests/files.rs, tests/journal.rs, tests/projects.rs,
-        // tests/assets.rs, tests/heightmap.rs and tests/geodata.rs run them).
-        // The map example needs an open project (tests/map.rs).
+        // tests/assets.rs, tests/heightmap.rs, tests/geodata.rs and tests/it/anim.rs run
+        // them). The map example needs an open project (tests/map.rs).
         if id.starts_with("file.")
             || id.starts_with("edit.")
             || id.starts_with("project.")
@@ -321,6 +325,7 @@ fn every_listed_example_runs() {
             || id == "terrain.import"
             || id.starts_with("geodata.")
             || id == "model.check"
+            || id.starts_with("anim.")
         {
             continue;
         }
@@ -343,6 +348,15 @@ fn every_listed_example_runs() {
                 &mut fresh,
                 "team.add",
                 json!({"name": "Section", "members": ["Scout"]}),
+            );
+        }
+        // The task examples but `task.add` name the crate, which has no task in the example
+        // world (giving it one would change its hash): it gets one first.
+        if id.starts_with("task.") && id != "task.add" {
+            ok(
+                &mut fresh,
+                "task.add",
+                json!({"entity": "Crate", "kind": "dig", "duration_s": 4}),
             );
         }
         // The audio.bus.remove example names a bus the example world has not (adding one would
@@ -378,6 +392,17 @@ fn every_listed_example_runs() {
             );
             if matches!(id, "music.play" | "music.stop") {
                 ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
+        // The effect commands play, and stop and clear name the run an emit started.
+        if id.starts_with("effect.") {
+            ok(&mut fresh, "sim.start", json!({}));
+            if matches!(id, "effect.stop" | "effect.clear") {
+                ok(
+                    &mut fresh,
+                    "effect.emit",
+                    json!({"emitter": {"preset": "smoke", "per_s": 6}, "at": [6, 0, -4]}),
+                );
             }
         }
         // The script.remove example needs a script in the active world.
@@ -667,6 +692,7 @@ fn every_listed_example_runs() {
             world.materials.insert(
                 "ceramic".into(),
                 gamecraft_world::Material {
+                    effect: None,
                     resistance_mpa: 5000.0,
                     hard: true,
                     ricochet_deg: 0.0,

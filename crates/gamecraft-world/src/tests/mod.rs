@@ -1,5 +1,6 @@
 //! Unit tests of the crate, one file per area.
 
+mod ambient_occlusion;
 mod attachments;
 mod audio;
 mod bake;
@@ -12,6 +13,8 @@ mod cooked;
 mod decals;
 mod document;
 mod doors;
+mod drivetrain;
+mod effect;
 mod flatten;
 mod format;
 mod fuzz;
@@ -23,6 +26,7 @@ mod joint;
 mod jump;
 mod layer;
 mod leaves;
+mod markings;
 mod materials;
 mod mixer;
 mod model;
@@ -41,6 +45,7 @@ mod store;
 mod stowage;
 mod sun;
 mod swim;
+mod task;
 mod team;
 mod terrain;
 mod text;

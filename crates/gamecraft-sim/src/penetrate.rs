@@ -473,6 +473,7 @@ mod tests {
 
     fn material(resistance_mpa: f64, hard: bool, ricochet_deg: f64) -> Material {
         Material {
+            effect: None,
             resistance_mpa,
             hard,
             ricochet_deg,

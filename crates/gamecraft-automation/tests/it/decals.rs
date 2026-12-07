@@ -262,7 +262,7 @@ fn an_image_import_refuses_what_it_should() {
         "asset.import",
         import("downloads/dirt.png", "decals/dirt.bmp"),
     );
-    assert!(e.contains("model or image path"), "{e}");
+    assert!(e.contains("model, image or motion path"), "{e}");
     let e = err(
         &mut h,
         "asset.import",
@@ -275,7 +275,7 @@ fn an_image_import_refuses_what_it_should() {
         import("downloads/dirt.png", "../dirt.png"),
     );
     assert!(
-        e.contains("`..`") || e.contains("model or image path"),
+        e.contains("`..`") || e.contains("model, image or motion path"),
         "{e}"
     );
     // A licence that is not an id.

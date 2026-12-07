@@ -112,6 +112,10 @@ pub enum MusicEvent {
         voice: u64,
         gain: f32,
     },
+    Lowpass {
+        voice: u64,
+        lowpass_hz: Option<f32>,
+    },
     Stop {
         voice: u64,
     },
@@ -143,6 +147,11 @@ pub trait Backend {
 
     /// The gain of a music voice from now (a crossfade moves it every frame).
     fn set_music_gain(&mut self, _voice: u64, _gain: f32) {}
+
+    /// The low-pass of a music voice from now, hertz (`None`: the file as it is): an
+    /// ambience layer's place moves it over a crossfade, every frame. Asked when it changes
+    /// and when the voice starts.
+    fn set_music_lowpass(&mut self, _voice: u64, _lowpass_hz: Option<f32>) {}
 
     /// Ends a music voice at once.
     fn stop_music(&mut self, _voice: u64) {}
@@ -283,6 +292,10 @@ impl Backend for NullBackend {
         self.music.push(MusicEvent::Gain { voice, gain });
     }
 
+    fn set_music_lowpass(&mut self, voice: u64, lowpass_hz: Option<f32>) {
+        self.music.push(MusicEvent::Lowpass { voice, lowpass_hz });
+    }
+
     fn stop_music(&mut self, voice: u64) {
         self.music.push(MusicEvent::Stop { voice });
     }
@@ -413,9 +426,17 @@ pub struct WebAudio {
 #[cfg(target_arch = "wasm32")]
 struct MusicNodes {
     gain: web_sys::GainNode,
+    /// The air of the voice: open (at the top of the band) until an ambience layer's place
+    /// asks for a cutoff.
+    filter: web_sys::BiquadFilterNode,
     /// The sources started, and when each ends on the context's clock.
     sources: Vec<(web_sys::AudioBufferSourceNode, f64)>,
 }
+
+/// Where the low-pass of a music voice stands when none is asked: near the top of the band,
+/// where it colours nothing (a biquad filter's frequency is at most the Nyquist rate).
+#[cfg(target_arch = "wasm32")]
+const MUSIC_OPEN_HZ: f32 = 18_000.0;
 
 #[cfg(target_arch = "wasm32")]
 impl WebAudio {
@@ -568,20 +589,33 @@ impl Backend for WebAudio {
     }
 
     fn play_music(&mut self, start: MusicStart<'_>) {
-        let Ok(gain) = self.context.create_gain() else {
+        let (Ok(gain), Ok(filter)) = (
+            self.context.create_gain(),
+            self.context.create_biquad_filter(),
+        ) else {
             return;
         };
         gain.gain().set_value(start.gain.clamp(0.0, 4.0));
+        // The air: a second-order low-pass, flat to its cutoff (Butterworth: Q of 0.707).
+        filter.set_type(web_sys::BiquadFilterType::Lowpass);
+        filter.q().set_value(std::f32::consts::FRAC_1_SQRT_2);
+        filter
+            .frequency()
+            .set_value(MUSIC_OPEN_HZ.min(self.context.sample_rate() * 0.45));
         let out = self
             .bus_node(start.bus, self.parent_of(start.bus).as_deref())
             .unwrap_or_else(|| self.master.clone());
-        if gain.connect_with_audio_node(&out).is_err() {
+        // The sources -> the air -> the gain -> the bus -> the master.
+        if filter.connect_with_audio_node(&gain).is_err()
+            || gain.connect_with_audio_node(&out).is_err()
+        {
             return;
         }
         self.music.borrow_mut().insert(
             start.voice,
             MusicNodes {
                 gain,
+                filter,
                 sources: Vec::new(),
             },
         );
@@ -612,7 +646,7 @@ impl Backend for WebAudio {
         let Some(nodes) = music.get_mut(&piece.voice) else {
             return;
         };
-        if source.connect_with_audio_node(&nodes.gain).is_err() {
+        if source.connect_with_audio_node(&nodes.filter).is_err() {
             return;
         }
         let now = self.context.current_time();
@@ -638,6 +672,22 @@ impl Backend for WebAudio {
         }
     }
 
+    fn set_music_lowpass(&mut self, voice: u64, lowpass_hz: Option<f32>) {
+        let top = MUSIC_OPEN_HZ.min(self.context.sample_rate() * 0.45);
+        let hz = lowpass_hz
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .unwrap_or(top)
+            .min(top);
+        if let Some(nodes) = self.music.borrow().get(&voice) {
+            // Smooth over twenty milliseconds: a crossfade moves it every frame.
+            let _ =
+                nodes
+                    .filter
+                    .frequency()
+                    .set_target_at_time(hz, self.context.current_time(), 0.02);
+        }
+    }
+
     // web-sys marks `stop` deprecated without giving another binding for it.
     #[allow(deprecated)]
     fn stop_music(&mut self, voice: u64) {
@@ -647,6 +697,7 @@ impl Backend for WebAudio {
                 let _ = source.disconnect();
             }
             let _ = nodes.gain.disconnect();
+            let _ = nodes.filter.disconnect();
         }
     }
 }
@@ -805,6 +856,13 @@ impl Backend for Cpal {
     fn set_music_gain(&mut self, voice: u64, gain: f32) {
         if let Ok(mut mixer) = self.mixer.lock() {
             mixer.set_gain(voice, gain);
+        }
+    }
+
+    fn set_music_lowpass(&mut self, voice: u64, lowpass_hz: Option<f32>) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            let rate_hz = mixer.rate_hz();
+            mixer.set_lowpass(voice, lowpass_hz, rate_hz);
         }
     }
 

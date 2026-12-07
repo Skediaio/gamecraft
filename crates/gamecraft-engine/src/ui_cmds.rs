@@ -34,7 +34,7 @@ use gamecraft_sim::{DT, Event, EventKind};
 use gamecraft_world::inventory::NESTING_MAX;
 use gamecraft_world::{Entity, EntityId, MassNotes, World};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The commands of this module.
@@ -74,6 +74,9 @@ struct Open {
     started: BTreeMap<EntityId, u64>,
     /// How far each pane's list is scrolled down, in rows.
     scroll: Scroll,
+    /// The containers whose fold was toggled from how their item starts ([`ItemView::folded`];
+    /// `item.starts_folded`, else folded): by id, until the screen closes or the item is gone.
+    toggled: BTreeSet<EntityId>,
 }
 
 /// The window's screens: the layout of the inventory screen and the one open. Outside the
@@ -124,6 +127,7 @@ impl Session {
             refusal: None,
             started: BTreeMap::new(),
             scroll: Scroll::default(),
+            toggled: BTreeSet::new(),
         });
         self.ui.closed = None;
         self.ui.menu = None;
@@ -148,7 +152,15 @@ impl Session {
     /// What the open inventory screen shows now; `None` when it is closed.
     pub fn ui_view(&self) -> Option<ScreenView> {
         let open = self.ui.open.as_ref()?;
-        let mut view = screen_view(self, open.who, open.other, &open.started, open.scroll).ok()?;
+        let mut view = screen_view(
+            self,
+            open.who,
+            open.other,
+            &open.started,
+            &open.toggled,
+            open.scroll,
+        )
+        .ok()?;
         view.refusal = open.refusal.clone();
         Some(view)
     }
@@ -168,12 +180,14 @@ impl Session {
             .as_ref()
             .filter(|o| o.who == who && o.other == other);
         let empty = BTreeMap::new();
+        let none = BTreeSet::new();
         let scroll = open.map_or_else(Scroll::default, |o| o.scroll);
         let mut view = screen_view(
             self,
             who,
             other,
             open.map_or(&empty, |o| &o.started),
+            open.map_or(&none, |o| &o.toggled),
             scroll,
         )?;
         view.refusal = open.and_then(|o| o.refusal.clone());
@@ -210,7 +224,8 @@ impl Session {
     /// for it (`inventory.move`, `inventory.pickup`, `inventory.drop` with `who` = the player),
     /// each recorded in the journal as if sent. Answers each command with its params and its
     /// result or error; a refusal is kept and shown until an operation goes through. A scroll
-    /// moves the list of a pane and sends nothing. An error for a closed screen or an item the
+    /// moves the list of a pane and a fold unfolds a container or folds it again: both are the
+    /// window's state and send nothing. An error for a closed screen or an item the
     /// screen does not show.
     pub fn ui_apply(&mut self, op: &ScreenOp) -> Result<Vec<Value>, String> {
         let Some(open) = self.ui.open.clone() else {
@@ -220,7 +235,18 @@ impl Session {
             self.ui_scroll(*pane, *by);
             return Ok(Vec::new());
         }
-        let view = screen_view(self, open.who, open.other, &open.started, open.scroll)?;
+        if let ScreenOp::Fold { item } = op {
+            self.ui_fold(*item)?;
+            return Ok(Vec::new());
+        }
+        let view = screen_view(
+            self,
+            open.who,
+            open.other,
+            &open.started,
+            &open.toggled,
+            open.scroll,
+        )?;
         let sends = plan(self.current_world(), &view, &open, op)?;
         let mut out = Vec::new();
         for (command, params) in sends {
@@ -265,6 +291,48 @@ impl Session {
         }
     }
 
+    /// Folds or unfolds the container item `item` of the open screen: whether its slots show
+    /// under its row is toggled from how it starts (`item.starts_folded`, else folded). The
+    /// window's state, per item id: nothing goes to the world, the hash or the journal. An
+    /// error naming `item` for one the screen does not show, or that has nothing to fold.
+    fn ui_fold(&mut self, item: u64) -> Result<(), String> {
+        let Some(open) = self.ui.open.clone() else {
+            return Err("no screen is open; open the inventory screen with ui.open".into());
+        };
+        let view = screen_view(
+            self,
+            open.who,
+            open.other,
+            &open.started,
+            &open.toggled,
+            open.scroll,
+        )?;
+        let (_, shown) = view.shown_item(item).ok_or_else(|| {
+            format!("`item`: item {item} is not on the screen; ui.state lists what it shows")
+        })?;
+        if shown.folded.is_none() {
+            return Err(format!(
+                "`item`: item {item} ({}) is not a container shown inside a container; there is \
+                 nothing to fold (ui.state marks what folds with `folded`)",
+                shown.name
+            ));
+        }
+        let id = EntityId(item);
+        if let Some(open) = self.ui.open.as_mut() {
+            // A set that toggles: in it, or out of it.
+            if !open.toggled.insert(id) {
+                open.toggled.remove(&id);
+            }
+        }
+        Ok(())
+    }
+
+    /// The containers the open screen shows folded, by id, in the order shown: what `ui.act`
+    /// answers beside a fold.
+    pub fn ui_folded(&self) -> Vec<u64> {
+        self.ui_view().map_or_else(Vec::new, |v| v.folded_ids())
+    }
+
     /// A refusal as the screen shows it: the reason when the error names one, the layout's
     /// words for it, else the engine's sentence.
     fn refusal_of(&self, e: &CommandError, item: Option<u64>) -> RefusalView {
@@ -299,11 +367,26 @@ impl Session {
             .iter()
             .map(|t| t.item)
             .collect();
+        // A container that is gone or no longer one is forgotten; its fold is nobody's.
+        let toggled: Vec<EntityId> = self
+            .ui
+            .open
+            .as_ref()
+            .map_or_else(Vec::new, |o| o.toggled.iter().copied().collect());
+        let kept: BTreeSet<EntityId> = toggled
+            .into_iter()
+            .filter(|id| {
+                self.current_world()
+                    .entity(*id)
+                    .is_some_and(|e| e.container().is_some())
+            })
+            .collect();
         if let Some(open) = self.ui.open.as_mut() {
             open.started.retain(|item, _| items.contains(item));
             for item in items {
                 open.started.entry(item).or_insert(now);
             }
+            open.toggled = kept;
         }
     }
 }
@@ -450,6 +533,8 @@ struct Show<'a> {
     profile: Option<Arc<gamecraft_project::hud::Profile>>,
     texts: &'a dyn Translate,
     notes: MassNotes,
+    /// The containers whose fold was toggled from how their item starts.
+    toggled: &'a BTreeSet<EntityId>,
 }
 
 impl Show<'_> {
@@ -485,19 +570,56 @@ impl Show<'_> {
     }
 
     /// The slots of `holder` and, after each, the slots of the container items in it, in tree
-    /// order. Hidden slots (a weapon's well) are left out; items under way are not listed.
+    /// order. Hidden slots (a weapon's well) are left out; items under way are not listed. A
+    /// container item inside a container is **folded** unless a press unfolded it (or its item
+    /// says it starts unfolded): its row says so with a count of what it holds, and its slots are
+    /// not listed until it is ([`Session::ui_fold`]).
     fn slots(&mut self, holder: &Entity, depth: u32, of: Option<String>, out: &mut Vec<SlotView>) {
         let Some(container) = holder.container() else {
             return;
         };
         for slot in container.slots.iter().filter(|s| !s.hidden) {
             let held = container.held.as_deref() == Some(slot.name.as_str());
-            let items: Vec<ItemView> = slot
+            let mut items: Vec<ItemView> = slot
                 .items
                 .iter()
                 .filter(|id| !self.world.is_moving(**id))
                 .filter_map(|id| self.item(*id, held))
                 .collect();
+            // What folds: a container item with a slot to show, not at the nesting limit.
+            let room = (depth as usize) + 1 < NESTING_MAX;
+            let mut unfolds: Vec<EntityId> = Vec::new();
+            for shown in &mut items {
+                let Some(inner) = self.world.entity(EntityId(shown.id)) else {
+                    continue;
+                };
+                let Some(own) = inner.container() else {
+                    continue;
+                };
+                let slots: Vec<&gamecraft_world::Slot> =
+                    own.slots.iter().filter(|s| !s.hidden).collect();
+                if slots.is_empty() || !room {
+                    continue;
+                }
+                let holds: usize = slots
+                    .iter()
+                    .map(|s| {
+                        s.items
+                            .iter()
+                            .filter(|id| !self.world.is_moving(**id))
+                            .count()
+                    })
+                    .sum();
+                let folded = inner
+                    .item()
+                    .is_none_or(gamecraft_world::inventory::Item::folds_at_start)
+                    != self.toggled.contains(&EntityId(shown.id));
+                shown.folded = Some(folded);
+                shown.holds = Some(u32::try_from(holds).unwrap_or(u32::MAX));
+                if !folded {
+                    unfolds.push(EntityId(shown.id));
+                }
+            }
             out.push(SlotView {
                 container: holder.id.0,
                 slot: slot.name.clone(),
@@ -508,14 +630,8 @@ impl Show<'_> {
                 items,
                 max_count: slot.max_count,
             });
-            if (depth as usize) + 1 >= NESTING_MAX {
-                continue;
-            }
-            for id in &slot.items {
-                if self.world.is_moving(*id) {
-                    continue;
-                }
-                if let Some(inner) = self.world.entity(*id)
+            for id in unfolds {
+                if let Some(inner) = self.world.entity(id)
                     && inner.container().is_some()
                 {
                     self.slots(inner, depth + 1, Some(name_of(inner)), out);
@@ -544,6 +660,7 @@ fn screen_view(
     who: EntityId,
     other: Option<EntityId>,
     started: &BTreeMap<EntityId, u64>,
+    toggled: &BTreeSet<EntityId>,
     scroll: Scroll,
 ) -> Result<ScreenView, String> {
     let world = session.current_world();
@@ -557,6 +674,7 @@ fn screen_view(
         profile,
         texts: &texts,
         notes: MassNotes::default(),
+        toggled,
     };
     let own = show.container_pane(player);
     let other = match other.and_then(|id| world.entity(id)) {
@@ -766,7 +884,7 @@ fn plan(
             Ok(out)
         }
         // Handled before anything is planned (`Session::ui_apply`): nothing is sent.
-        ScreenOp::Scroll { .. } => Ok(Vec::new()),
+        ScreenOp::Scroll { .. } | ScreenOp::Fold { .. } => Ok(Vec::new()),
         ScreenOp::Drop { item } => {
             shown(*item)?;
             if world.inside(EntityId(*item)).is_none() {
@@ -823,6 +941,7 @@ fn screen_json(session: &Session, actions: Option<&[ActionRow]>) -> Value {
                         "scroll".into(),
                         json!({"own": view.scroll.own, "other": view.scroll.other}),
                     );
+                    out.insert("folded".into(), json!(view.folded_ids()));
                     out.insert("time_s".into(), json!(view.time_s));
                 }
                 None => {
@@ -981,9 +1100,13 @@ fn state_spec() -> CommandSpec {
          container, name, depth, the item it belongs to, whether worn, its weapon key and the \
          items in it; the ground pane's items), each item with its id, name, icon, count, mass \
          and a magazine's weight by feel in the words of the HUD profile in use (its rounds \
-         only where the profile sets `inventory_rounds`), the player's moves under way with \
-         their progress, the last refusal with the pack's words for its reason, and how far \
-         each pane's list is scrolled down (`scroll`, in rows). What the \
+         only where the profile sets `inventory_rounds`), whether a container shown inside a \
+         container is folded (`folded`: its slots are not listed until a press unfolds it; null \
+         for an item with nothing to fold) and how many items it then holds (`holds`), the \
+         player's moves under way with \
+         their progress, the last refusal with the pack's words for its reason, how far \
+         each pane's list is scrolled down (`scroll`, in rows) and the containers shown folded \
+         (`folded`, by id). What the \
          renderer draws is exactly this. In every state: the language in use and how it was \
          chosen (`lang`, `source`), the player's settings (`settings`: lang, ui_scale, palette, \
          reduce_motion; docs/design/locale.md), the engine's own words for the screens in that \
@@ -1002,9 +1125,9 @@ fn state_spec() -> CommandSpec {
          out), panes: {own, other: \
          {kind (container | ground), entity, title, slots: [{container, slot, depth, of, worn, \
          weapon_key, items: [{id, name, prefab, icon, count, mass_kg, feel, rounds, capacity, \
-         held}], max_count}], ground: [items], mass_kg}}, moving: [{item, by, kind, \
+         held, folded, holds}], max_count}], ground: [items], mass_kg}}, moving: [{item, by, kind, \
          to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
-         null, scroll: {own, other}, time_s}, or closed {open: false, screen: null, menu: null, \
+         null, scroll: {own, other}, folded: [id], time_s}, or closed {open: false, screen: null, menu: null, \
          layout, closed}; always {lang, source, settings: {lang, ui_scale, palette, reduce_motion}, \
          texts: {key: text}, refusals: {reason: text}}",
         json!({}),
@@ -1032,11 +1155,15 @@ fn act_spec() -> CommandSpec {
          screen: `move` (an item dragged onto a slot), `to_pane` (onto a pane: the first slot \
          that takes it, the own container's `pickup_order` first, or the ground for a ground \
          pane), `activate` (a double click: to the other pane), `take` (into the own pane), \
-         `take_all` (everything of the other pane, one move each), `drop` (onto the ground) and \
-         `scroll` (the list of `pane` moves `by` rows down, negative up; nothing is sent); each \
+         `take_all` (everything of the other pane, one move each), `drop` (onto the ground), \
+         `scroll` (the list of `pane` moves `by` rows down, negative up) and `fold` (the \
+         container `item` shows its slots under its row, or folds them into it again: a \
+         container shown inside a container starts folded, one row with a count of what it \
+         holds, unless its item sets `starts_folded: false`); scroll and fold are the window's \
+         state and send nothing; each other operation \
          becomes the inventory.move, inventory.pickup or inventory.drop with `who` = the \
-         screen's character that an agent would send, recorded in the journal as sent; the \
-         screen has no other door. A refusal is kept as the screen's (ui.state's `refusal`). \
+         screen's character that an agent would send, recorded in the journal as sent; \
+         the screen has no other door. A refusal is kept as the screen's (ui.state's `refusal`). \
          On the pause menu (a host's): `resume` closes it; `hud` with `profile` is hud.set; \
          `language` with `lang` (a language tag such as `nl-BE`, or null for the system's), \
          `text_size` with `ui_scale`, `palette` with `palette` and `reduce_motion` with `on` \
@@ -1055,7 +1182,7 @@ fn act_spec() -> CommandSpec {
                 "op",
                 T::String,
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
-                 drop or scroll; on a menu resume, hud, language, text_size, palette, \
+                 drop, scroll or fold; on a menu resume, hud, language, text_size, palette, \
                  reduce_motion, rebind, cancel_rebind, scroll, volume, quit, restart, open, \
                  command or back.",
             )
@@ -1068,6 +1195,7 @@ fn act_spec() -> CommandSpec {
                 "take_all",
                 "drop",
                 "scroll",
+                "fold",
                 "resume",
                 "hud",
                 "language",
@@ -1087,7 +1215,8 @@ fn act_spec() -> CommandSpec {
             param(
                 "item",
                 T::Entity,
-                "The item: its id as ui.state lists it, or its name.",
+                "The item: its id as ui.state lists it, or its name. For fold: a container \
+                 shown inside a container (ui.state marks it with `folded`).",
             ),
             param(
                 "to",
@@ -1175,7 +1304,7 @@ fn act_spec() -> CommandSpec {
             ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
-         | null, scroll: {own, other}}; on a menu {sent, rebinding, refusal, scroll}",
+         | null, scroll: {own, other}, folded: [id]}; on a menu {sent, rebinding, refusal, scroll}",
         json!({"op": "take_all"}),
     )
     .play()
@@ -1211,11 +1340,12 @@ fn act(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let op = ScreenOp::from_params(&map).map_err(bad)?;
     let sent = session.ui_apply(&op).map_err(failed)?;
     let refusal = session.ui.open.as_ref().and_then(|o| o.refusal.clone());
+    let folded = session.ui_folded();
     let scroll = session
         .ui
         .open
         .as_ref()
         .map_or_else(Scroll::default, |o| o.scroll);
-    Ok(json!({"sent": sent, "refusal": refusal,
+    Ok(json!({"sent": sent, "refusal": refusal, "folded": folded,
               "scroll": {"own": scroll.own, "other": scroll.other}}))
 }

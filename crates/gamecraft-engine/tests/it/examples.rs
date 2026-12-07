@@ -129,6 +129,27 @@ fn session_with_joint(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a task: the example world has none (giving it one would
+/// change its hash), so they run on the example world with a `task` on the crate added to the
+/// document before the session starts, which is no undo step (`task.add` replaces it,
+/// `task.set` changes it, `task.remove` and `task.inspect` read it).
+const NEEDS_TASK: &str = "task.";
+
+fn session_with_task(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.set_component(gamecraft_world::Component::Task(gamecraft_world::Task {
+        kind: "haul".into(),
+        duration_s: 4.0,
+        ..gamecraft_world::Task::of("haul")
+    }));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a vehicle: as the body commands', and with four wheels under
 /// the crate (`vehicle.add` replaces the vehicle, `vehicle.set` changes it, `vehicle.inspect`
 /// reads it).
@@ -235,6 +256,7 @@ fn session_with_plate(playing: bool) -> Session {
     world.materials.insert(
         "ceramic".into(),
         Material {
+            effect: None,
             resistance_mpa: 5000.0,
             hard: true,
             ricochet_deg: 0.0,
@@ -459,6 +481,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_hands(name != "body.pick_up")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_TASK) {
+        session_with_task(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
     } else if name.starts_with(NEEDS_VEHICLE) {
@@ -539,6 +563,8 @@ fn queries_change_nothing() {
             [common::with_inventory(false), common::with_inventory(true)]
         } else if spec.name.starts_with(NEEDS_TEAM) {
             [session_with_team(false), session_with_team(true)]
+        } else if spec.name.starts_with(NEEDS_TASK) {
+            [session_with_task(false), session_with_task(true)]
         } else {
             [example(), playing()]
         };

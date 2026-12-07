@@ -130,9 +130,10 @@ true}` makes it the document, as one undo step.
   grounded}]}`. `sim.state` answers the same, with the stored inputs,
   at any time (and `{playing: false}` when nothing runs).
 - **What a tick did.** `sim.state` also answers `work`: `{solid_tests, character_tests,
-  physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints,
+  task_looks, physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints,
   wheel_casts}}`, the counts of the last tick: the pushes the characters' steps needed against
-  solids and against other characters' capsules, the rigid bodies the physics stepped and
+  solids and against other characters' capsules, the tasks the workers looked at to find
+  work (`design/tasks.md`, *Choosing at scale*), the rigid bodies the physics stepped and
   those it left asleep, the pairs of colliders it kept and those of them that touch, the
   joints, and the wheels it cast down (four for a car). The same ticks give the same counts
   on every machine. They say what a world costs: a tick is as long as what is awake, a
@@ -608,10 +609,35 @@ and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.e
 static folder whose page opens the world file in the browser. The game's name and version are
 its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
 `assets/`), and `fonts` in it the game's fonts, which the export copies with their records and
-a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The marker
+a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The sounds of every
+pack are copied with their records, and a web export's `pack.json` beside the world file
+names them layered for the page (the marker's `sounds`). The marker
 `game.gamecraft.json` beside the program, or beside the page (which names it in
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
+
+## Captured motion
+
+A character's clips may come from a motion capture. The engine puts a capture on a skeleton by
+the joints' names and keeps a **recipe** (the source file and the numbers given), never a
+baked clip, so the clip is rebuilt whenever the model is read (`design/mocap.md`). With a
+project open:
+
+- Bring the capture into the pack under a licence record, as an image:
+  `asset.import {file: "walk.bvh", to: "motions/walk.bvh", license, author, source_url}`. A
+  `.bvh` motion or a `.clip.json` clip file is taken as an image is, and refused unless it
+  reads.
+- `anim.import {path: "game/assets/motions/walk.bvh", model: "game/assets/models/mannequin.glb",
+  name: "walk", to: true}` reads the motion, puts it on the model's skeleton and writes the
+  clip list beside the model (`models/mannequin.glb.clips.json`, its source named relative to
+  the model). From then on the clip is played in place of the model's own clip of that name,
+  in `view.render` and in the window; the world does not change. The answer is the report of
+  the retargeting: each joint of the file and the joint it became, what was left out, the
+  scale, the speed and the foot contacts.
+- A capture that walks in place takes `speed_mps`; a BVH file in centimetres takes `unit_m: 0.01`
+  (the default); `anim.check {path, model}` says in sentences whether a clip is well formed,
+  on the ground and still where a foot is planted; `anim.get` returns it as it was built and
+  `anim.list` says what a file holds.
 
 ## Projectiles and behaviour
 
@@ -660,7 +686,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `sim.listen {at}` puts an ear of your own at a point (its events have no `who`), and
   `sound.audible {at, at_tick?}` lists what reaches a point and when (a window of 60 ticks
   either side of `at_tick`, by arrival); `audio.ambience.state {at}` says which ambience layers
-  of the pack sound for a listener, by the weather and the audio zone it stands in. What
+  of the project's packs sound for a listener, by the weather and the audio zone it stands
+  in, and how loud and how dull each is there (`volume_db`, `lowpass_hz`: a layer's
+  `by_environment` may give them per environment). A pack's sound files come from its own
+  `assets/` or from a pack it depends on, like its models. What
   the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
   the `audio_zone` the listener or the sound is in, and by whether the listener is the
@@ -707,6 +736,13 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
+- **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how
+  long one work takes, whether it repeats, how many may do it at once), `worker.set` gives a
+  character the kinds of work it takes, and the simulation brings each worker to the nearest open
+  task and keeps it there for the duration; what a kind of work *does* is yours: triggers and
+  scripts on `task_started` and `task_done` (`$who` the worker, `$target` the task's entity).
+  `task.set` changes a task (open again), `task.remove` ends it, `task.inspect` says who holds
+  what and whether a task is used up or stalled.
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by
@@ -833,8 +869,8 @@ What happens:
 - Line 5 reads the state before the first tick: every count of `work` is 0.
 - Line 6 steps one tick. Line 7's `work.physics` says the physics stepped 362 bodies, all
   awake (`awake_bodies: 362`, `sleeping_bodies: 0`), each already in contact with the ground
-  (`contact_pairs: 362`, `touching_pairs: 362`); `solid_tests` and `character_tests` are 0, as
-  nobody walks.
+  (`contact_pairs: 362`, `touching_pairs: 362`); `solid_tests`, `character_tests` and
+  `task_looks` are 0, as nobody walks or looks for work.
 - Line 8 steps two seconds (120 ticks). Line 9's `work.physics` says `awake_bodies: 0,
   sleeping_bodies: 362`: the crates lie still and sleep, each still in contact with the
   ground, and a tick of this world now costs almost nothing. A `body.impulse` on one of them

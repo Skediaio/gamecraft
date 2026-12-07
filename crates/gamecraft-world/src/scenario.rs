@@ -342,6 +342,26 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityRef>,
     },
+    /// A worker began the work of the task on the entity `target` (`gamecraft_sim::tasks`):
+    /// it stands within its reach and faces it.
+    TaskStarted {
+        /// Only the task on this entity (any task when left out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+        /// Only this worker, or workers with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
+    /// A worker finished one work of the task on the entity `target` (`gamecraft_sim::tasks`).
+    /// What the work does is the pack's: a trigger or a script on this event.
+    TaskDone {
+        /// Only the task on this entity (any task when left out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+        /// Only this worker, or workers with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
     /// Simulated time since the start reached `at_s`.
     Time {
         /// Seconds of simulated time, 0 to 1e9.
@@ -633,6 +653,8 @@ impl When {
             When::DoorClosed { .. } => "door_closed",
             When::DoorLockedRefused { .. } => "door_locked_refused",
             When::DoorUnlocked { .. } => "door_unlocked",
+            When::TaskStarted { .. } => "task_started",
+            When::TaskDone { .. } => "task_done",
             When::Time { .. } => "time",
             When::Timer { .. } => "timer",
             When::Var { .. } => "var",
@@ -676,6 +698,8 @@ impl When {
                 | When::DoorClosed { .. }
                 | When::DoorLockedRefused { .. }
                 | When::DoorUnlocked { .. }
+                | When::TaskStarted { .. }
+                | When::TaskDone { .. }
                 | When::Hit { .. }
                 | When::Down { .. }
                 | When::Heard { .. }
@@ -724,6 +748,8 @@ impl When {
             | When::DoorClosed { target, who }
             | When::DoorLockedRefused { target, who }
             | When::DoorUnlocked { target, who }
+            | When::TaskStarted { target, who }
+            | When::TaskDone { target, who }
             | When::Hit { who, target }
             | When::Down { who, target }
             | When::Heard { who, target }

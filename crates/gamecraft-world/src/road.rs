@@ -49,6 +49,14 @@
 //! most the half width times the sine of the turn. [`Road::drape_textured`] gives the same in
 //! tiles of the image ([`Road::uv_scale`]).
 //!
+//! **Markings** ([`Road::markings`], `marking`). A road carries lines of paint, each a kind of
+//! marking by id. They are derived like the surface: strips along the centre line at their
+//! lateral place, dashed, worn and cut where roads lie on top of this one, clipped to the
+//! road's footprint and draped on the same terrain triangles [`crate::limits::MARKING_LIFT_M`]
+//! above the road's surface ([`Road::drape_markings`]). Over a rutted road the paint is cut
+//! out of the road's own triangles, so that it follows the ruts as the surface does
+//! ([`paint_over_ruts`]). A road without them keeps its file text and its meshes.
+//!
 //! **Rays** ([`raycast_roads`]) meet the surface exactly as drawn: the ground lifted by a
 //! road's offset is cast against, and the hit counts when it lies in the road's footprint.
 //!
@@ -56,6 +64,7 @@
 //! platform. Nothing here is stored in the document.
 
 use crate::error::Ctx;
+use crate::limits::{MARKING_LIFT_M, MARKING_PIECE_MIN_M, MARKING_PIECES_MAX, MARKING_ZONE_STEP_M};
 use crate::limits::{
     MAX_COORDINATE_M, ROAD_CUT_MAX_M, ROAD_DRAPE_WORK_MAX, ROAD_LIFT_MAX_M, ROAD_LIFT_MIN_M,
     ROAD_POINT_GAP_MIN_M, ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_RUT_DEPTH_MAX_M,
@@ -64,11 +73,13 @@ use crate::limits::{
     ROAD_TILE_MIN_M, ROAD_WEAR_SCALE_MAX_M, ROAD_WEAR_SCALE_MIN_M, ROAD_WEAR_STRENGTH_MAX,
     ROAD_WIDTH_MAX_M, ROAD_WIDTH_MIN_M,
 };
+use crate::marking::{MarkingPaint, RoadMarking, validate_markings};
 use crate::{
     Entity, EntityId, HeightField, MAX_ASSET_PATH_CHARS, World, WorldError, is_image_path,
 };
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The cosine of the largest angle one straight edge of a round join or end spans (22.5
 /// degrees: 16 edges for a full turn).
@@ -363,6 +374,7 @@ fn across_dir(map: &Map, segments: &[Segment], p: [f64; 2]) -> [f64; 2] {
         Map::Segment(k) => segments.get(k).map_or([0.0, 0.0], |s| perp(s.u)),
         Map::Join { at, sign, .. } => unit(sub(p, at)).map_or([0.0; 2], |d| scale(d, sign)),
         Map::Lateral { u, .. } => perp(u),
+        Map::Marking { .. } => [0.0, 0.0],
     }
 }
 
@@ -443,6 +455,11 @@ pub struct Road {
     /// Ruts along the wheel tracks; left out, none. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruts: Option<RoadRuts>,
+    /// Lines of paint on the road, each a marking kind by id with the road's own place and
+    /// stretch; derived ([`Self::drape_markings`]), outside the state hash. Empty (the
+    /// default): none, and nothing is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markings: Vec<RoadMarking>,
 }
 
 impl Road {
@@ -460,6 +477,7 @@ impl Road {
             wear: None,
             flatten: None,
             ruts: None,
+            markings: Vec::new(),
         }
     }
 
@@ -548,6 +566,28 @@ impl Road {
         }
         self.validate_material(ctx)?;
         self.validate_flatten(ctx)?;
+        validate_markings(&self.markings, ctx, "road.markings")?;
+        // A station beyond the road's end is a mistake, not a line to clip: name the length.
+        let total: f64 = self
+            .points
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => length(sub(*b, *a)),
+                _ => 0.0,
+            })
+            .sum();
+        for (index, m) in self.markings.iter().enumerate() {
+            for (name, value) in [("from_m", m.from_m), ("to_m", m.to_m)] {
+                let Some(v) = value else { continue };
+                if v > total + 1e-6 {
+                    return Err(ctx.invalid(
+                        format!("road.markings[{index}].{name}"),
+                        v,
+                        format!("it must be at most {total} metres, the road's length"),
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -767,6 +807,62 @@ impl Road {
             .sum()
     }
 
+    /// How far world `x`, `z` lies from the road on `e`, metres: 0 on it. The distance to the
+    /// centre line less the half width at the foot of the perpendicular (0 within a segment's
+    /// reach, round about each end as if every road ended round), at its least over the
+    /// segments: the footprint's, about. Not finite for a road with no finite points.
+    pub fn clearance(&self, e: &Entity, x: f64, z: f64) -> f64 {
+        let nodes = self.nodes(e);
+        let mut best = f64::INFINITY;
+        for pair in nodes.windows(2) {
+            let &[a, b] = pair else { continue };
+            let d = sub(b.at, a.at);
+            let len2 = dot(d, d);
+            let t = if len2 > 0.0 {
+                (dot(sub([x, z], a.at), d) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let foot = add(a.at, scale(d, t));
+            let half = a.half + t * (b.half - a.half);
+            best = best.min(length(sub([x, z], foot)) - half);
+        }
+        if best.is_finite() {
+            best.max(0.0)
+        } else {
+            best
+        }
+    }
+
+    /// How far the surfaces of this road (on `e`) and `other` (on `other_e`) are apart,
+    /// metres: 0 where they meet. The least, over their segment pairs, of the distance between
+    /// the two centre-line segments less both half widths at the nearest points: about, and 0
+    /// for roads that overlap.
+    pub fn distance_to(&self, e: &Entity, other: &Road, other_e: &Entity) -> f64 {
+        let (mine, theirs) = (self.nodes(e), other.nodes(other_e));
+        let mut best = f64::INFINITY;
+        for pair in mine.windows(2) {
+            let &[a, b] = pair else { continue };
+            for pair in theirs.windows(2) {
+                let &[c, d] = pair else { continue };
+                let (ta, tb) = closest_params(a.at, b.at, c.at, d.at);
+                let wa = a.half + ta * (b.half - a.half);
+                let wc = c.half + tb * (d.half - c.half);
+                let gap = length(sub(
+                    add(a.at, scale(sub(b.at, a.at), ta)),
+                    add(c.at, scale(sub(d.at, c.at), tb)),
+                )) - wa
+                    - wc;
+                best = best.min(gap);
+            }
+        }
+        if best.is_finite() {
+            best.max(0.0)
+        } else {
+            best
+        }
+    }
+
     /// The smallest world `[x, z]` box around the road on `e`: `(min, max)`. `None` for a
     /// road without points or with a number that is not finite.
     pub fn bounds(&self, e: &Entity) -> Option<([f64; 2], [f64; 2])> {
@@ -927,7 +1023,8 @@ impl Road {
 
     /// Builds the surface of the road on `e` over the terrain `field` and hands each polygon
     /// to `emit`, in a fixed order: convex, counter-clockwise seen from above, every vertex at
-    /// the ground plus [`Road::surface_offset_m`], with the terrain's interpolated normal and
+    /// the ground plus [`Road::surface_offset_m`], sunk in its `ruts` where it lies on a wall
+    /// of one ([`DrapedPolygon::rut`]), with the terrain's interpolated normal and
     /// its texture coordinates: `u` the distance along the centre line in metres, `v` from 0
     /// to 1 across. Parts of the road beyond the terrain are left out. An error, before
     /// anything is emitted, when the road would take more than [`ROAD_DRAPE_WORK_MAX`] clips.
@@ -960,239 +1057,327 @@ impl Road {
         uv: Option<RoadUv>,
         emit: &mut dyn FnMut(&DrapedPolygon<'_>),
     ) -> Result<DrapeStats, WorldError> {
-        let cell = field.cell_m();
-        let too_big = |what: String| WorldError::Invalid {
-            entity: Some(e.id),
-            field: "road".into(),
-            value: what,
-            expected: format!(
-                "a road may cover at most {} terrain triangles; split it into shorter roads",
-                ROAD_DRAPE_WORK_MAX
-            ),
-        };
-        if !(cell.is_finite() && cell > 0.0) || field.cols() < 2 || field.rows() < 2 {
+        if !drapable(field) {
+            return Ok(DrapeStats::default());
+        }
+        let Layout { segments, pieces } = self.layout(e);
+        let expected = road_too_big_expected();
+        let sliced = slice_pieces(pieces, field.cell_m(), e.id, "road", &expected)?;
+        // A rutted road is cut across into bands at its tracks' edges and centres, so its
+        // surface can sink between them; any other is the pieces it always was.
+        let bands = rut_bands(sliced, self.ruts.as_ref());
+        drape_pieces(
+            field,
+            &segments,
+            bands,
+            self.ruts.as_ref(),
+            self.surface_offset_m(),
+            uv,
+            e.id,
+            "road",
+            &expected,
+            &mut |_, p| emit(p),
+        )
+    }
+
+    /// The paint of the road's markings on `e` over the terrain `field`: the pieces of every
+    /// marking of `paints` (each with its kind found), in the order of the list, handed to
+    /// `emit` with the marking's index, as [`Self::drape`] hands polygons: convex, on the
+    /// terrain's triangles, [`MARKING_LIFT_M`] above the road's own surface, with texture
+    /// coordinates for an image (0 to 1 across the line, 0 to 1 along a piece, or along
+    /// `length_m` of an unbroken line). Every piece is clipped to the road's footprint, so the
+    /// paint never leaves its road; a marking stops [`MarkingPaint`] `stop_m` before a road of
+    /// `on_top` (those with a higher tier that overlap it), as `docs/decisions.md` says. An
+    /// error, before anything is emitted, when the markings would take more than
+    /// [`ROAD_DRAPE_WORK_MAX`] clips or [`MARKING_PIECES_MAX`] pieces. Where two of the road's
+    /// pieces overlap (at a bend, as with its own surface) the paint there is handed twice.
+    /// Over a rutted road the paint is not draped on the terrain's triangles but cut out of the
+    /// triangles of the road's own surface, so that it follows the ruts, a lift above them
+    /// everywhere ([`paint_over_ruts`]).
+    pub fn drape_markings(
+        &self,
+        e: &Entity,
+        field: &HeightField,
+        paints: &[MarkingPaint],
+        on_top: &[(&Entity, &Road)],
+        emit: &mut dyn FnMut(usize, &DrapedPolygon<'_>),
+    ) -> Result<DrapeStats, WorldError> {
+        if paints.is_empty() || !drapable(field) {
             return Ok(DrapeStats::default());
         }
         let Layout {
             segments,
-            pieces: source,
+            pieces: road,
         } = self.layout(e);
-        let tile = uv.map(|t| {
-            let along = if t.along_m.is_finite() && t.along_m > 0.0 {
-                t.along_m
-            } else {
-                ROAD_TILE_ALONG_M
-            };
-            let across = t
-                .across_m
-                .filter(|a| a.is_finite() && *a > 0.0)
-                .unwrap_or(0.0);
-            [along, across]
-        });
-        // The pieces, segments cut into slices about a cell long, so a slice's box holds few
-        // cells. Slice corners are computed once per segment, so neighbours share them exactly.
-        let mut pieces: Vec<(Vec<[f64; 2]>, Map)> = Vec::new();
-        let mut slices_total: f64 = 0.0;
-        for piece in source {
-            let (quad, map) = match piece {
-                Piece::Segment(quad, map) => (quad, map),
-                Piece::Round(ring, map) => {
-                    pieces.push((ring, map));
+        let road: Vec<Vec<[f64; 2]>> = road
+            .into_iter()
+            .map(|p| match p {
+                Piece::Segment(quad, _) => quad.to_vec(),
+                Piece::Round(ring, _) => ring,
+            })
+            .collect();
+        let road_boxes: Vec<Option<Box2>> = road.iter().map(|r| box_of(r)).collect();
+        let expected = markings_too_big_expected();
+        let too_big = |what: String| WorldError::Invalid {
+            entity: Some(e.id),
+            field: "road.markings".into(),
+            value: what,
+            expected: expected.clone(),
+        };
+        let mut pieces: Vec<Piece> = Vec::new();
+        for (index, paint) in paints.iter().enumerate() {
+            let spans = marking_spans(&segments, paint, on_top);
+            marking_pieces(&segments, paint, index, &spans, &mut |piece| {
+                pieces.push(piece)
+            });
+            if pieces.len() > MARKING_PIECES_MAX {
+                return Err(too_big(format!("{} pieces or more", pieces.len())));
+            }
+        }
+        // Cell-long slices, as the road's segments are; then each to the road's footprint.
+        let sliced = slice_pieces(pieces, field.cell_m(), e.id, "road.markings", &expected)?;
+        let mut clipped: Vec<GroundPiece> = Vec::new();
+        for GroundPiece { ring, map, .. } in sliced {
+            if map.paint().is_none() {
+                continue;
+            }
+            let Some(box_) = box_of(&ring) else { continue };
+            for (road_piece, road_box) in road.iter().zip(&road_boxes) {
+                if !road_box.is_some_and(|b| boxes_meet(b, box_)) {
                     continue;
                 }
-            };
-            let [l0, l1, r1, r0] = quad;
-            let len = length(sub(l1, l0)).max(length(sub(r1, r0)));
-            let slices = (len / cell).ceil().max(1.0);
-            slices_total += slices;
-            if slices_total.is_nan() || slices_total > ROAD_DRAPE_WORK_MAX as f64 {
-                return Err(too_big(format!("{slices_total} slices or more")));
-            }
-            let k = slices as usize;
-            let at = |a: [f64; 2], b: [f64; 2], j: usize| -> [f64; 2] {
-                if j == 0 {
-                    a
-                } else if j == k {
-                    b
-                } else {
-                    add(a, scale(sub(b, a), j as f64 / k as f64))
-                }
-            };
-            for j in 0..k {
-                pieces.push((
-                    vec![
-                        at(l0, l1, j),
-                        at(l0, l1, j + 1),
-                        at(r0, r1, j + 1),
-                        at(r0, r1, j),
-                    ],
-                    map,
-                ));
-            }
-        }
-        // A rutted road is cut across into bands at its tracks' edges and centres, so its
-        // surface can sink between them; any other is the pieces it always was.
-        let pieces: Vec<(Vec<[f64; 2]>, Map, Option<RutWall>)> = match &self.ruts {
-            None => pieces
-                .into_iter()
-                .map(|(ring, map)| (ring, map, None))
-                .collect(),
-            Some(ruts) => rut_bands(pieces, ruts),
-        };
-
-        let [x0, z0] = field.min();
-        let last_col = field.cols() - 2;
-        let last_row = field.rows() - 2;
-        // The cells under each piece, in grid coordinates; the work is counted first.
-        let mut spans = Vec::with_capacity(pieces.len());
-        let mut work: u64 = 0;
-        for (piece, ..) in &pieces {
-            let grid: Vec<[f64; 2]> = piece
-                .iter()
-                .map(|&[x, z]| [(x - x0) / cell, (z - z0) / cell])
-                .collect();
-            let span = box_of(&grid).and_then(|(lo, hi)| {
-                let c0 = lo[0].floor().max(0.0);
-                let r0 = lo[1].floor().max(0.0);
-                let c1 = hi[0].floor().min(last_col as f64);
-                let r1 = hi[1].floor().min(last_row as f64);
-                (c0 <= c1 && r0 <= r1).then_some((
-                    c0 as usize,
-                    r0 as usize,
-                    c1 as usize,
-                    r1 as usize,
-                ))
-            });
-            if let Some((c0, r0, c1, r1)) = span {
-                let cells = ((c1 - c0 + 1) as u64).saturating_mul((r1 - r0 + 1) as u64);
-                work = work.saturating_add(cells.saturating_mul(2));
-                if work > ROAD_DRAPE_WORK_MAX {
-                    return Err(too_big(format!("{work} terrain triangles or more")));
+                let mut c = convex_clip(&ring, road_piece);
+                dedup_ring(&mut c);
+                if c.len() >= 3 && ring_area(&c).abs() >= MIN_PIECE_AREA_M2 {
+                    clipped.push(GroundPiece {
+                        ring: c,
+                        map,
+                        wall: None,
+                    });
                 }
             }
-            spans.push((grid, span));
+            if clipped.len() > MARKING_PIECES_MAX {
+                return Err(too_big(format!("{} pieces or more", clipped.len())));
+            }
         }
-
-        let offset = self.surface_offset_m();
-        let mut stats = DrapeStats {
-            pieces: pieces.len() as u64,
-            clips: work,
-            ..DrapeStats::default()
-        };
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        // The piece in the coordinates of the cell at hand, made again for every cell.
-        let mut local = Vec::new();
-        let mut positions = Vec::new();
-        let mut normals = Vec::new();
-        let mut uvs = Vec::new();
-        for ((grid, span), (_, map, wall)) in spans.iter().zip(&pieces) {
-            let Some((c0, r0, c1, r1)) = *span else {
-                continue;
-            };
-            for row in r0..=r1 {
-                for col in c0..=c1 {
-                    let (fc, fr) = (col as f64, row as f64);
-                    local.clear();
-                    local.extend(grid.iter().map(|&[u, v]| [u - fc, v - fr]));
-                    // A cell of the piece's box that the piece does not cover, or only touches:
-                    // every polygon clipped there would have no area, so none is emitted (as
-                    // before) and nothing is sampled or clipped.
-                    if !over_cell(&local) {
-                        continue;
+        match self.ruts.as_ref() {
+            // A road without ruts: the paint lies a lift above the terrain's triangles, as its
+            // road does, cut by the same triangles.
+            None => drape_pieces(
+                field,
+                &[],
+                clipped,
+                None,
+                self.surface_offset_m() + MARKING_LIFT_M,
+                None,
+                e.id,
+                "road.markings",
+                &expected,
+                &mut |map, p| {
+                    if let Some(index) = map.paint() {
+                        emit(index, p);
                     }
-                    let Some(corners) = Corners::of(field, col, row) else {
-                        continue;
-                    };
-                    for lower in [true, false] {
-                        // The triangle with (col + 1, row) or the one with (col, row + 1).
-                        let planes: [[f64; 3]; 3] = if lower {
-                            [[0.0, 1.0, 0.0], [-1.0, 0.0, 1.0], [1.0, -1.0, 0.0]]
-                        } else {
-                            [[1.0, 0.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 1.0, 0.0]]
-                        };
-                        a.clear();
-                        a.extend_from_slice(&local);
-                        for plane in planes {
-                            clip(&a, plane, &mut b);
-                            std::mem::swap(&mut a, &mut b);
-                            if a.len() < 3 {
-                                break;
-                            }
-                        }
-                        dedup_ring(&mut a);
-                        if a.len() < 3 || ring_area(&a).abs() < MIN_CELL_AREA {
-                            continue;
-                        }
-                        positions.clear();
-                        normals.clear();
-                        uvs.clear();
-                        for &[u, v] in &a {
-                            let (h, n) = corners.at(lower, u, v);
-                            let x = x0 + (fc + u) * cell;
-                            let z = z0 + (fr + v) * cell;
-                            let [s, across, width] = map.at(&segments, [x, z]);
-                            // In a rut the surface sinks along the place across (on a round
-                            // join, along the distance to its node), and its normal tilts with
-                            // the wall: flat along the wall, as the mesh is.
-                            let (sunk, normal) = match (self.ruts.as_ref(), wall) {
-                                (Some(ruts), Some(wall)) => {
-                                    let (sunk, span_m) = match *map {
-                                        Map::Join { at, .. } => (
-                                            wall.sunk(ruts, length(sub([x, z], at))),
-                                            (wall.edge_m - wall.centre_m).abs(),
-                                        ),
-                                        _ => {
-                                            (ruts.depth_at(across, width), ruts.track_half_m(width))
-                                        }
-                                    };
-                                    let rise = if span_m > 0.0 && ruts.depth_m.is_finite() {
-                                        ruts.depth_m.max(0.0) / span_m
-                                    } else {
-                                        0.0
-                                    };
-                                    let rise = match wall.side {
-                                        RutBand::Low => rise,
-                                        RutBand::High => -rise,
-                                    };
-                                    (
-                                        if sunk.is_finite() { sunk.max(0.0) } else { 0.0 },
-                                        sunk_normal(n, across_dir(map, &segments, [x, z]), rise),
-                                    )
-                                }
-                                _ => (0.0, n),
-                            };
-                            positions.push([x, h + offset - sunk, z]);
-                            normals.push(normal);
-                            let [u, v] = match tile {
-                                None => [s, across],
-                                Some([along, across_m]) => {
-                                    [s / along, across * safe_width(width, across_m)]
-                                }
-                            };
-                            uvs.push([finite_or(u, 0.0), finite_or(v, 0.5)]);
-                        }
-                        if facing(&positions) < 0.0 {
-                            positions.reverse();
-                            normals.reverse();
-                            uvs.reverse();
-                        }
-                        stats.polygons += 1;
-                        stats.triangles += positions.len() as u64 - 2;
-                        emit(&DrapedPolygon {
-                            col,
-                            row,
-                            positions: &positions,
-                            normals: &normals,
-                            uvs: &uvs,
-                            rut: wall.map(|w| w.side),
-                        });
-                    }
-                }
+                },
+            ),
+            // A rutted road: the paint is cut out of the triangles of the road's own surface,
+            // so that it follows the ruts (2026-12-06, `docs/decisions.md`, *Paint follows the
+            // ruts*).
+            Some(ruts) => {
+                paint_over_ruts(self, e, field, &segments, clipped, ruts, &expected, emit)
             }
         }
-        Ok(stats)
     }
 
+    /// The stretches of one marking of the road on `e`, in stationing (metres along the
+    /// centre line from its first point) and in order, where its paint lies: the marking's
+    /// stretch from `from_m` to `to_m`, dashed by its pattern, its patches of wear left out
+    /// ([`crate::marking::patch_kept`]) and cut where the line comes within the kind's `stop_m`
+    /// of a road of `on_top` (the roads with a higher tier that overlap this one: there the
+    /// road on top would cover the paint). A stretch shorter than [`MARKING_PIECE_MIN_M`] is
+    /// left out. What [`Self::drape_markings`] paints.
+    pub fn marking_spans(
+        &self,
+        e: &Entity,
+        paint: &MarkingPaint,
+        on_top: &[(&Entity, &Road)],
+    ) -> Vec<(f64, f64)> {
+        marking_spans(&self.segments(e), paint, on_top)
+    }
+}
+
+/// The stretches of `paint` along the `segments` of a road: see [`Road::marking_spans`].
+fn marking_spans(
+    segments: &[Segment],
+    paint: &MarkingPaint,
+    on_top: &[(&Entity, &Road)],
+) -> Vec<(f64, f64)> {
+    let Some(last) = segments.last() else {
+        return Vec::new();
+    };
+    let total = last.b.s;
+    if !total.is_finite() || total <= 0.0 {
+        return Vec::new();
+    }
+    // Hostile numbers never panic `clamp`: a station that is not finite is the road's end.
+    let from = paint.from_m.map_or(0.0, |v| {
+        if v.is_finite() {
+            v.clamp(0.0, total)
+        } else {
+            0.0
+        }
+    });
+    let to = paint.to_m.map_or(total, |v| {
+        if v.is_finite() {
+            v.clamp(from, total)
+        } else {
+            total
+        }
+    });
+    if from >= to {
+        return Vec::new();
+    }
+    let zones = marking_zones(segments, paint, on_top, from, to);
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    match paint.kind.pattern {
+        None => spans.push((from, to)),
+        Some(p) if p.dash_m > 0.0 && p.dash_m + p.gap_m > 0.0 => {
+            let period = p.dash_m + p.gap_m;
+            let mut s = from;
+            while s < to {
+                spans.push((s, (s + p.dash_m).min(to)));
+                s += period;
+            }
+        }
+        Some(_) => {}
+    }
+    let spans = cut_spans(spans, &zones);
+    let spans = match &paint.kind.wear {
+        Some(wear) if wear.scale_m > 0.0 => worn_spans(spans, wear),
+        _ => spans,
+    };
+    // A sliver (under MARKING_PIECE_MIN_M, less a rounding hair) is not painted.
+    spans
+        .into_iter()
+        .filter(|&(s0, s1)| s1 - s0 >= MARKING_PIECE_MIN_M - 1e-9)
+        .collect()
+}
+
+/// The ground-plane pieces of the marking `index` over `spans` ([`marking_spans`]) on the
+/// road's `segments`: a strip of the kind's width along the centre line at its lateral place,
+/// and a wedge on the outer side of every bend a strip runs on over.
+fn marking_pieces(
+    segments: &[Segment],
+    paint: &MarkingPaint,
+    index: usize,
+    spans: &[(f64, f64)],
+    emit: &mut impl FnMut(Piece),
+) {
+    let width = paint.kind.width_m;
+    // What the texture coordinate along the line counts over: an image on an unbroken line
+    // tiles every `length_m`, on a dash it shows once over the dash, and paint counts over
+    // the slice.
+    let imaged = paint.kind.image.is_some();
+    let image_length = paint.kind.image_length_m();
+    for &(s0, s1) in spans {
+        if s1 - s0 < MARKING_PIECE_MIN_M {
+            continue;
+        }
+        for (k, seg) in segments.iter().enumerate() {
+            let lo = s0.max(seg.a.s);
+            let hi = s1.min(seg.b.s);
+            if hi - lo < MARKING_PIECE_MIN_M {
+                continue;
+            }
+            let n = perp(seg.u);
+            // The strip's centre at station `s`, and the road's width there.
+            let at = |s: f64| -> ([f64; 2], f64) {
+                let along = (s - seg.a.s).clamp(0.0, seg.len);
+                let t = if seg.len > 0.0 { along / seg.len } else { 0.0 };
+                let width = 2.0 * (seg.a.half + t * (seg.b.half - seg.a.half));
+                let centre = add(seg.a.at, scale(seg.u, along));
+                let lateral = finite_or(paint.lateral_offset_m(width), 0.0);
+                (add(centre, scale(n, lateral)), lateral)
+            };
+            let (c0, _) = at(lo);
+            let (c1, l1) = at(hi);
+            let along = match (&paint.kind.pattern, imaged) {
+                (None, true) => image_length,
+                (Some(_), true) => s1 - s0,
+                _ => hi - lo,
+            };
+            let map = Map::Marking {
+                paint: index,
+                at: c0,
+                dir: seg.u,
+                along,
+                across: width,
+            };
+            let half = scale(n, width / 2.0);
+            emit(Piece::Segment(
+                [add(c0, half), add(c1, half), sub(c1, half), sub(c0, half)],
+                map,
+            ));
+            // Over the bend at this segment's end the two strips leave a gap on the outer
+            // side of the turn, between their ends: a hexagon of both strips' corners there and
+            // the two miters of their edges.
+            if s1 <= seg.b.s + 1e-9 {
+                continue;
+            }
+            let Some(next) = segments.get(k + 1) else {
+                continue;
+            };
+            let turn = cross(seg.u, next.u);
+            if turn.abs() <= PARALLEL {
+                continue;
+            }
+            // Right of travel is +perp. The outer side is the one the road does not turn
+            // to: -perp when the turn is to the right (as `layout`'s join). A line wholly on
+            // the inner side needs no wedge: its two strips already overlap there.
+            let inner_side = if turn > 0.0 {
+                l1 >= width / 2.0
+            } else {
+                l1 <= -width / 2.0
+            };
+            if inner_side {
+                continue;
+            }
+            let (outer, inner) = if turn > 0.0 {
+                (l1 - width / 2.0, l1 + width / 2.0)
+            } else {
+                (l1 + width / 2.0, l1 - width / 2.0)
+            };
+            let n2 = perp(next.u);
+            let e1 = add(seg.b.at, scale(n, outer));
+            let e2 = add(next.a.at, scale(n2, outer));
+            let i1 = add(seg.b.at, scale(n, inner));
+            let i2 = add(next.a.at, scale(n2, inner));
+            let Some(bis) = unit(add(n, n2)) else {
+                continue;
+            };
+            // A miter farther than twice its reach (a turn of more than 120 degrees) is a
+            // bevel on the bisector.
+            let corner =
+                |p1: [f64; 2], p2: [f64; 2], lateral: f64| match miter(p1, seg.u, p2, next.u) {
+                    Some(m)
+                        if (m[0] - seg.b.at[0]).abs() + (m[1] - seg.b.at[1]).abs()
+                            <= 2.0 * (lateral.abs() + width) =>
+                    {
+                        m
+                    }
+                    _ => add(seg.b.at, scale(bis, lateral)),
+                };
+            // The ring of a mitred strip is an L: two convex pieces, cut on the diagonal.
+            let (m_out, m_in) = (corner(e1, e2, outer), corner(i1, i2, inner));
+            for ring in [vec![e1, m_out, e2, i2, m_in], vec![e1, m_in, i1]] {
+                if ring_area(&ring).abs() >= MIN_PIECE_AREA_M2 {
+                    emit(Piece::Round(ring, map));
+                }
+            }
+        }
+    }
+}
+
+impl Road {
     /// The whole surface of the road on `e` as one indexed mesh ([`Self::drape`], each
     /// polygon a fan), with its texture coordinates in metres along and 0 to 1 across.
     pub fn mesh(&self, e: &Entity, field: &HeightField) -> Result<RoadMesh, WorldError> {
@@ -1226,11 +1411,12 @@ impl Road {
 /// segment's slice between the lines from its start to its end at the same place across (so
 /// the bands follow a road that widens), a round end between parallel lines, a round join
 /// between circles round its node (the place across is the distance to it there). Every band
-/// says which wall of a rut it lies on: `None` outside the ruts.
-fn rut_bands(
-    pieces: Vec<(Vec<[f64; 2]>, Map)>,
-    ruts: &RoadRuts,
-) -> Vec<(Vec<[f64; 2]>, Map, Option<RutWall>)> {
+/// says which wall of a rut it lies on: `None` outside the ruts. Without ruts the pieces are
+/// given back as they came.
+fn rut_bands(pieces: Vec<GroundPiece>, ruts: Option<&RoadRuts>) -> Vec<GroundPiece> {
+    let Some(ruts) = ruts else {
+        return pieces;
+    };
     let mut out = Vec::with_capacity(pieces.len() * 8);
     // The share of the road's width a track takes.
     let share = |width: f64| {
@@ -1247,12 +1433,16 @@ fn rut_bands(
             edge_m: 0.0,
         })
     };
-    for (ring, map) in pieces {
+    for GroundPiece { ring, map, .. } in pieces {
         match map {
             Map::Segment(_) => {
                 let Some(&[l0, l1, r1, r0]) = <&[[f64; 2]; 4]>::try_from(ring.as_slice()).ok()
                 else {
-                    out.push((ring, map, None));
+                    out.push(GroundPiece {
+                        ring,
+                        map,
+                        wall: None,
+                    });
                     continue;
                 };
                 let (ws, we) = (length(sub(l0, r0)), length(sub(l1, r1)));
@@ -1265,16 +1455,20 @@ fn rut_bands(
                     if a0 == a1 && b0 == b1 {
                         continue;
                     }
-                    out.push((
-                        vec![start(a1), end(b1), end(b0), start(a0)],
+                    out.push(GroundPiece {
+                        ring: vec![start(a1), end(b1), end(b0), start(a0)],
                         map,
-                        plain(rut_band(a0, a1, share(ws))),
-                    ));
+                        wall: plain(rut_band(a0, a1, share(ws))),
+                    });
                 }
             }
             Map::Lateral { at, half, u, .. } => {
                 if !(half.is_finite() && half > 0.0) {
-                    out.push((ring, map, None));
+                    out.push(GroundPiece {
+                        ring,
+                        map,
+                        wall: None,
+                    });
                     continue;
                 }
                 let r = share(2.0 * half);
@@ -1297,19 +1491,31 @@ fn rut_bands(
                     }
                     dedup_ring(&mut a);
                     if a.len() >= 3 {
-                        out.push((a, map, plain(rut_band(va, vb, r))));
+                        out.push(GroundPiece {
+                            ring: a,
+                            map,
+                            wall: plain(rut_band(va, vb, r)),
+                        });
                     }
                 }
             }
             Map::Join { at, half, sign, .. } => {
                 if !(half.is_finite() && half > 0.0) {
-                    out.push((ring, map, None));
+                    out.push(GroundPiece {
+                        ring,
+                        map,
+                        wall: None,
+                    });
                     continue;
                 }
                 let r = share(2.0 * half);
                 let edges = rut_edges(r);
                 let Some((_, rim)) = ring.split_first() else {
-                    out.push((ring, map, None));
+                    out.push(GroundPiece {
+                        ring,
+                        map,
+                        wall: None,
+                    });
                     continue;
                 };
                 // The rim's directions from the node, the place across on the join's side of
@@ -1352,21 +1558,78 @@ fn rut_bands(
                                 add(at, scale(d0, ra)),
                             ]
                         };
-                        out.push((band, map, wall));
+                        out.push(GroundPiece {
+                            ring: band,
+                            map,
+                            wall,
+                        });
                     }
                 }
             }
+            Map::Marking { .. } => out.push(GroundPiece {
+                ring,
+                map,
+                wall: None,
+            }),
         }
     }
     out
 }
 
 impl Map {
+    /// The marking a piece of paint belongs to; `None` for a piece of the road's surface.
+    fn paint(&self) -> Option<usize> {
+        match self {
+            Map::Marking { paint, .. } => Some(*paint),
+            _ => None,
+        }
+    }
+
+    /// The texture coordinates of the ground point `p`: for the road's surface `u` the distance
+    /// along the centre line in metres (in tiles of `tile` when it is textured) and `v` the
+    /// place across from 0 to 1; for a marking's paint `u` the place across the line (0 at its
+    /// left edge, 1 at its right) and `v` the distance along it over what the image spans.
+    fn uv(&self, segments: &[Segment], p: [f64; 2], tile: Option<[f64; 2]>) -> [f64; 2] {
+        if let Map::Marking {
+            at,
+            dir,
+            along,
+            across,
+            ..
+        } = self
+        {
+            let d = sub(p, *at);
+            let across = if across.is_finite() && *across > 0.0 {
+                *across
+            } else {
+                1.0
+            };
+            let along = if along.is_finite() && *along > 0.0 {
+                *along
+            } else {
+                1.0
+            };
+            // Across the line an image never wraps: a wedge on the outer side of a bend lies
+            // past its strip's frame and shows the image's edge there. Along it, the
+            // coordinate tiles.
+            return [
+                (0.5 + dot(d, perp(*dir)) / across).clamp(0.0, 1.0),
+                dot(d, *dir) / along,
+            ];
+        }
+        let [s, across, width] = self.at(segments, p);
+        match tile {
+            None => [s, across],
+            Some([along, across_m]) => [s / along, across * safe_width(width, across_m)],
+        }
+    }
+
     /// The road's coordinates of the ground point `p`: the distance along the centre line in
     /// metres, the place across from 0 to 1 and the width there, at the foot of the
     /// perpendicular onto the centre line.
     fn at(&self, segments: &[Segment], p: [f64; 2]) -> [f64; 3] {
         match self {
+            Map::Marking { .. } => [0.0, 0.5, 1.0],
             Map::Segment(k) => {
                 let zero = [0.0, 0.5, 2.0];
                 let Some(seg) = segments.get(*k) else {
@@ -1633,17 +1896,11 @@ pub struct Retiered {
 /// that overlaps it uses ([`ROAD_TIER_MAX`] when all are taken). Candidate pairs are found by a
 /// sweep over the roads' boxes along x, so a city of thousands of roads is quick.
 pub fn retier_roads(world: &mut World) -> Retiered {
-    struct Item {
-        id: EntityId,
-        bounds: ([f64; 2], [f64; 2]),
-        entity: Entity,
-        road: Road,
-    }
-    let items: Vec<Item> = world
+    let items: Vec<SweepItem> = world
         .entities()
         .filter_map(|e| {
             let road = e.road()?.clone();
-            Some(Item {
+            Some(SweepItem {
                 id: e.id,
                 bounds: road.bounds(e)?,
                 entity: e.clone(),
@@ -1651,38 +1908,17 @@ pub fn retier_roads(world: &mut World) -> Retiered {
             })
         })
         .collect();
-    // Candidate pairs: boxes that meet, by a sweep along x.
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| {
-        let (ka, kb) = (items.get(a), items.get(b));
-        let xa = ka.map_or(0.0, |i| i.bounds.0[0]);
-        let xb = kb.map_or(0.0, |i| i.bounds.0[0]);
-        xa.total_cmp(&xb).then(a.cmp(&b))
-    });
-    let mut earlier: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
-    let mut active: Vec<usize> = Vec::new();
+    // Candidate pairs: boxes that meet, by a sweep along x; each measured then.
+    let (mut earlier, _) = candidate_pairs(&items);
     let mut overlaps = 0u64;
-    for &i in &order {
-        let Some(item) = items.get(i) else { continue };
-        active.retain(|&j| {
+    for (hi, list) in earlier.iter_mut().enumerate() {
+        let Some(item) = items.get(hi) else { continue };
+        list.retain(|&lo| {
             items
-                .get(j)
-                .is_some_and(|o| o.bounds.1[0] >= item.bounds.0[0])
+                .get(lo)
+                .is_some_and(|o| item.road.overlaps(&item.entity, &o.road, &o.entity))
         });
-        for &j in &active {
-            let Some(other) = items.get(j) else { continue };
-            if boxes_meet(item.bounds, other.bounds)
-                && item.road.overlaps(&item.entity, &other.road, &other.entity)
-            {
-                overlaps += 1;
-                // Items are in id order, so the lower index is the earlier road.
-                let (lo, hi) = if i < j { (i, j) } else { (j, i) };
-                if let Some(list) = earlier.get_mut(hi) {
-                    list.push(lo);
-                }
-            }
-        }
-        active.push(i);
+        overlaps += list.len() as u64;
     }
     let mut tiers: Vec<u32> = Vec::with_capacity(items.len());
     let mut report = Retiered {
@@ -1728,6 +1964,16 @@ enum Piece {
 enum Map {
     /// A segment's trapezoid: its index among the segments.
     Segment(usize),
+    /// A marking's paint: the marking it is (its index in the road's list), the centre of the
+    /// strip at the piece's start, its unit direction, and the metres its texture spans along
+    /// and across.
+    Marking {
+        paint: usize,
+        at: [f64; 2],
+        dir: [f64; 2],
+        along: f64,
+        across: f64,
+    },
     /// The round join on the outer side of a bend, around the node `at`: `u` is the node's
     /// distance `s`, `v` the distance to the node over the half width `half`, on the `sign`
     /// side of the road (+1: the left of the segment before it, -1: its right).
@@ -1773,6 +2019,15 @@ pub(crate) struct Segment {
 
 /// A world `[x, z]` box: `(min, max)`.
 type Box2 = ([f64; 2], [f64; 2]);
+/// A ground-plane piece to drape: a convex ring, how it maps to texture coordinates, and the
+/// wall of one of the road's ruts it lies on ([`RoadRuts`]): `None` outside the ruts, and for
+/// the surface of a road without ruts and for every piece of paint.
+#[derive(Clone, Debug)]
+struct GroundPiece {
+    ring: Vec<[f64; 2]>,
+    map: Map,
+    wall: Option<RutWall>,
+}
 
 /// The heights and normals of the four samples of a terrain cell.
 struct Corners {
@@ -1830,6 +2085,827 @@ impl Corners {
         };
         (h, normal)
     }
+}
+
+/// Smallest area of a piece of paint kept after it is clipped to its road, square metres.
+const MIN_PIECE_AREA_M2: f64 = 1e-6;
+/// What a road may cover, for the error that says it is too much ([`ROAD_DRAPE_WORK_MAX`]).
+fn road_too_big_expected() -> String {
+    format!(
+        "a road may cover at most {ROAD_DRAPE_WORK_MAX} terrain triangles; split it into \
+         shorter roads"
+    )
+}
+
+/// The same of a road's markings.
+fn markings_too_big_expected() -> String {
+    format!(
+        "the markings of a road may cover at most {ROAD_DRAPE_WORK_MAX} terrain triangles in \
+         {MARKING_PIECES_MAX} pieces; split the road into shorter ones"
+    )
+}
+
+/// Whether a terrain can be draped over: a finite, positive cell and at least one.
+fn drapable(field: &HeightField) -> bool {
+    let cell = field.cell_m();
+    cell.is_finite() && cell > 0.0 && field.cols() >= 2 && field.rows() >= 2
+}
+
+/// Cuts the segment quads of `pieces` into slices about one terrain cell long, so a slice's box
+/// holds few cells, and keeps the round pieces as they are: what [`drape_pieces`] clips.
+/// Corners are computed once per quad, so neighbours share them exactly. An error when the
+/// slices would be more than [`ROAD_DRAPE_WORK_MAX`]. The pieces lie on no rut's wall: a
+/// rutted road's are cut into bands after this ([`rut_bands`]).
+fn slice_pieces(
+    pieces: Vec<Piece>,
+    cell: f64,
+    entity: EntityId,
+    field: &str,
+    expected: &str,
+) -> Result<Vec<GroundPiece>, WorldError> {
+    let too_big = |what: String| WorldError::Invalid {
+        entity: Some(entity),
+        field: field.into(),
+        value: what,
+        expected: expected.to_string(),
+    };
+    let mut out: Vec<GroundPiece> = Vec::new();
+    let mut slices_total: f64 = 0.0;
+    for piece in pieces {
+        let (quad, map) = match piece {
+            Piece::Segment(quad, map) => (quad, map),
+            Piece::Round(ring, map) => {
+                out.push(GroundPiece {
+                    ring,
+                    map,
+                    wall: None,
+                });
+                continue;
+            }
+        };
+        let [l0, l1, r1, r0] = quad;
+        let len = length(sub(l1, l0)).max(length(sub(r1, r0)));
+        let slices = (len / cell).ceil().max(1.0);
+        slices_total += slices;
+        if slices_total.is_nan() || slices_total > ROAD_DRAPE_WORK_MAX as f64 {
+            return Err(too_big(format!("{slices_total} slices or more")));
+        }
+        let k = slices as usize;
+        let at = |a: [f64; 2], b: [f64; 2], j: usize| -> [f64; 2] {
+            if j == 0 {
+                a
+            } else if j == k {
+                b
+            } else {
+                add(a, scale(sub(b, a), j as f64 / k as f64))
+            }
+        };
+        for j in 0..k {
+            out.push(GroundPiece {
+                ring: vec![
+                    at(l0, l1, j),
+                    at(l0, l1, j + 1),
+                    at(r0, r1, j + 1),
+                    at(r0, r1, j),
+                ],
+                map,
+                wall: None,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// A piece of the ground plane placed over a terrain ([`place`]): its ring in the terrain's
+/// grid coordinates and the cells under its box, the first and the last of them.
+struct Placed {
+    grid: Vec<[f64; 2]>,
+    span: Option<(usize, usize, usize, usize)>,
+}
+
+/// Where `ring` lies over a terrain that can be draped over ([`drapable`]): a ring whose box
+/// lies beyond the terrain's samples covers no cell.
+fn place(field: &HeightField, ring: &[[f64; 2]]) -> Placed {
+    let cell = field.cell_m();
+    let [x0, z0] = field.min();
+    let last_col = field.cols().saturating_sub(2);
+    let last_row = field.rows().saturating_sub(2);
+    let grid: Vec<[f64; 2]> = ring
+        .iter()
+        .map(|&[x, z]| [(x - x0) / cell, (z - z0) / cell])
+        .collect();
+    let span = box_of(&grid).and_then(|(lo, hi)| {
+        let c0 = lo[0].floor().max(0.0);
+        let r0 = lo[1].floor().max(0.0);
+        let c1 = hi[0].floor().min(last_col as f64);
+        let r1 = hi[1].floor().min(last_row as f64);
+        (c0 <= c1 && r0 <= r1).then_some((c0 as usize, r0 as usize, c1 as usize, r1 as usize))
+    });
+    Placed { grid, span }
+}
+
+/// Clips `pieces` (ground-plane convex rings with their maps) against the triangles of every
+/// terrain cell they cover and hands each polygon to `emit` with its map: convex,
+/// counter-clockwise seen from above, every vertex at the ground plus `lift`, with the
+/// terrain's interpolated normal and its texture coordinates ([`Map::uv`]). With `ruts`, a
+/// piece on a rut's wall ([`GroundPiece::wall`]) is sunk as the ruts sink the surface there:
+/// its vertices by [`RoadRuts::depth_at`] (by the distance to the node on a round join), its
+/// normals tilted along the wall, and the polygon says the wall ([`DrapedPolygon::rut`]).
+/// The work is counted first: an error, before anything is emitted, over
+/// [`ROAD_DRAPE_WORK_MAX`].
+#[allow(clippy::too_many_arguments)]
+fn drape_pieces(
+    field: &HeightField,
+    segments: &[Segment],
+    pieces: Vec<GroundPiece>,
+    ruts: Option<&RoadRuts>,
+    lift: f64,
+    uv: Option<RoadUv>,
+    entity: EntityId,
+    field_name: &str,
+    expected: &str,
+    emit: &mut dyn FnMut(Map, &DrapedPolygon<'_>),
+) -> Result<DrapeStats, WorldError> {
+    let cell = field.cell_m();
+    let too_big = |what: String| WorldError::Invalid {
+        entity: Some(entity),
+        field: field_name.into(),
+        value: what,
+        expected: expected.to_string(),
+    };
+    if !drapable(field) {
+        return Ok(DrapeStats::default());
+    }
+    let tile = uv.map(|t| {
+        let along = if t.along_m.is_finite() && t.along_m > 0.0 {
+            t.along_m
+        } else {
+            ROAD_TILE_ALONG_M
+        };
+        let across = t
+            .across_m
+            .filter(|a| a.is_finite() && *a > 0.0)
+            .unwrap_or(0.0);
+        [along, across]
+    });
+
+    let [x0, z0] = field.min();
+    // The cells under each piece, in grid coordinates; the work is counted first.
+    let mut spans = Vec::with_capacity(pieces.len());
+    let mut work: u64 = 0;
+    for piece in &pieces {
+        let placed = place(field, &piece.ring);
+        if let Some((c0, r0, c1, r1)) = placed.span {
+            let cells = ((c1 - c0 + 1) as u64).saturating_mul((r1 - r0 + 1) as u64);
+            work = work.saturating_add(cells.saturating_mul(2));
+            if work > ROAD_DRAPE_WORK_MAX {
+                return Err(too_big(format!("{work} terrain triangles or more")));
+            }
+        }
+        spans.push(placed);
+    }
+
+    let offset = lift;
+    let mut stats = DrapeStats {
+        pieces: pieces.len() as u64,
+        clips: work,
+        ..DrapeStats::default()
+    };
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    // The piece in the coordinates of the cell at hand, made again for every cell.
+    let mut local = Vec::new();
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    for (placed, piece) in spans.iter().zip(&pieces) {
+        let Some((c0, r0, c1, r1)) = placed.span else {
+            continue;
+        };
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                let (fc, fr) = (col as f64, row as f64);
+                local.clear();
+                local.extend(placed.grid.iter().map(|&[u, v]| [u - fc, v - fr]));
+                // A cell of the piece's box that the piece does not cover, or only touches:
+                // every polygon clipped there would have no area, so none is emitted (as
+                // before) and nothing is sampled or clipped.
+                if !over_cell(&local) {
+                    continue;
+                }
+                let Some(corners) = Corners::of(field, col, row) else {
+                    continue;
+                };
+                for lower in [true, false] {
+                    // The triangle with (col + 1, row) or the one with (col, row + 1).
+                    let planes: [[f64; 3]; 3] = if lower {
+                        [[0.0, 1.0, 0.0], [-1.0, 0.0, 1.0], [1.0, -1.0, 0.0]]
+                    } else {
+                        [[1.0, 0.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 1.0, 0.0]]
+                    };
+                    a.clear();
+                    a.extend_from_slice(&local);
+                    for plane in planes {
+                        clip(&a, plane, &mut b);
+                        std::mem::swap(&mut a, &mut b);
+                        if a.len() < 3 {
+                            break;
+                        }
+                    }
+                    dedup_ring(&mut a);
+                    if a.len() < 3 || ring_area(&a).abs() < MIN_CELL_AREA {
+                        continue;
+                    }
+                    positions.clear();
+                    normals.clear();
+                    uvs.clear();
+                    for &[u, v] in &a {
+                        let (h, n) = corners.at(lower, u, v);
+                        let x = x0 + (fc + u) * cell;
+                        let z = z0 + (fr + v) * cell;
+                        let [_, across, width] = piece.map.at(segments, [x, z]);
+                        // In a rut the surface sinks along the place across (on a round
+                        // join, along the distance to its node), and its normal tilts with
+                        // the wall: flat along the wall, as the mesh is.
+                        let (sunk, normal) = match (ruts, piece.wall) {
+                            (Some(ruts), Some(wall)) => {
+                                let (sunk, span_m) = match piece.map {
+                                    Map::Join { at, .. } => (
+                                        wall.sunk(ruts, length(sub([x, z], at))),
+                                        (wall.edge_m - wall.centre_m).abs(),
+                                    ),
+                                    _ => (ruts.depth_at(across, width), ruts.track_half_m(width)),
+                                };
+                                let rise = if span_m > 0.0 && ruts.depth_m.is_finite() {
+                                    ruts.depth_m.max(0.0) / span_m
+                                } else {
+                                    0.0
+                                };
+                                let rise = match wall.side {
+                                    RutBand::Low => rise,
+                                    RutBand::High => -rise,
+                                };
+                                (
+                                    if sunk.is_finite() { sunk.max(0.0) } else { 0.0 },
+                                    sunk_normal(n, across_dir(&piece.map, segments, [x, z]), rise),
+                                )
+                            }
+                            _ => (0.0, n),
+                        };
+                        positions.push([x, h + offset - sunk, z]);
+                        normals.push(normal);
+                        let [u, v] = piece.map.uv(segments, [x, z], tile);
+                        uvs.push([finite_or(u, 0.0), finite_or(v, 0.5)]);
+                    }
+                    if facing(&positions) < 0.0 {
+                        positions.reverse();
+                        normals.reverse();
+                        uvs.reverse();
+                    }
+                    stats.polygons += 1;
+                    stats.triangles += positions.len() as u64 - 2;
+                    emit(
+                        piece.map,
+                        &DrapedPolygon {
+                            col,
+                            row,
+                            positions: &positions,
+                            normals: &normals,
+                            uvs: &uvs,
+                            rut: piece.wall.map(|w| w.side),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    Ok(stats)
+}
+
+/// A polygon of paint over a rutted road, owned, until [`paint_over_ruts`] hands it on: what a
+/// [`DrapedPolygon`] holds, with the marking whose paint it is.
+struct Painted {
+    marking: usize,
+    col: usize,
+    row: usize,
+    positions: Vec<[f64; 3]>,
+    normals: Vec<[f64; 3]>,
+    uvs: Vec<[f64; 2]>,
+}
+
+/// The paint of a rutted road's markings ([`Road::drape_markings`]). Every piece of `paint`
+/// (clipped to the road's footprint) is cut out of the triangles of the road's own surface,
+/// each as [`drape_pieces`] builds it (the pieces cut into the ruts' bands, clipped to the
+/// terrain's triangles, sunk), and every vertex of a piece of paint lies on the triangle it was
+/// cut from, [`MARKING_LIFT_M`] higher. So the paint follows the sunk surface everywhere: it
+/// never floats over a rut and never sinks below its road, not even where a round join's
+/// surface is a cone cut into flat triangles. Where two of the road's pieces overlap (at a bend,
+/// as with its own surface) the paint is handed twice, each over its own surface, and the
+/// higher one is seen, as the higher road is. The road's surface is built to be cut and
+/// handed to nobody. The paint is kept until all of it is cut, so that an error (more than
+/// [`MARKING_PIECES_MAX`] pieces over the ruts) emits nothing.
+#[allow(clippy::too_many_arguments)]
+fn paint_over_ruts(
+    road: &Road,
+    e: &Entity,
+    field: &HeightField,
+    segments: &[Segment],
+    paint: Vec<GroundPiece>,
+    ruts: &RoadRuts,
+    expected: &str,
+    emit: &mut dyn FnMut(usize, &DrapedPolygon<'_>),
+) -> Result<DrapeStats, WorldError> {
+    let too_big = |what: String| WorldError::Invalid {
+        entity: Some(e.id),
+        field: "road.markings".into(),
+        value: what,
+        expected: expected.to_string(),
+    };
+    // The pieces of paint by the cell they touch, each cell's in the pieces' own order.
+    let placed: Vec<Placed> = paint
+        .iter()
+        .map(|piece| place(field, &piece.ring))
+        .collect();
+    let boxes: Vec<Option<Box2>> = paint.iter().map(|p| box_of(&p.ring)).collect();
+    let mut by_cell: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (index, at) in placed.iter().enumerate() {
+        if let Some((c0, r0, c1, r1)) = at.span {
+            for row in r0..=r1 {
+                for col in c0..=c1 {
+                    by_cell.entry((col, row)).or_default().push(index);
+                }
+            }
+        }
+    }
+    let Layout { pieces, .. } = road.layout(e);
+    let road_expected = road_too_big_expected();
+    let sliced = slice_pieces(pieces, field.cell_m(), e.id, "road", &road_expected)?;
+    let bands = rut_bands(sliced, Some(ruts));
+    let mut out: Vec<Painted> = Vec::new();
+    let mut overflow = false;
+    let surface = drape_pieces(
+        field,
+        segments,
+        bands,
+        Some(ruts),
+        road.surface_offset_m(),
+        None,
+        e.id,
+        "road",
+        &road_expected,
+        &mut |_, surface| {
+            if overflow {
+                return;
+            }
+            let Some(here) = by_cell.get(&(surface.col, surface.row)) else {
+                return;
+            };
+            let Some(&[fx, _, fz]) = surface.positions.first() else {
+                return;
+            };
+            let (Some(&p0), Some(&n0)) = (surface.positions.first(), surface.normals.first())
+            else {
+                return;
+            };
+            let first = [fx, fz];
+            let mut box_ = (first, first);
+            for p in surface.positions {
+                let q = [p[0], p[2]];
+                box_ = (
+                    [box_.0[0].min(q[0]), box_.0[1].min(q[1])],
+                    [box_.1[0].max(q[0]), box_.1[1].max(q[1])],
+                );
+            }
+            for (piece, piece_box) in here.iter().filter_map(|i| paint.get(*i).zip(boxes.get(*i))) {
+                if !piece_box.is_some_and(|b| boxes_meet(b, box_)) {
+                    continue;
+                }
+                let Some(marking) = piece.map.paint() else {
+                    continue;
+                };
+                // The surface's polygon is a fan: each triangle of it cuts the paint in its
+                // turn, and the piece of paint that falls in it lies on the triangle's plane.
+                for i in 1..surface.positions.len().saturating_sub(1) {
+                    let (Some(&p1), Some(&p2)) =
+                        (surface.positions.get(i), surface.positions.get(i + 1))
+                    else {
+                        continue;
+                    };
+                    let (Some(&n1), Some(&n2)) =
+                        (surface.normals.get(i), surface.normals.get(i + 1))
+                    else {
+                        continue;
+                    };
+                    let (ta, tb) = ([p1[0], p1[2]], [p2[0], p2[2]]);
+                    let triangle = [first, ta, tb];
+                    let twice = cross(sub(ta, first), sub(tb, first));
+                    if !twice.is_finite() || twice == 0.0 {
+                        continue;
+                    }
+                    let mut q = convex_clip(&piece.ring, &triangle);
+                    dedup_ring(&mut q);
+                    if q.len() < 3 || ring_area(&q).abs() < MIN_PIECE_AREA_M2 {
+                        continue;
+                    }
+                    let mut painted = Painted {
+                        marking,
+                        col: surface.col,
+                        row: surface.row,
+                        positions: Vec::with_capacity(q.len()),
+                        normals: Vec::with_capacity(q.len()),
+                        uvs: Vec::with_capacity(q.len()),
+                    };
+                    let mut whole = true;
+                    for v in &q {
+                        // The vertex's place in the triangle, by the three areas it spans
+                        // with the triangle's corners over the triangle's own.
+                        let (w0, w1, w2) = (
+                            cross(sub(ta, *v), sub(tb, *v)),
+                            cross(sub(tb, *v), sub(first, *v)),
+                            cross(sub(first, *v), sub(ta, *v)),
+                        );
+                        let mix = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| -> [f64; 3] {
+                            let mut out = [0.0; 3];
+                            for (((o, x), y), z) in out.iter_mut().zip(a).zip(b).zip(c) {
+                                *o = (w0 * x + w1 * y + w2 * z) / twice;
+                            }
+                            out
+                        };
+                        let position = [v[0], mix(p0, p1, p2)[1] + MARKING_LIFT_M, v[1]];
+                        let normal = mix(n0, n1, n2);
+                        let len =
+                            (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+                                .sqrt();
+                        let normal = if len.is_finite() && len > 0.0 {
+                            normal.map(|c| c / len)
+                        } else {
+                            [0.0, 1.0, 0.0]
+                        };
+                        let uv = piece.map.uv(segments, *v, None);
+                        if !(position.iter().all(|c| c.is_finite())
+                            && normal.iter().all(|c| c.is_finite())
+                            && uv.iter().all(|c| c.is_finite()))
+                        {
+                            whole = false;
+                            break;
+                        }
+                        painted.positions.push(position);
+                        painted.normals.push(normal);
+                        painted.uvs.push(uv);
+                    }
+                    if !whole {
+                        continue;
+                    }
+                    if facing(&painted.positions) < 0.0 {
+                        painted.positions.reverse();
+                        painted.normals.reverse();
+                        painted.uvs.reverse();
+                    }
+                    out.push(painted);
+                    if out.len() > MARKING_PIECES_MAX {
+                        overflow = true;
+                        return;
+                    }
+                }
+            }
+        },
+    )?;
+    if overflow {
+        return Err(too_big(format!("{} pieces or more", out.len())));
+    }
+    let mut stats = DrapeStats {
+        pieces: paint.len() as u64,
+        clips: surface.clips,
+        polygons: out.len() as u64,
+        triangles: 0,
+    };
+    for p in &out {
+        stats.triangles += (p.positions.len() as u64).saturating_sub(2);
+        emit(
+            p.marking,
+            &DrapedPolygon {
+                col: p.col,
+                row: p.row,
+                positions: &p.positions,
+                normals: &p.normals,
+                uvs: &p.uvs,
+                rut: None,
+            },
+        );
+    }
+    Ok(stats)
+}
+
+/// The stretches of the centre line, in stationing, where the line of `paint` between `from`
+/// and `to` is within the kind's `stop_m` of a road of `on_top`: the marking is not painted
+/// there. Sampled every [`MARKING_ZONE_STEP_M`] on each segment, each change bisected to a
+/// tenth of a millimetre. In order along the road; a zone may run on from one segment to the
+/// next as two.
+fn marking_zones(
+    segments: &[Segment],
+    paint: &MarkingPaint,
+    on_top: &[(&Entity, &Road)],
+    from: f64,
+    to: f64,
+) -> Vec<(f64, f64)> {
+    if on_top.is_empty() {
+        return Vec::new();
+    }
+    let stop = if paint.kind.stop_m.is_finite() {
+        paint.kind.stop_m.max(0.0)
+    } else {
+        0.0
+    };
+    // How far from the centre line the line can lie, for the box a road must be in to count.
+    let reach = ROAD_WIDTH_MAX_M + paint.kind.width_m / 2.0 + stop;
+    let mut zones = Vec::new();
+    for seg in segments {
+        let lo = from.max(seg.a.s);
+        let hi = to.min(seg.b.s);
+        if lo.is_nan() || hi.is_nan() || lo >= hi {
+            continue;
+        }
+        let near_box = (
+            [
+                seg.a.at[0].min(seg.b.at[0]) - reach,
+                seg.a.at[1].min(seg.b.at[1]) - reach,
+            ],
+            [
+                seg.a.at[0].max(seg.b.at[0]) + reach,
+                seg.a.at[1].max(seg.b.at[1]) + reach,
+            ],
+        );
+        let near: Vec<&(&Entity, &Road)> = on_top
+            .iter()
+            .filter(|(oe, or)| or.bounds(oe).is_some_and(|b| boxes_meet(b, near_box)))
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        let n = perp(seg.u);
+        let inside = |s: f64| {
+            let along = (s - seg.a.s).clamp(0.0, seg.len);
+            let t = if seg.len > 0.0 { along / seg.len } else { 0.0 };
+            let width = 2.0 * (seg.a.half + t * (seg.b.half - seg.a.half));
+            let lateral = finite_or(paint.lateral_offset_m(width), 0.0);
+            let p = add(add(seg.a.at, scale(seg.u, along)), scale(n, lateral));
+            near.iter()
+                .any(|(oe, or)| or.clearance(oe, p[0], p[1]) <= stop)
+        };
+        let steps = (((hi - lo) / MARKING_ZONE_STEP_M).ceil() as usize).max(1);
+        let mut prev_s = lo;
+        let mut prev = inside(lo);
+        let mut open = prev.then_some(lo);
+        for i in 1..=steps {
+            let s = if i == steps {
+                hi
+            } else {
+                lo + (hi - lo) * (i as f64 / steps as f64)
+            };
+            let cur = inside(s);
+            if cur != prev {
+                let x = bisect(prev_s, s, &inside);
+                if cur {
+                    open = Some(x);
+                } else if let Some(a) = open.take() {
+                    zones.push((a, x));
+                }
+            }
+            prev_s = s;
+            prev = cur;
+        }
+        if let Some(a) = open.take() {
+            zones.push((a, hi));
+        }
+    }
+    zones
+}
+
+/// The stationing in `a..b` (inclusive) where `state` changes, by halving: `state` differs at
+/// the two ends. Thirty halvings.
+fn bisect(a: f64, b: f64, state: &impl Fn(f64) -> bool) -> f64 {
+    let (mut lo, mut hi) = (a, b);
+    let first = state(a);
+    for _ in 0..30 {
+        let m = (lo + hi) / 2.0;
+        if state(m) == first {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+/// `spans` without `zones` (in order along the road): what is left of each, in order.
+fn cut_spans(spans: Vec<(f64, f64)>, zones: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if zones.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + zones.len());
+    for (s0, s1) in spans {
+        let mut s = s0;
+        for &(za, zb) in zones {
+            if zb <= s {
+                continue;
+            }
+            if za >= s1 {
+                break;
+            }
+            if za > s {
+                out.push((s, za.min(s1)));
+            }
+            s = s.max(zb);
+            if s >= s1 {
+                break;
+            }
+        }
+        if s < s1 {
+            out.push((s, s1));
+        }
+    }
+    out
+}
+
+/// `spans` worn by `wear`: cut into patches of `scale_m` (counted from the road's first
+/// point) and the patches a share `strength` of left out ([`crate::marking::patch_kept`]),
+/// neighbours kept joined.
+fn worn_spans(spans: Vec<(f64, f64)>, wear: &crate::marking::MarkingWear) -> Vec<(f64, f64)> {
+    let scale = if wear.scale_m.is_finite() && wear.scale_m > 0.0 {
+        wear.scale_m
+    } else {
+        return spans;
+    };
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (s0, s1) in spans {
+        let first = (s0 / scale).floor();
+        let last = (s1 / scale).ceil();
+        if !first.is_finite() || !last.is_finite() || last - first > (MARKING_PIECES_MAX as f64) {
+            out.push((s0, s1));
+            continue;
+        }
+        for k in first.max(0.0) as u64..last.max(0.0) as u64 {
+            let (a, b) = ((k as f64) * scale, (k as f64 + 1.0) * scale);
+            let (a, b) = (a.max(s0), b.min(s1));
+            if a >= b || !crate::marking::patch_kept(wear, k) {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if (last.1 - a).abs() < 1e-9 => last.1 = b,
+                _ => out.push((a, b)),
+            }
+        }
+    }
+    out
+}
+
+/// Where the line from `e1` along `u` meets the line from `e2` along `u2`; `None` when they
+/// are parallel or the point is not finite.
+fn miter(e1: [f64; 2], u: [f64; 2], e2: [f64; 2], u2: [f64; 2]) -> Option<[f64; 2]> {
+    let den = cross(u, u2);
+    if den.abs() <= PARALLEL {
+        return None;
+    }
+    let t = cross(sub(e2, e1), u2) / den;
+    let m = add(e1, scale(u, t));
+    (m[0].is_finite() && m[1].is_finite()).then_some(m)
+}
+
+/// `subject` clipped to the convex ring `clip` (either orientation): a convex ring, perhaps
+/// empty (fewer than three points). Sutherland and Hodgman against the half plane inside each
+/// of `clip`'s edges.
+fn convex_clip(subject: &[[f64; 2]], boundary: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    if subject.len() < 3 || boundary.len() < 3 {
+        return Vec::new();
+    }
+    let orient = if ring_area(boundary) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let (mut a, mut b) = (subject.to_vec(), Vec::new());
+    for (p, q) in edges(boundary) {
+        let d = sub(q, p);
+        let plane = [
+            -d[1] * orient,
+            d[0] * orient,
+            (d[1] * p[0] - d[0] * p[1]) * orient,
+        ];
+        if plane[0] == 0.0 && plane[1] == 0.0 {
+            continue;
+        }
+        clip(&a, plane, &mut b);
+        std::mem::swap(&mut a, &mut b);
+        if a.len() < 3 {
+            return Vec::new();
+        }
+    }
+    a
+}
+
+/// The parameters (0 to 1) of the nearest points of the segments `ab` and `cd`.
+fn closest_params(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> (f64, f64) {
+    let (u, v, w) = (sub(b, a), sub(d, c), sub(a, c));
+    let (uu, uv, vv, uw, vw) = (dot(u, u), dot(u, v), dot(v, v), dot(u, w), dot(v, w));
+    let den = uu * vv - uv * uv;
+    let mut s = if den > 1e-18 {
+        (uv * vw - vv * uw) / den
+    } else {
+        0.0
+    };
+    s = s.clamp(0.0, 1.0);
+    let mut t = if vv > 1e-18 { (s * uv - vw) / vv } else { 0.0 };
+    t = t.clamp(0.0, 1.0);
+    if uu > 1e-18 {
+        s = ((t * uv - uw) / uu).clamp(0.0, 1.0);
+    }
+    (s, t)
+}
+
+/// Every pair of roads of `world` whose surfaces are within `pad_m` of each other (touching
+/// at 0), the lower id first. Candidate pairs are found by a sweep of their boxes along x, so
+/// a city of thousands of roads is quick, and each is then measured: the least distance
+/// between the two centre lines less both half widths there.
+pub fn road_neighbours(world: &World, pad_m: f64) -> Vec<(EntityId, EntityId)> {
+    let items: Vec<SweepItem> = world
+        .entities()
+        .filter_map(|e| {
+            Some((e, e.road()?)).and_then(|(e, r)| {
+                r.bounds(e).map(|b| SweepItem {
+                    id: e.id,
+                    bounds: inflate(b, pad_m.max(0.0)),
+                    entity: e.clone(),
+                    road: r.clone(),
+                })
+            })
+        })
+        .collect();
+    let (earlier, _) = candidate_pairs(&items);
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        for &j in earlier.get(i).map_or(&[][..], Vec::as_slice) {
+            let Some(other) = items.get(j) else { continue };
+            if item
+                .road
+                .distance_to(&item.entity, &other.road, &other.entity)
+                <= pad_m
+            {
+                out.push((other.id, item.id));
+            }
+        }
+    }
+    out
+}
+
+/// A box grown by `pad` on every side.
+fn inflate(b: Box2, pad: f64) -> Box2 {
+    if !(pad.is_finite() && pad > 0.0) {
+        return b;
+    }
+    ([b.0[0] - pad, b.0[1] - pad], [b.1[0] + pad, b.1[1] + pad])
+}
+
+/// One road as the sweep over the roads' boxes sees it.
+struct SweepItem {
+    id: EntityId,
+    bounds: ([f64; 2], [f64; 2]),
+    entity: Entity,
+    road: Road,
+}
+
+/// For every item, the items before it (in id order, which is the order of `items`) whose box
+/// meets its own, and how many such pairs there are.
+fn candidate_pairs(items: &[SweepItem]) -> (Vec<Vec<usize>>, u64) {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (ka, kb) = (items.get(a), items.get(b));
+        let xa = ka.map_or(0.0, |i| i.bounds.0[0]);
+        let xb = kb.map_or(0.0, |i| i.bounds.0[0]);
+        xa.total_cmp(&xb).then(a.cmp(&b))
+    });
+    let mut earlier: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+    let mut active: Vec<usize> = Vec::new();
+    let mut pairs = 0u64;
+    for &i in &order {
+        let Some(item) = items.get(i) else { continue };
+        active.retain(|&j| {
+            items
+                .get(j)
+                .is_some_and(|o| o.bounds.1[0] >= item.bounds.0[0])
+        });
+        for &j in &active {
+            let Some(other) = items.get(j) else { continue };
+            if boxes_meet(item.bounds, other.bounds) {
+                pairs += 1;
+                // Items are in id order, so the lower index is the earlier road.
+                let (lo, hi) = if i < j { (i, j) } else { (j, i) };
+                if let Some(list) = earlier.get_mut(hi) {
+                    list.push(lo);
+                }
+            }
+        }
+        active.push(i);
+    }
+    (earlier, pairs)
 }
 
 fn add(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {

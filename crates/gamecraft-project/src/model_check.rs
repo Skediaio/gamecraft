@@ -173,6 +173,22 @@ pub struct ModelReport {
     /// `None` for a model checked on its own, and left out of the JSON.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vehicle: Option<VehicleCheck>,
+    /// What the clip list beside the model gave ([`crate::retarget`],
+    /// `docs/design/mocap.md`), when its bytes were handed over with the model: its recipes,
+    /// built onto the model's skeleton as the renderer builds them. Left out without a list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip_list: Option<ClipListEntry>,
+}
+
+/// What the clip list beside a model gave.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ClipListEntry {
+    /// The clips built, in the list's order: the file and the animation each recipe names,
+    /// and what the retargeting found (a [`crate::retarget::Report`]: the mapping, the scale,
+    /// the speed, the contacts, the notes).
+    pub clips: Vec<serde_json::Value>,
+    /// The recipes not built, a sentence each; the report's `problems` hold them too.
+    pub problems: Vec<String>,
 }
 
 impl ModelReport {
@@ -208,6 +224,7 @@ impl ModelReport {
             )],
             notes: Vec::new(),
             vehicle: None,
+            clip_list: None,
         }
     }
 }
@@ -779,5 +796,108 @@ fn details(
         problems: all,
         notes,
         vehicle: None,
+        clip_list: None,
     })
+}
+
+/// [`check`] with the bytes of the clip list beside the model
+/// ([`crate::retarget::LIST_SUFFIX`]), when there is one: what each of its recipes gave is
+/// in the report's `clip_list` ([`add_clip_list`]).
+pub fn check_with_clips(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    joint_map: Option<&[u8]>,
+    clip_list: Option<&[u8]>,
+    file: &str,
+) -> ModelReport {
+    let mut report = check_with(bytes, resource, joint_map, None, file);
+    add_clip_list(&mut report, bytes, resource, clip_list, file);
+    report
+}
+
+/// Builds the clip list beside a model onto its skeleton, as the renderer does when it reads
+/// the model, and puts what each recipe gave in the report (`clip_list`): the retargeting's
+/// own report per clip, with the file and the animation the recipe names. A recipe that is
+/// not built is a problem of the report (the model is drawn as it would be without the list).
+/// Nothing changes without a list. Never fails: what cannot be read is a sentence.
+pub fn add_clip_list(
+    report: &mut ModelReport,
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    clip_list: Option<&[u8]>,
+    file: &str,
+) {
+    let Some(list) = clip_list else {
+        return;
+    };
+    let mut entry = ClipListEntry::default();
+    if report.readable {
+        match clip_list_of(bytes, resource, report, list) {
+            Ok(found) => entry = found,
+            Err(why) => entry.problems.push(why),
+        }
+    } else {
+        entry.problems.push(format!(
+            "{file} cannot be read, so the clip list beside it is not built"
+        ));
+    }
+    let said: Vec<String> = entry
+        .problems
+        .iter()
+        .map(|why| format!("{file}: {why}"))
+        .collect();
+    report.problems.extend(said);
+    report.clip_list = Some(entry);
+}
+
+/// The clip list of a readable model: its recipes built onto the model's skeleton, which is
+/// the file's nodes with the names the rig is read by (the skin's own name map and what the
+/// check found through the joint map beside the model), the other way round.
+fn clip_list_of(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    report: &ModelReport,
+    list: &[u8],
+) -> Result<ClipListEntry, String> {
+    let not_built = |why: String| format!("the clip list beside it is not built: {why}");
+    let (doc, _) = open(bytes).map_err(not_built)?;
+    let json = split_glb(bytes).map_err(not_built)?.0;
+    let mut names: BTreeMap<String, String> = report
+        .skins
+        .first()
+        .map(|check| skin::name_map(json, check.skin))
+        .unwrap_or_default();
+    if let Some(check) = report.skins.first() {
+        for (canonical, own) in rig_check::canonical_to_own(check) {
+            names.entry(canonical).or_insert(own);
+        }
+    }
+    let own_to_canonical: BTreeMap<String, String> = names
+        .into_iter()
+        .map(|(canonical, own)| (own, canonical))
+        .collect();
+    let target =
+        crate::retarget::Target::of_gltf(&doc, Some(&own_to_canonical)).map_err(not_built)?;
+    let built = crate::retarget::build_all(list, &target, &mut |path| {
+        resource(path).ok_or_else(|| format!("`{path}` is missing beside the model"))
+    })
+    .map_err(not_built)?;
+    let mut entry = ClipListEntry::default();
+    for (recipe, built) in built {
+        match built {
+            Ok((_, said)) => {
+                let mut value = serde_json::to_value(&said).unwrap_or_else(
+                    |e| serde_json::json!({"name": recipe.name, "error": e.to_string()}),
+                );
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("source".into(), serde_json::json!(recipe.source));
+                    object.insert("clip_file".into(), serde_json::json!(recipe.clip));
+                    object.insert("animation".into(), serde_json::json!(recipe.animation));
+                }
+                entry.clips.push(value);
+            }
+            Err(why) => entry.problems.push(why),
+        }
+    }
+    Ok(entry)
 }

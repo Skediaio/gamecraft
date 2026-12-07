@@ -16,6 +16,7 @@
 //! materials existed.
 
 use crate::WorldError;
+use crate::effect::Effect;
 use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
@@ -123,6 +124,13 @@ pub struct Material {
     /// Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<Wear>,
+    /// What a surface of it does when something meets it (`docs/design/effects.md`): the
+    /// burst a projectile's hit raises, and what wheels rolling on it raise when it is not
+    /// `hard`: a preset and its overrides, or `none` to raise nothing. Left out: the engine's
+    /// default, sparks when it is `hard` and dust otherwise. The simulation does not read it.
+    /// Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
 }
 
 impl Material {
@@ -183,6 +191,9 @@ impl Material {
                     " joules",
                 )?;
             }
+        }
+        if let Some(effect) = &self.effect {
+            effect.validate_material(crate::error::Ctx::WORLD, at)?;
         }
         Ok(())
     }

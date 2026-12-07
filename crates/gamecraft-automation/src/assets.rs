@@ -69,6 +69,40 @@ pub(crate) struct HostAsset {
 /// Every asset of the open project, by path inside `assets/`.
 pub(crate) type Catalog = BTreeMap<String, HostAsset>;
 
+/// The sounds of the open project, or of the pack of the open world file: the `sounds` of its
+/// packs layered by id and the pack each of their files is read from
+/// ([`gamecraft_project::SoundCatalog`]; `docs/design/projects.md`, *Layering*). A window
+/// makes its bank of them and reads the files of the music tracks through them, as before from
+/// the root pack's folder alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundFiles {
+    catalog: gamecraft_project::SoundCatalog,
+}
+
+impl SoundFiles {
+    pub(crate) fn new(catalog: gamecraft_project::SoundCatalog) -> SoundFiles {
+        SoundFiles { catalog }
+    }
+
+    /// The `sounds` of the packs, layered.
+    pub fn sounds(&self) -> &gamecraft_project::Sounds {
+        self.catalog.sounds()
+    }
+
+    /// The catalog: the layered sounds and the pack each file is read from.
+    pub fn catalog(&self) -> &gamecraft_project::SoundCatalog {
+        &self.catalog
+    }
+
+    /// The bytes of the file `path` (under a pack's `assets/`), read from the pack that has it
+    /// last in load order, as every pack's file is read (a link out of the pack is refused).
+    /// The error names the file and the packs when none has it.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let pack = self.catalog.source(path)?;
+        read_pack_file(&PathBuf::from(&pack.location), path)
+    }
+}
+
 /// The bytes of the pack-relative file `relative` of the pack in `dir`; a link out of the pack
 /// is refused.
 pub(crate) fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, String> {
@@ -448,7 +482,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "asset.import",
             "Import Asset",
             "Imports a glTF model (`file`: a .glb, or a .gltf with the buffers and images it \
-             refers to beside it), or a PNG or JPEG image, from the read root into the open \
+             refers to beside it), a PNG or JPEG image, a BVH motion or a clip file, from the \
+             read root into the open \
              project's root pack as assets/<to> and writes its licence record \
              assets/<to>.license.json. The licence is any SPDX id, a `LicenseRef-<id>` of the \
              game's own or `proprietary`, kept as the record writes it; OFL-1.1 is for fonts \
@@ -461,22 +496,27 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              them, so a model draws exactly as before. An image (`to` ending in .png, .jpg or \
              .jpeg, the extension of its file, checked by its signature; then `textures` is not \
              read, and the answer has no `triangles` or `bounds` and an empty `textures`) is \
-             copied as it is, under its own record: a road's material, a terrain \
-             layer's or a decal names such images. Solid models that use it collide from then on. Needs the project folder \
+              copied as it is, under its own record: a road's material, a terrain \
+              layer's or a decal names such images. A motion capture (`to` ending in .bvh, \
+              parsed before anything is written) or a clip file (`.clip.json`, read as one) is \
+              copied as it is under its own record too (`docs/design/mocap.md`): `anim.import` \
+              then retargets it onto a model. Solid models that use it collide from then on. \
+              Needs the project folder \
              inside the write root.",
             vec![
                 param(
                     "file",
                     T::String,
-                    "The .glb or .gltf file, or the .png, .jpg or .jpeg image, inside the read \
-                     root.",
+                    "The .glb or .gltf file, the .png, .jpg or .jpeg image, the .bvh motion or the \
+                     .clip.json clip file, inside the read root.",
                 )
                 .required(),
                 param(
                     "to",
                     T::String,
                     "Its path inside the pack's assets/ folder, with the same extension \
-                     (`models/crate.glb`, `roads/asphalt.png` or `decals/dirt.png` for an image); \
+                     (`models/crate.glb`, `roads/asphalt.png` or `decals/dirt.png` for an image, \
+                     `motions/walk.bvh`, `clips/nod.clip.json`); \
                      not under textures/, the store of shared images.",
                 )
                 .required(),
@@ -695,6 +735,53 @@ pub(crate) fn needed_sources(
             None => missing.push(
                 json!({"asset": path, "entities": ids.iter().map(|id| id.0).collect::<Vec<_>>()}),
             ),
+        }
+    }
+    (files, missing)
+}
+
+/// The files of the sounds the project's packs name, with their licence records, as an export
+/// copies them beside a world file: the sounds of every layer ([`gamecraft_project::SoundCatalog`]),
+/// each file read from the pack that has it (`assets/sounds/rain.wav` to the folder of the
+/// pack). The licence gate saw each file, so each has its record.
+pub(crate) fn sound_sources(
+    catalog: &gamecraft_project::SoundCatalog,
+) -> BTreeMap<String, PathBuf> {
+    let mut files = BTreeMap::new();
+    for (inside, pack) in catalog.files() {
+        let dir = PathBuf::from(&pack.location);
+        files.insert(format!("{ASSETS_DIR}/{inside}"), dir.clone());
+        files.insert(record_path(inside), dir);
+    }
+    files
+}
+
+/// The files of the world's music tracks (`audio.music`), with their licence records, as an
+/// export copies them beside a world file, and the files no pack has (each with its track):
+/// a track's file is read from the pack that has it, as a model's are.
+pub(crate) fn music_sources(
+    world: &World,
+    catalog: &Catalog,
+) -> (BTreeMap<String, PathBuf>, Vec<Value>) {
+    let mut files = BTreeMap::new();
+    let mut missing = Vec::new();
+    let Some(audio) = world.audio.as_ref() else {
+        return (files, missing);
+    };
+    let assets = format!("{ASSETS_DIR}/");
+    for track in &audio.music {
+        for file in &track.files {
+            // A track names its files as a manifest does (`assets/music/menu.wav`); the
+            // catalog lists them under `assets/`.
+            let inside = file.strip_prefix(assets.as_str()).unwrap_or(file);
+            match catalog.get(inside) {
+                Some(asset) => {
+                    for path in files_with_records(&asset.asset) {
+                        files.entry(path).or_insert_with(|| asset.dir.clone());
+                    }
+                }
+                None => missing.push(json!({"asset": file, "music": track.id})),
+            }
         }
     }
     (files, missing)
@@ -1175,7 +1262,10 @@ impl Host {
     /// file must be one (by its signature), `to` lies outside the texture store and has the
     /// file's extension; it is copied as `assets/<to>` and its record is written beside it.
     /// Nothing is decoded here: the renderer draws it, or says why it cannot.
-    fn import_image(&mut self, file: &str, to: &str, record: AssetRecord) -> Result<Value, String> {
+    /// An image (a road material's image, a decal's image), a BVH motion or a clip file
+    /// (`docs/design/mocap.md`): copied as it is, under its own record. The file is what its
+    /// name says, or nothing is written.
+    fn import_as_is(&mut self, file: &str, to: &str, record: AssetRecord) -> Result<Value, String> {
         if is_texture(to) {
             return Err(format!(
                 "`to` {to:?} lies in the pack's texture store (textures/), which holds the \
@@ -1185,12 +1275,20 @@ impl Host {
         }
         let file_extension = file.rsplit_once('.').map_or("", |(_, e)| e);
         let to_extension = to.rsplit_once('.').map_or("", |(_, e)| e);
-        if !IMAGE_EXTENSIONS.contains(&file_extension.to_ascii_lowercase().as_str())
-            || !to_extension.eq_ignore_ascii_case(file_extension)
+        if is_image_path(to)
+            && (!IMAGE_EXTENSIONS.contains(&file_extension.to_ascii_lowercase().as_str())
+                || !to_extension.eq_ignore_ascii_case(file_extension))
         {
             return Err(format!(
                 "`to` {to:?} must end in .{to_extension} like the file it copies: an image and \
                  its `to` have the same extension, and the file is a .{file_extension} one"
+            ));
+        }
+        if !to_extension.eq_ignore_ascii_case(file_extension) {
+            return Err(format!(
+                "`to` {to:?} must end in .{to_extension} like the file it copies: a motion or a \
+                 clip file and its `to` have the same extension, and the file is a \
+                 .{file_extension} one"
             ));
         }
         let open = self.project.as_ref().ok_or_else(|| {
@@ -1213,11 +1311,22 @@ impl Host {
             "jpg" | "jpeg" => Some(jpeg),
             _ => None,
         };
-        if !signature.is_some_and(|sig| bytes.starts_with(sig)) {
-            return Err(format!(
-                "`{file}` is not a {file_extension} image: it does not start with the signature \
-                 of that format (not a PNG or a JPEG)"
-            ));
+        if is_image_path(to) {
+            if !signature.is_some_and(|sig| bytes.starts_with(sig)) {
+                return Err(format!(
+                    "`{file}` is not a {file_extension} image: it does not start with the \
+                     signature of that format (not a PNG or a JPEG)"
+                ));
+            }
+        } else if to.ends_with(".bvh") {
+            // A motion capture, read before anything is written: a broken file is refused.
+            gamecraft_project::bvh::parse(&bytes)
+                .map_err(|why| format!("`{file}` is not a BVH motion: {why}"))?;
+        } else {
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|e| format!("`{file}` is not JSON: {e}"))?;
+            gamecraft_project::retarget::Clip::from_json(&value)
+                .map_err(|why| format!("`{file}` is not a clip file: {why}"))?;
         }
         let asset_file = format!("{ASSETS_DIR}/{to}");
         let record_file = record_path(to);
@@ -1337,17 +1446,26 @@ impl Host {
         // An image (a road material's image, a terrain layer's, a decal's): copied as it is,
         // under its own record.
         if is_image_path(to) {
-            return self.import_image(file, to, record);
+            return self.import_as_is(file, to, record);
         }
         if texture_record.license == License::Ofl {
             return Err(font_only_error(to, "asset.import textures.license").to_string());
         }
+        // A BVH motion or a clip file (`docs/design/mocap.md`): as it is, under its own
+        // record; a capture has a licence, an author and a source, never a font's.
+        if is_motion_path(to) {
+            if record.license == License::Ofl {
+                return Err(font_only_error(to, "asset.import license").to_string());
+            }
+            return self.import_as_is(file, to, record);
+        }
         if !is_model_path(to) {
             return Err(format!(
-                "`to` {to:?} is not a model or image path inside assets/: ASCII letters, digits, \
-                 `-`, `_`, `.` and `/`, without `..`, ending in .glb or .gltf (a model) or .png, \
-                 .jpg or .jpeg (an image), such as \"models/crate.glb\", \"roads/asphalt.png\" or \
-                 \"decals/dirt.png\""
+                "`to` {to:?} is not a model, image or motion path inside assets/: ASCII letters, \
+                 digits, `-`, `_`, `.` and `/`, without `..`, ending in .glb or .gltf (a model), \
+                 .png, .jpg or .jpeg (an image), .bvh (a BVH motion) or .clip.json (a clip \
+                 file), such as \"models/crate.glb\", \"roads/asphalt.png\", \"motions/walk.bvh\" or \
+                 \"clips/nod.clip.json\""
             ));
         }
         if is_texture(to) {
@@ -1590,6 +1708,12 @@ impl Host {
 }
 
 /// A file of at most [`MAX_ASSET_BYTES`] read whole; the error names it.
+/// Whether `path` is a valid asset path of a motion source: a BVH motion or a clip file
+/// (`docs/design/mocap.md`).
+fn is_motion_path(path: &str) -> bool {
+    gamecraft_world::is_asset_path(path) && (path.ends_with(".bvh") || path.ends_with(".clip.json"))
+}
+
 fn read_small(path: &Path) -> Result<Vec<u8>, String> {
     let meta = fs::metadata(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
     if !meta.is_file() || meta.len() > MAX_ASSET_BYTES {

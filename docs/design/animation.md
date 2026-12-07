@@ -409,13 +409,17 @@ than on flat ground by the pelvis drop (`out/foot-ik-picture/`).
 
 ### Not yet
 
-- Retargeted mocap for the body's clips (CMU, 100STYLE, own recordings: the research's
-  list), with directional variants, turns in place, jumps and landings, a crawl.
+- Captures under a licence the engine may ship, with directional variants, turns in place,
+  jumps and landings, a crawl: the retargeting itself is built (`mocap.md`, 2026-12-06), and
+  so is the crawl (procedural, 2026-12-04); a planted foot pinned by the leg on a capture
+  of other proportions is not.
 - A richer upper-body layer for a reload than the sequence of
   `held-weapon.md` (*A visible reload*, 2026-12-04; the weapon pose above is the layer for
   holding), a clip's root *turn* (a turn
   clip that rotates its root turns twice: the simulation turns the character too), phase
-  matching beyond gait to gait, and the commands (`anim.*`, stage 10).
+  matching beyond gait to gait, and the commands that play a clip by name (`anim.play` and
+  the rest, stage 10; the mocap commands `anim.import`, `anim.list`, `anim.get` and
+  `anim.check` are built, `mocap.md`).
 
 ## Open
 

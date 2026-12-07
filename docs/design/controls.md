@@ -104,6 +104,7 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `inventory_take` | button | window (on the inventory screen: the item under the pointer into the own pane) | Interface | none by default |
 | `inventory_take_all` | button | window (on the inventory screen: everything of the other pane) | Interface | none by default |
 | `inventory_drop` | button | window (on the inventory screen: the item under the pointer onto the ground) | Interface | none by default |
+| `inventory_fold` | button | window (on the inventory screen: the container under the pointer unfolds, or folds again; `ui.act fold`; the right mouse button does the same) | Interface | none by default |
 | `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `ctrl+KeyM` (the plain `KeyM` is the map's; a binding with its modifier wins) |
 | `quick_save` | button | window | Interface | `F5` |
 | `quick_load` | button | window | Interface | `F9` |
@@ -152,13 +153,20 @@ with the walking keys: the window installs the **driving mode's layer**
 (`gamecraft_engine::controls::install_driving`) in the host's map when the character it plays
 sits down in a driver's seat and takes it off when it gets out, a mode like the game master's
 (a fourth layer between a pack's and the defaults, so a game and a player rebind it like any
-other). The layer binds the three actions of the group *vehicles*, which the defaults leave
-unbound: `throttle` (W +1, S -1, the pad's left stick +1), `steer` (A +1, D -1, the pad's left
-stick -1: left is +1, as `steer` counts) and `brake` (Space +1, the pad's south button +1).
-They are sent with every record while the character sits there, zeros included (`sim.input`
-holds what it was given), and nothing of them is sent on foot; the simulation lets them go when
-the character gets out. A character that is not a driver is given none of the three: the
-simulation refuses them, by name, for one on foot or in another seat.
+other). The layer binds the actions of the group *vehicles*, which the defaults leave unbound:
+`throttle` (W +1, S -1, the pad's left stick +1), `steer` (A +1, D -1, the pad's left stick -1:
+left is +1, as `steer` counts), `brake` (Space +1, the pad's south button +1) and, for a car
+with a drivetrain (`design/vehicle-dynamics.md`, *Step 3*), `handbrake` (H +1, the pad's right
+stick pressed +1), `clutch` (X +1), `gear_up` (Arrow Up, the pad's cross up) and `gear_down`
+(Arrow Down, the pad's cross down), once a press each, and `diff_lock` (G), a toggle once a
+press. The three are sent with every record while the character sits there, zeros included
+(`sim.input` holds what it was given), and nothing of them is sent on foot; the simulation lets
+them go when the character gets out. The rest go with every record that lists them, as the
+extra actions do: off, they are nothing, so they reach a car without a drivetrain or with a
+gearbox that shifts by itself without harm, and on, the simulation refuses them, by name, for
+a vehicle without what they need. The clutch and the lock have no pad button by default: a
+pack or a player binds them where its cars need them. A character that is not a driver is given
+none of them: the simulation refuses them, by name, for one on foot or in another seat.
 
 On foot the three actions are bound to nothing, so `input.conflicts` is quiet; while the mode is
 on it reports the walking keys shared, as it does for the game master's `KeyE`: both act, and

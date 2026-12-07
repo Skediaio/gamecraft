@@ -1,0 +1,277 @@
+{
+  "gamecraft_world": 1,
+  "name": "Burrow Keeper",
+  "seed": 10,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 2.0,
+    "size_m": 64.0,
+    "source": {
+      "height_m": 0.0,
+      "kind": "flat"
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.25,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 12.5,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 1.0
+  },
+  "view": {
+    "camera": {
+      "height_m": 25.0,
+      "mode": "top_down",
+      "projection": "orthographic",
+      "target": "Hill"
+    }
+  },
+  "sound": {},
+  "vars": {
+    "alive": 6.0,
+    "alive_1": 1.0,
+    "alive_2": 1.0,
+    "alive_3": 1.0,
+    "alive_4": 1.0,
+    "alive_5": 1.0,
+    "alive_6": 1.0,
+    "cx": 4.0,
+    "cy": 4.0,
+    "day": 0.0,
+    "do_cancel": 0.0,
+    "do_mark": 0.0,
+    "food": 4.0,
+    "hx": 0.0,
+    "hy": 0.0,
+    "over_reason": 0.0,
+    "phase": 0.0,
+    "s-1_-1": -1.0,
+    "s-1_0": -1.0,
+    "s-1_1": -1.0,
+    "s-1_2": -1.0,
+    "s-1_3": -1.0,
+    "s-1_4": -1.0,
+    "s-1_5": -1.0,
+    "s-1_6": -1.0,
+    "s-1_7": -1.0,
+    "s-1_8": -1.0,
+    "s-1_9": -1.0,
+    "s0_-1": -1.0,
+    "s0_0": -1.0,
+    "s0_1": -1.0,
+    "s0_2": 0.0,
+    "s0_3": 0.0,
+    "s0_4": 0.0,
+    "s0_5": 0.0,
+    "s0_6": 0.0,
+    "s0_7": -1.0,
+    "s0_8": -1.0,
+    "s0_9": -1.0,
+    "s1_-1": -1.0,
+    "s1_0": -1.0,
+    "s1_1": 0.0,
+    "s1_2": 0.0,
+    "s1_3": 0.0,
+    "s1_4": 0.0,
+    "s1_5": 0.0,
+    "s1_6": 0.0,
+    "s1_7": 0.0,
+    "s1_8": -1.0,
+    "s1_9": -1.0,
+    "s2_-1": -1.0,
+    "s2_0": 0.0,
+    "s2_1": 0.0,
+    "s2_2": 0.0,
+    "s2_3": 0.0,
+    "s2_4": 0.0,
+    "s2_5": 0.0,
+    "s2_6": 0.0,
+    "s2_7": 0.0,
+    "s2_8": 0.0,
+    "s2_9": -1.0,
+    "s3_-1": -1.0,
+    "s3_0": 0.0,
+    "s3_1": 0.0,
+    "s3_2": 0.0,
+    "s3_3": 1.0,
+    "s3_4": 1.0,
+    "s3_5": 1.0,
+    "s3_6": 0.0,
+    "s3_7": 0.0,
+    "s3_8": 0.0,
+    "s3_9": -1.0,
+    "s4_-1": -1.0,
+    "s4_0": 0.0,
+    "s4_1": 0.0,
+    "s4_2": 0.0,
+    "s4_3": 1.0,
+    "s4_4": 1.0,
+    "s4_5": 1.0,
+    "s4_6": 0.0,
+    "s4_7": 0.0,
+    "s4_8": 0.0,
+    "s4_9": -1.0,
+    "s5_-1": -1.0,
+    "s5_0": 0.0,
+    "s5_1": 0.0,
+    "s5_2": 0.0,
+    "s5_3": 1.0,
+    "s5_4": 1.0,
+    "s5_5": 1.0,
+    "s5_6": 0.0,
+    "s5_7": 0.0,
+    "s5_8": 0.0,
+    "s5_9": -1.0,
+    "s6_-1": -1.0,
+    "s6_0": 0.0,
+    "s6_1": 0.0,
+    "s6_2": 0.0,
+    "s6_3": 0.0,
+    "s6_4": 0.0,
+    "s6_5": 0.0,
+    "s6_6": 0.0,
+    "s6_7": 0.0,
+    "s6_8": 0.0,
+    "s6_9": -1.0,
+    "s7_-1": -1.0,
+    "s7_0": -1.0,
+    "s7_1": 0.0,
+    "s7_2": 0.0,
+    "s7_3": 0.0,
+    "s7_4": 0.0,
+    "s7_5": 0.0,
+    "s7_6": 0.0,
+    "s7_7": 0.0,
+    "s7_8": -1.0,
+    "s7_9": -1.0,
+    "s8_-1": -1.0,
+    "s8_0": -1.0,
+    "s8_1": -1.0,
+    "s8_2": 0.0,
+    "s8_3": 0.0,
+    "s8_4": 0.0,
+    "s8_5": 0.0,
+    "s8_6": 0.0,
+    "s8_7": -1.0,
+    "s8_8": -1.0,
+    "s8_9": -1.0,
+    "s9_-1": -1.0,
+    "s9_0": -1.0,
+    "s9_1": -1.0,
+    "s9_2": -1.0,
+    "s9_3": -1.0,
+    "s9_4": -1.0,
+    "s9_5": -1.0,
+    "s9_6": -1.0,
+    "s9_7": -1.0,
+    "s9_8": -1.0,
+    "s9_9": -1.0,
+    "season": 0.0,
+    "sel": 0.0,
+    "sel_job": 2.0,
+    "sel_num": 1.0,
+    "sel_tired": 0.0,
+    "want_job": 0.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "year",
+      "status": "open",
+      "title": "Last a year: four seasons, four workers or more"
+    }
+  ],
+  "triggers": [],
+  "scripts": [
+    {
+      "id": "control",
+      "source": "if variable(\"phase\") == 1 {\n  if action_went_on(\"Keeper\", \"mark\") == 1 { emit(\"var.set\", #{name: \"do_mark\", value: 1}); }\n  if action_went_on(\"Keeper\", \"cancel\") == 1 { emit(\"var.set\", #{name: \"do_cancel\", value: 1}); }\n  if action_went_on(\"Keeper\", \"job_dig\") == 1 { emit(\"var.set\", #{name: \"want_job\", value: 1}); }\n  if action_went_on(\"Keeper\", \"job_haul\") == 1 { emit(\"var.set\", #{name: \"want_job\", value: 2}); }\n  if action_went_on(\"Keeper\", \"job_farm\") == 1 { emit(\"var.set\", #{name: \"want_job\", value: 3}); }\n  if action_went_on(\"Keeper\", \"job_rest\") == 1 { emit(\"var.set\", #{name: \"want_job\", value: 4}); }\n  if action_went_on(\"Keeper\", \"next_worker\") == 1 {\n    let s = whole(variable(\"sel\"));\n    let found = 0;\n    for t in 0..7 {\n      if found == 0 {\n        s = s + 1;\n        if s > 5 { s = 0; }\n        if variable(\"alive_\" + text(s + 1)) == 1 { found = 1; }\n      }\n    }\n    emit(\"var.set\", #{name: \"sel\", value: s});\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "cursor",
+      "source": "if variable(\"phase\") == 1 {\n  let v = action(\"Keeper\", \"cursor_x\");\n  let h = whole(variable(\"hx\"));\n  let m = 0;\n  if v > 0.5 || v < -0.5 {\n    h = h + 1;\n    if h == 1 || (h >= 15 && h % 5 == 0) { m = 1; }\n  } else { h = 0; }\n  emit(\"var.set\", #{name: \"hx\", value: h});\n  if m == 1 {\n    let c = whole(variable(\"cx\"));\n    if v < 0 { c = c - 1; } else { c = c + 1; }\n    if c < 0 { c = 0; }\n    if c > 8 { c = 8; }\n    emit(\"var.set\", #{name: \"cx\", value: c});\n  }\n  let v2 = action(\"Keeper\", \"cursor_y\");\n  let h2 = whole(variable(\"hy\"));\n  let m2 = 0;\n  if v2 > 0.5 || v2 < -0.5 {\n    h2 = h2 + 1;\n    if h2 == 1 || (h2 >= 15 && h2 % 5 == 0) { m2 = 1; }\n  } else { h2 = 0; }\n  emit(\"var.set\", #{name: \"hy\", value: h2});\n  if m2 == 1 {\n    let c2 = whole(variable(\"cy\"));\n    if v2 < 0 { c2 = c2 - 1; } else { c2 = c2 + 1; }\n    if c2 < 0 { c2 = 0; }\n    if c2 > 8 { c2 = 8; }\n    emit(\"var.set\", #{name: \"cy\", value: c2});\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "day",
+      "source": "if variable(\"phase\") == 1 {\n  let day = whole(variable(\"day\")) + 1;\n  emit(\"var.set\", #{name: \"day\", value: day});\n  emit(\"var.set\", #{name: \"season\", value: (day - 1) / 3});\n  let alive = whole(variable(\"alive\"));\n  let food = whole(variable(\"food\")) - (alive + 2 - 1) / 2;\n  if food < 0 {\n    let short = -food;\n    let lost = 0;\n    for k in 1..7 {\n      if short > 0 && variable(\"alive_\" + text(k)) == 1 {\n        emit(\"entity.remove\", #{id: \"Worker \" + text(k)});\n        emit(\"var.set\", #{name: \"alive_\" + text(k), value: 0});\n        short = short - 1;\n        lost = lost + 1;\n      }\n    }\n    food = 0;\n    alive = alive - lost;\n    if lost == 1 { emit(\"message.show\", #{text: #{key: \"burrow.msg_starved\"}, seconds: 4, role: \"warning\"}); }\n    if lost > 1 { emit(\"message.show\", #{text: #{key: \"burrow.msg_starved_many\"}, seconds: 4, role: \"warning\"}); }\n    emit(\"sound.emit\", #{entity: \"Store\", level_db: 96.0, event: \"burrow.starved\"});\n  }\n  emit(\"var.set\", #{name: \"food\", value: food});\n  emit(\"var.set\", #{name: \"alive\", value: alive});\n  if alive <= 0 {\n    emit(\"var.set\", #{name: \"over_reason\", value: 1});\n    emit(\"var.set\", #{name: \"phase\", value: 2});\n  } else if alive < 4 {\n    emit(\"var.set\", #{name: \"over_reason\", value: 2});\n    emit(\"var.set\", #{name: \"phase\", value: 2});\n  } else if day >= 12 {\n    emit(\"var.set\", #{name: \"phase\", value: 3});\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 720
+      }
+    },
+    {
+      "id": "done",
+      "source": "let k = event.kind;\nlet who = event.who;\nlet wt = \"tired_\" + text(who);\nlet p = position(event.target);\nlet i = whole(round(p[0] / 2.0)) + 4;\nlet j = whole(round(p[2] / 2.0)) + 4;\nlet cell = \"s\" + text(i) + \"_\" + text(j);\nif k == \"dig\" {\n  emit(\"entity.remove\", #{id: event.target});\n  emit(\"var.set\", #{name: cell, value: 1});\n  emit(\"sound.emit\", #{entity: who, level_db: 88.0, event: \"burrow.dug\"});\n}\nif k == \"farm\" {\n  emit(\"entity.set\", #{id: event.target, visible: true});\n  emit(\"var.set\", #{name: cell, value: 3});\n}\nif k == \"haul\" {\n  emit(\"entity.remove\", #{id: event.target});\n  emit(\"var.set\", #{name: cell, value: whole(variable(cell)) - 1});\n  emit(\"worker.set\", #{entity: who, jobs: [\"deliver\"]});\n}\nlet jn = \"haul\";\nlet aj = whole(variable(\"job_\" + text(who)));\nif aj == 1 { jn = \"dig\"; }\nif aj == 3 { jn = \"farm\"; }\nif aj == 4 { jn = \"rest\"; }\nif k == \"deliver\" {\n  emit(\"var.set\", #{name: \"food\", add: 1});\n  emit(\"sound.emit\", #{entity: who, level_db: 78.0, event: \"burrow.stored\"});\n  if whole(variable(wt)) >= 6 {\n    emit(\"worker.set\", #{entity: who, jobs: [\"rest\"]});\n  } else {\n    emit(\"worker.set\", #{entity: who, jobs: [jn]});\n  }\n}\nif k == \"rest\" {\n  emit(\"var.set\", #{name: wt, value: 0});\n  emit(\"worker.set\", #{entity: who, jobs: [jn]});\n}\nif k == \"dig\" || k == \"haul\" || k == \"farm\" { emit(\"var.set\", #{name: wt, add: 1}); }\nif (k == \"dig\" || k == \"farm\") && whole(variable(wt)) + 1 >= 6 {\n  emit(\"worker.set\", #{entity: who, jobs: [\"rest\"]});\n}",
+      "when": {
+        "event": "task_done"
+      }
+    },
+    {
+      "id": "hud",
+      "source": "let s = whole(variable(\"sel\"));\nemit(\"var.set\", #{name: \"sel_num\", value: s + 1});\nif variable(\"alive_\" + text(s + 1)) == 1 {\n  let w = \"Worker \" + text(s + 1);\n  emit(\"var.set\", #{name: \"sel_job\", value: variable(\"job_\" + text(id(w)))});\n  emit(\"var.set\", #{name: \"sel_tired\", value: variable(\"tired_\" + text(id(w)))});\n  let p = position(w);\n  emit(\"entity.set\", #{id: \"Halo\", position: [p[0], 1.15, p[2]], visible: true});\n} else {\n  emit(\"entity.set\", #{id: \"Halo\", visible: false});\n}\nif variable(\"phase\") == 1 {\n  let i = whole(variable(\"cx\"));\n  let j = whole(variable(\"cy\"));\n  let s2 = whole(variable(\"s\" + text(i) + \"_\" + text(j)));\n  let y = 0.05;\n  if s2 == 0 || s2 == 6 {\n    let d2 = (i - 4) * (i - 4) + (j - 4) * (j - 4);\nlet h = 0.7;\nif d2 <= 10 { h = 1.05; }\nif d2 <= 4 { h = 1.4; }\n    y = h + 0.05;\n  }\n  emit(\"entity.set\", #{id: \"Cursor\", position: [(i - 4) * 2.0, y, (j - 4) * 2.0]});\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "cancel",
+      "source": "if variable(\"do_cancel\") == 1 {\n  emit(\"var.set\", #{name: \"do_cancel\", value: 0});\n  let i = whole(variable(\"cx\"));\n  let j = whole(variable(\"cy\"));\n  let cell = \"s\" + text(i) + \"_\" + text(j);\n  let s = whole(variable(cell));\n  if s == 6 {\n    let name = \"Block \" + text(i) + \"_\" + text(j);\n    emit(\"task.remove\", #{entity: name});\n    emit(\"var.set\", #{name: cell, value: 0});\n    let d2 = (i - 4) * (i - 4) + (j - 4) * (j - 4);\nlet h = 0.7;\nif d2 <= 10 { h = 1.05; }\nif d2 <= 4 { h = 1.4; }\n    let col = [0.2542, 0.1441, 0.0704];\nif d2 <= 10 { col = [0.1946, 0.1022, 0.0482]; }\nif d2 <= 4 { col = [0.1441, 0.0723, 0.0343]; }\n    emit(\"entity.set_component\", #{id: name, component: #{type: \"shape\", kind: \"box\", size: [1.9, h, 1.9], color: col}});\n  }\n  if s == 5 {\n    emit(\"entity.remove\", #{id: \"Patch \" + text(i) + \"_\" + text(j)});\n    emit(\"var.set\", #{name: cell, value: 1});\n  }\n}",
+      "when": {
+        "event": "var",
+        "name": "do_cancel"
+      }
+    },
+    {
+      "id": "job",
+      "source": "if variable(\"want_job\") > 0 {\n  let j = whole(variable(\"want_job\"));\n  emit(\"var.set\", #{name: \"want_job\", value: 0});\n  let s = whole(variable(\"sel\")) + 1;\n  if variable(\"alive_\" + text(s)) == 1 {\n    let w = \"Worker \" + text(s);\n    let jobs = [\"haul\"];\n    if j == 1 { jobs = [\"dig\"]; }\n    if j == 3 { jobs = [\"farm\"]; }\n    if j == 4 { jobs = [\"rest\"]; }\n    emit(\"worker.set\", #{entity: w, jobs: jobs});\n    emit(\"var.set\", #{name: \"job_\" + text(id(w)), value: j});\n  }\n}",
+      "when": {
+        "event": "var",
+        "name": "want_job"
+      }
+    },
+    {
+      "id": "mark",
+      "source": "if variable(\"do_mark\") == 1 {\n  emit(\"var.set\", #{name: \"do_mark\", value: 0});\n  let i = whole(variable(\"cx\"));\n  let j = whole(variable(\"cy\"));\n  let cell = \"s\" + text(i) + \"_\" + text(j);\n  let s = whole(variable(cell));\n  let name = \"Block \" + text(i) + \"_\" + text(j);\n  if s == 0 {\n    let a = whole(variable(\"s\" + text(i - 1) + \"_\" + text(j)));\n    let b = whole(variable(\"s\" + text(i + 1) + \"_\" + text(j)));\n    let c = whole(variable(\"s\" + text(i) + \"_\" + text(j - 1)));\n    let d = whole(variable(\"s\" + text(i) + \"_\" + text(j + 1)));\n    if a > 0 || b > 0 || c > 0 || d > 0 {\n      emit(\"task.add\", #{entity: name, kind: \"dig\", duration_s: 4.0});\n      emit(\"var.set\", #{name: cell, value: 6});\n      let d2 = (i - 4) * (i - 4) + (j - 4) * (j - 4);\nlet h = 0.7;\nif d2 <= 10 { h = 1.05; }\nif d2 <= 4 { h = 1.4; }\n      emit(\"entity.set_component\", #{id: name, component: #{type: \"shape\", kind: \"box\", size: [1.9, h, 1.9], color: [0.5841, 0.3613, 0.0685]}});\n    } else {\n      emit(\"message.show\", #{text: #{key: \"burrow.msg_closed\"}, seconds: 2.5, role: \"warning\"});\n    }\n  }\n  if s == 1 {\n    let patch = \"Patch \" + text(i) + \"_\" + text(j);\n    emit(\"entity.add\", #{name: patch, position: [(i - 4) * 2.0, 0.0, (j - 4) * 2.0], components: [\n      #{type: \"shape\", kind: \"box\", size: [1.8, 0.05, 1.8], color: [0.0685, 0.0356, 0.0194], solid: false},\n      #{type: \"task\", kind: \"farm\", duration_s: 2.0}]});\n    emit(\"entity.set\", #{id: patch, visible: false});\n    emit(\"var.set\", #{name: cell, value: 5});\n  }\n}",
+      "when": {
+        "event": "var",
+        "name": "do_mark"
+      }
+    },
+    {
+      "id": "phase",
+      "source": "if variable(\"phase\") == 1 {\n  emit(\"message.show\", #{text: #{key: \"burrow.msg_go\"}, seconds: 4, role: \"objective\"});\n}\nif variable(\"phase\") == 2 {\n  emit(\"objective.set\", #{id: \"year\", status: \"failed\"});\n  emit(\"sound.emit\", #{entity: \"Store\", level_db: 96.0, event: \"burrow.lost\"});\n}\nif variable(\"phase\") == 3 {\n  emit(\"objective.set\", #{id: \"year\", status: \"done\"});\n  emit(\"sound.emit\", #{entity: \"Store\", level_db: 96.0, event: \"burrow.won\"});\n}",
+      "when": {
+        "event": "var",
+        "name": "phase"
+      }
+    },
+    {
+      "id": "sprout",
+      "source": "if variable(\"phase\") == 1 {\n  let day = whole(variable(\"day\"));\n  let season = (day - 1) / 3;\n  for i in 0..9 {\n    for j in 0..9 {\n      let cell = \"s\" + text(i) + \"_\" + text(j);\n      let s = whole(variable(cell));\n      let root = \"Root \" + text(i) + \"_\" + text(j);\n      if season == 3 && (day - 1) % 3 == 0 && (s == 2 || s == 4) {\n        emit(\"entity.remove\", #{id: root});\n        emit(\"var.set\", #{name: cell, value: s - 1});\n      }\n      if season < 3 && (s == 1 || s == 3) {\n        let h = (day * 7919 + i * 131 + j * 389 + 10) % 2147483647;\n        h = (h * 48271) % 2147483647;\n        h = ((h ^ (h >> 15)) * 69621) % 2147483647;\n        h = ((h ^ (h >> 13)) * 48271) % 2147483647;\n        let chance = 20;\n        if s == 3 { chance = 50; }\n        if h % 100 < chance {\n          emit(\"entity.add\", #{name: root, position: [(i - 4) * 2.0, 0.0, (j - 4) * 2.0], components: [\n            #{type: \"shape\", kind: \"cylinder\", size: [0.22, 0.5, 0.22], color: [0.2122, 0.6514, 0.0685], solid: false},\n            #{type: \"task\", kind: \"haul\", duration_s: 1.0}]});\n          emit(\"var.set\", #{name: cell, value: s + 1});\n        }\n      }\n    }\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 720
+      }
+    },
+    {
+      "id": "start",
+      "source": "for k in 1..7 {\n  let w = \"Worker \" + text(k);\n  emit(\"var.set\", #{name: \"job_\" + text(id(w)), value: 2});\n  emit(\"var.set\", #{name: \"tired_\" + text(id(w)), value: 0});\n}",
+      "when": {
+        "event": "start"
+      }
+    }
+  ],
+  "timers": []
+}

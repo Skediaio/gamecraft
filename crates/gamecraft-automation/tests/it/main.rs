@@ -1,3 +1,4 @@
+mod anim;
 mod assets;
 mod attachment_posed;
 mod bridge;
@@ -48,6 +49,7 @@ mod projects;
 mod protocol;
 mod reimport;
 mod render;
+mod sounds;
 mod terrain;
 mod terrain_bake;
 mod world_file_pack;

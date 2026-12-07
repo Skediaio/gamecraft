@@ -32,7 +32,7 @@ Dependencies point downwards only (`cargo xtask layers`).
 | L2 | `gamecraft-sim` | `Sim`: fixed step, `Input`, character movement, collisions, the spatial index of what a ray or a character can meet, rays, state hash; `physics`: the adapter of the rigid-body library | serde, rapier3d-f64 (behind `src/physics.rs`) |
 | L2 | `gamecraft-nav` | the navigation mesh: walkable surfaces voxelised per tile in integers, polygons and their portals, A\* and the funnel over them (`design/navigation.md`) | none |
 | L3 | `gamecraft-engine` | `Session`, `CommandSpec`, the commands, undo, edit and play, queries | serde, serde_json, visioncraft-flora (species list) |
-| L4 | `gamecraft-render` | the adapter: world in, VisionCraft renderer calls and pictures out | visioncraft-render, visioncraft-flora, wgpu, glam, png |
+| L4 | `gamecraft-render` | the adapter: world in, VisionCraft renderer calls and pictures out | visioncraft-render, visioncraft-flora, visioncraft-core (the particles), gamecraft-engine (the runs), wgpu, glam, png |
 | L4 | `gamecraft-automation` | `Host` (session, files, pictures), JSON lines, MCP | serde, serde_json |
 | L4 | `gamecraft-gm` | an extension: the game master's mode of the window (the free camera, the picking, the selection, the orders and spawns as commands, the panel's text); only the window depends on it, through its cargo feature `game-master` | none of its own |
 | L5 | `gamecraft-cli` | the command line; wires the renderer into the host | pollster |
@@ -90,7 +90,10 @@ file), terrain edits (sculpting and painting as an ordered list of recipes over 
 water (`water` components: an outline and a level, derived into where it is water and how deep;
 `design/water.md`), decals (`decal` components: a flat image of the pack on a surface, decoration
 the simulation never sees), glows (`glow` components: an emissive quad at the entity's pose, a lit
-window that is no model, decoration the simulation never sees), attachments (models mounted on a model's named sockets: a tree on the
+window that is no model, decoration the simulation never sees), effects (`effect` components: a
+standing emitter of particles, smoke from a fire; a material's `effect` says what a hit and wheels
+raise; the engine keeps the *runs* while the world plays, outside the document and the state hash,
+and a host steps them into particles with VisionCraft's stepper; `design/effects.md`), attachments (models mounted on a model's named sockets: a tree on the
 `model` component, placed through sockets the host measures; `design/attachments.md`; what a
 character carries is held relative to the eye in the first person, `design/held-weapon.md`), a
 model's node animations played on the renderer by a launcher's shots (`design/animation.md`;

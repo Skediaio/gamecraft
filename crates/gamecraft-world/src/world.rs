@@ -17,10 +17,11 @@ use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, No
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
 use crate::store::EntityMap;
+use crate::surface::Surface;
 use crate::{
-    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
-    Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer, Trigger, VarValue, View,
-    WorldError,
+    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, MarkingKind,
+    ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer,
+    Trigger, VarValue, View, WorldError,
 };
 use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,11 @@ pub struct World {
     /// `material` component, by the terrain and by the collider nodes of model assets. Empty:
     /// every surface stops every round, and the file writes none.
     pub materials: BTreeMap<String, Material>,
+    /// What a tyre finds on what the world is made of, by the name of a material
+    /// ([`crate::surface`]): the share of its grip the surface leaves and its rolling
+    /// resistance. Empty: the engine's surfaces by name and full grip for any other, and the
+    /// file writes none.
+    pub surfaces: BTreeMap<String, Surface>,
     /// Shared between copies of the world: copying a world, or changing one entity of a
     /// copy, costs O(log n), not O(n) (`store.rs`).
     pub(crate) entities: EntityMap,
@@ -155,6 +161,11 @@ pub struct World {
     /// rounds by id, which a launcher's `ammo`, `loadout` and `pattern` name. Data of the pack,
     /// not of the document: never written to the file, and not part of any hash by itself.
     ammo: BTreeMap<String, Ammo>,
+    /// The marking kinds the host handed over ([`World::set_marking_catalog`]): a pack's
+    /// `markings.json` by id, which a road's `markings` name beside the engine's own
+    /// ([`crate::marking::default_marking_kinds`]). Data of the pack, not of the document:
+    /// never written to the file; the paint is derived and in no hash.
+    markings: BTreeMap<String, MarkingKind>,
 }
 
 /// A world document, typed: the `.gamecraft` file layout, in the order the fields are
@@ -223,6 +234,10 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, Material>,
+    /// Absent when the world has none, so a world without surfaces writes the text it always
+    /// did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub surfaces: BTreeMap<String, Surface>,
     /// Absent when the world hears as every world did before, so it writes the text it
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -463,6 +478,7 @@ impl World {
             physics: None,
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
+            surfaces: BTreeMap::new(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
             model_bounds: BTreeMap::new(),
@@ -473,6 +489,7 @@ impl World {
             model_nodes: BTreeMap::new(),
 
             ammo: BTreeMap::new(),
+            markings: BTreeMap::new(),
         }
     }
 
@@ -712,6 +729,47 @@ impl World {
         for ammo in catalog {
             if ammo.validate().is_ok() && !self.ammo.contains_key(&ammo.id) {
                 self.ammo.insert(ammo.id.clone(), ammo);
+            }
+        }
+    }
+
+    /// The marking kind with this id: one of the packs' as the host handed them over
+    /// ([`Self::set_marking_catalog`]), else one of the engine's own that no pack replaced;
+    /// `None` for an id there is no kind of.
+    pub fn marking_kind(&self, id: &str) -> Option<&MarkingKind> {
+        self.markings.get(id).or_else(|| {
+            crate::marking::default_marking_kinds()
+                .iter()
+                .find(|k| k.id == id)
+        })
+    }
+
+    /// Every marking kind there is: the packs' by id, then the engine's own that no pack
+    /// replaced ([`crate::marking::default_marking_kinds`]).
+    pub fn marking_kinds(&self) -> impl Iterator<Item = &MarkingKind> {
+        self.markings.values().chain(
+            crate::marking::default_marking_kinds()
+                .iter()
+                .filter(|k| !self.markings.contains_key(&k.id)),
+        )
+    }
+
+    /// The ids of the marking kinds the packs gave or replaced ([`Self::set_marking_catalog`]),
+    /// in order of id.
+    pub fn pack_marking_ids(&self) -> Vec<String> {
+        self.markings.keys().cloned().collect()
+    }
+
+    /// Hands over the marking kinds a road's `markings` name (the packs' `markings.json`,
+    /// layered by id; `docs/design/projects.md`). Data of the pack, not of the document: it is
+    /// not written to the file and does not change the document's text. A kind that is not
+    /// valid is left out, and so is one that repeats an id (the first stands). A kind with the
+    /// id of one of the engine's own stands in its place.
+    pub fn set_marking_catalog(&mut self, catalog: Vec<MarkingKind>) {
+        self.markings.clear();
+        for kind in catalog {
+            if kind.validate().is_ok() && !self.markings.contains_key(&kind.id) {
+                self.markings.insert(kind.id.clone(), kind);
             }
         }
     }
@@ -1504,6 +1562,7 @@ impl World {
             terrain.validate()?;
         }
         self.check_materials()?;
+        self.check_surfaces()?;
         self.environment.validate()?;
         self.view.validate()?;
         if let Some(sound) = &self.sound {
@@ -2054,6 +2113,7 @@ impl World {
             scripts: self.scripts.clone(),
             timers: self.timers.clone(),
             materials: self.materials.clone(),
+            surfaces: self.surfaces.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
             // An entry with nothing in it is not written, as one with lists left empty.
@@ -2216,6 +2276,7 @@ impl World {
             scripts: document.scripts,
             prefabs: document.prefabs,
             materials: document.materials,
+            surfaces: document.surfaces,
             sound: document.sound,
             audio_environment: document.audio_environment,
             audio: document.audio,
@@ -2230,6 +2291,7 @@ impl World {
             model_nodes: BTreeMap::new(),
 
             ammo: BTreeMap::new(),
+            markings: BTreeMap::new(),
         };
         world.validate()?;
         Ok(world)

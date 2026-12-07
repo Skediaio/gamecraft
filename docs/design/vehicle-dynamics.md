@@ -157,11 +157,11 @@ our own measurements, never from another engine's code, files or numbers.
   tyres at 220 kPa and 16.7 at 440; the physics' state of a settled car bit-identical 600 ticks
   on; a bar softens one wheel's step and hardens the other's; the hashes of 45 scenarios equal
   natively and in wasm.
-- **Known, for step 2.** Today's side forces are sized at the contact point and applied 90 %
-  towards the centre of mass with a roll influence of 0.1, as the library did. That feeds the
-  body's roll: a vehicle without damping rolls up (1.6 to 20 degrees in 120 periods on the
-  default car); with the default dampers it settles in ten. Step 2 sizes and applies the side
-  impulse at one point.
+- **Known, for step 2** (until it came, 2026-12-04). Step 1's side forces were sized at the
+  contact point and applied 90 % towards the centre of mass with a roll influence of 0.1, as
+  the library did. That fed the body's roll: a vehicle without damping rolled up (1.6 to 20
+  degrees in 120 periods on the default car); with the default dampers it settled in ten. Step
+  2 applies the tyre's force at one point, the contact.
 
 ## Step 2: tyre forces from slip
 
@@ -184,6 +184,61 @@ our own measurements, never from another engine's code, files or numbers.
   and tyres say; a straight stop on asphalt from 20 m/s takes `v^2 / (2 mu g)` plus the
   build-up; on ice the same stop is about eight times longer; a handbrake turn rotates the car;
   a wheel spun on ice reports a slip ratio near one.
+- **As built (2026-12-04).** `gamecraft-sim`'s `vehicle_dynamics` module, `design/physics.md`
+  (*Vehicles*) and `decisions.md` of that date. What differs from the design above, and why:
+  - **Six numbers a direction, and the load.** A wheel takes ten grip fields, any wheel's, with
+    a tyre or without: `peak_friction` (1), `load_sensitivity` (0.1) and `reference_load_n`
+    (4000 N) give the peak and `slip_stiffness` (20) and `cornering_stiffness_n_per_rad`
+    (46 000) the slope at each load; `lateral_shape` (1.3), `longitudinal_shape` (1.65),
+    `lateral_curvature` and `longitudinal_curvature` (0) are the curve's form. The peak is
+    the friction times the load, a twentieth less at twice the reference load and never
+    below half: the defaults are a road tyre, and a pack's are its own.
+  - **Stored slip, not the slip of the moment.** The slip ratio read from the rim's speed is
+    `-1` for a braked wheel that stands still and anything for one that rolls slowly: a force
+    read from it would jump in one tick. So each wheel keeps a slip, lengthways and sideways,
+    that the slip velocity winds into a spring over the relaxation length and the rolling
+    relaxes: its closed form is exact in the substep, and it is never wound past the slip of
+    the adhesion limit. It is damped by the slip velocity while the tyre holds (10 kN·s/m,
+    fading out over the first metre a second, so that a landing does not ring), and a contact
+    that moves under a tenth of a micrometre a second is still: a parked car is bit-identical
+    tick to tick, brakes on or off.
+  - **The spin is the wheel's state**, stepped in the substeps from the engine's torque, the
+    brake's and the tyre's force, on the spin's inertia of 0.8 of the wheel's mass over its
+    radius squared. A car thus gains its wheels' spin as it speeds up: 112 kg on the default
+    car, which reaches 7.0 m/s in three seconds where 6.9 is measured.
+  - **Combined slip** by the ellipse. The tyre's force is applied at the contact; the
+    library's grip, the side friction stiffness and the roll influence are retired, and
+    `friction_slip` is kept as data and no longer read.
+  - **Grip per surface** is the world's `surfaces` table, by the name of a material: a share
+    of the tyre's grip (`friction`) and a rolling resistance in place of the vehicle's own.
+    The engine knows the table above by name (asphalt and concrete 1 and 0.012, gravel 0.6
+    and 0.025, grass 0.45 and 0.065, mud and sand 0.35 and 0.2, snow 0.25 and 0.03, ice 0.1
+    and 0.01), so a world whose terrain names `ice` slides without an entry; an entry of the
+    world's replaces the engine's. A wheel reads the material of the entity it stands on, else
+    the ground's; a material of neither keeps the whole of its grip. On a surface of the share
+    `s` the tyre's whole curve is `s` times itself, so it slides at the same slip and gives
+    `s` of everything. Rain wets every surface at once: the share times `1 - 0.3 rain`. The
+    rolling resistance is the mean, over the wheels on the ground, of what their surfaces
+    name, the vehicle's own for a wheel whose surface names none. As with `materials`, a
+    pack's `world.json` is where the table is edited; no command edits it.
+  - **Oracles, as tests** (`gamecraft-sim`: `tests/it/tyre_grip.rs` and the module's
+    `grip_tests`; `gamecraft-engine`: `tests/it/vehicles.rs`): the curve by hand at four
+    slips, its slope at the origin and its peak against `peak_friction x load`; the ellipse
+    scaled; a steady turn at 8 m/s and 20 degrees whose sideways forces are `m v (turning
+    rate)` within 5 %; a locked stop whose distance is `v^2 m / (2 F)` within 5 % at 0.63
+    of the peak; a stop on the default brakes, the rear locked and the fronts not, a third
+    longer than the closed form; a car at rest bit-identical and, on a hill of 5.7 degrees,
+    still within a micrometre over five seconds until it is let go; a wheelspin read as a
+    slip ratio; two runs equal; on ice the same locked stop 8.5 times longer (11.8 m against
+    1.4 m at 5 m/s) with every wheel reading the ice and a tenth of its grip, a wheel spun
+    on ice at a slip ratio over 0.9 and the car at 0.19 m/s after a second, asphalt under
+    full rain stopping 1.39 times longer at 0.7 of its grip. Open: the limit circle and the
+    handbrake turn as oracles (the latter wants a handbrake, an input the drivetrain of step
+    3 can bring), the self-aligning moment for a steering that is itself a state, and a wet
+    surface that dries.
+  - **The hashes.** Four scenes with a car moved and were re-pinned natively and in wasm
+    with the reason: `vehicles-straight-turn-stop`, `vehicle-seats` (a checkpoint later),
+    `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed.
 
 ## Step 3: the drivetrain
 
@@ -203,6 +258,79 @@ our own measurements, never from another engine's code, files or numbers.
   from 0 to 100 km/h within a band the power-to-weight ratio sets; a shift drops the engine
   speed by the ratio of the gears; one wheel in the air with an open differential: no progress,
   with the axle locked: progress.
+- **As built (2026-12-06).** The `drivetrain` and `brakes` blocks of the `vehicle` component
+  (`gamecraft-world`'s `drivetrain` module), `gamecraft-sim`'s `drivetrain` module,
+  `design/physics.md` (*Vehicles*, *Seats*), the commands of `control-protocol.md` and
+  `decisions.md` of that date. What differs from the design above, and why:
+  - **Two blocks, every number with a named default.** `"drivetrain": {}` is a small car's: an
+    engine whose curve gives 105 N·m at 800 rpm, 130 at 3000 and 92 at 6500 (its idle the
+    first speed, its limiter the last), a flywheel of 0.2 kg·m² that brakes by 40 N·m, a
+    clutch of 300 N·m, five gears (3.5, 2.0, 1.4, 1.0 and 0.8) over a final drive of 3.9 that
+    shift by themselves, and the axles over the wheels with `drive` true, grouped by their place
+    along the vehicle, each open. `"brakes": {}` is 900 N·m on a front wheel, 0.65 of the whole
+    to the front and a handbrake of twice the torque on the wheels furthest back. A world
+    without the blocks keeps the force model of before, `engine_force_n` and `brake_force_n`,
+    and every hash it had.
+  - **The engine is held at its idle.** Under the idle the torque of its curve comes back over
+    a quarter of the way down, whatever the throttle, so a closed throttle never stalls it and
+    a car in gear at a standstill holds still to the bit, like one without an engine. Over the
+    limiter the fuel is cut.
+  - **The clutch is decided per substep in closed form**, against the forces the tyres give as
+    the wheels' model has them at the start of the substep: within its capacity it is locked and
+    carries exactly the torque that keeps the engine and the gearbox at one speed, else it slips
+    at its capacity from the faster side to the slower, never taking the engine under its idle
+    nor over its limiter. What holds a driven wheel back is the tyre and the brake together:
+    the brake's torque counts in the lock, so a stop in gear is 5 % longer than one with the
+    clutch down (the flywheel is mass) and a handbrake in gear meets the flywheel's resistance.
+    Over a launch the engagement is 0.3 at a standstill and all of it once the wheels turn as
+    fast as the idle in the gear.
+  - **A shift is rev-matched.** It opens the clutch for 0.25 s, cuts the throttle and engages
+    the gear at half way; over the second half the engine is brought to the new gear's input
+    speed, so the clutch meets the wheels in step instead of at its capacity. An automatic
+    shifts up where its up-shift point lies, the idle plus 85 percent of the way to the limiter
+    under full throttle, and down under its down-shift point, once the lower gear keeps the
+    engine under 98 percent of the limiter; both points move together with the throttle (0.55
+    of the way at a closed throttle), so a gear it has just shifted down into is never past its
+    up-shift point. A throttle asking the other way takes it to reverse or to first under
+    0.5 m/s. A manual changes on `gear_up` and `gear_down`, once a press, also when the button
+    is let go and pressed again between two ticks.
+  - **The differentials.** An open one shares the torque evenly, whatever the wheels do; a
+    limited-slip one moves a friction torque, capped at its bias ratio (2), from the faster
+    side to the slower; a locked one turns both wheels at one speed, their new spin in closed
+    form from their momenta, their tyres' slip damping and their brakes. The transfer case
+    between the axles is the same, between axle speeds. `diff_lock` locks and unlocks every
+    differential marked `lockable`.
+  - **The brakes are a torque with a bias.** 900 N·m and 0.65: the rear keeps 485 N·m and its
+    margin on the unloading it gets under a stop, so the default car brakes with every wheel
+    rolling, in gear or out. The front wheels are those the block names or those that steer,
+    and the handbrake holds the wheels it names or the wheels furthest back. The force model's
+    10 kN stays as it is for the worlds that have it: it is theirs, and its hash.
+  - **Oracles, as tests** (`gamecraft-sim`: `tests/it/drivetrain.rs` and the module's unit
+    tests; `gamecraft-engine`: `tests/it/drivetrain.rs`): a parked car with an engine holds
+    still to the bit where one without does; through the gears the engine follows the wheels
+    and the limiter brakes in top; the top speed within 3 percent of the closed form where the
+    engine's power meets drag, and the same from 18 m/s launched; 0 to 100 km/h in the band the
+    power-to-weight ratio sets and within 15 percent of a quasi-static integration; engine
+    braking within 15 percent of the curve's closed form, the flywheel counted as mass; an even
+    brake split locks the rear and 0.65 keeps it rolling, with 900 N·m at a front wheel and
+    0.35 of it over 0.65 at a rear one; the flywheel is mass in a stop in gear; a handbrake
+    turn with the clutch down slides the rear half as much again as plain braking; reverse and
+    back again through the forward gears; a manual shifts once a press and locks on the
+    toggle; one wheel in the air, an open differential gives little and a locked axle pulls;
+    two runs bit-identical and what the driver pressed counts in the hash; every pedal refused
+    with its sentence.
+  - **The hashes.** A drivetrain's state is hashed under a mark of its own, only while the
+    vehicle has a `drivetrain` block, and the new pedals only while one is asked: no scene
+    without the blocks moved. `cargo xtask wasm-hash` (2026-12-06): 56 scenarios, 1915
+    hashes, natively and in wasm bit-identical, 22 of them this scene's; the pins of every
+    scene without the blocks are those of before.
+  - **The scene** (`vehicle-drivetrain` of `gamecraft-wasmcheck`, pinned natively and compared
+    in wasm): the same car twice beside a ditch a metre deep, its right rear wheel, a driven
+    one, hanging over it while the other three stand, then eight seconds at full throttle,
+    hashed every second. With the axle open the engine spins the wheel in the air: the car
+    goes 0.8 m in two seconds and the wheel finds the ramp out of the ditch only after four.
+    With it locked the wheel on the ground pulls: 3.8 m in two seconds and out of the ditch
+    in 1.9, and 67 m in eight against 17.
 
 ## Step 4: soft ground
 

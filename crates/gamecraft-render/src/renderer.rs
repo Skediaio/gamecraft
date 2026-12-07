@@ -72,6 +72,8 @@ const LIVE_MAX_SIDE: u32 = 8192;
 const SHAPE_ROUGHNESS: f32 = 0.6;
 /// Roughness of road surfaces (worn asphalt and packed earth).
 const ROAD_ROUGHNESS: f32 = 0.85;
+/// The roughness of road paint: matte, a little smoother than the asphalt under it.
+const MARKING_ROUGHNESS: f32 = 0.7;
 /// A character's body: safety orange, linear RGB, clear against grass, rock and sky.
 const CHARACTER_COLOR: [f32; 3] = [0.85, 0.30, 0.03];
 /// A character's visor: near black.
@@ -227,6 +229,8 @@ struct Built {
     /// The decal items, whose instances are placed again for every view: they carry the
     /// lift, which depends on where the camera is ([`WorldRenderer::place_decals`]).
     decals: Vec<DecalItem>,
+    /// How many items draw road markings ([`Scene::roads`]): a count for tests.
+    marking_items: usize,
     /// The glow items ([`crate::glow`]), whose instances are placed again at every sync for
     /// the glows of entities that walk ([`WorldRenderer::move_glows`]).
     glows: Vec<GlowItem>,
@@ -2319,6 +2323,12 @@ pub struct WorldRenderer {
     /// The effects last handed over ([`Self::set_effects`]): the streaks of the view's own
     /// projectiles are drawn from them once the frame has placed the weapon.
     effects: Effects,
+    /// The particles of the effects' runs ([`crate::particles`]), stepped to the clock of the
+    /// last [`Self::set_particles`].
+    particles: crate::particles::Stepper,
+    particle_scratch: Vec<vc::Particle>,
+    /// What VisionCraft changed of the emitters of the last [`Self::set_particles`].
+    particle_problems: Vec<String>,
     /// The dots of the reticles in view, as last placed for a frame or a picture.
     reticle_lines: Vec<vc::LineVertex>,
     /// The overlay lines tested against the scene (the tracers' and the reticles'), as last
@@ -2444,6 +2454,10 @@ pub struct WorldRenderer {
     quality: Quality,
     /// The live frames' shadow filter over the preset's; `None` the preset's own.
     shadow_filter: Option<ShadowFilter>,
+    /// The world's word on ambient occlusion (`Environment::ambient_occlusion`) at the last
+    /// sync, over the live quality's own; `None` the quality's. A picture without the
+    /// occlusion is the only still VisionCraft draws with a quality of its own (`still`).
+    ambient_occlusion: Option<bool>,
     /// The counts of the last live frame, kept here: the renderer's own statistics are also
     /// written by a picture, which is drawn through the same frame path.
     live_stats: Option<FrameStats>,
@@ -2476,6 +2490,9 @@ pub struct WorldRenderer {
     /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
     /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
     decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// The atlases of the rooms behind glows ([`crate::interior`]): one per room, uploaded the
+    /// first time a build draws it and kept for the renderer's life.
+    room_atlases: RoomAtlases,
     /// The sun's shadow cascades of the last frame drawn or picture made, live frames and
     /// pictures alike: a far level made since is told at once from which cascade it casts, and
     /// when they change every far item is told again ([`WorldRenderer::aim`]).
@@ -2934,6 +2951,7 @@ impl WorldRenderer {
             rebuilds: 0,
             quality: Quality::Low,
             shadow_filter: None,
+            ambient_occlusion: None,
             units,
             wheel_meshes,
             wheels: BTreeMap::new(),
@@ -2952,6 +2970,9 @@ impl WorldRenderer {
             dust_instances: vec![Vec::new(); marks::SURFACES * marks::FADE_STEPS],
             tracer_lines: Vec::new(),
             effects: Effects::default(),
+            particles: crate::particles::Stepper::new(),
+            particle_scratch: Vec::new(),
+            particle_problems: Vec::new(),
             reticle_lines: Vec::new(),
             tested_lines: Vec::new(),
             top_lines: Vec::new(),
@@ -3010,6 +3031,7 @@ impl WorldRenderer {
             water_problems: Vec::new(),
             cable_problems: Vec::new(),
             decal_images: BTreeMap::new(),
+            room_atlases: RoomAtlases::default(),
             cascades: None,
             playback: Playback::default(),
             posed: Vec::new(),
@@ -3183,6 +3205,7 @@ impl WorldRenderer {
         problems.extend(self.far_cache.notes());
         problems.extend(self.font_problems.iter().cloned());
         problems.extend(self.font_notes.iter().cloned());
+        problems.extend(self.particle_problems.iter().cloned());
         problems
     }
 
@@ -3795,6 +3818,40 @@ impl WorldRenderer {
         self.held_muzzle
     }
 
+    /// Steps the particles of the effects to `time_s` on the simulation's clock with the runs
+    /// the engine lists ([`gamecraft_engine::Session::effect_runs`], or
+    /// [`gamecraft_engine::effects::document_effects`] for a document that is not played),
+    /// and hands the ones alive to VisionCraft's renderer, which draws them in the next frame
+    /// or picture. The same runs at the same clock give the same particles, so a window and an
+    /// offscreen picture agree. `wind` is the air's velocity
+    /// ([`crate::particles::wind_vector`]). Replaces the last particles; no runs clears them.
+    pub fn set_particles(
+        &mut self,
+        runs: &[gamecraft_engine::effects::EffectRun],
+        time_s: f64,
+        wind: [f32; 3],
+    ) {
+        self.particles.set(runs, time_s, wind);
+        self.particle_problems = self
+            .particles
+            .take_notes()
+            .into_iter()
+            .map(|note| format!("An effect's emitter was changed to be drawn: {note}."))
+            .collect();
+        self.particles.particles(&mut self.particle_scratch);
+        self.renderer.set_particles(&self.particle_scratch);
+    }
+
+    /// How many particles are alive after the last [`Self::set_particles`]: a count for tests.
+    pub fn particles_alive(&self) -> usize {
+        self.particles.count()
+    }
+
+    /// Where the particles of the last [`Self::set_particles`] are drawn, for tests.
+    pub fn particle_positions(&self) -> Vec<[f32; 3]> {
+        self.particle_scratch.iter().map(|p| p.position).collect()
+    }
+
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
     /// streaks (overlay lines, hidden behind terrain and shapes, as the reticles' dots are)
     /// and impacts small glowing puffs that swell and shrink away. Replaces the last effects;
@@ -4308,7 +4365,7 @@ impl WorldRenderer {
 
     /// Hands the renderer its live quality: the preset with the shadow filter over it.
     fn apply_quality(&mut self) {
-        let quality = live_quality(self.quality, self.shadow_filter);
+        let quality = live_quality(self.quality, self.shadow_filter, self.ambient_occlusion);
         self.lod_scale = quality_lod_scale(&quality);
         self.renderer.set_quality(quality);
     }
@@ -4350,7 +4407,8 @@ impl WorldRenderer {
         }
         let format = Blit::check_target(&self.device, target)?;
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
-        let cascades = live_quality(self.quality, self.shadow_filter).cascades;
+        let cascades =
+            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
         // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
         let field = Self::view_field_scale(camera_view);
         self.renderer.set_view_distance(field);
@@ -6663,6 +6721,12 @@ impl WorldRenderer {
         self.built.decals.len()
     }
 
+    /// How many items draw road markings after the last build (one per terrain chunk and
+    /// look): a count for tests.
+    pub fn marking_items(&self) -> usize {
+        self.built.marking_items
+    }
+
     /// How many decals the last build placed, over all its items: a count for tests.
     pub fn decal_instances(&self) -> usize {
         self.built.decals.iter().map(|g| g.placed.len()).sum()
@@ -6706,6 +6770,11 @@ impl WorldRenderer {
     /// How many glows the last build placed, over all its items: a count for tests.
     pub fn glow_instances(&self) -> usize {
         self.built.glows.iter().map(|g| g.placed.len()).sum()
+    }
+
+    /// How many room atlases were uploaded so far: one per room ever drawn, a count for tests.
+    pub fn room_uploads(&self) -> u64 {
+        self.room_atlases.uploads
     }
 
     /// Draws the synced scene and waits for the pixels (native only). A picture with an
@@ -6805,8 +6874,9 @@ impl WorldRenderer {
         })
     }
 
-    /// The still of the synced scene from `view`, the preset's or with a shadow `filter` of its
-    /// own, waited for: the pixels, RGBA8 (native only).
+    /// The still of the synced scene from `view`: the preset's (at the highest quality, its
+    /// ambient occlusion included), or with a shadow `filter` of its own or without the
+    /// occlusion when the world's word says so; waited for: the pixels, RGBA8 (native only).
     #[cfg(not(target_arch = "wasm32"))]
     fn still(
         &mut self,
@@ -6818,17 +6888,20 @@ impl WorldRenderer {
         filter: Option<ShadowFilter>,
     ) -> Result<Vec<u8>, RenderError> {
         let r = &mut self.renderer;
-        match filter {
+        // The world's word; `None` and `Some(true)` are the preset's picture, which draws it.
+        let word = self.ambient_occlusion;
+        match (filter, word) {
             // The preset's picture: VisionCraft draws a still at its highest quality.
-            None => r
+            (None, None | Some(true)) => r
                 .render_still(width, height, view, proj, eye)
                 .and_then(vc::Still::wait)
                 .map_err(RenderError::Failed),
-            // A filter of its own: the only still VisionCraft draws with a quality of its own
-            // is a photo's, so one sample through a pinhole at an instant (no depth of field,
-            // no motion blur). It keeps the finest levels of plants twice as far.
-            Some(filter) => {
-                let quality = still_quality(filter);
+            // A filter of its own, or no occlusion: the only still VisionCraft draws with a
+            // quality of its own is a photo's, so one sample through a pinhole at an instant
+            // (no depth of field, no motion blur). It keeps the finest levels of plants twice
+            // as far.
+            (filter, word) => {
+                let quality = still_quality(filter, word);
                 let mut photo = r
                     .photo_begin(width, height, quality, (view, proj, eye), vc::Lens::SHARP)
                     .map_err(RenderError::Failed)?;
@@ -7059,6 +7132,13 @@ impl WorldRenderer {
         self.renderer.stats().pass_calls
     }
 
+    /// The GPU time in milliseconds per pass label of the last live frames, when the device was
+    /// created with timestamp queries (else empty): the renderer's own statistics. For
+    /// measurements.
+    pub fn frame_gpu_passes(&self) -> Vec<(&'static str, f32)> {
+        self.renderer.stats().gpu_passes
+    }
+
     /// How many materials of plain colours the scene holds, for tests: one per colour that
     /// a shape shows, near or far (or a character's body, or the stand-in of a model that
     /// cannot be drawn).
@@ -7076,6 +7156,12 @@ impl WorldRenderer {
     /// `lamps` when lights shine (the exposure keeps dusk and night darker so their pools read).
     fn apply_environment(&mut self, env: &Environment, lamps: bool) {
         self.environment = Some((env.clone(), lamps));
+        // The corners' occlusion follows the quality and the world's word on it: the live
+        // quality is set again when the word changes ([`live_quality`]).
+        if self.ambient_occlusion != env.ambient_occlusion {
+            self.ambient_occlusion = env.ambient_occlusion;
+            self.apply_quality();
+        }
         let r = &mut self.renderer;
         let sun = env.sun();
         r.set_sun(&vc::Sun::from_angles(
@@ -7259,7 +7345,7 @@ impl WorldRenderer {
             cascades: self.cascades,
             cache: &mut self.far_cache,
         };
-        scene.roads(world, field.as_deref(), &self.surfaces);
+        scene.roads(world, field.as_deref(), &self.surfaces, &self.decal_images);
         match field.as_deref() {
             Some(h) => {
                 let plane = border_mean(h);
@@ -7289,7 +7375,7 @@ impl WorldRenderer {
         scene.characters(world);
         scene.plants(world);
         scene.decals(world, &self.decal_images);
-        scene.glows(world);
+        scene.glows(world, &mut self.room_atlases);
         let mut built = 0_usize;
         scene.far_levels(
             &plan.cells,
@@ -8004,8 +8090,8 @@ fn upload_surfaces(
     }
 }
 
-/// Uploads every image the world's decals show that is not resident yet (one upload per
-/// image, and again after its file changes).
+/// Uploads every image the world's decals and road markings show that is not resident yet
+/// (one upload per image, and again after its file changes).
 fn upload_decals(
     r: &mut vc::Renderer,
     world: &World,
@@ -8017,6 +8103,10 @@ fn upload_decals(
         if let Some(d) = e.decal() {
             wanted.insert(d.image.as_str());
         }
+    }
+    let markings: Vec<String> = crate::roads::marking_images(world).into_iter().collect();
+    for image in &markings {
+        wanted.insert(image.as_str());
     }
     for image in wanted {
         if images.contains_key(image) {
@@ -8051,6 +8141,29 @@ fn upload_image(
         })
         .map_err(|e| format!("the image could not be uploaded: {e}"))?;
     Ok(ResidentImage { texture })
+}
+
+/// The renderer material of a marking look: the paint's colour, or its image tinted by it,
+/// blended, matte, one side. Blended with alpha 1, not opaque: the transparent pass tests the
+/// depth with greater-or-equal over the reversed-Z buffer, so paint a lift above its road wins
+/// every tie with it, where opaque paint would speckle from some 60 m (the buffer tells
+/// surfaces apart by 2^-24 of their distance; `docs/decisions.md`, 2026-12-06). A blended
+/// material casts no shadow, which paint this thin should not.
+fn marking_material(
+    look: &crate::roads::MarkingLook,
+    texture: Option<vc::TextureId>,
+) -> vc::Material {
+    vc::Material {
+        base_color: look.factor(),
+        base_color_map: texture,
+        metallic: 0.0,
+        roughness: MARKING_ROUGHNESS,
+        projection: vc::Projection::Uv,
+        alpha_mode: vc::AlphaMode::Blend,
+        double_sided: false,
+        puddles: false,
+        ..Default::default()
+    }
 }
 
 /// The renderer material of a decal item: the image times the tint, the opacity as alpha,
@@ -8493,12 +8606,16 @@ fn forward_triangles(stats: &vc::RenderStats) -> u64 {
 /// What the renderer divides the distances of the levels by at a quality: its
 /// `lod_distance_percent` over 100 (40 low, 50 medium, 100 high, 200 ultra), as its own
 /// The renderer's quality for live frames of `quality` with `filter` over the preset's shadow
-/// filter. The presets' fast-shading shaders leave holes in surfaces on Intel's Mesa Vulkan
-/// driver (seen 2026-11-18 on Iris Xe, Mesa 26.2: the sky shows through a box), and compile the
-/// 9- and 16-tap filters as 4 taps, so live frames use the full shaders at every quality. High
-/// filters with 16 taps over 3 cm (where it filtered softly with 9 before); low and medium with
-/// 4, as they did.
-pub(crate) fn live_quality(quality: Quality, filter: Option<ShadowFilter>) -> vc::Quality {
+/// filter and the world's `word` on ambient occlusion. The presets' fast-shading shaders leave
+/// holes in surfaces on Intel's Mesa Vulkan driver (seen 2026-11-18 on Iris Xe, Mesa 26.2: the
+/// sky shows through a box), and compile the 9- and 16-tap filters as 4 taps, so live frames
+/// use the full shaders at every quality. High filters with 16 taps over 3 cm (where it
+/// filtered softly with 9 before); low and medium with 4, as they did.
+pub(crate) fn live_quality(
+    quality: Quality,
+    filter: Option<ShadowFilter>,
+    word: Option<bool>,
+) -> vc::Quality {
     let preset = match quality {
         Quality::Low => vc::Quality::LOW,
         Quality::Medium => vc::Quality::MEDIUM,
@@ -8510,23 +8627,53 @@ pub(crate) fn live_quality(quality: Quality, filter: Option<ShadowFilter>) -> vc
             ..vc::Quality::HIGH
         },
     };
-    vc::Quality {
+    let preset = vc::Quality {
         fast_shading: false,
         shadow_filter: filter.map_or(preset.shadow_filter, ShadowFilter::vc),
         ..preset
-    }
+    };
+    with_ambient_occlusion(preset, quality, word)
 }
 
-/// The renderer's quality for a picture with `filter` of its own: the highest quality's, with
-/// the full shaders (the 9- and 16-tap filters and PCSS are compiled only there). Unused in
-/// the browser, where no picture is drawn; kept there so it is checked.
+/// `quality` with the ambient occlusion of frames at GameCraft's `at` under the world's
+/// `word` (`Environment::ambient_occlusion`; docs/decisions.md, *Ambient occlusion follows
+/// the quality*): none at low, and above it what the renderer's own presets draw, 8 taps at
+/// half the resolution at medium and 16 with the sun's contact shadows at high. The world's
+/// word wins both ways: `Some(true)` draws the medium preset's at low too, `Some(false)`
+/// none anywhere. The radius and the strength stay the renderer's.
+pub(crate) fn with_ambient_occlusion(
+    mut quality: vc::Quality,
+    at: Quality,
+    word: Option<bool>,
+) -> vc::Quality {
+    let (samples, contact_shadows) = if word.unwrap_or(at != Quality::Low) {
+        let preset = if at == Quality::High {
+            &vc::Quality::HIGH
+        } else {
+            &vc::Quality::MEDIUM
+        };
+        (preset.ao_samples, preset.contact_shadows)
+    } else {
+        (0, false)
+    };
+    quality.ao_samples = samples;
+    quality.contact_shadows = contact_shadows;
+    quality
+}
+
+/// The renderer's quality for a picture of its own (a shadow `filter` of its own, or no
+/// ambient occlusion under the world's `word`): the highest quality's, with the full shaders
+/// (the 9- and 16-tap filters and PCSS are compiled only there), the highest preset's shadow
+/// filter unless the request names one, and the occlusion the word says at the highest quality.
+/// Unused in the browser, where no picture is drawn; kept there so it is checked.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn still_quality(filter: ShadowFilter) -> vc::Quality {
-    vc::Quality {
+pub(crate) fn still_quality(filter: Option<ShadowFilter>, word: Option<bool>) -> vc::Quality {
+    let preset = vc::Quality {
         fast_shading: false,
-        shadow_filter: filter.vc(),
+        shadow_filter: filter.map_or(vc::Quality::HIGH.shadow_filter, ShadowFilter::vc),
         ..vc::Quality::HIGH
-    }
+    };
+    with_ambient_occlusion(preset, Quality::High, word)
 }
 
 /// `lod_scale` figures it; the view distance (a multiple of every distance, as the quality's
@@ -8585,6 +8732,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
     // a red dot once more (its dot drawn as many times, `tests/slots.rs`).
     built.reticles.clear();
     built.decals.clear();
+    built.marking_items = 0;
     built.glows.clear();
     for id in built.items.drain(..) {
         r.remove_item(id);
@@ -8630,6 +8778,8 @@ fn mesh_of<'a>(
     } else {
         None
     };
+    // glTF `TANGENT` is not passed on yet: the frame of a normal map comes from the
+    // picture's derivatives, as it did before VisionCraft took tangents.
     Ok(vc::Mesh {
         positions: &prim.positions,
         normals: &prim.normals,
@@ -8808,7 +8958,15 @@ fn read_model(
     if joint_map.is_some() {
         used.borrow_mut().push(map_path);
     }
-    let data = model::parse_with_graphs(
+    // The clip list beside the model (`gamecraft_project::retarget`): the motion files its
+    // recipes name are read through the `resource` below, so they are files the model was
+    // read from too.
+    let list_path = format!("{path}{}", gamecraft_project::retarget::LIST_SUFFIX);
+    let clip_list = files.get(&list_path);
+    if clip_list.is_some() {
+        used.borrow_mut().push(list_path);
+    }
+    let data = model::parse_with_clips(
         bytes,
         &|f: &str| {
             // A URI is against the model's folder; a texture of the store is `../textures/...`.
@@ -8833,6 +8991,7 @@ fn read_model(
         hidden,
         parts,
         joint_map.map(Vec::as_slice),
+        clip_list.map(Vec::as_slice),
         // A state machine graph the model names (`asset.extras.gamecraft.locomotion_graph`),
         // handed over by its path in a pack: one the model is read from, so a new version of
         // it reads the model again. Not handed is no error here: the parse says it.
@@ -9525,12 +9684,16 @@ impl Scene<'_> {
 
     /// Roads: one item per terrain chunk and look ([`crate::roads::road_meshes`]). A flat
     /// road is drawn as it always was; one with a material through its uploaded surface, or
-    /// in its flat colour with a problem line while a file of it is missing.
+    /// in its flat colour with a problem line while a file of it is missing. Then the
+    /// markings ([`crate::roads::marking_meshes`]): one item per chunk and look, blended
+    /// ([`marking_material`]), an image through its upload or in its colour with a problem
+    /// line.
     fn roads(
         &mut self,
         world: &World,
         field: Option<&HeightField>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
     ) {
         let built = crate::roads::road_meshes(world, field);
         self.problems.extend(built.problems);
@@ -9551,6 +9714,59 @@ impl Scene<'_> {
                 }
             };
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+        }
+        self.markings(built.markings, images);
+    }
+
+    /// The marking chunks of [`Scene::roads`]: one item each, a material per look.
+    fn markings(
+        &mut self,
+        chunks: Vec<crate::roads::MarkingChunk>,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    ) {
+        let mut materials: BTreeMap<crate::roads::MarkingLook, vc::MaterialId> = BTreeMap::new();
+        let mut said: BTreeSet<String> = BTreeSet::new();
+        for chunk in chunks {
+            let what = format!("the road markings of chunk {:?}", chunk.chunk);
+            let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
+                continue;
+            };
+            let material = match materials.get(&chunk.look) {
+                Some(&m) => m,
+                None => {
+                    let texture = match chunk.look.file() {
+                        None => None,
+                        Some(file) => match images.get(file) {
+                            Some(Ok(image)) => Some(image.texture),
+                            Some(Err(why)) => {
+                                if said.insert(file.to_string()) {
+                                    self.problems.push(format!(
+                                        "Marking image `{file}` cannot be drawn, so the markings \
+                                         that show it are drawn in their colour: {why}."
+                                    ));
+                                }
+                                None
+                            }
+                            None => {
+                                if said.insert(file.to_string()) {
+                                    self.problems.push(format!(
+                                        "Marking image `{file}` was not handed to the renderer, so \
+                                         the markings that show it are drawn in their colour; the host \
+                                         reads it from the open project's packs (asset.list shows what \
+                                         they hold)."
+                                    ));
+                                }
+                                None
+                            }
+                        },
+                    };
+                    let m = self.add_material(&marking_material(&chunk.look, texture));
+                    materials.insert(chunk.look.clone(), m);
+                    m
+                }
+            };
+            self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+            self.built.marking_items += 1;
         }
     }
 
@@ -10953,33 +11169,34 @@ impl Scene<'_> {
 }
 
 impl Scene<'_> {
-    /// Glows ([`crate::glow`]): one item per colour, strength and sides, an instance per glow,
-    /// drawn until [`FAR_M`] (the far plane ends the view before) and casting no shadow: a lit
-    /// pane is no wall. The instances are set here; a glow of an entity that walks is placed
-    /// again at every sync ([`WorldRenderer::move_glows`]). A glow that cannot be placed is a
-    /// problem line. A glow with a room behind it ([`Glow::interior`]) is drawn as the plain
-    /// glow of its colour and strength, at every distance, and the rooms this build cannot draw
-    /// are one problem line ([`glow::room_not_drawn`]).
-    fn glows(&mut self, world: &World) {
-        let mut groups: BTreeMap<glow::Key, (Glow, Vec<(PlacedGlow, Mat4)>)> = BTreeMap::new();
-        let mut rooms: Vec<String> = Vec::new();
+    /// Glows ([`crate::glow`]): one item per colour, strength, sides and room, an instance per
+    /// glow, drawn until [`FAR_M`] (the far plane ends the view before) and casting no shadow:
+    /// a lit pane is no wall. The instances are set here; a glow of an entity that walks is
+    /// placed again at every sync ([`WorldRenderer::move_glows`]). A glow that cannot be placed
+    /// is a problem line. A glow with a room behind it ([`Glow::interior`]) is drawn with
+    /// VisionCraft's interior surface over the atlas of its room ([`crate::interior`]), which
+    /// is uploaded once per room ([`RoomAtlases`]); a room whose atlas could not be uploaded is
+    /// drawn as the plain glow, and one problem line says so.
+    fn glows(&mut self, world: &World, rooms: &mut RoomAtlases) {
+        let mut groups: BTreeMap<glow::Key, GlowGroup> = BTreeMap::new();
         for e in world.entities() {
             let Some(g) = e.glow() else { continue };
-            if g.interior.is_some() {
-                rooms.push(format!("{} (\"{}\")", e.id, e.name));
-            }
             match glow::matrix(e, g) {
-                Some(at) => groups
-                    .entry(glow::Key::of(g))
-                    .or_insert_with(|| (g.clone(), Vec::new()))
-                    .1
-                    .push((
+                Some(at) => {
+                    let group = groups.entry(glow::Key::of(g)).or_insert_with(|| GlowGroup {
+                        glow: g.clone(),
+                        names: Vec::new(),
+                        placed: Vec::new(),
+                    });
+                    group.names.push(format!("{} (\"{}\")", e.id, e.name));
+                    group.placed.push((
                         PlacedGlow {
                             id: e.id,
                             walks: walks(e),
                         },
                         at,
-                    )),
+                    ));
+                }
                 None => self.problems.push(format!(
                     "Entity {} \"{}\" has a glow that cannot be placed (a number of it is not \
                      finite), so it is not drawn.",
@@ -10987,18 +11204,26 @@ impl Scene<'_> {
                 )),
             }
         }
-        if !rooms.is_empty() {
-            self.problems.push(glow::room_not_drawn(&rooms));
-        }
         if groups.is_empty() {
             return;
         }
         let Some(quad) = self.add_mesh(&mesh::glow_quad(), "the glows") else {
             return;
         };
-        for (_, (glow, placed)) in groups {
-            let material = self.add_material(&crate::glow::material(&glow));
-            let instances: Vec<Mat4> = placed.iter().map(|(_, at)| *at).collect();
+        for (_, group) in groups {
+            let atlas = match group.glow.interior {
+                Some(room) => match rooms.take(self.r, room.seed) {
+                    Ok(atlas) => Some(atlas),
+                    Err(e) => {
+                        self.problems
+                            .push(glow::atlas_not_uploaded(&group.names, &e));
+                        None
+                    }
+                },
+                None => None,
+            };
+            let material = self.add_material(&crate::glow::material(&group.glow, atlas));
+            let instances: Vec<Mat4> = group.placed.iter().map(|(_, at)| *at).collect();
             let item = self
                 .r
                 .add_lod_item(&[(quad, material, FAR_M as f32)], &instances);
@@ -11007,10 +11232,58 @@ impl Scene<'_> {
             self.built.items.push(item);
             self.built.glows.push(GlowItem {
                 item,
-                placed: placed.into_iter().map(|(p, _)| p).collect(),
+                placed: group.placed.into_iter().map(|(p, _)| p).collect(),
                 instances,
             });
         }
+    }
+}
+
+/// The glows of one key while a build collects them.
+struct GlowGroup {
+    glow: Glow,
+    /// The entities' ids and names, in instance order: what a problem line names.
+    names: Vec<String>,
+    placed: Vec<(PlacedGlow, Mat4)>,
+}
+
+/// The atlases of the rooms behind glows ([`crate::interior`]): at most [`interior::ROOMS`], one
+/// uploaded the first time a build draws a room and kept for the renderer's life, so that a
+/// rebuild, or a world that changes a window's room back and forth, uploads nothing again.
+#[derive(Default)]
+struct RoomAtlases {
+    /// By [`interior::slot`]: the room's atlas, once uploaded.
+    uploaded: Vec<Option<vc::TextureId>>,
+    /// Uploads so far: one per room ever drawn.
+    uploads: u64,
+}
+
+impl RoomAtlases {
+    /// The atlas of the room `seed` names, uploaded when it is not yet; the error is the
+    /// renderer's, saying why it could not be.
+    fn take(&mut self, r: &mut vc::Renderer, seed: u64) -> Result<vc::TextureId, String> {
+        let slot = crate::interior::slot(seed);
+        if self.uploaded.len() <= slot {
+            self.uploaded.resize(slot + 1, None);
+        }
+        if let Some(Some(id)) = self.uploaded.get(slot) {
+            return Ok(*id);
+        }
+        let atlas = crate::interior::atlas(seed);
+        // The atlas is sRGB (the renderer decodes a texel and multiplies it by the glow's
+        // light) and does not repeat: one cell is one room.
+        let id = r.add_texture(&vc::TextureDesc {
+            width: atlas.width,
+            height: atlas.height,
+            rgba8: &atlas.rgba,
+            color_space: vc::ColorSpace::Srgb,
+            repeat: false,
+        })?;
+        if let Some(place) = self.uploaded.get_mut(slot) {
+            *place = Some(id);
+        }
+        self.uploads += 1;
+        Ok(id)
     }
 }
 

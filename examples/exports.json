@@ -60,6 +60,12 @@
       "project": "examples/skyllop/project",
       "world": "climb",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "burrow-keeper",
+      "project": "examples/burrow-keeper/project",
+      "world": "hill",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }
