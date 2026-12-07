@@ -549,8 +549,6 @@ fn save(name: &str, p: &Picture) {
     println!("wrote {}", path.display());
 }
 
-/// How many pixels of `p` are the far poster's magenta (against the grey wall): those that
-/// differ from `reference` by more than 12 in a colour channel.
 /// The halves of a picture of the far wall: the blended poster's and the cut-out one's.
 #[derive(Clone, Copy, Debug)]
 enum Half {
@@ -753,13 +751,14 @@ fn a_tiled_decal_repeats_its_image_along_a_wall_base() {
     assert_eq!((r.decal_items(), r.decal_instances()), (1, 1));
     let on = settled_size(&mut r, &world, &hf, face_on, size);
     // The picture's middle row is the band's middle (the camera aims at it). Each bar is
-    // 0.5 m wide, 8 pixels here, every 2 m (33 pixels): twenty runs, and under each bar's
-    // width a gap. The stretched image would be one run of 166 pixels.
+    // 0.5 m wide, 8.4 pixels here (16.8 pixels a metre), every 2 m (34 pixels): twenty runs
+    // of 8 to 12 pixels each, bar and anti-aliased edges, 160 to 240 in all. The stretched
+    // image would be one run of 168 pixels.
     let (runs, in_the_row) = runs_along(&on, &reference, size.1 as usize / 2, 3);
     println!("tide mark at the foot of the wall: {runs} bars, {in_the_row} pixels in the row");
     assert_eq!(runs, 20, "{in_the_row} changed pixels in the middle row");
     assert!(
-        (130..=190).contains(&in_the_row),
+        (160..=240).contains(&in_the_row),
         "{in_the_row} pixels in the row"
     );
     let bars = changed(&on, &reference, 12);
