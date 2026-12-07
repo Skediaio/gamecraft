@@ -159,7 +159,9 @@ fn socket(position: [f64; 3]) -> Socket {
 
 /// A model of the asset, as a document writes it at its defaults.
 fn model() -> Model {
-    serde_json::from_value(json!({"asset": ASSET})).unwrap()
+    // The model as the engine writes one: its collider spelled out (`box`). One written
+    // without it says `auto` since 2026-12-07, which is other text and so another hash.
+    serde_json::from_value(json!({"asset": ASSET, "collider": "box"})).unwrap()
 }
 
 /// A flat world with a character carrying the rifle and its model, and a simulation of it.

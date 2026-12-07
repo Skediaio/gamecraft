@@ -701,8 +701,9 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   hit a point or an entity in the current air and wind (`reachable`, `time_of_flight_s`,
   `drop_m`, `drift_m`); `sim.input {face_entity}` keeps a character facing a target with the
   pitch for the drop.
-- **Hits.** A projectile hits the terrain, any shape (solid or not), the collider boxes of
-  models and characters (a capsule from feet to head): a `hit` event `{projectile, shooter,
+- **Hits.** A projectile hits the terrain, any shape (solid or not), the collider of a model
+  (its box, its parts or the hulls of a `convex` collider) and characters (a capsule from
+  feet to head): a `hit` event `{projectile, shooter,
   target, point, normal, speed_mps, energy_j, material?, depth_m?, zone?, plate?}`; `target` is
   null for the terrain. `sim.step` and `sim.state` list the `projectiles` in flight, with each round's
   `energy_j` and how many surfaces have `turns` it.

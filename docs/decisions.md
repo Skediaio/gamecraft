@@ -7529,3 +7529,46 @@ model, in the engine the commands, in the window the picture.
 - **A behaviour selects its fire mode by range**, by rules, and fires as the mode asks with a
   shot interval of its own; a launcher starts on its `start_mode`. Chosen over default rules
   for every behaviour: a behaviour without rules fires as it always did and keeps its hash.
+
+### 2026-12-07: A model's `convex` collider is the hull of its mesh, built by the engine itself, and a file says what its models collide as
+
+Item 11's open points: a turned mesh got the box around it, and a default collider in the file.
+
+- **`collider: "convex"`** is one convex hull per collision mesh (the `*_collider` nodes when
+  the file has them, else each mesh of the finest level, as the `mesh` collider's boxes), or
+  with `{"shape": "convex", "from": "<mesh>"}` the one it names (a node's or mesh's name
+  without its `_LOD<n>` suffix). A character's circle stops at its faces, a ray, a projectile
+  and a swept shape meet them, and a body lands on them: a ramp is walked up and rolled off,
+  where the box stopped everything at its nearest face. A mesh with no hull (its points in one
+  plane or on one line) leaves the model its bounding box, and the simulation's `problems`
+  say which entity and which mesh. Chosen over convex decomposition (an L-shaped wall fills its
+  corner again: `mesh` with `*_collider` nodes is the tool for that) and over a triangle mesh
+  (a body needs a volume, and character against triangles is the prism's path).
+- **The hull is the engine's own quickhull**, in `gamecraft-world` (`hull.rs`), from the
+  paper: the points are sorted first and every sum is a plain `f64` product, so the same mesh
+  gives the same hull natively and in the browser, where the hull decides where a character
+  stops and so the state hash. The library's `convex_hull` is behind the physics adapter and
+  comes back as its own mesh; here the library gets the hull as a `ConvexPolyhedron` and meets
+  it with GJK and EPA, as it does a cuboid. A hull is derived data (AGENTS.md rule 2):
+  measured by `gamecraft_project::inspect` (each mesh's vertices where its node places them,
+  the bind pose for a skinned one), handed to the session (`Session::set_model_hulls`: the
+  document, the history and the running world), never written into a document.
+- **Caps.** At most 4096 points are hulled, one per cell of a grid over the mesh's box (the
+  farthest from the centre, so what lies on the outside is kept, and every corner of the hull
+  a corner of the mesh); a hull of more than 256 corners is refused, and a dense mesh is then
+  decimated to a quarter of the cells again until it fits (`ConvexHull::of_mesh`): a coarser
+  hull, never none for its size alone. The quickhull is bounded in its work (one face claimed
+  per corner at most) and never panics.
+- **A collider left out is `auto`**: the collider the asset's file declares in
+  `asset.extras.gamecraft.collider` (a glTF extra, not a sidecar: one file per model, it
+  travels with the asset as the levels of detail's `lod_distances_m` do, and a host that
+  measures the model reads it in the same walk), else `box`. A value that is not a collider is
+  a warning in `asset.list` and ignored. Chosen over keeping `box` the default: a pack should
+  say once what its rock is, not every entity that places one. **No text the engine wrote
+  moves**: every document it wrote had `"collider": "box"` in it (the default was always
+  written), and a `box` read is a `box` written, to the bit; only a hand-written document that
+  left the collider out now writes `auto`. The static hash writes the hulls and the defaults
+  under marks of their own, only for models that use them, so no hash made before moves.
+- **A model with `body` and one hull is a body of that hull**, in its own frame, its default
+  mass the volume of the hull at the default density; with more hulls, or none handed over yet,
+  it is the box, as before.

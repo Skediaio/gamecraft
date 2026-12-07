@@ -31,7 +31,8 @@ pub mod tile;
 use gamecraft_math::{Portable, StateHasher, deg_to_rad};
 use gamecraft_world::limits::{MAX_DROP_DEFAULT_M, MAX_DROP_MAX_M, MAX_DROP_MIN_M};
 use gamecraft_world::{
-    HeightField, LinkKind, ModelBox, SWIM_FLOAT_DEPTH_DEFAULT_M, ShapeKind, WaterArea, World,
+    HeightField, LinkKind, ModelBox, ModelPart, SWIM_FLOAT_DEPTH_DEFAULT_M, ShapeKind, WaterArea,
+    World,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -584,44 +585,105 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
     }
     let solid_model = entity.model().is_some_and(|m| m.solid) && !is_character;
     if solid_model {
-        world.model_boxes(entity, &mut |b: ModelBox| {
+        world.model_parts_placed(entity, &mut |part, _| match part {
+            // A hull stands where the simulation meets it: on the outline of its corners on
+            // the ground plane, from its lowest to its highest corner, and nothing stands on
+            // it (its top is no floor, as a tipped box's is not).
+            ModelPart::Hull(hull) => {
+                let mut bottom = f64::INFINITY;
+                let mut top = f64::NEG_INFINITY;
+                for point in hull.points() {
+                    bottom = bottom.min(point[1]);
+                    top = top.max(point[1]);
+                }
+                if bottom.is_finite() && top.is_finite() {
+                    out.push(Solid {
+                        footprint: solid::Footprint::prism(vec![convex_outline(hull.points())]),
+                        bottom,
+                        top,
+                        standable: false,
+                        panel: false,
+                    });
+                }
+            }
             // An upright box is the prism it always was, to the bit; a tipped one stands where
             // the simulation meets it, by its corners turned about its centre.
-            let orientation = b.orientation();
-            let ModelBox {
-                center,
-                half,
-                yaw_deg,
-                ..
-            } = b;
-            let [cx, cy, cz] = center;
-            let [hx, hy, hz] = half;
-            if !orientation.is_upright() {
-                if let Some(solid) = tipped_solid(center, orientation, move |i| {
-                    let sign = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
-                    [sign(1) * hx, sign(2) * hy, sign(4) * hz]
-                }) {
-                    out.push(solid);
-                }
-                return;
-            }
-            let (sin, cos) = deg_to_rad(yaw_deg).psin_cos();
-            out.push(Solid {
-                footprint: solid::Footprint::Rect {
-                    cx,
-                    cz,
-                    hx,
-                    hz,
-                    sin,
-                    cos,
-                },
-                bottom: cy - hy,
-                top: cy + hy,
-                standable: true,
-                panel: false,
-            });
+            ModelPart::Box(b) => box_solid(&b, out),
         });
     }
+}
+
+/// The solids of a model's collider box, as the navigation mesh sees it ([`solids_of`]).
+fn box_solid(b: &ModelBox, out: &mut Vec<Solid>) {
+    let orientation = b.orientation();
+    let ModelBox {
+        center,
+        half,
+        yaw_deg,
+        ..
+    } = *b;
+    let [cx, cy, cz] = center;
+    let [hx, hy, hz] = half;
+    if !orientation.is_upright() {
+        if let Some(solid) = tipped_solid(center, orientation, move |i| {
+            let sign = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+            [sign(1) * hx, sign(2) * hy, sign(4) * hz]
+        }) {
+            out.push(solid);
+        }
+        return;
+    }
+    let (sin, cos) = deg_to_rad(yaw_deg).psin_cos();
+    out.push(Solid {
+        footprint: solid::Footprint::Rect {
+            cx,
+            cz,
+            hx,
+            hz,
+            sin,
+            cos,
+        },
+        bottom: cy - hy,
+        top: cy + hy,
+        standable: true,
+        panel: false,
+    });
+}
+
+/// The outline of the corners of a convex hull on the ground plane (their x and z), counter-
+/// clockwise as the algebra counts it, without the corners inside it: Andrew's monotone chain
+/// (the chain of the points sorted by x then z, from below and from above).
+fn convex_outline(points: &[[f64; 3]]) -> Vec<[f64; 2]> {
+    let mut flat: Vec<[f64; 2]> = points.iter().map(|p| [p[0], p[2]]).collect();
+    flat.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    flat.dedup();
+    let turn = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let last_two = |chain: &[[f64; 2]]| match chain {
+        [.., a, b] => Some((*a, *b)),
+        _ => None,
+    };
+    let mut lower: Vec<[f64; 2]> = Vec::new();
+    for &p in &flat {
+        while last_two(&lower).is_some_and(|(a, b)| turn(a, b, p) <= 0.0) {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper: Vec<[f64; 2]> = Vec::new();
+    for &p in flat.iter().rev() {
+        while last_two(&upper).is_some_and(|(a, b)| turn(a, b, p) <= 0.0) {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    // Three corners or more is an outline; fewer is a sliver seen edge-on, which covers
+    // nothing.
+    if lower.len() >= 3 { lower } else { Vec::new() }
 }
 
 /// The solid of a box tipped by a pitch or a roll, for the raster: the upright prism around the

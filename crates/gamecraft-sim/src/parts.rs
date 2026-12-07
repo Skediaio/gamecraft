@@ -549,6 +549,7 @@ impl LooseWorld {
                     physics.add_fixed(id, pose, shape, at, material)
                 }
                 colliders::Fixed::Boxes(boxes) => physics.add_fixed_cuboids(id, &boxes, material),
+                colliders::Fixed::Hulls(hulls) => physics.add_fixed_hulls(id, &hulls, material),
                 colliders::Fixed::Prism { pose, mesh } => {
                     physics.add_fixed_prism(id, pose, &mesh, material)
                 }

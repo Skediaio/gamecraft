@@ -158,8 +158,9 @@ input gives a wanted velocity, gravity and the ground give the vertical motion (
 a fall costs health by its speed, `design/falls.md`), the solid shapes
 around it (found through the spatial index) push the body out, and in water it wades: slower by
 the depth at its feet, and it does not step into water deeper than 1.5 m. A solid model is one
-solid per box of its collider: its bounding box, or with the `mesh` collider each part of its
-own geometry. A rigid body that moved is a moving solid from one tick to the next, and the
+solid per part of its collider: its bounding box, with the `mesh` collider each part of its
+own geometry, with the `convex` collider each hull of its mesh (`gamecraft-world`'s
+`hull.rs`), met as a tipped box is: by its corners and the triangles between them. A rigid body that moved is a moving solid from one tick to the next, and the
 index puts it back in the cells its footprint touches. The answer carries the tick and the
 state hash; `sim.state` also counts what the last tick did
 (`work`): the pushes the characters' steps needed, and the physics' awake and sleeping bodies,
