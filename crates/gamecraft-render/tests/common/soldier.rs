@@ -4,8 +4,9 @@
 //! a flat world, the views from the side and from the front three-quarter, pictures of 1280x720
 //! and the stills written as evidence, the hold checked against the hands and the eye, and the
 //! vest, the helmet and a second weapon built in code. Shared by `tests/weapon_pose.rs`,
-//! `tests/weapon_pose_switch.rs`, `tests/picture_state_hash.rs` and `tests/gear_worn.rs`
-//! (until 2026-12-06 one file, `tests/pose_gear.rs`). With the adapter of [`gpu`]: a test
+//! `tests/weapon_pose_switch.rs`, `tests/picture_state_hash.rs` and the gear of a wearer
+//! (`tests/gear_worn.rs`, `tests/helmet_look.rs`, `tests/gear_poses.rs` and what they share,
+//! `common/gear.rs`; until 2026-12-06 one file, `tests/pose_gear.rs`). With the adapter of [`gpu`]: a test
 //! takes it and keeps the guard for its whole life, so the tests of a binary draw one at a
 //! time; it is `None` without an adapter (and panics with `GAMECRAFT_REQUIRE_GPU=1`).
 

@@ -1194,7 +1194,8 @@ helmet floating over a head that aims low, and a second of the player's helmet o
 walking head in a third-person picture of a headless session). Its frame is the joint's row of
 the palette over the socket's rest frame, the one a vertex of the head bound to the joint
 gets, in the frame that drew the picture and in the picture itself: `gamecraft-render`'s
-`gear_worn` asks it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
+`gear_worn`, `helmet_look` and `gear_poses` (one file, `gear_worn`, split by subject on
+2026-12-07) ask it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
 degrees down, level and up, of a squad of four sharing one item, and of one walking under
 gear whose own file carries a rig; the CLI's `gpu` tests ask it through the protocol
 (`sim.input`, `sim.step`, `attachment.posed`, `view.render`), through an aim and a look, and

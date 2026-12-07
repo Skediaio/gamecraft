@@ -136,7 +136,12 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "weapon_pose", 912),
     gpu("gamecraft-render", "weapon_pose_switch", 1072),
     gpu("gamecraft-render", "picture_state_hash", 1423),
-    gpu("gamecraft-render", "gear_worn", 4965),
+    // `gear_worn` was split by subject on 2026-12-07, at 4965 s the floor of the gate: a third
+    // of its weight each, until each is weighed by its own hosted time (by pictures counted
+    // they are about equal: 19, 24 and 26 of 1280x720, with four, one and three renderers).
+    gpu("gamecraft-render", "gear_worn", 1655),
+    gpu("gamecraft-render", "gear_poses", 1655),
+    gpu("gamecraft-render", "helmet_look", 1655),
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
     gpu("gamecraft-render", "ruts", 127),
@@ -835,7 +840,15 @@ mod tests {
     const OVER_TARGET: &[(&str, &str)] = &[
         (
             "gear_worn",
-            "measured at 4965 s on 2026-12-07 against 383 s two days before: to be cut",
+            "a third of the 4965 s `gear_worn` took on 2026-12-07, split that day in three: to be cut",
+        ),
+        (
+            "gear_poses",
+            "a third of the 4965 s `gear_worn` took on 2026-12-07, split that day in three: to be cut",
+        ),
+        (
+            "helmet_look",
+            "a third of the 4965 s `gear_worn` took on 2026-12-07, split that day in three: to be cut",
         ),
         (
             "gpu",

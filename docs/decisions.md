@@ -8,6 +8,21 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: The gear of a wearer is three picture test files, split from `gear_worn` by subject
+
+`gear_worn` took 4965 s on a hosted runner, more than any other binary and the floor of the
+gate, and its cost was not in the clock pictures that had just been cut. It is split by
+subject into three of about the same cost: `gear_worn` (the gear on the wearer: the vest, the
+helmet on the head socket, `third_only`, a model that does not fit, and a bare soldier's
+helmet through a look), `helmet_look` (the helmet of a soldier with a weapon, at the hip and
+aimed, standing) and `gear_poses` (the crouched soldier's helmet, the squad and the gear with
+a rig of its own). A rigid helmet followed through a look drew two thirds of the file's
+pictures (four per stance and pitch, with and without the helmet, from two views), so that
+test's four soldiers are shared out over the three, by `helmet_follows_the_head` in
+`tests/common/gear.rs`; every assertion stays, each run once. Each is listed with a third of
+the weight until the gate weighs it by its own hosted time (by pictures counted they are about
+equal: 19, 24 and 26, with four, one and three renderers).
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 `skinned_clips` drew a picture every 1/60 s only to move the animation clock, which made it the
