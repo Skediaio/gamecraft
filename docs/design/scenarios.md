@@ -42,7 +42,11 @@ name no theme (AGENTS.md rule 16):
     those names; `held-weapon.md`, *Carried in slots*) and `{event: "picked_up" | "put_down" |
     "thrown", "who"?, "target"?}` (since 2026-12-05: a character took a rigid body in its
     hands, let go of it or threw it; `who` the character, `target` the body;
-    `physics.md`, *Pick up and throw*). `zone` and `target` are entity
+    `physics.md`, *Pick up and throw*) and `{event: "clip_ended", "who"?, "clip"?, "reason"?}`
+    (since 2026-12-07: a clip a character plays with `anim.play` came to its end, was stopped
+    or was replaced by another play; `who` the character, `clip` and `reason` (`ended`,
+    `stopped` or `replaced`) keep only those; `animation.md`, *Playing a clip by name*). `zone`
+    and `target` are entity
     references; `who` filters the acting entity by reference or by tag (`"tag:player"`).
   - `if` is an optional condition over variables: `{var, op: "==" | "!=" | "<" | "<=" | ">" | ">=", value}`,
     `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
@@ -171,8 +175,8 @@ when at least one tick script is due. A tick script is due at each positive mult
 `tick` script is the rules of a move; a rule that must answer something that is not a move (a
 menu's choice, a `var.set`) waits on that event instead, because no tick follows it. Scripts can also subscribe to the event patterns available to triggers.
 For each event the triggers run in document order, then the matching scripts run in id order.
-Call `emit(command, params)` to queue world commands, `message.show`, `timer.start` or
-`timer.stop`. The script reads the world before its queued commands execute. After the script
+Call `emit(command, params)` to queue world commands, `message.show`, `anim.play`,
+`anim.stop`, `timer.start` or `timer.stop`. The script reads the world before its queued commands execute. After the script
 returns successfully, the session runs the queued commands in order as one transaction.
 The journal records the command or tick that caused the script to run, so replay derives
 the emitted commands in the same order.

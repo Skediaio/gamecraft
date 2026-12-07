@@ -253,7 +253,8 @@ mod bleed;
 pub mod carry;
 pub mod cells;
 pub mod climb;
-pub mod clock;
+pub mod clips;
+mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
@@ -304,6 +305,10 @@ pub use behaviour::{
 };
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
+pub use clips::{
+    ClipEnd, ClipError, ClipLayer, ClipPhase, ClipPlay, ClipPlaying, DEFAULT_BLEND_S, MAX_BLEND_S,
+    MAX_CLIP_DURATION_S, MAX_CLIP_NAME_CHARS,
+};
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use doors::DoorState;
@@ -1435,6 +1440,9 @@ pub struct Sim {
     revealed: BTreeMap<EntityId, u64>,
     /// The countdown of every timer that was started and not stopped since, by id.
     timers: BTreeMap<String, TimerRun>,
+    /// The clip every character plays ([`clips`]), by character. In the state hash only
+    /// while there is any.
+    clips: BTreeMap<EntityId, ClipPlay>,
     /// The incapacitation a wound's clock counts down to, by character ([`PendingDown`]):
     /// at most one each, the earliest. In the state hash only while there is any.
     pending_downs: BTreeMap<EntityId, PendingDown>,
@@ -1753,6 +1761,7 @@ impl Sim {
             sounds_dropped: 0,
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
+            clips: BTreeMap::new(),
             pending_downs: BTreeMap::new(),
             downs: BTreeMap::new(),
             bleeds: BTreeMap::new(),
@@ -5724,6 +5733,7 @@ impl Sim {
             .map(|at_s| EventKind::Time { at_s })
             .collect();
         found.extend(self.elapse());
+        found.extend(self.advance_clips());
         let now = events::memberships(&self.world, characters, &self.watch.zones);
         let mut held = BTreeSet::new();
         for &id in characters {
@@ -7486,6 +7496,7 @@ impl Sim {
         }
         self.hash_combat(&mut hasher);
         self.hash_timers(&mut hasher);
+        self.hash_clips(&mut hasher);
         self.hash_stance(&mut hasher);
         self.hash_pace(&mut hasher);
         self.hash_aiming(&mut hasher);

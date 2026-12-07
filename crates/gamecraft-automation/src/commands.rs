@@ -1012,6 +1012,7 @@ impl Host {
             exposure: None,
             reloads: self.live_reloads(),
             downs: self.live_downs(),
+            plays: self.live_plays(),
             bodies,
             wheels: self.live_wheels(),
             ruts: self.live_ruts(),
@@ -1196,6 +1197,19 @@ impl Host {
                     .filter_map(|(id, _)| {
                         Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
                     })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The clips characters play by name (`anim.play`), as the simulation says of them, for
+    /// a renderer to lay over the locomotion; nothing when nobody plays.
+    fn live_plays(&self) -> Vec<(EntityId, crate::host::PlayState)> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.clips_playing()
+                    .map(|(id, run)| (id, crate::host::PlayState::of(run)))
                     .collect()
             })
             .unwrap_or_default()
@@ -1528,6 +1542,7 @@ impl Host {
             camera,
             time_s,
             hidden,
+            plays: self.live_plays(),
             aiming,
             reload,
             focus,
@@ -2147,6 +2162,8 @@ impl Host {
                 world.set_model_sockets(crate::assets::sockets(&catalog));
                 world.set_model_holds(crate::assets::held(&catalog));
                 world.set_model_nodes(crate::assets::nodes(&catalog));
+                let clips = crate::assets::clips(&catalog, &|p| self.read_inside(p).ok());
+                world.set_model_clips(clips);
                 let dir_text = dir.display().to_string();
                 // What the pack chain's `sounds` hold, layered (a project's `project.info`
                 // says the same of its sounds): what a bundle's check compares.

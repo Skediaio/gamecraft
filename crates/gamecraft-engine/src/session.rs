@@ -218,6 +218,7 @@ const MODULES: &[&[Registration]] = &[
     crate::music_cmds::SPECS,
     crate::ambience_cmds::SPECS,
     crate::timer_cmds::SPECS,
+    crate::anim_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
     crate::save_cmds::SPECS,
@@ -1423,6 +1424,23 @@ impl Session {
         if let Some(sim) = self.live.as_mut() {
             let mut running = sim.world().clone();
             running.set_model_holds(held);
+            let _ = sim.replace_world(running);
+        }
+    }
+
+    /// Hands over the clips of the model assets as the host read them (by asset path;
+    /// [`gamecraft_world::ModelClips`], [`World::set_model_clips`]): each clip's name,
+    /// length and whether it loops, what `anim.play` checks a clip's name against and times a
+    /// play with. They replace those of the document, of every world in the history and of the
+    /// running world. Derived data: neither revision changes and nothing is undone by it.
+    pub fn set_model_clips(&mut self, clips: gamecraft_world::ModelClips) {
+        self.document.set_model_clips(clips.clone());
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            world.set_model_clips(clips.clone());
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.set_model_clips(clips);
             let _ = sim.replace_world(running);
         }
     }

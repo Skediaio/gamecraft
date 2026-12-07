@@ -3,6 +3,7 @@ mod ai_cmds;
 mod aim;
 mod aiming;
 mod ambience;
+mod anim_cmds;
 mod attachments;
 mod audio_mixer;
 mod behaviour_graph;

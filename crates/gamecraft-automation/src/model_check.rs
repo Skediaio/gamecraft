@@ -510,6 +510,7 @@ impl Host {
             exposure: None,
             reloads: Vec::new(),
             downs: Vec::new(),
+            plays: Vec::new(),
             bodies: Vec::new(),
             wheels: Vec::new(),
             ruts: None,

@@ -645,6 +645,10 @@ fn inspect_inner(
             ]),
         }
     };
+    let mut animations = crate::skin::read_animations(doc, &data);
+    if let Ok(root) = &parsed {
+        crate::skin::mark_loops(&mut animations, root);
+    }
     Ok(ModelSummary {
         triangles,
         bounds,
@@ -661,7 +665,7 @@ fn inspect_inner(
         unread: declared.unread,
         held,
         skeleton: skeleton.map(|s| s.summary(doc)),
-        animations: crate::skin::read_animations(doc, &data),
+        animations,
         features: match &parsed {
             Ok(root) => crate::features::read(doc, root),
             Err(_) => Default::default(),

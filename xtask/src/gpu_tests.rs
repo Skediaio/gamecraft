@@ -87,6 +87,7 @@ pub const SHARD_COUNT: usize = 12;
 /// a 1280x720 picture is 17.8 s and a small one 13.5 s: the three parents' times fit those two),
 /// and their first gate replaces them with what it reports.
 const GPU: &[Gpu] = &[
+    gpu("gamecraft-render", "anim_play", 720),
     gpu("gamecraft-render", "animation", 341),
     gpu("gamecraft-render", "attachment_lod", 206),
     gpu("gamecraft-render", "attachments", 529),
@@ -950,7 +951,8 @@ mod tests {
         ] {
             assert!(parse(args).is_err());
         }
-        let error = require_binary(Path::new("no-such-prebuilt-directory"), &GPU[0]).unwrap_err();
+        let animation = GPU.iter().find(|g| g.file == "animation").unwrap();
+        let error = require_binary(Path::new("no-such-prebuilt-directory"), animation).unwrap_err();
         assert!(error.contains("gamecraft-render::animation"));
     }
 

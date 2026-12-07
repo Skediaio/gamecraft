@@ -2143,6 +2143,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
         "clock": crate::world_cmds::clock_json(&sim.world().environment),
         "timers": crate::timer_cmds::timers_json(sim.world(), Some(sim)),
+        "clips": crate::anim_cmds::plays_json(sim),
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
         "script_budget": {"limit": limit, "used": used, "remaining": limit.saturating_sub(used)},
