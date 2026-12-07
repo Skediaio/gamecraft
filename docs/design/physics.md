@@ -1059,7 +1059,9 @@ lands within 2 cm of the closed form and of where a thrown body lands in the sim
 mass from the same hand point until it sleeps, then a plain item on the ground again
 (`design/inventory.md`, *A dropped item falls*). A character passes one that weighs less than
 `physics.loose_items.pass_over_kg`: its body is kept from the characters' capsules while it is
-loose, so the walk steps over it instead of meeting it.
+loose, so the walk steps over it instead of meeting it. The passed-over loose items leave the
+solids once around each pass over the characters in a tick and come back after it, never once a
+character: 200 characters that each dropped one cost 3.9 ms a tick while they fall.
 
 ### Performance and limits (2026-12-06)
 

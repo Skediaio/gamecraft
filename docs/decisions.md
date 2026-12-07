@@ -50,6 +50,19 @@ Roadmap M5's item *a dropped or thrown item falls, tumbles and rests as a rigid 
   change that gave it its first one made a fixed collider again only for the entities it
   touched, so that body fell through every table. The take-over that finds none kept now
   makes every entity's, as a whole take-over does.
+- **A loose item leaves the solids once around a pass over the characters, not once a
+  character.** The walk took every body the layers kept from a character out of the solids
+  and made it a solid again for each character on its own: with loose items that is every
+  light dropped item in the world times every character. Measured with 200 characters that
+  each let go of a magazine: 60 ms a tick while they fell (the solids made and unmade
+  120,000 times a tick) against 1 ms for the same bodies with nobody near them. Each of the
+  three passes over the characters in a tick (the walk, placing the capsules, the carry) now
+  takes the loose items out once before and puts them back once after: 3.9 ms a tick for
+  that world, 0.3 ms once they lie still. The clock is looked at, never asserted (2026-12-06);
+  the test counts 200 loose and awake, then 200 landed and no body left. What remains is
+  older: `walked_through` still walks every rigid body for every character (200 by 200 is
+  about 3 ms a tick); a world of many characters and many bodies pays it with or without
+  loose items.
 
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
