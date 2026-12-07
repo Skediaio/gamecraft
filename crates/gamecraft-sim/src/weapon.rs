@@ -289,6 +289,17 @@ pub struct Kick {
 }
 
 impl Kick {
+    /// How far the aim is kicked up, degrees: what comes off a look that is meant to put a
+    /// round on a target while the kick lasts.
+    pub fn up_deg(&self) -> f64 {
+        (self.up_mrad * 1e-3).to_degrees()
+    }
+
+    /// How far the aim is kicked sideways, degrees, positive to the left.
+    pub fn side_deg(&self) -> f64 {
+        (self.side_mrad * 1e-3).to_degrees()
+    }
+
     /// A shot kicked the aim by `up_mrad` and `side_mrad`: both add to what is left, and the
     /// whole comes back to nothing over `recovery_s` from now (nothing with a recovery that
     /// is not above 0).
