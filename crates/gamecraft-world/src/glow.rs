@@ -154,6 +154,17 @@ pub struct Glow {
     /// no room, a pane of the glow's own light; written only when it is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interior: Option<Interior>,
+    /// Whether the pane is drawn. Default true; written only when it is false.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub visible: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Default for Glow {
@@ -165,6 +176,7 @@ impl Default for Glow {
             strength: default_strength(),
             two_sided: false,
             interior: None,
+            visible: true,
         }
     }
 }
@@ -178,6 +190,7 @@ impl Glow {
             strength,
             two_sided: false,
             interior: None,
+            visible: true,
         }
     }
 

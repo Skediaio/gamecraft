@@ -11,9 +11,25 @@
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_sim::{Input, Sim};
 use gamecraft_world::{
-    Character, Component, Entity, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainSource,
-    World,
+    Character, Component, Entity, EntityDraft, EntityId, Shape, ShapeKind, Sway, Terrain,
+    TerrainSource, World,
 };
+
+/// The same character with a sight line that does not wander: its `sway` block all zero, a
+/// rifle fixed in a rest. For a test that checks where rounds go in a closed form: the
+/// engine's own sway would wander them (`docs/design/ballistics.md`, *The sway of the sight
+/// line*).
+pub fn at_rest(character: Character) -> Character {
+    Character {
+        sway: Some(Sway {
+            stand_mrad: 0.0,
+            crouch_mrad: 0.0,
+            prone_mrad: 0.0,
+            ..Sway::default()
+        }),
+        ..character
+    }
+}
 
 /// A world with flat terrain at `height_m`, 256 m square, cells of 4 m.
 pub fn flat_world(height_m: f64) -> World {

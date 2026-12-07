@@ -191,6 +191,12 @@ fn describe_map(entity: &Entity, map: &TileMap, sheet: &Sheet) -> Option<vc::Til
     })
 }
 
+/// Whether two descriptions of one tile map stand at the same place (their origin and axes):
+/// a map whose entity moved is set again where it stands, its cells uploaded once more.
+pub fn same_place(a: &vc::TileMap, b: &vc::TileMap) -> bool {
+    a.origin == b.origin && a.right == b.right && a.down == b.down
+}
+
 /// The tiles of `map` as VisionCraft numbers them: an empty cell is its `EMPTY_TILE`.
 pub fn vc_tiles(map: &TileMap) -> Vec<u32> {
     map.tiles
@@ -213,6 +219,40 @@ pub fn head(map: &TileMap) -> TileMap {
         tiles: Vec::new(),
         ..map.clone()
     }
+}
+
+/// Whether two tile maps are the same for the scene: every field but their tiles and whether
+/// they are shown. A changed tile costs its chunk alone, and a map shown or hidden is only
+/// added to or removed from the tile pass ([`crate::renderer::WorldRenderer::refresh_tiles`]):
+/// neither rebuilds, so the scene's key does not see either.
+pub fn same_head(a: &TileMap, b: &TileMap) -> bool {
+    a.sheet == b.sheet
+        && a.plane == b.plane
+        && a.cells == b.cells
+        && a.cell_m == b.cell_m
+        && a.tint == b.tint
+        && a.opacity == b.opacity
+        && a.alpha == b.alpha
+        && a.filter == b.filter
+}
+
+/// Whether two sprites are the same picture for the scene: every field but whether they are
+/// shown. A sprite shown or hidden is only added to or removed from the sprite pass
+/// ([`crate::renderer::WorldRenderer::move_sprites`]): that rebuilds nothing, so the scene's
+/// key does not see it.
+pub fn same_picture(a: &Sprite, b: &Sprite) -> bool {
+    a.sheet == b.sheet
+        && a.size_m == b.size_m
+        && a.frame == b.frame
+        && a.fps == b.fps
+        && a.pivot == b.pivot
+        && a.facing == b.facing
+        && a.tint == b.tint
+        && a.opacity == b.opacity
+        && a.alpha == b.alpha
+        && a.filter == b.filter
+        && a.flip_x == b.flip_x
+        && a.flip_y == b.flip_y
 }
 
 /// The cells of `now` that differ from `before` (maps of the same grid, `columns` wide) and
@@ -463,6 +503,26 @@ mod tests {
         let (cells, tiles) = cell_changes(&map.tiles, &[1, 2], 3);
         assert_eq!(cells, vec![[0, 0], [1, 0]]);
         assert_eq!(tiles, vec![1, 2]);
+        // What the scene's key sees: neither the tiles nor whether it is shown.
+        let mut hidden = map.clone();
+        hidden.visible = false;
+        hidden.tiles = vec![9; 6];
+        assert!(same_head(&map, &hidden));
+        hidden.cells = [2, 3];
+        assert!(!same_head(&map, &hidden));
+        let (mut a, mut b) = (
+            Sprite::new("town", 0, [1.0, 1.0]),
+            Sprite::new("town", 0, [1.0, 1.0]),
+        );
+        assert!(same_picture(&a, &b));
+        b.visible = false;
+        assert!(same_picture(&a, &b));
+        b.frame = 1;
+        assert!(!same_picture(&a, &b));
+        a.frame = 1;
+        b.visible = true;
+        b.flip_y = true;
+        assert!(!same_picture(&a, &b));
         // The head is the map without the content of its tiles, and two maps of one head
         // differ only there.
         assert!(head(&map).tiles.is_empty());

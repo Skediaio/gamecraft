@@ -78,6 +78,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
+use gamecraft_world::Deformation;
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
 use gamecraft_world::Surface;
@@ -106,15 +107,18 @@ use rapier3d_f64 as rapier;
 use serde::{Deserialize, Serialize};
 
 use crate::drivetrain::DrivetrainTick;
+use crate::ruts::Ruts;
 use crate::vehicle_dynamics::{
-    Chassis, ContactPlane, Dynamics, Landing, ModelError, TyreAsk, VehicleModel, WheelDynamic,
-    WheelFrame, WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
+    Chassis, ContactPlane, Dynamics, Landing, ModelError, SoftStand, TyreAsk, VehicleModel,
+    VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
 };
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
 
 /// The mark of what a vehicle's drivetrain keeps, in the state hash.
 const HASH_MARK_DRIVETRAIN: u64 = 0xD81E_7A11_D0A1_FF01;
+/// The mark of what a vehicle's wheels keep of soft ground, in the state hash.
+const HASH_MARK_SOFT_GROUND: u64 = 0x50F7_62D0_D15A_1704;
 
 /// Solver substeps a tick: the library's default (four solver iterations, each integrating the
 /// positions once), as the physics spike ran them (`docs/design/physics.md`).
@@ -1043,6 +1047,23 @@ pub struct WheelState {
     /// component has a `brakes` block, newton-metres: the service brake's share of `brake`
     /// with the handbrake's; 0 without the block, as the brake is a force at the contact then.
     pub brake_torque_nm: f64,
+    /// How far the wheel has sunk into soft ground, metres; 0 on firm ground (step 4).
+    pub sinkage_m: f64,
+    /// The depth of the rut under the wheel, metres: what the cell of the deformation layer
+    /// there is pressed to; 0 off soft ground.
+    pub rut_depth_m: f64,
+    /// The resistance of the rut the wheel compacted in the last step, newtons, the mean
+    /// over it: 0 in a rut that was already there.
+    pub compaction_n: f64,
+    /// The pressure the wheel puts on the ground, pascals; 0 off soft ground.
+    pub ground_pressure_pa: f64,
+    /// What the soil's shear strength leaves of the tyre's grip, as a friction; `None` off
+    /// soft ground.
+    pub soil_friction: Option<f64>,
+    /// The tyre's moment about its steering axis from its pneumatic trail in the last step,
+    /// newton-metres: positive to the left, as `steer_deg`, so negative in a turn to the
+    /// left. Read, not applied.
+    pub aligning_torque_nm: f64,
 }
 
 /// The drivetrain of a vehicle as the last step left it ([`VehicleState::drivetrain`]).
@@ -1142,6 +1163,11 @@ struct Vehicle {
     problem: Option<String>,
     /// What the drivetrain did in the last step, when the vehicle has one.
     drivetrain: Option<DrivetrainTick>,
+    /// How far each wheel had sunk into soft ground after the step before, metres.
+    sinkage_before: Vec<f64>,
+    /// The tick a wheel's sinkage in soft ground last moved at: from then the body has
+    /// [`SOFT_SETTLE_TICKS`] to find its rest in the rut before the step holds it still.
+    soft_changed_at: Option<u64>,
 }
 
 impl Vehicle {
@@ -1329,6 +1355,54 @@ fn resist(
     let force = rolling_resistance * mass * GRAVITY_MPS2;
     let impulse = (force * dt).min(mass * along.abs());
     body.apply_impulse(forward * (-impulse * along.signum()), false);
+}
+
+/// The compaction of the ruts ([`crate::vehicle_dynamics::compaction_n`]) as one impulse at
+/// the centre of mass, against the way the body rolls forward as the step left it: the
+/// wheels climb out of their own ruts all the time, which holds the body back but never
+/// pushes it backwards, so together they take at most what stops its forward motion (never
+/// a body at rest, whatever it rolled the step before: it would only shiver on its ruts). Nothing from a wheel off soft ground, in the air, or over
+/// ground that was already sunk. What the wheels read is what was applied: a body at rest
+/// holds still, and its wheels read no resistance.
+fn compact(body: &mut RigidBody, stands: &[Option<SoftStand>], tick: &mut VehicleTick, dt: f64) {
+    let unapplied = |tick: &mut VehicleTick| {
+        for wheel in tick.wheels.iter_mut() {
+            wheel.compaction_n = 0.0;
+        }
+    };
+    let mass = body.mass();
+    if !(mass.is_finite() && mass > 0.0) || !(dt.is_finite() && dt > 0.0) {
+        return;
+    }
+    let forward = body.rotation() * vector([0.0, 0.0, -1.0]);
+    // What the body rolls forward by now, as the step left it: the impulse may take at most
+    // that, so a body at rest stays where it is, whatever it rolled last step.
+    let along = body.linvel().dot(forward);
+    if !(along.is_finite() && along != 0.0) {
+        unapplied(tick);
+        return;
+    }
+    let asked: f64 = tick
+        .wheels
+        .iter()
+        .zip(stands.iter())
+        .filter(|(wheel, stand)| wheel.contact && stand.is_some())
+        .map(|(wheel, _)| wheel.compaction_n)
+        .filter(|force| force.is_finite() && *force > 0.0)
+        .sum();
+    if !(asked.is_finite() && asked > 0.0) {
+        return;
+    }
+    let impulse = (asked * dt).min(mass * along.abs());
+    body.apply_impulse(forward * -impulse * along.signum(), false);
+    let share = impulse / (asked * dt);
+    if share.is_finite() && share < 1.0 {
+        for wheel in tick.wheels.iter_mut() {
+            if wheel.compaction_n.is_finite() && wheel.compaction_n > 0.0 {
+                wheel.compaction_n *= share.max(0.0);
+            }
+        }
+    }
 }
 
 /// The wheels' casts, as the step left the world: for each wheel its frame in the world,
@@ -1703,6 +1777,11 @@ impl fmt::Debug for Physics {
 const REST_SPEED_MPS: f64 = 1e-6;
 /// The turn a body at rest may have, radians per second ([`REST_SPEED_MPS`]).
 const REST_TURN_RAD_S: f64 = 1e-5;
+/// How many ticks a body on soft ground has to find its rest after one of its wheels sank
+/// further or a rut sprang back ([`Physics::step_vehicles`]): two seconds, several times the
+/// slowest roll of a car on its springs, before the step holds it still as it holds a body
+/// on firm ground ([`REST_SPEED_MPS`]).
+pub const SOFT_SETTLE_TICKS: u64 = 120;
 
 /// A vehicle at rest over a step: its chassis, where the library had it before the step,
 /// and what its wheels kept (how far each spring is compressed, how fast each spins and the
@@ -2458,11 +2537,21 @@ impl Physics {
     /// gave on average, which are held on the body over the next step, and where the copy
     /// ended: the difference from where the library lands the body under the held force is
     /// lent to it for that step. The tyres' grip of today, the rolling resistance and the
-    /// drag of the air are impulses, as before. A body on its wheels is kept awake: asleep,
-    /// it would not be stepped until something touched it; one at rest on all its wheels
-    /// ([`REST_SPEED_MPS`]) is put back where the step found it, to the bit, so that the
-    /// state holds still. Nothing in a world without a vehicle.
-    pub fn step_vehicles(&mut self, inputs: &BTreeMap<EntityId, VehicleInput>, world: &World) {
+    /// drag of the air are impulses, as before. On soft ground (step 4) each wheel finds the
+    /// rut the deformation layer `ruts` keeps under it, presses it to the depth it stands in,
+    /// and its compaction of new ground is an impulse too: at the body's centre of mass,
+    /// against the way it moved forward, never more than what stops it. A body on its wheels
+    /// is kept awake: asleep, it would not be stepped until something touched it; one at rest
+    /// on all its wheels ([`REST_SPEED_MPS`]) is put back where the step found it, to the bit,
+    /// so that the state holds still, unless a wheel is still sinking. Nothing in a world
+    /// without a vehicle. `tick` is the simulation's, for the layer.
+    pub fn step_vehicles(
+        &mut self,
+        inputs: &BTreeMap<EntityId, VehicleInput>,
+        world: &World,
+        ruts: &mut Ruts,
+        at_tick: u64,
+    ) {
         if self.vehicles.is_empty() {
             return;
         }
@@ -2559,21 +2648,38 @@ impl Physics {
                     })
                 })
                 .collect();
+            // The soft ground under each wheel and the rut it finds there (step 4): the cell
+            // under the wheel's mount, and how deep the layer has it.
+            let stands: Vec<Option<SoftStand>> = frames
+                .iter()
+                .zip(surfaces.iter())
+                .map(|(frame, surface)| {
+                    let ground = surface.as_ref().and_then(|(_, under)| under.soft)?;
+                    let cell = Deformation::cell_of(frame.mount[0], frame.mount[2])?;
+                    Some(SoftStand {
+                        ground,
+                        cell,
+                        depth_m: ruts.depth_at(cell, at_tick),
+                    })
+                })
+                .collect();
             let Some(vehicle) = self.vehicles.get_mut(&id) else {
                 continue;
             };
             let count = vehicle.model.wheels.len();
             // The grip is relative to a body a wheel stands on, when it moves, and it is
             // what the surface under the wheel leaves of it.
-            for (i, ((asked, on), surface)) in vehicle
+            for (i, (((asked, on), surface), stand)) in vehicle
                 .asked
                 .iter_mut()
                 .zip(grounds.iter())
                 .zip(surfaces.iter())
+                .zip(stands.iter())
                 .enumerate()
             {
                 asked.on = *on;
                 asked.grip_friction = surface.as_ref().map_or(1.0, |(_, under)| under.friction);
+                asked.soft = *stand;
                 if let Some(read) = vehicle.surfaces.get_mut(i) {
                     *read = surface
                         .as_ref()
@@ -2588,7 +2694,7 @@ impl Physics {
                 diff_lock: input.diff_lock,
                 pressed: input.pressed,
             };
-            let tick = match vehicle.model.step_driven(
+            let mut tick = match vehicle.model.step_driven(
                 &mut vehicle.state,
                 &stood,
                 &ground,
@@ -2662,8 +2768,22 @@ impl Physics {
                     .filter(|moved: &Vector| moved.is_finite())
                     .unwrap_or(Vector::ZERO);
                 resist(body, &vehicle.spec, rolling, on_ground, moved, dt);
+                compact(body, &stands, &mut tick, dt);
                 if on_ground {
                     body.wake_up(true);
+                }
+            }
+            // The layer: each wheel presses the cell under it to the depth it stands in. A
+            // press that sinks no further than the cell has changes nothing.
+            for (stand, wheel) in stands.iter().zip(tick.wheels.iter()) {
+                if let (Some(stand), true) = (stand, wheel.contact) {
+                    ruts.press(
+                        stand.cell,
+                        wheel.rut_depth_m,
+                        wheel.ground_pressure_pa,
+                        stand.ground.recovery_mps,
+                        at_tick,
+                    );
                 }
             }
             vehicle.previous = Some(stood.position);
@@ -2674,8 +2794,23 @@ impl Physics {
             // At rest ([`Physics::step`]): the body goes back to where it was, to the bit, and
             // its wheels keep what they had, so the state holds still.
             // Only when what this step gave it (the tyres' grip, the engine, the brakes) leaves
-            // it at rest too.
+            // it at rest too. Soft ground: a wheel that sank further this step leaves the
+            // body to find its rest in the rut for a while ([`SOFT_SETTLE_TICKS`]) before it
+            // is held still.
+            let sinkage_moved = vehicle
+                .ticks
+                .iter()
+                .zip(&vehicle.sinkage_before)
+                .any(|(wheel, before)| wheel.soil_friction.is_some() && wheel.sinkage_m != *before);
+            if sinkage_moved {
+                vehicle.soft_changed_at = Some(at_tick);
+            }
+            vehicle.sinkage_before = vehicle.ticks.iter().map(|wheel| wheel.sinkage_m).collect();
+            let settling = vehicle
+                .soft_changed_at
+                .is_some_and(|at| at_tick.saturating_sub(at) <= SOFT_SETTLE_TICKS);
             if let Some(held) = self.held.iter().find(|held| held.chassis == chassis)
+                && !settling
                 && self.world.bodies.get(chassis).is_some_and(at_rest)
                 && let Some(body) = self.world.bodies.get_mut(chassis)
             {
@@ -3395,6 +3530,30 @@ impl Physics {
                     hasher.write_f64(wheel.slip_longitudinal);
                     hasher.write_f64(wheel.slip_lateral);
                 }
+                // What its wheels keep of soft ground, under a mark of its own, only while any
+                // does: a world on firm ground hashes as before step 4.
+                if vehicle
+                    .state
+                    .wheels
+                    .iter()
+                    .any(|wheel| wheel.soft.is_kept())
+                {
+                    hasher.write_u64(HASH_MARK_SOFT_GROUND);
+                    for wheel in &vehicle.state.wheels {
+                        hasher.write_f64(wheel.soft.sinkage_m);
+                        match wheel.soft.rut {
+                            Some(([x, z], entry)) => {
+                                hasher.write_bool(true);
+                                hasher.write_i64(x);
+                                hasher.write_i64(z);
+                                hasher.write_f64(entry);
+                            }
+                            None => hasher.write_bool(false),
+                        }
+                        hasher.write_f64(wheel.soft.fresh_m);
+                        hasher.write_f64(wheel.soft.load_n);
+                    }
+                }
                 // What its drivetrain keeps, under a mark of its own, only while it has one:
                 // two runs that agree on the wheels must agree on the engine, the gear and
                 // the locks too, or they part at the next shift. A world without a drivetrain
@@ -3709,6 +3868,8 @@ impl Physics {
                 spin_step: vec![0.0; count],
                 landing: Landing::NONE,
                 previous: None,
+                sinkage_before: Vec::new(),
+                soft_changed_at: None,
                 problem: None,
                 drivetrain: None,
             },
@@ -3868,6 +4029,12 @@ impl Physics {
                     skid: tick.skid,
                     drive_torque_nm: tick.drive_torque_nm,
                     brake_torque_nm: tick.brake_torque_nm,
+                    sinkage_m: tick.sinkage_m,
+                    rut_depth_m: tick.rut_depth_m,
+                    compaction_n: tick.compaction_n,
+                    ground_pressure_pa: tick.ground_pressure_pa,
+                    soil_friction: tick.soil_friction,
+                    aligning_torque_nm: tick.aligning_torque_nm,
                 }
             })
             .collect();
@@ -3942,10 +4109,16 @@ impl Physics {
                     wheel.skid,
                     wheel.drive_torque_nm,
                     wheel.brake_torque_nm,
+                    wheel.sinkage_m,
+                    wheel.rut_depth_m,
+                    wheel.compaction_n,
+                    wheel.ground_pressure_pa,
+                    wheel.aligning_torque_nm,
                 ]
                 .into_iter()
                 .chain(wheel.point)
                 .chain(wheel.normal)
+                .chain(wheel.soil_friction)
                 .all(|v| v.is_finite())
             });
         if finite {

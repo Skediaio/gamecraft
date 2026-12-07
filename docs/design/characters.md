@@ -10,8 +10,8 @@ stance clips and its locomotion clips from what the simulation has of its body, 
 and in `view.render`, and gear skinned on the skeleton takes its wearer's palette (*Drawing*).
 Gear slots and layers, the first-person body, levels of detail of skinned meshes and
 retargeted mocap with its `anim.import`, `anim.list`, `anim.get` and `anim.check`
-(`mocap.md`, 2026-12-06) are built; the commands that play a clip by name are not yet
-(*What is not here yet*). The split between the engine and
+(`mocap.md`, 2026-12-06) are built, and so is playing a clip by name (`anim.play`,
+`anim.stop` and `anim.playing`, 2026-12-07; `animation.md`, *Playing a clip by name*). The split between the engine and
 the renderer is a proposal the owner has not decided (`decisions.md`, *A game's own assets*
 names the content question; *Skinned meshes are drawn by skinned items, posed per instance*
 says how they are drawn).
@@ -382,12 +382,12 @@ Built 2026-12-03 (`gamecraft-render/src/skinned_lod.rs`, `tests/skinned_lod.rs`)
   (*Gear on the wearer*); nothing links them yet. A gear file's rig is checked at import and by
   `model.check` (*A rig checked at import* in `skeleton.md`).
 - A rigid far level or impostor of a skinned body (its levels of detail are built: *Levels
-  of detail of skinned meshes*), and the commands that play a clip by name (`anim.clips`,
-  `anim.state`, `anim.play`, `anim.stop`, `anim.pose`; the mocap commands that import, list,
-  get and check a clip are built, `mocap.md`, 2026-12-06). Each is a stage of M6
-  (`roadmap.md`). The foot IK is built (*Feet on uneven ground* in `animation.md`,
-  2026-12-04), as is the first-person body (`held-weapon.md`, *The body in the first person*,
-  2026-12-04).
+  of detail of skinned meshes*). It is a stage of M6 (`roadmap.md`). Built since this list was
+  begun: the foot IK (*Feet on uneven ground* in `animation.md`, 2026-12-04), the first-person
+  body (`held-weapon.md`, *The body in the first person*, 2026-12-04), the mocap commands that
+  import, list, get and check a clip (`mocap.md`, 2026-12-06) and playing a clip by name
+  (`anim.play`, `anim.stop`, `anim.playing`; `animation.md`, *Playing a clip by name*,
+  2026-12-07).
 - **Prone locomotion** of the body (`prone_idle`, `crawl`) is authored since 2026-12-04
   (*Animation*, `decisions.md` of that date). Directional variants (`walk_left`, ...), turns
   in place, jumps and landings are not authored, and the procedural gait is a placeholder

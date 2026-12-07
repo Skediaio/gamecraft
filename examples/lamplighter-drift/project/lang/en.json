@@ -1,0 +1,27 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "ld.again": "Drift again",
+    "ld.hud_lamps": "Lamps {value} / {lamps}",
+    "ld.hud_oil": "Oil for {value} more crashes",
+    "ld.hud_night": "Night in {value}",
+    "ld.keys": "Up / W and Down / S: pitch.  Esc: pause.",
+    "ld.lost": "The lamp goes out",
+    "ld.lost_night": "The night fell",
+    "ld.lost_why": "Three crashes: the oil is gone.",
+    "ld.lost_why_night": "The town went dark before every lamp was lit.",
+    "ld.lost_score": "{lit} of {lamps} lamps lit",
+    "ld.msg_crash": "A crash! Oil left for {value} more",
+    "ld.msg_go": "Light them all before night falls",
+    "ld.msg_lamp": "A lamp lit",
+    "ld.rules1": "Drift over the town on the evening wind and light its {lamps} rooftop lamps: the high ones on the towers, the low ones on the ridges.",
+    "ld.rules2": "Up: pull up (slower).  Down: dive (faster).",
+    "ld.rules3": "Smoke marks an updraft: fly over a chimney to climb.",
+    "ld.rules4": "The wind turns; the smoke shows which way it blows.",
+    "ld.rules5": "A crash spills oil. Three crashes and the lamp goes out.",
+    "ld.title": "Lamplighter Drift",
+    "ld.won": "The town is lit",
+    "ld.won_score": "Score {score}"
+  }
+}

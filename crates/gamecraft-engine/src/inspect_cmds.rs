@@ -42,9 +42,13 @@ fn inspect_spec() -> CommandSpec {
          deflect_mrad_per_m, density_kg_m3, wear?: {radius_m, loss_m_per_j, fails_after_j?}}} (the \
          world's table, when it has one, every field, the wear only for a material that \
          declares it; \
-         design/ballistics.md), surfaces?: {name: {friction, rolling_resistance?}} (the world's \
-         own, when it defines any: what a tyre finds on a surface of that material; the \
-         engine's named ones, asphalt to ice, are not listed; design/vehicle-dynamics.md), \
+         design/ballistics.md), surfaces?: {name: {friction, rolling_resistance?, soft?: {n, \
+         k_c_pa, k_phi_pa, cohesion_pa, friction_angle_deg, slip_sinkage_m, recovery_mps}}} \
+         (the world's own, when it defines any: what a tyre finds on a surface of that material, \
+         and the ground a wheel sinks into where it is soft; the engine's named ones, asphalt \
+         to snow, are not listed; design/vehicle-dynamics.md), deformation?: {cells, \
+         deepest_m} (the ruts a kept run left in the document; design/vehicle-dynamics.md, \
+         *Step 4*), \
          environment, sun: \
          {azimuth_deg, elevation_deg, direction, above_horizon}, moon: {azimuth_deg, \
          elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg}, \
@@ -173,10 +177,27 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 {
                     fields.insert("rolling_resistance".into(), json!(rolling));
                 }
+                if let Some(soft) = surface.soft
+                    && let Value::Object(fields) = &mut json
+                {
+                    fields.insert("soft".into(), json!(soft));
+                }
                 (name.clone(), json)
             })
             .collect();
         out.insert("surfaces".into(), Value::Object(surfaces));
+    }
+    // The ruts the document keeps (a run a session kept): how many cells, and the deepest.
+    if let Some(deformation) = &world.deformation {
+        let deepest_m = deformation
+            .cells
+            .iter()
+            .map(|cell| cell.depth_m)
+            .fold(0.0, f64::max);
+        out.insert(
+            "deformation".into(),
+            json!({"cells": deformation.cells.len(), "deepest_m": deepest_m}),
+        );
     }
     // The world's sheets, as the file holds them (`design/sprites.md`).
     if !world.sheets.is_empty() {

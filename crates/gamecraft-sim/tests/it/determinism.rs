@@ -148,7 +148,7 @@ fn many_ticks_in_one_call_equal_one_tick_per_call() {
 
 /// The hash of the fixed scenario after 600 scripted ticks. It must be the same on every
 /// platform, natively and in wasm: a change here means the simulation's results changed.
-const GOLDEN_HASH: u64 = 0x8244_A854_0D07_9D88;
+const GOLDEN_HASH: u64 = 0xD685_81D4_FFCE_4CEC;
 
 #[test]
 fn golden_hash_of_a_fixed_scenario() {

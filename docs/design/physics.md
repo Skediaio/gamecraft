@@ -726,6 +726,24 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   `surfaces` under them name), and `drag x speed^2` against the motion, as one impulse each tick at the centre
   of mass, never more than what stops that motion. The steady speed is `sqrt((F - c m g) / drag)`:
   9.78 m/s for 4000 N, 0.015, 1200 kg and 40.
+- **Soft ground: sinkage, ruts and the rut's resistance (2026-12-06, step 4 of
+  `vehicle-dynamics.md`).** Where the surface under a wheel is soft (the world's `surfaces` with
+  a `soft` block), each tick the casts hand the wheel model the cell of the deformation layer
+  the wheel's mount is over and how deep the layer has it. The model sinks the wheel by Bekker's
+  relation under what its strut gives (a round or a flattened tyre, at most its radius), lowers
+  the plane it stands on by it, caps its grip by the soil's shear strength and shears the soil
+  where it gives way before the rubber does, and answers with the rut under each wheel, the
+  pressure and the depth the layer is to be pressed to. The work of a rut is a force on a wheel
+  that rolls over fresh ground: the adapter gives it as one impulse at the centre of mass
+  (`compact`), against the way the body rolls as the step left it and never more than what stops
+  it, and scales what the wheels read to what was applied. The layer (`gamecraft_sim::Ruts`:
+  cells of 0.25 m, at most 65 536, the cell stood in longest ago making room, each springing back
+  at its ground's rate and kept by a wheel that stands in it) is the simulation's, hashed under
+  a mark of its own while it has cells; `Sim::into_world` writes it into the document's
+  `deformation` and a run starts from what the document has. A body on soft ground is not held
+  at rest for `SOFT_SETTLE_TICKS` (120) after one of its wheels sank further, so that it finds
+  its rest in the rut first. On firm ground none of this runs: no cast, no hash and no bit
+  moved.
 - **Awake, and still at rest.** A body on its springs is held up by a force every tick; asleep,
   it would not be stepped until something touched it, so a vehicle is kept awake while a wheel
   touches anything or its input asks something. What the wheels give never cancels gravity to
@@ -750,7 +768,10 @@ them: off they are nothing, on they are refused, by name, where there is nothing
 - **The hash.** A vehicle is text of the document and moves through its body's pose; its input is
   hashed under a mark of its own, only while a vehicle has one, and what its wheels keep (the
   substeps, each spring's compression and rate, the rim strikes, each wheel's spin and stored
-  slip since step 2) under the body's, so a world without vehicles hashes as before: every
+  slip since step 2, and since step 4 a wheel's sinkage, its rut cell, the fresh ground left in
+  it and its load, under a mark of their own and only while a wheel sank, the deformation layer
+  under its own while it has cells) under the body's, so a world without vehicles or on firm
+  ground hashes as before: every
   pinned hash stayed when the vehicles came; when step 1 came the two vehicle scenes moved, and
   when step 2 came the four with a car (`vehicles-straight-turn-stop`, `vehicle-seats`,
   `vehicle-suspension-drop`, `vehicle-slope`), re-pinned in the same change (`decisions.md`).

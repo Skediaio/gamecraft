@@ -656,7 +656,7 @@ impl Pose {
 }
 
 /// Two transforms blended: see [`Pose::blend`].
-fn blend_trs(a: &Trs, b: &Trs, t: f32) -> Trs {
+pub(crate) fn blend_trs(a: &Trs, b: &Trs, t: f32) -> Trs {
     match (a.is_finite(), b.is_finite()) {
         (false, true) => *b,
         (true, false) => *a,

@@ -1013,8 +1013,8 @@ fn the_case_is_the_rounds() {
 /// for it. What the run hashed on `integration/s50` (`ff08a56`): the first before that work
 /// touched anything, the other two after `Loose` learnt where a part came out of (a field
 /// the hash never reads), with the first the same.
-const HASH_AFTER_THE_FIRST_CASE: u64 = 10_314_733_969_022_081_245;
-const HASH_WHEN_THE_MAGAZINE_DROPPED: u64 = 13_332_976_431_206_356_351;
+const HASH_AFTER_THE_FIRST_CASE: u64 = 9_662_523_392_240_157_606;
+const HASH_WHEN_THE_MAGAZINE_DROPPED: u64 = 13_922_224_407_169_623_020;
 const HASH_AT_REST: u64 = 3_358_828_712_167_665_031;
 
 #[test]

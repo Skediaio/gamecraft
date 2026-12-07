@@ -1,0 +1,59 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {
+      "name": "pitch",
+      "kind": "axis",
+      "label": "Pitch the glider",
+      "group": "movement",
+      "bindings": [
+        {
+          "input": "ArrowUp",
+          "scale": 1
+        },
+        {
+          "input": "KeyW",
+          "scale": 1
+        },
+        {
+          "input": "ArrowDown",
+          "scale": -1
+        },
+        {
+          "input": "KeyS",
+          "scale": -1
+        },
+        {
+          "input": "PadLeftStickY",
+          "scale": 1
+        }
+      ]
+    }
+  ],
+  "bindings": {
+    "aim": [],
+    "fire": [],
+    "flashlight": [],
+    "focus": [],
+    "interact": [],
+    "jump": [],
+    "map": [],
+    "map_erase": [],
+    "map_tool": [],
+    "move_forward": [],
+    "move_right": [],
+    "pace_adjust": [],
+    "raise_held": [],
+    "toggle_view": [],
+    "vault": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "weapon_switch": []
+  }
+}

@@ -22,9 +22,11 @@ const SLOWEST: f64 = 0.25;
 const WALK_MPS: f64 = 1.6;
 const RUN_MPS: f64 = 5.0;
 /// The state hash of `a_play_without_a_pace_hashes_as_before` after its two seconds, pinned on
-/// 2026-11-30 on the tree of `integration/s42-p5`: it moves only when the walk, the run or
-/// the stance changes on purpose.
-const PINNED_HASH: &str = "801cdec5dbd59019";
+/// 2026-11-30 on the tree of `integration/s42-p5` and again on 2026-12-06: Scout runs, and
+/// the share of a run's extra sway is state since the sway of the sight line
+/// (`docs/design/ballistics.md`). It moves only when the walk, the run or the stance changes
+/// on purpose.
+const PINNED_HASH: &str = "bcdc5b7fa1b5dcbe";
 
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
     s.run(command, &params)

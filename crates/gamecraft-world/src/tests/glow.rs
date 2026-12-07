@@ -160,6 +160,7 @@ fn a_glow_is_written_with_its_defaults_left_out_and_reads_back() {
         strength: 0.5,
         two_sided: true,
         interior: None,
+        visible: true,
     };
     let json = serde_json::to_string(&Component::Glow(all.clone())).unwrap();
     assert_eq!(

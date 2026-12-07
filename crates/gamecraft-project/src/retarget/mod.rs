@@ -25,6 +25,7 @@
 //! options) rebuilds it ([`Recipe`], [`build`]). Deterministic, pure, no files: the host
 //! reads them and hands their bytes over. `docs/design/mocap.md` has the whole of it.
 
+pub mod leg;
 pub mod map;
 mod source;
 #[cfg(test)]
@@ -59,6 +60,10 @@ pub const SLIDE_TOLERANCE_MPS: f64 = 0.25;
 /// A foot is a contact only while it is low and still for at least this long: the slowed
 /// first and last frames of a swing are not one.
 pub const MIN_CONTACT_S: f64 = 0.1;
+/// How far a planted foot may wander from where it landed while its contact lasts, metres:
+/// the leg is solved to keep it there, and the report says how far it did ([`Pinning::drift_m`]).
+/// Further than this the leg could not reach (a capture given a speed it did not walk at).
+pub const PIN_TOLERANCE_M: f64 = 0.005;
 /// A root that travels at least this far, and ends at least half its path from where it
 /// started, faces the way it goes.
 const TRAVEL_M: f64 = 0.3;
@@ -996,6 +1001,9 @@ pub struct Report {
     pub loop_from: String,
     pub seam_m: f64,
     pub seam_deg: f64,
+    /// The feet the leg was solved to keep where they landed while they were planted
+    /// ([`leg::pin`]), and how far each stayed from its place.
+    pub pinned: Vec<leg::Pinning>,
     pub contacts: Vec<Contact>,
     pub notes: Vec<String>,
 }
@@ -1337,6 +1345,38 @@ pub fn retarget(
         tracks,
     };
 
+    // A planted foot is pinned by the leg where it landed: a direction copied joint for
+    // joint lands it elsewhere every frame on a skeleton of other proportions (the
+    // synthetic walk slides 7 cm/s). The capture itself says when a foot is planted
+    // (`source_runs`: its foot low and still in its own world), whatever the copying made of
+    // it, and while it is, the leg is solved to keep the ankle still in the world the body
+    // walks through at the clip's speed.
+    let runs = source_runs(
+        source,
+        &from_target,
+        &Capture {
+            feet: target.feet(),
+            forward: qrot(ry_inv, [0.0, 0.0, -1.0]),
+            traveling,
+            scale,
+            speed,
+            height_m: options.contact_height_m,
+            still_mps: options.contact_speed_mps,
+        },
+    );
+    // The way the body walks in the clip: the capture's travel, turned; -Z for a capture in
+    // place, which faces the way it is made to.
+    let travel_dir = if traveling && net_len > 1e-9 {
+        vunit(qrot(ry, [net[0], 0.0, net[1]])).unwrap_or([0.0, 0.0, -1.0])
+    } else {
+        [0.0, 0.0, -1.0]
+    };
+    let (pinned, mut pin_notes) = if runs.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        leg::pin(&mut clip, target, &runs, speed, travel_dir)?
+    };
+
     // On the ground: the lowest foot of the clip on the skeleton is put at the level the feet
     // have at rest.
     let feet = target.feet();
@@ -1393,13 +1433,22 @@ pub fn retarget(
             .copied()
             .unwrap_or([0.0; 3]),
     ));
-    let seam_deg = rotation_keys
+    let seam_deg = clip
+        .tracks
         .iter()
-        .filter(|keys| keys.len() > 1)
-        .map(|keys| {
+        .filter(|track| track.rotation.len() > 1)
+        .map(|track| {
             let (a, b) = (
-                keys.first().copied().unwrap_or([0.0, 0.0, 0.0, 1.0]),
-                keys.last().copied().unwrap_or([0.0, 0.0, 0.0, 1.0]),
+                track
+                    .rotation
+                    .first()
+                    .copied()
+                    .unwrap_or([0.0, 0.0, 0.0, 1.0]),
+                track
+                    .rotation
+                    .last()
+                    .copied()
+                    .unwrap_or([0.0, 0.0, 0.0, 1.0]),
             );
             qangle_deg(
                 [a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64],
@@ -1411,6 +1460,20 @@ pub fn retarget(
     // The contacts, on the skeleton: a foot low on the ground and still in the world while
     // the body moves at the clip's speed. A foot low for a while without a contact is said.
     let mut notes = source.notes.clone();
+    notes.append(&mut pin_notes);
+    for pin in &pinned {
+        if pin.drift_m > PIN_TOLERANCE_M {
+            notes.push(format!(
+                "`{}` was planted from {:.2} to {:.2} s and came {:.0} mm from where it landed \
+                 at its worst: the leg could not reach (a leg stretched straight, or a speed \
+                 the capture did not walk at)",
+                pin.foot,
+                pin.from_s,
+                pin.to_s,
+                pin.drift_m * 1000.0
+            ));
+        }
+    }
     let mut contacts = Vec::new();
     for (foot, from, to, slide) in low_runs(
         target,
@@ -1542,6 +1605,7 @@ pub fn retarget(
         loop_from: loop_from.to_string(),
         seam_m,
         seam_deg,
+        pinned,
         contacts,
         notes,
     };
@@ -1632,6 +1696,131 @@ fn low_runs(
                         slides.iter().sum::<f64>() / slides.len() as f64
                     };
                     runs.push((name.clone(), s, f, slide));
+                }
+                _ => {}
+            }
+        }
+    }
+    runs
+}
+
+/// How the capture is read when its contacts are found ([`source_runs`]).
+struct Capture {
+    /// The feet of the skeleton, with the joint of the file each was.
+    feet: Vec<(String, usize)>,
+    /// The way the body walks in the capture's own frame (its facing after the turn is -Z).
+    forward: Vec3,
+    /// Whether the root travels: the capture's world is the one it walks through.
+    traveling: bool,
+    /// The capture's scale onto the skeleton.
+    scale: f64,
+    /// The clip's speed: what a capture in place walks at.
+    speed: f64,
+    /// A foot lower than this over the capture's floor, scaled, is low.
+    height_m: f64,
+    /// A foot slower than this in the world is still.
+    still_mps: f64,
+}
+
+/// The contacts of the capture itself, by its own feet: for each foot of the skeleton
+/// (`capture.feet`) a joint of the file is (`from_target`); that joint and the joints under
+/// it are low over the capture's floor (within `height_m`, the capture scaled onto the
+/// skeleton), and still in the capture's world when its root travels, or in the world it
+/// walks through at its speed when it is in place (along `forward`), for [`MIN_CONTACT_S`] or
+/// more. Each run is the foot's name on the skeleton, its first frame and the frame after its
+/// last one.
+fn source_runs(source: &Source, from_target: &[Option<usize>], capture: &Capture) -> Vec<leg::Run> {
+    let Capture {
+        feet,
+        forward,
+        traveling,
+        scale,
+        speed,
+        height_m,
+        still_mps,
+    } = capture;
+    let (traveling, scale, speed, height_m, still_mps) =
+        (*traveling, *scale, *speed, *height_m, *still_mps);
+    let frames = source.poses.len();
+    let time = |f: usize| source.times.get(f).copied().unwrap_or(0.0);
+    // The lowest a joint of the file stands, itself and what is under it, at a frame.
+    let lowest = |joint: usize, f: usize| -> Option<f64> {
+        let pose = source.poses.get(f)?;
+        (0..source.joints.len())
+            .filter(|i| {
+                let mut at = Some(*i);
+                for _ in 0..source.joints.len().saturating_add(1) {
+                    match at {
+                        Some(a) if a == joint => return true,
+                        Some(a) => at = source.joints.get(a).and_then(|j| j.parent),
+                        None => return false,
+                    }
+                }
+                false
+            })
+            .filter_map(|i| pose.position.get(i).map(|p| p[1]))
+            .reduce(f64::min)
+    };
+    let floor = (0..frames)
+        .filter_map(|f| {
+            feet.iter()
+                .filter_map(|(_, i)| from_target.get(*i).copied().flatten())
+                .filter_map(|j| lowest(j, f))
+                .reduce(f64::min)
+        })
+        .fold(f64::INFINITY, f64::min);
+    let mut runs = Vec::new();
+    for (name, foot) in feet {
+        let Some(joint) = from_target.get(*foot).copied().flatten() else {
+            continue;
+        };
+        let at: Vec<Option<Vec3>> = (0..frames)
+            .map(|f| {
+                source
+                    .poses
+                    .get(f)
+                    .and_then(|p| p.position.get(joint).copied())
+            })
+            .collect();
+        let low: Vec<bool> = (0..frames)
+            .map(|f| lowest(joint, f).is_some_and(|h| (h - floor) * scale <= height_m))
+            .collect();
+        // The foot's velocity in the capture's world at a frame: central inside the
+        // capture, one-sided at its ends; a capture in place walks at `speed`.
+        let still = |f: usize| -> bool {
+            let (a, b) = match (f.checked_sub(1), (f + 1 < frames).then_some(f + 1)) {
+                (Some(a), Some(b)) => (a, b),
+                (None, Some(b)) => (f, b),
+                (Some(a), None) => (a, f),
+                (None, None) => return false,
+            };
+            let dt = (time(b) - time(a)).max(1e-6);
+            let (Some(pa), Some(pb)) = (at.get(a).copied().flatten(), at.get(b).copied().flatten())
+            else {
+                return false;
+            };
+            let v = if traveling {
+                vscale(vsub(pb, pa), scale / dt)
+            } else {
+                vadd(vscale(vsub(pb, pa), scale / dt), vscale(*forward, speed))
+            };
+            vlen(v) <= still_mps
+        };
+        let mut start: Option<usize> = None;
+        for f in 0..=frames {
+            let on = f < frames && low.get(f) == Some(&true) && still(f);
+            match (on, start) {
+                (true, None) => start = Some(f),
+                (false, Some(s)) => {
+                    start = None;
+                    if time(f.saturating_sub(1)) - time(s) < MIN_CONTACT_S {
+                        continue;
+                    }
+                    runs.push(leg::Run {
+                        foot: name.clone(),
+                        from: s,
+                        to: f,
+                    });
                 }
                 _ => {}
             }
@@ -2192,6 +2381,7 @@ pub fn build(
             loop_from: "the clip file".to_string(),
             seam_m: 0.0,
             seam_deg: 0.0,
+            pinned: Vec::new(),
             contacts: Vec::new(),
             notes: vec![format!("{file} is a clip file: it is played as it is")],
         };

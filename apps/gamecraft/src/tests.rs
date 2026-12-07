@@ -967,7 +967,9 @@ fn aimed_the_eye_follows_a_share_of_the_sway_and_the_weapon_hangs_by_the_rest() 
     .unwrap();
     game.frame(DT);
     // The view turns steadily (the mouse right every frame). The camera's yaw is measured off
-    // the view's own: the eye's part of the sway, the weapon hanging by the rest.
+    // the view's own and the simulation's sight line (which the camera always turns with, hip
+    // or aimed: it is where the rounds go): what is left is the eye's part of the weapon's
+    // sway, the weapon hanging by the rest.
     let measure = |game: &mut Game| {
         for _ in 0..30 {
             game.look(10.0, 0.0);
@@ -977,7 +979,11 @@ fn aimed_the_eye_follows_a_share_of_the_sway_and_the_weapon_hangs_by_the_rest() 
         let ahead = DVec3::from_array(camera.target) - DVec3::from_array(camera.position);
         let eye = yaw_of(ahead.x, ahead.z).unwrap();
         let view = game.controls().view_yaw_deg();
+        let sim = game.session().live().expect("a simulation");
+        let player = game.player().expect("a player");
+        let [_, sight_yaw] = sim.sway_at(player, game.time_s());
         let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
+        let eye = eye - (sight_yaw * 1e-3).to_degrees();
         (
             wrap(eye - view),
             game.held().expect("a held weapon").lag_deg[1],
@@ -986,7 +992,7 @@ fn aimed_the_eye_follows_a_share_of_the_sway_and_the_weapon_hangs_by_the_rest() 
     let (hip_eye, hip_weapon) = measure(&mut game);
     assert!(
         hip_eye.abs() < 1e-9 && hip_weapon.abs() > 0.5,
-        "at the hip the eye follows nothing: {hip_eye} and {hip_weapon}"
+        "at the hip the eye follows nothing of the weapon's sway: {hip_eye} and {hip_weapon}"
     );
     game.aim(true);
     game.aim(false);
@@ -1002,6 +1008,63 @@ fn aimed_the_eye_follows_a_share_of_the_sway_and_the_weapon_hangs_by_the_rest() 
         close(weapon, (1.0 - AIM_EYE_FOLLOW) * sway, 0.02 * sway.abs()),
         "the weapon hangs by the rest: {weapon}"
     );
+}
+
+#[test]
+fn a_rule_of_the_controls_holds_the_breath_with_the_run_key_while_aiming() {
+    // `rules` of a controls file (`docs/design/controls.md`): while the character aims, its
+    // run key holds the breath instead of running. Read on both sides: the record the
+    // window's bindings give, and what the simulation holds once it is sent.
+    let mut map = ActionMap::defaults();
+    map.set_user(
+        Layer::parse(
+            r#"{"gamecraft_controls": 1, "bindings": {}, "rules": [
+                {"while": "aiming", "action": "run", "means": "hold_breath"}]}"#,
+        )
+        .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    let mut session = gamecraft_engine::Session::new(armed_world());
+    session.run("sim.start", &Value::Null).unwrap();
+    let player = session
+        .current_world()
+        .entities()
+        .find(|entity| entity.character().is_some())
+        .expect("a character")
+        .id;
+    let breath =
+        |record: &crate::input::InputRecord| record.extra.get("hold_breath") == Some(&json!(true));
+    // At the hip the run key runs and holds no breath.
+    c.input(Input::ShiftLeft, true);
+    let r = c.record();
+    assert!(
+        r.run && !r.aiming && !breath(&r),
+        "at the hip: run {}, aiming {}, breath {}",
+        r.run,
+        r.aiming,
+        breath(&r)
+    );
+    r.send(&mut session, player).unwrap();
+    let input = session.live().unwrap().input(player).unwrap();
+    assert!(input.run && !input.hold_breath && !input.aiming);
+    // A click of the aim button toggles the aim on: the same key now holds the breath.
+    c.set_aim(true);
+    c.set_aim(false);
+    let r = c.record();
+    assert!(
+        !r.run && r.aiming && breath(&r),
+        "aiming: run {}, aiming {}, breath {}",
+        r.run,
+        r.aiming,
+        breath(&r)
+    );
+    r.send(&mut session, player).unwrap();
+    let input = session.live().unwrap().input(player).unwrap();
+    assert!(!input.run && input.hold_breath && input.aiming);
+    // Let go: the breath is let go; the aim stays on.
+    c.input(Input::ShiftLeft, false);
+    let r = c.record();
+    assert!(!r.run && r.aiming && !breath(&r));
 }
 
 #[test]
@@ -1167,6 +1230,49 @@ fn stored_pace(game: &mut Game) -> Option<Value> {
         .iter()
         .find(|i| i["entity"] == json!(player))
         .map(|i| i["pace"].clone())
+}
+
+#[test]
+fn a_tap_fires_once_on_a_release_before_the_hold_s_time_and_never_at_or_after_it() {
+    // R tapped reloads and R held holds the breath: two bindings of one key, a press one or
+    // the other by its time (`docs/design/controls.md`).
+    let mut map = ActionMap::defaults();
+    map.set_user(
+        Layer::parse(
+            r#"{"gamecraft_controls": 1, "hold_ms": 200, "bindings": {
+                "reload": [{"input": "KeyR", "trigger": "tap"}],
+                "hold_breath": [{"input": "KeyR", "trigger": "hold"}]}}"#,
+        )
+        .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    let on = |c: &Controls, action: &str| c.record().extra.get(action) == Some(&json!(true));
+    // One press held for `held_ms`, then let go: what is on just before and just after.
+    let press = |c: &mut Controls, held_ms: f64| {
+        c.input(Input::KeyR, true);
+        c.advance_ms(held_ms);
+        let during = (on(c, "reload"), on(c, "hold_breath"));
+        c.input(Input::KeyR, false);
+        let after = (on(c, "reload"), on(c, "hold_breath"));
+        (during, after)
+    };
+    // Let go within the time: nothing while it is down, then the tap, once.
+    let (during, after) = press(&mut c, 100.0);
+    assert_eq!(during, (false, false), "a tap fires on the release");
+    assert_eq!(after, (true, false), "the tap");
+    c.ticked();
+    assert_eq!(
+        (on(&c, "reload"), on(&c, "hold_breath")),
+        (false, false),
+        "one tick"
+    );
+    // One millisecond before the hold's time is still a tap.
+    assert_eq!(press(&mut c, 199.0), ((false, false), (true, false)));
+    c.ticked();
+    // Exactly the hold's time is the hold's: it was on, and the release fires no tap.
+    assert_eq!(press(&mut c, 200.0), ((false, true), (false, false)));
+    // So is a tick past it.
+    assert_eq!(press(&mut c, 216.0), ((false, true), (false, false)));
 }
 
 #[test]
@@ -3073,7 +3179,8 @@ fn cell_project(tag: &str, character: bool) -> std::path::PathBuf {
     let mut street = String::from("{\"gamecraft_layer\": 1, \"entities\": [\n");
     if character {
         street.push_str(
-            r#"    {"id":"resident","name":"Resident","position":[10.0,0.0,20.0],"rotation_y_deg":90.0,"scale":1.0,"components":[{"type":"character"}]},
+            // A sight line in a rest: the cameras these projects open are the rig's own.
+            r#"    {"id":"resident","name":"Resident","position":[10.0,0.0,20.0],"rotation_y_deg":90.0,"scale":1.0,"components":[{"type":"character","sway":{"stand_mrad":0.0,"crouch_mrad":0.0,"prone_mrad":0.0}}]},
 "#,
         );
     }

@@ -117,7 +117,7 @@ fn add_body_facing(
     plates: Option<Plates>,
 ) -> EntityId {
     let mut components = vec![
-        Component::Character(Character::default()),
+        Component::Character(crate::common::at_rest(Character::default())),
         Component::Health(Health::default()),
     ];
     components.extend(zones.map(Component::HitZones));
@@ -862,7 +862,7 @@ fn shooter() -> (Sim, EntityId, EntityId, EntityId) {
         .add_entity(EntityDraft {
             name: "Shooter".into(),
             components: vec![
-                Component::Character(Character::default()),
+                Component::Character(crate::common::at_rest(Character::default())),
                 Component::Health(Health::default()),
                 Component::HitZones(HitZones::default()),
                 Component::Launcher(Launcher {

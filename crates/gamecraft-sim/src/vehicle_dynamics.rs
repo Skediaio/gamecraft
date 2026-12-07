@@ -19,6 +19,14 @@
 //! and held by the brake, and the tyre's force is taken at the end of the substep in it, so
 //! the spin is stable at any speed.
 //!
+//! On soft ground (step 4) a wheel sinks until the ground carries its load, after Bekker's
+//! pressure-sinkage relation in closed form: the plane it stands on is that much lower, the
+//! soil's shear strength caps what its tyre finds ([`soil_share`]), and the depth it compacts
+//! beyond the rut it came into is a resistance the adapter applies ([`compaction_n`]). What a
+//! wheel sinks is state, [`SoftState`], hashed only while there is any: a world on firm
+//! ground steps to the bit as it did. The tyre's moment about its steering axis from its
+//! pneumatic trail is read ([`WheelTick::aligning_torque_nm`]) and not applied.
+//!
 //! The module is pure: it names no type of the physics library and touches no body. Once a
 //! tick the adapter ([`crate::physics`]) casts each wheel's shape and hands over the plane it
 //! met and the chassis as it stands; this module steps the wheels, and with them a copy of the
@@ -40,9 +48,10 @@ use std::fmt;
 use crate::drivetrain::Held as ClutchHeld;
 use crate::drivetrain::{Drive, DrivetrainModel, DrivetrainState, DrivetrainTick, WheelLoad};
 use crate::physics::{VehicleSpec, WheelSpec};
-use gamecraft_math::Portable;
+use gamecraft_math::{Portable, deg_to_rad};
+use gamecraft_world::SoftGround;
 use gamecraft_world::limits::{
-    ANTI_ROLL_MAX_N_PER_M, TYRE_CORNERING_STIFFNESS_DEFAULT_N_PER_RAD,
+    ANTI_ROLL_MAX_N_PER_M, RUT_CELL_M, TYRE_CORNERING_STIFFNESS_DEFAULT_N_PER_RAD,
     TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD, TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD,
     TYRE_CURVATURE_DEFAULT, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN, TYRE_DAMPING_DEFAULT_N_S_PER_M,
     TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LATERAL_SHAPE_DEFAULT, TYRE_LOAD_SENSITIVITY_DEFAULT,
@@ -63,6 +72,9 @@ type V3 = [f64; 3];
 
 /// Down, the entity's own: the way a strut points.
 const DOWN: V3 = [0.0, -1.0, 0.0];
+
+/// The way the body faces: -z.
+const FORWARD: V3 = [0.0, 0.0, -1.0];
 const RIGHT: V3 = [1.0, 0.0, 0.0];
 /// The least cosine between a strut's axis and a plane's normal for a wheel to stand on that
 /// plane: below it the wheel met a wall and takes nothing from it (the library's own least).
@@ -227,6 +239,42 @@ pub struct Chassis {
     pub inverse_inertia: [[f64; 3]; 3],
 }
 
+/// What a wheel keeps of soft ground from tick to tick (step 4): how far it has sunk, the
+/// rut it is in, and the load its tyre gave the ground at the last tick, from which the
+/// ground's answer is worked out once a tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftState {
+    /// How far the wheel has sunk into the ground, metres: what the plane it stands on is
+    /// lowered by, following the ground's answer at [`SINKAGE_RATE_M_PER_S`].
+    pub sinkage_m: f64,
+    /// The cell of the deformation layer the wheel is over, and how deep that cell was when
+    /// the wheel came into it: the depth it compacts beyond that is its resistance. `None`
+    /// off soft ground.
+    pub rut: Option<([i64; 2], f64)>,
+    /// How much ground the wheel still has to roll over in the cell it is in before its rut
+    /// there is paid for, metres: the cell's length when it came into ground no wheel had
+    /// sunk, less what was sunk already, and nothing once it rolled that far.
+    pub fresh_m: f64,
+    /// What the tyre gave the ground over the last tick, newtons, the mean.
+    pub load_n: f64,
+}
+
+impl SoftState {
+    /// A wheel that sank nowhere, on any ground.
+    pub const NONE: SoftState = SoftState {
+        sinkage_m: 0.0,
+        rut: None,
+        fresh_m: 0.0,
+        load_n: 0.0,
+    };
+
+    /// Whether anything of it is not the start's. Hashed only then, so a wheel on firm
+    /// ground, or one that came out of the mud, hashes as it did before step 4.
+    pub fn is_kept(self) -> bool {
+        self.sinkage_m != 0.0 || self.rut.is_some()
+    }
+}
+
 /// What a wheel keeps from tick to tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WheelDynamic {
@@ -243,6 +291,8 @@ pub struct WheelDynamic {
     pub slip_longitudinal: f64,
     /// The same sideways, as the tangent of a slip angle.
     pub slip_lateral: f64,
+    /// What it keeps of soft ground (step 4): nothing on firm ground.
+    pub soft: SoftState,
 }
 
 /// What the vehicle's wheels keep from tick to tick ([`VehicleModel::new_state`]). A
@@ -318,6 +368,31 @@ pub struct WheelTick {
     /// `brakes` block, newton-metres: the service brake's share of `brake`, with the
     /// handbrake's; 0 without the block, as the brake is a force at the contact then.
     pub brake_torque_nm: f64,
+    /// How far the wheel has sunk into soft ground at the end of the tick, metres; 0 on firm
+    /// ground and in the air (step 4).
+    pub sinkage_m: f64,
+    /// The depth of the rut under the wheel: the ground's answer to its load with what its
+    /// slip digs, or the rut it came into, whichever is deeper, metres. The cell of the
+    /// deformation layer under the wheel is pressed to it; 0 off soft ground.
+    pub rut_depth_m: f64,
+    /// The resistance of the rut the wheel compacts, newtons, the mean over the tick: the
+    /// work its new sinkage does on each metre of fresh ground it rolls over, from the moment
+    /// it comes into a cell of the layer until it has rolled the cell's length. The adapter
+    /// applies it as an impulse that never pushes the vehicle backwards, and scales what it
+    /// reads to what it applied; 0 for a wheel that does not roll, in a rut that was already
+    /// there, and on a body at rest.
+    pub compaction_n: f64,
+    /// The pressure the wheel puts on the ground, pascals: the inflation pressure and the
+    /// carcass's when the tyre flattens, the pressure at the bottom of its rut when it stays
+    /// round; 0 off soft ground.
+    pub ground_pressure_pa: f64,
+    /// What the soil's shear strength leaves of the tyre's grip, as a friction
+    /// (Mohr-Coulomb's `c / p + tan(phi)` at that pressure); `None` off soft ground.
+    pub soil_friction: Option<f64>,
+    /// The tyre's moment about its steering axis from its pneumatic trail, newton-metres,
+    /// the mean over the tick: positive to the left, as `steer_deg`. In a turn to the left
+    /// it is negative, where it turns the wheel back toward straight. Read, not applied.
+    pub aligning_torque_nm: f64,
 }
 
 impl WheelTick {
@@ -347,6 +422,12 @@ impl WheelTick {
             asked: 0.0,
             drive_torque_nm: 0.0,
             brake_torque_nm: 0.0,
+            sinkage_m: 0.0,
+            rut_depth_m: 0.0,
+            compaction_n: 0.0,
+            ground_pressure_pa: 0.0,
+            soil_friction: None,
+            aligning_torque_nm: 0.0,
         }
     }
 }
@@ -859,6 +940,24 @@ impl GripModel {
         stored: [f64; 2],
         slip: &ContactSlip,
     ) -> TyreForce {
+        self.force_keeping(load_n, moment_arm_m, stored, slip, None)
+    }
+
+    /// [`Self::force`] where the ground is soft: given `Some(shear_ratio)`, the contact's
+    /// length over the soil's shear modulus ([`SOIL_SHEAR_RATIO`]), a contact that slides
+    /// shears the soil, and its force in each direction is at least the soil's full strength
+    /// times [`shear_share`] of its slip in that direction. There the tyre's curve is cut to
+    /// the soil's grip, and a slide does not fall to the share of it the curve leaves a
+    /// slide. The force is still none without a slip, and the two directions still share the
+    /// ellipse. `None`: the curve's own value, as [`Self::force`].
+    pub fn force_keeping(
+        &self,
+        load_n: f64,
+        moment_arm_m: f64,
+        stored: [f64; 2],
+        slip: &ContactSlip,
+        shear_ratio: Option<f64>,
+    ) -> TyreForce {
         let [stored_longitudinal, stored_lateral] = stored;
         let along = self.longitudinal_curve(load_n);
         let across = self.lateral_curve(load_n);
@@ -876,9 +975,18 @@ impl GripModel {
         let adhere_x = adhesion_weight(ratio, limit_x);
         let adhere_y = adhesion_weight(tangent, limit_y);
         let damping = Self::slip_damping(slip.speed_mps);
-        let slide_x = along.at(ratio);
-        let slide_y = across.at(tangent);
         let (peak_x, peak_y) = (along.peak_n, across.peak_n);
+        let (slide_x, slide_y) = (along.at(ratio), across.at(tangent));
+        let (slide_x, slide_y) = match shear_ratio {
+            Some(shear) if shear.is_finite() && shear > 0.0 => {
+                let shears = |slip: f64| shear_share(shear * slip.abs());
+                (
+                    slide_x.signum() * slide_x.abs().max(shears(ratio) * peak_x),
+                    slide_y.signum() * slide_y.abs().max(shears(tangent) * peak_y),
+                )
+            }
+            _ => (slide_x, slide_y),
+        };
         let asked_x = if peak_x > 0.0 {
             adhere_x * (along.at(stored_longitudinal) + damping * slip_x)
                 + (1.0 - adhere_x) * slide_x
@@ -1016,6 +1124,271 @@ pub fn stored_slip(
     }
 }
 
+/// How much fresh ground a wheel that comes into a cell has to roll over before its rut there
+/// is paid for, metres: the cell's length, less the share of its depth that was sunk already;
+/// nothing where the rut is as deep as the wheel would sink anyway.
+pub fn fresh_ground_m(entry_m: f64, depth_m: f64) -> f64 {
+    if !(entry_m.is_finite() && depth_m.is_finite()) || depth_m <= 0.0 {
+        return 0.0;
+    }
+    let sunk = if entry_m <= 0.0 {
+        0.0
+    } else {
+        (entry_m / depth_m).clamp(0.0, 1.0)
+    };
+    RUT_CELL_M * (1.0 - sunk)
+}
+
+/// The pneumatic trail of a tyre as a share of its wheel's radius: how far behind the centre
+/// of its contact the sideways force acts while the tyre hardly slides (Milliken & Milliken
+/// 1995, ch. 2, give 4 to 6 cm for a car tyre, whose radius is 30 cm). The trail shrinks to
+/// nothing at the slip where the sideways force peaks, where the contact slides as a whole.
+pub const PNEUMATIC_TRAIL_SHARE: f64 = 0.08;
+/// How fast a wheel follows the sinkage the ground answers with at most, metres per second: a
+/// wheel dropped on mud does not step down by its whole rut at once, and a wheel that comes
+/// out of a rut climbs at the same pace (`vehicle-dynamics-research.md`, *4.6*). How much of
+/// the distance it closes in a tick is [`SoftPlan::follow`], which keeps the loop of the
+/// ground's answer and the spring that asks for it at rest.
+pub const SINKAGE_RATE_M_PER_S: f64 = 1.0;
+/// How fast the load the soft ground answers at may follow the load the tyre gives it,
+/// newtons per second: 12 kN/s, 200 N in a tick. It is the elastic load (the spring, the bump
+/// stop, the anti-roll bar) that packs the ground, and it follows at that rate and no faster,
+/// so that a car settling on its springs at spawn, or a bump stop struck for a tick, digs no
+/// deeper than it stands: Bekker's relation is for a load that stays, not for a spike
+/// (`vehicle-dynamics-research.md`, *4.6*).
+pub const SOFT_LOAD_RATE_N_PER_S: f64 = 12_000.0;
+
+/// Where a wheel stands in soft ground, for a step: what the ground is made of, the cell of
+/// the deformation layer its contact is over, and how deep that cell is sunk already. The
+/// adapter hands it over with the plane ([`crate::physics`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftStand {
+    /// The ground's constants.
+    pub ground: SoftGround,
+    /// The cell of the layer under the wheel's contact, as `[ix, iz]`.
+    pub cell: [i64; 2],
+    /// How deep the ground is sank in that cell, metres: 0 where no wheel went.
+    pub depth_m: f64,
+}
+
+/// How deep a wheel sinks into soft ground ([`sinkage`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sinkage {
+    /// The sinkage, metres.
+    pub depth_m: f64,
+    /// The pressure the wheel puts on the ground, pascals.
+    pub pressure_pa: f64,
+    /// The tyre flattens and the ground carries its inflation pressure; `false` when it
+    /// stays round and the ground carries what its rut answers.
+    pub flat: bool,
+}
+
+impl Sinkage {
+    /// No sinkage: no load, or numbers the relation makes nothing of.
+    pub const NONE: Sinkage = Sinkage {
+        depth_m: 0.0,
+        pressure_pa: 0.0,
+        flat: false,
+    };
+}
+
+/// The pressure of a tyre's carcass as the tyre model of step 1 has it, pascals on the
+/// patch: its stiffness at zero pressure over the pressure term's factor, per the load and
+/// the diameter it is loaded with (`vehicle-dynamics-research.md`, *1.1*). Nothing without a
+/// load.
+pub fn carcass_pressure_pa(load_n: f64, diameter_m: f64) -> f64 {
+    let under = (load_n * diameter_m).sqrt();
+    if !(under.is_finite() && under > 0.0) {
+        return 0.0;
+    }
+    TYRE_CARCASS_N_PER_M / (TYRE_PRESSURE_FACTOR * under)
+}
+
+/// How deep a wheel sinks into soft ground, in closed form (Bekker 1956, 1969; Wong 2008,
+/// ch. 1 and 2; `vehicle-dynamics-research.md`, *4.3*): a tyre of width `width_m` on a
+/// wheel of diameter `diameter_m` under a load of `load_n` newtons, inflated to
+/// `inflation_pa` with a carcass pressure of `carcass_pa`, on ground of modulus `modulus_pa`
+/// (`k_c / b + k_phi`) and exponent `n`.
+///
+/// A wheel that stays round sinks `z_r = (3 W / (b (3 - n) k' sqrt(D)))^(2 / (2 n + 1))`,
+/// and the pressure at the bottom of its rut is `k' z_r^n`. A tyre flattens when it is
+/// softer than that, `p_i + p_c < p_gcr`: the ground then carries `p_i + p_c` and sinks
+/// `((p_i + p_c) / k')^(1 / n)`. So the pressure lowers the sinkage only where the tyre is
+/// the softer of the two: a car tyre on any ground it sinks visibly into stays round, and a
+/// lower pressure reaches on firm but yielding ground, or under a heavier vehicle. Numbers
+/// the relation makes nothing of (no load, a width or modulus that is nothing) sink nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn sinkage(
+    load_n: f64,
+    width_m: f64,
+    diameter_m: f64,
+    inflation_pa: f64,
+    carcass_pa: f64,
+    modulus_pa: f64,
+    n: f64,
+) -> Sinkage {
+    if !(load_n.is_finite()
+        && load_n > 0.0
+        && width_m.is_finite()
+        && width_m > 0.0
+        && diameter_m.is_finite()
+        && diameter_m > 0.0
+        && modulus_pa.is_finite()
+        && modulus_pa > 0.0
+        && n.is_finite()
+        && n > 0.0
+        && n < 3.0
+        && inflation_pa.is_finite()
+        && inflation_pa >= 0.0
+        && carcass_pa.is_finite()
+        && carcass_pa >= 0.0)
+    {
+        return Sinkage::NONE;
+    }
+    let over = 3.0 * load_n / (width_m * (3.0 - n) * diameter_m.sqrt());
+    let round = (over / modulus_pa).ppowf(2.0 / (2.0 * n + 1.0));
+    let round_pressure = modulus_pa * round.ppowf(n);
+    let pressure = inflation_pa + carcass_pa;
+    let found = if pressure >= round_pressure {
+        Sinkage {
+            depth_m: round,
+            pressure_pa: round_pressure,
+            flat: false,
+        }
+    } else {
+        Sinkage {
+            depth_m: (pressure / modulus_pa).ppowf(1.0 / n),
+            pressure_pa: pressure,
+            flat: true,
+        }
+    };
+    if found.depth_m.is_finite() && found.pressure_pa.is_finite() {
+        found
+    } else {
+        Sinkage::NONE
+    }
+}
+
+/// The resistance of the rut a wheel compacts, in newtons: the work its sinkage does on each
+/// metre of ground it rolls over, `b k' z^(n + 1) / (n + 1)` for a wheel that stays round and
+/// `b p z` for one that flattens, less what the ground had already sank when the wheel came
+/// into its cell (`entry_m`). Only new depth is paid for: the second wheel in a rut, and a
+/// wheel falling into a deeper one, compact nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn compaction_n(
+    depth_m: f64,
+    entry_m: f64,
+    width_m: f64,
+    modulus_pa: f64,
+    n: f64,
+    pressure_pa: f64,
+    flat: bool,
+) -> f64 {
+    if !(depth_m.is_finite() && entry_m.is_finite() && width_m.is_finite() && n.is_finite()) {
+        return 0.0;
+    }
+    let (z, e) = (depth_m.max(0.0), entry_m.max(0.0));
+    if !(width_m > 0.0 && n > 0.0) || z <= e {
+        return 0.0;
+    }
+    let work = |depth: f64| {
+        if flat {
+            width_m * pressure_pa.max(0.0) * depth
+        } else {
+            width_m * modulus_pa.max(0.0) * depth.ppowf(n + 1.0) / (n + 1.0)
+        }
+    };
+    (work(z) - work(e)).max(0.0)
+}
+
+/// What the soil leaves of a tyre's grip on soft ground, as a friction: the shear strength
+/// of Mohr-Coulomb, `c + p tan(phi)`, over the pressure `p` the wheel puts on it
+/// (`vehicle-dynamics-research.md`, *4.3*). `None` without a pressure to shear with.
+pub fn soil_friction(ground: SoftGround, pressure_pa: f64) -> Option<f64> {
+    if !(pressure_pa.is_finite() && pressure_pa > 0.0) {
+        return None;
+    }
+    let found = ground.cohesion_pa / pressure_pa + deg_to_rad(ground.friction_angle_deg).ptan();
+    (found.is_finite() && found >= 0.0).then_some(found)
+}
+
+/// What a wheel does in soft ground over a tick, worked out once from the load its tyre gave
+/// the ground at the last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SoftPlan {
+    /// The depth it stands in: the ground's answer to its load, or the rut it came into,
+    /// whichever is deeper, before what its slip digs.
+    depth_m: f64,
+    pressure_pa: f64,
+    flat: bool,
+    modulus_pa: f64,
+    n: f64,
+    /// The rut's depth when the wheel came into its cell.
+    entry_m: f64,
+    slip_sinkage_m: f64,
+    /// What the soil leaves of the tyre's grip, as a share of its peak at that load, when
+    /// that is less than what the surface leaves.
+    share_cap: Option<f64>,
+    soil_friction: Option<f64>,
+    /// Whether the soil, and not the rubber, gives way when the contact slides: its thrust
+    /// then grows with the slip to its full strength ([`shear_share`]), whatever the tyre's
+    /// curve leaves a slide.
+    soil_gives: bool,
+    /// The share of its error the sinkage may close in a tick ([`SOFT_FOLLOW_GAIN`] over the
+    /// loop's gain, at most all of it).
+    follow: f64,
+}
+
+/// How much of the distance between its sinkage and the ground's answer a wheel closes in a
+/// tick at most, over the gain of the loop it is in: the sinkage the ground answers a load
+/// with, per newton, times the stiffness with which the strut (and its tyre) answers that
+/// sinkage with a load. A loop stepped once a tick is at rest when it closes less than all of
+/// its error a tick, and settles without swinging for half. On the engine's mud the gain is a
+/// third: the wheel closes all of its error; in ground as weak as the engine's deep mud it is
+/// three, and on a bump stop seventy, and there the wheel creeps into its rut.
+pub const SOFT_FOLLOW_GAIN: f64 = 0.5;
+
+/// The stiffness a wheel's contact answers a change of its sinkage with, newtons per metre:
+/// the strut's where its spring stands (its stop's where it is in it) with its bar's, and in
+/// series with its tyre's where it touches.
+fn contact_stiffness(wheel: &WheelModel, compression_m: f64, touching: bool) -> f64 {
+    let strut = &wheel.strut;
+    let edge = strut.travel_m - strut.bump_stop_m;
+    let tangent = if compression_m.is_finite() && compression_m.abs() > edge {
+        let e = compression_m.abs() - edge;
+        strut.spring_n_per_m * (1.0 + STOP_RATIO * e / strut.bump_stop_m)
+    } else {
+        strut.spring_n_per_m
+    };
+    let k = tangent + wheel.bar.map_or(0.0, |(_, k)| k);
+    match wheel.tyre.as_ref() {
+        Some(tyre) if touching && tyre.stiffness_n_per_m > 0.0 && k > 0.0 => {
+            k * tyre.stiffness_n_per_m / (k + tyre.stiffness_n_per_m)
+        }
+        _ => k,
+    }
+}
+
+/// How long a tyre's contact is over the soil's shear displacement modulus `K`
+/// (`vehicle-dynamics-research.md`, *4.3*): 15. `K` is 0.6 cm on compacted clay and 2.5 cm on
+/// loose sand (Wong 2008, ch. 2), and a car tyre's contact 10 to 30 cm, so the shear
+/// displacement `j` along the patch runs to 6 to 50 `K` at full slip.
+pub const SOIL_SHEAR_RATIO: f64 = 15.0;
+
+/// The share of the soil's full shear strength a contact has developed at a slip
+/// displacement of `x` shear moduli along its length (Janosi and Hanamoto 1961; Wong 2008,
+/// ch. 4): `1 - (1 - exp(-x)) / x`, which is `x / 2` for no displacement at all. Nothing
+/// for a number that is not a positive one.
+pub fn shear_share(x: f64) -> f64 {
+    if !(x.is_finite()) || x <= 0.0 {
+        0.0
+    } else if x < 1.0e-3 {
+        x * (0.5 - x / 6.0)
+    } else {
+        1.0 - (1.0 - (-x).pexp()) / x
+    }
+}
+
 /// What is asked of a wheel's tyre over a tick, for [`VehicleModel::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TyreAsk {
@@ -1035,6 +1408,10 @@ pub struct TyreAsk {
     /// on dry asphalt, 0.6 on gravel, 0.1 on ice. Set by the adapter from the world's
     /// `surfaces` each tick ([`GripModel::on_surface`]).
     pub grip_friction: f64,
+    /// The soft ground under the wheel and the rut it finds there ([`SoftStand`]), set by the
+    /// adapter each tick from the surface and the deformation layer; `None` on firm ground
+    /// and in the air.
+    pub soft: Option<SoftStand>,
 }
 
 impl TyreAsk {
@@ -1046,6 +1423,7 @@ impl TyreAsk {
         brake_torque_nm: 0.0,
         on: None,
         grip_friction: 1.0,
+        soft: None,
     };
 }
 
@@ -1475,6 +1853,7 @@ impl VehicleModel {
                     spin_rad_s: 0.0,
                     slip_longitudinal: 0.0,
                     slip_lateral: 0.0,
+                    soft: SoftState::NONE,
                 })
                 .collect(),
             drivetrain: self.drivetrain.as_ref().map(DrivetrainModel::new_state),
@@ -1717,6 +2096,8 @@ struct WheelSums {
     asked: f64,
     drive: f64,
     brake: f64,
+    compaction: f64,
+    aligning: f64,
 }
 
 impl VehicleModel {
@@ -1843,8 +2224,137 @@ impl VehicleModel {
             let over = seen.max(1) as f64;
             clutch = model.before_tick(drivetrain, drive, case / over, road / over, dt);
         }
+        // Soft ground (step 4): what each wheel stands in, worked out once a tick from the
+        // load its tyre gave the ground at the last. Nothing for a tyre-less wheel, a wheel in
+        // the air or a wheel on firm ground, which forgets the rut it was in.
+        let mut soft: Vec<Option<SoftPlan>> = Vec::with_capacity(count);
+        for (i, wheel) in self.wheels.iter().enumerate() {
+            let found = match (
+                wheel.tyre.as_ref(),
+                asks.get(i).and_then(|ask| ask.soft),
+                ground.get(i).copied().flatten(),
+                state.wheels.get_mut(i),
+            ) {
+                (Some(tyre), Some(stand), Some(plane), Some(dynamic)) if finite(plane.point) => {
+                    // The rut as it was when the wheel came into its cell, kept while it is
+                    // in it: the layer is pressed at once, and what is left to pay is paid
+                    // over the ground the wheel still has to roll over there.
+                    let (entry_m, came_now) = match dynamic.soft.rut {
+                        Some((cell, entry_m)) if cell == stand.cell => (entry_m, false),
+                        _ => (stand.depth_m, true),
+                    };
+                    dynamic.soft.rut = Some((stand.cell, entry_m));
+                    let diameter = 2.0 * wheel.radius_m;
+                    let modulus = stand.ground.modulus_pa(tyre.width_m);
+                    let sink = sinkage(
+                        dynamic.soft.load_n,
+                        tyre.width_m,
+                        diameter,
+                        tyre.pressure_kpa * 1000.0,
+                        carcass_pressure_pa(dynamic.soft.load_n, diameter),
+                        modulus,
+                        stand.ground.n,
+                    );
+                    // The loop's gain: how the sinkage answers the load, and the load the sinkage.
+                    let answer = |load_n: f64| {
+                        sinkage(
+                            load_n,
+                            tyre.width_m,
+                            diameter,
+                            tyre.pressure_kpa * 1000.0,
+                            carcass_pressure_pa(load_n, diameter),
+                            modulus,
+                            stand.ground.n,
+                        )
+                        .depth_m
+                    };
+                    let per_load = if dynamic.soft.load_n > 0.0 {
+                        (answer(dynamic.soft.load_n * 1.01) - answer(dynamic.soft.load_n * 0.99))
+                            / (0.02 * dynamic.soft.load_n)
+                    } else {
+                        0.0
+                    };
+                    // (The tyre is taken as touching: where it does not, the ground's answer
+                    // waits for the load, and a slower follow costs nothing.)
+                    let stiffness = contact_stiffness(wheel, dynamic.compression_m, true);
+                    let follow = if per_load.is_finite()
+                        && per_load > 0.0
+                        && stiffness.is_finite()
+                        && stiffness > 0.0
+                    {
+                        (SOFT_FOLLOW_GAIN / (per_load * stiffness)).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    let soil = soil_friction(stand.ground, sink.pressure_pa);
+                    let tyre_friction = wheel.grip.friction(dynamic.soft.load_n);
+                    let share_cap = soil
+                        .filter(|_| tyre_friction > 0.0)
+                        .map(|soil| (soil / tyre_friction).max(f64::MIN_POSITIVE));
+                    let depth_m = sink.depth_m.max(stand.depth_m).max(0.0);
+                    if came_now || !dynamic.soft.fresh_m.is_finite() {
+                        dynamic.soft.fresh_m = fresh_ground_m(entry_m, depth_m);
+                    }
+                    Some(SoftPlan {
+                        depth_m,
+                        pressure_pa: sink.pressure_pa,
+                        flat: sink.flat,
+                        modulus_pa: modulus,
+                        n: stand.ground.n,
+                        entry_m,
+                        slip_sinkage_m: stand.ground.slip_sinkage_m,
+                        share_cap,
+                        soil_friction: soil,
+                        soil_gives: share_cap.is_some(),
+                        follow: if follow.is_finite() && follow > 0.0 {
+                            follow.min(1.0)
+                        } else {
+                            1.0
+                        },
+                    })
+                }
+                _ => {
+                    if let Some(dynamic) = state.wheels.get_mut(i) {
+                        dynamic.soft.rut = None;
+                    }
+                    None
+                }
+            };
+            soft.push(found);
+        }
+        // What each wheel's slip digs this substep, in metres: the slip ratio of the substep before.
+        let mut dug: Vec<f64> = vec![0.0; count];
+        // How far the body rolls forward in a substep: what a wheel pays its rut's work over.
+        let rolled_m = dot(v, rotate(q, FORWARD)).abs() * h;
         for _ in 0..substeps {
             let axis = rotate(q, DOWN);
+            // The sinkage of each wheel on soft ground follows the depth it stands in, its
+            // digging included, at its rate; a wheel off soft ground climbs out.
+            for (i, _wheel) in self.wheels.iter().enumerate() {
+                let (Some(dynamic), Some(wheel)) = (state.wheels.get_mut(i), self.wheels.get(i))
+                else {
+                    return Err(DynamicsError::Mismatch);
+                };
+                let sinkage = dynamic.soft.sinkage_m;
+                let stand = soft.get(i).copied().flatten();
+                if stand.is_none() && sinkage == 0.0 {
+                    continue;
+                }
+                let target = stand.map_or(0.0, |plan| {
+                    (plan.depth_m + dug.get(i).copied().unwrap_or(0.0)).min(wheel.radius_m)
+                });
+                let follow = stand.map_or(1.0, |plan| plan.follow);
+                let gap = target - sinkage;
+                let step = (SINKAGE_RATE_M_PER_S * h).min(follow * gap.abs());
+                // A wheel that is within a tenth of a micron of the ground's answer stands in
+                // it: a spring that shivers by a bit does not move the rut, and a parked car's
+                // state holds still.
+                dynamic.soft.sinkage_m = if gap.abs() <= 1.0e-7 {
+                    sinkage
+                } else {
+                    sinkage + gap.clamp(-step, step)
+                };
+            }
             // Where each wheel stands, and how far its spring is compressed.
             let mut placing: Vec<Placing> = Vec::with_capacity(count);
             for (i, wheel) in self.wheels.iter().enumerate() {
@@ -1860,6 +2370,14 @@ impl VehicleModel {
                         None => (UP, 1.0, false, plane.point),
                     },
                     _ => (UP, 1.0, false, chassis.position),
+                };
+                // The ground a wheel has sunk into stands that much lower. Nothing is done to
+                // a wheel that sank nowhere, so firm ground is stepped to the bit as before.
+                let sinkage = state.wheels.get(i).map_or(0.0, |d| d.soft.sinkage_m);
+                let point = if sinkage == 0.0 {
+                    point
+                } else {
+                    sub(point, scale(n, sinkage))
                 };
                 let compression = match wheel.tyre {
                     Some(_) => state.wheels.get(i).map_or(0.0, |d| d.compression_m),
@@ -2083,6 +2601,34 @@ impl VehicleModel {
                         sums_i.rate = rate;
                         sums_i.deflection = squashed.max(0.0);
                         sums_i.on_rim = *touching && squashed > tyre.sidewall_m;
+                        // The rut the wheel compacts beyond the one it came into, paid for
+                        // over the fresh ground it rolls over: the work of the rut is a force
+                        // on a wheel that moves, and none on one that stands and spins.
+                        if *touching && let Some(plan) = soft.get(i).copied().flatten() {
+                            let fresh = if dynamic.soft.fresh_m.is_finite() {
+                                dynamic.soft.fresh_m.max(0.0)
+                            } else {
+                                0.0
+                            };
+                            let paid = if rolled_m > 0.0 {
+                                fresh.min(rolled_m) / rolled_m
+                            } else {
+                                0.0
+                            };
+                            dynamic.soft.fresh_m = (fresh - rolled_m).max(0.0);
+                            let rut = compaction_n(
+                                dynamic.soft.sinkage_m,
+                                plan.entry_m,
+                                tyre.width_m,
+                                plan.modulus_pa,
+                                plan.n,
+                                plan.pressure_pa,
+                                plan.flat,
+                            );
+                            if rut.is_finite() && rut > 0.0 && paid > 0.0 {
+                                sums_i.compaction += rut * paid * h;
+                            }
+                        }
                     }
                     None => return Err(DynamicsError::Mismatch),
                 }
@@ -2102,8 +2648,16 @@ impl VehicleModel {
                     return Err(DynamicsError::Mismatch);
                 };
                 // The tyre's curve on the surface it stands on: the whole of it, times the
-                // share the surface and the rain leave of its grip.
-                let on_surface = wheel.grip.on_surface(ask.grip_friction);
+                // share the surface and the rain leave of its grip, and on soft ground no
+                // more than the soil's shear strength leaves.
+                let share = match soft
+                    .get(i)
+                    .and_then(|plan| plan.and_then(|plan| plan.share_cap))
+                {
+                    Some(cap) if cap < ask.grip_friction => cap,
+                    _ => ask.grip_friction,
+                };
+                let on_surface = wheel.grip.on_surface(share);
                 let grip = &on_surface;
                 // Where the wheel touches, with what load and on what moment arm: a tyre's
                 // is its radius less its squash, down to the contact under its centre; a
@@ -2147,11 +2701,22 @@ impl VehicleModel {
                             rim_mps: dynamic.spin_rad_s * arm,
                             speed_mps: (forward_mps * forward_mps + side_mps * side_mps).sqrt(),
                         };
-                        let gave = grip.force(
+                        // Where the soil gives way before the rubber does, a sliding contact
+                        // shears it: its thrust grows with the slip to the soil's full
+                        // strength, not to the share of its peak the tyre's curve leaves a
+                        // slide.
+                        let soil_shear = soft
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .filter(|plan| plan.soil_gives)
+                            .map(|_| SOIL_SHEAR_RATIO);
+                        let gave = grip.force_keeping(
                             load,
                             arm,
                             [dynamic.slip_longitudinal, dynamic.slip_lateral],
                             &slip,
+                            soil_shear,
                         );
                         let f = add(
                             scale(forward, gave.longitudinal_n),
@@ -2159,6 +2724,32 @@ impl VehicleModel {
                         );
                         add_to(&mut force, f);
                         add_to(&mut torque, cross(arm_v, f));
+                        // The tyre's moment about its steering axis from its pneumatic trail:
+                        // read, never applied (a world's hashes do not move for it).
+                        let across = grip.lateral_curve(load);
+                        let peak_tangent = if across.stiffness > 0.0 && across.shape > 0.0 {
+                            (core::f64::consts::FRAC_PI_2 / across.shape).ptan() / across.stiffness
+                        } else {
+                            0.0
+                        };
+                        let trail = if peak_tangent > 0.0 {
+                            PNEUMATIC_TRAIL_SHARE
+                                * wheel.radius_m
+                                * (1.0 - gave.slip_tangent.abs() / peak_tangent).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let aligning = -trail * gave.lateral_n;
+                        if aligning.is_finite() {
+                            sums_i.aligning += aligning * h;
+                        }
+                        // What the wheel's slip digs into the ground, for the next substep.
+                        if let Some(plan) = soft.get(i).copied().flatten() {
+                            let dig = plan.slip_sinkage_m * gave.slip_ratio.abs().clamp(0.0, 1.0);
+                            if let Some(dug) = dug.get_mut(i) {
+                                *dug = if dig.is_finite() { dig } else { 0.0 };
+                            }
+                        }
                         (slip, gave)
                     }
                     None => (
@@ -2335,7 +2926,42 @@ impl VehicleModel {
                 asked: s.asked,
                 drive_torque_nm: s.drive / dt,
                 brake_torque_nm: s.brake / dt,
+                sinkage_m: state.wheels.get(i).map_or(0.0, |d| d.soft.sinkage_m),
+                // What the layer under the wheel is pressed to as the tick ended: its sinkage,
+                // but never past what the ground answers to its load and to the rut it came
+                // into. What a wheel's slip digs is gone when the slip is: the rut keeps the
+                // load's depth, and a wheel that stands in it does not dig it deeper again.
+                rut_depth_m: match (soft.get(i).copied().flatten(), state.wheels.get(i)) {
+                    (Some(plan), Some(d)) => d
+                        .soft
+                        .sinkage_m
+                        .clamp(plan.entry_m.min(plan.depth_m), plan.depth_m.max(0.0)),
+                    _ => 0.0,
+                },
+                compaction_n: s.compaction / dt,
+                ground_pressure_pa: soft
+                    .get(i)
+                    .map_or(0.0, |plan| plan.map_or(0.0, |plan| plan.pressure_pa)),
+                soil_friction: soft
+                    .get(i)
+                    .and_then(|plan| plan.and_then(|plan| plan.soil_friction)),
+                aligning_torque_nm: s.aligning / dt,
             });
+            // The load the soft ground answers at the next tick: the elastic part of what the
+            // tyre gave the ground over the tick (the damper's push is a motion, not a load
+            // that packs it), followed at no more than [`SOFT_LOAD_RATE_N_PER_S`].
+            if soft.get(i).is_some_and(|plan| plan.is_some())
+                && let (Some(dynamic), Some(s)) = (state.wheels.get_mut(i), sums.get(i))
+            {
+                let elastic = ((s.spring + s.stop + s.bar) / dt).max(0.0);
+                let step = SOFT_LOAD_RATE_N_PER_S * dt;
+                let kept = dynamic.soft.load_n;
+                dynamic.soft.load_n = if kept.is_finite() && step.is_finite() {
+                    (kept + (elastic - kept).clamp(-step, step)).max(0.0)
+                } else {
+                    0.0
+                };
+            }
         }
         let tick = VehicleTick {
             force: scale(force_sum, 1.0 / dt),
@@ -2379,6 +3005,11 @@ impl VehicleModel {
                     wheel.asked,
                     wheel.drive_torque_nm,
                     wheel.brake_torque_nm,
+                    wheel.sinkage_m,
+                    wheel.rut_depth_m,
+                    wheel.compaction_n,
+                    wheel.ground_pressure_pa,
+                    wheel.aligning_torque_nm,
                 ]
                 .into_iter()
                 .all(|c| c.is_finite())
@@ -2803,6 +3434,7 @@ mod tests {
             spin_rad_s: 0.0,
             slip_longitudinal: 0.0,
             slip_lateral: 0.0,
+            soft: SoftState::NONE,
         };
         (state, chassis(Y0 - Y_EQ, 0.0))
     }
@@ -3600,6 +4232,7 @@ mod tests {
                     spin_rad_s: 0.0,
                     slip_longitudinal: 0.0,
                     slip_lateral: 0.0,
+                    soft: SoftState::NONE,
                 };
             }
             body.mass = 1200.0;
@@ -4188,6 +4821,217 @@ mod grip_tests {
             resolved(bare(&[]), 8)
                 .check(300.0, 9.81, 1.0 / 60.0)
                 .is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod soft_tests {
+    use super::*;
+
+    /// The default car's wheel: a 1200 kg car on four wheels of 0.205 m by 0.7 m, at 220 kPa.
+    const W: f64 = 1200.0 * 9.81 / 4.0;
+    const B: f64 = 0.205;
+    const D: f64 = 0.7;
+
+    fn sink(soil: SoftGround, load_n: f64, width_m: f64, pressure_kpa: f64) -> Sinkage {
+        sinkage(
+            load_n,
+            width_m,
+            D,
+            pressure_kpa * 1000.0,
+            carcass_pressure_pa(load_n, D),
+            soil.modulus_pa(width_m),
+            soil.n,
+        )
+    }
+
+    #[test]
+    fn the_engine_s_grounds_sink_the_default_car_as_the_table_says() {
+        let near =
+            |found: f64, want: f64| assert!((found - want).abs() < 2.0e-4, "{found} vs {want}");
+        let near_kpa = |found: f64, want: f64| {
+            assert!((found - want).abs() < 0.05, "{found} kPa vs {want}");
+        };
+        // Dry sand: 8 cm, the ground carrying 95.6 kPa at the bottom of the rut.
+        let sand = sink(SoftGround::SAND, W, B, 220.0);
+        near(sand.depth_m, 0.0803);
+        assert!(!sand.flat);
+        near_kpa(sand.pressure_pa / 1000.0, 95.63);
+        // A damp loam: 2.9 cm, the ground carrying 130.5 kPa at the bottom of the rut; a
+        // saturated loam: 20.6 cm, to the wheel's shoulder.
+        let mud = sink(SoftGround::MUD, W, B, 220.0);
+        near(mud.depth_m, 0.0294);
+        assert!(!mud.flat);
+        near_kpa(mud.pressure_pa / 1000.0, 130.51);
+        near(sink(SoftGround::DEEP_MUD, W, B, 220.0).depth_m, 0.2057);
+        // A firm tilled loam: 1.5 cm.
+        near(
+            sink(SoftGround::PLOUGHED_FIELD, W, B, 220.0).depth_m,
+            0.0151,
+        );
+        // A snow road: 2.3 cm, and there the tyre flattens.
+        let snow = sink(SoftGround::SNOW, W, B, 220.0);
+        near(snow.depth_m, 0.0234);
+        assert!(snow.flat);
+        near_kpa(snow.pressure_pa / 1000.0, 220.27);
+    }
+
+    #[test]
+    fn a_lower_pressure_lowers_the_sinkage_only_where_the_tyre_is_the_softer() {
+        // On snow the tyre flattens: half the pressure sinks 35 % less.
+        let full = sink(SoftGround::SNOW, W, B, 220.0);
+        let half = sink(SoftGround::SNOW, W, B, 110.0);
+        assert!(
+            half.depth_m < 0.7 * full.depth_m,
+            "{} {}",
+            full.depth_m,
+            half.depth_m
+        );
+        // On sand and in deep mud the tyre stays round at either pressure, well over what the
+        // ground bears: the same rut, the ground's and the load's, not the tyre's.
+        for soil in [SoftGround::SAND, SoftGround::DEEP_MUD] {
+            let full = sink(soil, W, B, 220.0);
+            let half = sink(soil, W, B, 110.0);
+            assert!(!full.flat && !half.flat, "{soil:?}");
+            assert_eq!(full.depth_m, half.depth_m, "{soil:?}");
+        }
+        // On the mud the tyre is round at 220 kPa and flattens at 110 kPa, below what the
+        // ground bears (122 kPa): there it sinks less.
+        let full = sink(SoftGround::MUD, W, B, 220.0);
+        let half = sink(SoftGround::MUD, W, B, 110.0);
+        assert!(!full.flat && half.flat, "{full:?} {half:?}");
+        assert!(half.depth_m < full.depth_m, "{full:?} {half:?}");
+        // A 3 t vehicle on the mud: flattened at either pressure, since the ground bears less
+        // than a tyre carries under that load (6.2 cm at 220 kPa), and half the pressure sinks
+        // 2.3 cm: under a heavier vehicle the pressure reaches further.
+        let heavy = 3000.0 * 9.81 / 4.0;
+        let full = sink(SoftGround::MUD, heavy, B, 220.0);
+        let half = sink(SoftGround::MUD, heavy, B, 110.0);
+        assert!(full.flat && half.flat);
+        assert!(
+            full.depth_m > 0.06 && half.depth_m < 0.03,
+            "{full:?} {half:?}"
+        );
+    }
+
+    #[test]
+    fn a_narrow_tyre_and_a_heavier_load_sink_deeper() {
+        let wide = sink(SoftGround::MUD, W, B, 220.0);
+        let narrow = sink(SoftGround::MUD, W, 0.1, 220.0);
+        assert!(
+            narrow.depth_m > 1.5 * wide.depth_m,
+            "{} {}",
+            wide.depth_m,
+            narrow.depth_m
+        );
+        let heavy = sink(SoftGround::DEEP_MUD, 2.0 * W, B, 220.0);
+        assert!(heavy.depth_m > sink(SoftGround::DEEP_MUD, W, B, 220.0).depth_m);
+    }
+
+    #[test]
+    fn only_new_depth_is_paid_for() {
+        let mud = SoftGround::MUD;
+        let modulus = mud.modulus_pa(B);
+        let full = compaction_n(0.0294, 0.0, B, modulus, mud.n, 130_500.0, false);
+        // `b k' z^(n+1) / (n+1)` of a 2.9 cm rut: about 460 N.
+        assert!((full - 462.8).abs() < 2.5, "{full}");
+        // The same depth in a rut that was already that deep: nothing.
+        assert_eq!(
+            compaction_n(0.0294, 0.0294, B, modulus, mud.n, 130_500.0, false),
+            0.0
+        );
+        // Falling into a deeper rut: nothing.
+        assert_eq!(
+            compaction_n(0.02, 0.2, B, modulus, mud.n, 125_000.0, false),
+            0.0
+        );
+        // Deeper than the rut it came into: the difference.
+        let more = compaction_n(0.04, 0.0272, B, modulus, mud.n, 125_000.0, false);
+        assert!(more > 0.0 && more < full, "{more}");
+        // A tyre that flattens compacts `b p z`.
+        let flat = compaction_n(0.02, 0.0, B, modulus, 1.6, 220_000.0, true);
+        assert!((flat - B * 220_000.0 * 0.02).abs() < 1e-9, "{flat}");
+        // Nothing hostile is a force.
+        assert_eq!(
+            compaction_n(f64::NAN, 0.0, B, modulus, 0.5, 1.0, false),
+            0.0
+        );
+        assert_eq!(
+            compaction_n(0.1, f64::NAN, B, modulus, 0.5, 1.0, false),
+            0.0
+        );
+        assert_eq!(compaction_n(0.1, 0.0, 0.0, modulus, 0.5, 1.0, false), 0.0);
+        assert_eq!(compaction_n(0.1, 0.0, B, f64::NAN, 0.5, 1.0, false), 0.0);
+    }
+
+    #[test]
+    fn the_soil_leaves_less_grip_the_harder_the_tyre_presses_on_it() {
+        let mud = SoftGround::MUD;
+        // `c / p + tan(phi)`: 1.72 kPa over 130.5 kPa and 29 degrees.
+        let soft = soil_friction(mud, 130_500.0).unwrap();
+        assert!((soft - (1720.0 / 130_500.0 + 29.0_f64.to_radians().ptan())).abs() < 1e-12);
+        // A narrow tyre in a deeper rut, at 164 kPa: less cohesion over the pressure.
+        let hard = soil_friction(mud, 164_000.0).unwrap();
+        assert!(hard < soft);
+        // Dry sand: its angle is everything.
+        assert!(soil_friction(SoftGround::SAND, 96_000.0).unwrap() > 0.5);
+        assert_eq!(soil_friction(mud, 0.0), None);
+        assert_eq!(soil_friction(mud, f64::NAN), None);
+    }
+
+    #[test]
+    fn the_soil_s_shear_grows_with_the_slip_to_its_full_strength() {
+        assert_eq!(shear_share(0.0), 0.0);
+        assert_eq!(shear_share(-1.0), 0.0);
+        assert_eq!(shear_share(f64::NAN), 0.0);
+        assert!((shear_share(1.0e-4) - 5.0e-5).abs() < 1.0e-8);
+        assert!((shear_share(1.0) - (1.0 - (1.0 - (-1.0_f64).pexp()))).abs() < 1.0e-12);
+        assert!((shear_share(1.0e6) - 1.0).abs() < 1.0e-5);
+        // Full slip: 93 % of the strength; a third: 78 %; a twentieth: under a third.
+        let full = shear_share(SOIL_SHEAR_RATIO);
+        assert!(full > 0.93 && full < 0.94, "{full}");
+        assert!(shear_share(SOIL_SHEAR_RATIO * 0.3) > 0.75);
+        assert!(shear_share(SOIL_SHEAR_RATIO * 0.05) < 0.3);
+    }
+
+    #[test]
+    fn nothing_hostile_sinks_anything() {
+        for (load, width, diameter, inflation, modulus, n) in [
+            (0.0, B, D, 220_000.0, 1.0e6, 0.5),
+            (W, 0.0, D, 220_000.0, 1.0e6, 0.5),
+            (W, B, 0.0, 220_000.0, 1.0e6, 0.5),
+            (W, B, D, f64::NAN, 1.0e6, 0.5),
+            (W, B, D, 220_000.0, 0.0, 0.5),
+            (W, B, D, 220_000.0, 1.0e6, 0.0),
+            (W, B, D, 220_000.0, 1.0e6, 3.0),
+            (f64::NAN, B, D, 220_000.0, 1.0e6, 0.5),
+        ] {
+            assert_eq!(
+                sinkage(load, width, diameter, inflation, 0.0, modulus, n),
+                Sinkage::NONE
+            );
+        }
+        assert_eq!(carcass_pressure_pa(0.0, D), 0.0);
+        assert!((carcass_pressure_pa(W, D) - 270.8).abs() < 0.2);
+        assert!(!SoftState::NONE.is_kept());
+        assert!(
+            SoftState {
+                sinkage_m: 0.0,
+                rut: Some(([0, 0], 0.0)),
+                fresh_m: 0.0,
+                load_n: 0.0
+            }
+            .is_kept()
+        );
+        assert!(
+            SoftState {
+                sinkage_m: 0.01,
+                rut: None,
+                fresh_m: 0.0,
+                load_n: 0.0
+            }
+            .is_kept()
         );
     }
 }

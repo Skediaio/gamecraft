@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 21] = [
+pub(crate) const WORLD_KEYS: [&str; 22] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -45,6 +45,7 @@ pub(crate) const WORLD_KEYS: [&str; 21] = [
     "audio_environment",
     "audio",
     "physics",
+    "deformation",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -253,12 +254,26 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
             to(serde_json::to_value(&world.surfaces))?,
         );
     }
+    // The sheets of the world's sprites and tile maps (`docs/design/sprites.md`) are written
+    // only where the world has some, so a world without keeps its file; a pack's `world.json`
+    // adds to a pack below's table, merged by name. Until 2026-12-07 a project's world.json had
+    // no key for them, and a world with sprites could not become a project: `project new`
+    // wrote its entities and lost their sheets.
+    if !world.sheets.is_empty() {
+        map.insert("sheets".into(), to(serde_json::to_value(&world.sheets))?);
+    }
     // How the world hears (thresholds, the air and the walls; `docs/design/sound.md`) is
     // written only where the world says it, so a world without keeps its file. Until
     // 2026-12-05 a project's world.json had no key for it, and `sound.set` was lost when a
     // world became a project (the Hollow Bell example's caves went silent).
     if let Some(sound) = &world.sound {
         map.insert("sound".into(), to(serde_json::to_value(sound))?);
+    }
+    // The ruts a kept run left in soft ground (`docs/design/vehicle-dynamics.md`, *Step 4*):
+    // state of a world that becomes a project, written only where it has any, so a world
+    // without keeps its file. A layer's list replaces the one below it, as any list does.
+    if let Some(deformation) = &world.deformation {
+        map.insert("deformation".into(), to(serde_json::to_value(deformation))?);
     }
     // Where a sound is heard is written only where the world says it, so a world without
     // keeps its file.
@@ -280,9 +295,57 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
 }
 
 #[cfg(test)]
+mod sheets_tests {
+    use super::world_fields;
+    use gamecraft_world::{Sheet, World};
+
+    #[test]
+    fn a_world_s_sheets_are_written_to_its_world_json_only_where_it_has_any() {
+        let plain = World::new("T", 1);
+        assert!(!world_fields(&plain).unwrap().contains_key("sheets"));
+        let mut own = World::new("T", 1);
+        own.sheets
+            .insert("town".into(), Sheet::new("sprites/town.png", [4, 2]));
+        assert_eq!(
+            world_fields(&own).unwrap()["sheets"],
+            serde_json::json!({"town": {"image": "sprites/town.png", "grid": [4, 2]}})
+        );
+        // A world of a file keeps its sheets through the fields, bit for bit.
+        let read = World::from_json(
+            r#"{"gamecraft": 1, "name": "T", "seed": 1, "sheets": {"town": {"image": "sprites/town.png", "grid": [4, 2]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(world_fields(&read).unwrap()["sheets"], own_sheets(&own));
+    }
+
+    fn own_sheets(world: &World) -> serde_json::Value {
+        world_fields(world).unwrap()["sheets"].clone()
+    }
+}
+
+#[cfg(test)]
 mod surfaces_tests {
     use super::world_fields;
     use gamecraft_world::World;
+
+    #[test]
+    fn a_world_s_kept_ruts_are_written_to_its_world_json_only_where_it_has_any() {
+        let plain = World::new("T", 1);
+        assert!(!world_fields(&plain).unwrap().contains_key("deformation"));
+        let kept = World::from_json(
+            r#"{"gamecraft": 1, "name": "T", "seed": 1, "deformation": {"cells": [
+                {"cell": [0, 0], "depth_m": 0.05, "pressure_pa": 120000.0}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            kept.deformation.as_ref().map(|layer| layer.cells.len()),
+            Some(1)
+        );
+        assert_eq!(
+            world_fields(&kept).unwrap()["deformation"],
+            serde_json::json!({"cells": [{"cell": [0, 0], "depth_m": 0.05, "pressure_pa": 120000.0}]})
+        );
+    }
 
     #[test]
     fn a_world_s_surfaces_are_written_to_its_world_json_only_where_it_defines_any() {

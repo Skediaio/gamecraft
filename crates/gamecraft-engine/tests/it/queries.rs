@@ -831,7 +831,8 @@ fn ground_height_on_flat_and_noise_terrain_and_without_ground() {
     assert_eq!((r["x"].clone(), r["z"].clone()), (json!(3.0), json!(-4.0)));
 
     let none = json!({"x": 500.0, "z": 0.0, "height_m": null, "normal": null, "slope_deg": null,
-                      "surface": null, "water_level_m": null, "water_depth_m": null});
+                      "surface": null, "water_level_m": null, "water_depth_m": null,
+                      "rut_depth_m": null});
     assert_eq!(
         s.run("query.ground_height", &json!({"x": 500, "z": 0}))
             .unwrap(),

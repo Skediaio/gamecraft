@@ -191,6 +191,9 @@ impl GameView {
                     })
                     .collect()
             }));
+        // Where the wheels of the run left ruts in soft ground, as the layer stands now.
+        self.renderer
+            .set_ruts(game.session().live().map(|sim| (sim.ruts(), sim.tick())));
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);
@@ -297,6 +300,8 @@ impl GameView {
         // The weapons that are down, as the simulation says of them: low against the chest
         // on a toggle, or low and across while it runs.
         self.renderer.set_down(game.weapon_down());
+        // The clips played by name, at the simulation's clock and a fraction of a tick on.
+        self.renderer.set_plays(game.plays());
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
         self.renderer.set_held(game.held_from(&camera.camera));

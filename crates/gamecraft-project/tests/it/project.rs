@@ -908,6 +908,68 @@ fn materials_are_a_field_of_world_json_merged_by_name_across_packs() {
 }
 
 #[test]
+fn sheets_are_a_field_of_world_json_merged_by_name_across_packs() {
+    // The game draws a wall of tiles of the sheet `town`; the mod adds a sheet of its own.
+    let game = pack(
+        "game",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "game", "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                r#"{"gamecraft_world": 1, "sheets": {"town": {"image": "sprites/town.png", "grid": [4, 2]}}}"#,
+            ),
+            (
+                "worlds/w/layers/main.json",
+                r#"{"gamecraft_layer": 1, "entities": [
+                    {"id": "wall", "name": "Wall", "position": [0, 3, 0], "components": [
+                        {"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [2, 1], "cell_m": [1, 1], "tiles": [1, 2]}]} ]}"#,
+            ),
+        ],
+    );
+    let module = pack(
+        "mod",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "mod", "depends": [{"id": "game"}], "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                r#"{"gamecraft_world": 1, "sheets": {"sign": {"image": "sprites/sign.png"}}}"#,
+            ),
+        ],
+    );
+    let all = packs(vec![("game", game), ("mod", module)]);
+    let (project, mut world) = Project::load("mod", &all, None).unwrap();
+    assert_eq!(world.sheets.len(), 2, "both packs' sheets");
+    assert_eq!(world.sheet("town").unwrap().grid, [4, 2]);
+    assert_eq!(world.sheet("sign").unwrap().image, "sprites/sign.png");
+    // An unchanged save writes nothing: the hand-written files stay as they are.
+    assert!(project.plan_save(&world).unwrap().plan.is_empty());
+    // A sheet added by command (sheet.add): the mod's file keeps its own sheet and gains the
+    // new one, as the patch from what the dependencies give to the current world. Until
+    // 2026-12-07 a project's world.json had no key for sheets, and a world with sprites could
+    // not become a project: its sheets were lost on the way.
+    world.sheets.insert(
+        "crown".into(),
+        gamecraft_world::Sheet::new("sprites/crown.png", [2, 1]),
+    );
+    let saving = project.plan_save(&world).unwrap();
+    let text = &saving.plan.writes["worlds/w/world.json"];
+    let patch: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        patch,
+        json!({"gamecraft_world": 1, "sheets": {
+            "sign": {"image": "sprites/sign.png"},
+            "crown": {"image": "sprites/crown.png", "grid": [2, 1]}}}),
+        "{text}"
+    );
+}
+
+#[test]
 fn audio_is_a_field_of_world_json_merged_key_by_key_across_packs() {
     // The game names a bus and a track; the mod adds a duck and, because a list replaces the
     // list below it, repeats the bus it keeps beside its own.

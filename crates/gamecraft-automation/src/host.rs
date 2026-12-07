@@ -224,6 +224,36 @@ pub struct BodyState {
     pub aiming: bool,
 }
 
+/// A clip a character plays by name (`anim.play`), as the picture draws it
+/// (`docs/design/animation.md`, *Playing a clip by name*): plain numbers from what the
+/// simulation says ([`PlayState::of`]), for a host's renderer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayState {
+    /// The clip, by the name it was played by.
+    pub clip: String,
+    /// Where it is, seconds: the simulation's clock.
+    pub time_s: f64,
+    /// Its share of the picture, 0 to 1.
+    pub weight: f32,
+    /// Whether it starts over at its end.
+    pub looped: bool,
+    /// The joints it is a layer over: `body`, `upper_body`, `arms` or `channels`.
+    pub layer: String,
+}
+
+impl PlayState {
+    /// What the simulation says of a play (`gamecraft_sim::Sim::clips_playing`).
+    pub fn of(run: gamecraft_sim::ClipPlaying) -> PlayState {
+        PlayState {
+            clip: run.clip,
+            time_s: run.time_s,
+            weight: run.weight,
+            looped: run.looping,
+            layer: run.layer.name().to_string(),
+        }
+    }
+}
+
 /// How far a weapon is down, as the picture draws it (`docs/design/held-weapon.md`, *Lowered
 /// on a toggle* and *The run pose*): 0 (up) to 1, from what the simulation says
 /// ([`DownState::of`]).
@@ -338,11 +368,19 @@ pub struct RenderRequest {
     /// hands it to `gamecraft_render::WorldRenderer::set_down`: low against the chest, or low
     /// and across while it runs. Empty when every weapon is up.
     pub downs: Vec<(EntityId, DownState)>,
+    /// The clips characters play by name ([`PlayState`]), as the window hands them to
+    /// `gamecraft_render::WorldRenderer::set_plays`: each over the locomotion's pose on the
+    /// joints of its layer, by its weight. Empty when nobody plays.
+    pub plays: Vec<(EntityId, PlayState)>,
     /// What the simulation has of each character's body ([`BodyState`]), by entity; empty
     /// when nothing plays. A renderer poses a model skinned on the canonical skeleton with it,
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// The ruts the wheels of the run left in soft ground ([`gamecraft_sim::Sim::ruts`]), as
+    /// the layer stands at `tick`; `None` when nothing plays or no wheel sank. A renderer
+    /// applies them as `gamecraft_render::WorldRenderer::set_ruts`.
+    pub ruts: Option<gamecraft_sim::Ruts>,
     /// What the simulation has of each vehicle's wheels ([`gamecraft_sim::WheelState`]), in
     /// the order of its `vehicle` component; empty when nothing plays. A renderer applies
     /// them as `gamecraft_render::WorldRenderer::set_wheels`; a vehicle left out shows its
