@@ -355,6 +355,13 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// shooter's rounds are at other places in the air at ticks 180 and 240 (the events are the
 /// same thirteen), and in the zeroed-shot play every hit is at another place of its screen
 /// (the elevation and `query.aim` are the look's, as they were).
+///
+/// Pinned again on 2026-12-07, for the events of the penetration-burst play only: a
+/// `ricochet` event says the direction the round took afterwards
+/// (`docs/design/effects.md`, *What starts an effect*), so its seventeen events hash to
+/// another value
+/// (`635219330c480a37`; it was `b4c1074f275aa38d`); the state at ticks 0, 60 and 120 hashes
+/// as it did.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 3] = [
@@ -387,7 +394,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 120",
                 "97820607121c8857",
                 "17 events",
-                "b4c1074f275aa38d",
+                "635219330c480a37",
             ],
         ),
         (
