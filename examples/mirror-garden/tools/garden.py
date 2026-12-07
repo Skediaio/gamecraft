@@ -758,11 +758,13 @@ def scripts():
         out[f"g{e}"] = (f"var:g{e}", fill(
             GROWTH, NEXT=f"g{e + 1}", NEXT_VALUE='whole(variable("gen"))', STACK=stack,
             BRINIT="[0,0,0]", OPEN="", CLOSE="", TAIL="", **tables))
+    # The grown level asks for its turn (`request_turn()`, docs/design/turns.md): the next
+    # step gives the tick whose `a-light` places, turns and lights the pieces, with no key
+    # pressed (the light of the level before is hidden once the level is grown; a wipe the
+    # budget cuts off is repaired by the next light pass, which reads the cells it skipped).
     out["g3"] = ("var:g3", fill(
         GROWTH, NEXT="lit", NEXT_VALUE="1", BRINIT='[whole(variable("br0")),whole(variable("br1")),0]',
-        # The light of the level before is hidden once the level is grown; a wipe the budget
-        # cuts off is repaired by the next light pass, which reads the cells it skipped.
-        TAIL='emit("var.set", #{name: "dr", value: variable("dr") + 1});', **tables,
+        TAIL='emit("var.set", #{name: "dr", add: 1}); request_turn();', **tables,
         OPEN='for e in 0..3 { let b = BR[e]; if b > 0 {',
         CLOSE="} }",
         STACK="b"))
@@ -900,6 +902,7 @@ def scripts():
     if (variable("cut") == 1 || (variable("solved") == 1 && whole(variable("tries")) >= 2)) && whole(variable("regen")) < 3 {
       emit("var.set", #{name: "regen", value: variable("regen") + 1});
       emit("var.set", #{name: "rg", value: 1});
+      request_turn();
     } else if variable("solved") == 1 && whole(variable("tries")) < 2 {
       @TURNS@
       for n in 0..whole(variable("tn")) {
@@ -913,6 +916,7 @@ def scripts():
       emit("var.set", #{name: "tries", value: variable("tries") + 1});
       emit("var.set", #{name: "solved", value: 0});
       emit("var.set", #{name: "re", value: 1});
+      request_turn();
     } else {
       emit("var.set", #{name: "building", value: 0});
     }
@@ -955,12 +959,14 @@ def scripts():
   emit("var.set", #{name: "regen", value: 0});
   emit("var.set", #{name: "do_gen", value: 1});
 }""")
-    # A level is built in two steps, each within the operation budget of its own tick. While no
-    # tick runs, the chain of variable rules that `do_gen` starts grows the level (`lit` then
-    # asks for the rest). On the next tick the pieces are placed, lit, checked and drawn. This
-    # rule runs first on every tick, before `keys`, so the press that brings the tick still
-    # lands in a level that is ready. A tail the budget cut off (`pend`), a level that opens
-    # lit (`re`) or has to be grown again (`rg`) waits for the next tick the same way.
+    # A level is built over two ticks, each within the operation budget of its own. The chain
+    # of variable rules that `do_gen` starts grows the level, and its last script asks for the
+    # turn (`request_turn()`) on which the pieces are placed, lit, checked and drawn: no key
+    # is pressed for it (before 2026-12-07 the player's first press brought that tick). This
+    # rule runs first on every tick, before `keys`, so a press that brings a tick still lands
+    # in a level that is ready. A tail the budget cut off (`pend`) waits for the next tick (a
+    # press: the script that would ask for it was refused); a level that opens lit (`re`) or
+    # has to be grown again (`rg`) asks for it in `fin`.
     out["a-light"] = ("tick", R"""if variable("rg") == 1 {
   emit("var.set", #{name: "rg", value: 0});
   emit("var.set", #{name: "do_gen", value: 1});

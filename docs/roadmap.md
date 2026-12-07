@@ -1944,7 +1944,11 @@ Later examples, each for what the first five do not test (the order follows the 
    the coloured beams reach their crystals, levels made from seeds. Tests turn-based input,
    undo per move and generated levels. **Done 2026-12-06** (`examples/mirror-garden`): a
    turn-based world steps on its input and `sim.undo` takes its turns back
-   (`design/turns.md`); its rules are scripts over world variables, with a Python twin.
+   (`design/turns.md`); its rules are scripts over world variables, with a Python twin. Its
+   open points closed 2026-12-07: a move is also a menu button's command (`move: true`) or a
+   turn a script asked for (`request_turn()`), so after *Next level* and after Play the board
+   is lit with no key pressed, and the window's turn loop is tested (no tick without a move,
+   one a move, one for a button's move).
 8. **Hollow Bell**, first-person exploration of a dark cave where sound shows the space (a bell
    you ring, its echoes). Tests audio as play: reverb zones, music, the mixer. **Done 2026-12-05** (`examples/hollow-bell`).
 9. **Tidecourt**, a two-player versus game in the browser: each side drops weighted blocks on a

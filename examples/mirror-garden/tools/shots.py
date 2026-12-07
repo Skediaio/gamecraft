@@ -3,11 +3,12 @@
 named `mirror-garden-*.png` in OUT_DIR:
 
 - `title`, `title-nl-BE`: the start screen in English and in Flemish Dutch;
-- `start`: the first level as it opens, with the pack's HUD;
+- `start`: the first level as it opens after Play, lit, with the pack's HUD;
 - `mid-game`: it after two presses, beams half solved; `mid-game-deuteranopia`: the same under
   the engine's deuteranopia palette for the HUD and menus (`ui.setting`);
 - `won`: the won screen; `solved`: the same board as it stands solved, every crystal lit (a
   picture asked with the HUD draws no menu, open or not);
+- `next-level`: the second level right after its *Next level* button, lit, with no key pressed;
 - `level-2`: the second level after two of its presses; `undo`: it after a move is taken back.
 
 `tools/shots.sh` pipes them into `gamecraft-cli serve` over the project, so the pack's HUD, menus
@@ -33,6 +34,8 @@ def main():
     # The first step starts the game (`phase` 1); then two presses are four steps: each press
     # is an input and the tick it gives.
     (start, two) = (1, 4)
+    # What the window's frames send: a step each, which ticks while a move is pending.
+    settle = [{"command": "sim.step", "params": {"ticks": 1}}] * 12
     lines = []
 
     def ask(command, params):
@@ -60,9 +63,11 @@ def main():
     ask("ui.setting", {"lang": "nl-BE"})
     picture("title-nl-BE", "start")
     ask("ui.setting", {"lang": "en"})
-    # The first level: as it opens, two presses in (under both palettes), won, and solved.
+    # The first level: as it opens after Play (its rules asked for the tick that lights it, and
+    # the window's first frame gives it), two presses in (under both palettes), won, and solved.
     ask("sim.start", {})
     press(play[:start])
+    press(settle)
     picture("start")
     press(play[start:start + two])
     picture("mid-game")
@@ -70,8 +75,15 @@ def main():
     press(play[start + two:level_end])
     picture("won", "won")
     picture("solved")
+    # The Next level button: its command and the step of its move (what the pack's button
+    # says with `move: true`, design/ui.md); the rules ask for the ticks the build still needs,
+    # which the frames give. The board is lit before any key is pressed.
+    press([["ui.act", {"op": "command", "command": "var.set",
+                       "params": play[level_end][1], "move": True}]])
+    press(settle)
+    picture("next-level")
     # The second level after two of its presses, and it after a move is taken back.
-    press(play[level_end:level_end + 1 + two])
+    press(play[level_end + 1:level_end + 1 + two])
     picture("level-2")
     ask("sim.undo", {})
     picture("undo")
