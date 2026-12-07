@@ -173,6 +173,10 @@ const GPU: &[Gpu] = &[
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate
     // replaces it with what it reports.
     gpu("gamecraft-render", "sprites2d", 1007),
+    // Two renderers (a window's and one made for stills), their syncs with the models, and
+    // four pictures of 1280x720 that must be the same to the byte: an estimate; its first gate
+    // replaces it with what it reports.
+    gpu("gamecraft-render", "stills_first", 130),
     gpu("gamecraft", "far_levels", 78),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 53),

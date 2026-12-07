@@ -128,10 +128,29 @@ pub struct Adapter {
     pub queue: wgpu::Queue,
 }
 
+/// How a renderer of these tests is made: as the window's ([`WorldRenderer::new`], the live
+/// view's pipelines first) or for pictures alone ([`WorldRenderer::new_for_stills`]).
+#[derive(Clone, Copy, Debug)]
+pub enum Start {
+    Window,
+    Stills,
+}
+
 impl Adapter {
-    /// A renderer with the mannequin, the weapon and the gear of these tests provided.
+    /// A renderer with the mannequin, the weapon and the gear of these tests provided, made
+    /// for pictures ([`WorldRenderer::new_for_stills`]): one set of pipelines, where a
+    /// window's renderer compiles two (2026-12-07). The pictures are the same to the byte
+    /// (`tests/stills_first.rs`).
     pub fn renderer(&self) -> WorldRenderer {
-        let mut r = WorldRenderer::new(self.device.clone(), self.queue.clone());
+        self.renderer_started(Start::Stills)
+    }
+
+    /// [`Adapter::renderer`], made for `start`.
+    pub fn renderer_started(&self, start: Start) -> WorldRenderer {
+        let mut r = match start {
+            Start::Window => WorldRenderer::new(self.device.clone(), self.queue.clone()),
+            Start::Stills => WorldRenderer::new_for_stills(self.device.clone(), self.queue.clone()),
+        };
         r.provide_asset(BODY, read("examples/characters/mannequin.glb"));
         r.provide_asset(WEAPON, weapon());
         r.provide_asset(VEST, vest(&[]));
@@ -146,7 +165,7 @@ impl Adapter {
     /// their colour as emissive light, whatever falls on them): the body magenta, the gear
     /// green, the weapon orange. The world is as in any picture.
     pub fn renderer_ids(&self) -> WorldRenderer {
-        let mut r = WorldRenderer::new(self.device.clone(), self.queue.clone());
+        let mut r = WorldRenderer::new_for_stills(self.device.clone(), self.queue.clone());
         r.provide_asset(
             BODY,
             id_colours(&read("examples/characters/mannequin.glb"), BODY_ID),

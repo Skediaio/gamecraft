@@ -89,9 +89,12 @@ struct Gpu {
 }
 
 fn open_gpu() -> Result<Gpu, String> {
+    // The command line only makes pictures and poses: its renderer is made for stills, with
+    // the pictures' pipelines compiled once (2026-12-07; a window's renderer compiles the
+    // live view's set first and the pictures' at its first picture).
     match headless_gpu() {
         Ok((device, queue)) => Ok(Gpu {
-            renderer: WorldRenderer::new(device, queue),
+            renderer: WorldRenderer::new_for_stills(device, queue),
             synced: None,
             far_cache: None,
             followed: None,

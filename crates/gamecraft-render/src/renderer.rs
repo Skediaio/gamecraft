@@ -3058,6 +3058,18 @@ impl WorldRenderer {
         Self::start(device, queue, vc::Quality::LOW)
     }
 
+    /// A renderer that only makes pictures, as the CLI's `serve` and the picture tests: the
+    /// same as [`WorldRenderer::new`], with the pipelines of pictures compiled from the start.
+    /// A picture is always drawn at the highest quality, and a renderer made with `new` has
+    /// the live view's set (the window's first frame) and compiles the pictures' set at its
+    /// first picture: two sets, twice the work on a software adapter and close to 700 MB more
+    /// for as long as the renderer lives (`docs/decisions.md`, 2026-12-03). Here one set is
+    /// compiled, and a live frame at another quality compiles its own then, as the first frame
+    /// of a window does for a renderer that started at another quality.
+    pub fn new_for_stills(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        Self::start(device, queue, vc::Quality::HIGH)
+    }
+
     /// [`WorldRenderer::new`] with the scene's pipelines made for `start`.
     fn start(device: wgpu::Device, queue: wgpu::Queue, start: vc::Quality) -> WorldRenderer {
         let _timer = picture_log::scope("renderer", None);

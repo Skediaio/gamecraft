@@ -114,16 +114,25 @@ on the test executable, with `LP_NUM_THREADS=4` and `MESA_SHADER_CACHE_DISABLE=t
 hosted runner's four cores and empty cache.
 
 What a test binary draws is counted, not guessed: `GAMECRAFT_PICTURE_LOG=<file>` makes every
-renderer of the process write one line per picture, live frame, world sync, clock advance and
-renderer made, with its size and the time it took in microseconds (`crates/gamecraft-render/src/picture_log.rs`).
-It is off unless the variable is set. The picture tests are nearly all of the time of the gate
-(`docs/releasing.md`), so a test draws only the pictures it looks at and runs the clock with
-`WorldRenderer::advance`; before and after such a change, count:
+process write one line per adapter opened, renderer made, world sync, clock advance, pose read
+and picture or live frame drawn, with its size, the time it took in microseconds and the
+process (`crates/gamecraft-render/src/picture_log.rs`). It is off unless the variable is set.
+The picture tests are nearly all of the time of the gate (`docs/releasing.md`), so a test draws
+only the pictures it looks at and runs the clock with `WorldRenderer::advance`; before and after
+such a change, count:
 
 ```sh
 GAMECRAFT_REQUIRE_GPU=1 GAMECRAFT_PICTURE_LOG=out/picture.log \
   cargo test -p gamecraft-render --test <file> -- --test-threads=1
 ```
+
+What a line says of a software adapter (2026-12-07, counted on the picture tests): a clock
+advance is milliseconds; a picture costs seconds whatever its size (13.5 s at 480 x 360 and
+17.8 s at 1280 x 720 on a hosted runner), since its fixed passes (the sun's shadows, the sky)
+dominate; a renderer made costs about as much again and its first sync with models uploaded
+some seconds more. So a test that draws a picture to read a pose pays ten times what the pose
+costs, and a renderer per test pays for the pipelines of each: one that only makes pictures is
+made with `WorldRenderer::new_for_stills`.
 
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
