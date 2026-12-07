@@ -1643,7 +1643,7 @@ fn asset_list_shows_a_model_s_skeleton_and_its_animations() {
     );
     assert_eq!(
         plank["animations"],
-        json!([{"name": "nod", "duration_s": 1.5, "channels": 1, "joints": 1}]),
+        json!([{"name": "nod", "duration_s": 1.5, "channels": 1, "joints": 1, "loop": false}]),
         "{plank}"
     );
     // Measured in the bind pose, which is the rest pose here: the raw positions (single

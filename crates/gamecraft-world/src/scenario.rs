@@ -252,6 +252,10 @@ impl fmt::Display for EntityRef {
     }
 }
 
+/// Why a played clip ended, as a `clip_ended` trigger's `reason` names it
+/// ([`When::ClipEnded`]); the simulation's own words.
+pub const CLIP_END_REASONS: [&str; 3] = ["ended", "stopped", "replaced"];
+
 /// The event a trigger waits for. In JSON an object whose `event` field names the kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
@@ -371,6 +375,21 @@ pub enum When {
     Timer {
         /// The timer's id.
         timer: String,
+    },
+    /// A clip the character `who` was playing with `anim.play` came to its end, was stopped
+    /// with `anim.stop`, or made way for another clip. `clip` names the clip; left out, any
+    /// clip of `who` does. The event has no `target`.
+    ClipEnded {
+        /// Only this clip, by the name it was played by; any clip when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this end: `ended` (it came to its length), `stopped` (`anim.stop`, or the
+        /// character went down) or `replaced` (another clip was played); any when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// The variable `name` changed (was set to another value, created or removed).
     Var {
@@ -657,6 +676,7 @@ impl When {
             When::TaskDone { .. } => "task_done",
             When::Time { .. } => "time",
             When::Timer { .. } => "timer",
+            When::ClipEnded { .. } => "clip_ended",
             When::Var { .. } => "var",
             When::Start => "start",
             When::Hit { .. } => "hit",
@@ -719,6 +739,7 @@ impl When {
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
+                | When::ClipEnded { .. }
                 | When::ItemMoved { .. }
                 | When::ItemPicked { .. }
                 | When::ItemDropped { .. }
@@ -727,9 +748,14 @@ impl When {
     }
 
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
-    /// An `action` or a `weapon` event is about its character alone, like a fall.
+    /// An `action`, a `weapon` or a `clip_ended` event is about its character alone, like a
+    /// fall.
     pub fn has_target(&self) -> bool {
-        self.has_who() && !matches!(self, When::Action { .. } | When::Weapon { .. })
+        self.has_who()
+            && !matches!(
+                self,
+                When::Action { .. } | When::Weapon { .. } | When::ClipEnded { .. }
+            )
     }
 
     fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
@@ -845,6 +871,30 @@ impl When {
                 }
                 if let Some(who) = who {
                     who.validate(ctx, &field("who"))?;
+                }
+            }
+            When::ClipEnded { clip, who, reason } => {
+                if let Some(clip) = clip {
+                    ctx.id(field("clip"), clip)?;
+                }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
+                }
+                if let Some(reason) = reason
+                    && !CLIP_END_REASONS.contains(&reason.as_str())
+                {
+                    return Err(ctx.invalid(
+                        field("reason"),
+                        reason,
+                        format!(
+                            "it must be one of {}",
+                            CLIP_END_REASONS
+                                .iter()
+                                .map(|r| format!("`{r}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
                 }
             }
             When::Time { at_s } => {

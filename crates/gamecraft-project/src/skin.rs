@@ -196,6 +196,9 @@ pub struct AnimationSummary {
     pub channels: usize,
     /// How many joints of the model's skins its channels move.
     pub joints: usize,
+    /// Whether the file says it loops (`extras.gamecraft.loop`): what `anim.play` lets it do
+    /// by default.
+    pub looped: bool,
 }
 
 /// The node tree of a file: each node's parent (the last node that lists it, as the
@@ -1018,9 +1021,23 @@ where
                 duration_s: duration,
                 channels,
                 joints: moved.iter().filter(|j| joints.contains(*j)).count(),
+                looped: false,
             }
         })
         .collect()
+}
+
+/// Says of each animation in `animations` whether it loops, as [`ModelSummary::animations`]
+/// lists them: what `extras.gamecraft` declares of the clip of that name.
+pub fn mark_loops(animations: &mut [AnimationSummary], root: &serde_json::Value) {
+    let said = clip_extras_of(root);
+    for a in animations {
+        a.looped = said
+            .iter()
+            .find(|(name, _)| name == &a.name)
+            .and_then(|(_, said)| said.looped)
+            .unwrap_or(false);
+    }
 }
 
 /// What the file says of a clip in `extras.gamecraft` (`docs/design/animation.md`, *The
@@ -1039,9 +1056,13 @@ pub struct ClipExtras {
 /// ([`ClipExtras`]), in the file's order, each with the animation's name as the readers give
 /// it (its own, else `animation <index>`); a file whose JSON cannot be read says nothing.
 pub fn clip_extras(json: &[u8]) -> Vec<(String, ClipExtras)> {
-    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
+    serde_json::from_slice::<serde_json::Value>(json)
+        .map(|root| clip_extras_of(&root))
+        .unwrap_or_default()
+}
+
+/// [`clip_extras`] of a file's JSON, already read.
+pub fn clip_extras_of(root: &serde_json::Value) -> Vec<(String, ClipExtras)> {
     let Some(animations) = root.get("animations").and_then(|a| a.as_array()) else {
         return Vec::new();
     };

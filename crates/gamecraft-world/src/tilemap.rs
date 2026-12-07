@@ -125,6 +125,17 @@ pub struct TileMap {
     /// not that.
     #[serde(default, skip_serializing_if = "is_linear")]
     pub filter: SpriteFilter,
+    /// Whether the map is drawn. Default true; written only when it is false.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub visible: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn is_ground(v: &TilePlane) -> bool {
@@ -159,6 +170,7 @@ impl TileMap {
             opacity: 1.0,
             alpha: SpriteAlpha::Blend,
             filter: SpriteFilter::Linear,
+            visible: true,
         }
     }
 

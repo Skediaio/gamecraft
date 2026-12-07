@@ -14,6 +14,7 @@
 mod walk;
 
 use std::collections::BTreeMap;
+use std::f64::consts::PI;
 
 use super::*;
 
@@ -68,8 +69,12 @@ fn the_walk_retargets_with_its_speed_its_facing_and_its_contacts() {
         report.turn_rate_deg
     );
     assert!(report.loops, "{report:?}");
+    // The first and the last pose are the capture's own: the root's seam is nil. The right
+    // foot's contact runs to the last frame, which the pinning moves a centimetre from where
+    // the directions copied joint for joint put it (the twin of the first pose): that is the
+    // seam, under a degree, and the jump every swing starts with.
     assert!(
-        report.seam_m < 1e-3 && report.seam_deg < 1e-3,
+        report.seam_m < 1e-3 && report.seam_deg < 1.0,
         "{:?}",
         (report.seam_m, report.seam_deg)
     );
@@ -96,13 +101,17 @@ fn the_walk_retargets_with_its_speed_its_facing_and_its_contacts() {
         "{right:?}"
     );
     // The rig's hip joints sit about 10 cm from where the skeleton's do, and the pelvis
-    // twists 4 degrees: directions copied joint for joint then leave a planted foot sliding
-    // at 6 in 100 of the clip's speed. Pinning it with the leg is not done here.
+    // twists 4 degrees: directions copied joint for joint left a planted foot sliding at
+    // 7 cm/s. The leg is solved to pin it where it landed, and the slide is gone.
     assert!(
-        left.slide_mps < 0.10 && right.slide_mps < 0.10,
+        left.slide_mps < 0.01 && right.slide_mps < 0.01,
         "{:?}",
         report.contacts
     );
+    assert_eq!(report.pinned.len(), 2, "{:?}", report.pinned);
+    for pin in &report.pinned {
+        assert!(pin.drift_m <= PIN_TOLERANCE_M, "{pin:?}");
+    }
     // The clip: a key a frame, the root's position and every mapped joint's rotation; the
     // hip joints of the file map to nothing, the twist joints of the skeleton to nothing.
     assert_eq!(clip.frames(), walk::FRAMES);
@@ -193,6 +202,210 @@ fn the_gltf_walk_is_the_bvh_walk() {
     assert!(verdict.problems.is_empty(), "{:?}", verdict.problems);
 }
 
+/// How far the ankle of `foot` wanders from where it landed over `frames`, metres (the
+/// worst over them): in the world the body walks through at the clip's speed. The clip is in
+/// place, so the body travels towards -Z at `speed_mps` and a point of the world moves
+/// through the clip towards +Z.
+fn planted_drift(
+    target: &Target,
+    clip: &Clip,
+    foot: &str,
+    landed: usize,
+    frames: impl Iterator<Item = usize>,
+) -> Option<f64> {
+    let bound = target.bind(clip).ok()?;
+    let i = target.index(foot)?;
+    let time = |f: usize| clip.times.get(f).copied().unwrap_or(0.0) as f64;
+    let world = |f: usize| -> Option<Vec3> {
+        let p = target.pose(&bound, f).0.get(i).copied()?;
+        Some([p[0], p[1], p[2] - clip.speed_mps * time(f)])
+    };
+    let first = world(landed)?;
+    let mut worst = 0.0_f64;
+    for f in frames {
+        let p = world(f)?;
+        worst = worst.max(vlen(vsub(p, first)));
+    }
+    Some(worst)
+}
+
+/// A planted foot stays where it landed: the capture's foot is still in its world while it
+/// is planted, and on a skeleton of other proportions the leg is solved so that it is still
+/// in the clip's world too, within [`PIN_TOLERANCE_M`] (5 mm). Before the leg was solved, a
+/// direction copied joint for joint let it slide at 7 cm/s, 3 cm over a contact.
+#[test]
+fn a_planted_foot_stays_where_it_landed() {
+    let target = Target::canonical();
+    for (said, source) in [("the BVH", bvh_source()), ("the glTF", gltf_source())] {
+        let (clip, report) =
+            retarget(&source, &target, "walk", &Options::default()).expect("it retargets");
+        // Over each contact the capture found (the left foot from 0 to 0.47 s, the right from
+        // 0.53 s to the end) the ankle stays where it landed.
+        assert_eq!(report.pinned.len(), 2, "{said}: {:?}", report.pinned);
+        for pin in &report.pinned {
+            let first = (pin.from_s * walk::FPS).round() as usize;
+            let last = (pin.to_s * walk::FPS).round() as usize;
+            let drift = planted_drift(&target, &clip, &pin.foot, first, first..=last)
+                .unwrap_or_else(|| panic!("{said}: no {}", pin.foot));
+            assert!(
+                drift <= PIN_TOLERANCE_M,
+                "{said}: `{}` wanders {drift:.4} m while planted: {:?}",
+                pin.foot,
+                report.contacts
+            );
+        }
+        for pin in &report.pinned {
+            assert!(pin.drift_m <= PIN_TOLERANCE_M, "{said}: {pin:?}");
+        }
+    }
+}
+
+/// The synthetic walk with its pelvis twisting 25 degrees while its legs stay in their
+/// sagittal planes (the fixture's legs turn under the twisted pelvis, by 4 degrees): the
+/// capture's feet are as still as the walk's. The world rotations are rewritten and the
+/// positions follow from them.
+fn twisting_source() -> Source {
+    use gamecraft_math::Portable;
+    let motion = crate::bvh::parse(walk::bvh().as_bytes()).expect("the file reads");
+    let mut source = Source::from_bvh(&motion, "twist", 0.01).expect("the motion reads");
+    let index = |name: &str| source.joints.iter().position(|j| j.name == name);
+    let (Some(hips), Some(left)) = (index("Hips"), index("LeftUpLeg")) else {
+        panic!("the rig has no hips or legs");
+    };
+    let legs: Vec<usize> = (left..source.joints.len())
+        .filter(|i| {
+            source
+                .joints
+                .get(*i)
+                .is_some_and(|j| j.name.starts_with("Left") || j.name.starts_with("Right"))
+        })
+        .collect();
+    let offset = |j: usize| -> Vec3 {
+        let own = source.rest.position.get(j).copied().unwrap_or([0.0; 3]);
+        match source.joints.get(j).and_then(|joint| joint.parent) {
+            Some(p) => vsub(
+                own,
+                source.rest.position.get(p).copied().unwrap_or([0.0; 3]),
+            ),
+            None => own,
+        }
+    };
+    let offsets: Vec<Vec3> = (0..source.joints.len()).map(offset).collect();
+    let n = source.joints.len();
+    for (f, pose) in source.poses.iter_mut().enumerate() {
+        let t = walk::time(f);
+        let was = 4.0_f64.to_radians() * (2.0 * PI * t).psin();
+        let twist = 25.0_f64.to_radians() * (2.0 * PI * t).psin();
+        if let Some(q) = pose.rotation.get_mut(hips) {
+            *q = qaxis(1, twist);
+        }
+        for j in &legs {
+            let unturned = pose
+                .rotation
+                .get(*j)
+                .copied()
+                .map(|q| qmul(qaxis(1, -was), q));
+            if let Some(slot) = pose.rotation.get_mut(*j)
+                && let Some(q) = unturned
+            {
+                *slot = q;
+            }
+        }
+        for j in 0..n {
+            let Some(p) = source.joints.get(j).and_then(|joint| joint.parent) else {
+                continue;
+            };
+            let at = pose
+                .position
+                .get(p)
+                .copied()
+                .zip(pose.rotation.get(p).copied())
+                .map(|(at, q)| vadd(at, qrot(q, offsets.get(j).copied().unwrap_or([0.0; 3]))));
+            if let Some(at) = at
+                && let Some(slot) = pose.position.get_mut(j)
+            {
+                *slot = at;
+            }
+        }
+    }
+    source
+}
+
+/// The capture itself says when a foot is planted, however far copying its directions joint
+/// for joint moved that foot. With the pelvis twisting 25 degrees, the skeleton's hip joints
+/// (10 cm further out than the capture's) carry the copied legs sideways and a planted foot
+/// slides at 0.36 m/s on the clip: no contact there. The capture's own feet are still, its
+/// contacts are found, and from them the legs are solved.
+#[test]
+fn a_contact_is_found_in_the_capture_however_the_copying_moved_the_foot() {
+    let target = Target::canonical();
+    let source = twisting_source();
+    // No foot still anywhere (the threshold at 0): the clip is the copy alone, and its
+    // planted feet are no contact on the skeleton.
+    let (copied, copied_report) = retarget(
+        &source,
+        &target,
+        "twist",
+        &Options {
+            contact_speed_mps: 0.0,
+            ..Options::default()
+        },
+    )
+    .expect("it retargets");
+    assert!(
+        copied_report.pinned.is_empty(),
+        "{:?}",
+        copied_report.pinned
+    );
+    assert!(
+        copied_report.contacts.is_empty(),
+        "{:?}",
+        copied_report.contacts
+    );
+    // On the clip alone, the copy's feet are a contact only in the middle of each stance,
+    // where the twist is at its turn: at the ends they slide faster than a contact is still.
+    let verdict = check(&copied, &target, CONTACT_HEIGHT_M).expect("it checks");
+    let left = verdict
+        .planted
+        .iter()
+        .find(|c| c.foot == "foot_l")
+        .expect("a left contact in the middle of the stance");
+    assert!(
+        left.from_s > 0.1 && left.to_s < 0.4,
+        "the copy's contact is {:?}",
+        left
+    );
+    // The capture's feet are contacts in its own world: from them the legs are solved, and
+    // the planted ankles stay where they landed.
+    let (clip, report) =
+        retarget(&source, &target, "twist", &Options::default()).expect("it retargets");
+    assert_eq!(report.pinned.len(), 2, "{:?}", report.pinned);
+    for pin in &report.pinned {
+        let first = (pin.from_s * walk::FPS).round() as usize;
+        let last = (pin.to_s * walk::FPS).round() as usize;
+        let drift = planted_drift(&target, &clip, &pin.foot, first, first..=last)
+            .unwrap_or_else(|| panic!("no {}", pin.foot));
+        assert!(
+            drift <= PIN_TOLERANCE_M,
+            "`{}` wanders {drift:.4} m",
+            pin.foot
+        );
+    }
+    let verdict = check(&clip, &target, CONTACT_HEIGHT_M).expect("it checks");
+    assert_eq!(verdict.planted.len(), 2, "{:?}", verdict.planted);
+    // The whole stance is a contact now, as it is in the capture.
+    let left = verdict
+        .planted
+        .iter()
+        .find(|c| c.foot == "foot_l")
+        .expect("a left contact");
+    assert!(
+        left.from_s <= 1e-9 && (left.to_s - 0.467).abs() < 0.01,
+        "{left:?}"
+    );
+    assert!(verdict.problems.is_empty(), "{:?}", verdict.problems);
+}
+
 #[test]
 fn the_recipe_numbers_win_over_what_the_poses_say() {
     let target = Target::canonical();
@@ -224,6 +437,25 @@ fn the_recipe_numbers_win_over_what_the_poses_say() {
         verdict.problems.iter().any(|p| p.contains("slides")),
         "{:?}",
         verdict.problems
+    );
+    // The capture's feet are planted in its own world, so they are pinned whatever speed the
+    // recipe gives, along the way the body goes; but a body walking at 1.4 m/s over a step
+    // of 1.2 carries the hip 9 cm further over each contact than the capture did, and a leg
+    // stretched at toe-off cannot reach where the foot would then be: it comes off its place
+    // at the worst, and the report says so.
+    assert_eq!(report.pinned.len(), 2, "{:?}", report.pinned);
+    assert!(
+        report
+            .pinned
+            .iter()
+            .all(|p| p.drift_m > PIN_TOLERANCE_M && p.drift_m < 0.05),
+        "{:?}",
+        report.pinned
+    );
+    assert!(
+        report.notes.iter().any(|n| n.contains("could not reach")),
+        "{:?}",
+        report.notes
     );
 }
 

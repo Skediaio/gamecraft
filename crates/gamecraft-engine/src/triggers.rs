@@ -54,10 +54,12 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
 /// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
 /// again, or orders a driver to drive (simulation state, as a world command is).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 13] = [
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 15] = [
     "message.show",
     "timer.start",
     "timer.stop",
+    "anim.play",
+    "anim.stop",
     "music.play",
     "music.stop",
     "sound.emit",
@@ -352,6 +354,17 @@ impl Happening {
                 name == n
             }
             (Happening::Sim(EventKind::Timer { timer }), When::Timer { timer: t }) => timer == t,
+            (
+                Happening::Sim(EventKind::ClipEnded { clip, reason, .. }),
+                When::ClipEnded {
+                    clip: wanted,
+                    reason: how,
+                    ..
+                },
+            ) => {
+                wanted.as_deref().is_none_or(|w| w == clip)
+                    && how.as_deref().is_none_or(|w| w == reason.name())
+            }
             (Happening::Sim(EventKind::Time { at_s }), When::Time { at_s: t }) => at_s == t,
             (Happening::Var(name), When::Var { name: n }) => name == n,
             _ => false,
@@ -901,7 +914,9 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
     let (wanted, filter, field) = match when {
         When::Enter { zone, who } | When::Leave { zone, who } => (Some(zone), who.as_ref(), "zone"),
         When::Lamp { target, who, .. } => (target.as_ref(), who.as_ref(), "target"),
-        When::Action { who, .. } | When::Weapon { who, .. } => (None, who.as_ref(), "who"),
+        When::Action { who, .. } | When::Weapon { who, .. } | When::ClipEnded { who, .. } => {
+            (None, who.as_ref(), "who")
+        }
         When::Interact { target, who }
         | When::Entered { who, target }
         | When::Exited { who, target }

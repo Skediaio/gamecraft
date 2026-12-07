@@ -34,6 +34,9 @@ pub struct Loaded {
     /// The named nodes of each model loaded (by base name): where a launcher's loose parts
     /// start from and what they collide as.
     pub nodes: gamecraft_world::Nodes,
+    /// The clips of each model loaded, as its file names them: what `anim.play` checks a
+    /// name against and times a play with.
+    pub clips: gamecraft_world::ModelClips,
 }
 
 /// Loads the models `assets` (their paths inside a pack's `assets/`) through `fetch`, which
@@ -109,6 +112,18 @@ where
                     out.held.insert(asset.clone(), summary.held);
                 }
                 out.nodes.insert(asset.clone(), summary.node_parts);
+                out.clips.insert(
+                    asset.clone(),
+                    summary
+                        .animations
+                        .iter()
+                        .map(|a| gamecraft_world::ModelClip {
+                            name: a.name.clone(),
+                            duration_s: a.duration_s,
+                            loops: a.looped,
+                        })
+                        .collect(),
+                );
                 used.extend(files);
                 out.files.push((asset, bytes));
             }

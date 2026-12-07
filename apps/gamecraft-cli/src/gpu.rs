@@ -216,6 +216,10 @@ impl Pictures for GpuPictures {
                 })
                 .collect(),
         );
+        // The ruts the wheels of the run left in soft ground, as the layer stands at the
+        // picture's tick.
+        gpu.renderer
+            .set_ruts(request.ruts.as_ref().map(|ruts| (ruts, request.tick)));
         let rehidden = gpu.hidden != request.hidden;
         gpu.hidden = request.hidden;
         if rehidden {
@@ -309,6 +313,26 @@ impl Pictures for GpuPictures {
         );
         gpu.renderer
             .set_out_nodes(request.parts.out.iter().cloned().collect());
+        // The clips played by name: over the locomotion, on the joints of their layer.
+        gpu.renderer.set_plays(
+            request
+                .plays
+                .iter()
+                .map(|(id, p)| {
+                    (
+                        *id,
+                        gamecraft_render::plays::ClipPlay {
+                            clip: p.clip.clone(),
+                            time_s: p.time_s,
+                            weight: p.weight,
+                            looped: p.looped,
+                            layer: gamecraft_render::plays::PlayLayer::of_name(&p.layer)
+                                .unwrap_or(gamecraft_render::plays::PlayLayer::UpperBody),
+                        },
+                    )
+                })
+                .collect(),
+        );
         // The weapons that are down: low against the chest, or low and across while it runs.
         gpu.renderer.set_down(
             request

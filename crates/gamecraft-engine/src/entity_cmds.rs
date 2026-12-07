@@ -449,9 +449,9 @@ fn set_spec() -> CommandSpec {
                 T::Boolean,
                 "Show or hide what the entity shows: its model when it has one (with its \
                  attachments; a shape beside a model is a collision helper and is left as it \
-                 is), else its shape. What is hidden (visible: false) is drawn nowhere and still \
-                 collides and counts for rays. An error when the entity has neither a model nor \
-                 a shape.",
+                 is), else its shape; and its sprite, tile map and glow, each of them. What is \
+                 hidden (visible: false) is drawn nowhere and still collides and counts for \
+                 rays. An error when the entity has none of those.",
             ),
             layer_param("The layer it goes to, with the entities that belong to it."),
         ],
@@ -499,18 +499,39 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(visible) = p.bool("visible")? {
         let entity = entity_mut(edit, id)?;
         // What the entity shows: its model when it has one (a shape beside a model is a
-        // collision helper, left as it is), else its shape.
-        let shown = match entity.model_mut() {
-            Some(model) => Some(&mut model.visible),
-            None => entity.shape_mut().map(|shape| &mut shape.visible),
+        // collision helper, left as it is), else its shape; and each picture it draws beside
+        // those, a sprite, a tile map and a glow.
+        let mut shown = match entity.model_mut() {
+            Some(model) => {
+                model.visible = visible;
+                true
+            }
+            None => match entity.shape_mut() {
+                Some(shape) => {
+                    shape.visible = visible;
+                    true
+                }
+                None => false,
+            },
         };
-        let Some(shown) = shown else {
+        if let Some(sprite) = entity.sprite_mut() {
+            sprite.visible = visible;
+            shown = true;
+        }
+        if let Some(map) = entity.tile_map_mut() {
+            map.visible = visible;
+            shown = true;
+        }
+        if let Some(glow) = entity.glow_mut() {
+            glow.visible = visible;
+            shown = true;
+        }
+        if !shown {
             return Err(failed(format!(
-                "entity {id} has no shape or model to show or hide with `visible` (a plant, a \
-                 character or a light has none)"
+                "entity {id} has no shape or model to show or hide with `visible`, and no \
+                 sprite, tile map or glow either (a plant, a character or a light has none)"
             )));
-        };
-        *shown = visible;
+        }
     }
     Ok(json!({"id": id.0, "position": position}))
 }

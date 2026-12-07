@@ -1,0 +1,184 @@
+{
+  "gamecraft_hud": 1,
+  "id": "lamplighter",
+  "name": "Lamplighter Drift",
+  "inventory_rounds": false,
+  "widgets": [
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.05
+      ],
+      "size": 0.05,
+      "bind": "var.lit",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1.0,
+        0.84,
+        0.55,
+        1
+      ],
+      "format": {
+        "key": "ld.hud_lamps",
+        "args": {
+          "lamps": 18
+        }
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.115
+      ],
+      "size": 0.032,
+      "bind": "var.lives",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "ld.hud_oil"
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.05
+      ],
+      "size": 0.055,
+      "bind": "var.clock_text",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "format": {
+        "key": "ld.hud_night"
+      }
+    },
+    {
+      "kind": "bar",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.115
+      ],
+      "size": 0.012,
+      "bind": "var.night_share",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "range": [
+        0,
+        1
+      ],
+      "length": 0.2,
+      "color": [
+        0.55,
+        0.5,
+        0.75,
+        0.95
+      ],
+      "back_color": [
+        0.08,
+        0.09,
+        0.14,
+        0.6
+      ]
+    },
+    {
+      "kind": "icon",
+      "anchor": "top_right",
+      "offset": [
+        -0.03,
+        0.05
+      ],
+      "size": 0.05,
+      "bind": "var.wind",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "images": {
+        "east": "sprites/arrow_east.png",
+        "west": "sprites/arrow_west.png",
+        "calm": "sprites/arrow_calm.png"
+      }
+    },
+    {
+      "kind": "bar",
+      "anchor": "top_right",
+      "offset": [
+        -0.03,
+        0.115
+      ],
+      "size": 0.012,
+      "bind": "var.wind_speed",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "range": [
+        0,
+        3.5
+      ],
+      "length": 0.1,
+      "color": [
+        0.7,
+        0.8,
+        0.95,
+        0.95
+      ],
+      "back_color": [
+        0.08,
+        0.09,
+        0.14,
+        0.6
+      ]
+    },
+    {
+      "kind": "notices",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.17
+      ],
+      "size": 0.03,
+      "lines": 3,
+      "fade_s": 0.5,
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.55
+      ]
+    }
+  ]
+}

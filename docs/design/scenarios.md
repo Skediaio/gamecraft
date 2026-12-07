@@ -42,7 +42,11 @@ name no theme (AGENTS.md rule 16):
     those names; `held-weapon.md`, *Carried in slots*) and `{event: "picked_up" | "put_down" |
     "thrown", "who"?, "target"?}` (since 2026-12-05: a character took a rigid body in its
     hands, let go of it or threw it; `who` the character, `target` the body;
-    `physics.md`, *Pick up and throw*). `zone` and `target` are entity
+    `physics.md`, *Pick up and throw*) and `{event: "clip_ended", "who"?, "clip"?, "reason"?}`
+    (since 2026-12-07: a clip a character plays with `anim.play` came to its end, was stopped
+    or was replaced by another play; `who` the character, `clip` and `reason` (`ended`,
+    `stopped` or `replaced`) keep only those; `animation.md`, *Playing a clip by name*). `zone`
+    and `target` are entity
     references; `who` filters the acting entity by reference or by tag (`"tag:player"`).
   - `if` is an optional condition over variables: `{var, op: "==" | "!=" | "<" | "<=" | ">" | ">=", value}`,
     `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
@@ -105,7 +109,9 @@ expected, may be the text of an expression instead of a value.
   parameters (one that the event has no entity for, such as the target of a hit on the
   terrain, is an error that names it); `variable("name")` is a variable; `health(e)`,
   `position(e)` (as `[x, y, z]`), `distance(a, b)` (two entities, two points, or one of
-  each), `ground(x, z)`, `count("tag")` (the characters with the tag), `action(e, "name")`
+  each), `ground(x, z)`, `wind()` (the world's wind as `[x, y, z]` in m/s, the way the air moves: the
+vector the effects and the ballistics take, read again at each tick, so a rule moves what it
+moves in the air the picture shows), `count("tag")` (the characters with the tag), `action(e, "name")`
   (the value of an action a pack declares for the character: 1 for a button that is on, an
   axis's value, 0 when off), `action_went_on(e, "name")` (1 in the tick it turned on, else
   0; `controls.md`, *A pack's own actions*) and `held(e)` (since 2026-12-05: the id of the
@@ -170,12 +176,13 @@ when at least one tick script is due. A tick script is due at each positive mult
 menu's choice, a `var.set`) waits on that event instead, because no tick follows it (unless a
 script asks for one: `request_turn()`, below). Scripts can also subscribe to the event patterns available to triggers.
 For each event the triggers run in document order, then the matching scripts run in id order.
-Call `emit(command, params)` to queue world commands, `message.show`, `timer.start` or
-`timer.stop`. In a world played in turns a script may also call `request_turn()` (2026-12-07,
-`turns.md`): when the script ran whole and its commands were applied, the next tick that has not
-begun is a move, so a build that needs another tick asks for it and no key is pressed; the
-script's entry under `fired` says `turn: true`. It is a statement, not a function of an
-expression. The script reads the world before its queued commands execute. After the script
+Call `emit(command, params)` to queue world commands, `message.show`, `anim.play`,
+`anim.stop`, `timer.start` or `timer.stop`. In a world played in turns a script may also call
+`request_turn()` (2026-12-07, `turns.md`): when the script ran whole and its commands were
+applied, the next tick that has not begun is a move, so a build that needs another tick asks
+for it and no key is pressed; the script's entry under `fired` says `turn: true`. It is a
+statement, not a function of an expression. The script reads the world before its queued
+commands execute. After the script
 returns successfully, the session runs the queued commands in order as one transaction.
 The journal records the command or tick that caused the script to run, so replay derives
 the emitted commands in the same order.

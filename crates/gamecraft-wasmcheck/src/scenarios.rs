@@ -96,6 +96,18 @@ const BURROW_KEEPER_LOST: &str = include_str!("../../../examples/burrow-keeper/l
 const BURROW_KEEPER_END_S: u64 = 160;
 const BURROW_KEEPER_LOST_END_S: u64 = 165;
 
+/// The Lamplighter Drift example, as committed, and the playthrough that wins it: a glider's
+/// run east over the town, eighteen lamps, the wind that turns, seven scripts.
+const LAMPLIGHTER_WORLD: &str = include_str!("../../../examples/lamplighter-drift/world.gamecraft");
+const LAMPLIGHTER_PLAYTHROUGH: &str =
+    include_str!("../../../examples/lamplighter-drift/playthrough.json");
+/// The script that loses Lamplighter Drift: the glider dives into the roofs until its oil is
+/// gone (three crashes).
+const LAMPLIGHTER_CRASH: &str = include_str!("../../../examples/lamplighter-drift/lose-crash.json");
+/// Lamplighter Drift is played to 40 s, as its CLI tests do (its playthrough wins at 25.7 s,
+/// the crashes end the game at 10 s).
+const LAMPLIGHTER_END_S: u64 = 40;
+
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
 
@@ -457,6 +469,29 @@ pub fn burrow_keeper_lost(hashes: &mut Hashes) -> Result<(), String> {
         BURROW_KEEPER_LOST,
         BURROW_KEEPER_LOST_END_S,
         "year",
+    )
+}
+
+/// Lamplighter Drift won by its playthrough: a glider's dive from a tower's lamp to a ridge's,
+/// its climb over a chimney's smoke to the next tower's, through the wind that turns.
+pub fn lamplighter(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        LAMPLIGHTER_WORLD,
+        LAMPLIGHTER_PLAYTHROUGH,
+        LAMPLIGHTER_END_S,
+        "light",
+    )
+}
+
+/// Lamplighter Drift lost by its script of crashes: the objective fails, the oil is gone.
+pub fn lamplighter_crash(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        LAMPLIGHTER_WORLD,
+        LAMPLIGHTER_CRASH,
+        LAMPLIGHTER_END_S,
+        "light",
     )
 }
 
@@ -7978,6 +8013,353 @@ pub fn vehicle_drivetrain(hashes: &mut Hashes) -> Result<(), String> {
             "in two seconds the open axle went {:.3} m and the locked one {:.3} m",
             open.slow_went_m, locked.slow_went_m
         ));
+    }
+    Ok(())
+}
+
+/// The seed of the soft-ground scene.
+const SOFT_GROUND_SEED: u64 = 0x4245_4b4b_4552_3034;
+/// Ticks of the soft-ground scene's drive: ten seconds.
+const SOFT_GROUND_TICKS: u64 = 600;
+
+/// The soft-ground scene (`docs/design/vehicle-dynamics.md`, *Step 4*): the car of the
+/// vehicles scene, with tyres at 220 kPa, on flat mud (the engine's `mud`: a wet clayey
+/// soil). It sinks 2.7 cm in its first second, standing still. It drives straight at full
+/// throttle for three: the rut each wheel compacts holds it back, so it is slower than on a
+/// road. It turns left at part lock and part throttle for two: its front wheels read the
+/// self-aligning moment of their pneumatic trail, to the right in a turn to the left. It
+/// brakes to a standstill for four, in the ruts it made itself: nothing is left to compact.
+/// The run is kept with `sim.stop`, the document has the layer, the ground under the first
+/// rut reads it, and a new run on that document starts with the same ruts. The state hash is
+/// recorded every 60 ticks and after each command; the car is read with `vehicle.inspect`
+/// and the layer with `sim.state` at every stop, and the readings are recorded at the end,
+/// with the problems.
+///
+/// This is the oracle that soft ground gives the same bits on every target: Bekker's
+/// sinkage, Janosi and Hanamoto's shear and the layer's cells are sums and portable powers
+/// stepped in a fixed order. `cargo xtask wasm-hash` and CI compare these hashes natively
+/// and in wasm; the native ones are pinned by the test of this crate.
+pub fn vehicle_soft_ground(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("soft-ground", SOFT_GROUND_SEED);
+    // The ground's material is one of the world's (the surface a tyre finds under that name
+    // is the engine's mud).
+    world.materials.insert(
+        "mud".into(),
+        gamecraft_world::Material {
+            effect: None,
+            resistance_mpa: 2.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: Some(1600.0),
+            wear: None,
+        },
+    );
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        material: Some("mud".into()),
+        ..Terrain::default()
+    });
+    // The car starts with its wheels just touching the ground: the rest length and the radius
+    // above it, so nothing drops.
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the soft-ground scene is not a valid world: {e}"))?;
+    // Everything the scene reads, before its hashes are written: the run owns the hashes
+    // while it plays.
+    struct Readings {
+        parked_sinkage_m: f64,
+        parked_pressure_pa: f64,
+        soil_friction: f64,
+        straight_mps: f64,
+        aligning_torque_nm: f64,
+        turning_sinkage_m: f64,
+        stopped_mps: f64,
+        parked_compaction_n: f64,
+        parked_rut_m: f64,
+        driven_cells: u64,
+        problems: Vec<String>,
+        kept_cells: u64,
+        first_rut_m: f64,
+        second: (u64, u64),
+        second_cells: u64,
+    }
+    let readings = {
+        let mut play = Play::start(world, hashes)?;
+        // A wheel of the car as `vehicle.inspect` reads it, and the layer's count of cells.
+        let read = |play: &mut Play<'_>, index: usize, field: &str| -> Result<f64, String> {
+            let answer = run(
+                &mut play.session,
+                "vehicle.inspect",
+                &json!({"entity": car}),
+            )?;
+            answer
+                .get("wheels")
+                .and_then(Value::as_array)
+                .and_then(|wheels| wheels.get(index))
+                .and_then(|wheel| wheel.get(field))
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("wheel {index} has no `{field}`: {answer}"))
+        };
+        let speed = |play: &mut Play<'_>| -> Result<f64, String> {
+            let answer = run(
+                &mut play.session,
+                "vehicle.inspect",
+                &json!({"entity": car}),
+            )?;
+            answer
+                .get("speed_mps")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("the vehicle does not say how fast it goes: {answer}"))
+        };
+        let cells = |play: &mut Play<'_>| -> Result<u64, String> {
+            let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+            state
+                .get("ruts")
+                .and_then(|ruts| ruts.get("cells"))
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("the state shows no ruts: {state}"))
+        };
+        play.step(60)?;
+        let parked_sinkage_m = read(&mut play, 2, "sinkage_m")?;
+        let parked_pressure_pa = read(&mut play, 2, "ground_pressure_pa")?;
+        let soil_friction = read(&mut play, 2, "soil_friction")?;
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": car, "throttle": 1.0}),
+        )?;
+        play.mark("full throttle")?;
+        play.step(180)?;
+        let straight_mps = speed(&mut play)?;
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": car, "throttle": 0.6, "steer": 0.4}),
+        )?;
+        play.mark("turning")?;
+        play.step(60)?;
+        let aligning_torque_nm = read(&mut play, 1, "aligning_torque_nm")?;
+        let turning_sinkage_m = read(&mut play, 3, "sinkage_m")?;
+        play.step(60)?;
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": car, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+        )?;
+        play.mark("braking")?;
+        play.play_to(SOFT_GROUND_TICKS)?;
+        let stopped_mps = speed(&mut play)?;
+        let parked_compaction_n = read(&mut play, 2, "compaction_n")?;
+        let parked_rut_m = read(&mut play, 3, "rut_depth_m")?;
+        let driven_cells = cells(&mut play)?;
+        let problems: Vec<String> = play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default();
+        // The run is kept: the document has the layer, the ground reads the first rut, and a
+        // new run starts from it.
+        run(&mut play.session, "sim.stop", &json!({"keep": true}))?;
+        let kept_cells = play
+            .session
+            .document()
+            .deformation
+            .as_ref()
+            .map(|deformation| deformation.cells.len() as u64)
+            .ok_or_else(|| "the kept document has no deformation layer".to_owned())?;
+        let ground = run(
+            &mut play.session,
+            "query.ground_height",
+            &json!({"x": 0.8, "z": 101.3}),
+        )?;
+        let first_rut_m = ground
+            .get("rut_depth_m")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the ground does not say how deep its rut is: {ground}"))?;
+        run(&mut play.session, "sim.start", &json!({}))?;
+        run(&mut play.session, "sim.step", &json!({"ticks": 60}))?;
+        let second = play
+            .session
+            .live()
+            .map(|sim| (sim.tick(), sim.state_hash()))
+            .ok_or_else(|| "the second run did not start".to_owned())?;
+        if second.0 != 60 {
+            return Err(format!(
+                "the second run is at tick {} instead of 60",
+                second.0
+            ));
+        }
+        let second_cells = cells(&mut play)?;
+        Readings {
+            parked_sinkage_m,
+            parked_pressure_pa,
+            soil_friction,
+            straight_mps,
+            aligning_torque_nm,
+            turning_sinkage_m,
+            stopped_mps,
+            parked_compaction_n,
+            parked_rut_m,
+            driven_cells,
+            problems,
+            kept_cells,
+            first_rut_m,
+            second,
+            second_cells,
+        }
+    };
+    let Readings {
+        parked_sinkage_m,
+        parked_pressure_pa,
+        soil_friction,
+        straight_mps,
+        aligning_torque_nm,
+        turning_sinkage_m,
+        stopped_mps,
+        parked_compaction_n,
+        parked_rut_m,
+        driven_cells,
+        problems,
+        kept_cells,
+        first_rut_m,
+        second,
+        second_cells,
+    } = readings;
+    hashes.push((
+        "the kept document's second run, tick 60".to_owned(),
+        hex(second.1),
+    ));
+    hashes.push((
+        "the sinkage of the third wheel after a second standing, thousandths of a metre".to_owned(),
+        thousandths(parked_sinkage_m),
+    ));
+    hashes.push((
+        "the pressure the third wheel puts on the mud, pascals".to_owned(),
+        (parked_pressure_pa.round() as i64).to_string(),
+    ));
+    hashes.push((
+        "what the mud leaves of the third wheel's grip, thousandths".to_owned(),
+        thousandths(soil_friction),
+    ));
+    hashes.push((
+        "speed after three seconds at full throttle, thousandths of a metre per second".to_owned(),
+        thousandths(straight_mps),
+    ));
+    hashes.push((
+        "the self-aligning moment of the outer front wheel a second into the turn, thousandths of a newton-metre".to_owned(),
+        thousandths(aligning_torque_nm),
+    ));
+    hashes.push((
+        "the sinkage of the fourth wheel a second into the turn, thousandths of a metre".to_owned(),
+        thousandths(turning_sinkage_m),
+    ));
+    hashes.push((
+        "speed at the end of the braking, thousandths of a metre per second".to_owned(),
+        thousandths(stopped_mps),
+    ));
+    hashes.push((
+        "the compaction of the third wheel standing in its rut, thousandths of a newton".to_owned(),
+        thousandths(parked_compaction_n),
+    ));
+    hashes.push((
+        "the rut under the fourth wheel where it stopped, thousandths of a metre".to_owned(),
+        thousandths(parked_rut_m),
+    ));
+    hashes.push((
+        "the cells of the layer where the car stopped".to_owned(),
+        driven_cells.to_string(),
+    ));
+    hashes.push((
+        "the cells the kept document has".to_owned(),
+        kept_cells.to_string(),
+    ));
+    hashes.push((
+        "the rut under the ground where the car started, thousandths of a metre".to_owned(),
+        thousandths(first_rut_m),
+    ));
+    hashes.push((
+        "the cells of the second run after a second".to_owned(),
+        second_cells.to_string(),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing.
+    if !(0.02..=0.035).contains(&parked_sinkage_m) {
+        return Err(format!(
+            "the car did not sink the 3 cm Bekker gives on mud: {parked_sinkage_m}"
+        ));
+    }
+    if !(100_000.0..=140_000.0).contains(&parked_pressure_pa) {
+        return Err(format!(
+            "the pressure under the wheel is not the mud's 112 to 130 kPa: {parked_pressure_pa}"
+        ));
+    }
+    if !(0.5..=0.65).contains(&soil_friction) {
+        return Err(format!("the soil leaves an odd grip: {soil_friction}"));
+    }
+    if !(0.8..=9.0).contains(&straight_mps) {
+        return Err(format!(
+            "the car did not reach the speed the mud lets it: {straight_mps}"
+        ));
+    }
+    if aligning_torque_nm >= 0.0 {
+        return Err(format!(
+            "the outer front wheel's self-aligning moment does not point out of the left turn: {aligning_torque_nm}"
+        ));
+    }
+    if stopped_mps.abs() > 0.05 {
+        return Err(format!("the car did not stop: {stopped_mps}"));
+    }
+    if parked_compaction_n.abs() > 1.0 {
+        return Err(format!(
+            "a wheel standing in its own rut still compacts: {parked_compaction_n}"
+        ));
+    }
+    if driven_cells < 20 || kept_cells != driven_cells || second_cells < driven_cells {
+        return Err(format!(
+            "the layer has {driven_cells} cells, the kept document {kept_cells}, the second run \
+             {second_cells}"
+        ));
+    }
+    if first_rut_m < 0.005 {
+        return Err(format!(
+            "the ground where the car started reads a rut of {first_rut_m}"
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the soft-ground scene has problems: {problems:?}"));
     }
     Ok(())
 }

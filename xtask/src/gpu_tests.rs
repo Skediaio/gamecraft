@@ -87,6 +87,7 @@ pub const SHARD_COUNT: usize = 12;
 /// a 1280x720 picture is 17.8 s and a small one 13.5 s: the three parents' times fit those two),
 /// and their first gate replaces them with what it reports.
 const GPU: &[Gpu] = &[
+    gpu("gamecraft-render", "anim_play", 720),
     gpu("gamecraft-render", "animation", 341),
     gpu("gamecraft-render", "attachment_lod", 206),
     gpu("gamecraft-render", "attachments", 529),
@@ -140,6 +141,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "gear_worn", 383),
     gpu("gamecraft-render", "reticle", 69),
     gpu("gamecraft-render", "rig_check", 12),
+    gpu("gamecraft-render", "ruts", 60),
     gpu("gamecraft-render", "shadow_in_the_air", 44),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
@@ -175,6 +177,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "gpu", 596),
     gpu("gamecraft-cli", "guide", 40),
     gpu("gamecraft-cli", "mirror_garden_pictures", 40),
+    gpu("gamecraft-cli", "lamplighter_pictures", 150),
     gpu("gamecraft-cli", "reimport", 120),
     gpu("gamecraft-cli", "skyllop_pictures", 25),
     gpu("gamecraft-cli", "sights", 140),
@@ -948,7 +951,8 @@ mod tests {
         ] {
             assert!(parse(args).is_err());
         }
-        let error = require_binary(Path::new("no-such-prebuilt-directory"), &GPU[0]).unwrap_err();
+        let animation = GPU.iter().find(|g| g.file == "animation").unwrap();
+        let error = require_binary(Path::new("no-such-prebuilt-directory"), animation).unwrap_err();
         assert!(error.contains("gamecraft-render::animation"));
     }
 

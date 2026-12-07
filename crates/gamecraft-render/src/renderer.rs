@@ -24,6 +24,7 @@ use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
+use crate::plays;
 use crate::pose::Motion;
 use crate::reload::ReloadPose;
 use crate::reticle;
@@ -195,6 +196,24 @@ impl UnitMeshes {
     }
 }
 
+/// The ruts of the run as the renderer has them ([`WorldRenderer::set_ruts`]).
+#[derive(Default)]
+struct RutDrawn {
+    /// The revision of the simulation's layer the cells were read at: they are read again
+    /// only when it moved (a wheel pressed a cell, a rut sprang back whole).
+    seen: Option<u64>,
+    /// Each cell with how deep it is drawn there, metres.
+    cells: Vec<([i64; 2], f64)>,
+    /// The items that draw the bands, with their mesh and material; made again when the cells
+    /// change and after every rebuild, which frees the scene.
+    items: Vec<(vc::ItemId, vc::MeshId, vc::MaterialId)>,
+    /// How many cells the items draw.
+    drawn: usize,
+    /// Whether the items are out of date: cells changed, or none could be made for want of a
+    /// height field.
+    dirty: bool,
+}
+
 /// What the last sync added to the renderer, freed by the next rebuild.
 #[derive(Default)]
 struct Built {
@@ -239,10 +258,10 @@ struct Built {
     /// are made the first frame it takes over, from what it keeps meanwhile
     /// ([`HlodBuilt::pending`]).
     horizon: BTreeMap<Cell, HlodBuilt>,
-    /// The sprites of every `sprite` component, in id order ([`crate::sheets`]), and the list
-    /// as last handed to VisionCraft's sprite pass, which draws it until the next call
-    /// replaces it. A sprite follows its entity at every sync
-    /// ([`WorldRenderer::move_sprites`]) and a flip-book its clock
+    /// The sprites of every `sprite` component, shown or hidden, in id order
+    /// ([`crate::sheets`]), and the list of the shown ones as last handed to VisionCraft's
+    /// sprite pass, which draws it until the next call replaces it. A sprite follows its
+    /// entity at every sync ([`WorldRenderer::move_sprites`]) and a flip-book its clock
     /// ([`WorldRenderer::animate_sprites`]).
     sprites: Vec<BuiltSprite>,
     sprite_list: Vec<vc::Sprite>,
@@ -254,24 +273,33 @@ struct Built {
 }
 
 /// One sprite of the scene: its entity, its component as built, the sheet it shows and the
-/// sprite as last handed to the renderer, with the frame that one shows.
+/// sprite as last handed to the renderer, with the frame that one shows. A hidden sprite
+/// (`visible: false`) is kept here with `shown` false: it takes no place in the list the
+/// renderer draws until a sync shows it again, and neither costs a rebuild.
 struct BuiltSprite {
     id: EntityId,
     sprite: Sprite,
     sheet: Sheet,
     frame: u32,
+    /// Whether the sprite is in the list the renderer was last given.
+    shown: bool,
     vc: vc::Sprite,
 }
 
 /// One tile map of the scene: its entity, its component as built (its tiles as last
 /// uploaded), the sheet it was built with and the texture that sheet's image was (another
-/// file under the same path is another texture), and the renderer's id for it.
+/// file under the same path is another texture), and the renderer's id for it while the
+/// renderer holds it: `None` while the map is hidden (`visible: false`), when a sync adds it
+/// again where it stands.
 struct BuiltTileMap {
     id: EntityId,
     map: TileMap,
     sheet: Sheet,
     texture: vc::TextureId,
-    vc: vc::TileMapId,
+    vc: Option<vc::TileMapId>,
+    /// Where the map stands as last told to the renderer, or where it will be told when it
+    /// is shown again, to see when its entity moved ([`WorldRenderer::refresh_tiles`]).
+    placed: vc::TileMap,
 }
 
 /// A pond on the GPU: its item, and what to say of it in the statistics.
@@ -1899,6 +1927,137 @@ fn character_pose(e: &Entity, body: Body) -> Mat4 {
     }
 }
 
+/// The sprites the renderer is given of `sprites`: those that are shown, at most
+/// `vc::MAX_SPRITES` of them, in id order.
+fn shown_sprites(sprites: &[BuiltSprite]) -> Vec<vc::Sprite> {
+    sprites
+        .iter()
+        .filter(|s| s.shown)
+        .map(|s| s.vc)
+        .take(vc::MAX_SPRITES)
+        .collect()
+}
+
+/// The sentence that says how many shown sprites of `sprites` the renderer is not given, when
+/// more are shown than it draws.
+fn sprites_left_out(sprites: &[BuiltSprite]) -> Option<String> {
+    let over = sprites
+        .iter()
+        .filter(|s| s.shown)
+        .count()
+        .saturating_sub(vc::MAX_SPRITES);
+    (over > 0).then(|| {
+        format!(
+            "{over} sprite{} left out: a picture draws at most {}",
+            if over == 1 { " was" } else { "s were" },
+            vc::MAX_SPRITES
+        )
+    })
+}
+
+/// The sentence of a map the renderer cannot hold.
+fn cannot_hold(e: &Entity, why: impl std::fmt::Display) -> String {
+    format!(
+        "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is not drawn: {why}",
+        e.id, e.name
+    )
+}
+
+/// Lets the renderer go of the map of `b` while it holds it: the tile pass draws nothing of
+/// it. A hidden map (`visible: false`) is let go, and shown again by an `add_map`.
+fn hide_map(r: &mut vc::Renderer, b: &mut BuiltTileMap) {
+    if let Some(vc) = b.vc.take() {
+        r.remove_tile_map(vc);
+    }
+}
+
+/// Adds the map of `b` to the renderer where its entity stands, with every tile: one write
+/// (a map that was hidden, or a new one). `false` when the renderer cannot hold it, which is
+/// said.
+fn add_map(
+    r: &mut vc::Renderer,
+    b: &mut BuiltTileMap,
+    vc_map: &vc::TileMap,
+    map: &TileMap,
+    e: &Entity,
+    problems: &mut Vec<String>,
+) -> bool {
+    match r.add_tile_map(vc_map, &sheets::vc_tiles(map)) {
+        Ok(vc) => {
+            b.vc = Some(vc);
+            b.placed = *vc_map;
+            b.map = map.clone();
+            true
+        }
+        Err(why) => {
+            problems.push(cannot_hold(e, why));
+            false
+        }
+    }
+}
+
+/// Sets the map of `b` again where its entity stands, with every tile: one write (it moved).
+/// `false` when the renderer cannot hold it any more, which is said.
+fn set_again(
+    r: &mut vc::Renderer,
+    b: &mut BuiltTileMap,
+    vc: vc::TileMapId,
+    vc_map: &vc::TileMap,
+    map: &TileMap,
+    e: &Entity,
+    problems: &mut Vec<String>,
+) -> bool {
+    match r.set_tile_map(vc, vc_map, &sheets::vc_tiles(map)) {
+        Ok(()) => {
+            b.placed = *vc_map;
+            b.map = map.clone();
+            true
+        }
+        Err(why) => {
+            r.remove_tile_map(vc);
+            b.vc = None;
+            problems.push(cannot_hold(e, why));
+            false
+        }
+    }
+}
+
+/// Brings `b`, a map the build before kept, to `map` as the world has it now: hidden (the
+/// renderer lets go of it), or shown where its entity stands: in its place when it did not
+/// move and its sheet was not cut again nor given another image (`redrawn`), its changed
+/// cells costing their chunks alone; set again with every tile when it moved or `redrawn`
+/// (its cells are frame rects of another layout); added with every tile when it was hidden.
+/// `None` when the renderer cannot hold it, which is said (`Scene::sheets`).
+fn keep_map(
+    r: &mut vc::Renderer,
+    mut b: BuiltTileMap,
+    vc_map: &vc::TileMap,
+    map: &TileMap,
+    e: &Entity,
+    redrawn: bool,
+    problems: &mut Vec<String>,
+) -> Option<BuiltTileMap> {
+    if !map.visible {
+        hide_map(r, &mut b);
+        b.placed = *vc_map;
+        b.map = map.clone();
+        return Some(b);
+    }
+    let kept = match b.vc {
+        Some(vc) if !redrawn && sheets::same_place(&b.placed, vc_map) => {
+            let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
+            if !cells.is_empty() {
+                r.set_tiles(vc, &cells, &tiles);
+            }
+            b.map = map.clone();
+            true
+        }
+        Some(vc) => set_again(r, &mut b, vc, vc_map, map, e, problems),
+        None => add_map(r, &mut b, vc_map, map, e, problems),
+    };
+    kept.then_some(b)
+}
+
 /// What of an entity the scene's geometry is built from. A character's position and rotation
 /// are left out (unless it also has a shape or a plant): a character that walks moves its
 /// instance (its capsule's or its model's), it does not rebuild the scene.
@@ -1960,7 +2119,10 @@ fn drawn_slots(e: &Entity) -> Vec<DrawnSlot> {
 /// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape or a
 /// model with `visible: false` neither, in anything: items, far levels). A character draws its
 /// model, or its capsule when it has no model: with a hidden model it draws nothing, and no
-/// capsule takes the model's place.
+/// capsule takes the model's place. A hidden sprite or tile map still counts: it is shown and
+/// hidden without a rebuild ([`WorldRenderer::move_sprites`],
+/// [`WorldRenderer::refresh_tiles`]), so the scene's key keeps the entity. A hidden glow does
+/// not: its item is made again.
 fn draws(e: &Entity) -> bool {
     e.visible_shape().is_some()
         || e.plant().is_some()
@@ -1972,9 +2134,25 @@ fn draws(e: &Entity) -> bool {
         || e.decal().is_some()
         // The wheels of a vehicle are drawn whatever else of it is.
         || e.vehicle().is_some_and(|v| !v.wheels.is_empty())
-        || e.glow().is_some()
+        || e.visible_glow().is_some()
         || e.sprite().is_some()
         || e.tile_map().is_some()
+}
+
+/// Whether `e` draws a sprite or a tile map and nothing else: both are placed again at every
+/// sync from the entity's pose, so it moves without a rebuild.
+fn pictures_only(e: &Entity) -> bool {
+    (e.sprite().is_some() || e.tile_map().is_some())
+        && e.visible_shape().is_none()
+        && e.plant().is_none()
+        && e.character().is_none()
+        && e.model().is_none()
+        && e.road().is_none()
+        && e.water().is_none()
+        && e.cable().is_none()
+        && e.decal().is_none()
+        && e.vehicle().is_none()
+        && e.visible_glow().is_none()
 }
 
 impl DrawnEntity {
@@ -1986,9 +2164,10 @@ impl DrawnEntity {
             return None;
         }
         // What moves its instances between rebuilds: a character without a shape or a plant
-        // (its body or its model), and an entity that is only a cable (its tube follows the
-        // entities it hangs between).
-        let it_walks = walks(e);
+        // (its body or its model), an entity that is only a cable (its tube follows the
+        // entities it hangs between), and one that is only a picture, a sprite or a tile map
+        // (`move_sprites`, `refresh_tiles`): a layer a script slides does not rebuild.
+        let it_walks = walks(e) || pictures_only(e);
         let cable_only = cable.is_some()
             && shape.is_none()
             && plant.is_none()
@@ -2010,7 +2189,8 @@ impl DrawnEntity {
             cable: cable.cloned(),
             decal: e.decal().cloned(),
             vehicle: e.vehicle().cloned(),
-            glow: e.glow().cloned(),
+            // Shown or hidden: which it is costs no rebuild, so the key does not say.
+            glow: e.visible_glow().cloned(),
             sprite: e.sprite().cloned(),
             tilemap: e.tile_map().map(sheets::head),
         })
@@ -2031,9 +2211,17 @@ impl DrawnEntity {
             && self.cable.as_ref() == e.cable()
             && self.decal.as_ref() == e.decal()
             && self.vehicle.as_ref() == e.vehicle()
-            && self.glow.as_ref() == e.glow()
-            && self.sprite.as_ref() == e.sprite()
-            && self.tilemap.as_ref() == e.tile_map().map(sheets::head).as_ref()
+            && self.glow.as_ref() == e.visible_glow()
+            && match (self.sprite.as_ref(), e.sprite()) {
+                (Some(a), Some(b)) => sheets::same_picture(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (self.tilemap.as_ref(), e.tile_map()) {
+                (Some(a), Some(b)) => sheets::same_head(a, b),
+                (None, None) => true,
+                _ => false,
+            }
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -2342,6 +2530,12 @@ pub struct WorldRenderer {
     /// ([`WorldRenderer::set_wheels`]); a vehicle not in it shows its wheels as the document
     /// has them, at rest.
     wheels: BTreeMap<EntityId, Vec<WheelPose>>,
+    /// The ruts the wheels of the run left in soft ground, as the host last handed them
+    /// ([`WorldRenderer::set_ruts`]) and as they are drawn.
+    ruts: RutDrawn,
+    /// The height field of the last build when the host gave none (the renderer built the
+    /// ground itself): what the ruts are laid on between rebuilds.
+    own_field: Option<std::sync::Arc<HeightField>>,
     /// Terrain chunks are shaded by the layers; the renderer still wants a material per item.
     terrain_material: vc::MaterialId,
     /// The material of every pond ([`crate::water::pond_material`]), kept for the renderer's life.
@@ -2427,6 +2621,8 @@ pub struct WorldRenderer {
     raised: BTreeMap<EntityId, f32>,
     /// The reloads under way, by entity ([`Self::set_reloads`]).
     reloads: BTreeMap<EntityId, ReloadPose>,
+    /// The clip each character plays by name, by entity ([`Self::set_plays`]).
+    plays: BTreeMap<EntityId, plays::ClipPlay>,
     /// How far each character's weapon is down, by entity ([`Self::set_down`]).
     downs: BTreeMap<EntityId, hold::Down>,
     /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
@@ -3015,6 +3211,8 @@ impl WorldRenderer {
             units,
             wheel_meshes,
             wheels: BTreeMap::new(),
+            ruts: RutDrawn::default(),
+            own_field: None,
             terrain_material,
             pond_material,
             sea_of: None,
@@ -3051,6 +3249,7 @@ impl WorldRenderer {
             feet_ground: BTreeMap::new(),
             raised: BTreeMap::new(),
             reloads: BTreeMap::new(),
+            plays: BTreeMap::new(),
             downs: BTreeMap::new(),
             reload_offsets: BTreeMap::new(),
             holds: BTreeMap::new(),
@@ -3242,6 +3441,12 @@ impl WorldRenderer {
         self.move_decals(world);
         self.move_glows(world);
         self.move_sprites(world);
+        if self.ruts.dirty {
+            let mut problems = std::mem::take(&mut self.problems);
+            let own = self.own_field.clone();
+            self.place_ruts(heights.or(own.as_deref()), &mut problems);
+            self.problems = problems;
+        }
         self.problems()
     }
 
@@ -3888,6 +4093,87 @@ impl WorldRenderer {
     /// said anything.
     pub fn wheel_poses(&self) -> &BTreeMap<EntityId, Vec<WheelPose>> {
         &self.wheels
+    }
+
+    /// Says where the wheels of the run left ruts in soft ground, for the next frame or
+    /// picture: the simulation's deformation layer ([`gamecraft_sim::Sim::ruts`]) as it
+    /// stands at `tick`, or `None` when nothing plays. The cells are read again only when the
+    /// layer moved; then the ruts are made again as one mesh per depth band lying on the
+    /// height field, at the next sync ([`crate::ruts`]). A rebuild makes them again too, and
+    /// frees the ones before.
+    pub fn set_ruts(&mut self, ruts: Option<(&gamecraft_sim::Ruts, u64)>) {
+        let Some((ruts, tick)) = ruts else {
+            if self.ruts.seen.take().is_some() || !self.ruts.cells.is_empty() {
+                self.ruts.cells.clear();
+                self.ruts.dirty = true;
+            }
+            return;
+        };
+        if self.ruts.seen == Some(ruts.revision()) {
+            return;
+        }
+        self.ruts.seen = Some(ruts.revision());
+        self.ruts.cells = ruts.read(tick).map(|rut| (rut.cell, rut.depth_m)).collect();
+        self.ruts.dirty = true;
+    }
+
+    /// How many rut cells the items of the last sync draw.
+    pub fn rut_cells_drawn(&self) -> usize {
+        self.ruts.drawn
+    }
+
+    /// How many items draw the ruts: one per depth band that has a cell.
+    pub fn rut_items(&self) -> usize {
+        self.ruts.items.len()
+    }
+
+    /// Removes the items of the ruts, their meshes and their materials: before a rebuild
+    /// frees the scene, and before the ruts are made again.
+    fn clear_ruts(&mut self) {
+        for (item, mesh, material) in self.ruts.items.drain(..) {
+            self.renderer.remove_item(item);
+            self.renderer.remove_mesh(mesh);
+            self.renderer.remove_material(material);
+        }
+        self.ruts.drawn = 0;
+        // To be made again as a field comes: a rebuild frees the scene under them.
+        self.ruts.dirty = !self.ruts.cells.is_empty();
+    }
+
+    /// Makes the items of the ruts when they are out of date and `field` is a height field
+    /// to lay them on; else they stay out of date until a sync brings one.
+    fn place_ruts(&mut self, field: Option<&HeightField>, problems: &mut Vec<String>) {
+        if !self.ruts.dirty {
+            return;
+        }
+        self.clear_ruts();
+        let Some(field) = field else {
+            return;
+        };
+        self.ruts.dirty = false;
+        if self.ruts.cells.is_empty() {
+            return;
+        }
+        let meshes = crate::ruts::meshes(self.ruts.cells.iter().copied(), field);
+        self.ruts.drawn = meshes.cells;
+        for (band, mesh) in meshes.bands.into_iter().enumerate() {
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            match upload_mesh(&mut self.renderer, &mesh) {
+                Ok(id) => {
+                    let material = self.renderer.add_material(&crate::ruts::material(band));
+                    let item = self
+                        .renderer
+                        .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
+                    self.ruts.items.push((item, id, material));
+                }
+                Err(e) => problems.push(format!(
+                    "The ruts of depth band {band} could not be uploaded, so they are not \
+                         drawn: {e}."
+                )),
+            }
+        }
     }
 
     /// The muzzle of the held weapon in the world at the last frame one was placed: where
@@ -4890,6 +5176,17 @@ impl WorldRenderer {
         self.reloads = reloads;
     }
 
+    /// The clip each character plays by name (`anim.play`; `docs/design/animation.md`,
+    /// *Playing a clip by name*), by entity: from the next frame on, each is drawn with its
+    /// clip sampled at the play's time, over the locomotion's pose on the joints of the
+    /// play's layer, by the play's weight ([`plays::overlay`]). From what the simulation says
+    /// (`gamecraft_sim::Sim::clips_playing`); the renderer never queries it itself. A clip
+    /// the character's model does not hold is said with the frame's problems. Replaces what
+    /// was set; nothing is set at first, and nothing of it is kept in a document or hashed.
+    pub fn set_plays(&mut self, plays: BTreeMap<EntityId, plays::ClipPlay>) {
+        self.plays = plays;
+    }
+
     /// How far each character's weapon is down, by entity
     /// (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run pose*): from the next
     /// frame on, a character whose weapon is lowered on a toggle holds it low against its
@@ -5159,6 +5456,7 @@ impl WorldRenderer {
             hidden,
             raised,
             reloads,
+            plays,
             downs,
             holds,
             gear,
@@ -5206,6 +5504,9 @@ impl WorldRenderer {
                     (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
+                // A clip the character plays by name comes over what follows: a foot on the
+                // ground and a hand on a weapon count for what its weight leaves.
+                let play = plays.get(id);
                 // The feet on the ground the host found under them ([`Self::set_feet_ground`]),
                 // before anything is held: the weapon's place is taken from the fit as it ends.
                 if let Some(ground) = feet_ground.get(id)
@@ -5292,6 +5593,51 @@ impl WorldRenderer {
                     };
                     if let Some(report) = report {
                         held_now.insert(*id, report);
+                    }
+                }
+                if let Some(play) = play {
+                    let found = m
+                        .animation
+                        .as_ref()
+                        .and_then(|a| a.clips.iter().find(|c| c.name == play.clip));
+                    match found {
+                        Some(clip) => {
+                            let masks = plays::Masks::of(&rig.skeleton);
+                            plays::overlay(&rig.skeleton, &masks, &mut drawn, clip, play);
+                        }
+                        None => {
+                            // Said once per model and clip, with what the model does hold.
+                            let mut names: Vec<&str> = m
+                                .animation
+                                .as_ref()
+                                .map(|a| a.clips.iter().map(|c| c.name.as_str()).collect())
+                                .unwrap_or_default();
+                            names.sort_unstable();
+                            let who = world.and_then(|w| w.entity(*id)).map_or_else(
+                                || id.0.to_string(),
+                                |e| {
+                                    if e.name.is_empty() {
+                                        id.0.to_string()
+                                    } else {
+                                        e.name.clone()
+                                    }
+                                },
+                            );
+                            let note = format!(
+                                "`{who}` plays the clip \"{}\", which its model `{}` does not \
+                                 hold; its clips are: {}",
+                                play.clip,
+                                row.asset,
+                                if names.is_empty() {
+                                    "none".to_string()
+                                } else {
+                                    names.join(", ")
+                                }
+                            );
+                            if !notes.contains(&note) {
+                                notes.push(note);
+                            }
+                        }
                     }
                 }
                 let globals = rig.skeleton.globals(&drawn.pose);
@@ -6811,21 +7157,28 @@ impl WorldRenderer {
         }
     }
 
-    /// Places again every sprite at its entity's pose: a sprite follows its entity without a
-    /// rebuild, whether the entity walks or was moved; called by every sync. A sync at which
-    /// every sprite stands as before hands the renderer nothing.
+    /// Places again every sprite at its entity's pose, and shows or hides it as its
+    /// component says: a sprite follows its entity without a rebuild, whether the entity walks
+    /// or was moved, and `entity.set` with `visible` takes it from the list the renderer draws
+    /// or puts it back without one; called by every sync. A sync at which every sprite stands
+    /// and is shown as before hands the renderer nothing.
     fn move_sprites(&mut self, world: &World) {
         let mut changed = false;
         for s in &mut self.built.sprites {
             let Some((e, sprite)) = world.entity(s.id).and_then(|e| Some((e, e.sprite()?))) else {
                 continue;
             };
-            if let Some(placed) = sheets::place(e, sprite) {
+            let shown = sprite.visible;
+            if shown && let Some(placed) = sheets::place(e, sprite) {
                 let vc = sheets::vc_sprite(&placed, sprite, &s.sheet, s.frame, s.vc.sheet);
                 if vc != s.vc {
                     s.vc = vc;
                     changed = true;
                 }
+            }
+            if s.shown != shown {
+                s.shown = shown;
+                changed = true;
             }
         }
         if changed {
@@ -6833,16 +7186,15 @@ impl WorldRenderer {
         }
     }
 
-    /// Hands the renderer the sprites as they are now (the whole list: the renderer draws
-    /// what it was last given).
+    /// Hands the renderer the sprites that are shown as they are now: the whole list, at most
+    /// `vc::MAX_SPRITES` of them (the renderer draws what it was last given); what is over it
+    /// is said.
     fn send_sprites(&mut self) {
-        self.built.sprite_list.clear();
-        self.built
-            .sprite_list
-            .extend(self.built.sprites.iter().map(|s| s.vc));
-        let list = std::mem::take(&mut self.built.sprite_list);
-        self.renderer.set_sprites(&list);
-        self.built.sprite_list = list;
+        self.built.sprite_list = shown_sprites(&self.built.sprites);
+        if let Some(over) = sprites_left_out(&self.built.sprites) {
+            self.problems.push(over);
+        }
+        self.renderer.set_sprites(&self.built.sprite_list);
     }
 
     /// Shows every flip-book's frame at `time_s`, the clock of the picture (never the
@@ -6872,39 +7224,80 @@ impl WorldRenderer {
     }
 
     /// Brings the tiles of the scene's tile maps up to date with their entities', cell by
-    /// cell: of `changed` entities only when the sync knows them (in id order; `None`: all),
-    /// and a changed cell costs its chunk of 64 x 64 cells one write
-    /// ([`Self::tile_uploads`]), never a rebuild. Called by every sync that rebuilt nothing:
-    /// a map whose grid, sheet or look changed is not the same head and did rebuild.
+    /// cell, and shows or hides a map as its component says: of `changed` entities only when
+    /// the sync knows them (in id order; `None`: all); a changed cell costs its chunk of
+    /// 64 x 64 cells one write ([`Self::tile_uploads`]), a map hidden (`entity.set` with
+    /// `visible: false`) is let go and one shown again added where it stands, and none of it
+    /// is a rebuild. Called by every sync that rebuilt nothing: a map whose grid, sheet or
+    /// look changed is not the same head and did rebuild.
     fn refresh_tiles(&mut self, world: &World, changed: Option<&[EntityId]>) {
-        for b in &mut self.built.tile_maps {
+        let mut left_out = None;
+        for (at, b) in self.built.tile_maps.iter_mut().enumerate() {
             if let Some(changed) = changed
                 && changed.binary_search(&b.id).is_err()
             {
                 continue;
             }
-            let Some(map) = world.entity(b.id).and_then(Entity::tile_map) else {
+            let Some(e) = world.entity(b.id) else {
                 continue;
             };
-            let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
-            if cells.is_empty() {
+            let Some(map) = e.tile_map() else {
+                continue;
+            };
+            if !map.visible {
+                // Hidden: the renderer lets go of it; where it stands is kept for when it is
+                // shown again.
+                hide_map(&mut self.renderer, b);
+                b.map = map.clone();
                 continue;
             }
-            self.renderer.set_tiles(b.vc, &cells, &tiles);
-            b.map = map.clone();
+            let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
+            let now = sheets::vc_tile_map(e, map, &b.sheet, b.texture);
+            let mut failed = false;
+            match (b.vc, now) {
+                // Shown again: added where it stands, with every tile.
+                (None, Some(now)) => {
+                    failed = !add_map(&mut self.renderer, b, &now, map, e, &mut self.problems);
+                }
+                // A map whose entity moved (a layer of parallax a script slides) is set again
+                // where it stands: one write, never a rebuild.
+                (Some(vc), Some(now)) if !sheets::same_place(&b.placed, &now) => {
+                    failed =
+                        !set_again(&mut self.renderer, b, vc, &now, map, e, &mut self.problems);
+                }
+                _ => {
+                    if let Some(vc) = b.vc
+                        && !cells.is_empty()
+                    {
+                        self.renderer.set_tiles(vc, &cells, &tiles);
+                    }
+                    b.map = map.clone();
+                }
+            }
+            if failed {
+                left_out = Some(at);
+                break;
+            }
+        }
+        if let Some(at) = left_out {
+            self.built.tile_maps.swap_remove(at);
         }
     }
 
-    /// How many sprites the last build drew (one per `sprite` component whose sheet's image
-    /// can be drawn): a count for tests.
+    /// How many sprites the renderer was last given (one per `sprite` component that is shown
+    /// and whose sheet's image can be drawn): a count for tests.
     pub fn sprite_count(&self) -> usize {
-        self.built.sprites.len()
+        self.built.sprite_list.len()
     }
 
-    /// How many tile maps the renderer holds for the scene (one per `tilemap` component whose
-    /// sheet's image can be drawn): a count for tests.
+    /// How many tile maps the renderer holds for the scene (one per `tilemap` component that
+    /// is shown and whose sheet's image can be drawn): a count for tests.
     pub fn tile_map_count(&self) -> usize {
-        self.built.tile_maps.len()
+        self.built
+            .tile_maps
+            .iter()
+            .filter(|b| b.vc.is_some())
+            .count()
     }
 
     /// Queue writes of tile cells since the renderer was made, and their bytes: a map's first
@@ -6944,7 +7337,7 @@ impl WorldRenderer {
             for (p, before) in group.placed.iter().zip(&group.instances) {
                 let now = world
                     .entity(p.id)
-                    .and_then(|e| e.glow().and_then(|g| glow::matrix(e, g)))
+                    .and_then(|e| e.visible_glow().and_then(|g| glow::matrix(e, g)))
                     .unwrap_or(*before);
                 changed |= now != *before;
                 instances.push(now);
@@ -7471,6 +7864,9 @@ impl WorldRenderer {
         );
         // The tile maps of the build before: kept where all but the tiles is the same.
         let old_maps = std::mem::take(&mut self.built.tile_maps);
+        // The ruts are not of the scene's build, so the build does not free them: they go
+        // here and are made again below, on the new ground.
+        self.clear_ruts();
         free(&mut self.renderer, &mut self.built);
         // Every item of the scene is new: nothing posed is left to put back, and the items
         // that drew loose parts are gone ([`WorldRenderer::place_loose`] makes them again).
@@ -7652,6 +8048,17 @@ impl WorldRenderer {
                 self.renderer.remove_material(material.id);
             }
         }
+        // The ruts on the ground of this build; without a host's field the one built here is
+        // what they are laid on between rebuilds.
+        self.own_field = match &field {
+            Some(Cow::Owned(built)) if heights.is_none() => {
+                Some(std::sync::Arc::new(built.clone()))
+            }
+            _ => None,
+        };
+        let own = self.own_field.clone();
+        let field = heights.or(own.as_deref());
+        self.place_ruts(field, &mut problems);
         self.problems = problems;
     }
 
@@ -9064,8 +9471,8 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
     built.glows.clear();
     built.sprites.clear();
     built.sprite_list.clear();
-    for map in built.tile_maps.drain(..) {
-        r.remove_tile_map(map.vc);
+    for mut map in built.tile_maps.drain(..) {
+        hide_map(r, &mut map);
     }
     for id in built.items.drain(..) {
         r.remove_item(id);
@@ -11503,7 +11910,8 @@ impl Scene<'_> {
 
 impl Scene<'_> {
     /// Sheets ([`crate::sheets`]): every `sprite` component a sprite of VisionCraft's sprite
-    /// pass, in id order, and every `tilemap` component a map of its tile pass. A map whose
+    /// pass, in id order, and every `tilemap` component a map of its tile pass; a hidden one
+    /// (`visible: false`) is kept out of the pass until a sync shows it. A map whose
     /// entity, sheet (as the world defines it now), grid and look are those of the build
     /// before (`old`) keeps its map there: its changed cells cost their chunks alone, never
     /// its whole upload; one whose sheet, image or look changed is set again in its place. A
@@ -11528,7 +11936,11 @@ impl Scene<'_> {
         };
         let mut sprites: Vec<BuiltSprite> = Vec::new();
         for e in world.entities() {
-            let Some(sprite) = e.sprite() else { continue };
+            // Shown or hidden: a hidden sprite is kept, out of the renderer's list, until a
+            // sync shows it again.
+            let Some(sprite) = e.sprite() else {
+                continue;
+            };
             let Some(texture) = lookups.texture(&sprite.sheet, e, SPRITE, problems) else {
                 continue;
             };
@@ -11549,22 +11961,21 @@ impl Scene<'_> {
                 sprite: sprite.clone(),
                 sheet: sheet.clone(),
                 frame,
+                shown: sprite.visible,
                 vc: sheets::vc_sprite(&placed, sprite, sheet, frame, texture),
             });
         }
-        // Most sprites in a frame: what is over it is left out and said.
-        if sprites.len() > vc::MAX_SPRITES {
-            let over = sprites.len() - vc::MAX_SPRITES;
-            sprites.truncate(vc::MAX_SPRITES);
-            problems.push(format!(
-                "{over} sprite{} left out: a picture draws at most {}",
-                if over == 1 { " was" } else { "s were" },
-                vc::MAX_SPRITES
-            ));
+        // Most shown sprites in a frame: what is over it is left out and said.
+        if let Some(over) = sprites_left_out(&sprites) {
+            problems.push(over);
         }
         let mut maps: Vec<BuiltTileMap> = Vec::new();
         for e in world.entities() {
-            let Some(map) = e.tile_map() else { continue };
+            // Shown or hidden: a hidden map is kept, out of the renderer's tile pass, until a
+            // sync shows it again.
+            let Some(map) = e.tile_map() else {
+                continue;
+            };
             let Some(texture) = lookups.texture(&map.sheet, e, TILE_MAP, problems) else {
                 continue;
             };
@@ -11577,64 +11988,45 @@ impl Scene<'_> {
                 ));
                 continue;
             };
-            let tiles = sheets::vc_tiles(map);
             let same = |b: &BuiltTileMap| {
                 b.id == e.id
                     && b.sheet == *sheet
                     && b.texture == texture
-                    && sheets::head(&b.map) == sheets::head(map)
+                    && sheets::same_head(&b.map, map)
             };
-            let kept = old.iter().position(same);
-            if let Some(at) = kept {
-                // Only tiles differ, if anything: theirs cost their chunks alone.
+            // The map the build before kept for this entity, if any: its map in its place
+            // when all but the tiles is the same (they cost their chunks alone), and set
+            // again where it is, its whole cells uploaded once, when its sheet, image, grid
+            // or look changed.
+            let before = old
+                .iter()
+                .position(same)
+                .or_else(|| old.iter().position(|b| b.id == e.id));
+            if let Some(at) = before {
                 let mut b = old.swap_remove(at);
-                let (cells, tiles) = sheets::cell_changes(&b.map.tiles, &map.tiles, map.cells[0]);
-                if !cells.is_empty() {
-                    r.set_tiles(b.vc, &cells, &tiles);
-                }
-                b.map = map.clone();
-                maps.push(b);
-            } else if let Some(at) = old.iter().position(|b| b.id == e.id) {
-                // The same entity with another sheet, image, grid or look: its map is set
-                // again where it is, its whole cells uploaded once.
-                let mut b = old.swap_remove(at);
-                match r.set_tile_map(b.vc, &vc_map, &tiles) {
-                    Ok(()) => {
-                        b.map = map.clone();
-                        b.sheet = sheet.clone();
-                        b.texture = texture;
-                        maps.push(b);
-                    }
-                    Err(why) => {
-                        r.remove_tile_map(b.vc);
-                        problems.push(format!(
-                            "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is \
-                             not drawn: {why}",
-                            e.id, e.name
-                        ));
-                    }
-                }
+                // Another cut or image of its sheet: the whole map is set again.
+                let redrawn = b.sheet != *sheet || b.texture != texture;
+                b.sheet = sheet.clone();
+                b.texture = texture;
+                maps.extend(keep_map(r, b, &vc_map, map, e, redrawn, problems));
             } else {
-                match r.add_tile_map(&vc_map, &tiles) {
-                    Ok(vc) => maps.push(BuiltTileMap {
-                        id: e.id,
-                        map: map.clone(),
-                        sheet: sheet.clone(),
-                        texture,
-                        vc,
-                    }),
-                    Err(why) => problems.push(format!(
-                        "Entity {} \"{}\" has a tile map the renderer cannot hold, so it is not \
-                         drawn: {why}",
-                        e.id, e.name
-                    )),
+                let mut b = BuiltTileMap {
+                    id: e.id,
+                    map: map.clone(),
+                    sheet: sheet.clone(),
+                    texture,
+                    vc: None,
+                    placed: vc_map,
+                };
+                if !map.visible || add_map(r, &mut b, &vc_map, map, e, problems) {
+                    maps.push(b);
                 }
             }
         }
-        for b in old {
-            r.remove_tile_map(b.vc);
+        for mut b in old {
+            hide_map(r, &mut b);
         }
-        let list: Vec<vc::Sprite> = sprites.iter().map(|s| s.vc).collect();
+        let list = shown_sprites(&sprites);
         r.set_sprites(&list);
         built.sprites = sprites;
         built.sprite_list = list;
@@ -11653,7 +12045,7 @@ impl Scene<'_> {
     fn glows(&mut self, world: &World, rooms: &mut RoomAtlases) {
         let mut groups: BTreeMap<glow::Key, GlowGroup> = BTreeMap::new();
         for e in world.entities() {
-            let Some(g) = e.glow() else { continue };
+            let Some(g) = e.visible_glow() else { continue };
             match glow::matrix(e, g) {
                 Some(at) => {
                     let group = groups.entry(glow::Key::of(g)).or_insert_with(|| GlowGroup {
@@ -11792,7 +12184,89 @@ fn plant_material(kind: PartKind, tex: PlantTextures, tint: [f32; 3]) -> vc::Mat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_world::{Component, EntityDraft, ModelCollider};
+    use gamecraft_world::{
+        Component, EntityDraft, Glow, ModelCollider, Sprite, TileMap, TilePlane,
+    };
+
+    /// A lamp: a sprite and a glow on one entity, both shown.
+    fn lamp() -> EntityDraft {
+        EntityDraft {
+            name: "Lamp".into(),
+            components: vec![
+                Component::Sprite(Sprite::new("lamp", 0, [1.0, 2.0])),
+                Component::Glow(Glow::new([2.0, 2.0], [1.0, 0.8, 0.5], 3.0)),
+            ],
+            ..EntityDraft::default()
+        }
+    }
+
+    #[test]
+    fn a_hidden_sprite_or_tile_map_stays_in_the_scene_s_key_and_a_hidden_glow_leaves() {
+        let mut world = World::new("Lamps", 1);
+        let shown = world.add_entity(lamp()).unwrap();
+        let mapped = world
+            .add_entity(EntityDraft {
+                components: vec![Component::TileMap(TileMap::new(
+                    "town",
+                    TilePlane::Wall,
+                    [2, 1],
+                    [1.0, 1.0],
+                    vec![1, 2],
+                ))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let drawn = DrawnEntity::of(world.entity(shown).unwrap()).unwrap();
+        assert!(drawn.sprite.is_some() && drawn.glow.is_some());
+        assert!(pictures_only(world.entity(mapped).unwrap()));
+
+        // The lamp's pictures are hidden one by one. A hidden sprite stays in what the entity
+        // draws for the scene's key: `move_sprites` takes it from the sprite pass, and puts it
+        // back, without a rebuild. A hidden glow leaves: its item is made again by a rebuild.
+        world
+            .entity_mut(shown)
+            .unwrap()
+            .sprite_mut()
+            .unwrap()
+            .visible = false;
+        let e = world.entity(shown).unwrap();
+        let now = DrawnEntity::of(e).unwrap();
+        assert!(now.sprite.is_some() && now.glow.is_some());
+        assert!(drawn.is(e), "hiding a sprite does not change the key");
+        world.entity_mut(shown).unwrap().glow_mut().unwrap().visible = false;
+        let e = world.entity(shown).unwrap();
+        let now = DrawnEntity::of(e).unwrap();
+        assert!(now.sprite.is_some() && now.glow.is_none());
+        assert!(!drawn.is(e), "hiding a glow changes the key");
+        assert!(draws(e), "the hidden sprite keeps the entity in the key");
+        // A hidden glow on its own is nothing.
+        let pane = world
+            .add_entity(EntityDraft {
+                components: vec![Component::Glow(Glow::new([2.0, 2.0], [1.0, 0.8, 0.5], 3.0))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        assert!(draws(world.entity(pane).unwrap()));
+        world.entity_mut(pane).unwrap().glow_mut().unwrap().visible = false;
+        assert!(!draws(world.entity(pane).unwrap()));
+        assert!(DrawnEntity::of(world.entity(pane).unwrap()).is_none());
+
+        // A hidden map is a picture that stays: the renderer holds no map for it until a sync
+        // shows it again (`refresh_tiles`), and it moves without a rebuild.
+        let mapped_before = DrawnEntity::of(world.entity(mapped).unwrap()).unwrap();
+        world
+            .entity_mut(mapped)
+            .unwrap()
+            .tile_map_mut()
+            .unwrap()
+            .visible = false;
+        assert!(pictures_only(world.entity(mapped).unwrap()));
+        assert!(DrawnEntity::of(world.entity(mapped).unwrap()).is_some());
+        assert!(
+            mapped_before.is(world.entity(mapped).unwrap()),
+            "hiding a map does not change the key"
+        );
+    }
 
     fn crate_model(scale: f64) -> Component {
         Component::Model(Model {

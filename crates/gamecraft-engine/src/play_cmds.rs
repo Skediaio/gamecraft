@@ -2122,7 +2122,7 @@ fn state_spec() -> CommandSpec {
              trigger_errors: [{{trigger or script, tick, error}}], \
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
-             wheel_casts}}}}, clock: {{date, time_of_day_h, \
+             wheel_casts}}}}, ruts: {{cells, cap, evicted}}, clock: {{date, time_of_day_h, \
              time_scale}}, turns?, move_pending?}}"
         ),
         json!({}),
@@ -2165,10 +2165,16 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
         "clock": crate::world_cmds::clock_json(&sim.world().environment),
         "timers": crate::timer_cmds::timers_json(sim.world(), Some(sim)),
+        "clips": crate::anim_cmds::plays_json(sim),
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
         "script_budget": {"limit": limit, "used": used, "remaining": limit.saturating_sub(used)},
         "work": work_json(sim),
+        "ruts": {
+            "cells": sim.ruts().len(),
+            "cap": gamecraft_sim::Ruts::cap(),
+            "evicted": sim.ruts().evicted(),
+        },
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         put_hash(map, sim, &p)?;

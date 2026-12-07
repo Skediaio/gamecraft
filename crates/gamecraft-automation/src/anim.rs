@@ -83,7 +83,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Reads a motion capture (a BVH file, or one animation of a glTF file) and puts it \
              on a character's skeleton as a clip. The answer is the report of the \
              retargeting (each joint of the file and the joint it became, what was left out, \
-             the scale, the root's speed and turn, the foot contacts, the notes), the clip \
+             the scale, the root's speed and turn, the foot contacts of the capture and how \
+             far each stayed where it landed once the leg was solved to pin it, the notes), \
+             the clip \
              (name, duration, frames, speed, turn, loop) and its check. With `to: true` the \
              clip is written as a recipe into the clip list beside `model` \
              (`<model>.clips.json`): a new list, or the one there with a clip of the same \
@@ -103,7 +105,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "{name, scheme, mapped: [[file, skeleton]], not_in_skeleton, unmapped, still, \
              source_leg_m, skeleton_leg_m, scale, facing_deg, facing_from, frames, fps, \
              duration_s, root_travel_m, speed_mps, speed_from, turn_rate_deg, loop, loop_from, \
-             seam_m, seam_deg, contacts: [{foot, from_s, to_s, slide_mps}], notes, skeleton, \
+             seam_m, seam_deg, contacts: [{foot, from_s, to_s, slide_mps}], pinned: [{foot, \
+             from_s, to_s, drift_m}], notes, skeleton, \
              clip: {name, duration_s, frames, speed_mps, turn_rate_deg, loop, tracks}, check, \
              list?: {path, clips}}",
             json!({"path": "walk.bvh"}),
@@ -965,7 +968,7 @@ impl Host {
 
     /// A file inside the read root, read whole (at most a model's size), following a link as
     /// the game reads it.
-    fn read_inside(&self, given: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_inside(&self, given: &str) -> Result<Vec<u8>, String> {
         use crate::files::MAX_ASSET_BYTES;
         let shown = shorten(given.trim());
         let file = self.file_inside(given)?;

@@ -151,6 +151,7 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
     world.set_model_sockets(host.all_model_sockets().clone());
     world.set_model_holds(host.all_model_held().clone());
     world.set_model_nodes(host.all_model_nodes().clone());
+    world.set_model_clips(host.all_model_clips().clone());
     world.set_ammo_catalog(prefix.ammo.clone());
     if let Some(tiles) = host.heightmap()
         && world

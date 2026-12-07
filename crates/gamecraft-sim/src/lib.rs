@@ -235,8 +235,8 @@ use gamecraft_world::layers::{LayerMasks, LayerTable};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
-    PartRole, PartStates, Task, WalkStyle, World,
+    Deformation, Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors,
+    Part, PartRole, PartStates, Task, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -253,7 +253,8 @@ mod bleed;
 pub mod carry;
 pub mod cells;
 pub mod climb;
-pub mod clock;
+pub mod clips;
+mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
@@ -275,6 +276,7 @@ pub mod perception;
 pub mod physics;
 mod queries;
 pub mod ray;
+mod ruts;
 mod seats;
 mod solid;
 pub mod sound;
@@ -303,6 +305,10 @@ pub use behaviour::{
 };
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
+pub use clips::{
+    ClipEnd, ClipError, ClipLayer, ClipPhase, ClipPlay, ClipPlaying, DEFAULT_BLEND_S, MAX_BLEND_S,
+    MAX_CLIP_DURATION_S, MAX_CLIP_NAME_CHARS,
+};
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use doors::DoorState;
@@ -322,6 +328,7 @@ pub use physics::{
     VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
+pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
@@ -1172,6 +1179,14 @@ pub struct Sim {
     heights: Option<Arc<HeightField>>,
     /// The terrain's own field while roads flatten the ground (what a rebuild levels again).
     natural: Option<Arc<HeightField>>,
+    /// The ruts the wheels left in soft ground ([`ruts`]): state of the running world, hashed
+    /// with it and written into the document only by [`Sim::into_world`]. Made from the
+    /// document's layer when the simulation starts, kept as it is by a take-over between
+    /// ticks, as the wheels' own state is.
+    ruts: Ruts,
+    /// The layer as a host draws it, shared ([`Sim::ruts_view`]): made again when the layer
+    /// changed since.
+    ruts_view: Option<(u64, Option<Arc<gamecraft_world::Deformation>>)>,
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
@@ -1425,6 +1440,9 @@ pub struct Sim {
     revealed: BTreeMap<EntityId, u64>,
     /// The countdown of every timer that was started and not stopped since, by id.
     timers: BTreeMap<String, TimerRun>,
+    /// The clip every character plays ([`clips`]), by character. In the state hash only
+    /// while there is any.
+    clips: BTreeMap<EntityId, ClipPlay>,
     /// The incapacitation a wound's clock counts down to, by character ([`PendingDown`]):
     /// at most one each, the earliest. In the state hash only while there is any.
     pending_downs: BTreeMap<EntityId, PendingDown>,
@@ -1653,6 +1671,8 @@ impl Sim {
             world: World::new("", 0),
             heights: None,
             natural: None,
+            ruts: Ruts::EMPTY,
+            ruts_view: None,
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -1741,6 +1761,7 @@ impl Sim {
             sounds_dropped: 0,
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
+            clips: BTreeMap::new(),
             pending_downs: BTreeMap::new(),
             downs: BTreeMap::new(),
             bleeds: BTreeMap::new(),
@@ -1778,6 +1799,8 @@ impl Sim {
         } else {
             sim.replace_world(world)?;
         }
+        // The ruts the document keeps are the run's from its first tick.
+        sim.ruts = Ruts::from_document(sim.world.deformation.as_ref());
         Ok(sim)
     }
 
@@ -1787,9 +1810,38 @@ impl Sim {
         &self.world
     }
 
-    /// Ends the simulation and hands back the running world.
-    pub fn into_world(self) -> World {
+    /// Ends the simulation and hands back the running world, with the ruts its wheels left in
+    /// soft ground as they stand (AGENTS.md rule 6: the document keeps the result of the run
+    /// where the session says so).
+    pub fn into_world(mut self) -> World {
+        self.world.deformation = self.ruts.document(self.tick);
         self.world
+    }
+
+    /// The deformation layer of the running world: the cells its wheels pressed, as they
+    /// stand at the current tick ([`Ruts::read`]).
+    pub fn ruts(&self) -> &Ruts {
+        &self.ruts
+    }
+
+    /// How deep the ground is sank at the point `x`, `z` of the ground plane, metres: 0
+    /// where no wheel went or the rut sprang back.
+    pub fn rut_depth_at(&self, x: f64, z: f64) -> f64 {
+        Deformation::cell_of(x, z).map_or(0.0, |cell| self.ruts.depth_at(cell, self.tick))
+    }
+
+    /// The deformation layer to draw or to hand over, shared, as it stood when it last
+    /// changed: the same `Arc` until a wheel presses a cell or a rut springs back whole.
+    pub fn ruts_view(&mut self) -> Option<Arc<Deformation>> {
+        let revision = self.ruts.revision();
+        if let Some((seen, _)) = &self.ruts_view
+            && *seen == revision
+        {
+            return self.ruts_view.as_ref().and_then(|(_, view)| view.clone());
+        }
+        let view = self.ruts.document(self.tick).map(Arc::new);
+        self.ruts_view = Some((revision, view.clone()));
+        view
     }
 
     /// The ground of the running world: the height field and, while roads flatten it, the
@@ -5681,6 +5733,7 @@ impl Sim {
             .map(|at_s| EventKind::Time { at_s })
             .collect();
         found.extend(self.elapse());
+        found.extend(self.advance_clips());
         let now = events::memberships(&self.world, characters, &self.watch.zones);
         let mut held = BTreeSet::new();
         for &id in characters {
@@ -6519,7 +6572,10 @@ impl Sim {
             }
             &folded
         };
-        self.physics.step_vehicles(inputs, &self.world);
+        self.physics
+            .step_vehicles(inputs, &self.world, &mut self.ruts, self.tick);
+        // The ruts that sprang back whole leave the layer.
+        self.ruts.recover(self.tick);
         // The bodies in the hands go back in front of their holders, where they are written.
         self.place_holdings();
         self.settle_rigids();
@@ -7342,6 +7398,12 @@ impl Sim {
         if self.physics.has_dynamic() {
             hasher.write_u64(HASH_MARK_RIGIDS);
             self.physics.write_state(&mut hasher);
+            // The ruts of the run, under a mark of their own, only while there are any: a
+            // world on firm ground hashes as before step 4.
+            if !self.ruts.is_empty() {
+                hasher.write_u64(HASH_MARK_RUTS);
+                self.ruts.write_hash(&mut hasher);
+            }
         }
         // Written only while a vehicle was given an input, so a world without one hashes as
         // before: the bodies of the vehicles are in the bodies' mark.
@@ -7434,6 +7496,7 @@ impl Sim {
         }
         self.hash_combat(&mut hasher);
         self.hash_timers(&mut hasher);
+        self.hash_clips(&mut hasher);
         self.hash_stance(&mut hasher);
         self.hash_pace(&mut hasher);
         self.hash_aiming(&mut hasher);

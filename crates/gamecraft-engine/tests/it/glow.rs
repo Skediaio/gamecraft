@@ -54,6 +54,8 @@ fn room() -> Value {
 fn every_field() -> Value {
     let mut c = window();
     c["interior"] = json!({"depth_m": 5.0, "seed": 7});
+    // A field that is written only when it is false is shown false.
+    c["visible"] = json!(false);
     c
 }
 
@@ -182,7 +184,14 @@ fn component_list_describes_the_glow_and_its_example_is_accepted() {
     let names: Vec<&str> = fields.iter().map(|f| f["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["size_m", "color", "strength", "two_sided", "interior"]
+        [
+            "size_m",
+            "color",
+            "strength",
+            "two_sided",
+            "interior",
+            "visible"
+        ]
     );
     // Every field is left out at its default, so there is no default to show; the doc of each
     // says what it is.
