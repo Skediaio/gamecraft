@@ -266,6 +266,29 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
 /// material that wears in the table and a plate of it over Scout's thorax added to the
 /// document before the session starts, which is no undo step.
 const NEEDS_PLATE: &str = "plate.";
+/// Commands whose example names a material or a surface the world must have first.
+const NEEDS_MATERIALS: [&str; 2] = ["material.", "surface."];
+
+fn session_with_materials() -> Session {
+    use gamecraft_world::Material;
+    let mut world = example().document().clone();
+    world.materials.insert(
+        "drywall".into(),
+        Material {
+            effect: None,
+            resistance_mpa: 100.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            wear: None,
+        },
+    );
+    world
+        .surfaces
+        .insert("clay".into(), gamecraft_world::Surface::FULL);
+    Session::new(world)
+}
 
 fn session_with_plate(playing: bool) -> Session {
     use gamecraft_world::{Component, EntityId, Material, Plate, PlateFacing, Plates, Wear};
@@ -561,6 +584,11 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_door(scope == Scope::Play, name)
     } else if name.starts_with(NEEDS_PLATE) {
         session_with_plate(scope == Scope::Play)
+    } else if NEEDS_MATERIALS
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        session_with_materials()
     } else if NEEDS_MIXER.contains(&name) {
         session_with_mixer(scope == Scope::Play)
     } else if name == "sound.emit" {

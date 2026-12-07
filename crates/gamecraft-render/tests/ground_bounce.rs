@@ -87,6 +87,7 @@ fn world(ground: Ground) -> (World, Option<HeightField>) {
         };
         if ground == Ground::SandLayer {
             terrain.layers = vec![TerrainLayer {
+                made_of: None,
                 name: "sand".into(),
                 color: SAND,
                 roughness: 0.9,

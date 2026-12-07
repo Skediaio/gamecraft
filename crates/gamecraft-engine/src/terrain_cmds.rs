@@ -420,12 +420,15 @@ fn layers_spec() -> CommandSpec {
         "terrain.layers",
         "Terrain Layers",
         "Sets the terrain's painted layers, at most 8, in order: each {name, color, roughness, \
-         material}. The first covers the ground wherever nothing else is painted; the renderer \
-         draws them in their colours. A layer's `material` puts images of the pack's assets \
-         over its colour near the eye (a field then reads as grass up close) and fades out by \
-         `fade_m` to the flat colour. A layer that a paint edit or rule still names cannot go \
-         (remove those first). An empty list removes the layers: the renderer shades by slope \
-         again.",
+         material, made_of}. The first covers the ground wherever nothing else is painted; the \
+         renderer draws them in their colours. A layer's `material` puts images of the pack's \
+         assets over its colour near the eye (a field then reads as grass up close) and fades \
+         out by `fade_m` to the flat colour. A layer's `made_of` (2026-12-07) is the name of a \
+         material of the world's `materials` the ground is made of where the layer covers most: \
+         what a wheel, a foot, a round and query.ground_height find there (mud in a hollow, \
+         snow on the heights) in place of the terrain's own `material`. A layer that a paint \
+         edit or rule still names cannot go (remove those first). An empty list removes the \
+         layers: the renderer shades by slope again.",
         vec![
             param(
                 "layers",
@@ -436,14 +439,16 @@ fn layers_spec() -> CommandSpec {
                  one tile covers, 0.05 to 1000 (default 1), strength?: 0 to 1, how strongly the \
                  images modulate the layer's color, which is their tint (default 0.5), fade_m?: \
                  the distance to the eye they have faded out at, 1 to 10000, at full strength up \
-                 to 0.6 of it (default 30)}}]. `base` or `normal` is required; asset.import adds \
-                 an image to the pack; a file the host cannot hand over is a problem line of \
-                 view.render, and the layer is drawn in its colour.",
+                 to 0.6 of it (default 30); made_of?: the name of a material of the world's \
+                 `materials` (material.add) the ground is made of where this layer covers most, \
+                 such as \"mud\"}}]. `base` or `normal` is required; asset.import adds an image \
+                 to the pack; a file the host cannot hand over is a problem line of view.render, \
+                 and the layer is drawn in its colour.",
             )
             .required(),
         ],
-        "{layers: [{name, color, roughness, material?}], tiles_rebuilt, tiles_total, tiles, \
-         min_height_m, max_height_m}",
+        "{layers: [{name, color, roughness, material?, made_of?}], tiles_rebuilt, tiles_total, \
+         tiles, min_height_m, max_height_m}",
         json!({"layers": [
             {"name": "grass", "color": [0.075, 0.13, 0.035], "material": {"base": "terrain/grass.png",
              "normal": "terrain/grass_n.png", "tile_m": 1.5, "strength": 0.6, "fade_m": 25}},
@@ -472,6 +477,7 @@ fn layers(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             ("color", json!([0.1, 0.2, 0.1])),
             ("roughness", json!(0.9)),
             ("material", json!({"base": "terrain/grass.png"})),
+            ("made_of", json!("mud")),
         ];
         let layer: TerrainLayer =
             crate::road_cmds::parse_object(item, &format!("layers[{i}]"), &valid)?;

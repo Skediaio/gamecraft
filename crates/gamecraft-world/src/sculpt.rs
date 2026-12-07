@@ -180,6 +180,13 @@ pub struct TerrainLayer {
     /// colour at every distance. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<TerrainLayerMaterial>,
+    /// What the ground is made of where the layer is painted, since 2026-12-07: the name of a
+    /// material of the world's `materials`, which a wheel, a foot, a round and the ground
+    /// queries find there in place of the terrain's own `material` (mud in a hollow, snow on
+    /// the heights). Left out, or where another layer covers more: the terrain's. Not written
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_of: Option<String>,
 }
 
 /// An automatic paint rule: where the ground's slope and height are within the bounds given,
@@ -669,6 +676,19 @@ pub(crate) fn validate(
         )?;
         if let Some(material) = &layer.material {
             validate_material(material, i)?;
+        }
+        if let Some(made_of) = &layer.made_of
+            && !crate::material::is_material_name(made_of)
+        {
+            return Err(ctx.invalid(
+                || format!("terrain.layers[{i}].made_of"),
+                made_of,
+                format!(
+                    "it must name a material: 1 to {} ASCII letters, digits, `-` and `_`, such \
+                     as \"mud\"; the name is an entry of the world's `materials`",
+                    crate::limits::MAX_MATERIAL_NAME_CHARS
+                ),
+            ));
         }
     }
     if rules.len() > MAX_PAINT_RULES {

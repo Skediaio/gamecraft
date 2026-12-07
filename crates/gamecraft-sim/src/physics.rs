@@ -2544,11 +2544,14 @@ impl Physics {
     /// is kept awake: asleep, it would not be stepped until something touched it; one at rest
     /// on all its wheels ([`REST_SPEED_MPS`]) is put back where the step found it, to the bit,
     /// so that the state holds still, unless a wheel is still sinking. Nothing in a world
-    /// without a vehicle. `tick` is the simulation's, for the layer.
+    /// without a vehicle. `tick` is the simulation's, for the layer. `heights` is the ground's
+    /// height field, for what its painted layers are made of under each wheel
+    /// ([`World::ground_material_at`]).
     pub fn step_vehicles(
         &mut self,
         inputs: &BTreeMap<EntityId, VehicleInput>,
         world: &World,
+        heights: Option<&HeightField>,
         ruts: &mut Ruts,
         at_tick: u64,
     ) {
@@ -2628,19 +2631,34 @@ impl Physics {
                 .map(|found| found.map(|(plane, _)| plane))
                 .collect();
             // What a tyre finds under each wheel: the material of the entity it stands on
-            // (its `material` component), else the ground's, as the world's `surfaces` and
-            // the rain give it.
+            // (its `material` component), else the ground's where the wheel stands, by the
+            // layer painted there since 2026-12-07 (`World::ground_material_at`), as the
+            // world's `surfaces` and the rain give it.
             let rain = world.environment.rain;
+            let terrain = self.terrain;
             let surfaces: Vec<Option<(Option<String>, Surface)>> = planes
                 .iter()
                 .map(|found| {
-                    found.and_then(|(_, collider)| {
+                    found.and_then(|(plane, collider)| {
+                        let on_the_ground = terrain == Some(collider);
                         let material = self
                             .entity_of_collider(collider)
                             .and_then(|id| world.entity(id))
                             .and_then(|entity| entity.made_of())
                             .map(|made_of| made_of.material.as_str())
-                            .or_else(|| world.ground_material_name());
+                            .or_else(|| {
+                                if on_the_ground {
+                                    heights.and_then(|field| {
+                                        world.ground_material_at(
+                                            field,
+                                            plane.point[0],
+                                            plane.point[2],
+                                        )
+                                    })
+                                } else {
+                                    world.ground_material_name()
+                                }
+                            });
                         Some((
                             material.map(str::to_owned),
                             world.surface(material).wet(rain),
@@ -2819,7 +2837,15 @@ impl Physics {
                 body.set_linvel(Vector::ZERO, false);
                 body.set_angvel(Vector::ZERO, false);
                 for (wheel, before) in vehicle.state.wheels.iter_mut().zip(&held.wheels) {
+                    // What this step learned of the ground stays: the load its tyre gave it,
+                    // which the soil answers at the next (step 4). Held back with the rest, a
+                    // car at rest never noticed that the ground under it turned soft
+                    // (`surface.set` while it stands): the load was nought at every step, the
+                    // soil answered nothing, and nothing moved (2026-12-07). It is not hashed
+                    // while the wheel sank nowhere ([`SoftState::is_kept`]).
+                    let load_n = wheel.soft.load_n;
                     *wheel = *before;
+                    wheel.soft.load_n = load_n;
                 }
                 // What the tick read of a tyred wheel says the same (a tyre-less wheel's sag is
                 // read from the ground each tick and is right as it is).

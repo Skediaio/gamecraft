@@ -196,6 +196,7 @@ pub struct Registration {
 const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
     crate::clock_cmds::SPECS,
+    crate::material_cmds::SPECS,
     crate::view_cmds::SPECS,
     crate::camera_cmds::SPECS,
     crate::entity_cmds::SPECS,

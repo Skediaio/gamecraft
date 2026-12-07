@@ -52,6 +52,7 @@ fn grassland(material: Option<TerrainLayerMaterial>) -> (World, HeightField) {
         cell_m: 2.0,
         source: TerrainSource::Flat { height_m: 0.0 },
         layers: vec![TerrainLayer {
+            made_of: None,
             name: "grass".into(),
             color: [0.08, 0.22, 0.04],
             roughness: 0.9,

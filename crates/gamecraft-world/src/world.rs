@@ -24,9 +24,9 @@ use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
 use crate::surface::Surface;
 use crate::{
-    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, MarkingKind,
-    ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer,
-    Trigger, VarValue, View, WorldError,
+    Ammo, Component, Entity, EntityDraft, EntityId, Environment, HeightField, Heightmap,
+    MarkingKind, ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain,
+    Timer, Trigger, VarValue, View, WorldError,
 };
 use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
@@ -649,6 +649,20 @@ impl World {
     /// [`World::material`]'s to say.
     pub fn ground_material_name(&self) -> Option<&str> {
         self.terrain.as_ref().and_then(|t| t.material.as_deref())
+    }
+
+    /// What the ground is made of at world `x`, `z`, since 2026-12-07: the `made_of` of the
+    /// terrain layer that covers the point most ([`HeightField::top_layer_at`]), else the
+    /// terrain's own `material`; `None` without a terrain, outside it, or where neither names
+    /// one. What a wheel, a foot, a round and the ground queries find on the ground there.
+    pub fn ground_material_at(&self, field: &HeightField, x: f64, z: f64) -> Option<&str> {
+        let terrain = self.terrain.as_ref()?;
+        // A field without a painted layer anywhere gives no top layer: the terrain's own then.
+        terrain
+            .layers
+            .get(field.top_layer_at(x, z).unwrap_or(usize::MAX))
+            .and_then(|layer| layer.made_of.as_deref())
+            .or(terrain.material.as_deref())
     }
 
     /// The material of the world's `materials` with this name.
@@ -1824,6 +1838,23 @@ impl World {
                 name,
                 self.materials.keys().cloned(),
             ));
+        }
+        for (i, layer) in self
+            .terrain
+            .iter()
+            .flat_map(|t| t.layers.iter())
+            .enumerate()
+        {
+            if let Some(name) = layer.made_of.as_deref()
+                && !self.materials.contains_key(name)
+            {
+                return Err(unknown_material(
+                    ctx,
+                    &format!("terrain.layers[{i}].made_of"),
+                    name,
+                    self.materials.keys().cloned(),
+                ));
+            }
         }
         Ok(())
     }

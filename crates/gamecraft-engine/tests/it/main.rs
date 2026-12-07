@@ -54,6 +54,7 @@ mod lantern;
 mod layers;
 mod lower;
 mod marking_cmds;
+mod materials;
 mod menus;
 mod models;
 mod music;

@@ -6818,8 +6818,13 @@ impl Sim {
             }
             &folded
         };
-        self.physics
-            .step_vehicles(inputs, &self.world, &mut self.ruts, self.tick);
+        self.physics.step_vehicles(
+            inputs,
+            &self.world,
+            self.heights.as_deref(),
+            &mut self.ruts,
+            self.tick,
+        );
         // The ruts that sprang back whole leave the layer.
         self.ruts.recover(self.tick);
         // The bodies in the hands go back in front of their holders, where they are written.

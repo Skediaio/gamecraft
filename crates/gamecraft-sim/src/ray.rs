@@ -832,12 +832,13 @@ fn cast_among<'w>(
     rules: &Rules<'_>,
 ) -> (Option<Strike<'w>>, usize) {
     let (mut best, mut tested): (Option<Strike<'w>>, usize) = (None, 0);
-    let ground = world.ground_material_name();
     if let Some(field) = heights
         && let Some(t) = field.raycast(origin, dir, max_m)
     {
         let [x, _, z] = along(origin, dir, t);
         let normal = field.normal_at(x, z).unwrap_or([0.0, 1.0, 0.0]);
+        // What the ground is made of where the ray meets it: the painted layer's material,
+        // else the terrain's.
         best = Some(Strike {
             found: Found {
                 hit: RayHit {
@@ -847,7 +848,7 @@ fn cast_among<'w>(
                 entity: None,
             },
             exit: None,
-            material: ground,
+            material: world.ground_material_at(field, x, z),
         });
     }
     // Roads are gathered in the one pass over the entities and cast against together after.
@@ -927,6 +928,7 @@ fn cast_among<'w>(
         })
     {
         let [x, _, z] = along(origin, dir, t);
+        // A road is the terrain's where it lies: the ground's material under it.
         best = Some(Strike {
             found: Found {
                 hit: RayHit {
@@ -936,7 +938,7 @@ fn cast_among<'w>(
                 entity: Some(id),
             },
             exit: None,
-            material: ground,
+            material: world.ground_material_at(field, x, z),
         });
     }
     (
