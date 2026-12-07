@@ -2,7 +2,9 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # A `gate/<name>` branch is a merge waiting for its gate: the same checks as main, run before
+    # main moves to it.
+    branches: [main, 'gate/**']
   pull_request:
   # The release pipeline runs this same gate on a tagged commit (release.yml), there on the
   # tag's ref and without the build caches: a release is built from a clean checkout.

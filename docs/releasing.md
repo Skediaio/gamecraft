@@ -49,6 +49,10 @@ run of the push before it, which it supersedes. The gate of a release is called 
 workflow and has a concurrency group of its own, named after the tag; it is never cancelled, so
 no push to main can cancel a release.
 
+A branch named `gate/<name>` runs the same `ci` workflow as main. A merge is pushed there first,
+and main moves to it (fast-forward) once its run is green, so main only ever holds commits that
+passed the gate on GitHub's hosted runners.
+
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
 time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out. The `gpu-build`
