@@ -318,8 +318,15 @@ impl CommandSpec {
                         && !allowed.contains(v)
                     {
                         let list: Vec<String> = allowed.iter().map(Value::to_string).collect();
+                        // The nearest value when one is close (`upper_body` for `uppr_body`).
+                        let hint = match v.as_str() {
+                            Some(given) => nearest(given, allowed.iter().filter_map(Value::as_str))
+                                .map(|near| format!("; the nearest is \"{near}\""))
+                                .unwrap_or_default(),
+                            None => String::new(),
+                        };
                         return Err(format!(
-                            "`{}` must be one of {}, got {}",
+                            "`{}` must be one of {}, got {}{hint}",
                             p.name,
                             list.join(", "),
                             excerpt(&v.to_string())

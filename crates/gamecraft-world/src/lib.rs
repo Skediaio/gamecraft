@@ -261,9 +261,10 @@ pub use mixer::{
     gain_of_db, is_bus_name, is_sample_path,
 };
 pub use model::{
-    EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
-    MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, NodeBounds,
-    NodePart, NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
+    EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_CLIP_DURATION_S,
+    MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds,
+    ModelBox, ModelClip, ModelClips, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes,
+    is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
@@ -273,8 +274,8 @@ pub use road::{
 };
 pub use scale::Scale;
 pub use scenario::{
-    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Script, ScriptWhen,
-    Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
+    CLIP_END_REASONS, CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX,
+    Script, ScriptWhen, Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;

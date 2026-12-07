@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::incapacity::DeathCause;
 use crate::sound::{DistanceBand, SoundKind};
 use crate::treat::{DropReason, InterruptReason, TreatKind};
-use crate::{Posture, VaultKind};
+use crate::{ClipEnd, Posture, VaultKind};
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
 /// something it interacts with.
@@ -124,6 +124,16 @@ pub enum EventKind {
     Timer {
         /// The timer's id.
         timer: String,
+    },
+    /// The clip `clip` the character `who` played with `anim.play` came to its end, was
+    /// stopped, or made way for another clip ([`crate::clips`]).
+    ClipEnded {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The clip, by the name it was played by.
+        clip: String,
+        /// Why it ended.
+        reason: ClipEnd,
     },
     /// A projectile hit something: a character, a shape or (`target` null) the terrain.
     Hit {
@@ -792,6 +802,7 @@ impl EventKind {
             EventKind::TaskDone { .. } => "task_done",
             EventKind::Time { .. } => "time",
             EventKind::Timer { .. } => "timer",
+            EventKind::ClipEnded { .. } => "clip_ended",
             EventKind::Hit { .. } => "hit",
             EventKind::BodyHit { .. } => "hit",
             EventKind::Down { .. } => "down",
@@ -860,7 +871,8 @@ impl EventKind {
             | EventKind::Died { who, .. }
             | EventKind::Revived { who, .. }
             | EventKind::Entered { who, .. }
-            | EventKind::Exited { who, .. } => Some(*who),
+            | EventKind::Exited { who, .. }
+            | EventKind::ClipEnded { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. }
             | EventKind::DoorOpened { who, .. }
@@ -923,6 +935,7 @@ impl EventKind {
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }
+            | EventKind::ClipEnded { .. }
             | EventKind::WeaponSwitched { .. }
             | EventKind::Reloaded { .. }
             | EventKind::Emptied { .. } => None,
