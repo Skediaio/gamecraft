@@ -35,8 +35,11 @@ pub const MAX_OSM_RELATIONS: usize = 1_000_000;
 pub const MAX_OSM_WAY_NODES: usize = 100_000;
 /// The most members one relation may hold.
 pub const MAX_OSM_MEMBERS: usize = 100_000;
-/// The most tags one element may hold.
-pub const MAX_OSM_TAGS: usize = 256;
+/// The most tags one element may hold. A country's boundary relations carry hundreds (TMC
+/// location codes; 506 on one of Luxembourg's, 2026-12-07), so a few hundred is too few;
+/// 16 384 is more than any known element and, at two string indices each in PBF and a few
+/// bytes each in XML, bounds nothing a real file holds.
+pub const MAX_OSM_TAGS: usize = 16_384;
 /// The most bytes of a name (of an element or an attribute).
 pub const MAX_OSM_NAME_BYTES: usize = 256;
 /// The most bytes of one attribute value.

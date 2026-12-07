@@ -113,7 +113,7 @@ from the paper; `ATTRIBUTION.md` names it.
   --pbf-compression=none`). Both readers feed the same bookkeeping, so a PBF yields what the
   `.osm` of the same elements yields: the same counts, the same dropped ways, the same world.
 - **Hostile input**: caps on everything (20 million nodes, 5 million ways, a million
-  relations, 100 000 references in a way, 256 tags, 8 192 bytes a value, 8 deep in XML; a
+  relations, 100 000 references in a way, 16 384 tags, 8 192 bytes a value, 8 deep in XML; a
   block header of at most 64 KiB and a blob of at most 32 MiB in PBF, as the format says,
   varints of at most ten bytes and 64 bits, every index into the string table checked), every
   number parsed and checked, and an error that names the file, the line (the block, in PBF)

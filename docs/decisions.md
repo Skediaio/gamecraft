@@ -57,6 +57,12 @@ twenty times smaller than XML. Decisions:
 - **Not read, on purpose**: metadata (`Info`, `DenseInfo`: versions, timestamps, users) and
   the optional feature `LocationsOnWays`; the importer needs none, and a way's nodes are in
   the file anyway. Open: other projections than UTM.
+- **The cap on an element's tags is 16 384, not 256** (both readers): the first real extract
+  read (Geofabrik's Luxembourg, 48 MB, 4 265 629 nodes, 615 022 ways, 7 289 relations) was
+  refused at its block 613 for a boundary relation of 280 tags; five of its relations hold
+  more than 256 (the most 506: TMC location codes). A cap that refuses a country is wrong;
+  the memory it bounds is two string indices a tag, and the importer reads a handful of keys.
+  The same read then agreed with libosmium's counts, element for element.
 
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
