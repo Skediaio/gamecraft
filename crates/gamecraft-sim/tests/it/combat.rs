@@ -620,7 +620,7 @@ fn same_seed_same_hash_every_tick_with_spread_and_behaviour() {
     );
 }
 
-const GOLDEN_COMBAT_HASH: u64 = 0x1031_3BAD_DBF1_4A9D;
+const GOLDEN_COMBAT_HASH: u64 = 0x9256_EC04_75FD_90FD;
 
 #[test]
 fn golden_hash_of_a_fight() {

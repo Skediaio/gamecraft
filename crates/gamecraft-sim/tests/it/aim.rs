@@ -113,7 +113,7 @@ fn add(w: &mut World, name: &str, at: [f64; 2], launcher: Option<Launcher>) -> E
         .height_at(at[0], at[1])
         .unwrap();
     let mut components = vec![
-        Component::Character(Character::default()),
+        Component::Character(crate::common::at_rest(Character::default())),
         Component::Health(Health {
             max: 100.0,
             current: 100.0,

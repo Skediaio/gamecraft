@@ -65,8 +65,9 @@ fn range_world() -> World {
 
 /// A standing character at the origin facing north with `extra` components.
 fn shooter(w: &mut World, extra: Vec<Component>) -> EntityId {
+    // A rifle in a rest: these tests check where the rounds go by the settings alone.
     let mut components = vec![
-        Component::Character(Character::default()),
+        Component::Character(crate::common::at_rest(Character::default())),
         Component::Health(Health::default()),
     ];
     components.extend(extra);

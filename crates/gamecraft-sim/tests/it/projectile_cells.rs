@@ -91,15 +91,17 @@ fn crowd(count: usize, seed: u64, health: bool, zoned: bool) -> World {
                 rotation_y_deg: rng.range(0.0, 360.0),
                 components: match (health, zoned) {
                     (true, true) => vec![
-                        Component::Character(Character::default()),
+                        Component::Character(crate::common::at_rest(Character::default())),
                         Component::Health(Health::default()),
                         Component::HitZones(HitZones::default()),
                     ],
                     (true, false) => vec![
-                        Component::Character(Character::default()),
+                        Component::Character(crate::common::at_rest(Character::default())),
                         Component::Health(Health::default()),
                     ],
-                    (false, _) => vec![Component::Character(Character::default())],
+                    (false, _) => vec![Component::Character(crate::common::at_rest(
+                        Character::default(),
+                    ))],
                 },
                 ..EntityDraft::default()
             })
@@ -128,7 +130,7 @@ fn add_guns(world: &mut World, zoned: bool) -> Vec<EntityId> {
                     name: "gun".into(),
                     position: [x, 0.0, GUNS_Z_M],
                     components: vec![
-                        Component::Character(Character::default()),
+                        Component::Character(crate::common::at_rest(Character::default())),
                         Component::Launcher(if zoned { gun_through() } else { gun() }),
                     ],
                     ..EntityDraft::default()
@@ -405,7 +407,9 @@ fn a_shooter_does_not_hit_itself_while_the_grace_lasts() {
             .add_entity(EntityDraft {
                 name: "bystander".into(),
                 position: [3.0, 0.0, -5.0],
-                components: vec![Component::Character(Character::default())],
+                components: vec![Component::Character(crate::common::at_rest(
+                    Character::default(),
+                ))],
                 ..EntityDraft::default()
             })
             .unwrap();
@@ -413,7 +417,7 @@ fn a_shooter_does_not_hit_itself_while_the_grace_lasts() {
             .add_entity(EntityDraft {
                 name: "shooter".into(),
                 components: vec![
-                    Component::Character(Character::default()),
+                    Component::Character(crate::common::at_rest(Character::default())),
                     Component::Health(Health::default()),
                     Component::Launcher(gun()),
                 ],

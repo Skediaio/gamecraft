@@ -27,7 +27,7 @@ use gamecraft_world::{
 const TOL: f64 = 1e-9;
 
 fn character() -> Character {
-    Character::default()
+    crate::common::at_rest(Character::default())
 }
 
 /// How far `id` went between two calls: its position before, then after `ticks`.

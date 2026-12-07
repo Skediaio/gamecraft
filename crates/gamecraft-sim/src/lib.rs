@@ -8126,11 +8126,11 @@ impl Sim {
             hasher.write_u64(id.0);
             hasher.write_f64(breath.held_s);
             hasher.write_f64(breath.recover_s);
-            // The pause after a release before the limit, only while it eases out: a breath
-            // held to its end or still held hashes as it did before the pause existed.
-            if breath.ease_s > 0.0 {
+            // The steadiness a release before the limit left, only while it eases out: a
+            // breath held to its end or still held hashes as it did before the pause existed.
+            if breath.ease > 0.0 {
                 hasher.write_u64(1);
-                hasher.write_f64(breath.ease_s);
+                hasher.write_f64(breath.ease);
             }
         }
     }

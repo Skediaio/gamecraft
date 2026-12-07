@@ -24,6 +24,7 @@
 
 use crate::DT;
 use gamecraft_math::Rng;
+use gamecraft_world::limits::RECOIL_MAX_MRAD;
 use gamecraft_world::{EntityId, FireMode, Launcher, Recoil};
 
 /// The label of the recoil's random stream (forked from the world seed, then by the shooter
@@ -196,34 +197,37 @@ impl Settings {
 }
 
 /// The breath of one character: how long it has held it, how long before it is back when
-/// it was spent, and how far the pause after a clean release has gone. Nothing held, nothing
-/// to recover and no pause under way is the default, which the simulation does not keep.
+/// it was spent, and how much steadiness a release before the limit left. Nothing held,
+/// nothing to recover and no steadiness left is the default, which the simulation does not
+/// keep.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Breath {
     /// How long the breath has been held in this hold, seconds.
     pub held_s: f64,
     /// How long before the breath is back, seconds; 0 when it is.
     pub recover_s: f64,
-    /// How long ago the breath was let go before the limit, seconds, while the steadiness
-    /// eases out over [`BREATH_PAUSE_S`]; 0 once it has, and when the breath was spent.
-    pub ease_s: f64,
+    /// How steady the shots still are after the breath was let go before the limit, 0 to 1:
+    /// where the hold was, easing out over [`BREATH_PAUSE_S`]; 0 once it has, while the
+    /// breath is held, and when the breath was spent.
+    pub ease: f64,
 }
 
 impl Breath {
     /// One tick: `holding` says whether the character holds its breath and aims (what
     /// steadies it); holding without a breath to hold changes nothing. Let go before the
-    /// limit costs nothing: the steadiness eases out over [`BREATH_PAUSE_S`] from this tick,
-    /// the first of the pause. Let go past the limit: the recovery starts, in proportion to
-    /// what was used. `fatigue` is the rate the breath wears at, 1 for a character without a
-    /// load ([`gamecraft_world::Load`]).
+    /// limit costs nothing: the steadiness there was stays this tick and eases out over
+    /// [`BREATH_PAUSE_S`] from the next, so nothing jumps where the breath is released. Let
+    /// go past the limit: the recovery starts, in proportion to what was used. `fatigue` is
+    /// the rate the breath wears at, 1 for a character without a load
+    /// ([`gamecraft_world::Load`]).
     pub fn step(&mut self, holding: bool, fatigue: f64) {
         let steadies = holding && self.recover_s <= 0.0;
         if steadies {
-            // Taken again while the pause eases out: the hold starts from where the steadiness
-            // is, so nothing jumps.
-            if self.ease_s > 0.0 && self.held_s == 0.0 {
-                self.held_s = BREATH_EASE_S * (1.0 - (self.ease_s / BREATH_PAUSE_S).min(1.0));
-                self.ease_s = 0.0;
+            // Taken again while the steadiness of a release eases out: the hold starts from
+            // where that steadiness is, so nothing jumps.
+            if self.ease > 0.0 && self.held_s == 0.0 {
+                self.held_s = BREATH_EASE_S * self.ease.min(1.0);
+                self.ease = 0.0;
             }
             // The breath wears `fatigue` times as fast under a load (1 without one).
             self.held_s += DT * fatigue;
@@ -231,26 +235,22 @@ impl Breath {
             if self.held_s > BREATH_LIMIT_S {
                 self.recover_s = BREATH_RECOVER_S * (self.held_s / BREATH_LIMIT_S).min(1.0);
             } else {
-                self.ease_s = DT;
+                self.ease = (self.held_s / BREATH_EASE_S).min(1.0);
             }
             self.held_s = 0.0;
+        } else if !holding && self.ease > 0.0 {
+            self.ease = (self.ease - DT / BREATH_PAUSE_S).max(0.0);
         }
         if !holding && self.recover_s > 0.0 {
             self.recover_s = (self.recover_s - DT).max(0.0);
-        }
-        if !holding && self.ease_s > 0.0 {
-            self.ease_s += DT;
-            if self.ease_s >= BREATH_PAUSE_S {
-                self.ease_s = 0.0;
-            }
         }
     }
 
     /// The multiple of its launcher's dispersion the character's shots take now: 1 with
     /// nothing held and nothing to recover; [`BREATH_STEADY`] once the steadying has arrived;
     /// [`BREATH_SPENT`] past the limit and until the breath is back, easing back to 1; and
-    /// after a release before the limit, from [`BREATH_STEADY`] (or wherever the hold was)
-    /// back to 1 over [`BREATH_PAUSE_S`].
+    /// after a release before the limit, from wherever the hold was back to 1 over
+    /// [`BREATH_PAUSE_S`].
     pub fn spread(&self) -> f64 {
         if self.recover_s > 0.0 {
             1.0 + (BREATH_SPENT - 1.0) * (self.recover_s / BREATH_RECOVER_S)
@@ -258,16 +258,16 @@ impl Breath {
             BREATH_SPENT
         } else if self.held_s > 0.0 {
             1.0 - (1.0 - BREATH_STEADY) * (self.held_s / BREATH_EASE_S).min(1.0)
-        } else if self.ease_s > 0.0 {
-            BREATH_STEADY + (1.0 - BREATH_STEADY) * (self.ease_s / BREATH_PAUSE_S).min(1.0)
+        } else if self.ease > 0.0 {
+            1.0 - (1.0 - BREATH_STEADY) * self.ease
         } else {
             1.0
         }
     }
 
-    /// Whether nothing is held, nothing is to recover and no pause is under way.
+    /// Whether nothing is held, nothing is to recover and no steadiness is left.
     pub fn is_default(&self) -> bool {
-        self.held_s == 0.0 && self.recover_s == 0.0 && self.ease_s == 0.0
+        self.held_s == 0.0 && self.recover_s == 0.0 && self.ease == 0.0
     }
 }
 
@@ -302,13 +302,15 @@ impl Kick {
 
     /// A shot kicked the aim by `up_mrad` and `side_mrad`: both add to what is left, and the
     /// whole comes back to nothing over `recovery_s` from now (nothing with a recovery that
-    /// is not above 0).
+    /// is not above 0). Stacked kicks never take an axis past [`RECOIL_MAX_MRAD`], the
+    /// largest kick a document may name: fire faster than the recovery climbs to a steady
+    /// kick, and that is its ceiling.
     pub fn kicked(&mut self, up_mrad: f64, side_mrad: f64, recovery_s: f64) {
         if !recovery_s.is_finite() || recovery_s <= 0.0 {
             return;
         }
-        self.up_mrad += up_mrad;
-        self.side_mrad += side_mrad;
+        self.up_mrad = (self.up_mrad + up_mrad).min(RECOIL_MAX_MRAD);
+        self.side_mrad = (self.side_mrad + side_mrad).clamp(-RECOIL_MAX_MRAD, RECOIL_MAX_MRAD);
         self.up_rate = (self.up_mrad / recovery_s).abs();
         self.side_rate = (self.side_mrad / recovery_s).abs();
     }
@@ -332,13 +334,14 @@ impl Kick {
 }
 
 /// `value` one tick nearer to nothing, by `rate` a second: exactly nothing on the tick it
-/// would reach or pass it.
+/// would reach or pass it. A value that is the step's own to a part in a billion is reached:
+/// fifteen steps of a kick that comes back over a quarter of a second leave no speck of it.
 fn unwind(value: f64, rate: f64) -> f64 {
     if value == 0.0 || !(rate.is_finite() && rate > 0.0) {
         return 0.0;
     }
     let step = rate * DT;
-    if value.abs() <= step {
+    if value.abs() <= step * (1.0 + 1e-9) {
         return 0.0;
     }
     value - step * value.signum()
@@ -583,25 +586,35 @@ mod tests {
             short.recover_s, 0.0,
             "no penalty for a breath let go in time"
         );
-        let first = short.spread();
-        assert!(
-            first > held && first < held + (1.0 - BREATH_STEADY) * (2.0 * DT / BREATH_PAUSE_S),
-            "the first tick of the pause eases out by one tick's share: {first}"
+        assert_eq!(
+            short.spread(),
+            held,
+            "the tick of letting go moves nothing: where the breath is released, nothing jumps"
         );
-        let mut last = first;
+        let step = (1.0 - BREATH_STEADY) * DT / BREATH_PAUSE_S;
+        let mut last = held;
         let mut ticks = 1;
-        while short.ease_s > 0.0 {
+        while short.ease > 0.0 {
             short.step(false, 1.0);
             assert!(
                 short.spread() >= last,
                 "eases out, never back towards steady"
             );
+            assert!(
+                short.spread() - last <= step + 1e-12,
+                "one tick's share at a time: {} then {}",
+                last,
+                short.spread()
+            );
             last = short.spread();
             ticks += 1;
         }
         assert!(short.is_default());
-        assert_eq!(short.spread(), 1.0);
-        assert_eq!(ticks, (BREATH_PAUSE_S / DT).round() as i32);
+        assert!((last - 1.0).abs() < 1e-9, "{last}");
+        assert!(
+            (ticks - 1 - (BREATH_PAUSE_S / DT).round() as i32).abs() <= 1,
+            "the pause is {ticks} ticks"
+        );
         // Taken again while the pause eases out: the hold starts from where the steadiness
         // is, so the trace is continuous.
         let mut again = Breath::default();

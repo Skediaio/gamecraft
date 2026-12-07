@@ -2200,7 +2200,15 @@ impl Mind<'_> {
         else {
             return input;
         };
-        let range = enemy.map_or(f64::INFINITY, |t| horizontal(self.me.position, t.position));
+        // The target it fires at, or the one its state names before it fires: an alert guard
+        // already selects for the range of what it tracks.
+        let target = enemy.or_else(|| match brain.state {
+            BrainState::Alert { target, .. } | BrainState::Engage { target } => {
+                self.world.entity(target)
+            }
+            _ => None,
+        });
+        let range = target.map_or(f64::INFINITY, |t| horizontal(self.me.position, t.position));
         let Some(rule) = b.select.iter().find(|rule| {
             rule.within_m.is_none_or(|within_m| range <= within_m)
                 && launcher
