@@ -1058,7 +1058,13 @@ pub const ZONE_PART_MAX_CHARS: usize = 32;
 /// the `engine` is at no health, a `fuel` tank at no health leaks, and a round that goes
 /// through `crew` goes on into the cabin. A zone with a `wheel` is a wheel's tyre whatever its
 /// `part`; any other text is a pack's own (shown, understood no further).
-pub const ZONE_PARTS: [&str; 3] = ["engine", "fuel", "crew"];
+pub const ZONE_PARTS: [&str; 3] = [ZONE_PART_ENGINE, ZONE_PART_FUEL, ZONE_PART_CREW];
+/// The part of a zone that is the engine.
+pub const ZONE_PART_ENGINE: &str = "engine";
+/// The part of a zone that is a fuel tank.
+pub const ZONE_PART_FUEL: &str = "fuel";
+/// The part of a zone that is the cabin, where the crew sits.
+pub const ZONE_PART_CREW: &str = "crew";
 /// The part of a zone that is a wheel.
 pub const ZONE_PART_WHEEL: &str = "wheel";
 /// Largest armour of a zone, millimetres of rolled homogeneous armour equivalent: a main

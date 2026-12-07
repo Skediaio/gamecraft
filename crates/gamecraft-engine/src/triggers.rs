@@ -315,6 +315,8 @@ impl Happening {
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
             | (Happening::Sim(EventKind::Entered { .. }), When::Entered { .. })
             | (Happening::Sim(EventKind::Exited { .. }), When::Exited { .. })
+            | (Happening::Sim(EventKind::VehicleHit { .. }), When::VehicleHit { .. })
+            | (Happening::Sim(EventKind::VehicleDisabled { .. }), When::VehicleDisabled { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
@@ -949,6 +951,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Interact { target, who }
         | When::Entered { who, target }
         | When::Exited { who, target }
+        | When::VehicleHit { who, target }
+        | When::VehicleDisabled { who, target }
         | When::Hit { who, target }
         | When::Down { who, target }
         | When::Died { who, target }

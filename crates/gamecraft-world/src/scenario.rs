@@ -305,6 +305,28 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A round met a hit zone of a vehicle: through its armour, or stopped by it or bounced
+    /// off it (`docs/design/physics.md`, *Vehicle damage*). `who` is the shooter, `target`
+    /// the vehicle.
+    VehicleHit {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this vehicle, or vehicles with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A hit zone of a vehicle reached no health: from now its wheel is flat, its engine gives
+    /// no torque or its tank leaks, until `vehicle.repair` mends it. `who` is the shooter
+    /// whose round did it, `target` the vehicle.
+    VehicleDisabled {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this vehicle, or vehicles with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A door finished opening: its panel stands open. `target` is the door (any door when
     /// left out), `who` the character whose `interact` or `door.open` opened it, when a
     /// character did (`docs/design/navigation.md`, *Doors*).
@@ -700,6 +722,8 @@ impl When {
             When::Interact { .. } => "interact",
             When::Entered { .. } => "entered",
             When::Exited { .. } => "exited",
+            When::VehicleHit { .. } => "vehicle_hit",
+            When::VehicleDisabled { .. } => "vehicle_disabled",
             When::DoorOpened { .. } => "door_opened",
             When::DoorClosed { .. } => "door_closed",
             When::DoorLockedRefused { .. } => "door_locked_refused",
@@ -749,6 +773,8 @@ impl When {
                 | When::Interact { .. }
                 | When::Entered { .. }
                 | When::Exited { .. }
+                | When::VehicleHit { .. }
+                | When::VehicleDisabled { .. }
                 | When::DoorOpened { .. }
                 | When::DoorClosed { .. }
                 | When::DoorLockedRefused { .. }
@@ -808,6 +834,8 @@ impl When {
             When::Interact { target, who }
             | When::Entered { who, target }
             | When::Exited { who, target }
+            | When::VehicleHit { who, target }
+            | When::VehicleDisabled { who, target }
             | When::DoorOpened { target, who }
             | When::DoorClosed { target, who }
             | When::DoorLockedRefused { target, who }

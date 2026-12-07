@@ -293,6 +293,7 @@ mod transfer;
 pub mod treat;
 pub mod vault;
 pub mod vegetation;
+pub mod vehicle_damage;
 pub mod vehicle_dynamics;
 pub mod walk;
 pub mod water;
@@ -353,6 +354,10 @@ pub use throw::{
 pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatSite, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
+pub use vehicle_damage::{
+    ARMOUR_DEFLECT_MRAD_PER_MM, FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, ZoneCard,
+    ZoneRead,
+};
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 pub use weapon::{Breath, Kick, Settings};
@@ -580,6 +585,10 @@ const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
 const HASH_MARK_VEHICLES: u64 = 0xFE11_1C1E_FE11_1C1E;
 /// The mark of the pedals and the buttons a vehicle's input gained with step 3.
 const HASH_MARK_VEHICLE_PEDALS: u64 = 0xFE11_1C1E_0000_0003;
+/// The mark of what the hit zones of the vehicles keep (vehicle damage), written only while
+/// any zone is hurt or any tank is not full, so every world without a hurt vehicle hashes as
+/// it did before.
+const HASH_MARK_VEHICLE_DAMAGE: u64 = 0xFE11_1C1E_0DA4_A6E0;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 
@@ -3360,6 +3369,8 @@ impl Sim {
             index: &self.index,
             characters: &self.characters,
             bodies: &self.bodies,
+            // Only a round in flight meets the zones: nothing is met while a shot is made.
+            zoned: &[],
         }
     }
 
@@ -4653,6 +4664,8 @@ impl Sim {
         let heights = self.heights.clone();
         let mut flying = std::mem::take(&mut self.projectiles);
         let mut tests = 0u64;
+        // The vehicles with hit zones, once for every round of the tick.
+        let zoned: Vec<EntityId> = self.physics.zoned().collect();
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
         let listening = self.world.sound.is_some() || self.any_feels();
@@ -4670,6 +4683,8 @@ impl Sim {
                 &mut self.pending_downs,
                 &mut self.bleeds,
                 &mut self.wear,
+                &mut self.physics,
+                &zoned,
                 &mut self.downs,
                 &cast,
                 &mut tests,
@@ -6793,6 +6808,37 @@ impl Sim {
         self.physics.vehicle_ids()
     }
 
+    /// The hit zones of the vehicle `id` as they are ([`vehicle_damage`]): each zone's health
+    /// and each tank's litres, in the component's order; `None` where the physics holds no
+    /// vehicle with zones for it.
+    pub fn vehicle_zones(&self, id: EntityId) -> Option<Vec<ZoneRead>> {
+        self.physics.vehicle_zones(id)
+    }
+
+    /// Whether the engine of the vehicle `id` gives torque: `None` where the physics holds no
+    /// vehicle with zones for it.
+    pub fn engine_runs(&self, id: EntityId) -> Option<bool> {
+        self.physics.engine_runs(id)
+    }
+
+    /// The names of the hit zones of the vehicle `id`, in the component's order; empty where
+    /// the physics holds no vehicle with zones for it.
+    pub fn vehicle_zone_names(&self, id: EntityId) -> Vec<&str> {
+        self.physics.zone_names(id)
+    }
+
+    /// Mends the hit zones of the vehicle `id` ([`vehicle_damage`]): the zone at `zone` of
+    /// its list, or every zone; the names of the ones it mended. A mended zone is whole
+    /// again and a tank full. [`SimError::NoVehicle`] where the physics holds no vehicle with
+    /// zones for it, or no zone at `zone`.
+    pub fn repair_vehicle(
+        &mut self,
+        id: EntityId,
+        zone: Option<usize>,
+    ) -> Result<Vec<String>, SimError> {
+        self.physics.repair_vehicle(id, zone)
+    }
+
     /// The vehicle of entity `id` as the last step left it ([`VehicleState`]): its speed,
     /// how fast it turns and its wheels. [`SimError::NoVehicle`] when the physics holds none.
     pub fn vehicle(&self, id: EntityId) -> Result<VehicleState, SimError> {
@@ -7904,6 +7950,17 @@ impl Sim {
                     hasher.write_bool(input.gear_down);
                     hasher.write_bool(input.diff_lock);
                 }
+            }
+        }
+        // Written only while a zone of a vehicle is hurt or a tank is not full, so a world
+        // without a hurt vehicle hashes as before: the vehicle's body is in the bodies' mark.
+        let damaged: Vec<(EntityId, &crate::vehicle_damage::VehicleDamage, &[ZoneCard])> =
+            self.physics.damaged().collect();
+        if !damaged.is_empty() {
+            hasher.write_u64(HASH_MARK_VEHICLE_DAMAGE);
+            for (id, damage, _) in damaged {
+                hasher.write_u64(id.0);
+                damage.write(&mut hasher);
             }
         }
         // Written only while anybody sits in a seat, so a world where nobody does hashes as
@@ -9367,6 +9424,11 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
             given: given.clone(),
         }),
         brakes: vehicle.brakes.clone(),
+        zones: vehicle
+            .zones
+            .iter()
+            .map(crate::vehicle_damage::ZoneCard::of)
+            .collect(),
     }
 }
 
