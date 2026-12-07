@@ -112,6 +112,40 @@ form (AGENTS.md rule 16: to pass a turn is a capability, not a thing of a game).
   `act`), so a pause menu's *Play this level again* rebuilds the level under the menu and the
   player resumes; and a key of the window's own for undo.
 
+### 2026-12-07: A card is compared by the JSON its `meta` says, not by the text it keeps; every card reader of a pack names the card it refuses
+
+A report from a game built on the engine (showcase 29): a project whose `ammo.json` holds
+cards with a `meta` object opens and plays, but `gamecraft-cli replay JOURNAL --from SAVE`
+refused every save with "its journal is not a prefix of the replay journal", even where no
+launcher named one of those cards. The field was not unknown: a round's `meta` is data of the
+pack that the engine carries and never reads (`design/projects.md`, *Ammunition*).
+
+- **The cause was the text of a known field, read two ways.** The catalog is read typed, and a
+  card keeps its `meta` as its own text, spacing and order included (`AmmoMeta`; the tests of
+  the first catalog say so, and so does the journal file, which writes it as it stands). A
+  save is a JSON value (`sim.save` answers one, a host writes and reads it as such): the
+  `meta` of each card comes back compact with its keys sorted, which is another text. The
+  journal of the save was compared with the journal of the run card by card, by that text, so
+  for a pack whose `ammo.json` is laid out over several lines, as a hand or a tool writes it,
+  no save was ever its own run's. `sim.load` itself worked, which is why the project played.
+- **Two cards are the same card when their `meta` says the same JSON** (`AmmoMeta::eq`: the
+  same text, or the same value). Each keeps the text it read: a journal file still writes a
+  card's `meta` as it stands, and a save still writes it as the value it is. `meta` is in no
+  hash and nothing in the engine reads it, so no state hash moves. Chosen over canonicalising
+  a `meta` on read (the text the pack wrote would be lost on the way through the engine,
+  against the round trip the catalog's tests hold) and over refusing a `meta` at `project.open`
+  (it is the pack's own data, by design).
+- **The sentence that refuses a save which is no checkpoint of a journal says what was
+  compared**: the world, the ammunition catalog or the first N entries, and which journal to
+  replay instead. `gamecraft-cli replay --from` no longer calls every problem of the save "the
+  journal cannot start": it names the journal and the save.
+- **Every card reader of a pack refuses an unknown field of a card the same way** (rule 6 of
+  `design/formats.md`; one test of `gamecraft-project` checks every reader): the file, the card
+  by its place and by its id where it has one, the field, and the fields that card has. This was
+  already so everywhere but for the name of the card in `markings.json`, which names its kind
+  since this change as `ammo.json` names its round (`markings[0] ("zebra"): unknown field
+  ...`); before, only serde's line and column said where.
+
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
 Roadmap M6's last two items, *the commands that play a clip by name* (stage 10) and *a planted

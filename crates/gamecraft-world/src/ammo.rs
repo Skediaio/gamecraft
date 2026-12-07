@@ -139,11 +139,31 @@ impl AmmoMeta {
     pub fn as_json(&self) -> &str {
         self.0.get()
     }
+
+    /// What the object says, whatever its text: the same JSON value whether it is written over
+    /// several lines with its keys unsorted (a pack's file) or compact with its keys sorted
+    /// (a save, which is a JSON value). `None` for text that is not JSON, which no reader
+    /// makes: the text always comes from a parsed document.
+    fn meaning(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(self.0.get()).ok()
+    }
 }
 
+/// The same object, however it is written. A card read typed (a pack's `ammo.json`, a journal
+/// file) keeps its `meta` as the pack wrote it, and a card read from a JSON value (a save:
+/// `sim.save` answers one, and a host writes and reads it as such) has it compact with its
+/// keys sorted. Both are the card the pack wrote, and the journal of a save is compared with
+/// the journal of the run card by card (`gamecraft_engine::save_cmds`): before 2026-12-07 the
+/// texts were compared, so a save of a pack whose `ammo.json` is laid out over several lines
+/// never matched its own run. `meta` is in no hash and nothing in the engine reads it, so only
+/// the comparison of two cards is by what the object says; the text each keeps stays as it is.
 impl PartialEq for AmmoMeta {
     fn eq(&self, other: &Self) -> bool {
         self.as_json() == other.as_json()
+            || match (self.meaning(), other.meaning()) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            }
     }
 }
 
