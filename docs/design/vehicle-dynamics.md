@@ -440,8 +440,9 @@ our own measurements, never from another engine's code, files or numbers.
   - **The hashes.** A wheel's sinkage, its rut cell, the fresh ground left in it and its load are
     hashed under a mark of their own, only while a wheel sank; the layer under its own, only
     while it has cells: no scene on firm ground moved. `cargo xtask wasm-hash` (2026-12-06):
-59 scenarios, 2273 hashes, natively and in wasm bit-identical, 15 of them this scene's
-    (`vehicle-soft-ground`, new); the pins of every other scene are those of before.
+62 scenarios, 2310 hashes, natively and in wasm bit-identical on the branch that merges
+    this step (2026-12-07), 15 of them this scene's (`vehicle-soft-ground`, new); the pins of
+    every other scene are those of before.
 
 ## Step 5: a game that shows it
 
