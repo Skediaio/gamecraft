@@ -85,7 +85,10 @@ pub const SHARD_COUNT: usize = 12;
 /// comparable file. The ten files split from `skinned`, `pose_gear` and `first_person_arms` on
 /// 2026-12-06 have their parent's time by its share of the parent's pictures (on a hosted runner
 /// a 1280x720 picture is 17.8 s and a small one 13.5 s: the three parents' times fit those two),
-/// and their first gate replaces them with what it reports.
+/// and their first gate replaces them with what it reports. `decals` took two tests on
+/// 2026-12-07 (a decal at 50 to 1 500 m, a tide mark: 15 syncs and 33 frames more), so its
+/// weight is its time of 2026-12-05 plus theirs at that cost of a picture, until the first gate
+/// of the branch reports.
 const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "anim_play", 720),
     gpu("gamecraft-render", "animation", 341),
@@ -95,7 +98,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "cameras", 58),
     gpu("gamecraft-render", "clips", 84),
     gpu("gamecraft-render", "colliders", 135),
-    gpu("gamecraft-render", "decals", 774),
+    gpu("gamecraft-render", "decals", 1100),
     gpu("gamecraft-render", "depth", 489),
     gpu("gamecraft-render", "echo", 47),
     gpu("gamecraft-render", "emissive", 27),
