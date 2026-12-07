@@ -312,9 +312,15 @@ pack in tiles*). Flattening under a road (2026-11-28): a road with `flatten` lev
 across its width and blends back over a shoulder, a layer derived over the terrain's own field
 and rebuilt tile by tile, bit for bit the whole build (`road.add`, `road.set {flatten}`;
 `decisions.md`, *A road can level the ground under it*). Open: streaming cells near the player in
-the renderer and the simulation, derived children in layer files, cooking projects. Open after
-the flattening: junction patches where three or more roads meet, cut and fill balanced along a
-road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
+the renderer and the simulation, derived children in layer files, cooking projects. After the
+flattening (2026-12-07), done: junction patches where three or more roads meet, cut and fill
+balanced along a road, a retaining wall at a deep cut, and the shoulder painted as dirt by the
+flattening itself. Where three or more flattening roads meet the ground is one level patch,
+found from the roads and drawn with the look of the road on top; `flatten.profile = "balanced"`
+gives a road the window mean of the ground under `max_grade`, as much cut as filled;
+`flatten.wall` keeps the ground beside a deep cut or a high fill with a wall, solid in the
+simulation; `flatten.shoulder_layer` paints the shoulder (`query.road_junctions`,
+`query.road_walls`, `query.road_profile`; `decisions.md`, 2026-12-07).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles

@@ -38,8 +38,13 @@ edge. Decisions:
   `max_grade` (default 8 percent, above 0 to 100): of the profiles that keep the grade, the one
   nearest to that mean (`gamecraft-world/src/grade.rs`), found as the one answer of a convex
   problem, with whole stretches moved before single increments so a few sweeps reach it. A hill
-  is cut at the top and filled on its flanks, the same on both sides; a road over ground that
-  keeps the grade is the mean itself. Both options are read only with this profile and refused
+  is cut at the top and filled on its flanks, the same on both sides, as much cut as filled; a
+  road over ground that keeps the grade is the mean itself. The profile starts at the ground at
+  its first station, so the flats round a hill stay; a profile the limit holds at every step (a
+  road that climbs or falls at the grade from end to end, touching the ground nowhere) is
+  lifted into the middle of the ground, so that it cuts what it fills. Chosen over a profile
+  free at both ends (2026-12-07): that one spreads a hill's surplus as a fill over every flat
+  of the road, a lift of the whole ground for the sake of the least squares. Both options are read only with this profile and refused
   with `follow`. Nothing is stored, and a world that leaves them out is the world it was.
 - **A retaining wall stands in for a deep cut or a high fill.** `road.flatten.wall = {above_m,
   color?, material?}`: where the ground beside the road would stand more than `above_m` (0.25
