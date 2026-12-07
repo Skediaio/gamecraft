@@ -22,6 +22,9 @@ pub fn set_title(title: &str) {
 pub const CONTROLS_KEY: &str = "gamecraft.controls";
 /// The local storage's key of the player's settings (`docs/design/locale.md`).
 pub const SETTINGS_KEY: &str = "gamecraft.settings";
+/// The local storage's key of the records of the player's runs beside the world
+/// (`docs/design/records.md`).
+pub const RECORDS_KEY: &str = "gamecraft.records";
 
 /// What the page's local storage keeps under `key`: `None` when there is nothing, or no
 /// local storage (a private page that refuses it).

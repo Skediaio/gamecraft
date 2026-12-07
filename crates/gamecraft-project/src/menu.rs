@@ -30,7 +30,9 @@
 //! in the world, the state hash or the journal. Pure: no files, no clock, no pixels.
 
 use crate::ProjectError;
-use crate::hud::{Arg, VAR_BINDING, Where, Words, is_var_binding, shown};
+use crate::hud::{
+    Arg, RECORD_BINDING, VAR_BINDING, Where, Words, is_record_binding, is_var_binding, shown,
+};
 use crate::locale::{self, Translate};
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
@@ -662,6 +664,12 @@ impl Menu {
         texts: &dyn Translate,
     ) -> MenuView {
         let variable = |name: &str| {
+            if let Some(record) = is_record_binding(name) {
+                return values
+                    .records
+                    .get(record)
+                    .map_or(Value::Null, |value| Value::from(*value));
+            }
             is_var_binding(name)
                 .and_then(|name| values.vars.get(name))
                 .cloned()
@@ -1638,20 +1646,23 @@ fn parse_item(
     Ok(item)
 }
 
-/// Words of a menu: as a HUD profile's ([`Words::parse`]), but an argument is a plain value
-/// or a world variable's (`{"bind": "var.score"}`): a menu is not a character's, so it reads
-/// no binding of one.
+/// Words of a menu: as a HUD profile's ([`Words::parse`]), but an argument is a plain
+/// value, a world variable's (`{"bind": "var.score"}`) or a record's
+/// (`{"bind": "record.best_s"}`): a menu is not a character's, so it reads no binding of
+/// one.
 fn menu_words(at: &Where<'_>, path: &str, value: &Value) -> Result<Words, ProjectError> {
     let words = Words::parse(at, path, value)?;
     if let Words::Key { args, .. } = &words
         && let Some((name, Arg::Bind(bind))) = args.iter().find(|(_, a)| matches!(a, Arg::Bind(_)))
         && is_var_binding(bind).is_none()
+        && is_record_binding(bind).is_none()
     {
         return Err(at.fail(
             &format!("{path}.args.{name}"),
             format!(
-                "binds {bind:?}, a character's; a menu's text takes plain values and a world \
-                 variable's ({{\"bind\": \"{VAR_BINDING}<name>\"}})"
+                "binds {bind:?}, a character's; a menu's text takes plain values, a world \
+                 variable's ({{\"bind\": \"{VAR_BINDING}<name>\"}}) and a record's \
+                 ({{\"bind\": \"{RECORD_BINDING}<name>\"}})"
             ),
         ));
     }
@@ -1677,6 +1688,9 @@ pub struct Values {
     pub mixer: Vec<MixRow>,
     /// Every volume of the player the session knows, by bus (a slider of another bus).
     pub volumes: BTreeMap<String, f64>,
+    /// The records of the player's runs beside the world (`record.set`), by name: what a
+    /// menu's words may show (`{"bind": "record.best_s"}`).
+    pub records: BTreeMap<String, f64>,
     /// The engine's own words for the menus, by key, in the language in use: what a row of
     /// the bindings is named by when the language has the action's key (`action.jump`).
     pub words: BTreeMap<String, String>,
@@ -2368,6 +2382,7 @@ mod tests {
                 })
                 .collect(),
             volumes: BTreeMap::new(),
+            records: BTreeMap::new(),
             words: BTreeMap::new(),
             rebinding: None,
             refusal: None,
@@ -2377,6 +2392,40 @@ mod tests {
             vars: BTreeMap::new(),
             saves: Vec::new(),
         }
+    }
+
+    /// A menu's text shows a record of the player's runs beside the world
+    /// (`{"bind": "record.best_s"}`, since 2026-12-07) as it shows a variable; one that is
+    /// not there reads null.
+    #[test]
+    fn a_menu_text_shows_a_record() {
+        let item = |id: &str, bind: &str| {
+            json!({"kind": "text", "id": id, "text": {
+                "key": "notice.message", "args": {"text": {"bind": bind}}}})
+        };
+        let menu_of = |items: Value| {
+            json!({"gamecraft_menu": 1, "id": "won", "screens": [
+                {"id": "won", "title": "Won", "columns": [{"items": items}]}
+            ]})
+        };
+        let menu = parse(menu_of(json!([
+            item("best", "record.best_s"),
+            item("runs", "record.runs")
+        ])))
+        .unwrap();
+        let mut v = values();
+        v.records.insert("best_s".into(), 85.5);
+        let view = menu.view(menu.screen(None).unwrap(), &v, None, &Words_);
+        // The engine's `notice.message` words are "Message: {text}"; a record that is not
+        // there reads null, which shows as nothing.
+        assert_eq!(view.element("best").unwrap().text, "Message: 85.5");
+        assert_eq!(view.element("runs").unwrap().text, "Message: ");
+        // The prefix alone is refused, naming the field.
+        let error = parse(menu_of(json!([item("none", "record.")]))).unwrap_err();
+        assert!(
+            error.contains("binds \"record.\", which is not a binding"),
+            "{error}"
+        );
     }
 
     #[test]

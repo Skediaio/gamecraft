@@ -585,6 +585,14 @@ pub struct Game {
     settings_saved: Settings,
     /// Whether the window keeps the settings when they change ([`Game::persist_settings`]).
     keeps_settings: bool,
+    /// The world whose records the session holds ([`Game::keep_records`]): what identifies
+    /// the open world, `None` until the first look.
+    records_of: Option<String>,
+    /// How many times a record had changed when the records were last kept
+    /// ([`Game::keep_records`]).
+    records_saved: u64,
+    /// Whether it was told that the records of this world cannot be kept (once).
+    records_told: bool,
     /// The settings and the language the renderer was last given ([`Game::apply_ui`]), with
     /// the translator that goes with them.
     /// The fonts of a bundle, as its marker names them ([`Game::set_bundle_fonts`]).
@@ -997,6 +1005,9 @@ impl Game {
             keeps_controls: false,
             settings_saved: Settings::default(),
             keeps_settings: false,
+            records_of: None,
+            records_saved: 0,
+            records_told: false,
             ui_given: None,
             bundle_fonts: None,
             fonts_given: None,
@@ -1524,6 +1535,77 @@ impl Game {
         if let Err(e) =
             crate::web::local_storage_set(crate::web::SETTINGS_KEY, &self.host.settings_text())
         {
+            self.error(e);
+        }
+    }
+
+    /// What identifies the open world for its records: natively the host's save key (the
+    /// project and its world, the file's path, else the document's name and seed); in the
+    /// page, which has one world, the page's one key.
+    fn records_key(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.host.save_key()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::RECORDS_KEY.to_string()
+        }
+    }
+
+    /// Keeps the records of the player's runs beside the world (`docs/design/records.md`):
+    /// natively in a `records.json` beside the saves of the open world, in the browser in the
+    /// page's local storage. What changed is written in the frame it changed; when another
+    /// world is opened, its records are read in place of the last world's. What cannot be
+    /// kept or read is told once.
+    fn keep_records(&mut self) {
+        if !self.keeps_settings {
+            return;
+        }
+        let key = self.records_key();
+        if self.records_of.as_deref() != Some(key.as_str()) {
+            self.records_of = Some(key);
+            self.records_told = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(warning) = self.host.load_records() {
+                self.told.push(format!("GameCraft: {warning}"));
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(text) = crate::web::local_storage_get(crate::web::RECORDS_KEY)
+                && let Some(warning) = self.host.take_records_text(&text, "the page kept")
+            {
+                self.told.push(format!("GameCraft: {warning}"));
+            }
+            self.records_saved = self.host.session().records_revision();
+            return;
+        }
+        if self.host.session().records_revision() != self.records_saved {
+            self.write_records();
+        }
+    }
+
+    /// Writes the records the session holds now for the world they belong to; what cannot be
+    /// kept is told once per world.
+    fn write_records(&mut self) {
+        self.records_saved = self.host.session().records_revision();
+        if self.records_told {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.host.save_records() {
+            Ok(_) => {}
+            Err(e) => {
+                self.records_told = true;
+                self.error(format!(
+                    "the records are changed for this session only: {e}"
+                ));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) =
+            crate::web::local_storage_set(crate::web::RECORDS_KEY, &self.host.records_text())
+        {
+            self.records_told = true;
             self.error(e);
         }
     }
@@ -2478,6 +2560,7 @@ impl Game {
         self.acted();
         self.keep_controls();
         self.keep_settings();
+        self.keep_records();
         if !self.session().is_playing() || self.paused || self.menu_waits() {
             self.step.reset();
             self.refresh_player();

@@ -7303,6 +7303,105 @@ fn the_quick_save_keys_restore_the_saved_tick_and_hash() {
     );
 }
 
+/// The records of the player's runs are kept beside the saves of the world
+/// (`docs/design/records.md`): a `record.set` while playing is `records.json` in the save
+/// root by the next frame, the next window on the same data folder starts with it, and the
+/// state hash of a run does not move for it.
+#[test]
+fn records_are_kept_beside_the_saves_and_read_by_the_next_window() {
+    use gamecraft_automation::records::{RECORDS_FILE, parse_records};
+
+    let data =
+        std::env::temp_dir().join(format!("gamecraft-window-records-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let mut game = Game::new(example_world());
+    game.persist_settings(true);
+    game.host_mut().set_data_dir(data.clone());
+    game.input(Input::KeyW, true);
+    for _ in 0..4 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    let set = game
+        .host_mut()
+        .execute(
+            "record.set",
+            &json!({"name": "best_s", "value": 83.5, "keep": "min"}),
+        )
+        .unwrap();
+    assert_eq!(set["kept"], json!(true), "{set}");
+    assert!(
+        !game
+            .host()
+            .save_root()
+            .unwrap()
+            .join(RECORDS_FILE)
+            .is_file()
+    );
+    game.frame(DT);
+    let root = game.host().save_root().unwrap();
+    let kept = std::fs::read_to_string(root.join(RECORDS_FILE))
+        .unwrap_or_else(|e| panic!("{}: {e}", root.join(RECORDS_FILE).display()));
+    let records = parse_records(&kept).unwrap();
+    assert_eq!(records.get("best_s"), Some(&83.5));
+    // An offer that changes nothing and a frame that changes nothing write nothing.
+    let before = std::fs::metadata(root.join(RECORDS_FILE))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    game.host_mut()
+        .execute(
+            "record.set",
+            &json!({"name": "best_s", "value": 90.0, "keep": "min"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    let after = std::fs::metadata(root.join(RECORDS_FILE))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(before, after, "the file was not written again");
+    // The run's hash is the same as a run of a window that never heard of the record.
+    game.input(Input::KeyW, false);
+    for _ in 0..4 {
+        game.frame(DT);
+    }
+    let with = game.session().live().unwrap().state_hash();
+    drop(game);
+    let mut fresh = Game::new(example_world());
+    // The same run: six frames with the key held, four without.
+    fresh.input(Input::KeyW, true);
+    for _ in 0..6 {
+        fresh.frame(DT);
+    }
+    fresh.input(Input::KeyW, false);
+    for _ in 0..4 {
+        fresh.frame(DT);
+    }
+    assert_eq!(fresh.session().live().unwrap().state_hash(), with);
+    // The next window on the same data folder starts with the record.
+    let mut next = Game::new(example_world());
+    next.persist_settings(true);
+    next.host_mut().set_data_dir(data.clone());
+    assert_eq!(next.session().record_value("best_s"), None);
+    next.frame(DT);
+    assert_eq!(next.session().record_value("best_s"), Some(83.5));
+    // With no record left the file goes.
+    next.host_mut()
+        .execute("record.remove", &json!({"name": "best_s"}))
+        .unwrap();
+    next.frame(DT);
+    assert!(
+        !next
+            .host()
+            .save_root()
+            .unwrap()
+            .join(RECORDS_FILE)
+            .is_file()
+    );
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// With quick saves kept, as the app keeps them, F5 writes the slot `quick` in the save root
 /// (`quick.json`) and F9 reads it from there: the file `sim.saves` lists with the root, that
 /// `sim.load` with a path loads as well, so the command line and an agent find the person's

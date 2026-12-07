@@ -159,6 +159,31 @@ pub(crate) const FUNCTIONS: &[(&str, &str)] = &[
         "id",
         "id(entity): the entity's id, to compare with held(entity)",
     ),
+    (
+        "record",
+        "record(\"name\"): the value of a record of the player's runs beside the world \
+        (record.set: a best time, a score); an error when there is none, so has_record says \
+        first",
+    ),
+    (
+        "has_record",
+        "has_record(\"name\"): 1 when the record is there, 0 when it is not",
+    ),
+    (
+        "speed",
+        "speed(entity): how fast the entity's rigid body moves, in m/s; 0 for an entity \
+        without a body and while nobody plays",
+    ),
+    (
+        "tilt",
+        "tilt(entity): how far it leans from upright, in degrees: 0 upright, 90 on its side, \
+        180 upside down",
+    ),
+    (
+        "facing",
+        "facing(entity): the way its front points as [x, y, z], a vector of length 1 (its \
+        [0, 0, -1] turned to the world: [0, 0, -1] points north, [1, 0, 0] east)",
+    ),
 ];
 
 /// What Rhai's arithmetic and logic packages register, besides the operators: exact
@@ -571,6 +596,10 @@ pub(crate) struct Host {
     went_on: BTreeSet<(EntityId, String)>,
     /// The rigid body in the hands of each character that holds one (`held`), by character.
     held: BTreeMap<EntityId, EntityId>,
+    /// How fast each rigid body moves, metres per second (`speed`), by entity; while playing.
+    speed: BTreeMap<EntityId, f64>,
+    /// The records of the player's runs beside the world (`record`), by name.
+    records: BTreeMap<String, f64>,
 }
 
 impl Host {
@@ -583,6 +612,8 @@ impl Host {
             on: BTreeMap::new(),
             went_on: BTreeSet::new(),
             held: BTreeMap::new(),
+            speed: BTreeMap::new(),
+            records: BTreeMap::new(),
         }
     }
 
@@ -596,12 +627,21 @@ impl Host {
                 on: BTreeMap::new(),
                 went_on: BTreeSet::new(),
                 held: BTreeMap::new(),
+                speed: BTreeMap::new(),
+                records: session.records().clone(),
             };
         };
         let characters: Vec<EntityId> = sim.bodies().map(|(id, _)| id).collect();
         let on = characters
             .iter()
             .filter_map(|id| Some((*id, sim.actions_on(*id)?.clone())))
+            .collect();
+        let speed = sim
+            .rigid_bodies()
+            .map(|rigid| {
+                let [x, y, z] = rigid.velocity_mps;
+                (rigid.id, (x * x + y * y + z * z).sqrt())
+            })
             .collect();
         Host {
             world: sim.world().clone(),
@@ -610,6 +650,8 @@ impl Host {
             on,
             went_on: sim.actions_went_on().clone(),
             held: sim.holdings().map(|(who, held)| (who, held.body)).collect(),
+            speed,
+            records: session.records().clone(),
         }
     }
 }
@@ -999,6 +1041,86 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
                 let host = lock(&host)?;
                 let id = entity_of(&host, &value).map_err(runtime)?;
                 Ok(i64::try_from(id.0).unwrap_or(i64::MAX))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "record",
+            move |name: rhai::ImmutableString| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                host.records
+                    .get(name.as_str())
+                    .copied()
+                    .ok_or_else(|| runtime(format!("no record `{name}`")))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "has_record",
+            move |name: rhai::ImmutableString| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                Ok(i64::from(host.records.contains_key(name.as_str())))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "speed",
+            move |value: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host.speed.get(&id).copied().unwrap_or(0.0))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "tilt",
+            move |value: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                let Some(entity) = host.world.entity(id) else {
+                    return Err(runtime(format!("no entity has the id {}", id.0)));
+                };
+                let up = entity.orientation().turn([0.0, 1.0, 0.0]);
+                if !up.iter().all(|c| c.is_finite()) {
+                    return Err(runtime(format!(
+                        "entity {} is not turned by finite angles",
+                        named(&host, id)
+                    )));
+                }
+                Ok(gamecraft_math::rad_to_deg(up[1].clamp(-1.0, 1.0).pacos()))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "facing",
+            move |value: Dynamic| -> Result<Array, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                let Some(entity) = host.world.entity(id) else {
+                    return Err(runtime(format!("no entity has the id {}", id.0)));
+                };
+                let front = entity.orientation().turn([0.0, 0.0, -1.0]);
+                if !front.iter().all(|c| c.is_finite()) {
+                    return Err(runtime(format!(
+                        "entity {} is not turned by finite angles",
+                        named(&host, id)
+                    )));
+                }
+                Ok(vec![
+                    Dynamic::from(front[0]),
+                    Dynamic::from(front[1]),
+                    Dynamic::from(front[2]),
+                ])
             },
         );
     }

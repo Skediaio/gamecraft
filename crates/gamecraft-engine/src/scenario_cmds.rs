@@ -489,7 +489,8 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
             return Err(bad(format!(
                 "{at}: a {} command cannot run in a trigger; a trigger runs world commands, \
                  {MESSAGE_COMMAND}, the timer commands, music.play, music.stop, sound.emit, \
-                 effect.emit, effect.burst, effect.stop or effect.clear",
+                 effect.emit, effect.burst, effect.stop, effect.clear, record.set or \
+                 record.remove",
                 scope.name()
             )));
         }

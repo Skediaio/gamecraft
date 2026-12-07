@@ -6749,6 +6749,19 @@ impl Sim {
         position: Option<[f64; 3]>,
         orientation: Option<Orientation>,
     ) -> Result<(), SimError> {
+        self.teleport_body_still(id, position, orientation, false)
+    }
+
+    /// [`Sim::teleport_body`]; with `still`, the body arrives at rest: its velocity and its
+    /// turn are nought, and a vehicle's wheels stop spinning and forget the slip each tyre
+    /// stored and the ground they sank in (a reset after a roll, 2026-12-07).
+    pub fn teleport_body_still(
+        &mut self,
+        id: EntityId,
+        position: Option<[f64; 3]>,
+        orientation: Option<Orientation>,
+        still: bool,
+    ) -> Result<(), SimError> {
         self.check_not_held(id)?;
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         let position = position.unwrap_or(entity.position);
@@ -6765,7 +6778,7 @@ impl Sim {
             position,
             rotation: [q.x, q.y, q.z, q.w],
         };
-        self.physics.teleport(id, pose)?;
+        self.physics.teleport_still(id, pose, still)?;
         // The entity gets the angles as they were given, not read back from the quaternion.
         if let Some(entity) = self.world.entity_mut(id) {
             entity.position = position;

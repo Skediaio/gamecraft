@@ -117,7 +117,13 @@ moves in the air the picture shows), `count("tag")` (the characters with the tag
   0; `controls.md`, *A pack's own actions*) and `held(e)` (since 2026-12-05: the id of the
   rigid body the character holds in its hands, 0 for empty hands; `physics.md`, *Pick up and
   throw*), `id(e)` (the entity's id, to compare with `held(e)`; an error names an entity there
-is not) read the running
+  is not), `speed(e)` (since 2026-12-07: how fast the entity's rigid body moves, in m/s; 0 for
+  an entity without a body and while nobody plays), `tilt(e)` (how far it leans from upright, in
+  degrees: 0 upright, 90 on its side, 180 upside down), `facing(e)` (the way its front
+  points as `[x, y, z]`, a vector of length 1: `[0, 0, -1]` points north, `[1, 0, 0]` east),
+  `record("name")` (since 2026-12-07: the value of a record of the player's runs beside the
+  world, `design/records.md`; an error when there is none) and `has_record("name")` (1 when
+  it is there, 0 when it is not) read the running
   world, read-only, as it is when the expression is evaluated: the condition when the event is
   handled, a parameter when its step runs. An entity is given by its id or its name, resolved
   as the commands resolve it. An expression writes nothing: it answers with a value, and the

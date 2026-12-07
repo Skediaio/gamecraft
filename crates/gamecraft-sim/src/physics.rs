@@ -3019,6 +3019,19 @@ impl Physics {
 
     /// Puts the dynamic body of entity `id` at `pose` at once, waking it; its velocity stays.
     pub fn teleport(&mut self, id: EntityId, pose: Pose) -> Result<(), SimError> {
+        self.teleport_still(id, pose, false)
+    }
+
+    /// [`Physics::teleport`]; with `still`, the body arrives at rest: its velocity and its
+    /// turn are nought, and a vehicle's wheels stop spinning, forget the slip each tyre
+    /// stored, the ground they sank in and what was lent to the body for its landing (a
+    /// reset after a roll, 2026-12-07). The ruts it left stay in the ground.
+    pub fn teleport_still(
+        &mut self,
+        id: EntityId,
+        pose: Pose,
+        still: bool,
+    ) -> Result<(), SimError> {
         let pose = check_pose(id, pose)?;
         let handle = self.dynamic_handle(id)?;
         let Some(body) = self.world.bodies.get_mut(handle) else {
@@ -3026,6 +3039,27 @@ impl Physics {
         };
         body.set_translation(vector(pose.position), true);
         body.set_rotation(rotation(pose.rotation), true);
+        if !still {
+            return Ok(());
+        }
+        body.set_linvel(Vector::ZERO, true);
+        body.set_angvel(Vector::ZERO, true);
+        body.reset_forces(false);
+        body.reset_torques(false);
+        self.held.retain(|held| held.chassis != handle);
+        self.parked.remove(&id);
+        let Some(vehicle) = self.vehicles.get_mut(&id) else {
+            return Ok(());
+        };
+        let count = vehicle.model.wheels.len();
+        vehicle.state = vehicle.model.new_state();
+        vehicle.ticks = vec![WheelTick::quiet(); count];
+        vehicle.spin = vec![0.0; count];
+        vehicle.spin_step = vec![0.0; count];
+        vehicle.landing = Landing::NONE;
+        vehicle.previous = None;
+        vehicle.sinkage_before = Vec::new();
+        vehicle.soft_changed_at = None;
         Ok(())
     }
 

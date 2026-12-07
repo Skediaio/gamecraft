@@ -16,7 +16,7 @@ use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::hud::{
     BINDINGS, BUILTIN_ID, HudCatalog, HudEntry, Notice, Profile, Shown, ViewKind, builtin,
-    evaluate, is_var_binding,
+    evaluate, is_record_binding, is_var_binding,
 };
 use gamecraft_project::locale::Fallback;
 use gamecraft_sim::{Event, EventKind, Shots, TICK_HZ};
@@ -276,13 +276,13 @@ impl Session {
         })?;
         let who = who.or_else(|| self.hud_default_player());
         let values = who.map_or_else(BTreeMap::new, |who| bindings(self, who));
-        // A widget's binding: the character's state by name, else a variable of the world.
-        let world = self.current_world();
+        // A widget's binding: the character's state by name, else a variable of the world or
+        // a record of the player's.
         let lookup = |name: &str| {
             values
                 .get(name)
                 .cloned()
-                .unwrap_or_else(|| variable(world, name))
+                .unwrap_or_else(|| variable(self, name))
         };
         let keys = |action: &str| self.hud.keys.get(action).cloned();
         let notices = self.hud_notices(who);
@@ -324,11 +324,21 @@ fn seconds_since(now: u64, then: u64) -> f64 {
     now.saturating_sub(then) as f64 / f64::from(TICK_HZ)
 }
 
-/// What a `var.<name>` binding reads in `world`: the variable `<name>` of any kind (a number, a
-/// boolean or a text), else `null` (no such variable, or a name that is no variable's).
-fn variable(world: &World, binding: &str) -> Value {
+/// Kilometres per hour for a metre per second (`vehicle.speed_kmh`).
+pub const KMH_PER_MPS: f64 = 3.6;
+
+/// What a `var.<name>` or a `record.<name>` binding reads: the variable `<name>` of the
+/// world, of any kind (a number, a boolean or a text), or the record `<name>` of the player's
+/// runs beside the world (`record.set`); else `null` (no such variable or record, or a name
+/// that is neither).
+fn variable(session: &Session, binding: &str) -> Value {
+    if let Some(record) = is_record_binding(binding) {
+        return session
+            .record_value(record)
+            .map_or(Value::Null, |value| json!(value));
+    }
     is_var_binding(binding)
-        .and_then(|name| world.vars.get(name))
+        .and_then(|name| session.current_world().vars.get(name))
         .map_or(Value::Null, VarValue::to_json)
 }
 
@@ -489,6 +499,19 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
                 "health.bleeding",
                 json!((rate / BLEEDING_FULL_ML_PER_MIN).clamp(0.0, 1.0)),
             );
+        }
+    }
+    // The vehicle it is seated in (`vehicle.enter`): the dashboard, as `vehicle.inspect`
+    // reads the vehicle.
+    if let Some(sim) = sim
+        && let Some(seated) = sim.seated(who)
+        && let Ok(vehicle) = sim.vehicle(seated.vehicle)
+    {
+        set("vehicle.speed_mps", json!(vehicle.speed_mps));
+        set("vehicle.speed_kmh", json!(vehicle.speed_mps * KMH_PER_MPS));
+        if let Some(drivetrain) = vehicle.drivetrain.as_ref() {
+            set("vehicle.gear", json!(drivetrain.gear));
+            set("vehicle.engine_rpm", json!(drivetrain.engine_rpm));
         }
     }
     // The world around it.

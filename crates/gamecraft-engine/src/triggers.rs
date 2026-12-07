@@ -52,9 +52,11 @@ pub(crate) const MAX_MESSAGES: usize = 100;
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
-/// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
-/// again, or orders a driver to drive (simulation state, as a world command is).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 15] = [
+/// alarm music, AGENTS.md rule 6); what seats a character in a vehicle, takes it out again, or
+/// orders a driver to drive (simulation state, as a world command is); and what offers a
+/// value to a record of the player's runs or takes one away (`record_cmds.rs`: outside the
+/// world, the hash and the journal, since 2026-12-07).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 17] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -70,6 +72,8 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 15] = [
     "vehicle.enter",
     "vehicle.exit",
     "ai.drive",
+    "record.set",
+    "record.remove",
 ];
 
 /// Whether a command of any scope may run inside a trigger's `do`.

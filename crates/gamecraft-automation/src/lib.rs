@@ -54,6 +54,7 @@ mod menu;
 mod model_check;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
+pub mod records;
 #[cfg(not(target_arch = "wasm32"))]
 mod reimport;
 pub mod rpc;

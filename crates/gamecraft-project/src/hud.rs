@@ -145,6 +145,12 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("held.body", BindKind::Text),
     ("throw.charge", BindKind::Number),
     ("throw.arc", BindKind::Points),
+    // The vehicle a character is seated in (`vehicle.enter`, `docs/design/vehicle-dynamics.md`):
+    // its dashboard. `null` on foot and for a vehicle without a drivetrain's gear and speed.
+    ("vehicle.speed_mps", BindKind::Number),
+    ("vehicle.speed_kmh", BindKind::Number),
+    ("vehicle.gear", BindKind::Number),
+    ("vehicle.engine_rpm", BindKind::Number),
 ];
 
 /// The prefix of a binding that reads a variable of the world: `var.<name>`, the variable
@@ -163,13 +169,32 @@ pub fn is_var_binding(name: &str) -> Option<&str> {
     .then_some(variable)
 }
 
+/// The prefix of a binding that reads a record of the player's runs beside the world
+/// (`record.set`, `docs/design/records.md`): `record.<name>`; one that is not there reads
+/// `null`, as a variable's does (since 2026-12-07).
+pub const RECORD_BINDING: &str = "record.";
+
+/// The record a binding to a record names (`record.best_s` gives `best_s`), `None` for
+/// another binding or for a `record.` followed by no name; the name is at most
+/// [`gamecraft_world::limits::MAX_NAME_CHARS`] characters with at least one that is not a
+/// space, as a variable's.
+pub fn is_record_binding(name: &str) -> Option<&str> {
+    let record = name.strip_prefix(RECORD_BINDING)?;
+    (record.chars().count() <= gamecraft_world::limits::MAX_NAME_CHARS && !record.trim().is_empty())
+        .then_some(record)
+}
+
 /// The kind of the binding `name`: one of [`BINDINGS`], or [`BindKind::Any`] for a world
-/// variable (`var.<name>`, [`is_var_binding`]); `None` for no such binding.
+/// variable (`var.<name>`, [`is_var_binding`]) or a record (`record.<name>`,
+/// [`is_record_binding`]); `None` for no such binding.
 pub fn binding_kind(name: &str) -> Option<BindKind> {
     if let Some((_, kind)) = BINDINGS.iter().find(|(known, _)| *known == name) {
         return Some(*kind);
     }
-    is_var_binding(name).map(|_| BindKind::Any)
+    if is_var_binding(name).is_some() || is_record_binding(name).is_some() {
+        return Some(BindKind::Any);
+    }
+    None
 }
 
 /// The names of the bindings, as an error lists them: those of the kinds `of` (every one
@@ -181,35 +206,44 @@ fn binding_names(of: Option<&[BindKind]>) -> String {
         .map(|(name, _)| *name)
         .collect();
     names.push(VAR_BINDING_FORM);
+    names.push(RECORD_BINDING_FORM);
     names.join(", ")
 }
 
 /// How an error writes a binding to a world variable.
 const VAR_BINDING_FORM: &str = "var.<name> for a world variable (var.score)";
 
+/// How an error writes a binding to a record of the player's runs.
+const RECORD_BINDING_FORM: &str = "record.<name> for a record of the player (record.best_s)";
+
 /// Whether `name` is a binding, one of [`BINDINGS`] or a world variable's; the error names
 /// `path` and says what a binding is.
 fn check_binding(at: &Where<'_>, path: &str, name: &str) -> Result<(), ProjectError> {
-    if let Some(variable) = name.strip_prefix(VAR_BINDING) {
-        if variable.chars().count() > gamecraft_world::limits::MAX_NAME_CHARS {
-            return Err(at.fail(
-                path,
-                format!(
-                    "is longer than {} characters: the name of a variable at most that many",
-                    gamecraft_world::limits::MAX_NAME_CHARS
-                ),
-            ));
+    for (prefix, what, form) in [
+        (VAR_BINDING, "variable", VAR_BINDING_FORM),
+        (RECORD_BINDING, "record", RECORD_BINDING_FORM),
+    ] {
+        if let Some(named) = name.strip_prefix(prefix) {
+            if named.chars().count() > gamecraft_world::limits::MAX_NAME_CHARS {
+                return Err(at.fail(
+                    path,
+                    format!(
+                        "is longer than {} characters: the name of a {what} at most that many",
+                        gamecraft_world::limits::MAX_NAME_CHARS
+                    ),
+                ));
+            }
+            if named.trim().is_empty() {
+                return Err(at.fail(
+                    path,
+                    format!(
+                        "`{prefix}{named}` names no {what}; it is {form}, a name of at least one \
+                         character other than a space"
+                    ),
+                ));
+            }
+            return Ok(());
         }
-        if variable.trim().is_empty() {
-            return Err(at.fail(
-                path,
-                format!(
-                    "`{VAR_BINDING}{variable}` names no variable; it is {VAR_BINDING_FORM}, a name of \
-                     at least one character other than a space"
-                ),
-            ));
-        }
-        return Ok(());
     }
     if binding_kind(name).is_some() {
         return Ok(());
