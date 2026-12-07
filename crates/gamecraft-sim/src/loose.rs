@@ -381,6 +381,9 @@ fn aim_of(centre: [f64; 3], half_height: f64, at: &[f64; 3], own: [f64; 3]) -> [
     let Some(at) = at.first_chunk::<3>().copied() else {
         return [own[0], 0.0, own[2]];
     };
+    if !at.iter().all(|v| v.is_finite()) {
+        return [own[0], 0.0, own[2]];
+    }
     let fall = centre[1] - at[1] - half_height;
     if !(fall.is_finite() && fall > 0.0) {
         return [own[0], 0.0, own[2]];
@@ -427,7 +430,8 @@ mod tests {
         assert!((v[2] + 2.0 / seconds).abs() < 1e-12, "{v:?}");
         assert_eq!(v[0], 0.0, "the hand's motion sideways is not kept");
         assert!((2.0 / -v[2] - seconds).abs() < 1e-12);
-        // A place at or above the hand: no aim, the hand's own horizontal motion.
+        // A place at or above the hand, or one that is not a place: no aim, the hand's own
+        // horizontal motion.
         let v = aim_of(centre, 0.005, &[0.0, 1.6, 0.0], [1.0, 0.0, 2.0]);
         assert_eq!(v, [1.0, 0.0, 2.0]);
         let v = aim_of(centre, 0.005, &[f64::NAN, 0.0, 0.0], [1.0, 0.0, 2.0]);

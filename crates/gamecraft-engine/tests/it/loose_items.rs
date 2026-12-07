@@ -67,6 +67,26 @@ fn step_to(s: &mut Session, done_at_s: f64) -> Vec<Value> {
     step(s, done.saturating_sub(now))
 }
 
+/// Steps `ticks` one at a time (a trigger fires in the step of its event) and returns what
+/// fired, in order, and the events of them all.
+fn step_fired(s: &mut Session, ticks: u64) -> (Vec<String>, Vec<Value>) {
+    let mut fired = Vec::new();
+    let mut events = Vec::new();
+    for _ in 0..ticks {
+        let r = run(s, "sim.step", json!({"ticks": 1}));
+        events.extend(r["events"].as_array().unwrap().iter().cloned());
+        fired.extend(
+            r["fired"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["ok"] == json!(true))
+                .map(|f| f["trigger"].as_str().unwrap().to_owned()),
+        );
+    }
+    (fired, events)
+}
+
 fn named<'a>(events: &'a [Value], name: &str) -> Vec<&'a Value> {
     events.iter().filter(|e| e["event"] == name).collect()
 }
@@ -426,6 +446,87 @@ fn a_thrown_item_reaches_the_ballistic_distance() {
     assert!(
         land["speed_mps"].as_f64().unwrap() >= speed - 1e-9,
         "{land}"
+    );
+}
+
+#[test]
+fn a_trigger_waits_for_a_throw_and_for_a_landing() {
+    let mut s = world();
+    run(
+        &mut s,
+        "objective.add",
+        json!({"id": "grenade-away", "title": "Get the grenade away"}),
+    );
+    run(
+        &mut s,
+        "objective.add",
+        json!({"id": "grenade-still", "title": "Wait for the grenade to lie still"}),
+    );
+    for (id, event, objective) in [
+        ("it-left-the-hand", "item_thrown", "grenade-away"),
+        ("it-lies-still", "item_landed", "grenade-still"),
+    ] {
+        run(
+            &mut s,
+            "trigger.add",
+            json!({"id": id, "when": {"event": event, "item": "prefab:grenade"},
+                   "do": [{"command": "objective.set",
+                           "params": {"id": objective, "status": "done"}}]}),
+        );
+    }
+    let grenade = spawn(&mut s, "grenade");
+    let mag = spawn(&mut s, "mag");
+    run(&mut s, "sim.start", json!({}));
+    // Another prefab, dropped, comes to rest: neither fires.
+    dropped(&mut s, &mag);
+    let r = run(&mut s, "sim.step", json!({"seconds": 2}));
+    assert_eq!(r["fired"], json!([]), "{}", r["fired"]);
+    let status = |s: &mut Session, id: &str| s.current_world().objective(id).unwrap().status;
+    assert_eq!(
+        status(&mut s, "grenade-away"),
+        gamecraft_world::ObjectiveStatus::Open
+    );
+    assert_eq!(
+        status(&mut s, "grenade-still"),
+        gamecraft_world::ObjectiveStatus::Open
+    );
+    // The throw fires on the tick it leaves the hand, the landing when it lies still.
+    let r = run(
+        &mut s,
+        "inventory.throw",
+        json!({"who": "Marine", "item": grenade, "speed_mps": 10.0, "toward": [0, 1.2, -10]}),
+    );
+    let done = (r["done_at_s"].as_f64().unwrap() * TICKS_PER_S).round() as u64;
+    let now = tick(&mut s);
+    let (fired, events) = step_fired(&mut s, done.saturating_sub(now));
+    assert_eq!(named(&events, "item_thrown").len(), 1, "{events:?}");
+    no_problems(&mut s);
+    assert_eq!(
+        fired,
+        ["it-left-the-hand"],
+        "on the tick it leaves the hand"
+    );
+    assert_eq!(
+        status(&mut s, "grenade-away"),
+        gamecraft_world::ObjectiveStatus::Done
+    );
+    assert_eq!(
+        status(&mut s, "grenade-still"),
+        gamecraft_world::ObjectiveStatus::Open
+    );
+    let mut still = false;
+    for _ in 0..10 {
+        let (fired, events) = step_fired(&mut s, TICKS_PER_S as u64);
+        if fired.iter().any(|t| t == "it-lies-still") {
+            assert_eq!(named(&events, "item_landed").len(), 1, "{events:?}");
+            still = true;
+            break;
+        }
+    }
+    assert!(still, "the grenade never came to rest");
+    assert_eq!(
+        status(&mut s, "grenade-still"),
+        gamecraft_world::ObjectiveStatus::Done
     );
 }
 

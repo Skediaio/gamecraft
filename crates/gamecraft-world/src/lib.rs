@@ -242,8 +242,8 @@ pub use held_view::{
 };
 pub use instance::ChildEdit;
 pub use inventory::{
-    AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, ReloadEmpty,
-    Slot, expand_pattern, is_tag, item_collider,
+    AcceptRule, Container, Feed, ITEM_BOX_MAX_M, ITEM_BOX_MIN_M, Item, ItemHold, Lootable,
+    Magazine, NESTING_MAX, ReloadEmpty, Slot, expand_pattern, is_tag, item_collider,
 };
 pub use joint::{Joint, JointKind, JointMotor};
 pub use jump::Jump;
