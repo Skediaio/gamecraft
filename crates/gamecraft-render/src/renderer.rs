@@ -365,10 +365,11 @@ struct ResidentImage {
 type FailedImage = String;
 
 /// A far cell on the GPU: its merged meshes as one item, a part per colour (or per material
-/// of a model, glowing with an `emissive` override or not), and the meshes to free with it. The
-/// materials are not its own: a colour's is the world's ([`WorldRenderer::colour_materials`]),
-/// a model's the model's, and the variant a glowing part draws with is the world's too
-/// ([`WorldRenderer::glow_materials`]).
+/// of a model, glowing with an `emissive` override or not, or per material of a plant's part),
+/// and the meshes to free with it. The materials are not its own: a colour's is the world's
+/// ([`WorldRenderer::colour_materials`]), a model's the model's, the variant a glowing part
+/// draws with is the world's too ([`WorldRenderer::glow_materials`]) and a plant's part's is
+/// the species' ([`WorldRenderer::plant_species`]).
 struct HlodBuilt {
     /// What it was built from: the cell, its content's hash and its take-over distance.
     key: (Cell, u64, u64),
@@ -384,9 +385,15 @@ struct HlodBuilt {
     /// The glowing materials of its model parts whose entities glowed with an `emissive`
     /// override: what asks for them at every build, so they stay.
     glows: Vec<GlowKey>,
+    /// The materials of its plant parts: what asks for them at every build, so they stay.
+    plants: Vec<PlantPart>,
     /// Triangles of its merged meshes, all materials together; a waiting block's are its
     /// cells', the same geometry merged once more.
     triangles: u64,
+    /// The plants its meshes hold (their triangles are among `triangles`); a waiting block's
+    /// are its cells'.
+    plant_count: usize,
+    plant_triangles: u64,
     /// The box of every merged mesh, in world coordinates; a waiting block's is its cells'.
     bounds: (Vec3, Vec3),
     /// Where it takes over from the cell's own items.
@@ -417,7 +424,10 @@ impl HlodBuilt {
             meshes: Vec::new(),
             colours: Vec::new(),
             glows: Vec::new(),
+            plants: Vec::new(),
             triangles: 0,
+            plant_count: 0,
+            plant_triangles: 0,
             bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             near_m,
             cells,
@@ -453,6 +463,24 @@ struct GlowMaterial {
     build: u64,
 }
 
+/// The plants of a build per (species, seed, growth bits, take-over bits): the instances of
+/// one generation, and the take-over distance.
+type PlantGroups = BTreeMap<(String, u64, u64, u64), (Vec<Mat4>, f64)>;
+
+/// A species' textures and the materials of its plant parts (by the part's kind and the bits
+/// of its foliage tint), and the build that last asked for the species: a species nothing
+/// shows any more is let go of at the end of a build, as a colour is. The plants' own items
+/// and the far levels share them: the textures are made once ([`plants::textures`]), however
+/// many builds and far levels show the species.
+struct PlantMaterials {
+    /// The textures on the GPU; `None` when they could not be made or uploaded (said once a
+    /// build, as long as something asks for the species).
+    textures: Option<PlantTextures>,
+    /// The material of each (kind, foliage tint) asked for, made by [`plant_material`].
+    materials: BTreeMap<(PartKind, [u32; 3]), vc::MaterialId>,
+    build: u64,
+}
+
 /// What names such a variant: the asset, the place of the material among the asset's (what a
 /// cooked far level names it by too), the bits of the override (the colour's three, then the
 /// strength's) and the revision of the assets it was made at, so that another file of the
@@ -473,11 +501,13 @@ fn emissive_of(glow: ([u32; 3], u64)) -> Emissive {
     }
 }
 
-/// What draws a part of a far cell's item: the material of a shape's colour (the world's), or
-/// a model's material as its asset has it or as an `emissive` override glows it.
+/// What draws a part of a far cell's item: the material of a shape's colour (the world's), a
+/// model's material as its asset has it or as an `emissive` override glows it, or a plant
+/// part's, as the world makes it for the species ([`plant_part_material`]).
 enum PartMaterial {
     Colour([u32; 3]),
     Model(ModelPart),
+    Plant(PlantPart),
 }
 
 /// What names a model's part of a far level: the asset and the place of the material among the
@@ -491,8 +521,19 @@ struct ModelPart {
     glow: Option<([u32; 3], u64)>,
 }
 
-/// A static entity as a far level merges it: its shape or its model, placed where the
-/// entity's transform sends it. The same list merges a cell's meshes at the sync and a
+/// What names a plant's part of a far level: the species (whose textures and materials are
+/// the world's), the material kind of the part (bark, foliage, flowers, twigs) and the bits of
+/// the foliage tint the part is drawn with. Entities of one species whose leaves tint alike
+/// share a part.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PlantPart {
+    species: String,
+    kind: PartKind,
+    tint: [u32; 3],
+}
+
+/// A static entity as a far level merges it: its shape, its model or its plant, placed where
+/// the entity's transform sends it. The same list merges a cell's meshes at the sync and a
 /// block's the first frame it takes over, so the two hold the same triangles.
 enum Placed {
     /// A shape: the unit mesh it is drawn with, and the bits of its colour.
@@ -519,6 +560,14 @@ enum Placed {
         hidden: Vec<String>,
         emissive: Option<([u32; 3], u64)>,
     },
+    /// A plant: its recipe (the species, the seed and the bits of the growth its farthest
+    /// level is grown from, [`plants::Coarsest`]) under the entity's transform.
+    Plant {
+        at: Mat4,
+        species: String,
+        seed: u64,
+        growth: u64,
+    },
 }
 
 /// A far cell's merged meshes before anything is uploaded.
@@ -529,23 +578,55 @@ struct CellMeshes {
     /// variant for an `emissive` override), in the order the entities show them (the renderer's
     /// ids do not order).
     models: Vec<(ModelPart, Merged)>,
+    /// The plants' triangles by what draws them ([`PlantPart`]), in the order the entities
+    /// show them: every plant at its farthest level ([`plants::Coarsest`]).
+    plants: Vec<(PlantPart, Merged)>,
+    /// How many plant entities the plants' meshes hold, and their triangles (among the
+    /// meshes': what the statistics say of them, [`HlodStats::plants`]).
+    plant_count: usize,
+    plant_triangles: u64,
     /// A mesh could not take everything: the cell has no far level then, and says so.
     over: bool,
 }
 
+impl CellMeshes {
+    /// Nothing merged yet.
+    fn empty() -> Self {
+        CellMeshes {
+            colours: BTreeMap::new(),
+            models: Vec::new(),
+            plants: Vec::new(),
+            plant_count: 0,
+            plant_triangles: 0,
+            over: false,
+        }
+    }
+
+    /// Counts the plants among `sources` whose farthest level the meshes hold (a species the
+    /// library does not know merges nothing) and the triangles of the plants' parts.
+    fn count_plants(&mut self, sources: &[Placed]) {
+        self.plant_count = sources
+            .iter()
+            .filter(
+                |source| matches!(source, Placed::Plant { species, .. } if plants::known(species)),
+            )
+            .count();
+        self.plant_triangles = self.plants.iter().map(|(_, m)| m.triangles()).sum();
+    }
+}
+
 /// Merges `placed` ([`placed`]) into the meshes of a far level: the shapes by colour, every
 /// model at its coarsest level by material, a part per `emissive` override beside the asset's
-/// own (the override glows in the far level as it does near: [`Scene::glowing`]). A part
-/// without triangles is no part.
+/// own (the override glows in the far level as it does near: [`Scene::glowing`]), and every
+/// plant at its farthest level by species, material and foliage tint (`coarsest` keeps the
+/// levels). A part without triangles is no part. A plant with nothing to merge (a species the
+/// library does not know: said by the plants' own items) is left out.
 fn merge(
     placed: &[Placed],
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    coarsest: &mut plants::Coarsest,
 ) -> CellMeshes {
-    let mut out = CellMeshes {
-        colours: BTreeMap::new(),
-        models: Vec::new(),
-        over: false,
-    };
+    let mut out = CellMeshes::empty();
     for source in placed {
         match *source {
             Placed::Shape { at, kind, color } => {
@@ -579,8 +660,8 @@ fn merge(
                 let Some(Ok(model)) = resident.get(asset) else {
                     continue;
                 };
-                let (_, coarsest, _) = model.shown(hidden);
-                for part in coarsest {
+                let (_, level, _) = model.shown(hidden);
+                for part in level {
                     // A part without triangles is no part (it drew as an empty level before).
                     if part.indices.is_empty() {
                         continue;
@@ -615,18 +696,64 @@ fn merge(
                     );
                 }
             }
+            Placed::Plant {
+                at,
+                ref species,
+                seed,
+                growth,
+            } => {
+                // Without its wind: a merged mesh stands still (`docs/decisions.md`,
+                // 2026-12-07).
+                let Some(plant) = coarsest.mesh(species, seed, f64::from_bits(growth)) else {
+                    continue;
+                };
+                for part in &plant.parts {
+                    if part.indices.is_empty() {
+                        continue;
+                    }
+                    let tint = match part.kind {
+                        PartKind::Foliage => plant.foliage_tint,
+                        _ => [1.0; 3],
+                    };
+                    let what = PlantPart {
+                        species: species.clone(),
+                        kind: part.kind,
+                        tint: tint.map(f32::to_bits),
+                    };
+                    let slot = match out.plants.iter().position(|(other, _)| *other == what) {
+                        Some(slot) => slot,
+                        None => {
+                            out.plants.push((what, Merged::default()));
+                            out.plants.len() - 1
+                        }
+                    };
+                    let Some((_, merged)) = out.plants.get_mut(slot) else {
+                        continue;
+                    };
+                    out.over |= !merged.push(
+                        &part.positions,
+                        &part.normals,
+                        Some(&part.uvs),
+                        &part.indices,
+                        at,
+                    );
+                }
+            }
         }
     }
+    out.count_plants(placed);
     out
 }
 
-/// The static shapes and models among `members` (the entities of a cell, or of a block of
-/// cells), placed; and how many vertices their unit meshes and coarsest levels hold, which
-/// is the work of merging them.
+/// The static shapes, models and plants among `members` (the entities of a cell, or of a
+/// block of cells), placed; and how many vertices their unit meshes, coarsest levels and
+/// farthest levels hold, which is the work of merging them. A plant's farthest level is
+/// generated here the first time it is asked for (`coarsest`), for its count.
 fn placed(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    coarsest: &mut plants::Coarsest,
 ) -> (Vec<Placed>, usize) {
     let (box_v, sphere_v, cylinder_v) = (
         mesh::unit_box().positions.len(),
@@ -666,7 +793,7 @@ fn placed(
         {
             // What the mounts on the model hide is part of what a far level shows.
             let hidden = hidden_nodes(m, world.all_model_sockets(), &[]);
-            let (_, coarsest, _) = model.shown(&hidden);
+            let (_, level, _) = model.shown(&hidden);
             out.push(Placed::Model {
                 at: placement_of(e, model_size(e, m)),
                 asset: m.asset.clone(),
@@ -676,7 +803,18 @@ fn placed(
                     .emissive
                     .map(|g| (g.color.map(f32::to_bits), g.strength.to_bits())),
             });
-            vertices += coarsest.iter().map(|p| p.positions.len()).sum::<usize>();
+            vertices += level.iter().map(|p| p.positions.len()).sum::<usize>();
+        }
+        // Beside the shape or the model, when the entity has both: a planter with a shrub
+        // shows its box and its shrub.
+        if let Some(p) = e.plant() {
+            vertices += coarsest.vertices(&p.species, p.seed, p.growth);
+            out.push(Placed::Plant {
+                at: placement_of(e, [e.scale.middle(); 3]),
+                species: p.species.clone(),
+                seed: p.seed,
+                growth: p.growth.to_bits(),
+            });
         }
     }
     (out, vertices)
@@ -687,9 +825,10 @@ fn cell_meshes(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    coarsest: &mut plants::Coarsest,
 ) -> CellMeshes {
-    let (sources, _) = placed(members, world, resident);
-    merge(&sources, resident)
+    let (sources, _) = placed(members, world, resident, coarsest);
+    merge(&sources, resident, coarsest)
 }
 
 /// A far level's merged meshes on the GPU.
@@ -703,18 +842,25 @@ struct Uploaded {
     colours: Vec<[u32; 3]>,
     /// The glowing variants its model parts draw with: what asks for them at every build.
     glows: Vec<GlowKey>,
-    /// Triangles, all materials together.
+    /// The materials of its plant parts: what asks for them at every build.
+    plants: Vec<PlantPart>,
+    /// Triangles, all materials together; the plants' among them.
     triangles: u64,
+    /// How many plant entities the meshes hold.
+    plant_count: usize,
+    plant_triangles: u64,
     /// The box of every merged mesh, in world coordinates.
     bounds: (Vec3, Vec3),
 }
 
 /// The materials the far levels draw with that outlive a build, and the build that asks for
-/// them: the world's colours, the glowing variants of models' materials ([`GlowKey`]) and
-/// the revision of the assets a variant is keyed by.
+/// them: the world's colours, the glowing variants of models' materials ([`GlowKey`]), the
+/// revision of the assets a variant is keyed by, and the species' textures and the materials
+/// of their plant parts ([`PlantMaterials`]).
 struct KeptMaterials<'a> {
     colors: &'a mut BTreeMap<[u32; 3], ColourMaterial>,
     glows: &'a mut BTreeMap<GlowKey, GlowMaterial>,
+    plants: &'a mut BTreeMap<String, PlantMaterials>,
     build: u64,
     revision: u64,
 }
@@ -766,10 +912,11 @@ fn glow_material(
 }
 
 /// Uploads the merged meshes of the far level at `at` and makes its one item of them, a part
-/// per mesh with triangles: the shapes' by colour, then the models' by material. The item is
-/// made without an instance: a frame gives it one where the level takes over
-/// ([`WorldRenderer::place_far_cells`]). A mesh that cannot be uploaded is missing, with a
-/// problem line; so is a model's part whose asset is not resident any more.
+/// per mesh with triangles: the shapes' by colour, then the models' by material, then the
+/// plants' by species and material. The item is made without an instance: a frame gives it
+/// one where the level takes over ([`WorldRenderer::place_far_cells`]). A mesh that cannot be
+/// uploaded is missing, with a problem line; so is a model's part whose asset is not resident
+/// any more, and a plant's whose species the library does not know.
 fn upload_level(
     r: &mut vc::Renderer,
     kept: &mut KeptMaterials<'_>,
@@ -781,34 +928,70 @@ fn upload_level(
     let KeptMaterials {
         colors,
         glows,
+        plants,
         build,
         revision,
     } = kept;
+    let CellMeshes {
+        colours,
+        models,
+        plants: plant_meshes,
+        plant_count,
+        plant_triangles,
+        over: _,
+    } = meshes;
     let mut made = Uploaded {
         item: None,
         meshes: Vec::new(),
         colours: Vec::new(),
         glows: Vec::new(),
+        plants: Vec::new(),
         triangles: 0,
+        plant_count,
+        plant_triangles,
         bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
     };
     // One level, the merged meshes: every part ends at the same distance.
     let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
-    let meshes = meshes
-        .colours
+    let meshes = colours
         .into_iter()
         .map(|(color, mesh)| (PartMaterial::Colour(color), mesh))
         .chain(
-            meshes
-                .models
+            models
                 .into_iter()
                 .map(|(part, mesh)| (PartMaterial::Model(part), mesh)),
+        )
+        .chain(
+            plant_meshes
+                .into_iter()
+                .map(|(part, mesh)| (PartMaterial::Plant(part), mesh)),
         );
     for (what, mesh) in meshes {
         if mesh.indices.is_empty() {
             continue;
         }
         let material = match what {
+            PartMaterial::Plant(part) => {
+                // The species' material ([`plant_part_material`]), which says why when its
+                // textures cannot be made: the part is missing then.
+                let tint = part.tint.map(f32::from_bits);
+                let found = plant_part_material(
+                    r,
+                    plants,
+                    problems,
+                    *build,
+                    &part.species,
+                    part.kind,
+                    tint,
+                );
+                if found.is_some() {
+                    made.plants.push(part.clone());
+                }
+                let Some(material) = found else {
+                    continue;
+                };
+                material
+            }
             PartMaterial::Colour(color) => {
                 made.colours.push(color);
                 colour_material(r, colors, *build, color.map(f32::from_bits))
@@ -956,6 +1139,7 @@ impl HlodPlan {
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
         assets_revision: u64,
+        coarsest: &mut plants::Coarsest,
         problems: &mut Vec<String>,
     ) -> HlodPlan {
         let (box_v, sphere_v, cylinder_v) = (
@@ -986,7 +1170,14 @@ impl HlodPlan {
                 members,
                 near,
             } = work;
-            let (end, count) = if let Some(m) = e.visible_model() {
+            // A plant's farthest level ([`plants::Coarsest`]): what its merged mesh holds. A
+            // species the library does not know, or a plant without geometry, has none; the
+            // plants' own items say so.
+            let plant_vertices = e
+                .plant()
+                .map_or(0, |p| coarsest.vertices(&p.species, p.seed, p.growth));
+            let plant = e.plant().filter(|_| plant_vertices > 0);
+            let shape_or_model = if let Some(m) = e.visible_model() {
                 let Some(Ok(model)) = resident.get(&m.asset) else {
                     continue;
                 };
@@ -1021,12 +1212,12 @@ impl HlodPlan {
                 // What the mounts on it hide is part of what the cell shows.
                 let hidden = hidden_nodes(m, sockets, &[]);
                 content.hidden(&hidden);
-                let (_, coarsest, _) = model.shown(&hidden);
-                (end, coarsest.iter().map(|p| p.positions.len()).sum())
+                let (_, level, _) = model.shown(&hidden);
+                Some((end, level.iter().map(|p| p.positions.len()).sum()))
             } else if let Some(shape) = e.visible_shape() {
                 content.shape(e, shape);
                 // A shape alone never gave way: the cell's plan says where it stops.
-                (
+                Some((
                     NEAR_MIN_M,
                     match shape.kind {
                         ShapeKind::Box => box_v,
@@ -1036,9 +1227,23 @@ impl HlodPlan {
                             prism_surface(e, shape).map_or(0, |(mesh, _)| mesh.positions.len())
                         }
                     },
-                )
+                ))
             } else {
-                continue;
+                None
+            };
+            // A plant alone takes part like a shape: the cell's plan says where its own
+            // items stop. Beside a shape or a model it merges too (a planter with a shrub).
+            let (end, count) = match (shape_or_model, plant) {
+                (Some(own), None) => own,
+                (Some((end, count)), Some(p)) => {
+                    content.plant(e, p);
+                    (end, count + plant_vertices)
+                }
+                (None, Some(p)) => {
+                    content.plant(e, p);
+                    (NEAR_MIN_M, plant_vertices)
+                }
+                (None, None) => continue,
             };
             ends.insert(e.id, end);
             *vertices += count;
@@ -1069,7 +1274,7 @@ impl HlodPlan {
             let near_m = near.max(NEAR_MIN_M);
             if count > hlod::MAX_CELL_VERTICES {
                 problems.push(format!(
-                    "Cell ({}, {}) has no far level: its shapes and models hold more than {} \
+                    "Cell ({}, {}) has no far level: its shapes, models and plants hold more than {} \
                      vertices together, so its own items draw on instead",
                     cell.x,
                     cell.z,
@@ -1079,7 +1284,7 @@ impl HlodPlan {
                     if let Some(end) = plan.ends.get_mut(&id)
                         && world
                             .entity(id)
-                            .is_some_and(|e| e.visible_shape().is_some())
+                            .is_some_and(|e| e.visible_shape().is_some() || e.plant().is_some())
                     {
                         *end = f64::INFINITY;
                     }
@@ -2724,6 +2929,13 @@ pub struct WorldRenderer {
     /// them: made the first time a build asks and kept while a far level shows them, as the
     /// colours' are.
     glow_materials: BTreeMap<GlowKey, GlowMaterial>,
+    /// Every species' textures and the materials of its plant parts, by species: the
+    /// world's, like a colour's material, made the first time a build asks for the species
+    /// (the plants' own items or a far level) and kept while anything shows it.
+    plant_species: BTreeMap<String, PlantMaterials>,
+    /// The farthest levels of the world's plants, by (species, seed, growth): what the far
+    /// levels merge ([`plants::Coarsest`]).
+    coarsest: plants::Coarsest,
     /// How many far levels were built so far, one per cell: a count of work for tests.
     hlod_builds: u64,
     /// What the last plan of the far levels found to say (a cell too dense for a merged
@@ -3287,6 +3499,8 @@ impl WorldRenderer {
             live_stats: None,
             colour_materials: BTreeMap::new(),
             glow_materials: BTreeMap::new(),
+            plant_species: BTreeMap::new(),
+            coarsest: plants::Coarsest::default(),
             hlod_builds: 0,
             hlod_notes: Vec::new(),
             lod_scale: quality_lod_scale(&vc::Quality::LOW),
@@ -7633,6 +7847,8 @@ impl WorldRenderer {
             cells: self.built.hlod.len(),
             drawn: 0,
             triangles: 0,
+            plants: 0,
+            plant_triangles: 0,
         };
         // The blocks beyond the horizon: their merged meshes draw for their cells. One that
         // waits for its meshes, or has none to draw, draws nothing: its cells are counted
@@ -7657,6 +7873,8 @@ impl WorldRenderer {
                 taken_over.insert(block.key.0);
                 stats.drawn += block.cells;
                 stats.triangles += triangles;
+                stats.plants += block.plant_count;
+                stats.plant_triangles += block.plant_triangles;
             }
         }
         for cell in self.built.hlod.values() {
@@ -7677,6 +7895,8 @@ impl WorldRenderer {
             {
                 stats.drawn += 1;
                 stats.triangles += triangles;
+                stats.plants += cell.plant_count;
+                stats.plant_triangles += cell.plant_triangles;
             }
         }
         stats
@@ -7734,7 +7954,8 @@ impl WorldRenderer {
     }
 
     /// The far levels item by item, for tests: how many parts the one item of each cell has,
-    /// in cell order (a part per colour of shapes, or per material of a model; never none). A
+    /// in cell order (a part per colour of shapes, per material of a model or per material of
+    /// a plant's part; never none). A
     /// cell whose meshes could not be uploaded has no item, and is not listed.
     pub fn far_parts(&self) -> Vec<usize> {
         self.built
@@ -7882,7 +8103,14 @@ impl WorldRenderer {
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
         let mut notes = Vec::new();
-        let plan = HlodPlan::of(world, &self.models, self.assets_revision, &mut notes);
+        self.coarsest.begin_build();
+        let plan = HlodPlan::of(
+            world,
+            &self.models,
+            self.assets_revision,
+            &mut self.coarsest,
+            &mut notes,
+        );
         self.hlod_notes = notes;
         upload_decals(
             &mut self.renderer,
@@ -7976,6 +8204,8 @@ impl WorldRenderer {
             problems: &mut problems,
             colors: &mut self.colour_materials,
             glows: &mut self.glow_materials,
+            plants: &mut self.plant_species,
+            coarsest: &mut self.coarsest,
             build,
             revision: self.assets_revision,
             cascades: self.cascades,
@@ -8009,7 +8239,7 @@ impl WorldRenderer {
         scene.models(world, &self.models, self.units, self.followed, &plan);
         scene.ponds(world, self.pond_material);
         scene.characters(world);
-        scene.plants(world);
+        scene.plants(world, &plan);
         scene.decals(world, &self.decal_images);
         scene.glows(world, &mut self.room_atlases);
         scene.sheets(world, &self.sheet_images, old_maps);
@@ -8037,6 +8267,8 @@ impl WorldRenderer {
         // keeps the one it has.
         for block in blocks.values_mut().filter(|block| block.pending.is_some()) {
             block.triangles = 0;
+            block.plant_count = 0;
+            block.plant_triangles = 0;
             block.bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         }
         for cell in cells.values() {
@@ -8048,6 +8280,8 @@ impl WorldRenderer {
                     block.bounds.1.max(cell.bounds.1),
                 );
                 block.triangles += cell.triangles;
+                block.plant_count += cell.plant_count;
+                block.plant_triangles += cell.plant_triangles;
             }
         }
         for block in blocks
@@ -8093,6 +8327,35 @@ impl WorldRenderer {
         let own = self.own_field.clone();
         let field = heights.or(own.as_deref());
         self.place_ruts(field, &mut problems);
+        // A species nothing shows any more goes with this build too: its materials and its
+        // textures. A plant the world no longer has is not kept for the next build either.
+        let stale: Vec<String> = self
+            .plant_species
+            .iter()
+            .filter(|(_, species)| species.build != build)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in stale {
+            if let Some(species) = self.plant_species.remove(&name) {
+                for (_, id) in species.materials {
+                    self.renderer.remove_material(id);
+                }
+                if let Some(t) = species.textures {
+                    for id in [
+                        Some(t.atlas),
+                        t.atlas_normal,
+                        Some(t.bark),
+                        Some(t.bark_normal),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        self.renderer.remove_texture(id);
+                    }
+                }
+            }
+        }
+        self.coarsest.end_of_build();
         self.problems = problems;
     }
 
@@ -8159,6 +8422,8 @@ impl WorldRenderer {
             models,
             colour_materials,
             glow_materials,
+            plant_species,
+            coarsest,
             problems,
             ..
         } = self;
@@ -8169,11 +8434,13 @@ impl WorldRenderer {
         let Some(pending) = block.pending.take() else {
             return;
         };
-        let meshes = self.far_cache.meshes(cell, true, &pending.placed, models);
+        let meshes = self
+            .far_cache
+            .meshes(cell, true, &pending.placed, models, coarsest);
         let old = block.item.take();
         if meshes.over {
             problems.push(format!(
-                "Block ({}, {}) has no far level: its shapes and models hold more than {} \
+                "Block ({}, {}) has no far level: its shapes, models and plants hold more than {} \
                  vertices of one colour or material together, so its cells' merged meshes draw \
                  on instead",
                 cell.x,
@@ -8186,6 +8453,8 @@ impl WorldRenderer {
             // No level from now on, as for a block too dense at the sync: nothing of it is
             // drawn or counted.
             block.triangles = 0;
+            block.plant_count = 0;
+            block.plant_triangles = 0;
             block.bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
             block.level = None;
             return;
@@ -8195,13 +8464,17 @@ impl WorldRenderer {
             meshes,
             colours,
             glows,
+            plants,
             triangles,
+            plant_count,
+            plant_triangles,
             bounds,
         } = upload_level(
             renderer,
             &mut KeptMaterials {
                 colors: colour_materials,
                 glows: glow_materials,
+                plants: plant_species,
                 build,
                 revision,
             },
@@ -8227,7 +8500,10 @@ impl WorldRenderer {
         block.meshes = meshes;
         block.colours = colours;
         block.glows = glows;
+        block.plants = plants;
         block.triangles = triangles;
+        block.plant_count = plant_count;
+        block.plant_triangles = plant_triangles;
         block.bounds = bounds;
     }
 }
@@ -10380,7 +10656,14 @@ struct Scene<'a> {
     /// The variants of models' materials that glow with an `emissive` override for the far
     /// levels ([`WorldRenderer::glow_materials`]), made when a build first asks for one.
     glows: &'a mut BTreeMap<GlowKey, GlowMaterial>,
-    /// This build's number, stamped on every colour and every glowing variant it asks for.
+    /// Every species' textures and the materials of its plant parts
+    /// ([`WorldRenderer::plant_species`]), made when a build first asks for the species.
+    plants: &'a mut BTreeMap<String, PlantMaterials>,
+    /// The farthest levels of the world's plants ([`WorldRenderer::coarsest`]): what a merge
+    /// of a far level takes the plants' triangles from.
+    coarsest: &'a mut plants::Coarsest,
+    /// This build's number, stamped on every colour, every glowing variant and every species
+    /// it asks for.
     build: u64,
     /// The revision of the assets ([`WorldRenderer::assets_revision`]): what a glowing
     /// variant is keyed by, so another file of an asset is another variant.
@@ -10443,6 +10726,20 @@ impl Scene<'_> {
         key: &GlowKey,
     ) -> Option<vc::MaterialId> {
         glow_material(self.r, self.glows, self.build, resident, key)
+    }
+
+    /// The material of a plant's part of a far level, asked for by this build so the species
+    /// stays ([`plant_part_material`]).
+    fn plant(&mut self, part: &PlantPart) -> Option<vc::MaterialId> {
+        plant_part_material(
+            self.r,
+            self.plants,
+            self.problems,
+            self.build,
+            &part.species,
+            part.kind,
+            part.tint.map(f32::from_bits),
+        )
     }
 
     /// The terrain chunks plus the apron that eases their edge down to the ground plane at
@@ -10787,7 +11084,8 @@ impl Scene<'_> {
     }
 
     /// The far levels of the cells, or the blocks of the horizon level: each one's merged
-    /// meshes as one item, a part per colour (or per material of a model), kept from the
+    /// meshes as one item, a part per colour (or per material of a model, or of a plant's
+    /// part), kept from the
     /// previous build in `kept` while its content, assets and take-over distance are the same.
     /// The item draws its meshes until [`FAR_M`], and has its instance only where it is far
     /// enough to take over ([`WorldRenderer::place_far_cells`]): what is near costs no draw, in
@@ -10824,13 +11122,22 @@ impl Scene<'_> {
             let asked = kept
                 .get(cell)
                 .filter(|built| built.key == key)
-                .map(|built| (built.colours.clone(), built.glows.clone()));
-            if let Some((colours, glows)) = asked {
+                .map(|built| {
+                    (
+                        built.colours.clone(),
+                        built.glows.clone(),
+                        built.plants.clone(),
+                    )
+                });
+            if let Some((colours, glows, plants)) = asked {
                 for color in colours {
                     self.color(color.map(f32::from_bits));
                 }
                 for glow in &glows {
                     self.glow(resident, glow);
+                }
+                for part in &plants {
+                    self.plant(part);
                 }
                 continue;
             }
@@ -10838,7 +11145,7 @@ impl Scene<'_> {
                 // A block's merged meshes are made the first frame it takes over
                 // ([`WorldRenderer::place_far_cells`]), not here: its item stays without a
                 // part until then.
-                let (sources, vertices) = placed(members, world, resident);
+                let (sources, vertices) = placed(members, world, resident, self.coarsest);
                 let mut waiting = HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells);
                 waiting.pending = Some(Pending {
                     placed: sources,
@@ -10847,10 +11154,12 @@ impl Scene<'_> {
                 kept.insert(*cell, waiting);
                 continue;
             }
-            let meshes = self.cache.cell(*cell, members, world, resident);
+            let meshes = self
+                .cache
+                .cell(*cell, members, world, resident, self.coarsest);
             if meshes.over {
                 self.problems.push(format!(
-                    "Cell ({}, {}) has no far level: its shapes and models hold more than {} \
+                    "Cell ({}, {}) has no far level: its shapes, models and plants hold more than {} \
                      vertices together, so its own items draw on instead",
                     cell.x,
                     cell.z,
@@ -10863,13 +11172,17 @@ impl Scene<'_> {
                 meshes,
                 colours,
                 glows,
+                plants,
                 triangles,
+                plant_count,
+                plant_triangles,
                 bounds,
             } = upload_level(
                 self.r,
                 &mut KeptMaterials {
                     colors: self.colors,
                     glows: self.glows,
+                    plants: self.plants,
                     build: self.build,
                     revision: self.revision,
                 },
@@ -10898,7 +11211,10 @@ impl Scene<'_> {
                     meshes,
                     colours,
                     glows,
+                    plants,
                     triangles,
+                    plant_count,
+                    plant_triangles,
                     bounds,
                     near_m: cell_plan.near_m,
                     cells: cell_plan.cells,
@@ -11740,10 +12056,16 @@ impl Scene<'_> {
         }
     }
 
-    /// Plants: one generation and one item per distinct (species, seed, growth); textures
-    /// once per species.
-    fn plants(&mut self, world: &World) {
-        let mut groups: BTreeMap<(String, u64, u64), Vec<Mat4>> = BTreeMap::new();
+    /// Plants: one generation and one item per distinct (species, seed, growth) and take-over
+    /// distance; the species' textures and the materials of its parts once, the world's
+    /// ([`plant_part_material`]). Where the entity's cell has a far level the item ends a
+    /// cell's diagonal past the cell's take-over ([`until_of`]), as a shape's item does: the
+    /// cell's merged meshes draw the plants on, at their farthest level. A plant of a cell
+    /// without one (over the vertex cap) never ends by distance, as no plant did before the
+    /// far levels merged them.
+    fn plants(&mut self, world: &World, plan: &HlodPlan) {
+        // Per (species, seed, growth, take-over): the instances, and the take-over itself.
+        let mut groups: PlantGroups = BTreeMap::new();
         for e in world.entities() {
             let Some(p) = e.plant() else { continue };
             if !plants::known(&p.species) {
@@ -11757,14 +12079,19 @@ impl Scene<'_> {
                 ));
                 continue;
             }
+            let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
             groups
-                .entry((p.species.clone(), p.seed, p.growth.to_bits()))
-                .or_default()
+                .entry((
+                    p.species.clone(),
+                    p.seed,
+                    p.growth.to_bits(),
+                    near.to_bits(),
+                ))
+                .or_insert_with(|| (Vec::new(), near))
+                .0
                 .push(placement_of(e, [e.scale.middle(); 3]));
         }
-        let mut textures: BTreeMap<String, Option<PlantTextures>> = BTreeMap::new();
-        let mut materials: BTreeMap<(String, PartKind, [u32; 3]), vc::MaterialId> = BTreeMap::new();
-        for ((species, seed, growth_bits), instances) in groups {
+        for ((species, seed, growth_bits, _), (instances, near)) in groups {
             let growth = f64::from_bits(growth_bits);
             let Some(plant) = plants::generate(&species, seed, growth) else {
                 continue;
@@ -11776,29 +12103,22 @@ impl Scene<'_> {
                 ));
                 continue;
             }
-            let tex = match textures.get(&species) {
-                Some(t) => *t,
-                None => {
-                    let t = self.plant_textures(&species);
-                    textures.insert(species.clone(), t);
-                    t
-                }
-            };
-            let Some(tex) = tex else { continue };
             let mut parts = Vec::new();
             for part in &plant.parts {
                 let tint = match part.kind {
                     PartKind::Foliage => plant.foliage_tint,
                     _ => [1.0; 3],
                 };
-                let key = (species.clone(), part.kind, tint.map(f32::to_bits));
-                let material = match materials.get(&key) {
-                    Some(&m) => m,
-                    None => {
-                        let m = self.add_material(&plant_material(part.kind, tex, tint));
-                        materials.insert(key, m);
-                        m
-                    }
+                let Some(material) = plant_part_material(
+                    self.r,
+                    self.plants,
+                    self.problems,
+                    self.build,
+                    &species,
+                    part.kind,
+                    tint,
+                ) else {
+                    continue;
                 };
                 let uploaded = self.r.add_mesh(&vc::Mesh {
                     positions: &part.positions,
@@ -11820,54 +12140,19 @@ impl Scene<'_> {
                     )),
                 }
             }
-            if !parts.is_empty() {
+            if parts.is_empty() {
+                continue;
+            }
+            if near.is_finite() {
+                let lods: Vec<(vc::MeshId, vc::MaterialId, f32)> = parts
+                    .iter()
+                    .map(|&(mesh, material)| (mesh, material, until_of(near) as f32))
+                    .collect();
+                let item = self.r.add_lod_item(&lods, &instances);
+                self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                self.built.items.push(item);
+            } else {
                 self.add_item(&parts, &instances);
-            }
-        }
-    }
-
-    /// Generates and uploads a species' textures; a problem line when that fails.
-    fn plant_textures(&mut self, species: &str) -> Option<PlantTextures> {
-        let t = plants::textures(species)?;
-        let mut upload = |image: &PlantImage, srgb: bool, repeat: bool| {
-            let result = self.r.add_texture(&vc::TextureDesc {
-                width: image.width,
-                height: image.height,
-                rgba8: &image.rgba,
-                color_space: if srgb {
-                    vc::ColorSpace::Srgb
-                } else {
-                    vc::ColorSpace::Linear
-                },
-                repeat,
-            });
-            match result {
-                Ok(id) => {
-                    self.built.textures.push(id);
-                    Ok(id)
-                }
-                Err(e) => Err(e),
-            }
-        };
-        let made = (|| {
-            Ok::<_, String>(PlantTextures {
-                atlas: upload(&t.atlas, true, false)?,
-                atlas_normal: match &t.atlas_normal {
-                    Some(n) => Some(upload(n, false, false)?),
-                    None => None,
-                },
-                bark: upload(&t.bark, true, true)?,
-                bark_normal: upload(&t.bark_normal, false, true)?,
-            })
-        })();
-        match made {
-            Ok(t) => Some(t),
-            Err(e) => {
-                self.problems.push(format!(
-                    "The textures of plant species \"{species}\" could not be uploaded, so it \
-                     is not drawn: {e}."
-                ));
-                None
             }
         }
     }
@@ -12205,6 +12490,95 @@ impl RoomAtlases {
         self.uploads += 1;
         Ok(id)
     }
+}
+
+/// Generates and uploads a species' textures ([`plants::textures`]): `None` for a species the
+/// library does not know or textures that cannot be uploaded, with a problem line that says
+/// which.
+fn upload_plant_textures(
+    r: &mut vc::Renderer,
+    problems: &mut Vec<String>,
+    species: &str,
+) -> Option<PlantTextures> {
+    let Some(t) = plants::textures(species) else {
+        problems.push(format!(
+            "The textures of plant species \"{species}\" could not be made, so it is not \
+             drawn: the plant library does not know it."
+        ));
+        return None;
+    };
+    let mut upload = |image: &PlantImage, srgb: bool, repeat: bool| {
+        r.add_texture(&vc::TextureDesc {
+            width: image.width,
+            height: image.height,
+            rgba8: &image.rgba,
+            color_space: if srgb {
+                vc::ColorSpace::Srgb
+            } else {
+                vc::ColorSpace::Linear
+            },
+            repeat,
+        })
+    };
+    let made = (|| {
+        Ok::<_, String>(PlantTextures {
+            atlas: upload(&t.atlas, true, false)?,
+            atlas_normal: match &t.atlas_normal {
+                Some(n) => Some(upload(n, false, false)?),
+                None => None,
+            },
+            bark: upload(&t.bark, true, true)?,
+            bark_normal: upload(&t.bark_normal, false, true)?,
+        })
+    })();
+    match made {
+        Ok(t) => Some(t),
+        Err(e) => {
+            problems.push(format!(
+                "The textures of plant species \"{species}\" could not be uploaded, so it \
+                 is not drawn: {e}."
+            ));
+            None
+        }
+    }
+}
+
+/// The material of a plant's part: the species' textures and the materials of its parts are
+/// the world's ([`PlantMaterials`]), made the first time a build asks for the species and
+/// asked for by build `build`, so they stay until nothing shows them. `None` for a species
+/// the library does not know or whose textures could not be uploaded (said once a build).
+fn plant_part_material(
+    r: &mut vc::Renderer,
+    species: &mut BTreeMap<String, PlantMaterials>,
+    problems: &mut Vec<String>,
+    build: u64,
+    name: &str,
+    kind: PartKind,
+    tint: [f32; 3],
+) -> Option<vc::MaterialId> {
+    if !species.contains_key(name) {
+        let textures = upload_plant_textures(r, problems, name);
+        species.insert(
+            name.to_string(),
+            PlantMaterials {
+                textures,
+                materials: BTreeMap::new(),
+                build,
+            },
+        );
+    }
+    // Just inserted, so there.
+    let kept = species.get_mut(name)?;
+    kept.build = build;
+    let textures = kept.textures?;
+    let key = (kind, tint.map(f32::to_bits));
+    if let Some(&id) = kept.materials.get(&key) {
+        return Some(id);
+    }
+    // Not one of the build's own materials ([`Scene::add_material`]): it stays.
+    let id = r.add_material(&plant_material(kind, textures, tint));
+    kept.materials.insert(key, id);
+    Some(id)
 }
 
 /// The renderer material of a plant part: bark opaque with its normal map; foliage, flowers
@@ -13025,7 +13399,12 @@ mod tests {
             add(&mut world, [40.0, 0.0, 10.0], [0.2, 0.2, 0.8], false),
         ];
         let resident = BTreeMap::new();
-        let meshes = cell_meshes(&members, &world, &resident);
+        let meshes = cell_meshes(
+            &members,
+            &world,
+            &resident,
+            &mut plants::Coarsest::default(),
+        );
         assert!(!meshes.over, "four boxes fit");
         assert!(meshes.models.is_empty(), "no model: no material part");
         // Two colours: the hidden shape is no part, and no part is empty.
@@ -13043,6 +13422,124 @@ mod tests {
 
     /// A block of the horizon level that waits for its meshes, `vertices` of them, at the
     /// level the frame before left it.
+    /// A plant takes part in its cell's far level like a shape: planned, counted, and merged
+    /// at its farthest level beside the entity's shape; an unknown species takes no part.
+    #[test]
+    fn a_plant_takes_part_in_its_cells_far_level_at_its_farthest_level() {
+        let mut world = World::new("plants", 1);
+        let plant = |species: &str, seed: u64| {
+            Component::Plant(gamecraft_world::Plant {
+                species: species.into(),
+                seed,
+                growth: 1.0,
+                leaf_density_per_m: None,
+            })
+        };
+        let add = |world: &mut World, name: &str, at: [f64; 3], components: Vec<Component>| {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: at,
+                    rotation_y_deg: 30.0,
+                    components,
+                    ..EntityDraft::default()
+                })
+                .unwrap()
+        };
+        let oak = add(
+            &mut world,
+            "Oak",
+            [10.0, 0.0, 10.0],
+            vec![plant("quercus-robur", 3)],
+        );
+        let odd = add(
+            &mut world,
+            "Odd",
+            [20.0, 0.0, 10.0],
+            vec![plant("quercus-robr", 3)],
+        );
+        let planter = add(
+            &mut world,
+            "Planter",
+            [30.0, 0.0, 10.0],
+            vec![
+                Component::Shape(gamecraft_world::Shape {
+                    visible: true,
+                    kind: ShapeKind::Box,
+                    size: [2.0, 1.0, 2.0],
+                    color: [0.5, 0.5, 0.5],
+                    solid: false,
+                    ..gamecraft_world::Shape::default()
+                }),
+                plant("betula-pendula", 1),
+            ],
+        );
+        let resident = BTreeMap::new();
+        let mut coarsest = plants::Coarsest::default();
+        let mut notes = Vec::new();
+        let plan = HlodPlan::of(&world, &resident, 0, &mut coarsest, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        let cell = Cell::of(10.0, 10.0);
+        assert_eq!(plan.cells.len(), 1, "one cell has static entities");
+        let Some((cell_plan, members)) = plan.cells.get(&cell) else {
+            panic!("the cell is planned");
+        };
+        assert_eq!(members.len(), 2, "the oak and the planter");
+        assert!(
+            members.contains(&oak) && members.contains(&planter) && !members.contains(&odd),
+            "the unknown species takes no part: {members:?}"
+        );
+        // A plant alone ends where a shape alone does: the cell's plan says where.
+        assert_eq!(plan.end_of(oak), Some(NEAR_MIN_M));
+        assert_eq!(plan.end_of(planter), Some(NEAR_MIN_M));
+        assert_eq!(plan.end_of(odd), None);
+        assert_eq!(plan.blocks.len(), 1, "and its block");
+        // Merged: the planter's box by colour, the oak and the birch by species and material.
+        let meshes = cell_meshes(members, &world, &resident, &mut coarsest);
+        assert!(!meshes.over);
+        assert_eq!(meshes.colours.len(), 1, "the planter's box");
+        assert_eq!(meshes.plant_count, 2);
+        let species: BTreeSet<&str> = meshes
+            .plants
+            .iter()
+            .map(|(part, _)| part.species.as_str())
+            .collect();
+        assert_eq!(species, BTreeSet::from(["betula-pendula", "quercus-robur"]));
+        assert!(meshes.plants.iter().all(|(_, m)| !m.indices.is_empty()));
+        assert!(meshes.plant_triangles > 0 && meshes.plant_triangles < 1_000_000);
+        // What the plan counted is what the merge pushed: the box's vertices and the plants'.
+        let (_, vertices) = placed(members, &world, &resident, &mut coarsest);
+        let pushed = meshes
+            .colours
+            .values()
+            .chain(meshes.plants.iter().map(|(_, m)| m))
+            .map(|m| m.positions.len())
+            .sum::<usize>();
+        assert_eq!(vertices, pushed);
+        assert_eq!(cell_plan.cells, 1);
+        // Another seed is another cell: its hash moves.
+        world
+            .entity_mut(oak)
+            .unwrap()
+            .set_component(plant("quercus-robur", 4));
+        let again = HlodPlan::of(&world, &resident, 0, &mut coarsest, &mut notes);
+        let Some((other, _)) = again.cells.get(&cell) else {
+            panic!("the cell is planned");
+        };
+        assert_ne!(other.hash, cell_plan.hash, "another seed");
+        // A cell of a plant alone, far away, has a far level of its own.
+        let lone = add(
+            &mut world,
+            "Lone",
+            [1000.0, 0.0, 1000.0],
+            vec![plant("quercus-robur", 3)],
+        );
+        let again = HlodPlan::of(&world, &resident, 0, &mut coarsest, &mut notes);
+        let (lone_plan, lone_members) = again.cells.get(&Cell::of(1000.0, 1000.0)).unwrap();
+        assert_eq!(lone_members, &[lone]);
+        assert_eq!(lone_plan.near_m, NEAR_MIN_M);
+    }
+
     fn waiting(cell: Cell, level: Option<usize>, vertices: usize) -> (Cell, HlodBuilt) {
         let mut built = HlodBuilt::empty((cell, 7, HORIZON_M.to_bits()), HORIZON_M, 4);
         built.level = level;
@@ -13126,7 +13623,13 @@ mod tests {
             }
         }
         let resident = BTreeMap::new();
-        let plan = HlodPlan::of(&world, &resident, 0, &mut Vec::new());
+        let plan = HlodPlan::of(
+            &world,
+            &resident,
+            0,
+            &mut plants::Coarsest::default(),
+            &mut Vec::new(),
+        );
         let block = Cell { x: 0, z: 0 };
         assert_eq!(plan.blocks.len(), 1, "three cells in one block");
         let Some((_, members)) = plan.blocks.get(&block) else {
@@ -13135,14 +13638,15 @@ mod tests {
                 plan.blocks.keys().collect::<Vec<_>>()
             )
         };
-        let (sources, vertices) = placed(members, &world, &resident);
+        let mut coarsest = plants::Coarsest::default();
+        let (sources, vertices) = placed(members, &world, &resident, &mut coarsest);
         assert_eq!((sources.len(), vertices), (15, 15 * 24));
-        let whole = merge(&sources, &resident);
+        let whole = merge(&sources, &resident, &mut coarsest);
         // Its cells in the plan's order, merged one by one and put after each other.
         let mut cells: BTreeMap<[u32; 3], Merged> = BTreeMap::new();
         for (cell, (_, members)) in &plan.cells {
             assert_eq!(cell.block(), block);
-            for (color, merged) in cell_meshes(members, &world, &resident).colours {
+            for (color, merged) in cell_meshes(members, &world, &resident, &mut coarsest).colours {
                 let mine = cells.entry(color).or_default();
                 let base = u32::try_from(mine.positions.len()).unwrap();
                 mine.positions.extend(merged.positions);
