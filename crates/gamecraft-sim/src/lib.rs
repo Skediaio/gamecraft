@@ -263,6 +263,7 @@ pub mod drive;
 pub mod drivetrain;
 mod events;
 pub mod falls;
+pub mod held_back;
 mod incapacity;
 pub mod index;
 mod kit;
@@ -318,6 +319,10 @@ pub use drive::{
 };
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
+pub use held_back::{
+    Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
+    MAX_CHAIN_BLOCKERS, SIDESTEP_M, Stall, after_ticks,
+};
 pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
@@ -1400,6 +1405,13 @@ pub struct Sim {
     /// ([`avoid`]): they walk over the mesh towards something. Decided every tick; not in
     /// the state hash.
     steering: BTreeMap<EntityId, Option<EntityId>>,
+    /// The characters held back by something the navigation mesh does not know, since when
+    /// and by what ([`held_back`]): runtime state, in the state hash under its own mark and
+    /// only while there are any.
+    held_back: BTreeMap<EntityId, held_back::HeldBack>,
+    /// The ticks without progress of every character that walks the mesh and is not held yet
+    /// ([`held_back`]): runtime state, not in the state hash (the holds are).
+    stalls: BTreeMap<EntityId, held_back::Stall>,
     /// The characters whose behaviour asks for a ladder this tick, with the landing of the
     /// link they reached ([`climb`]). Decided every tick; not in the state hash (the climb
     /// itself is).
@@ -1762,6 +1774,8 @@ impl Sim {
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
             steering: BTreeMap::new(),
+            held_back: BTreeMap::new(),
+            stalls: BTreeMap::new(),
             climb_asks: BTreeMap::new(),
             doors: BTreeMap::new(),
             door_asks: BTreeMap::new(),
@@ -4884,6 +4898,9 @@ impl Sim {
             );
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
+            // Who set out to walk the mesh and what came of it ([`held_back`]).
+            let mut walked: Vec<crate::held_back::Walked> = Vec::new();
+            let mut progresses: BTreeMap<EntityId, f64> = BTreeMap::new();
             let tests = Cell::new(0u64);
             let mut vaults: Vec<EventKind> = Vec::new();
             // The throws of this tick: spent in the loop, said after it.
@@ -5116,11 +5133,67 @@ impl Sim {
                     course,
                     &discs,
                 );
+                // What it set out to do and what came of it, for who is held back
+                // ([`held_back`]): read before its place moves, after every character did.
+                let set_out = crowd.as_ref().map(|crowd| {
+                    let intent = crowd.intent(id);
+                    let own = match (input.as_ref(), intent) {
+                        (Some(input), None) => {
+                            let (vx, vz) = motion::wanted_velocity(
+                                input,
+                                character,
+                                &state.body.posture,
+                                state.body.limbs.speed_share(),
+                                None,
+                            );
+                            let speed = (vx * vx + vz * vz).sqrt();
+                            (speed.is_finite() && speed > 0.0)
+                                .then(|| (speed, (vx / speed, vz / speed)))
+                        }
+                        _ => None,
+                    };
+                    // On its feet, not on a vault or a ladder before the step: a body in
+                    // the air, or carried over a link, makes no progress to count.
+                    let on_foot = state.body.grounded
+                        && state.body.vaulting.is_none()
+                        && state.body.climbing.is_none();
+                    (intent, own, on_foot)
+                });
+                let stood = [state.position[0], state.position[1], state.position[2]];
+                let height = state.body.posture.collider_height(character);
+                let radius_m = character.radius_m;
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
                 self.bodies.insert(id, next.body);
+                if let Some((intent, own, on_foot)) = set_out {
+                    let (speed, dir) = match (intent, own) {
+                        (Some(intent), _) => (intent.speed, intent.dir),
+                        (None, Some(own)) => own,
+                        (None, None) => (0.0, (0.0, 0.0)),
+                    };
+                    let (dx, dz) = (next.position[0] - stood[0], next.position[2] - stood[2]);
+                    let progress = if speed >= crate::held_back::HELD_MIN_SPEED_MPS {
+                        dx * dir.0 + dz * dir.1
+                    } else {
+                        0.0
+                    };
+                    progresses.insert(id, progress);
+                    let landed = next.body.grounded
+                        && next.body.vaulting.is_none()
+                        && next.body.climbing.is_none();
+                    if let (Some(intent), true, true) = (intent, on_foot, landed) {
+                        walked.push(crate::held_back::Walked {
+                            id,
+                            from: [stood[0], stood[2]],
+                            intent,
+                            feet: stood[1],
+                            height,
+                            radius: radius_m,
+                        });
+                    }
+                }
                 // With a body in its hands, the primary action charges a throw and letting it
                 // go throws the body along the look ([`throw`] docs).
                 if let Some(i) = input.as_ref()
@@ -5189,6 +5262,8 @@ impl Sim {
             for (id, wanted) in pushes {
                 self.physics.push_from_character(id, wanted);
             }
+            // Every character moved: who is held back, and by what, is read from all of them.
+            let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
             self.step_rigids();
             self.contact_hits();
             // The landings hurt, in id order of the characters that landed; then the shots.
@@ -5222,6 +5297,9 @@ impl Sim {
             self.detect(&ids);
             let tick = self.tick;
             for kind in transfers {
+                self.push_event(tick, kind);
+            }
+            for kind in held_events {
                 self.push_event(tick, kind);
             }
             for kind in downs.drain(..) {
@@ -6445,6 +6523,22 @@ impl Sim {
             .retain(|id, _| world.entity(*id).and_then(Entity::task).is_some());
         self.steering
             .retain(|id, _| self.brains.contains_key(id) || self.workers.contains(id));
+        // Who is held back goes with the character, its behaviour and its `path`: one that
+        // no longer walks the mesh is not held, and its count of ticks without progress goes
+        // with it.
+        let mesh_walkers: BTreeSet<EntityId> = self
+            .characters
+            .iter()
+            .copied()
+            .filter(|id| {
+                world
+                    .entity(*id)
+                    .and_then(crate::held_back::rule_of)
+                    .is_some()
+            })
+            .collect();
+        self.held_back.retain(|id, _| mesh_walkers.contains(id));
+        self.stalls.retain(|id, _| mesh_walkers.contains(id));
         self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
         // with the character, its behaviour or its `path`.
@@ -8639,6 +8733,7 @@ impl Sim {
             }
             hasher.write_u64(walk.next as u64);
             hasher.write_u64(walk.corner as u64);
+            crate::held_back::write_chain(hasher, &walk.chain);
         }
         // The links on routes, and the crossings in progress, under their own mark and only
         // for a world where a route has any: every other world hashes as it did.
@@ -8742,6 +8837,15 @@ impl Sim {
                 None => hasher.write_u64(steer.next as u64),
             }
         }
+        for (id, steer) in &self.steers {
+            if !steer.chain.is_empty() {
+                hasher.write_u64(id.0);
+                crate::held_back::write_chain(hasher, &steer.chain);
+            }
+        }
+        // Who is held back by what the mesh does not know, under its own mark and only while
+        // anybody is.
+        self.write_held_back(hasher);
         // The links on ways and the crossings in progress, as for routes.
         let linked = self
             .steers
