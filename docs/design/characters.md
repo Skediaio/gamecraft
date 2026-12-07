@@ -100,6 +100,13 @@ sentences (a refused skin, a `skeleton` that is not above every joint, joints wi
 Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). Decisions in
 `decisions.md` (*Skinned meshes are drawn by skinned items, posed per instance*).
 
+A character without a model is drawn as a capsule with a visor (one body per size); one whose
+model is hidden (`visible: false`) draws nothing, and no capsule takes the model's place. Since
+2026-12-07 a character can be hidden itself (`visible: false`, or `entity.set {visible}` while
+the world plays): it draws nothing and still walks, collides, sits in a vehicle and is followed
+by the camera: the unseen driver of a car (`examples/ridgeback-run`), whose car is what the
+player sees.
+
 - **The upload.** The renderer's parse (`gamecraft-render/src/model.rs`) reads the skins with
   the host's reader: a primitive of a node with a skin that was read keeps the positions and the
   normals of the file (the transform of its node is not applied, the glTF rule), carries its

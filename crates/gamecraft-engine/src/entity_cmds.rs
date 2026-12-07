@@ -499,8 +499,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(visible) = p.bool("visible")? {
         let entity = entity_mut(edit, id)?;
         // What the entity shows: its model when it has one (a shape beside a model is a
-        // collision helper, left as it is), else its shape; and each picture it draws beside
-        // those, a sprite, a tile map and a glow.
+        // collision helper, left as it is), else its shape, else a character's capsule (since
+        // 2026-12-07: the unseen driver of a car); and each picture it draws beside those, a
+        // sprite, a tile map and a glow.
         let mut shown = match entity.model_mut() {
             Some(model) => {
                 model.visible = visible;
@@ -511,7 +512,13 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                     shape.visible = visible;
                     true
                 }
-                None => false,
+                None => match entity.character_mut() {
+                    Some(character) => {
+                        character.visible = visible;
+                        true
+                    }
+                    None => false,
+                },
             },
         };
         if let Some(sprite) = entity.sprite_mut() {
@@ -528,8 +535,8 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         if !shown {
             return Err(failed(format!(
-                "entity {id} has no shape or model to show or hide with `visible`, and no \
-                 sprite, tile map or glow either (a plant, a character or a light has none)"
+                "entity {id} has no shape, model or character to show or hide with `visible`, \
+                 and no sprite, tile map or glow either (a plant or a light has none)"
             )));
         }
     }
