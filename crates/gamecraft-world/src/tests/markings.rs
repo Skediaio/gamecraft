@@ -1,7 +1,8 @@
 //! Road markings: what a road's `markings` name, the kinds the world knows, and the paint
 //! derived on the road ([`Road::drape_markings`]): dashes counted from the road's length, on
-//! the road's surface and never off its road, cut where a road lies on top, worn, and the same
-//! on every run.
+//! the road's surface and never off its road, cut where a road lies on top, worn, the same on
+//! every run, and over a rutted road cut out of the triangles of the road's own surface, so that
+//! it follows the ruts.
 
 use crate::limits::MARKING_LIFT_M;
 use crate::marking::{
@@ -9,8 +10,8 @@ use crate::marking::{
     default_marking_kinds,
 };
 use crate::{
-    Component, DrapeStats, Entity, EntityDraft, EntityId, HeightField, Road, RoadEnds, Terrain,
-    TerrainSource, World, WorldError, road_neighbours,
+    Component, DrapeStats, Entity, EntityDraft, EntityId, HeightField, Road, RoadEnds, RoadRuts,
+    Terrain, TerrainSource, World, WorldError, road_neighbours,
 };
 
 /// A flat terrain of 300 m at 2 m cells.
@@ -954,4 +955,209 @@ fn the_world_knows_the_engine_s_kinds_and_a_pack_s_stand_in_their_place() {
     // Nothing of this is in the document's text.
     let text = world.to_json_unchecked().unwrap();
     assert!(text.contains("\"gamecraft\"") && !text.contains("edge-left"));
+}
+
+/// The surface of the road `id` as the renderer gets it: every polygon of [`Road::drape`].
+fn surface(world: &World, field: &HeightField, id: EntityId) -> Vec<Vec<[f64; 3]>> {
+    let e = world.entity(id).unwrap();
+    let road = e.road().unwrap();
+    let mut out = Vec::new();
+    road.drape(e, field, &mut |p| out.push(p.positions.to_vec()))
+        .unwrap();
+    out
+}
+
+/// The heights a road's mesh ([`surface`]) has at the ground point `p`: one for each triangle
+/// of its polygons' fans that holds the point or has it within a hair of its edge (a vertex of
+/// paint cut on an edge is on it to the last bit; more than one where the road overlaps itself,
+/// at a bend), none off the mesh.
+fn mesh_heights(mesh: &[Vec<[f64; 3]>], p: [f64; 2]) -> Vec<f64> {
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    let mut out = Vec::new();
+    for poly in mesh {
+        let Some(&o) = poly.first() else {
+            continue;
+        };
+        let (o2, p2) = ([o[0], o[2]], p);
+        for w in poly.windows(2).skip(1) {
+            let (a, b) = (w[0], w[1]);
+            let (a2, b2) = ([a[0] - o2[0], a[2] - o2[1]], [b[0] - o2[0], b[2] - o2[1]]);
+            let q = [p2[0] - o2[0], p2[1] - o2[1]];
+            let (d00, d01, d11) = (dot(a2, a2), dot(a2, b2), dot(b2, b2));
+            let (d20, d21) = (dot(q, a2), dot(q, b2));
+            let den = d00 * d11 - d01 * d01;
+            if !den.is_finite() || den <= 0.0 {
+                continue;
+            }
+            let (u, v) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
+            if u >= -1e-7 && v >= -1e-7 && u + v <= 1.0 + 1e-7 {
+                out.push(o[1] + u * (a[1] - o[1]) + v * (b[1] - o[1]));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn paint_follows_the_ruts_of_its_road() {
+    // A road that bends and widens from 6 m to 7 m, lifted 10 cm, with ruts 8 cm deep and
+    // 60 cm wide, on hilly ground: its surface is a mesh of flat triangles over a cone at the
+    // bend. A line on the flat middle, one over each track and one on a track's wall.
+    let line = |offset_m: Option<f64>| RoadMarking {
+        kind: "centre".into(),
+        offset_m,
+        from_m: None,
+        to_m: None,
+    };
+    let mut road = Road::new(vec![[-60.0, -40.0], [0.0, 40.0], [70.0, 20.0]]);
+    road.widths_m = vec![6.0, 7.0, 7.0];
+    road.lift_m = 0.1;
+    road.ruts = Some(RoadRuts {
+        depth_m: 0.08,
+        width_m: 0.6,
+    });
+    road.markings = vec![
+        line(None),
+        line(Some(1.6)),
+        line(Some(-1.6)),
+        line(Some(1.2)),
+        line(Some(-1.2)),
+    ];
+    let (world, field, ids) = world_with(hilly(), vec![road]);
+    let id = ids[0];
+    let mesh = surface(&world, &field, id);
+    assert!(mesh.len() > 100, "{} polygons of road", mesh.len());
+    let (stats, polys) = paint(&world, &field, id).unwrap();
+    assert!(stats.polygons > 100, "{stats:?}");
+    assert!(stats.clips > 0, "{stats:?}");
+    let e = world.entity(id).unwrap();
+    let road = e.road().unwrap();
+    // Every vertex of paint lies on a triangle of the road's own mesh, the lift above it:
+    // the paint is the road's surface raised, nowhere a plane of its own.
+    let (mut checked, mut lowest) = (0, f64::INFINITY);
+    for p in &polys {
+        assert!(p.positions.len() >= 3 && p.positions.len() == p.uvs.len());
+        for v in &p.positions {
+            assert!(v.iter().all(|c| c.is_finite()), "{v:?}");
+            assert!(road.contains(e, v[0], v[2]), "{v:?} is off the road");
+            let hs = mesh_heights(&mesh, [v[0], v[2]]);
+            assert!(!hs.is_empty(), "{v:?} is off the road's mesh");
+            let best = hs
+                .iter()
+                .map(|h| (v[1] - h - MARKING_LIFT_M).abs())
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                best < 1e-9,
+                "{v:?}: {best} m off the lift above its mesh, {hs:?}"
+            );
+            let ground = field.height_at(v[0], v[2]).unwrap();
+            lowest = lowest.min(v[1] - ground - MARKING_LIFT_M);
+            checked += 1;
+        }
+    }
+    assert!(checked > 500, "{checked} vertices of paint");
+    // The paint sinks with the ruts: the lowest of it lies nearly a rut's depth under the
+    // flat surface (the lift above the ground, less the sinking), and along the straight
+    // part of the road, away from its nodes, every vertex is exactly the surface there: the
+    // lift, sunk as the road says at that place.
+    assert!(
+        lowest < 0.1 - 0.07,
+        "the lowest paint is {lowest} above the ground without its lift"
+    );
+    let nodes = [-60.0, -40.0, 0.0, 40.0, 70.0, 20.0];
+    let mut straight = 0;
+    for p in &polys {
+        for v in &p.positions {
+            let far = (0..3).all(|k| {
+                let (nx, nz) = (nodes[2 * k], nodes[2 * k + 1]);
+                ((nx - v[0]) * (nx - v[0]) + (nz - v[2]) * (nz - v[2])).sqrt() > 6.0
+            });
+            if !far {
+                continue;
+            }
+            let ground = field.height_at(v[0], v[2]).unwrap();
+            let want = road.surface_offset_m() - road.rut_depth_at(e, v[0], v[2]) + MARKING_LIFT_M;
+            assert!(
+                (v[1] - ground - want).abs() < 1e-9,
+                "{v:?}: {} against {want}",
+                v[1] - ground
+            );
+            straight += 1;
+        }
+    }
+    assert!(straight > 400, "{straight} vertices on the straight parts");
+    // The line over a track is lower than the one on the middle at the same station, by the
+    // sinking: it went down into the rut.
+    let top = |marking: usize| {
+        polys
+            .iter()
+            .filter(|p| p.marking == marking && p.positions.iter().all(|v| v[0] < -10.0))
+            .flat_map(|p| p.positions.iter())
+            .map(|v| v[1] - field.height_at(v[0], v[2]).unwrap())
+            .fold(f64::INFINITY, f64::min)
+    };
+    assert!((top(0) - 0.1 - MARKING_LIFT_M).abs() < 1e-9, "{}", top(0));
+    assert!(
+        top(1) < 0.1 + MARKING_LIFT_M - 0.06,
+        "the line in a rut: {} above the ground",
+        top(1)
+    );
+    // The road's own surface is the same with and without its markings, to the bit, and so
+    // is the paint from one run to the next.
+    let (_, again) = paint(&world, &field, id).unwrap();
+    assert_eq!(polys.len(), again.len());
+    for (a, b) in polys.iter().zip(&again) {
+        assert_eq!(a.marking, b.marking);
+        for (x, y) in a.positions.iter().zip(&b.positions) {
+            assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits));
+        }
+    }
+    let mut bare = world.clone();
+    bare.entity_mut(id)
+        .unwrap()
+        .road_mut()
+        .unwrap()
+        .markings
+        .clear();
+    let bare_e = bare.entity(id).unwrap();
+    let mut bare_mesh = Vec::new();
+    bare_e
+        .road()
+        .unwrap()
+        .drape(bare_e, &field, &mut |p| {
+            bare_mesh.push(p.positions.to_vec())
+        })
+        .unwrap();
+    assert_eq!(mesh.len(), bare_mesh.len());
+    for (a, b) in mesh.iter().zip(&bare_mesh) {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits));
+        }
+    }
+}
+
+#[test]
+fn a_rutted_road_without_markings_paints_nothing_and_the_markings_never_move_the_road() {
+    // Ruts alone: no paint, no error, whatever kinds the world knows.
+    let mut road = Road::new(vec![[0.0, 0.0], [40.0, 0.0]]);
+    road.lift_m = 0.1;
+    road.ruts = Some(RoadRuts {
+        depth_m: 0.05,
+        width_m: 0.5,
+    });
+    let (world, field, ids) = world_with(flat(), vec![road]);
+    let (stats, polys) = paint(&world, &field, ids[0]).unwrap();
+    assert!(polys.is_empty() && stats.polygons == 0, "{stats:?}");
+    // A kind the road does not name, on a rutted road: nothing either.
+    let mut road = Road::new(vec![[0.0, 0.0], [40.0, 0.0]]);
+    road.lift_m = 0.1;
+    road.ruts = Some(RoadRuts {
+        depth_m: 0.05,
+        width_m: 0.5,
+    });
+    road.markings = vec![RoadMarking::new("nowhere")];
+    let (world, field, ids) = world_with(flat(), vec![road]);
+    let (stats, polys) = paint(&world, &field, ids[0]).unwrap();
+    assert!(polys.is_empty() && stats.polygons == 0, "{stats:?}");
 }

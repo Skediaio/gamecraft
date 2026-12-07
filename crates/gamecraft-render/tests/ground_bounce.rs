@@ -90,6 +90,7 @@ fn world(ground: Ground) -> (World, Option<HeightField>) {
                 name: "sand".into(),
                 color: SAND,
                 roughness: 0.9,
+                material: None,
             }]
             .into();
         }

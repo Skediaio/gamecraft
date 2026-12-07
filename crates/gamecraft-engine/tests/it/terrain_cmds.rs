@@ -230,6 +230,143 @@ fn layers_rules_and_paint() {
 }
 
 #[test]
+fn a_layer_takes_a_material_and_bad_ones_name_the_field() {
+    let mut s = example();
+    let before = s.current_heights().unwrap().weights().to_vec();
+    let r = s
+        .run(
+            "terrain.layers",
+            &json!({"layers": [
+                {"name": "grass", "color": [0.1, 0.2, 0.05],
+                 "material": {"base": "terrain/grass.png", "normal": "terrain/grass_n.png",
+                              "tile_m": 1.5, "strength": 0.6, "fade_m": 25}},
+                {"name": "rock", "color": [0.3, 0.3, 0.3],
+                 "material": {"normal": "terrain/rock_n.jpg"}},
+                {"name": "dirt", "color": [0.2, 0.15, 0.095]}
+            ]}),
+        )
+        .unwrap();
+    let layers = &s.document().terrain.as_ref().unwrap().layers;
+    assert_eq!(
+        layers[0].material.as_ref().map(|m| (
+            m.base.clone(),
+            m.normal.clone(),
+            m.tile_m,
+            m.strength,
+            m.fade_m
+        )),
+        Some((
+            Some("terrain/grass.png".into()),
+            Some("terrain/grass_n.png".into()),
+            1.5,
+            0.6,
+            25.0
+        ))
+    );
+    // What is left out takes the defaults (1 m, 0.5, 30 m) and is not written.
+    assert_eq!(
+        layers[1]
+            .material
+            .as_ref()
+            .map(|m| (m.base.clone(), m.tile_m, m.strength, m.fade_m)),
+        Some((None, 1.0, 0.5, 30.0))
+    );
+    assert_eq!(
+        r["layers"][1]["material"],
+        json!({"normal": "terrain/rock_n.jpg"})
+    );
+    let text = s.document().to_json().unwrap();
+    assert!(text.contains("terrain/grass.png"), "{text}");
+    // The material changes a picture only: the ground and what is painted are the same.
+    assert_eq!(s.current_heights().unwrap().weights(), before);
+    // One undo step.
+    s.undo().unwrap();
+    assert!(
+        s.document()
+            .terrain
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .all(|l| l.material.is_none())
+    );
+    // Bad ones name the field and change nothing.
+    let grass = json!({"name": "grass", "color": [0.1, 0.2, 0.05]});
+    let with = |material: Value| {
+        let mut layer = grass.clone();
+        layer["material"] = material;
+        layer
+    };
+    for (layers, needles) in [
+        (json!([with(json!({}))]), vec!["layers[0].material"]),
+        (
+            json!([with(json!({"base": "models/crate.glb"}))]),
+            vec!["layers[0].material.base"],
+        ),
+        (
+            json!([with(json!({"normal": "../terrain/n.png"}))]),
+            vec!["layers[0].material.normal"],
+        ),
+        (
+            json!([with(json!({"base": "terrain/grass.png", "tile_m": 0}))]),
+            vec!["layers[0].material.tile_m"],
+        ),
+        (
+            json!([with(json!({"base": "terrain/grass.png", "strength": 2}))]),
+            vec!["layers[0].material.strength"],
+        ),
+        (
+            json!([with(json!({"base": "terrain/grass.png", "fade_m": 0.5}))]),
+            vec!["layers[0].material.fade_m"],
+        ),
+        (
+            json!([
+                {"name": "rock", "color": [0.3, 0.3, 0.3]},
+                {"name": "x", "color": [0.0, 0.0, 0.0], "material": {"base": "x.png", "tile_m": -1}}
+            ]),
+            vec!["layers[1].material.tile_m"],
+        ),
+        (
+            json!([with(json!({"base": "terrain/grass.png", "colour": 1}))]),
+            vec!["`layers[0]`", "colour"],
+        ),
+        (
+            json!([with(json!("terrain/grass.png"))]),
+            vec!["`layers[0]`"],
+        ),
+        (
+            json!([with(json!({"base": 3}))]),
+            vec!["`layers[0]`", "material"],
+        ),
+    ] {
+        refuse(
+            &mut s,
+            "terrain.layers",
+            json!({"layers": layers}),
+            &needles,
+        );
+    }
+    // While playing: the running world has the material, the document does not.
+    let mut s = playing();
+    let document = s.document().to_json().unwrap();
+    s.run(
+        "terrain.layers",
+        &json!({"layers": [
+            with(json!({"base": "terrain/grass.png"})),
+            {"name": "rock", "color": [0.28, 0.27, 0.25], "roughness": 0.8},
+            {"name": "dirt", "color": [0.2, 0.15, 0.095]}
+        ]}),
+    )
+    .unwrap();
+    assert!(
+        s.current_world().terrain.as_ref().unwrap().layers[0]
+            .material
+            .is_some()
+    );
+    assert_eq!(s.document().to_json().unwrap(), document);
+}
+
+#[test]
 fn a_live_crater_moves_a_standing_character_with_the_ground() {
     let mut s = playing();
     s.run("sim.step", &json!({"ticks": 60})).unwrap();

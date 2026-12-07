@@ -2,7 +2,10 @@
 
 use crate::limits::TERRAIN_EDIT_WORK_MAX;
 use crate::tiles::tile_file_name;
-use crate::{HeightField, PaintRule, Terrain, TerrainEdit, TerrainLayer, TerrainSource, World};
+use crate::{
+    HeightField, LAYER_MATERIAL_FADE_M, LAYER_MATERIAL_STRENGTH, LAYER_MATERIAL_TILE_M, PaintRule,
+    Terrain, TerrainEdit, TerrainLayer, TerrainLayerMaterial, TerrainSource, World,
+};
 use gamecraft_math::Rng;
 use std::collections::BTreeMap;
 
@@ -38,6 +41,7 @@ fn layer(name: &str, color: [f64; 3]) -> TerrainLayer {
         name: name.into(),
         color,
         roughness: 0.9,
+        material: None,
     }
 }
 
@@ -342,6 +346,177 @@ fn edits_and_layers_are_validated_with_the_field_named() {
     t.paint_rules.clear();
     t.edits.clear();
     assert!(t.validate().unwrap_err().to_string().contains("at most 8"));
+}
+
+#[test]
+fn a_layers_material_is_validated_with_the_field_named_and_keeps_a_plain_layers_text() {
+    let grass = || TerrainLayerMaterial {
+        base: Some("terrain/grass.png".into()),
+        normal: Some("terrain/grass_n.jpg".into()),
+        ..TerrainLayerMaterial::default()
+    };
+    assert_eq!(
+        (
+            LAYER_MATERIAL_TILE_M,
+            LAYER_MATERIAL_STRENGTH,
+            LAYER_MATERIAL_FADE_M
+        ),
+        (1.0, 0.5, 30.0)
+    );
+    assert_eq!(
+        grass().images().collect::<Vec<_>>(),
+        ["terrain/grass.png", "terrain/grass_n.jpg"]
+    );
+    assert!(TerrainLayerMaterial::default().is_empty() && !grass().is_empty());
+    // A material only just in range passes, and is written only with what is set.
+    let mut t = painted();
+    t.layers[0].material = Some(TerrainLayerMaterial {
+        base: Some("textures/0123abcd.jpeg".into()),
+        tile_m: 0.05,
+        strength: 0.0,
+        fade_m: 10_000.0,
+        ..TerrainLayerMaterial::default()
+    });
+    t.validate().unwrap();
+    let mut w = World::new("w", 1);
+    w.terrain = Some(t);
+    let text = w.to_json().unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        doc["terrain"]["layers"][0]["material"],
+        serde_json::json!({"base": "textures/0123abcd.jpeg", "tile_m": 0.05, "strength": 0.0, "fade_m": 10000.0})
+    );
+    // A layer without one writes nothing for it.
+    assert!(
+        doc["terrain"]["layers"][1].get("material").is_none(),
+        "{doc}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), w);
+    // Defaults are not written.
+    let mut t = painted();
+    t.layers[0].material = Some(grass());
+    let mut w = World::new("w", 1);
+    w.terrain = Some(t);
+    let text = w.to_json().unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        doc["terrain"]["layers"][0]["material"],
+        serde_json::json!({"base": "terrain/grass.png", "normal": "terrain/grass_n.jpg"})
+    );
+    // Bad ones name the field.
+    let cases: Vec<(TerrainLayerMaterial, &str)> = vec![
+        (
+            TerrainLayerMaterial::default(),
+            "terrain.layers[0].material",
+        ),
+        (
+            TerrainLayerMaterial {
+                base: Some("models/crate.glb".into()),
+                ..TerrainLayerMaterial::default()
+            },
+            "terrain.layers[0].material.base",
+        ),
+        (
+            TerrainLayerMaterial {
+                base: Some("../terrain/grass.png".into()),
+                ..TerrainLayerMaterial::default()
+            },
+            "terrain.layers[0].material.base",
+        ),
+        (
+            TerrainLayerMaterial {
+                normal: Some("terrain/n.bmp".into()),
+                ..TerrainLayerMaterial::default()
+            },
+            "terrain.layers[0].material.normal",
+        ),
+        (
+            TerrainLayerMaterial {
+                normal: Some("terrain/my grass.png".into()),
+                ..TerrainLayerMaterial::default()
+            },
+            "terrain.layers[0].material.normal",
+        ),
+        (
+            TerrainLayerMaterial {
+                tile_m: 0.049,
+                ..grass()
+            },
+            "terrain.layers[0].material.tile_m",
+        ),
+        (
+            TerrainLayerMaterial {
+                tile_m: 1001.0,
+                ..grass()
+            },
+            "terrain.layers[0].material.tile_m",
+        ),
+        (
+            TerrainLayerMaterial {
+                tile_m: f64::NAN,
+                ..grass()
+            },
+            "terrain.layers[0].material.tile_m",
+        ),
+        (
+            TerrainLayerMaterial {
+                strength: 1.01,
+                ..grass()
+            },
+            "terrain.layers[0].material.strength",
+        ),
+        (
+            TerrainLayerMaterial {
+                strength: -0.1,
+                ..grass()
+            },
+            "terrain.layers[0].material.strength",
+        ),
+        (
+            TerrainLayerMaterial {
+                fade_m: 0.5,
+                ..grass()
+            },
+            "terrain.layers[0].material.fade_m",
+        ),
+        (
+            TerrainLayerMaterial {
+                fade_m: f64::INFINITY,
+                ..grass()
+            },
+            "terrain.layers[0].material.fade_m",
+        ),
+    ];
+    for (material, field) in cases {
+        let mut t = painted();
+        t.layers[0].material = Some(material);
+        let e = t.validate().unwrap_err().to_string();
+        assert!(e.contains(field), "{field}: {e}");
+    }
+    // A layer of the second place names that place; the example is one of the surface's.
+    let mut t = painted();
+    t.layers[2].material = Some(TerrainLayerMaterial {
+        tile_m: 0.0,
+        ..grass()
+    });
+    assert!(
+        t.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("terrain.layers[2].material.tile_m")
+    );
+    // The file format refuses an unknown field of the material, naming it.
+    let mut w = World::new("w", 1);
+    w.terrain = Some(painted());
+    let text = w.to_json().unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    doc["terrain"]["layers"][0]["material"] =
+        serde_json::json!({"base": "terrain/grass.png", "colour": 1});
+    let e = World::from_json(&doc.to_string())
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(e.contains("colour"), "{e}");
 }
 
 #[test]

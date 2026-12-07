@@ -18,12 +18,14 @@
 //! Only `+ - * /`, `sqrt`, `floor` and `gamecraft_math` (noise, `patan`) are used: the same
 //! terrain gives the same bits on every platform.
 
+use crate::MAX_ASSET_PATH_CHARS;
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
-    MAX_COORDINATE_M, MAX_PAINT_RULES, MAX_TERRAIN_EDITS, MAX_TERRAIN_LAYER_NAME_CHARS,
-    MAX_TERRAIN_LAYERS, NOISE_FEATURE_MAX_M, NOISE_FEATURE_MIN_M, SCULPT_RADIUS_MIN_M,
-    SCULPT_STRENGTH_MAX_M, SMOOTH_ITERATIONS_MAX, TERRAIN_EDIT_WORK_MAX, TERRAIN_SIZE_MAX_M,
+    LAYER_FADE_MAX_M, LAYER_FADE_MIN_M, LAYER_TILE_MAX_M, LAYER_TILE_MIN_M, MAX_COORDINATE_M,
+    MAX_PAINT_RULES, MAX_TERRAIN_EDITS, MAX_TERRAIN_LAYER_NAME_CHARS, MAX_TERRAIN_LAYERS,
+    NOISE_FEATURE_MAX_M, NOISE_FEATURE_MIN_M, SCULPT_RADIUS_MIN_M, SCULPT_STRENGTH_MAX_M,
+    SMOOTH_ITERATIONS_MAX, TERRAIN_EDIT_WORK_MAX, TERRAIN_SIZE_MAX_M,
 };
 use gamecraft_math::noise::fbm2;
 use gamecraft_math::{Portable, rad_to_deg};
@@ -37,6 +39,14 @@ pub const RULE_SLOPE_BLEND_DEG: f64 = 4.0;
 pub const RULE_HEIGHT_BLEND_M: f64 = 4.0;
 /// Layer weights per sample: the renderer's eight layers.
 pub const WEIGHT_SLOTS: usize = 8;
+/// Metres one tile of a terrain layer's images covers when `material.tile_m` is left out.
+pub const LAYER_MATERIAL_TILE_M: f64 = 1.0;
+/// How strongly a terrain layer's images modulate its colour when `material.strength` is left
+/// out.
+pub const LAYER_MATERIAL_STRENGTH: f64 = 0.5;
+/// Distance to the eye at which a terrain layer's images have faded out when `material.fade_m`
+/// is left out (at full strength up to 0.6 of it, 18 m).
+pub const LAYER_MATERIAL_FADE_M: f64 = 30.0;
 
 fn default_falloff() -> f64 {
     0.5
@@ -62,8 +72,100 @@ fn default_noise_feature_m() -> f64 {
     8.0
 }
 
+fn default_material_tile() -> f64 {
+    LAYER_MATERIAL_TILE_M
+}
+
+fn default_material_strength() -> f64 {
+    LAYER_MATERIAL_STRENGTH
+}
+
+fn default_material_fade() -> f64 {
+    LAYER_MATERIAL_FADE_M
+}
+
+fn is_default_material_tile(v: &f64) -> bool {
+    *v == LAYER_MATERIAL_TILE_M
+}
+
+fn is_default_material_strength(v: &f64) -> bool {
+    *v == LAYER_MATERIAL_STRENGTH
+}
+
+fn is_default_material_fade(v: &f64) -> bool {
+    *v == LAYER_MATERIAL_FADE_M
+}
+
+/// A terrain layer's images near the eye: a colour image and a normal map of the pack's assets,
+/// tiled every `tile_m` metres over the layer's own `color`. That colour is the tint: each image
+/// is taken relative to its own mean, so the layer keeps its brightness and only the image's
+/// detail modulates its colour, by `strength`, at full strength near the eye and faded out by
+/// `fade_m` (at full strength up to 0.6 of it). Farther than that the layer is its flat colour,
+/// as a layer without a `material` is at every distance. The renderer draws them; nothing below
+/// it reads them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainLayerMaterial {
+    /// The base colour image (sRGB), by its path inside the pack's `assets/` folder
+    /// (`terrain/grass.png`). Left out: white, which changes nothing but the normal map's light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// A tangent-space normal map (OpenGL convention: green points up the image), by its path
+    /// inside `assets/`; the same tiles as the base image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    /// The metres one tile of the images covers, each way. Default 1.
+    #[serde(
+        default = "default_material_tile",
+        skip_serializing_if = "is_default_material_tile"
+    )]
+    pub tile_m: f64,
+    /// How strongly the images modulate the layer's colour, 0 (nothing) to 1 (the image's full
+    /// detail). Default 0.5.
+    #[serde(
+        default = "default_material_strength",
+        skip_serializing_if = "is_default_material_strength"
+    )]
+    pub strength: f64,
+    /// The distance to the eye at which the images have faded out, metres; at full strength up
+    /// to 0.6 of it. Default 30.
+    #[serde(
+        default = "default_material_fade",
+        skip_serializing_if = "is_default_material_fade"
+    )]
+    pub fade_m: f64,
+}
+
+impl Default for TerrainLayerMaterial {
+    /// No image, and the tile, strength and fade of the defaults: refused by the terrain's
+    /// validation until `base` or `normal` names one.
+    fn default() -> Self {
+        TerrainLayerMaterial {
+            base: None,
+            normal: None,
+            tile_m: LAYER_MATERIAL_TILE_M,
+            strength: LAYER_MATERIAL_STRENGTH,
+            fade_m: LAYER_MATERIAL_FADE_M,
+        }
+    }
+}
+
+impl TerrainLayerMaterial {
+    /// The paths of its images inside `assets/`, the base colour image first: the assets a layer
+    /// with this material uses.
+    pub fn images(&self) -> impl Iterator<Item = &str> {
+        self.base.iter().chain(&self.normal).map(String::as_str)
+    }
+
+    /// Whether it names an image at all (the world refuses one that does not).
+    pub fn is_empty(&self) -> bool {
+        self.base.is_none() && self.normal.is_none()
+    }
+}
+
 /// A painted material of a terrain: a name the paint edits and rules refer to, a colour and a
-/// roughness. The first layer is the ground everywhere nothing else is painted.
+/// roughness, and images near the eye when it has a `material`. The first layer is the ground
+/// everywhere nothing else is painted.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainLayer {
@@ -74,6 +176,10 @@ pub struct TerrainLayer {
     /// Surface roughness, 0 (polished) to 1 (matte). Default 0.9.
     #[serde(default = "default_layer_roughness")]
     pub roughness: f64,
+    /// Images of the pack's assets over the layer near the eye, in tiles; left out, the flat
+    /// colour at every distance. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<TerrainLayerMaterial>,
 }
 
 /// An automatic paint rule: where the ground's slope and height are within the bounds given,
@@ -441,6 +547,51 @@ impl TerrainEdit {
     }
 }
 
+/// Checks the images, tile, strength and fade of the `material` of `terrain.layers[index]`;
+/// errors name the field.
+fn validate_material(material: &TerrainLayerMaterial, index: usize) -> Result<(), WorldError> {
+    let ctx = Ctx::WORLD;
+    let field = |name: &str| format!("terrain.layers[{index}].material.{name}");
+    if material.is_empty() {
+        return Err(ctx.invalid(
+            format!("terrain.layers[{index}].material"),
+            "no image".to_string(),
+            "it names `base` (a colour image) or `normal` (a normal map) by its path inside the \
+             pack's assets/ folder, or is left out for the flat color",
+        ));
+    }
+    for (name, image) in [("base", &material.base), ("normal", &material.normal)] {
+        let Some(path) = image else { continue };
+        if !crate::is_image_path(path) {
+            let shown: String = path.chars().take(crate::MAX_ASSET_PATH_CHARS + 8).collect();
+            return Err(ctx.invalid(
+                || field(name),
+                format!("{shown:?}"),
+                format!(
+                    "it must be a path inside the pack's assets/ folder ending in .png, .jpg or \
+                     .jpeg, 1 to {MAX_ASSET_PATH_CHARS} ASCII letters, digits, `-`, `_`, `.` and \
+                     `/`, without `..`, such as \"terrain/grass.png\""
+                ),
+            ));
+        }
+    }
+    ctx.range(
+        || field("tile_m"),
+        material.tile_m,
+        LAYER_TILE_MIN_M,
+        LAYER_TILE_MAX_M,
+        " metres",
+    )?;
+    ctx.range(|| field("strength"), material.strength, 0.0, 1.0, "")?;
+    ctx.range(
+        || field("fade_m"),
+        material.fade_m,
+        LAYER_FADE_MIN_M,
+        LAYER_FADE_MAX_M,
+        " metres",
+    )
+}
+
 /// Whether `name` can name a terrain layer: 1 to 32 ASCII letters, digits, `-` and `_`.
 pub fn is_terrain_layer_name(name: &str) -> bool {
     !name.is_empty()
@@ -516,6 +667,9 @@ pub(crate) fn validate(
             1.0,
             "",
         )?;
+        if let Some(material) = &layer.material {
+            validate_material(material, i)?;
+        }
     }
     if rules.len() > MAX_PAINT_RULES {
         return Err(ctx.invalid(
