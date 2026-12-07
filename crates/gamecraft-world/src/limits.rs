@@ -1049,6 +1049,26 @@ pub const BRAKE_BIAS_MAX: f64 = 0.9;
 pub const SEAT_ROLE_DEFAULT: &str = "passenger";
 /// Most characters in the role of a seat.
 pub const SEAT_ROLE_MAX_CHARS: usize = 32;
+/// How fast a ring mount's ring turns when its seat's mount gives no rate, degrees per
+/// second: a ring turned by hand (`docs/design/physics.md`, *A ring mount*).
+pub const MOUNT_TRAVERSE_RATE_DEFAULT_DEG_S: f64 = 30.0;
+/// How fast a ring mount's cradle raises and lowers the weapon when it gives no rate,
+/// degrees per second.
+pub const MOUNT_ELEVATION_RATE_DEFAULT_DEG_S: f64 = 20.0;
+/// Largest rate of a ring mount's ring or cradle, degrees per second.
+pub const MOUNT_RATE_MAX_DEG_S: f64 = 720.0;
+/// How far a ring mount's cradle lowers the weapon when its `elevation` gives no limits,
+/// degrees.
+pub const MOUNT_ELEVATION_MIN_DEFAULT_DEG: f64 = -10.0;
+/// How far a ring mount's cradle raises the weapon when its `elevation` gives no limits,
+/// degrees.
+pub const MOUNT_ELEVATION_MAX_DEFAULT_DEG: f64 = 60.0;
+/// Largest lowering or raising a ring mount's cradle may name, degrees either way (as far as
+/// a look tilts).
+pub const MOUNT_ELEVATION_DEG: f64 = 89.0;
+/// Largest distance of an end of a ring mount's sector from its rest, and the widest the
+/// sector may be, degrees: a turn.
+pub const MOUNT_SECTOR_DEG: f64 = 360.0;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).
