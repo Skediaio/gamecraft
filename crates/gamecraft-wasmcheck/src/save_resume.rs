@@ -22,6 +22,7 @@ fn rewind(session: &mut Session) -> Result<Session, String> {
     let bytes = serde_json::to_vec(&save).map_err(|e| e.to_string())?;
     let save: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let mut resumed = Session::new(World::new("fresh session", 0));
+    hand_over(session, &mut resumed);
     run(&mut resumed, "sim.load", &json!({"save": save}))?;
     compare(session, &resumed)?;
     let saved_again = run(&mut resumed, "sim.save", &json!({}))?;
@@ -29,6 +30,22 @@ fn rewind(session: &mut Session) -> Result<Session, String> {
         return Err("saving immediately after loading produced different JSON bytes".into());
     }
     Ok(resumed)
+}
+
+/// What a host measured of the models goes from `from` to `to`, as a host that opened the
+/// pack hands it to every session it starts: a save's document does not carry it (derived
+/// data), so `sim.load` rebuilds the replay with what the session it runs in holds.
+fn hand_over(from: &Session, to: &mut Session) {
+    let host = from.document();
+    to.set_model_bounds(host.all_model_bounds().clone());
+    to.set_model_parts(
+        host.all_model_parts().clone(),
+        host.all_model_part_materials().clone(),
+    );
+    to.set_model_sockets(host.all_model_sockets().clone());
+    to.set_model_holds(host.all_model_held().clone());
+    to.set_model_nodes(host.all_model_nodes().clone());
+    to.set_model_clips(host.all_model_clips().clone());
 }
 
 fn compare(uninterrupted: &Session, resumed: &Session) -> Result<(u64, u64), String> {

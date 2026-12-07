@@ -136,6 +136,27 @@ fn the_scenarios_are_the_ones_the_brief_names() {
 /// second for 10 s and then what its rays, its bodies and its three actors say. Pinned the
 /// day the scenario was written, natively and as wasm; when the commands, the colliders or
 /// the physics change on purpose, re-pin them then, natively and in CI's `wasm-hash` job.
+/// The hashes of `attachment-body` natively, the day the scenario was written; `cargo xtask
+/// wasm-hash` found the same bits as wasm. When the commands, the colliders or the physics
+/// change on purpose, re-pin them then, natively and in CI's `wasm-hash` job.
+const ATTACHMENT_BODY_HASHES: [&str; 15] = [
+    "75a821a953221674",
+    "12d63c1dbe4c4e94",
+    "b57b40c3a0f5fdc2",
+    "55665b776f1d1729",
+    "806341824e89cb95",
+    "1cebc16a6353b267",
+    "12c83f82ed2a236f",
+    "a86cbd84ca11ceba",
+    "803ed6916fd65a68",
+    "0bfb73abbe50de07",
+    "b3cf93c6e4b33b33",
+    "b6c15b588e966176",
+    "ac24a83cb05e7a02",
+    "8d21f09c81b9c485",
+    "a257dca205619189",
+];
+
 #[test]
 fn the_attachment_body_scenario_hashes_its_ticks_and_names_its_mount() {
     let o = outcome("attachment-body");
@@ -145,7 +166,8 @@ fn the_attachment_body_scenario_hashes_its_ticks_and_names_its_mount() {
     expected.extend((9..=10).map(|i| format!("tick {}", i * 60)));
     expected.extend(["the bodies", "where they ended"].map(String::from));
     assert_eq!(labels, expected);
-    assert_ne!(o.hashes[0].1, o.hashes[8].1, "the world moved");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, ATTACHMENT_BODY_HASHES, "golden hash changed");
 }
 
 /// The prism scenario (`prism-footprint`) hashes every second for ten seconds, then where

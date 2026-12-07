@@ -38,6 +38,8 @@ const CAP_DRAW_M: f64 = 120.0;
 const SCALED: f64 = 10.0;
 /// The second rig, clear of the first.
 const BESIDE: f64 = 120.0;
+/// The cap's own scale.
+const CAP_SCALE: f64 = 6.0;
 
 /// One level of a test model: a node named `name` whose mesh is `cubes` unit cubes side by
 /// side along x, under the node's `scale`.
@@ -131,9 +133,10 @@ fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
-/// A world without terrain, with two rigs side by side, each with a cap twice its size on
-/// its socket `top`: the first's drawn as far as its root (`draw_distance: "root"`), the
-/// second's with its own draw distance (its file's: well under the rig's).
+/// A world without terrain, with two rigs side by side, each with a cap six times its file
+/// (36 m: a cube ten pixels wide from 4 km) on its socket `top`: the first's drawn as far as
+/// its root (`draw_distance: "root"`), the second's with its own draw distance (its file's:
+/// well under the rig's).
 /// Without `first`, the first rig carries no cap.
 fn world(first: Option<DrawDistance>, second: Option<DrawDistance>) -> World {
     let mut w = World::new("attachment-far", 1);
@@ -163,7 +166,7 @@ fn world(first: Option<DrawDistance>, second: Option<DrawDistance>) -> World {
         rig.draw_distance_m = Some(RIG_DRAW_M);
         if let Some(how) = how {
             let mut cap = Attachment::new("top", CAP);
-            cap.scale = 2.0;
+            cap.scale = CAP_SCALE;
             cap.draw_distance = how;
             rig.attachments = vec![cap];
         }
@@ -273,7 +276,7 @@ struct Seen {
     forward: (u64, u64),
 }
 
-fn look(r: &mut WorldRenderer, w: &World) -> Seen {
+fn look(r: &mut WorldRenderer, w: &World, stills: bool) -> Seen {
     assert_eq!(r.sync(w, None), Vec::<String>::new());
     let near_base = baseline(r, looking_from(NEAR_M));
     assert_eq!(r.sync(w, None), Vec::<String>::new());
@@ -283,7 +286,10 @@ fn look(r: &mut WorldRenderer, w: &World) -> Seen {
         row(&p, CAP).levels.iter().map(|l| l.triangles).sum::<u64>(),
     );
     let forward_near = p.stats.forward_triangles - near_base;
-    still("attachment-far-near.png", &p, (640, 360));
+    // The stills are of the first world: the mount as far as its root, and the other.
+    if stills {
+        still("attachment-far-near.png", &p, (640, 360));
+    }
     let far_base = baseline(r, looking_from(FAR_M));
     assert_eq!(r.sync(w, None), Vec::<String>::new());
     let p = picture(r, looking_from(FAR_M), (640, 360));
@@ -298,7 +304,9 @@ fn look(r: &mut WorldRenderer, w: &World) -> Seen {
         far_mesh: p.stats.hlod.triangles,
         forward: (forward_near, forward_far),
     };
-    still("attachment-far.png", &p, (640, 360));
+    if stills {
+        still("attachment-far.png", &p, (640, 360));
+    }
     seen
 }
 
@@ -341,27 +349,32 @@ fn a_mount_drawn_as_far_as_its_root_is_merged_into_the_far_level_with_it() {
     let seen = look(
         &mut r,
         &world(Some(DrawDistance::Root), Some(DrawDistance::Own)),
+        true,
     );
     assert_eq!(seen, both, "as far as its root: merged; its own: not");
     // The first cap comes off: the cell is made again without it. The second's stays what it
     // was.
     let bare = Seen {
+        // The only cap left is on the second rig, out of the near view.
+        near: (RIG_TRIANGLES[0], 0),
         far_mesh: 2 * RIG_TRIANGLES[1],
         forward: (RIG_TRIANGLES[0], 2 * RIG_TRIANGLES[1]),
         ..both
     };
-    let seen = look(&mut r, &world(None, Some(DrawDistance::Own)));
+    let seen = look(&mut r, &world(None, Some(DrawDistance::Own)), false);
     assert_eq!(seen, bare, "a mount taken off is out of the merged mesh");
     // And back on.
     let seen = look(
         &mut r,
         &world(Some(DrawDistance::Root), Some(DrawDistance::Own)),
+        false,
     );
     assert_eq!(seen, both, "mounted again: in it again");
     // Both as far as their roots: both merged.
     let seen = look(
         &mut r,
         &world(Some(DrawDistance::Root), Some(DrawDistance::Root)),
+        false,
     );
     assert_eq!(
         (seen.far_mesh, seen.forward.1),
