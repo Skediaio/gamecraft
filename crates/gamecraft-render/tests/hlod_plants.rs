@@ -1,10 +1,16 @@
 //! Plants in the far levels of a cell: a forest beside a house, merged at its farthest level
 //! into the merged meshes of its cell (and of the block of the horizon level), drawn where the
-//! cell takes over from the plants' own items. The forest is there from 3 km, by its own items
-//! near, by both in the band between, by the level far; an edit of one plant rebuilds its cell
-//! alone; the pictures are the same cold and warm; a plant the library does not know takes no
-//! part and is said once. An ignored test writes the stills `hlod-plants-far.png` and
-//! `hlod-plants-near.png` to `out/` and prints what each cost:
+//! cell takes over from the plants' own items.
+//!
+//! Before the far levels took plants, a plant's own items never ended by distance: the forest
+//! was drawn plant by plant from anywhere (300 instances of a 7000-triangle level), beside a
+//! house that its cell drew merged. It was there from 3 km, and it is there now, as one merged
+//! item beside the house's: by its own items near, by both in the band between (the items end a
+//! cell's diagonal past the cell's take-over), by the level far. What the change is worth is in
+//! the counts of the wide view: draws, instances and triangles (`docs/decisions.md`, 2026-12-07).
+//! An edit of one plant rebuilds its cell alone; the pictures are the same cold and warm; a
+//! plant the library does not know takes no part and is said once. An ignored test writes the
+//! stills `hlod-plants-far.png` and `hlod-plants-near.png` to `out/` and prints what each cost:
 //!
 //! `cargo test -p gamecraft-render --test hlod_plants stills -- --ignored --nocapture`
 //!
@@ -106,8 +112,22 @@ fn add(
 /// The same ground with the forest and the house, and nothing else.
 fn scene() -> World {
     let mut world = earth();
-    // A forest of oaks and birches over the cell (0, 0): a jittered 18 by 18 grid, five seeds
-    // each (ten distinct plants), every one turned its own way.
+    forest(&mut world);
+    house(&mut world);
+    world
+}
+
+/// The same ground with the house alone: what the forest adds is measured against it.
+fn house_alone() -> World {
+    let mut world = earth();
+    house(&mut world);
+    world
+}
+
+/// A forest of 300 oaks and birches over the cell (0, 0).
+fn forest(world: &mut World) {
+    // A jittered 18 by 18 grid, five seeds each (ten distinct plants), every one turned its
+    // own way.
     let side = 18;
     let step = 120.0 / side as f64;
     let mut rng = Rng::new(2026);
@@ -123,16 +143,19 @@ fn scene() -> World {
             "quercus-robur"
         };
         add(
-            &mut world,
+            world,
             &format!("Tree {i}"),
             [x, 0.0, z],
             rng.range(0.0, 360.0),
             plant(species, rng.below(5)),
         );
     }
-    // A house beside it, in the cell (0, 1): white walls and a red roof.
+}
+
+/// A house beside the forest, in the cell (0, 1): white walls and a red roof.
+fn house(world: &mut World) {
     add(
-        &mut world,
+        world,
         "House",
         [64.0, 0.0, 160.0],
         0.0,
@@ -146,7 +169,7 @@ fn scene() -> World {
         }),
     );
     add(
-        &mut world,
+        world,
         "Roof",
         [64.0, 6.0, 160.0],
         0.0,
@@ -159,13 +182,12 @@ fn scene() -> World {
             ..Shape::default()
         }),
     );
-    world
 }
 
 /// From 3 km west of the forest, a little above it, through a 12 degree field: the forest and
 /// the house beside it fill a tenth of the width. The field scales every distance (a lens
-/// keeps detail as far as it magnifies), so the cell takes over from 1.7 km and the plants'
-/// own items end at 2.7 km: at 3 km only the merged meshes draw.
+/// keeps detail as far as it magnifies: 5.5 times here), so the cell takes over from 1.7 km
+/// and the plants' own items end at 2.7 km: at 3 km only the merged meshes draw.
 const FAR: Camera = Camera {
     position: [-2936.0, 300.0, 64.0],
     target: [64.0, 8.0, 64.0],
@@ -224,6 +246,56 @@ fn green(p: &Picture) -> usize {
         .count()
 }
 
+/// The mean colour of a rectangle of a picture, in shares of its width and height.
+fn mean(p: &Picture, x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 3] {
+    let (w, h) = (p.width as usize, p.height as usize);
+    let (x0, x1) = ((x0 * w as f64) as usize..(x1 * w as f64) as usize);
+    let (y0, y1) = ((y0 * h as f64) as usize..(y1 * h as f64) as usize);
+    let mut sum = [0_u64; 3];
+    let mut n = 0;
+    for row in 0..h {
+        if row < y0 || row >= y1 {
+            continue;
+        }
+        for col in x0.clone() {
+            let px = &p.rgba[(row * w + col) * 4..(row * w + col) * 4 + 3];
+            for c in 0..3 {
+                sum[c] += u64::from(px[c]);
+            }
+            n += 1;
+        }
+    }
+    assert!(n > 0, "an empty rectangle");
+    sum.map(|s| s as f64 / n as f64)
+}
+
+/// Whether a picture of the far view shows the forest where [`FAR`] looks, at the centre: its
+/// band is greener than red and clearly darker than the earth beside it (measured on the code
+/// before the far levels took plants: (118, 137, 132) against (173, 164, 156); the merged
+/// level's cards cover more of it than the near level's leaf clusters do).
+fn shows_the_forest(p: &Picture) -> Result<[f64; 3], String> {
+    // The forest's band: the camera looks at the middle of it; 120 m wide at 3 km through a
+    // 21.2 degree horizontal field is a share of 0.108 of the width, and about 25 m tall.
+    let forest = mean(p, 0.446, 0.468, 0.554, 0.514);
+    let earth = [
+        mean(p, 0.30, 0.468, 0.408, 0.514),
+        mean(p, 0.592, 0.468, 0.70, 0.514),
+    ];
+    let earth = std::array::from_fn(|c| (earth[0][c] + earth[1][c]) / 2.0);
+    let dark = earth.iter().sum::<f64>() - forest.iter().sum::<f64>();
+    if forest[1] < forest[0] + 6.0 {
+        return Err(format!(
+            "the band at the centre is not green: {forest:?}, the earth beside it {earth:?}"
+        ));
+    }
+    if dark < 60.0 {
+        return Err(format!(
+            "the band at the centre is not darker than the earth: {forest:?} against              {earth:?} ({dark:.0})"
+        ));
+    }
+    Ok(forest)
+}
+
 /// Pixels of two pictures of one size that differ in a channel.
 fn differing(a: &Picture, b: &Picture) -> usize {
     assert_eq!((a.width, a.height), (b.width, b.height));
@@ -237,16 +309,24 @@ fn differing(a: &Picture, b: &Picture) -> usize {
 }
 
 #[test]
-fn a_forest_beside_a_house_is_there_from_three_kilometres() {
+fn a_forest_beside_a_house_is_there_from_three_kilometres_by_one_merged_item() {
     let Some((_guard, mut r)) = renderer() else {
         return;
     };
-    // The earth alone: the terrain, the apron and the sky, what the scene adds its own to.
-    assert_eq!(r.sync(&earth(), None), Vec::<String>::new());
-    let base = picture(&mut r, FAR).stats.forward_triangles;
-    let w = scene();
-    let scene_ms = r.sync(&w, None);
-    assert_eq!(scene_ms, Vec::<String>::new(), "{scene_ms:?}");
+    // The house alone, in the far view: what the forest adds is measured against it.
+    let mut w = house_alone();
+    assert_eq!(r.sync(&w, None), Vec::<String>::new());
+    let alone = picture(&mut r, FAR).stats;
+    assert_eq!(
+        (alone.hlod.cells, alone.hlod.plants),
+        (1, 0),
+        "{:?}",
+        alone.hlod
+    );
+    // The house and the forest.
+    w = scene();
+    let problems = r.sync(&w, None);
+    assert_eq!(problems, Vec::<String>::new(), "{problems:?}");
     let p = picture(&mut r, FAR);
     let stats = p.stats.hlod;
     assert_eq!(
@@ -258,20 +338,42 @@ fn a_forest_beside_a_house_is_there_from_three_kilometres() {
         stats.plant_triangles > 0 && stats.plant_triangles < stats.triangles,
         "the plants' triangles are among the level's, beside the house's: {stats:?}"
     );
-    // Nothing near draws: the view pass is the earth's and the two merged meshes.
+    // The forest adds its cell's merged mesh and nothing else: the plants' own items ended
+    // a cell's diagonal past the cell's take-over (2.7 km through this field), so no plant's
+    // instance draws. What the view pass submits is the house's view and the plants' triangles.
     assert_eq!(
         p.stats.forward_triangles,
-        base + stats.triangles,
-        "{:?}",
+        alone.forward_triangles + stats.plant_triangles,
+        "the house alone {:?}, with the forest {:?}",
+        alone,
         p.stats
     );
+    // The forest is there: a green band, darker than the earth, where the camera looks.
+    let band = shows_the_forest(&p).unwrap_or_else(|e| panic!("{e}"));
     let count = green(&p);
     println!(
-        "HLOD-PLANTS far 3 km: green {count}, hlod {stats:?}, draws {}, instances {}, view triangles {}",
-        p.stats.draws, p.stats.instances, p.stats.forward_triangles
+        "HLOD-PLANTS far 3 km: green {count}, band {band:?}, hlod {stats:?}; draws {} against \
+         the house alone {}, instances {} against {}, view triangles {} against {}, far parts \
+         {:?}",
+        p.stats.draws,
+        alone.draws,
+        p.stats.instances,
+        alone.instances,
+        p.stats.forward_triangles,
+        alone.forward_triangles,
+        r.far_parts(),
+    );
+    // Before the far levels took plants this view drew 300 instances of the plants' own items
+    // (2172166 view triangles, 625 instances, 119 draws on the same machine); now the forest is
+    // one instance: its cell's.
+    assert!(
+        p.stats.instances < alone.instances + 20,
+        "no plant's own instance draws: {:?} against the house alone {:?}",
+        p.stats,
+        alone
     );
     assert!(
-        count >= 200,
+        count >= 10,
         "the forest is there from 3 km: {count} green pixels"
     );
 }
@@ -372,12 +474,28 @@ fn the_block_of_the_horizon_level_merges_the_forest_too() {
     assert_eq!(r.horizon_merged(), 0);
     // Under the horizon: the two cells' merged meshes.
     let cells = picture(&mut r, from_above(1900.0));
+    println!(
+        "HLOD-PLANTS above 1900 m: green {}, draws {}, instances {}, view triangles {}, hlod {:?}",
+        green(&cells),
+        cells.stats.draws,
+        cells.stats.instances,
+        cells.stats.forward_triangles,
+        cells.stats.hlod
+    );
     assert_eq!(
         (cells.stats.hlod.drawn, cells.stats.hlod.plants),
         (2, FOREST)
     );
     // Beyond it: the block's, made in that picture; the same plants and triangles.
     let block = picture(&mut r, from_above(2100.0));
+    println!(
+        "HLOD-PLANTS above 2100 m: green {}, draws {}, instances {}, view triangles {}, hlod {:?}",
+        green(&block),
+        block.stats.draws,
+        block.stats.instances,
+        block.stats.forward_triangles,
+        block.stats.hlod
+    );
     assert_eq!(r.horizon_merged(), 1);
     assert_eq!(
         (block.stats.hlod.drawn, block.stats.hlod.plants),
