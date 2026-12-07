@@ -7529,3 +7529,49 @@ model, in the engine the commands, in the window the picture.
 - **A behaviour selects its fire mode by range**, by rules, and fires as the mode asks with a
   shot interval of its own; a launcher starts on its `start_mode`. Chosen over default rules
   for every behaviour: a behaviour without rules fires as it always did and keeps its hash.
+
+### 2026-12-07: A pack names effect presets in `effects.json`, layered by id over the engine's; a splash and a glancing round raise a burst; a hit is drawn once
+
+Roadmap M3, *Effects*, the open items of 2026-12-06 (`design/effects.md`, *A pack's presets*,
+*What starts an effect*, *The window's puffs*).
+
+- **A pack's own presets are a catalog file, as `ammo.json` and `markings.json` are**, at the
+  pack's root: `effects.json`, `{"gamecraft_effects": 1, "presets": [...]}`. An entry builds on
+  a preset that is already there (its `preset`, always written: one of the engine's four, or
+  one before it in the file, in a pack it depends on or in an earlier layer) with the fields of
+  an emitter over it; an entry with the id of an engine preset **stands in for it** wherever it
+  is named from then on (a hit's sparks on steel, a glancing round, a command's `emitter`). A
+  mod's entry replaces a pack's by id, `{"id", "removed": true}` takes an earlier pack's away,
+  and the engine's four are never removed: every default and every file that names them must
+  resolve. Chosen over full emitters on every entity and material (what a pack had to do
+  before): a named preset is written once and changed in one place, the same reason ids layer
+  prefabs, markings and rounds. Chosen over putting presets in `world.json`: a pack that is
+  not a game (a mod, an asset pack) gives them too, to every world of the project.
+- **The presets are the packs' data, outside the document and the state hash.** A host hands
+  them to the session (`session.set_effect_presets`; a project open does), the world resolves
+  `preset` through them (`World::resolve_effect`), and a world file is checked against them:
+  a name that nobody gives is refused, naming the engine's and the packs'. The entity alone
+  cannot know them, so an `effect` that is none of the engine's passes the entity's check and
+  is refused by the world's, where the packs are known. The journal keeps the presets it was
+  given (its `presets` field), so a replay resolves what its entries name; nothing of them is
+  hashed. `effect.presets` lists every preset with its `origin`.
+- **A round or a landing that meets the surface of a water area going down is a `splash`
+  event**, said once where it crossed the level (before the hit below or the fall of the same
+  tick), and the engine raises the water's splash there: the material of the water area's
+  `effect`, else the `splash` preset as a burst of 48 droplets for a round and 160 for a
+  landing. The event is in the simulation because only it knows where the surface was crossed
+  inside a tick (a round flies 15 m a tick); the burst is raised in the engine, as a hit's is,
+  and nothing of it is in the state hash. A surface below the ground is no water and nothing
+  is said.
+- **A glancing round raises a short burst at the glancing point**, along the way it flies on
+  (the `ricochet` event's `direction`, new): what a hit on the same material raises, a third of
+  it (at least 8) with 60 % of its life. A full burst at a bounce read as a hit; a short one
+  along the new way reads as a skip.
+- **A hit is drawn once.** The window drew every `hit` itself as an emissive puff, above the
+  particle burst the engine raises at the same place since 2026-12-06. Its puff now stays out
+  of every hit the engine draws (a projectile's hit on anything but a body, a glancing round, a
+  splash) and is kept for what raises no burst: a hit on a character's body or on a plate over
+  one of its zones, and the contact of a rigid body (`BodyHit`, by `impulse_ns`). Chosen over
+  removing the puff whole: a body's hit has no burst (a wound is another topic) and would
+  otherwise show nothing where it struck.
+

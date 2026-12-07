@@ -13,6 +13,7 @@ skirmish/                      a pack (a game is a pack too)
   pack.json                    the manifest
   ammo.json                    optional ammunition catalog and named loadouts
   markings.json                optional kinds of road marking
+  effects.json                 optional named effect presets
   worlds/
     village/
       world.json               terrain recipe, environment, view, sound settings, scenario (vars, objectives, triggers, timers), materials
@@ -74,6 +75,18 @@ there are. The paint is derived on the road and never stored
 Opening a project merges the packs' catalogs in load order, a later pack's kind standing in for
 an earlier one's with the same id.
 
+### Effect presets
+
+An optional `effects.json` holds `{"gamecraft_effects": 1, "presets": [...]}`: named presets
+of particle effects (2026-12-07, `design/effects.md`, *A pack's presets*). An entry has an
+`id` (1–64 ASCII letters, digits, `-` and `_`; not `none`), its `preset` (the one it builds
+on: one of the engine's `smoke`, `dust`, `sparks` and `splash`, or one that is already there)
+and any field of an emitter over it; `{"id": "...", "removed": true}` takes a preset of an
+earlier pack away. The engine's four are never removed. At most 128 entries. Opening a
+project merges the presets of its packs in load order and hands them to the session; a
+component's, a material's or a command's `preset` may name any of them (`effect.presets`
+lists them with their origin).
+
 ### A large world is stored in cells
 
 A layer may be split into a regular grid of cells, one file per cell, so no file holds the whole
@@ -130,7 +143,10 @@ Packs are loaded in dependency order; a later pack overrides an earlier one by *
   the step and the impact by being named; every sound file is resolved through the asset
   catalog like a model, from the pack that has it last in load order, and a file no pack of
   the chain has refuses the open, naming the file and the packs searched. So a scenario pack
-  that depends on a map pack plays the map's ambience without copying a file.
+  that depends on a map pack plays the map's ambience without copying a file;
+- the effect presets of `effects.json` are layered by id (2026-12-07): a later pack's entry
+  builds on the preset of an earlier one and replaces it, also one of the engine's; a
+  removal takes an earlier pack's away, never an engine's.
 
 Entities in pack files carry **string ids** that are unique within their pack (`"village/house-3"`);
 the engine maps them to its numeric runtime ids when the world loads, and keeps the mapping so

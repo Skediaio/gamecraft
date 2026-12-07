@@ -84,8 +84,11 @@ found these gaps, now part of the milestones named:
   and wheels raise), `effect.emit`/`burst`/`stop`/`clear` while the world plays and
   `query.particles`; the engine keeps runs and never a particle, nothing of it is in the state
   hash, and a window and an offscreen picture of one tick show the same particles
-  ([design](design/effects.md)). Open in it: a pack's own named presets, splashes on water,
-  ricochets, and the window's old emissive impact puffs over the new bursts.
+  ([design](design/effects.md)). **The rest done 2026-12-07:** a pack's own named presets
+  (`effects.json`, layered by id over the engine's four; `effect.presets`), splashes on water
+  (a `splash` event where a round or a landing meets the surface, the burst raised there),
+  ricochets (a short burst at the glancing point, along the new way) and the window's old
+  emissive impact puffs kept only where no burst draws the hit.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
@@ -328,7 +331,10 @@ it started and stopped, outside the document and outside the state hash; `effect
 run them, the journal replays them), `query.particles` lists them, and the window and
 `view.render` step them into particles on the simulation's clock with VisionCraft's stepper, so
 two pictures of one tick are the same picture. The caps are VisionCraft's (4096 particles in a
-run, 16 384 over all, 64 runs), and a run that finds no room says so. Geodata (2026-12-05): `geodata.import` and
+run, 16 384 over all, 64 runs), and a run that finds no room says so. Since 2026-12-07 a pack
+names its own presets in `effects.json`, layered by id over the engine's four; a `splash` event
+of a round or a landing in a water area and a `ricochet` raise a burst where they happen; the
+window's own puff draws a hit only where the engine raises none. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
 over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
