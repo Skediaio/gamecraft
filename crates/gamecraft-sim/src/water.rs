@@ -49,13 +49,41 @@
 //! Nothing of it is stored: whether a character swims follows from where its feet are and
 //! from the water there. A swimmer floats with its eye above the surface (`float_depth_m` is
 //! less than the eye height) and goes under by its input only: diving and the breath it
-//! spends there are [`dive`] (*Diving and breath*). There is no current and no animation: the
-//! pose of a swimming body is work on the models, not here. A pack sets the numbers; the
-//! engine has the mechanism (`docs/design/water.md`, *Swimming*).
+//! spends there are [`dive`] (*Diving and breath*). A flow of the water carries a swimmer
+//! along (*Flow*, below). There is no animation: the pose of a swimming body is work on the
+//! models, not here. A pack sets the numbers; the engine has the mechanism
+//! (`docs/design/water.md`, *Swimming*).
 //!
 //! The areas come from the world's `water` components ([`gamecraft_world::water_areas`]) in
 //! id order; where several cover a point the highest surface counts. Nothing here has a
 //! state of its own: the depth follows from the character's position.
+//!
+//! # Flow
+//!
+//! A `water` component may flow (`flow`, a velocity on the ground plane,
+//! [`gamecraft_world::Water::flow`]; `docs/design/water.md`, *Flow*), and the flow carries what
+//! is in it. The flow at a point is that of the surface that counts there, as its level is:
+//! of two areas that overlap, the highest one's flow, of two as high the first in id order.
+//! Still water (`[0, 0]`, the default) carries nothing, and a world without a flow takes none
+//! of this path: it moves as it did, to the bit.
+//!
+//! - **A swimmer is carried by the whole flow**: it moves at its swimming velocity plus the
+//!   flow. One that holds still drifts with the water; one that swims against a flow faster
+//!   than it swims loses ground.
+//! - **A wading character is pushed by a share of the flow that grows with the depth**
+//!   ([`wade_flow_share`]): nothing at the surface, [`WADE_FLOW_SHARE`] (half) in water as deep
+//!   as it wades, as its feet hold the bed against the rest. The push is part of its step, so
+//!   water too deep to wade holds a character without a `swim` block on the bank, as a wall
+//!   does, whatever the flow.
+//! - **A rigid body in the water** (its base under the surface: a dropped item, a crate, a
+//!   vehicle fording) is carried by drag towards the flow's velocity
+//!   ([`crate::physics::Physics::drift`], at [`FLOW_DRAG_PER_S`]), applied as an impulse in id
+//!   order before every step. A body asleep in flowing water is woken by it, and what the bed
+//!   holds back holds back most of it: a crate on the bed only creeps in a slow current and
+//!   slides in a fast one, and a ball rolls.
+//!
+//! Nothing of it is stored: a flow is data of the document, hashed with it only while it is
+//! not 0, and where it carried something is in the poses and velocities it wrote.
 //!
 //! # Splashes
 //!
@@ -84,6 +112,16 @@ pub const WADE_FREE_DEPTH_M: f64 = 0.5;
 pub const WADE_MAX_DEPTH_M: f64 = 1.5;
 /// The share of its speed a character keeps in water [`WADE_MAX_DEPTH_M`] deep and deeper.
 pub const WADE_SLOWEST_SHARE: f64 = 0.4;
+/// The share of a water's flow that carries a character wading in water [`WADE_MAX_DEPTH_M`]
+/// deep: its feet hold the bed against the other half. In shallower water the share is smaller,
+/// in proportion to the depth ([`wade_flow_share`]); a swimmer, whose feet hold nothing, is
+/// carried by the whole of it.
+pub const WADE_FLOW_SHARE: f64 = 0.5;
+/// How fast a rigid body in flowing water takes to the flow's speed: the share of what is left
+/// between its own horizontal velocity and the flow's that each tick closes, per second of tick
+/// ([`crate::physics::Physics::drift`]): a sixth a tick, so a body nothing holds is within one
+/// percent of the flow in half a second, and it never overshoots it.
+pub const FLOW_DRAG_PER_S: f64 = 10.0;
 /// Slowest landing in water, metres per second downwards, that raises a splash: below it a
 /// character steps down rather than falls (a step of the height a character walks off without
 /// a jump lands slower, and wading on the bed lands nothing at all).
@@ -122,6 +160,31 @@ impl Waters {
     /// Whether the world has no water.
     pub(crate) fn is_empty(&self) -> bool {
         self.areas.is_empty()
+    }
+
+    /// Whether any area flows: only then does a flow carry anything, so a world of still water
+    /// (or without water) moves as it did, to the bit.
+    pub(crate) fn has_flow(&self) -> bool {
+        self.areas.iter().any(|area| area.flow != [0.0; 2])
+    }
+
+    /// How the water flows at (`x`, `z`): the flow of the surface that counts there
+    /// ([`gamecraft_world::flow_at`]), `None` where no area covers the point. Still water is
+    /// `[0, 0]`.
+    pub(crate) fn flow_at(&self, x: f64, z: f64) -> Option<[f64; 2]> {
+        if self.areas.is_empty() {
+            return None;
+        }
+        gamecraft_world::flow_at(&self.areas, x, z)
+    }
+
+    /// The flow that carries a body whose base is at (`x`, `y`, `z`): the flow of the highest
+    /// surface covering (`x`, `z`) when it lies above the body's base; `None` on dry land, over
+    /// the water, and in still water. A body is in the water from the first centimetre of it,
+    /// as a character's feet are.
+    pub(crate) fn flow_over(&self, x: f64, y: f64, z: f64) -> Option<[f64; 2]> {
+        let area = gamecraft_world::surface_at(&self.areas, x, z)?;
+        (area.level > y && area.flow != [0.0; 2]).then_some(area.flow)
     }
 
     /// The depth of the water over the ground `feet` high at (`x`, `z`): that of the highest
@@ -228,6 +291,21 @@ pub fn refused(depth: Option<f64>) -> bool {
     depth.is_some_and(|d| d > WADE_MAX_DEPTH_M)
 }
 
+/// The share of a water's flow that carries a character whose feet are in water `depth` metres
+/// deep (`None`: dry land): 0 at the surface, growing with the depth to [`WADE_FLOW_SHARE`] in
+/// water [`WADE_MAX_DEPTH_M`] deep and beyond. A swimmer is carried by the whole flow, whatever
+/// the depth.
+pub fn wade_flow_share(depth: Option<f64>) -> f64 {
+    // As `wade_share`: a depth that is not a number is no water; an infinite one is deep.
+    let Some(depth) = depth.filter(|d| !d.is_nan()) else {
+        return 0.0;
+    };
+    if depth <= 0.0 {
+        return 0.0;
+    }
+    WADE_FLOW_SHARE * (depth / WADE_MAX_DEPTH_M).min(1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +315,7 @@ mod tests {
             entity: EntityId(entity),
             level,
             outline,
+            flow: [0.0, 0.0],
         }
     }
 
@@ -293,5 +372,18 @@ mod tests {
         assert_eq!(wade_share(Some(f64::INFINITY)), WADE_SLOWEST_SHARE);
         assert!(!refused(None) && !refused(Some(WADE_MAX_DEPTH_M)));
         assert!(refused(Some(WADE_MAX_DEPTH_M + 1e-9)) && refused(Some(5.0)));
+    }
+
+    #[test]
+    fn the_flow_share_grows_with_the_depth_to_half_and_no_further() {
+        assert_eq!(wade_flow_share(None), 0.0);
+        assert_eq!(wade_flow_share(Some(0.0)), 0.0);
+        assert_eq!(wade_flow_share(Some(-1.0)), 0.0);
+        assert!((wade_flow_share(Some(WADE_FREE_DEPTH_M)) - WADE_FLOW_SHARE / 3.0).abs() < 1e-12);
+        assert!((wade_flow_share(Some(1.0)) - WADE_FLOW_SHARE / 1.5).abs() < 1e-12);
+        assert_eq!(wade_flow_share(Some(WADE_MAX_DEPTH_M)), WADE_FLOW_SHARE);
+        assert_eq!(wade_flow_share(Some(5.0)), WADE_FLOW_SHARE);
+        assert_eq!(wade_flow_share(Some(f64::NAN)), 0.0);
+        assert_eq!(wade_flow_share(Some(f64::INFINITY)), WADE_FLOW_SHARE);
     }
 }
