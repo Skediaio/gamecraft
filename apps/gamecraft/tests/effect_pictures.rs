@@ -28,7 +28,7 @@
 )]
 
 use gamecraft::game::Game;
-use gamecraft::input::{Action, LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS};
+use gamecraft::input::Action;
 use gamecraft_engine::controls::Input;
 use gamecraft_math::DVec3;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
@@ -204,37 +204,44 @@ fn frames(game: &mut Game, count: u32) {
     }
 }
 
-/// An angle as the shortest way round, -180 to 180.
-fn wrap(deg: f64) -> f64 {
-    (deg + 180.0).rem_euclid(360.0) - 180.0
+/// Where a run of `query.particles` stands.
+fn where_of(run: &Value) -> DVec3 {
+    let at: Vec<f64> = run["at"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(Value::as_f64)
+        .map(|c| c.unwrap())
+        .collect();
+    DVec3::new(at[0], at[1], at[2])
 }
 
-/// Turns the player's view as the mouse would, to `yaw` degrees counter-clockwise from north
-/// and `pitch` degrees up. The window writes its player's input from its own controls every
-/// frame, so a look given with `sim.input` lasts one tick; one mouse event turns at most
-/// [`MAX_LOOK_PIXELS`], so it takes a few.
-fn turn_to(game: &mut Game, yaw: f64, pitch: f64) {
-    for _ in 0..16 {
-        let (turn, tilt) = (
-            wrap(game.controls().view_yaw_deg() - yaw),
-            game.controls().view_pitch_deg() - pitch,
-        );
-        if turn.abs() < 0.06 && tilt.abs() < 0.06 {
-            break;
-        }
-        game.look(
-            (turn / LOOK_DEG_PER_PIXEL).clamp(-MAX_LOOK_PIXELS, MAX_LOOK_PIXELS),
-            (tilt / LOOK_DEG_PER_PIXEL).clamp(-MAX_LOOK_PIXELS, MAX_LOOK_PIXELS),
-        );
+/// A shot of the player's weapon, aimed at `yaw` degrees and `pitch`, given to the session as
+/// an agent gives it (`sim.input`, `sim.fire`, a tick at a time): with the game master's
+/// camera up the window parks its own character's input, so its trigger never reaches the
+/// weapon. Answers where the run with this `source` stands, right after the tick that raised
+/// it (a burst is over in under a second).
+fn shoot(game: &mut Game, yaw: f64, pitch: f64, source: &str) -> Option<DVec3> {
+    let shooter = game.player().unwrap().0;
+    let session = game.session_mut();
+    for (command, params) in [
+        (
+            "sim.input",
+            json!({"entity": shooter, "yaw_deg": yaw, "pitch_deg": pitch}),
+        ),
+        ("sim.step", json!({"ticks": 2})),
+        ("sim.fire", json!({"entity": shooter})),
+    ] {
+        session.run(command, &params).unwrap();
     }
-    let (now_yaw, now_pitch) = (
-        game.controls().view_yaw_deg(),
-        game.controls().view_pitch_deg(),
-    );
-    assert!(
-        wrap(now_yaw - yaw).abs() < 0.2 && (now_pitch - pitch).abs() < 0.2,
-        "the view is {now_yaw} {now_pitch}, not {yaw} {pitch}"
-    );
+    (0..120).find_map(|_| {
+        session.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let runs = session.run("query.particles", &json!({})).unwrap()["runs"]
+            .as_array()
+            .unwrap()
+            .clone();
+        runs.iter().find(|r| r["source"] == source).map(where_of)
+    })
 }
 
 /// Puts the free camera `back` from `target`, above and to the side.
@@ -275,8 +282,9 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
         .unwrap();
     let mut game = Game::new(world);
     frames(&mut game, 3);
-    // Over the water, from the south and above, at the point the round meets the surface.
-    let aim = DVec3::new(3.7, 1.0, 0.0);
+    // Over the water, from the south and above, round the point the round meets the surface:
+    // a metre and a half up, 10 degrees down, is 2.8 m on; from the eye, 3.7.
+    let aim = DVec3::new(3.3, 1.0, 0.0);
     free_camera(&mut game, aim, DVec3::new(-1.5, 3.5, 9.0));
     let draw = |game: &mut Game, view: &mut gamecraft::view::GameView| {
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -285,40 +293,15 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
         }
         queue.submit([encoder.finish()]);
     };
-    // East and 10 degrees down: the round leaves the character's eye and meets the surface
-    // some 3.7 m on.
-    turn_to(&mut game, -90.0, -10.0);
-    frames(&mut game, 2);
     draw(&mut game, &mut view);
     let before = read_back(&device, &queue, &texture);
     save("effects-splash-before.png", &before);
-    game.fire(true);
-    let mut splash = None;
-    for _ in 0..90 {
-        game.frame(DT);
-        let runs = game
-            .session_mut()
-            .run("query.particles", &json!({}))
-            .unwrap()["runs"]
-            .as_array()
-            .unwrap()
-            .clone();
-        if let Some(run) = runs.iter().find(|r| r["source"] == "splash") {
-            let at: Vec<f64> = run["at"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(Value::as_f64)
-                .map(|c| c.unwrap())
-                .collect();
-            splash = Some(DVec3::new(at[0], at[1], at[2]));
-            break;
-        }
-    }
-    game.fire(false);
-    let splash = splash.expect("the round met the surface");
+    // East and 10 degrees down.
+    let splash = shoot(&mut game, -90.0, -10.0, "splash").expect("the round met the surface");
+    // Two frames on: the droplets have left the surface.
+    frames(&mut game, 2);
     assert!(
-        (splash.x - 3.7).abs() < 0.5 && (splash.y - 1.0).abs() < 1e-9 && splash.z.abs() < 0.3,
+        splash.x > 2.2 && splash.x < 4.5 && (splash.y - 1.0).abs() < 1e-9 && splash.z.abs() < 0.3,
         "{splash:?}"
     );
     draw(&mut game, &mut view);
@@ -379,37 +362,12 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     frames(&mut game, 3);
     let aim = DVec3::new(2.4, 1.65, -10.0);
     free_camera(&mut game, aim, DVec3::new(0.5, 2.5, 7.0));
-    // East and 5 degrees into the sheet, level: it meets the sheet at x some 2.4 m on.
-    turn_to(&mut game, -85.0, 0.0);
-    frames(&mut game, 2);
     draw(&mut game, &mut view);
     let before = read_back(&device, &queue, &texture);
     save("effects-ricochet-before.png", &before);
-    game.fire(true);
-    let mut glancing = None;
-    for _ in 0..90 {
-        game.frame(DT);
-        let runs = game
-            .session_mut()
-            .run("query.particles", &json!({}))
-            .unwrap()["runs"]
-            .as_array()
-            .unwrap()
-            .clone();
-        if let Some(run) = runs.iter().find(|r| r["source"] == "ricochet") {
-            let at: Vec<f64> = run["at"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(Value::as_f64)
-                .map(|c| c.unwrap())
-                .collect();
-            glancing = Some(DVec3::new(at[0], at[1], at[2]));
-            break;
-        }
-    }
-    game.fire(false);
-    let glancing = glancing.expect("the round glanced off");
+    // East and 5 degrees into the sheet, level: it meets the sheet at x some 2.4 m on.
+    let glancing = shoot(&mut game, -85.0, 0.0, "ricochet").expect("the round glanced off");
+    frames(&mut game, 2);
     assert!(
         (glancing.z + 10.0).abs() < 0.02 && glancing.x > -8.0,
         "{glancing:?}"
