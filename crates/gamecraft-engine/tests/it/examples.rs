@@ -124,7 +124,7 @@ fn session_with_hands(held: bool) -> Session {
 /// query is no undo step.
 const NEEDS_LANE: &str = "query.road_";
 
-fn session_with_lane() -> Session {
+fn session_with_lane(playing: bool) -> Session {
     let mut s = Session::new(example().document().clone());
     s.run(
         "road.add",
@@ -135,6 +135,9 @@ fn session_with_lane() -> Session {
         }),
     )
     .unwrap();
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
     s
 }
 
@@ -547,7 +550,7 @@ fn session_for(name: &str, scope: Scope) -> Session {
     } else if name == "sim.undo" {
         session_with_a_turn()
     } else if name.starts_with(NEEDS_LANE) {
-        session_with_lane()
+        session_with_lane(false)
     } else if needs_timer {
         session_with_timer(scope == Scope::Play)
     } else if name.starts_with(NEEDS_INVENTORY) {
@@ -665,6 +668,8 @@ fn queries_change_nothing() {
             [session_with_tilemap(false), session_with_tilemap(true)]
         } else if spec.name.starts_with(NEEDS_SHEET) {
             [session_with_sheet(false), session_with_sheet(true)]
+        } else if spec.name.starts_with(NEEDS_LANE) {
+            [session_with_lane(false), session_with_lane(true)]
         } else {
             [example(), playing()]
         };
