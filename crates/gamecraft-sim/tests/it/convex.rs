@@ -858,26 +858,29 @@ fn socket(at: [f64; 3]) -> gamecraft_world::Socket {
 }
 
 /// How the tests below mount a weight on the prism: on a socket of the model's frame, with
-/// a collider of its own (a box of 0.4 x 1.0 x 0.4 m about the socket) or without, weighing
+/// a collider of its own (a box of `size`, `offset` from the socket) or without, weighing
 /// what it says or nothing.
 struct Mount {
     /// The socket it stands on, and where the socket is in the model's frame.
     socket: (&'static str, [f64; 3]),
-    /// Its collider: a box of 0.4 x 1.0 x 0.4 m about the socket.
-    collider: bool,
+    /// Its collider: `None`, or a box of this size about this offset from the socket.
+    collider: Option<([f64; 3], [f64; 3])>,
     /// What it weighs, kilograms.
     mass_kg: Option<f64>,
 }
 
 /// A mount in the empty corner of the prism's box (where the hull is not): `tip` at
-/// (1.5, 0.5, 2.5), its box z from 2.3 to 2.7.
+/// (1.5, 0.5, 2.5), its box 0.4 x 1.0 x 0.4 m about the socket, so z from 2.3 to 2.7.
 fn tip(collider: bool) -> Mount {
     Mount {
         socket: ("tip", [1.5, 0.5, 2.5]),
-        collider,
+        collider: collider.then_some(([0.4, 1.0, 0.4], [0.0; 3])),
         mass_kg: None,
     }
 }
+
+/// The `roof` socket of the prism, in the middle of its roof.
+const ROOF: [f64; 3] = [1.5, 1.0, 0.5];
 
 /// The prism with the collider `own` at `at`, turned by `yaw`, the mount `mount` on it, and
 /// `extra` components beside its model.
@@ -894,6 +897,8 @@ fn with_mount(
         collider,
         mass_kg,
     } = mount;
+    let collider =
+        collider.map(|(size, offset)| gamecraft_world::AttachmentCollider::at(size, offset));
     world.set_model_sockets(BTreeMap::from([(
         PRISM.to_string(),
         BTreeMap::from([(name.to_string(), socket(at_socket))]),
@@ -907,8 +912,7 @@ fn with_mount(
         lod_distances_m: None,
         draw_distance_m: None,
         attachments: vec![gamecraft_world::Attachment {
-            collider: collider
-                .then(|| gamecraft_world::AttachmentCollider::at([0.4, 1.0, 0.4], [0.0; 3])),
+            collider,
             mass_kg,
             ..gamecraft_world::Attachment::new(name, "models/weight.glb")
         }],
@@ -1034,16 +1038,17 @@ fn a_mount_s_collider_joins_a_convex_root_and_a_ray_names_it() {
 #[test]
 fn a_body_of_one_hull_weighs_its_mount_and_a_ray_through_the_physics_names_the_mount() {
     // The prism as a body of its hull: 4.5 m3 at 500 kg/m3 is 2250 kg, its centroid 0.5 m up.
-    // The mount, 200 kg in a box 0.4 m tall standing on the hull's roof at (1.5, 0.5) of
-    // the model's frame (inside the triangle: the body stands), its centre 1.2 m up.
+    // The mount, 200 kg in a box 0.4 m tall standing on the hull's roof in the middle of the
+    // roof at (1.5, 0.5) of the model's frame (inside the triangle: the body stands), its
+    // centre 1.2 m up.
     let (yaw, at) = (30.0, [10.0, 0.5, 10.0]);
     let convex = ModelCollider::Convex { from: None };
     let mut world = measured();
     let prism = with_mount(
         &mut world,
         Mount {
-            socket: ("roof", [1.5, 1.0, 0.5]),
-            collider: true,
+            socket: ("roof", ROOF),
+            collider: Some(([0.4; 3], [0.0, 0.2, 0.0])),
             mass_kg: Some(200.0),
         },
         at,
@@ -1066,11 +1071,28 @@ fn a_body_of_one_hull_weighs_its_mount_and_a_ray_through_the_physics_names_the_m
         "{rest:?}"
     );
     assert!((rest.mass_kg - 2450.0).abs() < 1e-6, "{rest:?}");
-    let expected = (2250.0 * 0.5 + 200.0 * 1.2) / 2450.0;
-    assert!(
-        (rest.centre_of_mass[1] - rest.position[1] - expected).abs() < 1e-6,
-        "{rest:?} {expected}"
-    );
+    // In the body's own frame (it lies a hair tilted): the hull's centroid at (2, 0.5, 1),
+    // the middle of the triangle, half a metre up, and the mount's box at (1.5, 1.2, 0.5).
+    let own_centre = |body: &gamecraft_sim::Rigid| {
+        let from_base = [
+            body.centre_of_mass[0] - body.position[0],
+            body.centre_of_mass[1] - body.position[1],
+            body.centre_of_mass[2] - body.position[2],
+        ];
+        body.orientation.unturn(from_base)
+    };
+    let expected = [
+        (2250.0 * 2.0 + 200.0 * 1.5) / 2450.0,
+        (2250.0 * 0.5 + 200.0 * 1.2) / 2450.0,
+        (2250.0 * 1.0 + 200.0 * 0.5) / 2450.0,
+    ];
+    let loaded = own_centre(&rest);
+    for axis in 0..3 {
+        assert!(
+            (loaded[axis] - expected[axis]).abs() < 1e-6,
+            "{loaded:?} {expected:?}"
+        );
+    }
     // A ray from above the mount's centre: its top, 1.4 m above the base, naming the mount.
     let [x, z] = turned([1.5, 0.5], yaw, at);
     let hit = sim
@@ -1098,14 +1120,17 @@ fn a_body_of_one_hull_weighs_its_mount_and_a_ray_through_the_physics_names_the_m
         .attachments
         .clear();
     sim.replace_world(next).unwrap();
-    sim.step(120);
+    sim.step(300);
     let again = sim.rigid_body(prism).unwrap();
     assert!(again.sleeping, "{again:?}");
     assert!((again.mass_kg - 2250.0).abs() < 1e-6, "{again:?}");
-    assert!(
-        (again.centre_of_mass[1] - again.position[1] - 0.5).abs() < 1e-6,
-        "{again:?}"
-    );
+    let alone = own_centre(&again);
+    for axis in 0..3 {
+        assert!(
+            (alone[axis] - [2.0, 0.5, 1.0][axis]).abs() < 1e-6,
+            "{alone:?}"
+        );
+    }
     let hit = sim
         .raycast_moving(
             [x, 10.0, z],
