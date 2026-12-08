@@ -3570,6 +3570,40 @@ impl Sim {
         self.audible_in(at, radius_m, None)
     }
 
+    /// The level at `ear` of a continuous sound of `level_db` at 1 m that sounds from `point`,
+    /// and how many solids the way from there to the ear crosses: the rule every sound
+    /// follows ([`sound`]: 20 dB less per tenfold distance, the air's and the solids' loss),
+    /// by the world's settings or, in a world without any, by their defaults. The entities
+    /// `skip` names are not solids in the way (the source's own and the listener's own, as
+    /// for a `heard` event). What a vehicle's engine sounds like to a listener is asked of
+    /// it; nothing of that is a `heard` event or in any state hash.
+    pub fn sound_level_at(
+        &self,
+        point: [f64; 3],
+        ear: [f64; 3],
+        level_db: f64,
+        skip: impl Fn(EntityId) -> bool,
+    ) -> (f64, usize) {
+        if !point.iter().chain(ear.iter()).all(|c| c.is_finite()) {
+            return (f64::NEG_INFINITY, 0);
+        }
+        let settings = self.world.sound.clone().unwrap_or_default();
+        let source = sound::SoundSource {
+            kind: sound::SoundKind::Signal,
+            source: EntityId(0),
+            point,
+            level_db,
+            tick: self.tick,
+            start_tick: self.tick,
+            until_tick: self.tick,
+            round: None,
+            surface: None,
+            event: None,
+            own_hears: true,
+        };
+        sound::level_at_ear(&self.field(), &source, &settings, ear, skip)
+    }
+
     /// [`Sim::audible`], and with `window` the sounds that reach `at` within it, in the order
     /// they arrive, from all it keeps ([`sound::audible_until`]): what arrives around a tick,
     /// not only what started in the last second.

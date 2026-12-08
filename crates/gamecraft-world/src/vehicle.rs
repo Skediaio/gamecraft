@@ -36,6 +36,7 @@ use crate::limits::{
     WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
     WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
+use crate::vehicle_sound::VehicleSound;
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
 use serde::{Deserialize, Serialize};
 
@@ -898,6 +899,11 @@ pub struct Vehicle {
     /// when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brakes: Option<Brakes>,
+    /// How it sounds: its engine by its speed and load, the cabin from a seat inside it and
+    /// its tyres by the ground and the speed (`docs/design/sound.md`, *Engines*). Left out:
+    /// it does not sound. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<VehicleSound>,
 }
 
 impl Default for Vehicle {
@@ -917,6 +923,7 @@ impl Default for Vehicle {
             anti_roll: Vec::new(),
             drivetrain: None,
             brakes: None,
+            sound: None,
         }
     }
 }
@@ -1092,6 +1099,9 @@ impl Vehicle {
         }
         if let Some(brakes) = &self.brakes {
             brakes.validate(ctx, &self.wheels)?;
+        }
+        if let Some(sound) = &self.sound {
+            sound.validate(ctx)?;
         }
         Ok(())
     }
