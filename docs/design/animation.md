@@ -57,7 +57,9 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
 - **The kick**: what fired turns up 2 degrees and slides back 5 cm, at the top of the kick, on
   a spring of 8 Hz damped by half: back through rest in 60 ms, a small dip the other way, at
   rest from half a second on. It moves what the entity holds (its attachments) and, when the
-  entity is not a character, its own model: a mounted weapon. A weapon held in the first
+  entity is not a character, its own model: a mounted weapon; never a shape, which has no
+  model to pose, so a box with a launcher is counted among a picture's kicks (`stats.shots`)
+  and draws nothing of it, as in the window. A weapon held in the first
   person is kicked whole, at its root, and its moving parts not again (`held-weapon.md`); its
   flash shows at the weapon's own muzzle. A first-person camera adds the
   same angle to its pitch ([`WorldRenderer::recoil_deg`]). In the model's own frame the
