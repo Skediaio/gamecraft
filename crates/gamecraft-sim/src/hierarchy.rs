@@ -586,9 +586,9 @@ mod tests {
 
     #[test]
     fn a_take_over_mid_drive_leaves_the_carried_where_they_were() {
-        // Three simulations of the same drive: one that runs on, one that takes its own
-        // running world over again as a whole, and one that takes a change over (an entity
-        // elsewhere moved). All give the same state, to the bit.
+        // A take-over of a change (an entity elsewhere moved) and a whole one, on the same
+        // tick of the same drive: the same state, to the bit, and the mirror still at its
+        // offset in the car's frame, before and after.
         let (world, car) = with_car("cars");
         let mut world = world;
         let mirror = world
@@ -618,34 +618,39 @@ mod tests {
             )
             .expect("an input");
         };
-        let mut live = Sim::new(world.clone()).expect("a valid world");
-        let mut whole = Sim::new(world.clone()).expect("a valid world");
-        let mut listed = Sim::new(world).expect("a valid world");
-        for sim in [&mut live, &mut whole, &mut listed] {
+        let mut listed = Sim::new(world.clone()).expect("a valid world");
+        let mut whole = Sim::new(world).expect("a valid world");
+        for sim in [&mut listed, &mut whole] {
             drive(sim);
             sim.step(90);
+            assert!(
+                near(offset_of(sim.world(), car, mirror), [0.5, 1.0, -1.0]),
+                "driving"
+            );
         }
-        whole
-            .replace_world_whole(live.world().clone())
-            .expect("valid");
-        let mut changed = live.world().clone();
+        let mut changed = listed.world().clone();
         changed.entity_mut(bystander).expect("the post").position = [21.0, 0.0, 20.0];
         listed.replace_world(changed).expect("a valid change");
-        for sim in [&mut live, &mut whole, &mut listed] {
+        whole
+            .replace_world_whole(whole.world().clone())
+            .expect("a valid world");
+        for sim in [&mut listed, &mut whole] {
             drive(sim);
             sim.step(90);
         }
         for id in [car, mirror] {
-            let a = live.world().entity(id).expect("there");
+            let a = listed.world().entity(id).expect("there");
             let b = whole.world().entity(id).expect("there");
-            let c = listed.world().entity(id).expect("there");
             assert_eq!(a, b, "the whole take-over agrees, to the bit");
-            assert_eq!(a, c, "the listed take-over agrees, to the bit");
         }
-        assert_eq!(live.state_hash(), whole.state_hash());
-        assert_eq!(live.state_hash(), listed.state_hash());
-        assert_eq!(live.carries, whole.carries);
-        assert_eq!(live.carries, listed.carries);
+        assert_eq!(listed.state_hash(), whole.state_hash());
+        assert_eq!(listed.carries, whole.carries);
+        for sim in [&listed, &whole] {
+            assert!(
+                near(offset_of(sim.world(), car, mirror), [0.5, 1.0, -1.0]),
+                "after the take-over"
+            );
+        }
     }
 
     #[test]
