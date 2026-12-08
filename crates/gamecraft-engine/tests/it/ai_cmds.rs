@@ -863,7 +863,8 @@ fn ai_set_takes_crouch_when_wary_and_a_wary_patrol_crouches() {
     let v = ok(&mut s, "ai.inspect", json!({"entity": patrol}));
     assert!(!v["alertness"].is_null(), "{v}");
     ok(&mut s, "sim.fire", json!({"entity": "Gun", "yaw_deg": -90}));
-    ok(&mut s, "sim.step", json!({"ticks": 3}));
+    // Half a second: wary at once, and the body the time to sink into the crouch.
+    ok(&mut s, "sim.step", json!({"ticks": 30}));
     let v = ok(&mut s, "ai.inspect", json!({"entity": patrol}));
     assert_eq!(v["patrol"]["mode"], "wary", "{v}");
     assert_eq!(stance(&mut s), "crouch", "wary: it crouches");
