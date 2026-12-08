@@ -1533,7 +1533,7 @@ impl Mesh {
             }
             let [a, b, c] = triangle;
             let normal = cross3(sub3(b, a), sub3(c, a));
-            if !(dot3(normal, normal) > 0.0) {
+            if dot3(normal, normal) <= 0.0 {
                 continue;
             }
             triangles.push(triangle);
@@ -1689,7 +1689,7 @@ impl Mesh {
             };
             // A surface between a step above the feet and the head of the body is a wall to
             // it; what is under the feet or over the head is not.
-            if !(touch.high > feet + STEP_HEIGHT_M && touch.low < head) {
+            if touch.high <= feet + STEP_HEIGHT_M || touch.low >= head {
                 return;
             }
             let (dx, dz) = (p[0] - touch.point[0], p[1] - touch.point[1]);
@@ -1819,7 +1819,7 @@ impl Touch {
         }
         let normal = cross3(sub3(b, a), sub3(c, a));
         let norm_sq = dot3(normal, normal);
-        if !(norm_sq > 0.0) {
+        if norm_sq <= 0.0 {
             return None;
         }
         let low = a[1].min(b[1]).min(c[1]);

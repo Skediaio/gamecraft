@@ -634,6 +634,9 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
 fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
     for triangle in mesh.triangles() {
         let [a, b, c] = triangle;
+        if [a, b, c].iter().flatten().any(|v| !v.is_finite()) {
+            continue;
+        }
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let normal = [
@@ -642,7 +645,7 @@ fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
             e1[0] * e2[1] - e1[1] * e2[0],
         ];
         let norm_sq = normal.iter().map(|v| v * v).sum::<f64>();
-        if !(norm_sq > 0.0) {
+        if norm_sq <= 0.0 {
             continue;
         }
         let bottom = a[1].min(b[1]).min(c[1]);
@@ -658,7 +661,7 @@ fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
                 (s0, s2)
             };
             let length = flat2(from, to).sqrt();
-            if !(length > 0.0) {
+            if length <= 0.0 {
                 continue;
             }
             let (nx, nz) = ((to[1] - from[1]) / length, -(to[0] - from[0]) / length);
