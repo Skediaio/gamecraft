@@ -3309,10 +3309,15 @@ impl Sim {
     /// Where the eyes of the character `id` are, world metres: over its feet by its stance,
     /// ahead of them when it lies, and sideways with its lean ([`Posture::eye`]). Its
     /// launcher's sight line passes through them; its bore is the same point, `sight_height_m`
-    /// lower with a sight. `None` when it is not a character.
+    /// lower with a sight. `None` when it is not a character. In a seat with an `eye`
+    /// ([`Seat::eye`], since 2026-12-08) the eyes are there, where the vehicle stands and as
+    /// it is turned ([`Sim::seat_eye`]).
     pub fn eye(&self, id: EntityId) -> Option<[f64; 3]> {
         let entity = self.world.entity(id)?;
         let character = entity.character()?;
+        if let Some(at) = self.seat_eye(id) {
+            return Some(at);
+        }
         Some(
             self.posture_or_default(id)
                 .eye(entity.position, entity.rotation_y_deg, character),

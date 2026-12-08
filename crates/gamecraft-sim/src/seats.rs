@@ -209,6 +209,29 @@ impl Sim {
         Some((entity, seat))
     }
 
+    /// Where the eyes of the player seated in a seat with an `eye` are, world metres: the
+    /// seat's eye in the vehicle's own frame, turned and moved as the running world has the
+    /// vehicle ([`Sim::eye`]). `None` on foot and in a seat without one, whose player's eyes
+    /// are a standing body's over the seat's base. Asking leaves the state hash as it was.
+    pub fn seat_eye(&self, id: EntityId) -> Option<[f64; 3]> {
+        let (vehicle, seat) = self.seat_of(self.seated(id)?)?;
+        let eye = seat.eye?;
+        let turn: gamecraft_math::DQuat = vehicle.orientation().quaternion();
+        Some(
+            (gamecraft_math::DVec3::from_array(vehicle.position)
+                + turn * gamecraft_math::DVec3::from_array(eye))
+            .to_array(),
+        )
+    }
+
+    /// Where the character `id` sits, for a host that poses it
+    /// (`docs/design/animation.md`, *Sitting*): `Some(true)` in a seat whose role is a
+    /// driver's, `Some(false)` in any other, `None` on foot. Asking changes nothing.
+    pub fn seated_as_driver(&self, id: EntityId) -> Option<bool> {
+        self.seat_of(self.seated(id)?)
+            .map(|(_, seat)| seat.is_driver())
+    }
+
     /// Who sits in each seat of the `vehicle`: one entity per seat, `None` for a free one.
     pub fn seat_occupants(&self, vehicle: EntityId) -> Vec<Option<EntityId>> {
         let seats = self

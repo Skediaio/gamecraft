@@ -16,7 +16,7 @@
 
 use crate::common;
 use gamecraft_sim::{
-    DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DT, EventKind, Input, Seated, Sim, VehicleInput,
+    DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DT, EventKind, Input, Posture, Seated, Sim, VehicleInput,
 };
 use gamecraft_world::{
     Body, Component, EntityDraft, EntityId, Seat, Shape, ShapeKind, Vehicle, Wheel,
@@ -769,4 +769,78 @@ fn a_seat_without_a_door_is_reached_from_inside_only() {
         refused.contains("every seat with a door is taken") && refused.contains("passenger"),
         "{refused}"
     );
+}
+
+/// The scene with the car turned to face `facing_deg` and its driver's seat given an `eye`.
+fn scene_with_eye(eye: Option<[f64; 3]>, facing_deg: f64) -> (Sim, EntityId, EntityId, EntityId) {
+    let mut world = common::flat_world(GROUND);
+    let car = seats_car(&mut world, "Car", CAR_AT);
+    let entity = world.entity_mut(car).unwrap();
+    entity.rotation_y_deg = facing_deg;
+    entity.vehicle_mut().unwrap().seats.get_mut(0).unwrap().eye = eye;
+    let driver = person(&mut world, "driver", DRIVER_AT);
+    let passenger = person(&mut world, "passenger", PASSENGER_AT);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    (sim, car, driver, passenger)
+}
+
+/// A seat with an `eye` (`docs/design/physics.md`, *Seats*): the player seated there has its
+/// eyes where the seat says, in the world, as the vehicle is turned; in a seat without one,
+/// and on foot, they are a standing body's over where it stands. Asking for them is no
+/// simulation state: the state hash does not move.
+#[test]
+fn a_seated_player_s_eye_is_its_seat_s_eye_in_the_world() {
+    let standing = |sim: &Sim, who: EntityId| {
+        let e = sim.world().entity(who).unwrap();
+        Posture::default().eye(e.position, e.rotation_y_deg, e.character().unwrap())
+    };
+    let eye = [0.25, 1.1, -0.4];
+    let (mut sim, car, driver, passenger) = scene_with_eye(Some(eye), 90.0);
+    // On foot: a standing body's eyes.
+    let on_foot = standing(&sim, driver);
+    assert_eq!(sim.eye(driver), Some(on_foot));
+    assert_eq!(sim.seated_as_driver(driver), None);
+    // A seat without an eye: the same, over the seat's base.
+    sim.enter(passenger, car, Some("passenger")).unwrap();
+    sim.step(2);
+    assert_eq!(sim.eye(passenger), Some(standing(&sim, passenger)));
+    assert_eq!(sim.seated_as_driver(passenger), Some(false));
+    // The driver's seat with an eye: there, where the car stands and as it is turned.
+    sim.enter(driver, car, Some("driver")).unwrap();
+    sim.step(2);
+    let e = sim.world().entity(car).unwrap();
+    let turn: gamecraft_math::DQuat = e.orientation().quaternion();
+    let expected = gamecraft_math::DVec3::from_array(e.position)
+        + turn * gamecraft_math::DVec3::from_array(eye);
+    let seen = gamecraft_math::DVec3::from_array(sim.eye(driver).unwrap());
+    assert!(
+        (seen - expected).length() < 1.0e-9,
+        "{seen:?} against {expected:?}"
+    );
+    let over_base = standing(&sim, driver)[1];
+    assert!(
+        (seen.y - over_base).abs() > 0.2,
+        "not a standing body's eyes over the seat: {seen:?} against {over_base}"
+    );
+    assert_eq!(sim.seated_as_driver(driver), Some(true));
+    // Asking is no simulation state: the hash is as it was, seated and on foot.
+    let before = sim.state_hash();
+    let _ = (
+        sim.eye(driver),
+        sim.seat_eye(driver),
+        sim.seated_as_driver(driver),
+    );
+    assert_eq!(sim.state_hash(), before);
+    // Out again: on foot.
+    sim.exit(driver).unwrap();
+    sim.step(2);
+    assert_eq!(sim.eye(driver), Some(standing(&sim, driver)));
+    let before = sim.state_hash();
+    let _ = (
+        sim.eye(driver),
+        sim.seat_eye(driver),
+        sim.seated_as_driver(driver),
+    );
+    assert_eq!(sim.state_hash(), before, "on foot too");
 }

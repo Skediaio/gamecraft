@@ -1064,8 +1064,10 @@ and `passenger` are understood, a pack may name its own; only a `driver` drives)
 where a seated character's base goes, `exit` where it gets out, `yaw_deg` its facing apart from
 the vehicle's, and `camera` a camera block for the one seated there (`camera.md`, *A camera per
 seat*). Since 2026-12-08 `door` (true) says the seat is reached from beside the vehicle, and
-`eye` is where the seated player's first-person camera stands, in the entity's frame (left
-out, a standing eye above the seat, as before). The vehicle also says how far away a
+`eye` is where the seated player's eyes are, in the entity's frame: the first-person camera of
+the window stands there, and so does the simulation have them (`Sim::eye`, `Sim::seat_eye`),
+so every host that asks it for the eyes of the character it follows (`view.render`'s first
+person) stands there too; left out, a standing eye above the seat, as before. The vehicle also says how far away a
 character may get in (`enter_reach_m`, 3 m) and what the window says beside it
 (`enter_prompt`).
 
@@ -1123,15 +1125,20 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   trigger on `entered` and `exited`, a trigger that seats a character, the journal and its
   replay. The window's: the walking keys drive through the driving mode's layer, the view turns
   with the seat, a camera per seat; since 2026-12-08 F beside the vehicle and F, R and T inside,
-  Space the handbrake, S the back pedal, and the seat's eye and the vehicle's orbit as cameras.
+  Space the handbrake, S the back pedal, and the seat's eye and the vehicle's orbit as cameras;
+  since the follow-up of the same day the seat's eye in the world as the vehicle is turned, on
+  foot and in a seat without one a standing body's eyes, and asking for the eye no simulation
+  state.
   The scene `vehicle-seats` of `gamecraft-wasmcheck` (both
   getting in, three seconds of the driver's throttle at the speed the forces predict, an order
   that brings the car 50 m north within its tolerance, the driver out at its exit point) is the
   oracle that seats give the same bits natively and in wasm.
-- **Open.** No seated pose: a seated character is drawn standing at its seat, and its usual
-  camera is a standing eye above it unless the seat has an `eye` (2026-12-08). A seated
-  character still fires what it holds. No seat belts, no refusing to get out of a moving
-  vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
+- **Sitting (2026-12-08).** A seated character is drawn sitting, a pose the engine makes from
+  its skeleton (`animation.md`, *Sitting*): the hands towards the wheel in a driver's seat, on
+  the thighs in any other.
+- **Open.** A seated character still fires what it holds from where it stands in the seat: the
+  simulation has no sitting body, only the seat's base and its `eye` for a host that asks. No
+  seat belts, no refusing to get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
   controller again: so it was for part 1).
 
 ### A ring mount (2026-12-07)
