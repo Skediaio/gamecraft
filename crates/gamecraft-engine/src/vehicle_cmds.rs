@@ -194,7 +194,7 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
      friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, \
-     eye?}], max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
+     eye?, door?}], max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
      enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, steering}";
 
 /// The parameters every vehicle command takes besides the wheels, with their docs.

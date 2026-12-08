@@ -57,6 +57,7 @@ fn seats_car(world: &mut gamecraft_world::World, name: &str, position: [f64; 3])
         yaw_deg: 0.0,
         camera: None,
         eye: None,
+        door: true,
     };
     let front = |x: f64| Wheel {
         steer: true,
@@ -725,4 +726,46 @@ fn seats_are_in_the_state_hash_only_while_a_seat_is_in_use() {
     let (mut always, _, _, _, _) = scene_with(at);
     always.step(60);
     assert_eq!(after, always.state_hash(), "nothing of the seat remains");
+}
+
+#[test]
+fn a_seat_without_a_door_is_reached_from_inside_only() {
+    // (2026-12-08) The passenger's seat stands in for a gunner's on the roof: it has no door.
+    // A character beside the car takes the nearest free seat with a door; naming the doorless
+    // one is refused, naming the free seats that have one; and inside, the next seat reaches it.
+    let mut world = common::flat_world(GROUND);
+    let car = seats_car(&mut world, "Car", CAR_AT);
+    world.entity_mut(car).unwrap().vehicle_mut().unwrap().seats[1].door = false;
+    let driver = person(&mut world, "driver", PASSENGER_AT);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    let refused = sim
+        .enter(driver, car, Some("passenger"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("has no door") && refused.contains("\"driver\""),
+        "{refused}"
+    );
+    // Without a seat id: the driver's, the one free seat with a door, though the doorless one
+    // is nearer.
+    sim.enter(driver, car, None).unwrap();
+    assert_eq!(
+        sim.seat_of(sim.seated(driver).unwrap()).unwrap().1.id,
+        "driver"
+    );
+    let reached = sim.change_seat(driver, true).unwrap();
+    assert_eq!(reached, "passenger", "reached from inside");
+    // The driver's seat taken and the doorless one free: another character outside is told
+    // so, and which seat is reached from inside.
+    let mut world = sim.world().clone();
+    let late = person(&mut world, "late", DRIVER_AT);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.enter(driver, car, None).unwrap();
+    let refused = sim.enter(late, car, None).unwrap_err().to_string();
+    assert!(
+        refused.contains("every seat with a door is taken") && refused.contains("passenger"),
+        "{refused}"
+    );
 }

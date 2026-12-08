@@ -2375,6 +2375,51 @@ mod tests {
     }
 
     #[test]
+    fn the_builtin_dashboard_shows_the_speed_and_the_gear_in_words() {
+        // (2026-12-08) The speed and the gear of the vehicle the character sits in, at the
+        // bottom left; nothing of them on foot, where the bindings read null.
+        let profile = builtin();
+        let engine = crate::locale::Catalog::engine();
+        let keys = |_: &str| None;
+        let words = |lookup: &dyn Fn(&str) -> Value, lang: &str| -> Vec<String> {
+            let texts = (&engine, lang.to_string());
+            evaluate(
+                profile.as_ref(),
+                ViewKind::First,
+                lookup,
+                &keys,
+                &texts,
+                &[],
+            )
+            .into_iter()
+            .filter(|s| s.drawn)
+            .filter_map(|s| s.text)
+            .collect()
+        };
+        for (lang, reverse, neutral, third) in [
+            ("en", "Reverse", "Neutral", "Gear 3"),
+            ("nl-BE", "Achteruit", "Vrij", "Versnelling 3"),
+        ] {
+            for (gear, said) in [(-1.0, reverse), (0.0, neutral), (3.0, third)] {
+                let lookup = values([
+                    ("vehicle.speed_kmh", json!(72.4)),
+                    ("vehicle.gear", json!(gear)),
+                ]);
+                let shown = words(&lookup, lang);
+                assert!(
+                    shown.contains(&said.to_string()) && shown.contains(&"72 km/h".to_string()),
+                    "{lang}, gear {gear}: {shown:?}"
+                );
+            }
+        }
+        let on_foot = |_: &str| Value::Null;
+        assert!(
+            !words(&on_foot, "en").iter().any(|w| w.contains("km/h")),
+            "nothing of a vehicle on foot"
+        );
+    }
+
+    #[test]
     fn the_builtin_profile_parses_and_reads_only_known_bindings() {
         let profile = Profile::parse(builtin_text(), "builtin").unwrap();
         assert_eq!(profile.id, BUILTIN_ID);

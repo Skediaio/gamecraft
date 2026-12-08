@@ -534,6 +534,8 @@ pub struct Game {
     sent: Option<(EntityId, InputRecord)>,
     /// The player sat in a driver's seat at the last look ([`Game::driving_sync`]).
     driving: bool,
+    /// The player sat in a seat, a driver's or not, at the last look ([`Game::driving_sync`]).
+    seated: bool,
     notices: Notices,
     /// Whether the notices were read at least once since the start.
     noticed: bool,
@@ -973,6 +975,7 @@ impl Game {
             paused: false,
             sent: None,
             driving: false,
+            seated: false,
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
@@ -3108,7 +3111,14 @@ impl Game {
                 let (entity, character) = world
                     .entity(player)
                     .and_then(|e| e.character().map(|c| (e, c)))?;
-                let rig = self.rig_for(entity, character, session.current_heights(), offset_deg);
+                let rig = self.seat_rig(
+                    entity,
+                    character,
+                    seated.vehicle,
+                    seat,
+                    session.current_heights(),
+                    offset_deg,
+                );
                 CameraView::with_settings(
                     Camera {
                         fov_y_deg: settings.fov_deg(fov_deg, None),
@@ -3198,6 +3208,71 @@ impl Game {
         };
         // How wide it sees: the player's own field of view, else the world's rule as it stands
         // (a `view.set` while playing applies at the next frame).
+        Camera {
+            fov_y_deg: self.fov_y_deg(),
+            ..camera
+        }
+    }
+
+    /// The seated player's rig, where the seat looks from its own camera block
+    /// (`docs/design/camera.md`, *A camera per seat*): in the first person the eye stands at
+    /// the seat's `eye` when it has one, the model's camera socket turned with the vehicle,
+    /// else where a character's would stand at the seat; in the third person the boom is an
+    /// orbit around the vehicle, its length by the vehicle's size, and the mouse turns it.
+    #[allow(clippy::too_many_arguments)]
+    fn seat_rig(
+        &self,
+        player: &Entity,
+        character: &Character,
+        vehicle: EntityId,
+        seat: &gamecraft_world::Seat,
+        heights: Option<&HeightField>,
+        offset_deg: [f64; 2],
+    ) -> Camera {
+        let pose = self.poses.at(player.id, self.step.alpha()).unwrap_or(Pose {
+            position: player.position,
+            yaw_deg: player.rotation_y_deg,
+            posture: Posture::default(),
+        });
+        let ([eye_pitch, eye_yaw], _) = self.eye_split();
+        let [offset_pitch, offset_yaw] = offset_deg;
+        let (yaw, pitch) = (
+            self.controls.view_yaw_deg() + eye_yaw + offset_yaw,
+            self.controls.view_pitch_deg() + offset_pitch + eye_pitch,
+        );
+        let vehicle_entity = self.session().current_world().entity(vehicle);
+        // A point of the vehicle's own frame in the world: turned as the last tick left it,
+        // and moved on to where the frame shows the vehicle.
+        let in_vehicle = |local: [f64; 3]| {
+            let Some(entity) = vehicle_entity else {
+                return DVec3::from_array(pose.position);
+            };
+            let turn: gamecraft_math::DQuat = entity.orientation().quaternion();
+            let shown = self
+                .poses
+                .at(vehicle, self.step.alpha())
+                .map_or(entity.position, |pose| pose.position);
+            DVec3::from_array(shown) + turn * DVec3::from_array(local)
+        };
+        let camera = if self.view == ViewMode::ThirdPerson {
+            let Some(vehicle_entity) = vehicle_entity else {
+                return rig::first_person_at(DVec3::from_array(pose.position), yaw, pitch);
+            };
+            let extent = vehicle_entity
+                .shape()
+                .map_or([0.0; 3], |shape| shape.extent());
+            let centre = in_vehicle([0.0, extent[1] / 2.0, 0.0]);
+            let ground = |x: f64, z: f64| heights.and_then(|h| h.height_at(x, z));
+            rig::third_person_boom_at(centre, yaw, pitch, rig::vehicle_boom(extent), &ground)
+        } else if let Some(eye) = seat.eye {
+            rig::first_person_at(in_vehicle(eye), yaw, pitch)
+        } else {
+            rig::first_person_at(
+                rig::eye(&pose, character, self.controls.yaw_deg()),
+                yaw,
+                pitch,
+            )
+        };
         Camera {
             fov_y_deg: self.fov_y_deg(),
             ..camera
@@ -3681,10 +3756,19 @@ impl Game {
     /// facing is the seat's (the pose the simulation keeps the character at), so the mouse
     /// turns the head apart from it.
     fn driving_sync(&mut self) {
-        let driving = self.player().is_some_and(|id| self.drives(id));
+        let seated = self.player().is_some_and(|id| self.sits(id));
+        let driving = seated && self.player().is_some_and(|id| self.drives(id));
+        // The driving mode's layer goes in while the player sits in any seat, a passenger's
+        // too: R and T change seats from there, and the pedals mean nothing while the
+        // character does not drive.
+        if seated != self.seated {
+            self.seated = seated;
+            install_driving(self.host.controls_mut(), seated);
+            self.controls.set_seated(seated);
+            self.refresh_controls();
+        }
         if driving != self.driving {
             self.driving = driving;
-            install_driving(self.host.controls_mut(), driving);
             let facing = self
                 .player()
                 .and_then(|id| self.poses.at(id, self.step.alpha()))
@@ -3699,6 +3783,14 @@ impl Game {
         {
             self.controls.face(pose.yaw_deg);
         }
+    }
+
+    /// Whether `id` sits in a seat of the running world, a driver's or not.
+    fn sits(&self, id: EntityId) -> bool {
+        self.host
+            .session()
+            .live()
+            .is_some_and(|sim| sim.seated(id).is_some())
     }
 
     /// Whether `id` sits in a driver's seat of the running world.

@@ -664,6 +664,19 @@ pub struct Seat {
     /// over `position`, as before. Not simulation state: nothing of it is hashed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eye: Option<[f64; 3]>,
+    /// Whether the seat is entered from outside, through its door at `exit`: the nearest free
+    /// seat with one is taken by `vehicle.enter` without a `seat`, and by a character's
+    /// `interact` beside the vehicle. A seat without a door (a gunner's on the roof) is
+    /// reached from inside, by `seat_next` and `seat_previous`. Left out: true. Written only
+    /// when false.
+    #[serde(default = "is_true")]
+    #[serde(skip_serializing_if = "is_true")]
+    pub door: bool,
+}
+
+/// Whether a flag is on: the default of a seat's `door`.
+fn is_true(flag: &bool) -> bool {
+    *flag
 }
 
 /// The fields of a seat as a file names them, before they are checked: the camera is read as
@@ -679,6 +692,13 @@ struct SeatFields {
     yaw_deg: Option<f64>,
     camera: Option<serde_json::Value>,
     eye: Option<[f64; 3]>,
+    #[serde(default = "seat_door_default")]
+    door: bool,
+}
+
+/// A seat's `door` when a file leaves it out.
+fn seat_door_default() -> bool {
+    true
 }
 
 impl<'de> Deserialize<'de> for Seat {
@@ -697,6 +717,7 @@ impl<'de> Deserialize<'de> for Seat {
             yaw_deg: fields.yaw_deg.unwrap_or(0.0),
             camera,
             eye: fields.eye,
+            door: fields.door,
         })
     }
 }
@@ -712,6 +733,7 @@ impl Seat {
             yaw_deg: 0.0,
             camera: None,
             eye: None,
+            door: true,
         }
     }
 
@@ -719,6 +741,11 @@ impl Seat {
     pub fn with_role(mut self, role: &str) -> Seat {
         self.role = role.to_owned();
         self
+    }
+
+    /// Whether the seat is entered from outside, through its door.
+    pub fn has_door(&self) -> bool {
+        self.door
     }
 
     /// Whether the seat is a driver's: a character in it drives the vehicle with its input.

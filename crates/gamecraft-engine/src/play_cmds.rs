@@ -1443,6 +1443,8 @@ fn input_json(id: u64, i: &Input) -> Value {
             ("weapon_previous", i.weapon_previous),
             ("reload", i.reload),
             ("raise_held", i.raise_held),
+            ("seat_next", i.seat_next),
+            ("seat_previous", i.seat_previous),
         ] {
             if on {
                 fields.insert(name.into(), json!(true));

@@ -656,6 +656,7 @@ fn every_listed_example_runs() {
                 yaw_deg: 0.0,
                 camera: None,
                 eye: None,
+                door: true,
             };
             crate_.set_component(gamecraft_world::Component::Vehicle(
                 gamecraft_world::Vehicle {

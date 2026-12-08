@@ -1701,7 +1701,7 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "seats",
-        "[{id, role, position, exit, yaw_deg, camera?, eye?}]",
+        "[{id, role, position, exit, yaw_deg, camera?, eye?, door?}]",
         None,
         "0 to 16. Where characters sit: `id` names the seat to vehicle.enter; `role` is \
          driver, gunner, passenger or a pack's own (passenger), and only a driver's seat \
@@ -1711,8 +1711,10 @@ const VEHICLE_FIELDS: &[Field] = &[
          from the entity's facing; `camera` is what the player seated there sees, in the world \
          camera's format (design/camera.md), its points in the entity's frame; `eye` is [x, y, \
          z] in the entity's frame, where the seated player's eyes are (its first-person camera \
-         stands there; left out, a standing eye over `position`). Left out: \
-         nobody can enter. Not written while empty.",
+         stands there; left out, a standing eye over `position`); `door` (true) says the seat \
+         is entered from outside, through its door at `exit`: the nearest free one with a door \
+         is taken, and one without (a gunner's on the roof) from inside, by sim.input's \
+         `seat_next`. Left out: nobody can enter. Not written while empty.",
     ),
     field(
         "enter_reach_m",
@@ -2337,7 +2339,9 @@ const KINDS: &[Kind] = &[
         ], "seats": [
             {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5],
              "eye": [-0.4, 0.75, -0.6]},
-            {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
+            {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0},
+            {"id": "gunner", "role": "gunner", "position": [0.0, 1.9, 0.3], "exit": [0.0, 1.9, 0.3],
+             "door": false, "camera": {"mode": "first_person"}}
         ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck", "drivetrain": {
             "engine": {"torque_curve": [
                 {"rpm": 700, "torque_nm": 260.0}, {"rpm": 1400, "torque_nm": 480.0},

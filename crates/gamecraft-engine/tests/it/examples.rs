@@ -232,6 +232,7 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         yaw_deg: 0.0,
         camera: None,
         eye: None,
+        door: true,
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
         gamecraft_world::Vehicle {

@@ -39,7 +39,9 @@ const VEHICLE_FIELDS: [&str; 15] = [
     "brakes",
     "steering",
 ];
-const SEAT_FIELDS: [&str; 7] = ["id", "role", "position", "exit", "yaw_deg", "camera", "eye"];
+const SEAT_FIELDS: [&str; 8] = [
+    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door",
+];
 
 /// The command's id.
 pub(crate) const MODEL_CHECK: &str = "model.check";

@@ -26,7 +26,7 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a seat in the parameters' documentation.
-pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye}";
+pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door}";
 
 /// The doc of the `seats` parameter of vehicle.add and vehicle.set.
 pub(crate) fn seats_param_doc() -> String {
@@ -39,7 +39,10 @@ pub(crate) fn seats_param_doc() -> String {
          0) turns the occupant from the entity's facing; `camera` is what the player seated \
          there sees, a world camera block in the entity's own frame (design/camera.md); `eye` is \
          where that player's eyes are, [x, y, z] in the entity's own frame (left out, a standing \
-         eye over `position`): its first-person camera stands there. `seats` \
+         eye over `position`): its first-person camera stands there; `door` (true) says whether \
+         the seat is entered from outside, through its door at `exit`: without a seat id the \
+         nearest free one with a door is taken, and one without (a gunner's on the roof) is \
+         reached from inside by `seat_next`. `seats` \
          replaces the whole list; without seats nobody can enter."
     )
 }
@@ -140,8 +143,9 @@ fn enter_spec() -> CommandSpec {
          seat and faces the vehicle's way, cannot walk or collide (it has no capsule of its \
          own), and from a driver's seat its input drives the vehicle (sim.input with \
          `throttle`, `steer` and `brake`, or ai.drive). `seat` names the seat by its id; left \
-         out, the nearest free seat within the vehicle's `enter_reach_m` of the character \
-         (3 m unless set) is taken. Refused, naming what is wrong and the nearest valid \
+         out, the nearest free seat with a door within the vehicle's `enter_reach_m` of the \
+         character (3 m unless set) is taken; a seat without a door (a gunner's on the roof) is \
+         reached from inside by sim.input's `seat_next`. Refused, naming what is wrong and the nearest valid \
          value, for a seat that is taken, out of reach or unknown, a vehicle without seats \
          or without a body in the physics, a character that is down or seated already. While \
          playing only; the event `entered` fires for triggers. Nothing of it is in the \

@@ -7696,6 +7696,11 @@ use gamecraft_math::wrap_deg;
 /// A flat world with a vehicle of one driver's seat at (0, 20), facing north, its `camera` the
 /// seat's block when `camera` is given, and a character beside the seat.
 fn car_world(camera: Option<Value>) -> World {
+    car_world_seats(camera, Vec::new())
+}
+
+/// [`car_world`] with more seats after the driver's.
+fn car_world_seats(camera: Option<Value>, more: Vec<Value>) -> World {
     let mut session = gamecraft_engine::Session::new(World::new("driving", 9));
     let mut run = |command: &str, params: Value| {
         session
@@ -7713,12 +7718,14 @@ fn car_world(camera: Option<Value>) -> World {
     if let Some(camera) = camera {
         seat["camera"] = camera;
     }
+    let mut seats = vec![seat];
+    seats.extend(more);
     run(
         "entity.add",
         json!({"name": "Car", "at": [0, 20], "offset_m": 0.65, "components": [
             {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
             {"type": "body"},
-            {"type": "vehicle", "engine_force_n": 4000, "drag": 40, "seats": [seat],
+            {"type": "vehicle", "engine_force_n": 4000, "drag": 40, "seats": seats,
              "wheels": [
                 {"position": [-0.8, 0.0, -1.3], "steer": true},
                 {"position": [0.8, 0.0, -1.3], "steer": true},
@@ -7815,7 +7822,8 @@ fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat
         (0.0, 0.0, 0.0),
         "zeros go with every record"
     );
-    // The walking keys drive: W the engine, A steers left (+1), Space the brakes.
+    // The walking keys drive: W the engine, A steers left (+1), Space the handbrake (not the
+    // brake).
     game.input(Input::KeyW, true);
     game.frame(DT);
     assert_eq!(shares(&mut game), (1.0, 0.0, 0.0));
@@ -7824,12 +7832,24 @@ fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat
     assert_eq!(shares(&mut game), (1.0, 1.0, 0.0));
     game.input(Input::Space, true);
     game.frame(DT);
-    assert_eq!(shares(&mut game), (1.0, 1.0, 1.0));
+    assert_eq!(shares(&mut game), (1.0, 1.0, 0.0), "Space is not the brake");
+    assert_eq!(
+        seated(&mut game)["handbrake"],
+        1.0,
+        "Space is the handbrake"
+    );
     game.input(Input::KeyA, false);
     game.input(Input::Space, false);
     game.frame(DT);
     assert_eq!(shares(&mut game), (1.0, 0.0, 0.0), "let go: back to rest");
+    // S is the back pedal: the brake and, together with it, a reverse throttle. The
+    // simulation keeps the brake above 0.5 m/s and lets the throttle have its way once the
+    // vehicle is all but stopped.
     game.input(Input::KeyW, false);
+    game.input(Input::KeyS, true);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (-1.0, 0.0, 1.0), "the back pedal");
+    game.input(Input::KeyS, false);
     game.frame(DT);
     assert_eq!(shares(&mut game), (0.0, 0.0, 0.0));
     // The car moves under W.
@@ -7868,13 +7888,15 @@ fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat
         "a frame keeps the body at the seat's facing: the body turned {} for the car's {turned}",
         wrap_deg(game.controls().yaw_deg() - body)
     );
-    // Interact gets out: the mode goes off, the three are let go, and on foot W walks.
-    game.input(Input::KeyE, true);
+    // F gets out (it is `interact`, as E is): the mode goes off, the three are let go, and on
+    // foot W walks.
+    game.input(Input::KeyF, true);
     game.frame(DT);
-    game.input(Input::KeyE, false);
+    game.input(Input::KeyF, false);
     game.frame(DT);
     assert!(seated(&mut game).is_null());
     assert!(!game.controls().driving());
+    assert!(!game.controls().seated());
     assert!(game.host().controls().mode(DRIVING_MODE).is_none());
     game.input(Input::KeyW, true);
     game.frame(DT);
@@ -7882,6 +7904,109 @@ fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat
     assert_eq!(stored["forward"], 1.0);
     assert!(stored.get("throttle").is_none());
     game.input(Input::KeyW, false);
+}
+
+#[test]
+fn f_takes_the_nearest_free_seat_with_a_door_r_and_t_change_seats_and_f_gets_out_by_the_door() {
+    // The driver's and the passenger's seats have doors; the gunner's on the roof has none and
+    // is reached from inside.
+    let mut world = car_world_seats(
+        None,
+        vec![
+            json!({"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5]}),
+            json!({"id": "gunner", "role": "gunner", "position": [0.0, 1.3, 0.6],
+                   "exit": [0.0, 1.3, 0.6], "door": false}),
+        ],
+    );
+    // The character stands beside the driver's door, clear of the body, and faces the
+    // vehicle, as one does walking up to it.
+    {
+        // The character is the world's second entity, after the vehicle.
+        let entity = world.entity_mut(EntityId(2)).unwrap();
+        assert!(entity.character().is_some(), "the character");
+        entity.position[0] = -1.5;
+        entity.position[2] = 19.8;
+        entity.rotation_y_deg = 270.0;
+    }
+    let mut game = Game::open(world, &play()).unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    let player = game.player().unwrap();
+    let stands = |game: &mut Game| {
+        game.session()
+            .current_world()
+            .entity(player)
+            .unwrap()
+            .position
+    };
+    game.input(Input::KeyF, true);
+    game.frame(DT);
+    game.input(Input::KeyF, false);
+    game.frame(DT);
+    assert_eq!(
+        seated(&mut game)["seat"],
+        "driver",
+        "the nearest seat with a door"
+    );
+    assert!(game.controls().driving() && game.controls().seated());
+    // R: the next free seat, the passenger's: not driving, but seated, and the seat buttons
+    // go with the record.
+    game.input(Input::KeyR, true);
+    game.frame(DT);
+    assert_eq!(seated(&mut game)["seat"], "passenger");
+    assert!(!game.controls().driving() && game.controls().seated());
+    assert!(
+        game.host().controls().mode(DRIVING_MODE).is_some(),
+        "the driving mode's layer stays in while the character sits in any seat"
+    );
+    assert_eq!(stored_input(&mut game)["seat_next"], true);
+    // R again: the gunner's, reached from inside.
+    game.input(Input::KeyR, false);
+    game.frame(DT);
+    game.input(Input::KeyR, true);
+    game.frame(DT);
+    assert_eq!(seated(&mut game)["seat"], "gunner");
+    assert_eq!(seated(&mut game)["role"], "gunner");
+    // T twice: back over the passenger's to the driver's.
+    game.input(Input::KeyR, false);
+    game.input(Input::KeyT, true);
+    game.frame(DT);
+    assert_eq!(seated(&mut game)["seat"], "passenger");
+    game.input(Input::KeyT, false);
+    game.frame(DT);
+    game.input(Input::KeyT, true);
+    game.frame(DT);
+    assert_eq!(seated(&mut game)["seat"], "driver");
+    game.input(Input::KeyT, false);
+    // F: out by the driver's door, on its side.
+    game.frame(DT);
+    game.input(Input::KeyF, true);
+    game.frame(DT);
+    game.input(Input::KeyF, false);
+    game.frame(DT);
+    assert!(seated(&mut game).is_null());
+    let after = stands(&mut game);
+    assert!(
+        after[0] < -1.0 && after[0] > -2.0 && (after[2] - 19.5).abs() < 0.6,
+        "out on the side of the seat's door, by the vehicle's front left: {after:?}"
+    );
+    // A seat without a door is not entered from outside, even named: another character by
+    // the vehicle is told so, with the seats that have one.
+    game.session_mut()
+        .run(
+            "entity.add",
+            &json!({"name": "Other", "at": [1.6, 20.6], "components": [{"type": "character"}]}),
+        )
+        .unwrap();
+    let refused = game
+        .session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Other", "vehicle": "Car", "seat": "gunner"}),
+        )
+        .unwrap_err();
+    assert!(refused.to_string().contains("has no door"), "{refused}");
 }
 
 #[test]
@@ -7907,7 +8032,37 @@ fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
     );
     gamecraft_engine::controls::install_driving(&mut map, true);
     let layer = map.mode(DRIVING_MODE).expect("the mode's layer");
-    assert_eq!(layer.get("throttle").unwrap().len(), 3);
+    // The back pedal with the layer alone: S is the brake and, with it, a reverse throttle; W
+    // and S together give no throttle and the brake.
+    {
+        let mut c = Controls::with_map(0.0, Arc::new(map.clone()));
+        c.set_driving(true, 0.0);
+        c.input(Input::KeyS, true);
+        assert_eq!(
+            (c.record().throttle, c.record().brake),
+            (-1.0, 1.0),
+            "S alone"
+        );
+        c.input(Input::KeyW, true);
+        assert_eq!(
+            (c.record().throttle, c.record().brake),
+            (0.0, 1.0),
+            "W and S together: no throttle, the brake"
+        );
+    }
+    assert_eq!(layer.get("throttle").unwrap().len(), 4);
+    assert_eq!(
+        layer.get("brake").unwrap().len(),
+        3,
+        "S, the stick back, the south button"
+    );
+    assert_eq!(
+        layer.get("handbrake").unwrap().len(),
+        2,
+        "Space and the right stick pressed"
+    );
+    assert_eq!(layer.get("seat_next").unwrap().len(), 1);
+    assert_eq!(layer.get("seat_previous").unwrap().len(), 1);
     // A user's binding sits over the mode's, as over the defaults.
     let mut user = Layer::new();
     user.set(
@@ -7938,7 +8093,11 @@ fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
     c.input(Input::KeyD, true);
     assert_eq!(c.record().steer, -1.0, "D steers right (-1)");
     c.input(Input::Space, true);
-    assert_eq!(c.record().brake, 1.0);
+    assert_eq!(c.record().brake, 0.0, "Space is the handbrake");
+    assert_eq!(
+        c.record().params_for(EntityId(1), |_| true)["handbrake"],
+        1.0
+    );
     let params = c.record().params(EntityId(1));
     assert_eq!(
         (
@@ -7946,16 +8105,14 @@ fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
             params["steer"].as_f64(),
             params["brake"].as_f64()
         ),
-        (Some(1.0), Some(-1.0), Some(1.0))
+        (Some(1.0), Some(-1.0), Some(0.0))
     );
-    // The handbrake, the clutch, the gears and the differential lock of a car with a
-    // drivetrain ride with the three while the character drives, off or on: H held is the
-    // handbrake, the arrow key up a press of the gear button.
-    // (Arrow Up, held for the throttle, is the gear button's too: let go and let the tick
-    // pass, so that the gear button reads as it is and not as the tap it was.)
     c.input(Input::ArrowUp, false);
+    // The handbrake, the clutch, the gears and the differential lock of a car with a
+    // drivetrain ride with the three while the character drives, off or on: Space held is
+    // the handbrake, the arrow key up a press of the gear button.
+    // (Let the tick pass, so that the gear button reads as it is and not as the tap it was.)
     c.ticked();
-    c.input(Input::KeyH, true);
     let params = c.record().params_for(EntityId(1), |_| true);
     assert_eq!(
         (
@@ -7968,7 +8125,7 @@ fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
         (Some(1.0), Some(0.0), Some(false), Some(false), Some(false)),
         "{params}"
     );
-    c.input(Input::KeyH, false);
+    c.input(Input::Space, false);
     c.input(Input::PadDpadUp, true);
     assert_eq!(
         c.record().params_for(EntityId(1), |_| true)["gear_up"],
@@ -7978,8 +8135,28 @@ fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
     c.ticked();
     // Getting out: the head looks forward again, and nothing of the three is sent.
     c.set_driving(false, 0.0);
+    c.set_seated(false);
     let r = c.record();
     assert!(!r.driving && (r.throttle, r.steer, r.brake) == (0.0, 0.0, 0.0));
+    assert!(
+        !r.params_for(EntityId(1), |_| true)
+            .as_object()
+            .unwrap()
+            .contains_key("seat_next"),
+        "nor the seat buttons on foot"
+    );
+    // In a passenger's seat the seat buttons go with the record, the pedals do not.
+    c.set_seated(true);
+    let params = c.record().params_for(EntityId(1), |_| true);
+    assert_eq!(params["seat_next"], false);
+    assert!(params.get("handbrake").is_none());
+    c.input(Input::KeyR, true);
+    assert_eq!(
+        c.record().params_for(EntityId(1), |_| true)["seat_next"],
+        true
+    );
+    c.input(Input::KeyR, false);
+    c.set_seated(false);
     assert!(
         !r.params(EntityId(1))
             .as_object()
@@ -8111,6 +8288,96 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
     assert!(
         close(camera.position[0], -0.4, 1e-3) && close(camera.position[2], 19.5, 1e-3),
         "the usual camera at the seat: {:?}",
+        camera.position
+    );
+}
+
+#[test]
+fn a_seats_eye_is_the_first_person_camera_and_the_third_person_orbits_the_vehicle() {
+    // The driver's seat with a first-person block and an eye: the model's camera socket.
+    let mut world = car_world(None);
+    {
+        let seat = &mut world
+            .entity_mut(EntityId(1))
+            .unwrap()
+            .vehicle_mut()
+            .unwrap()
+            .seats[0];
+        seat.eye = Some([-0.45, 0.72, -0.95]);
+        seat.camera = Some(
+            serde_json::from_value(json!({"mode": "first_person", "fov_deg": 80}))
+                .expect("the camera block"),
+        );
+    }
+    let mut game = Game::open(
+        world,
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            menu: false,
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        game.frame(DT);
+    }
+    let car = game
+        .session()
+        .current_world()
+        .entity(EntityId(1))
+        .unwrap()
+        .position;
+    let camera = game.camera(16.0 / 9.0);
+    assert!(
+        close(camera.position[0], car[0] - 0.45, 1e-3)
+            && close(camera.position[1], car[1] + 0.72, 1e-3)
+            && close(camera.position[2], car[2] - 0.95, 1e-3),
+        "the eye at the seat's socket: {:?} over the vehicle at {car:?}",
+        camera.position
+    );
+    assert!(close(camera.fov_y_deg, 80.0, 1e-9));
+    // F1, the window's key: the third person is an orbit around the vehicle, its boom by the
+    // vehicle's size (4 m long: 6 m), from its middle, behind it.
+    game.input(Input::F1, true);
+    game.frame(DT);
+    game.input(Input::F1, false);
+    game.frame(DT);
+    let camera = game.camera(16.0 / 9.0);
+    let car = game
+        .session()
+        .current_world()
+        .entity(EntityId(1))
+        .unwrap()
+        .position;
+    assert!(
+        close(camera.target[0], car[0], 1e-3)
+            && close(camera.target[2], car[2], 1e-3)
+            && close(camera.target[1], car[1] + 0.3, 1e-3),
+        "it looks at the vehicle's middle: {:?} over {car:?}",
+        camera.target
+    );
+    let back = camera.position[2] - car[2];
+    assert!(
+        back > 5.5 && back < 6.0 && camera.position[1] > car[1] + 1.0,
+        "behind the vehicle by its boom: {:?}",
+        camera.position
+    );
+    // The mouse orbits it: a look sideways swings the camera round the vehicle.
+    game.look(-400.0, 0.0);
+    game.frame(DT);
+    let camera = game.camera(16.0 / 9.0);
+    assert!(
+        camera.position[0].abs() > 2.0 && camera.position[2] < car[2] + 4.5,
+        "the boom swung round: {:?}",
         camera.position
     );
 }

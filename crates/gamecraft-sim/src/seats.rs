@@ -238,7 +238,9 @@ impl Sim {
     }
 
     /// Puts the character `who` in a seat of `vehicle`: the seat of id `seat`, or the nearest
-    /// free one within the vehicle's `enter_reach_m` when it is left out. The seat's index.
+    /// free one with a door within the vehicle's `enter_reach_m` when it is left out (a seat
+    /// without a door, as a gunner's on the roof, is reached from inside by [`Sim::change_seat``]).
+    /// The seat's index.
     pub fn enter(
         &mut self,
         who: EntityId,
@@ -273,6 +275,22 @@ impl Sim {
                         quoted(component.seats.iter().map(|s| &s.id))
                     )));
                 };
+                if !place.door {
+                    let doors: Vec<&str> = component
+                        .seats
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, seat)| {
+                            seat.door && occupants.get(*index).copied().flatten().is_none()
+                        })
+                        .map(|(_, seat)| seat.id.as_str())
+                        .collect();
+                    return Err(SimError::BadInput(format!(
+                        "seat {id:?} of entity {vehicle} has no door: it is reached from inside, by \
+                         seat_next or seat_previous; the free seats with a door are {}",
+                        quoted(doors.iter().copied())
+                    )));
+                }
                 if let Some(other) = occupants.get(index).copied().flatten() {
                     return Err(SimError::BadInput(format!(
                         "seat {id:?} of entity {vehicle} is taken by entity {other}; the free seats are {}",
@@ -303,7 +321,9 @@ impl Sim {
                     .seats
                     .iter()
                     .enumerate()
-                    .filter(|(index, _)| occupants.get(*index).copied().flatten().is_none())
+                    .filter(|(index, seat)| {
+                        seat.door && occupants.get(*index).copied().flatten().is_none()
+                    })
                     .map(|(index, seat)| (index, distance(seat)))
                     .collect();
                 if free.is_empty() {
@@ -312,11 +332,30 @@ impl Sim {
                         .flatten()
                         .map(|id| format!("{id}"))
                         .collect();
-                    return Err(SimError::BadInput(format!(
-                        "entity {vehicle} has {} seats and all are taken (by entities {})",
-                        component.seats.len(),
-                        taken.join(", ")
-                    )));
+                    let doorless: Vec<&str> = component
+                        .seats
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, seat)| {
+                            !seat.door && occupants.get(*index).copied().flatten().is_none()
+                        })
+                        .map(|(_, seat)| seat.id.as_str())
+                        .collect();
+                    return Err(SimError::BadInput(if doorless.is_empty() {
+                        format!(
+                            "entity {vehicle} has {} seats and all are taken (by entities {})",
+                            component.seats.len(),
+                            taken.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "entity {vehicle} has {} seats and every seat with a door is taken (by \
+                             entities {}); its seats without one, {}, are reached from inside",
+                            component.seats.len(),
+                            taken.join(", "),
+                            quoted(doorless.iter().copied())
+                        )
+                    }));
                 }
                 free.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
                 let Some((index, d)) = free.first().copied() else {
