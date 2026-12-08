@@ -340,6 +340,8 @@ pub use vehicle::{
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
-pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
+pub use water::{
+    Water, WaterArea, depth_at, flow_at, inside_outline, surface_at, water_area, water_areas,
+};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
 pub use world_camera::{CameraLook, CameraMode, CameraProjection, CameraTarget, WorldCamera};
