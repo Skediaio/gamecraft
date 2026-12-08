@@ -16,7 +16,6 @@
     clippy::indexing_slicing
 )]
 
-use crate::common;
 use gamecraft_sim::{DT, Event, EventKind, Sim, VehicleInput};
 use gamecraft_world::{
     Body, Character, Component, EntityDraft, EntityId, Health, HitZones, Launcher, Shape,
@@ -527,7 +526,6 @@ fn a_dead_engine_gives_no_torque_and_the_vehicle_coasts_to_rest() {
     let (mut sim, car) = scene([0.0, START_Y, 20.0], |w, _| {
         add_gun(w, [0.0, 0.0, -40.0], heavy(1.0, 0.1));
     });
-    let gun = named(&sim, "gun");
     sim.set_vehicle_input(
         car,
         VehicleInput {
