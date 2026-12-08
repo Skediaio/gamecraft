@@ -6581,7 +6581,8 @@ impl WorldRenderer {
     /// fitted to the simulation's duration ([`playback::fit`]): a shot's cycle ends at
     /// `rate_s`, a reload at `reload_s`; without it plays as authored. The frames from `at_s`
     /// on show it until the clip ends, and a picture at `at_s` shows the same as a live frame
-    /// then.
+    /// then. The window hands each shot over once, as its step reports it; a host that keeps
+    /// the last second's shots hands them over together ([`Self::set_shots`]).
     pub fn shot(
         &mut self,
         entity: EntityId,
@@ -6590,6 +6591,40 @@ impl WorldRenderer {
         muzzle: [f64; 3],
         cycle: Option<Cycle>,
     ) {
+        self.start_shot(entity, shot, at_s, muzzle, shot.fit(cycle));
+    }
+
+    /// The shots a picture at its clock shows, as a host that keeps them hands them over:
+    /// what `sim.step` told of the last second ([`gamecraft_engine::shots`], the window's
+    /// own notes of the steps). Each starts what [`Self::shot`] starts (the clip, the kick and
+    /// the flash, from the shot's own time), and what the shots before started is forgotten
+    /// first, so a picture is a function of what it is handed: the same shots handed twice
+    /// are drawn once, a picture after the last shot's second shows none, and two pictures of
+    /// one clock are the same picture. A clip played by name ([`Self::play`]) stays.
+    pub fn set_shots(&mut self, shots: &[gamecraft_engine::RecentShot]) {
+        self.playback.forget_shots();
+        for told in shots {
+            let shot = Shot::from(told.kind);
+            self.start_shot(
+                told.entity,
+                shot,
+                told.at_s,
+                told.point,
+                shot.fit(told.cycle.map(Cycle::from)),
+            );
+        }
+    }
+
+    /// What [`Self::shot`] and [`Self::set_shots`] start for one shot, its clip fitted to
+    /// `fit_s` ([`Shot::fit`]) or as authored.
+    fn start_shot(
+        &mut self,
+        entity: EntityId,
+        shot: Shot,
+        at_s: f64,
+        muzzle: [f64; 3],
+        fit_s: Option<f64>,
+    ) {
         if !at_s.is_finite() || !muzzle.iter().all(|v| v.is_finite()) {
             return;
         }
@@ -6597,7 +6632,7 @@ impl WorldRenderer {
             entity,
             clip: Clip::of(shot),
             start_s: at_s,
-            fit_s: shot.fit(cycle),
+            fit_s,
             looped: false,
         });
         if shot == Shot::Fire {

@@ -46,8 +46,8 @@ use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{
-    CameraLook, CameraMode, CameraTarget, Character, Entity, EntityId, FireMode, HeightField,
-    World, WorldCamera,
+    CameraLook, CameraMode, CameraTarget, Character, Entity, EntityId, HeightField, World,
+    WorldCamera,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -443,7 +443,8 @@ pub(crate) fn ground_under(
 pub const TRACER_STREAK_S: f64 = gamecraft_sim::TRACER_STREAK_S;
 
 /// What a launcher did in a tick of the window's steps, for the renderer
-/// ([`gamecraft_render::WorldRenderer::shot`]).
+/// ([`gamecraft_render::WorldRenderer::shot`]) and the sound: the engine's own note of the
+/// step ([`gamecraft_engine::RecentShot`]), which `view.render` takes a picture with too.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeaponShot {
     pub entity: EntityId,
@@ -2602,6 +2603,8 @@ impl Game {
         self.keep_settings();
         self.keep_records();
         if !self.session().is_playing() || self.paused || self.menu_waits() {
+            // A step another host ran meanwhile (the control socket's) is told here too.
+            self.note_shots();
             self.step.reset();
             self.refresh_player();
             let ids = self.character_ids();
@@ -2650,6 +2653,7 @@ impl Game {
             }
             self.send_input();
         }
+        self.note_shots();
         if ran == 0 {
             let ids = self.character_ids();
             let world = self.host.session().current_world();
@@ -2671,14 +2675,14 @@ impl Game {
     }
 
     /// Keeps what the answer of a `sim.step` says of its tick for the picture and the sound:
-    /// the inventory screen's events, the puffs, the launchers' doings, what was heard, and
-    /// whether a rule changed who the player is. The window's own steps come through here, and
-    /// so does the tick of a menu button's move, which the host sends while the menu handles
-    /// the click ([`Game::menu_act`](crate::game::menu)).
+    /// the inventory screen's events, the puffs and what was heard, and whether a rule changed
+    /// who the player is. The launchers' doings come from the engine with every frame
+    /// ([`Game::note_shots`]). The window's own steps come through here, and so does the tick
+    /// of a menu button's move, which the host sends while the menu handles the click
+    /// ([`Game::menu_act`](crate::game::menu)).
     fn note_step(&mut self, answer: &Value) {
         self.inventory_note(answer);
         self.note_hits(answer);
-        self.note_shots(answer);
         self.note_heard(answer);
         // A trigger's action is a command: it may have changed who the player is.
         if answer
@@ -3590,73 +3594,35 @@ impl Game {
         std::mem::take(&mut self.shots)
     }
 
-    /// Keeps what the launchers did in a `sim.step` answer (its `shots`) for the renderer.
-    fn note_shots(&mut self, answer: &Value) {
-        let vec3 = |v: Option<&Value>| -> Option<[f64; 3]> {
-            let list = v?.as_array()?;
-            let mut it = list.iter().map(Value::as_f64);
-            let out = [it.next()??, it.next()??, it.next()??];
-            it.next().is_none().then_some(out)
-        };
-        for s in answer
-            .get("shots")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let (Some(entity), Some(at_s), Some(point)) = (
-                s.get("entity").and_then(Value::as_u64).map(EntityId),
-                s.get("at_s").and_then(Value::as_f64),
-                vec3(s.get("point")),
-            ) else {
-                continue;
-            };
-            // The launcher's numbers, for the fit of its clips to the simulation's durations.
-            let cycle = self.cycle_of(entity);
-            let round = s.get("round").and_then(Value::as_str).map(str::to_owned);
-            // The fire mode the selector lever moved to, while `shot` says `selector`.
-            let mode = s
-                .get("mode")
-                .and_then(Value::as_str)
-                .and_then(|name| FireMode::ALL.iter().find(|m| m.name() == name).copied());
-            for kind in s
-                .get("shot")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let kind = match kind.as_str() {
-                    Some("fire") => Shot::Fire,
-                    // A reload is played from the simulation's state of it, frame by frame
-                    // (`Game::reloads`), not started by the shot that began it.
-                    Some("reload") => continue,
-                    Some("dry") => Shot::Dry,
-                    Some("selector") => match mode {
-                        Some(mode) => Shot::Selector(mode),
-                        None => continue,
-                    },
-                    _ => continue,
-                };
-                let shot = WeaponShot {
-                    entity,
-                    kind,
-                    at_s,
-                    point,
-                    cycle,
-                    round: round.clone(),
-                };
-                if kind == Shot::Fire {
-                    self.own_shots.push(shot.clone());
-                }
-                self.shots.push(shot);
-            }
-        }
-        // At most a second of shots wait for the sound.
+    /// Keeps what the launchers did in the steps since the last call, for the renderer and
+    /// for the sound: the engine's own notes of the steps ([`gamecraft_engine::shots`]), the
+    /// same shots `view.render` takes a picture with, so the window and a picture show the
+    /// same flash, the same kick and the same clip's pose at a clock. A reload is not among
+    /// them: it is played from the simulation's state of it, frame by frame ([`Game::reloads`]),
+    /// not started by the shot that began it. Each shot is told once, in order; the player's
+    /// own fire is kept for the window a picture keeps ([`gamecraft_engine::SHOTS_KEPT_S`])
+    /// for the sound.
+    fn note_shots(&mut self) {
         let now = self
             .session()
             .live()
             .map_or(0.0, gamecraft_sim::Sim::time_s);
-        self.own_shots.retain(|s| now - s.at_s < 1.0);
+        for shot in self.session_mut().take_shots() {
+            let shot = WeaponShot {
+                entity: shot.entity,
+                kind: shot.kind.into(),
+                at_s: shot.at_s,
+                point: shot.point,
+                cycle: shot.cycle.map(Cycle::from),
+                round: shot.round,
+            };
+            if shot.kind == Shot::Fire {
+                self.own_shots.push(shot.clone());
+            }
+            self.shots.push(shot);
+        }
+        self.own_shots
+            .retain(|s| now - s.at_s < gamecraft_engine::SHOTS_KEPT_S);
     }
 
     /// The view every start begins in, the one asked for else the document's, and the camera
@@ -3689,15 +3655,6 @@ impl Game {
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();
         self.camera_on_player();
-    }
-
-    /// The launcher on `entity` of the world being played, as the fit rule takes it: its own,
-    /// else that of the item it holds ([`gamecraft_render::held_item::launcher_of`]); `None`
-    /// without one.
-    fn cycle_of(&self, entity: EntityId) -> Option<Cycle> {
-        let world = self.session().current_world();
-        let entity = world.entity(entity)?;
-        gamecraft_render::held_item::launcher_of(world, entity).map(Cycle::of)
     }
 
     /// Starts the simulation and puts the controls, the step and the poses at its start.

@@ -638,6 +638,166 @@ fn a_picture_of_a_world_after_a_shot_shows_the_holes_and_the_dust_and_the_dust_g
     assert!(s.finish());
 }
 
+/// How many pixels differ between `a` and `b`, any channel by more than two levels: what a
+/// kick moves.
+fn differing_whole(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)) -> usize {
+    a.2.chunks_exact(4)
+        .zip(b.2.chunks_exact(4))
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
+        .count()
+}
+
+/// The darkest channel of a pixel that is a flash's: a flash tone-maps to near white.
+const FLASH_MIN: u8 = 150;
+/// How much a pixel of a flash differs from what the same picture shows without it.
+const FLASH_CHANGE: u8 = 40;
+
+/// The pixels of `p` within `radius` of (`cx`, `cy`) that are a flash's: near white, and not
+/// what `rest` shows there. Nothing else in the test's world is both.
+fn flash_pixels_near(
+    p: &(u32, u32, Vec<u8>),
+    rest: &(u32, u32, Vec<u8>),
+    (cx, cy): (usize, usize),
+    radius: usize,
+) -> usize {
+    let w = p.0 as usize;
+    let mut n = 0;
+    for y in (cy.saturating_sub(radius))..=(cy + radius).min(p.1 as usize - 1) {
+        for x in (cx.saturating_sub(radius))..=(cx + radius).min(w - 1) {
+            let i = (y * w + x) * 4;
+            let (px, rx) = (&p.2[i..i + 3], &rest.2[i..i + 3]);
+            if px.iter().all(|v| *v >= FLASH_MIN)
+                && px
+                    .iter()
+                    .zip(rx)
+                    .any(|(a, b)| a.abs_diff(*b) > FLASH_CHANGE)
+            {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// A still one frame after a shot shows the muzzle flash at the muzzle, as the window does
+/// (M3 item 13, 2026-12-08): the shots `sim.step` reports reach `view.render`, which hands
+/// them to its renderer with the launcher's numbers, and the answer counts what it drew.
+/// Until then only the window handed shots over, and a still right after a shot showed no
+/// flash and no kick. The flash is over after two frames and the kick after half a second,
+/// and a picture then shows neither. (A GPU test: it runs in the full gate; without an
+/// adapter it passes and says so.)
+#[test]
+fn a_still_one_frame_after_a_shot_shows_the_flash_and_none_half_a_second_on() {
+    let dir = Temp::new("shots");
+    let mut s = Server::start("serve", &[], &dir.0);
+    s.ok("file.new", json!({"name": "F"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    // A gun post: a dark box with a launcher whose muzzle is at the top of the picture's
+    // centre, seen from 3 m to the side. The flash is the engine's quad of 0.35 m there.
+    s.ok(
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [0.2, 1.2, 0.8], "color": [0.2, 0.2, 0.2]},
+            {"type": "launcher", "muzzle_velocity_mps": 922, "mass_kg": 0.00402,
+             "ballistic_coefficient": 135, "dispersion_mrad": 0, "rate_s": 0.1,
+             "magazine": 30, "reload_s": 2.4, "muzzle_height_m": 1.2}]}),
+    );
+    let picture = |file: &str| {
+        json!({"width": 640, "height": 360, "path": file, "camera": {
+            "position": [3.0, 1.2, 0.0], "target": [0.0, 1.2, 0.0], "fov_y_deg": 60}})
+    };
+    let nothing = json!({"flashes": 0, "kicks": 0, "clips": 0});
+    let (just_flash, one_flash, one_kick) = (
+        json!({"flashes": 1, "kicks": 0, "clips": 0}),
+        json!({"flashes": 1, "kicks": 1, "clips": 0}),
+        json!({"flashes": 0, "kicks": 1, "clips": 0}),
+    );
+    s.ok("sim.start", json!({}));
+    let rest = s.reply("view.render", picture("rest.png"));
+    if rest["ok"] != true && !has_gpu(rest["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(rest["ok"], true, "{rest}");
+    assert_eq!(rest["result"]["stats"]["shots"], nothing, "{rest}");
+    // `sim.fire` fires now, at the tick the world stands on, and the next `sim.step` reports
+    // it: a picture before that step shows it all the same, at the shot's own time (the kick
+    // starts there: nothing of it yet).
+    s.ok("sim.fire", json!({"entity": "Gun"}));
+    let at_the_shot = s.ok("view.render", picture("shot.png"));
+    assert_eq!(at_the_shot["stats"]["shots"], just_flash, "{at_the_shot}");
+    // One frame after: the step told the same shot (kept once), the flash shows in its second
+    // frame and the kick holds the gun. A box has no clips: none play.
+    let step = s.ok("sim.step", json!({"ticks": 1, "hash": false}));
+    assert_eq!(step["shots"].as_array().map(Vec::len), Some(1), "{step}");
+    let flash = s.ok("view.render", picture("flash.png"));
+    assert_eq!(flash["stats"]["shots"], one_flash, "{flash}");
+    // Two frames more: the flash is over, the kick holds the gun for half a second.
+    s.ok("sim.step", json!({"ticks": 2, "hash": false}));
+    let kicked = s.ok("view.render", picture("kicked.png"));
+    assert_eq!(kicked["stats"]["shots"], one_kick, "{kicked}");
+    // Half a second after the shot: neither, and the answer says so; the same picture again
+    // is handed the same shots (none) and draws the same.
+    s.ok("sim.step", json!({"ticks": 30, "hash": false}));
+    let after = s.ok("view.render", picture("after.png"));
+    assert_eq!(after["stats"]["shots"], nothing, "{after}");
+    let again = s.ok("view.render", picture("again.png"));
+    assert_eq!(again["stats"]["shots"], nothing, "{again}");
+    assert!(s.finish());
+    // For a person to look at.
+    if let Some(out) = std::env::var_os("GAMECRAFT_OUT_DIR") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        for (name, kept) in [
+            ("rest.png", "render-shot-rest.png"),
+            ("shot.png", "render-shot-at-the-shot.png"),
+            ("flash.png", "render-shot-one-frame-after.png"),
+            ("kicked.png", "render-shot-three-frames-after.png"),
+            ("after.png", "render-shot-half-a-second-after.png"),
+        ] {
+            std::fs::copy(dir.path(name), out.join(kept)).unwrap();
+        }
+    }
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (rest, at_the_shot, flash, kicked, after, again) = (
+        pic("rest.png"),
+        pic("shot.png"),
+        pic("flash.png"),
+        pic("kicked.png"),
+        pic("after.png"),
+        pic("again.png"),
+    );
+    assert_eq!((rest.0, rest.1), (640, 360));
+    // The muzzle is the centre of the picture.
+    let centre = (320, 180);
+    let near = |p: &(u32, u32, Vec<u8>)| flash_pixels_near(p, &rest, centre, 60);
+    let (a, b, c, d) = (
+        near(&at_the_shot),
+        near(&flash),
+        near(&kicked),
+        near(&after),
+    );
+    println!(
+        "flash pixels near the muzzle: at the shot {a}, one frame after {b}, three frames after {c}, half a second after {d}"
+    );
+    assert!(a > 200, "the flash shows at the shot's own time: {a}");
+    assert!(b > 200, "the flash shows one frame after the shot: {b}");
+    assert_eq!(c, 0, "the flash is over after two frames: {c}");
+    assert_eq!(d, 0, "no flash half a second after the shot: {d}");
+    // The kick moves the gun while it lasts, and nothing of it is left half a second on:
+    // the gun and its shadow are the picture before the shot's. The same picture again is
+    // the same picture.
+    let moved = differing_whole(&kicked, &rest);
+    println!("pixels the kick moves, three frames after the shot: {moved}");
+    assert!(moved > 10, "the kick holds the gun: {moved}");
+    let left = differing(&after, &rest, (250, 150, 390, 330));
+    println!("pixels that differ around the gun half a second after the shot: {left}");
+    assert!(left <= 5, "at rest half a second on: {left}");
+    assert_eq!(differing_whole(&again, &after), 0, "the same picture again");
+}
+
 /// How many pixels of `a` and `b` differ inside the box `x0..x1` by `y0..y1`.
 fn differing(
     a: &(u32, u32, Vec<u8>),

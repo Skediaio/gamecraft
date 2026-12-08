@@ -465,6 +465,15 @@ pub struct RenderRequest {
     /// at (`ImpactMark::age_s`). A renderer applies them as
     /// `gamecraft_render::Effects::marks`. Empty when nothing plays or nothing was hit.
     pub marks: Vec<gamecraft_engine::ImpactMark>,
+    /// What the launchers did in the last [`gamecraft_engine::SHOTS_KEPT_S`] before the
+    /// picture's clock, oldest first ([`gamecraft_engine::shots`]): the engine's own notes of
+    /// the steps, the shots the window plays. A renderer starts each as
+    /// `gamecraft_render::WorldRenderer::shot` does, at the shot's own time, by
+    /// `gamecraft_render::WorldRenderer::set_shots`, so a picture taken within the flash's
+    /// frames shows the flash, the kick and the clip's pose at that time, as the window does
+    /// at the same clock; the list replaces the one a picture before was handed. Empty while
+    /// nothing plays, before the first shot and a second after the last.
+    pub shots: Vec<gamecraft_engine::RecentShot>,
     /// The runs of the effects, for the particles a renderer draws with them
     /// ([`gamecraft_render::WorldRenderer::set_particles`] at `time_s` with `wind`): the
     /// runs the engine lists while the world plays ([`gamecraft_engine::Session::effect_runs`]),

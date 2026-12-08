@@ -47,8 +47,18 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   its latest shot of the steps (with the reload it starts when it empties the magazine) or
   else its pull on an empty magazine, with the tick, the time and the muzzle. It is never part
   of the state hash, and whether anybody asks changes nothing.
-- The window hands each shot to the renderer ([`WorldRenderer::shot`]): the clips play, a shot
-  kicks what fired it and lights a muzzle flash at the point the simulation names.
+- The engine notes each shot as it steps ([`gamecraft_engine::shots`]: kept a second, at most
+  256), with the launcher's numbers as it stood when it fired. The window takes each note once
+  ([`Session::take_shots`]) and hands it to the renderer ([`WorldRenderer::shot`]): the clips
+  play, a shot kicks what fired it and lights a muzzle flash at the point the simulation names.
+- A host with a renderer takes the same notes for a picture ([`Session::shots_showing`],
+  `RenderRequest.shots`, since 2026-12-08): `view.render` hands the shots of the last second
+  before its clock to the renderer ([`WorldRenderer::set_shots`]), which starts each as the
+  window's does and forgets what the pictures before were handed, so a picture is a function
+  of what it is handed. A still one frame after a shot shows the flash and the kick, over the
+  command line and MCP as in the window; the answer's `stats.shots` says what it showed. A shot
+  `sim.fire` fired in the tick the world stands on, which the next `sim.step` reports, is
+  shown by a picture taken before that step too.
 - **The kick**: what fired turns up 2 degrees and slides back 5 cm, at the top of the kick, on
   a spring of 8 Hz damped by half: back through rest in 60 ms, a small dip the other way, at
   rest from half a second on. It moves what the entity holds (its attachments) and, when the
@@ -543,10 +553,11 @@ the journal, so a replay derives them again.
 
 ## Open
 
-- Only the window hands the shots of the launcher's parts over. `view.render` and the MCP
-  server have no way to show such a play: the automation host should feed them the `shots` of
-  the steps it runs. (A character's clip by name is `anim.play`, above, and every host hands
-  its plays over.)
+- The first-person camera of a picture does not take the picture's spring kick of the player's
+  own shot: the window raises its camera's pitch by it ([`WorldRenderer::recoil_deg`], not
+  under reduced motion), `view.render`'s first-person camera is level. The weapon's kick, the
+  flash and the clips reach a picture since 2026-12-08 (*The shot*). (A character's clip by
+  name is `anim.play`, above, and every host hands its plays over.)
 - A weapon's play is still one clip, once. Looping a part's clip, blending two of them, a
   clip that follows a projectile's flight, and a sound with the clip. (A character's
   locomotion loops and blends; see above.)

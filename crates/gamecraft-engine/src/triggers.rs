@@ -274,6 +274,9 @@ pub(crate) struct PlayLog {
     /// The holes and dust where rounds hit or went through ([`crate::MarkRing`]): a picture's,
     /// never hashed.
     pub(crate) marks: crate::marks::MarkRing,
+    /// What the launchers did in the last second ([`crate::shots`]): for the picture, as the
+    /// window and `view.render` take it. Never hashed.
+    pub(crate) shots: crate::shots::ShotRing,
     /// What the HUD's bindings remember of the last seconds: shots, hits, checks. Never
     /// hashed.
     pub(crate) hud: crate::hud_cmds::Memory,

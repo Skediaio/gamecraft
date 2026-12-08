@@ -965,6 +965,173 @@ fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_a
     assert!(seen.borrow().last().unwrap().request.marks.is_empty());
 }
 
+/// A picture is handed the shots of the last second (`docs/design/animation.md`, *The
+/// shot*): what `sim.step` told of the launchers, as the window takes the same shots from the
+/// engine, so a picture taken within the flash's frames shows the flash, the kick and the
+/// clip's pose, as the window does at that clock. Until 2026-12-08 only the window handed
+/// shots to a renderer (M3 item 13), and a still right after a shot showed none of it.
+#[test]
+fn a_picture_is_handed_the_shots_of_the_last_second_as_the_window_takes_them() {
+    use gamecraft_engine::{SHOTS_KEPT_S, ShotCycle, ShotKind};
+    use gamecraft_world::{FireMode, Terrain, TerrainSource, World};
+    let mut world = World::new("Range", 11);
+    world.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let (mut h, seen) =
+        host_with_pictures(Host::new(world, gamecraft_automation::Access::default()));
+    let launcher = json!({"type": "launcher", "dispersion_mrad": 0, "magazine": 30,
+        "reload_s": 2.4});
+    let mut gun = launcher.clone();
+    gun["rate_s"] = json!(0.1);
+    let mut lever = launcher.clone();
+    lever["rate_s"] = json!(0.2);
+    lever["fire_modes"] = json!(["semi", "auto"]);
+    lever["parts"] = json!({"selector": {"node": "selector", "at_start": "semi",
+        "states": {"semi": null, "auto": "selector_auto"}}});
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [gun]}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Lever", "position": [5, 0, 0], "components": [
+            {"type": "character"}, lever]}),
+    );
+    let request = |seen: &Rc<RefCell<Vec<Seen>>>| seen.borrow().last().unwrap().request.clone();
+    let shots = |seen: &Rc<RefCell<Vec<Seen>>>| request(seen).shots;
+    let cycle = ShotCycle {
+        rate_s: 0.1,
+        reload_s: 2.4,
+    };
+    // Not playing, and before the first shot: nothing.
+    ok(&mut h, "view.render", json!({}));
+    assert!(shots(&seen).is_empty());
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(shots(&seen).is_empty(), "before the first shot");
+    // `sim.fire` fires now, at the tick the world stands on, and the next `sim.step` reports
+    // it in `shots`. A picture between the two shows it all the same: the simulation holds
+    // it. The engine's note is the window's: what the window plays is what the picture shows,
+    // with the launcher's numbers as it stood when it fired.
+    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    ok(&mut h, "view.render", json!({}));
+    let fired = shots(&seen);
+    assert_eq!(fired.len(), 1, "{fired:?}");
+    let shot = &fired[0];
+    assert_eq!(shot.entity, EntityId(named(&mut h, "Gun")));
+    assert_eq!(shot.kind, ShotKind::Fire);
+    assert_eq!((shot.tick, shot.at_s), (0, 0.0));
+    assert_eq!(shot.cycle, Some(cycle));
+    assert!(
+        shot.point[1] > 1.0 && shot.point[1] < 2.0,
+        "the muzzle above the gun: {:?}",
+        shot.point
+    );
+    assert_eq!(request(&seen).time_s, 0.0);
+    assert_eq!(
+        h.session_mut().take_shots(),
+        fired,
+        "the window takes the same shots from the engine"
+    );
+    assert!(h.session_mut().take_shots().is_empty(), "each once");
+    // One tick on: the step reports the shot, the same one, kept once, and the window is not
+    // told it again; the picture's clock is a frame in, where the flash shows.
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(
+        request(&seen).shots,
+        fired,
+        "told again by the step: kept once"
+    );
+    assert!((request(&seen).time_s - 1.0 / 60.0).abs() < 1e-12);
+    assert!(
+        h.session_mut().take_shots().is_empty(),
+        "the window was told it once"
+    );
+    // Half a second in the kick holds the gun; from [`SHOTS_KEPT_S`] on nothing does: the
+    // window's own window. The ring keeps the shot, and the picture's clock says what shows:
+    // a picture asked at an earlier clock shows what showed then.
+    ok(&mut h, "sim.step", json!({"ticks": 15}));
+    ok(&mut h, "view.render", json!({"time_s": 0.5}));
+    assert_eq!(shots(&seen), fired, "half a second in: the kick");
+    ok(
+        &mut h,
+        "view.render",
+        json!({"time_s": shot.at_s + SHOTS_KEPT_S}),
+    );
+    assert!(shots(&seen).is_empty(), "a second after the shot: nothing");
+    ok(&mut h, "view.render", json!({"time_s": 0.25}));
+    assert_eq!(shots(&seen), fired, "at the clock of a quarter second in");
+    // A second after the shot the simulation's own ring forgot it too.
+    ok(&mut h, "sim.step", json!({"seconds": 1}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(shots(&seen).is_empty(), "a second after the shot");
+    // A change of fire mode is the lever's clip with its mode, as authored (its cycle is the
+    // launcher's, as the window reads it), told once however many pictures follow.
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Lever", "fire_mode": true}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    ok(&mut h, "view.render", json!({}));
+    let change = shots(&seen);
+    assert_eq!(change.len(), 1, "{change:?}");
+    assert_eq!(change[0].entity, EntityId(named(&mut h, "Lever")));
+    assert_eq!(change[0].kind, ShotKind::Selector(FireMode::Auto));
+    assert_eq!(
+        change[0].cycle,
+        Some(ShotCycle {
+            rate_s: 0.2,
+            reload_s: 2.4
+        })
+    );
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(shots(&seen), change, "the same clock, the same shots");
+    assert_eq!(
+        h.session_mut().take_shots(),
+        change,
+        "the window takes the change once, the same"
+    );
+    // A shot of an entity removed since is handed over as it was, with the numbers of its
+    // launcher: the renderer draws what it still can and leaves the rest (a clip of a model
+    // that is gone); a picture never fails on it.
+    let lever = named(&mut h, "Lever");
+    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    ok(&mut h, "entity.remove", json!({"id": lever}));
+    ok(&mut h, "view.render", json!({}));
+    let last = shots(&seen);
+    assert_eq!(
+        last.len(),
+        2,
+        "the change and the shot, oldest first: {last:?}"
+    );
+    assert_eq!(
+        last[0].entity,
+        EntityId(lever),
+        "the removed one, as it was told"
+    );
+    assert_eq!(last[0].cycle.map(|c| c.rate_s), Some(0.2));
+    assert_eq!(last[1].entity, EntityId(named(&mut h, "Gun")));
+    assert_eq!(last[1].kind, ShotKind::Fire);
+    assert_eq!(
+        last[1].cycle,
+        Some(cycle),
+        "as its launcher stood when it fired"
+    );
+    // Stopped, the document shows none.
+    ok(&mut h, "sim.stop", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(shots(&seen).is_empty(), "nothing plays");
+}
+
 #[test]
 fn configured_picture_cameras_override_the_world_without_editing_it() {
     let (mut h, seen) = host_with_pictures(host());

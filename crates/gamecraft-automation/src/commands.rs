@@ -1034,6 +1034,9 @@ impl Host {
                 .unwrap_or_default(),
             tracers: Vec::new(),
             marks: Vec::new(),
+            // The shots of the last second: what the character holds is posed as a picture
+            // poses it, kicked by its latest shot.
+            shots: self.live_shots(time_s),
             effects: Vec::new(),
             wind: [0.0; 3],
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
@@ -1224,6 +1227,16 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The shots a picture at the clock `time_s` shows: what the launchers did in the
+    /// last [`gamecraft_engine::SHOTS_KEPT_S`], oldest first, with the launcher's numbers as
+    /// it stood when it fired ([`gamecraft_engine::shots`]: the engine's own notes of the
+    /// steps, the ones the window plays). A shot `sim.fire` fired in this tick, which the next
+    /// `sim.step` reports, is noted first: a picture between the two shows it, and the step's
+    /// report is the same shot, kept once. Empty while nothing plays.
+    fn live_shots(&mut self, time_s: f64) -> Vec<gamecraft_engine::RecentShot> {
+        self.session.shots_showing(time_s)
     }
 
     /// The clips characters play by name (`anim.play`), as the simulation says of them, for
@@ -1607,6 +1620,11 @@ impl Host {
                 .live()
                 .map(|_| self.session.impact_marks().marks().cloned().collect())
                 .unwrap_or_default(),
+            // What the launchers did in the last second, for the picture's clock: a flash, a
+            // kick and a clip's pose from the shot's own time, as the window's renderer gets
+            // each shot (`docs/design/animation.md`, *The shot*). A shot no step told yet is
+            // noted first, so a picture right after `sim.fire` shows it.
+            shots: self.live_shots(time_s),
             // The particles of the effects: the runs playing on the simulation's clock, or a
             // document's standing emitters warm at the clock of the picture.
             effects: match self.session.live() {

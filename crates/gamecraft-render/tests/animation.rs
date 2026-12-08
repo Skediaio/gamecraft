@@ -12,11 +12,12 @@
     clippy::disallowed_methods
 )]
 
+use gamecraft_engine::{RecentShot, ShotCycle, ShotKind};
 use gamecraft_project::textures::pack_glb;
 use gamecraft_render::model;
 use gamecraft_render::{
-    Camera, Clip, Picture, PictureRequest, Play, Playback, Quality, Shot, WorldRenderer,
-    headless_gpu,
+    Camera, Clip, Cycle, Picture, PictureRequest, Play, Playback, Quality, Shot, ShotsDrawn,
+    WorldRenderer, headless_gpu,
 };
 use gamecraft_world::{Character, Component, Emissive, EntityDraft, EntityId, Model, World};
 use serde_json::json;
@@ -460,6 +461,86 @@ fn a_shot_kicks_the_weapon_and_the_camera_and_springs_back() {
         0,
         "the other rifle"
     );
+}
+
+/// A host that keeps the last second's shots hands them over together
+/// ([`WorldRenderer::set_shots`], what `view.render` does since 2026-12-08, M3 item 13): each
+/// starts what the window's [`WorldRenderer::shot`] starts, and the list replaces the one
+/// before, so the same shots handed twice are drawn once and a picture handed none after them
+/// is at rest. What a picture shows of them is counted.
+#[test]
+fn a_host_s_shots_replace_the_ones_before_and_start_what_the_window_s_do() {
+    let Some((_guard, mut r, a, b)) = synced() else {
+        return;
+    };
+    let on_a = view([0.0, 0.0, 0.0]);
+    let rest_a = picture(&mut r, on_a, 0.0);
+    let cycle = Cycle {
+        rate_s: 0.1,
+        reload_s: 2.4,
+    };
+    // The window's way: the shot, handed once.
+    r.shot(a, Shot::Fire, 10.0, [0.0, 1.2, -0.5], Some(cycle));
+    let window = r.playback().clone();
+    let by_the_window = picture(&mut r, on_a, 10.01);
+    // The host's way: the engine's note of the same shot, in a list, handed twice: the same
+    // bookkeeping and the same picture, one flash and not two.
+    let told = RecentShot {
+        entity: a,
+        tick: 600,
+        kind: ShotKind::Fire,
+        at_s: 10.0,
+        point: [0.0, 1.2, -0.5],
+        cycle: Some(ShotCycle {
+            rate_s: 0.1,
+            reload_s: 2.4,
+        }),
+        round: None,
+    };
+    r.set_shots(&[told.clone()]);
+    r.set_shots(&[told.clone()]);
+    assert_eq!(r.playback(), &window, "one shot, however often handed");
+    assert_eq!(
+        r.playback().shots_drawn(10.01),
+        ShotsDrawn {
+            flashes: 1,
+            kicks: 1,
+            clips: 1
+        }
+    );
+    assert_eq!(differing(&picture(&mut r, on_a, 10.01), &by_the_window), 0);
+    // Two entities' shots: each is its own, and a later shot of an entity replaces its
+    // clip and its kick, as the window's shots do.
+    r.set_shots(&[
+        RecentShot {
+            entity: a,
+            at_s: 10.05,
+            ..told.clone()
+        },
+        RecentShot {
+            entity: b,
+            at_s: 10.05,
+            ..told.clone()
+        },
+    ]);
+    assert_eq!(
+        r.playback().shots_drawn(10.06),
+        ShotsDrawn {
+            flashes: 2,
+            kicks: 2,
+            clips: 2
+        },
+        "{:?}",
+        r.playback()
+    );
+    // The flash is over after two frames and the kick after half a second, and the fitted
+    // clip ends with its cycle: a picture half a second on shows nothing of them.
+    assert_eq!(r.playback().shots_drawn(10.6), ShotsDrawn::default());
+    // Handed none (a second after the shot): nothing plays, and the picture is the one before
+    // the shot, pixel for pixel.
+    r.set_shots(&[]);
+    assert_eq!(r.playback(), &Playback::default());
+    assert_eq!(differing(&picture(&mut r, on_a, 10.02), &rest_a), 0);
 }
 
 /// A character group's instance list leaves the hidden character's own body out, so an

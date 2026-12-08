@@ -172,8 +172,8 @@ pub use parts::{
     handover,
 };
 pub use playback::{
-    Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, fit,
-    recoil_offset, recoil_share,
+    Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot,
+    ShotsDrawn, fit, recoil_offset, recoil_share,
 };
 pub use reload::ReloadPose;
 pub use renderer::WorldRenderer;

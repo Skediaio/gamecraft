@@ -888,6 +888,18 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let tick = sim.tick();
         let events = sim.take_events();
         let fired = sim.take_fired();
+        // For the picture, typed: what a renderer is told of the shots (the window's, and
+        // `view.render`'s through the request), with the numbers of the launcher that fired
+        // as it stood then.
+        let cycles: std::collections::BTreeMap<EntityId, crate::shots::ShotCycle> = fired
+            .iter()
+            .filter_map(|s| {
+                sim.launcher_of(s.entity)
+                    .map(crate::shots::ShotCycle::of)
+                    .map(|c| (s.entity, c))
+            })
+            .collect();
+        session.play_mut().shots.note(&fired, &cycles);
         session.debug.get_mut().step();
         session.mixer_mut().tick();
         session.engines_tick();

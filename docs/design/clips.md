@@ -102,9 +102,13 @@ and the middle of `fire` (33 px of travel for 10 cm at 1 m, `out/render-example-
 ## The API
 
 - `gamecraft_render::playback::{Clip, Cycle, Fit, Play, Shot, fit}`; `WorldRenderer::shot(entity,
-  shot, at_s, muzzle, cycle)` starts a play of what a launcher did, fitted to `cycle`; `WorldRenderer::play(Play)`
-  plays any clip by name. The window reads the launcher's numbers when it keeps a step's
-  `shots` (`Game::note_shots`) and hands them over with each.
+  shot, at_s, muzzle, cycle)` starts a play of what a launcher did, fitted to `cycle`;
+  `WorldRenderer::set_shots(&[RecentShot])` starts each of a host's shots the same way and
+  forgets the ones before (a picture is a function of what it is handed);
+  `WorldRenderer::play(Play)` plays any clip by name. The engine notes a step's `shots` as it
+  steps, with the launcher's numbers as it stood when it fired (`gamecraft_engine::shots`,
+  kept a second); the window takes each note once (`Session::take_shots`, `Game::note_shots`)
+  and `view.render` hands the ones its clock shows (`RenderRequest.shots`).
 - A play starts at the event's time (the tick times the step), never "now", and the picture
   at that time shows what a live frame shows then (`animation.md`).
 - The separable parts of a picture come from one place, `gamecraft_engine::parts_state(sim)`

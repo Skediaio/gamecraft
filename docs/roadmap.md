@@ -660,8 +660,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     empty magazine; the simulation tells them in `sim.step`'s `shots` (never hashed). Recoil is
     a short kick on what fired and on the first-person camera, on a damped spring. Muzzle flash
     is a light and an emissive quad for one or two frames. All of it is render-side: no pinned
-    hash moved. Open: a host other than the window handing shots to `view.render` and MCP,
-    looping clips and blends, a play seen in a cell's far level; skinned characters stay in M6.
+    hash moved. A host other than the window hands shots to `view.render` since 2026-12-08
+    (M3 item 13's first Open): the engine keeps the shots of the last second as it steps
+    (`gamecraft_engine::shots`), the window takes each once from there, and `view.render`
+    hands the ones its clock shows to the renderer (`RenderRequest.shots`,
+    `WorldRenderer::set_shots`), so a still one frame after a shot shows the flash and the
+    kick, over MCP as over the command line; the answer's `stats.shots` counts them
+    (`decisions.md`). Open: the first-person camera of a picture does not take the picture's
+    spring kick of the player's shot (`Game::camera_kicked`, with reduced motion), looping
+    clips and blends, a play seen in a cell's far level; skinned characters stay in M6.
 14. ~~**Attachments as separate models on sockets**~~: done 2026-11-26: a model's mount points
     are glTF nodes `socket_<name>` (position and full rotation), measured by the host as the
     bounds are; an attachment is a model of its own on the `model` component (`attachments`, a

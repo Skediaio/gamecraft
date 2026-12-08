@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A picture shows the shots of the last second: the engine notes them as it steps, and the window and `view.render` take the same notes
+
+M3 item 13's first Open (2026-11-27): only the window handed the shots of `sim.step` to a
+renderer, so an agent playing through the command line or MCP saw no flash and no kick in a
+still taken right after a shot, against rule 17 (what a player sees is available as a
+picture). Decisions:
+
+- **The engine keeps the shots, typed, as it steps.** `gamecraft_engine::shots` notes every
+  `shots` answer of `sim.step` (what the simulation reports, never hashed) with the numbers
+  of the launcher that fired as it stood then (`Sim::launcher_of`: its own, its slot's, a
+  mount's), for `SHOTS_KEPT_S` (1 s, the window's own window for the sound: a flash lives two
+  frames, a kick half a second, a `fire` clip ends with its cycle) and at most `SHOTS_MAX`
+  (256). Before, the window parsed the JSON of each answer itself; now it takes each note once
+  (`Session::take_shots`), and a picture takes what its clock shows (`Session::shots_showing`).
+  One source, so the two cannot drift apart (as `Posture::lying` for the lie share, the day's
+  entry above).
+- **A renderer is handed a list, not events.** `RenderRequest.shots` carries the notes, and
+  `WorldRenderer::set_shots` starts each as the window's `WorldRenderer::shot` does (the
+  clip, the kick and the flash, from the shot's own time) and forgets what the pictures
+  before were handed. Chosen over handing each shot once, as the window does: the command
+  line's renderer lives from picture to picture, an agent takes pictures as it likes, and a
+  picture must be a function of what it is handed (the same shots twice are drawn once, never
+  two flashes and two 6 000 lm lights).
+- **A shot `sim.fire` fired in the standing tick shows before the step that reports it.**
+  `view.render` notes what the simulation still holds (`Sim::last_shot`) first; the step tells
+  the same shot again and it is kept once (the same entity, tick and deed). An agent's
+  `sim.fire` then `view.render` is the plainest way to look at a shot.
+- **The answer says what was shown: `stats.shots: {flashes, kicks, clips}`**, counted by the
+  renderer on the picture's clock (`Playback::shots_drawn`), in the style of `stats.marks`.
+- A clip played by name is not a shot's and stays; a reload is not among them (a picture
+  plays it from the simulation's state, as before).
+
+No state hash moved: nothing of it is simulation state. Open and written down
+(`design/animation.md`): the first-person camera of a picture does not take the picture's
+spring kick of the player's own shot (`Game::camera_kicked`, with reduced motion); the
+weapon's kick, the flash and the clips do.
+
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
 Picture parity, two gaps found on 2026-12-08 ("a picture shows what the window shows").

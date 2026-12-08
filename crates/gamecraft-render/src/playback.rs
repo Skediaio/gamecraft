@@ -320,6 +320,41 @@ impl Shot {
     }
 }
 
+impl From<gamecraft_engine::ShotKind> for Shot {
+    /// The same deed as the engine keeps it for a picture ([`gamecraft_engine::shots`]).
+    fn from(kind: gamecraft_engine::ShotKind) -> Shot {
+        match kind {
+            gamecraft_engine::ShotKind::Fire => Shot::Fire,
+            gamecraft_engine::ShotKind::Dry => Shot::Dry,
+            gamecraft_engine::ShotKind::Selector(mode) => Shot::Selector(mode),
+        }
+    }
+}
+
+impl From<gamecraft_engine::ShotCycle> for Cycle {
+    /// The launcher's numbers as the engine kept them when it fired.
+    fn from(cycle: gamecraft_engine::ShotCycle) -> Cycle {
+        Cycle {
+            rate_s: cycle.rate_s,
+            reload_s: cycle.reload_s,
+        }
+    }
+}
+
+/// What a picture shows of the shots a host handed it ([`Playback::shots_drawn`]): how many
+/// flashes show, how many kicks hold what fired, and how many clips play.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShotsDrawn {
+    /// The muzzle flashes that show at the picture's time.
+    pub flashes: usize,
+    /// The kicks that hold what fired at the picture's time (a kick is nothing from half a
+    /// second on).
+    pub kicks: usize,
+    /// The plays of what a launcher did that are not over at the picture's time, on a model
+    /// that has the clip.
+    pub clips: usize,
+}
+
 /// A shot's kick on an entity, from a moment on the clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recoil {
@@ -428,6 +463,46 @@ impl Playback {
         self.plays.clear();
         self.flashes.clear();
         self.recoils.clear();
+    }
+
+    /// Forgets what the shots started ([`crate::WorldRenderer::shot`],
+    /// [`crate::WorldRenderer::set_shots`]): the plays of what a launcher did, the flashes and
+    /// the kicks. A clip played by name stays.
+    pub fn forget_shots(&mut self) {
+        self.plays.retain(|p| !matches!(p.clip, Clip::Of(_)));
+        self.flashes.clear();
+        self.recoils.clear();
+    }
+
+    /// What a picture at `t` shows of the shots it was told: the flashes that show
+    /// ([`Flash::shows_at`]), the kicks that hold what fired (an offset that is not nothing)
+    /// and the plays of what a launcher did that are not over: a play fitted to a duration is
+    /// over from its end on, one as authored until the pose forgets it. A time that is no
+    /// number shows none.
+    pub fn shots_drawn(&self, t: f64) -> ShotsDrawn {
+        if !t.is_finite() {
+            return ShotsDrawn::default();
+        }
+        ShotsDrawn {
+            flashes: self.flashes.iter().filter(|f| f.shows_at(t)).count(),
+            kicks: self
+                .recoils
+                .iter()
+                .filter(|r| r.start_s.is_finite() && recoil_offset(t - r.start_s) != (0.0, 0.0))
+                .count(),
+            clips: self
+                .plays
+                .iter()
+                .filter(|p| {
+                    matches!(p.clip, Clip::Of(_)) && p.start_s.is_finite() && t >= p.start_s
+                })
+                .filter(|p| {
+                    p.fit_s
+                        .filter(|fit_s| fit_s.is_finite() && *fit_s > 0.0)
+                        .is_none_or(|fit_s| t - p.start_s < fit_s)
+                })
+                .count(),
+        }
     }
 
     /// How many degrees up the kick of `entity`'s latest shot holds the camera at `t`.
@@ -835,5 +910,91 @@ mod tests {
         let half = keyframes::sample(&rig, &clip, f.clip_time(0.0375), false)[0].translation;
         let authored = keyframes::sample(&rig, &clip, 0.06, false)[0].translation;
         assert_eq!(half, authored);
+    }
+
+    /// The engine's shot and cycle are the renderer's own, kind for kind and number for
+    /// number.
+    #[test]
+    fn the_engine_s_shot_is_the_renderer_s() {
+        use gamecraft_engine::{ShotCycle, ShotKind};
+        assert_eq!(Shot::from(ShotKind::Fire), Shot::Fire);
+        assert_eq!(Shot::from(ShotKind::Dry), Shot::Dry);
+        assert_eq!(
+            Shot::from(ShotKind::Selector(FireMode::Burst)),
+            Shot::Selector(FireMode::Burst)
+        );
+        let cycle = Cycle::from(ShotCycle {
+            rate_s: 0.075,
+            reload_s: 2.4,
+        });
+        assert_eq!(
+            cycle,
+            Cycle {
+                rate_s: 0.075,
+                reload_s: 2.4
+            }
+        );
+        assert_eq!(Shot::Fire.fit(Some(cycle)), Some(0.075));
+    }
+
+    /// What a picture shows of the shots it was told: the flash for two frames, the kick for
+    /// half a second, the fitted play until the simulation's duration is over; a play as
+    /// authored until the pose forgets it. Forgetting the shots keeps a clip played by name.
+    #[test]
+    fn what_a_picture_shows_of_the_shots_is_counted() {
+        let mut p = Playback::default();
+        p.recoil(E, 10.0);
+        p.flash(Flash::muzzle(10.0, [0.0, 1.2, 0.0]));
+        p.play(Play {
+            entity: E,
+            clip: Clip::of(Shot::Fire),
+            start_s: 10.0,
+            fit_s: Some(0.075),
+            looped: false,
+        });
+        p.play(Play {
+            entity: E,
+            clip: Clip::of(Shot::Dry),
+            start_s: 10.0,
+            fit_s: None,
+            looped: false,
+        });
+        p.play(Play {
+            entity: E,
+            clip: Clip::named("wave"),
+            start_s: 10.0,
+            fit_s: None,
+            looped: false,
+        });
+        let drawn = |t: f64| p.shots_drawn(t);
+        assert_eq!(drawn(9.0), ShotsDrawn::default(), "before the shot");
+        assert_eq!(
+            drawn(10.0),
+            ShotsDrawn {
+                flashes: 1,
+                kicks: 1,
+                clips: 2
+            }
+        );
+        assert_eq!(drawn(10.0 + 1.0 / 60.0).flashes, 1, "the second frame");
+        // The flash is over, the kick and the dry clip stay; the fitted fire clip is over at
+        // its duration.
+        let after_flash = drawn(10.05);
+        assert_eq!(
+            (after_flash.flashes, after_flash.kicks, after_flash.clips),
+            (0, 1, 2)
+        );
+        assert_eq!(drawn(10.08).clips, 1, "the fire clip ended at 0.075 s");
+        assert_eq!(drawn(10.4).kicks, 1, "the kick lasts half a second");
+        assert_eq!(
+            (drawn(10.5).kicks, drawn(10.5).clips),
+            (0, 1),
+            "the dry clip plays as authored until the pose forgets it"
+        );
+        assert_eq!(drawn(f64::NAN), ShotsDrawn::default());
+        p.forget_shots();
+        assert_eq!(p.shots_drawn(10.0), ShotsDrawn::default());
+        assert_eq!(p.plays().len(), 1, "the clip by name stays");
+        assert_eq!(p.plays()[0].clip, Clip::named("wave"));
     }
 }

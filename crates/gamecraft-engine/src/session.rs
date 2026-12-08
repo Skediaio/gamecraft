@@ -1258,6 +1258,55 @@ impl Session {
         &self.play.marks
     }
 
+    /// What the launchers did in the ticks stepped since the last call, in order and each
+    /// once: a shot, a pull on an empty magazine and a change of fire mode, as the picture
+    /// takes them ([`crate::shots`]), with the numbers of the launcher that fired as it stood
+    /// then. For a host that plays them as they come, as the window does ([`crate::shots`],
+    /// *The shot*); a picture is taken with [`Session::shots_showing`] instead. Empty while
+    /// nothing plays and after a start. Never hashed.
+    pub fn take_shots(&mut self) -> Vec<crate::shots::RecentShot> {
+        self.play.shots.take_fresh()
+    }
+
+    /// The shots a picture at `at_s` on the simulation's clock shows: what the launchers did
+    /// in the [`crate::shots::SHOTS_KEPT_S`] before then, oldest first, so that a picture taken
+    /// within the flash's frames shows the flash, the kick and the clip's pose at that time,
+    /// as the window does at the same clock. What the simulation holds that no step reported
+    /// yet is noted first. Empty while nothing plays, before the first shot and a second after
+    /// the last. Never hashed: the document does not change.
+    pub fn shots_showing(&mut self, at_s: f64) -> Vec<crate::shots::RecentShot> {
+        self.note_shots_pending();
+        self.play.shots.showing(at_s)
+    }
+
+    /// Notes what the simulation holds of the launchers' doings that no step reported yet: a
+    /// shot `sim.fire` fired in this tick is told by the next `sim.step`, and a picture taken
+    /// before it shows it all the same. Told again by the step, it is the same shot, kept once,
+    /// and the window is told it once ([`Session::take_shots`]).
+    pub(crate) fn note_shots_pending(&mut self) {
+        let Some(sim) = &self.live else {
+            return;
+        };
+        let pending: Vec<(gamecraft_sim::Shots, Option<crate::shots::ShotCycle>)> = sim
+            .world()
+            .entities()
+            .filter_map(|e| {
+                sim.last_shot(e.id).map(|s| {
+                    (
+                        s.clone(),
+                        sim.launcher_of(e.id).map(crate::shots::ShotCycle::of),
+                    )
+                })
+            })
+            .collect();
+        let cycles: BTreeMap<gamecraft_world::EntityId, crate::shots::ShotCycle> = pending
+            .iter()
+            .filter_map(|(s, cycle)| cycle.map(|c| (s.entity, c)))
+            .collect();
+        let shots: Vec<gamecraft_sim::Shots> = pending.into_iter().map(|(s, _)| s).collect();
+        self.play.shots.note(&shots, &cycles);
+    }
+
     /// The effects playing ([`crate::effects`]): the runs, what they ask of the caps. Empty
     /// while nothing plays.
     pub fn effects(&self) -> &crate::effects::EffectRing {
