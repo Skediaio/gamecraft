@@ -189,7 +189,7 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
-     friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera}], \
+     friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, mount}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
      enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes}";
 
@@ -906,10 +906,21 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         .iter()
         .enumerate()
         .map(|(index, seat)| {
+            // The seat's ring mount as the last step left it (`design/physics.md`, *A ring
+            // mount*); null for a seat without one.
+            let mount = state
+                .mounts
+                .get(index)
+                .copied()
+                .flatten()
+                .zip(sim.mount_world(id, index))
+                .map(|(state, aim)| crate::mount_cmds::mount_json(&state, aim))
+                .unwrap_or(Value::Null);
             json!({
                 "id": seat.id,
                 "role": seat.role,
                 "occupant": occupants.get(index).copied().flatten().map(|who| who.0),
+                "mount": mount,
             })
         })
         .collect();

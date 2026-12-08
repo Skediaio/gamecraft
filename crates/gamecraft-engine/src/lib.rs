@@ -79,6 +79,7 @@ mod marks;
 pub mod menu;
 pub mod menu_cmds;
 pub mod mixer;
+mod mount_cmds;
 mod music_cmds;
 mod nav_cmds;
 mod params;
