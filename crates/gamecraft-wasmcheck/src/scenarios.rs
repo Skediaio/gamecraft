@@ -3971,7 +3971,7 @@ pub fn river_carry(hashes: &mut Hashes) -> Result<(), String> {
         [-20.0, 0.0, 0.0],
         [-20.0 + 3.0 * normal[0], 0.0, 3.0 * normal[1]],
     );
-    for (name, at) in [("Floater", mid), ["NearBank", bank]] {
+    for (name, at) in [("Floater", mid), ("NearBank", bank)] {
         run(
             &mut session,
             "entity.add",

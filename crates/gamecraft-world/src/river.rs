@@ -64,8 +64,8 @@ pub struct River {
     /// the same everywhere: a pool, a rapids, a weir. Required.
     pub levels_m: Vec<f64>,
     /// Width, metres, [`RIVER_WIDTH_MIN_M`] to [`RIVER_WIDTH_MAX_M`] (times the middle of the
-    /// entity's scale). Default [`RIVER_WIDTH_DEFAULT_M`].
-    #[serde(default = "default_width")]
+    /// entity's scale). Default [`RIVER_WIDTH_DEFAULT_M`], written only when it is not that.
+    #[serde(default = "default_width", skip_serializing_if = "is_default_width")]
     pub width_m: f64,
     /// How fast the water runs in mid-stream, metres per second, 0 to
     /// [`WATER_FLOW_MAX_MPS`]; [`RIVER_BANK_FLOW_SHARE`] of it at the banks. Default 0: still
@@ -76,6 +76,10 @@ pub struct River {
 
 fn default_width() -> f64 {
     RIVER_WIDTH_DEFAULT_M
+}
+
+fn is_default_width(v: &f64) -> bool {
+    *v == RIVER_WIDTH_DEFAULT_M
 }
 
 // Bit equality: only the exact 0 is left out, so every other value reads back the same.

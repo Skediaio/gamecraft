@@ -175,8 +175,10 @@ fn where_a_river_crosses_itself_the_downstream_branch_counts() {
         "{:?}",
         place.flow
     );
-    // A point beside the crossing, on the first piece only, is the first piece's.
-    assert!((surface_at(&areas, 20.0, 2.5).unwrap().level - 9.5).abs() < 1e-9);
+    // Beside the crossing itself the downstream branch is the nearer of the two, a diagonal
+    // away; a point on the first piece a stretch before the crossing is the first piece's.
+    assert!((surface_at(&areas, 20.0, 2.5).unwrap().level - 7.53125).abs() < 1e-9);
+    assert!((surface_at(&areas, 10.0, 1.0).unwrap().level - 9.75).abs() < 1e-9);
     // Every answer is a number, whatever is asked of the crossing.
     for (x, z) in [
         (20.0, 0.0),
@@ -370,10 +372,19 @@ fn a_river_round_trips_through_the_file_and_leaves_areas_as_they_were() {
         json,
         r#"{"type":"water","river":{"points":[[0.0,0.0],[10.0,0.0]],"levels_m":[2.0,1.5]}}"#
     );
-    let json = serde_json::to_string(&Component::Water(Water::with_river(straight(1.5)))).unwrap();
+    // The default width is left out, as a still speed is.
+    let wide = River::new(vec![[0.0, 0.0], [100.0, 0.0]], vec![10.0, 9.0])
+        .with_width(8.0)
+        .with_speed(1.5);
+    let json = serde_json::to_string(&Component::Water(Water::with_river(wide))).unwrap();
     assert_eq!(
         json,
-        r#"{"type":"water","river":{"points":[[0.0,0.0],[100.0,0.0]],"levels_m":[10.0,9.0],"width_m":6.0,"speed_mps":1.5}}"#
+        r#"{"type":"water","river":{"points":[[0.0,0.0],[100.0,0.0]],"levels_m":[10.0,9.0],"width_m":8.0,"speed_mps":1.5}}"#
+    );
+    let json = serde_json::to_string(&Component::Water(Water::with_river(straight(0.0)))).unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"water","river":{"points":[[0.0,0.0],[100.0,0.0]],"levels_m":[10.0,9.0]}}"#
     );
     let parsed: Component = serde_json::from_str(
         r#"{"type":"water","river":{"points":[[0,0],[10,0],[10,10]],"levels":[1,1,0]}}"#,

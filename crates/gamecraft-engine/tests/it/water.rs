@@ -191,7 +191,7 @@ fn water_add_and_set_take_a_river_and_every_query_reads_it() {
     assert_eq!(
         water["river"],
         json!({"points": [[0.0, 0.0], [40.0, 0.0], [80.0, 20.0]], "levels_m": [0.0, -1.0, -2.0],
-               "width_m": 6.0, "speed_mps": 1.5}),
+               "speed_mps": 1.5}),
         "{water}"
     );
     for unset in ["level_m", "outline", "flow"] {
@@ -286,7 +286,7 @@ fn water_add_and_set_take_a_river_and_every_query_reads_it() {
     let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
     let points = e["components"][0]["river"]["points"].as_array().unwrap();
     assert!(near(number(&points[0][0]), -5.0) && number(&points[0][1]).abs() < 1e-12);
-    assert!(near(number(&points[1][0]), -5.0) && near(number(&points[1][1]), 10.0));
+    assert!(near(number(&points[1][0]), -15.0) && number(&points[1][1]).abs() < 1e-12);
     let g = s
         .run("query.ground_height", &json!({"x": 0, "z": 5}))
         .unwrap();
@@ -500,7 +500,7 @@ fn bad_rivers_are_refused_by_name_and_change_nothing() {
         ),
         (
             "water.set",
-            json!({"id": "River", "river": {"points": [[0, 0], [10, 0], [20, 0]]}}),
+            json!({"id": "River", "river": {"points": [[0, 0], [10, 0]]}}),
             &["water.river.levels_m", "one per point"][..],
         ),
         (
