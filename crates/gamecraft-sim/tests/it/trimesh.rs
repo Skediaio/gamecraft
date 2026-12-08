@@ -570,7 +570,7 @@ fn a_bridge_deck_is_walked_on_over_it_and_under_it() {
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    let (end, path) = walked(world, [21.0, 0.0, 23.0], 270.0, 60);
+    let (end, path) = walked(world.clone(), [21.0, 0.0, 23.0], 270.0, 60);
     assert!(end[1].abs() < TOL, "{end:?}");
     assert!(
         end[0] > 21.4 && end[0] < 25.9 && (end[2] - 23.0).abs() < 1e-6,
@@ -785,7 +785,7 @@ fn a_round_through_an_arch_s_opening_passes_and_one_at_its_pier_strikes_it_as_br
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    let events = shoot(world, [at[0] + 1.0, 0.0, at[2] + 6.0], 1.0, 0.0, 4);
+    let events = shoot(world.clone(), [at[0] + 1.0, 0.0, at[2] + 6.0], 1.0, 0.0, 4);
     let Some(hit) = events.iter().find(|e| e.kind.name() == "hit") else {
         panic!("the round struck nothing: {events:?}")
     };
