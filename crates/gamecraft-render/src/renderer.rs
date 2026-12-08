@@ -6702,12 +6702,6 @@ impl WorldRenderer {
         let mut cylinders: Vec<Mat4> = Vec::new();
         let mut groups: BTreeMap<(String, String), Vec<Mat4>> = BTreeMap::new();
         let mut left_out: Vec<(EntityId, Vec<String>)> = Vec::new();
-        let node_item_of = |built: &Built, asset: &str, node: &str| {
-            built
-                .wheel_nodes
-                .iter()
-                .find(|i| i.asset == asset && i.node == node)
-        };
         for vehicle in crate::wheels::vehicles_of(&world) {
             let Some(e) = world.entity(vehicle.entity) else {
                 continue;
@@ -6775,7 +6769,8 @@ impl WorldRenderer {
         }
         // The ring mounts of the seats: their `ring` and `cradle` nodes where the file has
         // them, turned as the simulation has them (`crate::mounts`); a mount at its rest
-        // draws its nodes as the row would.
+        // draws its nodes as the row would. The node's triangles and those of every node
+        // under it that no other part moves are its mover's (`model::Animation::mover_of`).
         for vehicle in crate::mounts::vehicles_of(&world) {
             let Some(e) = world.entity(vehicle.entity) else {
                 continue;
@@ -6795,14 +6790,24 @@ impl WorldRenderer {
                     .and_then(|p| p.get(index).copied())
                     .unwrap_or(MountPose::AT_REST)
                     .sane();
-                for (frame, node) in [
+                for (turn, node) in [
                     (crate::mounts::ring_frame(mount, &pose), mount.ring.as_str()),
                     (
                         crate::mounts::cradle_frame(mount, &pose),
                         mount.cradle.as_str(),
                     ),
                 ] {
-                    if let Some(item) = node_item_of(built, &model.0.asset, node) {
+                    if let Some(item) = built
+                        .wheel_nodes
+                        .iter()
+                        .find(|i| i.asset == model.0.asset && i.node == node)
+                    {
+                        // The node's parts are in model space, brought into the node's own
+                        // frame by `from_node`: the node's origin, turned about the trunnion,
+                        // puts them back where the file has them at rest, and turned with the
+                        // ring and the cradle otherwise, whatever the node's origin is.
+                        let origin = item.from_node.inverse().transform_point3(DVec3::ZERO);
+                        let frame = turn * DMat4::from_translation(origin);
                         groups
                             .entry((model.0.asset.clone(), node.to_owned()))
                             .or_default()

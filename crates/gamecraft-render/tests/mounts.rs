@@ -145,7 +145,7 @@ fn mount_glb() -> Vec<u8> {
             "scale": [0.4, 2.0 * RADIUS, 2.0 * RADIUS], "mesh": 1, "children": [wheel + 1]
         }));
         nodes.push(serde_json::json!({
-            "name": format!("hub_{index}"), "translation": centre, "scale": [0.12; 3], "mesh": 2
+            "name": format!("hub_{index}"), "translation": centre, "scale": [0.12, 0.12, 0.12], "mesh": 2
         }));
         roots.push(wheel);
     }
@@ -201,10 +201,10 @@ fn mount_glb() -> Vec<u8> {
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
-/// In front of the car and to its right, above the roof: the ring and the barrel seen whole,
-/// and the barrel turned to the right seen across the picture.
+/// Off the car's front, a little to its left and above the roof: the barrel seen end-on as it
+/// points the car's way and broadside once the ring turned it to the left.
 const CAMERA: Camera = Camera {
-    position: [-5.5, 3.0, -5.5],
+    position: [-2.5, 2.6, -6.0],
     target: [0.0, 1.0, 0.0],
     fov_y_deg: 50.0,
 };
@@ -257,11 +257,11 @@ fn is_red(px: [u8; 4]) -> bool {
     f64::from(px[0]) > 1.6 * f64::from(px[1]) + 25.0
 }
 
-/// The blue metal of the ring's material, in shade or in light: a blue-grey darker than the
-/// sky.
-fn is_metal(px: [u8; 4]) -> bool {
+/// The blue of the ring's material, in shade or in light: far more blue than green and than
+/// red, which neither the sky (nearly as green as blue) nor the ground nor the body is.
+fn is_blue(px: [u8; 4]) -> bool {
     let [r, g, b, _] = px.map(f64::from);
-    b >= g && g >= r - 5.0 && r > 20.0 && r < 235.0 && b - r < 60.0
+    b > 1.5 * g + 10.0 && b > 1.8 * r + 10.0
 }
 
 /// Whether a pixel within `r` of `at` has the colour.
@@ -328,9 +328,10 @@ fn a_seat_s_ring_mount_is_drawn_as_the_file_has_it_and_turned_as_the_simulation_
     // where the document has it.
     let rest = picture(&mut r);
     save("render-mount.png", &rest);
-    let ring_at = pixel_of(&rest, to_world([0.0, 0.95, 0.2]));
+    // A point of the ring's block top, beside the barrel.
+    let ring_at = pixel_of(&rest, to_world([0.2, 1.1, 0.2]));
     assert!(
-        near(&rest, ring_at, 3, is_metal),
+        near(&rest, ring_at, 2, is_blue),
         "the ring over the roof: {:?}",
         pixel(&rest, ring_at)
     );
@@ -379,7 +380,7 @@ fn a_seat_s_ring_mount_is_drawn_as_the_file_has_it_and_turned_as_the_simulation_
         pixel(&turned, muzzle)
     );
     assert!(
-        near(&turned, ring_at, 3, is_metal),
+        near(&turned, ring_at, 2, is_blue),
         "the ring stays over its axis: {:?}",
         pixel(&turned, ring_at)
     );
@@ -410,5 +411,10 @@ fn a_seat_s_ring_mount_is_drawn_as_the_file_has_it_and_turned_as_the_simulation_
     // The poses taken away: as the file has it again.
     r.set_mounts(BTreeMap::new());
     let again = picture(&mut r);
-    assert_eq!(changed_near(&turned, &again, muzzle, 45), 0, "back at rest");
+    assert_eq!(changed_near(&rest, &again, muzzle, 45), 0, "back at rest");
+    assert_eq!(
+        changed_near(&rest, &again, now_at, 45),
+        0,
+        "back at rest, where the turned barrel was"
+    );
 }
