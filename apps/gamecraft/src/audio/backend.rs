@@ -1076,7 +1076,7 @@ impl Backend for Cpal {
         // A sample given: the voice starts over with it, unless it is the one it has (then it
         // goes on where it is). None: it moves on.
         let same = mixer.voice_plays(loop_.voice, loop_.sample.as_ref());
-        if let Some(sample) = loop_.sample.filter(|_| !same) {
+        if let Some(sample) = loop_.sample.clone().filter(|_| !same) {
             mixer.stop(loop_.voice);
             mixer.push(
                 loop_.bus,
