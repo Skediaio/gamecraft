@@ -87,8 +87,8 @@ library adapter hands over: derived data, never in the document) and prefabs wit
 `prefab` and a child to its `parent` (`design/journal.md`). Models (`model` components referring to glTF assets of a pack, whose bounding boxes the host
 measures and the world carries as derived data, so the simulation can collide without reading a
 file), terrain edits (sculpting and painting as an ordered list of recipes over the source),
-water (`water` components: an outline and a level, derived into where it is water and how deep;
-`design/water.md`), decals (`decal` components: a flat image of the pack on a surface, decoration
+water (`water` components: an outline, a level and a flow, derived into where it is water, how
+deep and how it moves; `design/water.md`), decals (`decal` components: a flat image of the pack on a surface, decoration
 the simulation never sees), glows (`glow` components: an emissive quad at the entity's pose, a lit
 window that is no model, decoration the simulation never sees), effects (`effect` components: a
 standing emitter of particles, smoke from a fire; a material's `effect` says what a hit and wheels
@@ -157,7 +157,8 @@ an input record for an entity; it stays until replaced. `sim.step` advances whol
 input gives a wanted velocity, gravity and the ground give the vertical motion (a landing from
 a fall costs health by its speed, `design/falls.md`), the solid shapes
 around it (found through the spatial index) push the body out, and in water it wades: slower by
-the depth at its feet, and it does not step into water deeper than 1.5 m. A solid model is one
+the depth at its feet, it does not step into water deeper than 1.5 m, and water with a flow
+carries it along (a swimmer at the whole flow, a wader by a share of it). A solid model is one
 solid per part of its collider: its bounding box, with the `mesh` collider each part of its
 own geometry, with the `convex` collider each hull of its mesh (`gamecraft-world`'s
 `hull.rs`), met as a tipped box is: by its corners and the triangles between them. A rigid body that moved is a moving solid from one tick to the next, and the

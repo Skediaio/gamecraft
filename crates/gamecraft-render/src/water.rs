@@ -14,7 +14,8 @@
 //! significant wave height of 0.21 U²/g for a wind of U m/s), at most sea state 6 (5 m); the
 //! peak wavelength is 39 times the height (at most 3 m). A pond's ripples are the renderer's
 //! own (the wind's tilt). The colour is open coastal water's deep blue, foam as for the sea
-//! state.
+//! state. A sea that flows hands its flow to VisionCraft (`Sea.flow`: drawn as a river); an
+//! outlined area that flows is drawn as the pond it is, still: a pond's material has no flow.
 
 use crate::light::wind_towards;
 use gamecraft_world::{EntityId, Environment, WaterArea, World, water_areas};
@@ -144,7 +145,9 @@ pub(crate) fn pond_material() -> vc::Material {
 }
 
 /// VisionCraft's sea: water everywhere, its waves from the wind (Pierson-Moskowitz: a fully
-/// developed sea's height for that wind, at most sea state 6), travelling with it.
+/// developed sea's height for that wind, at most sea state 6), travelling with it. The area's
+/// `flow` goes with it as it is, on the world's axes: VisionCraft draws a sea that flows as a
+/// river.
 fn surface(area: &WaterArea, env: &Environment) -> vc::Sea {
     let wind = if env.wind_speed_mps.is_finite() {
         (env.wind_speed_mps.max(0.0) as f32).min(100.0)
@@ -152,6 +155,7 @@ fn surface(area: &WaterArea, env: &Environment) -> vc::Sea {
         0.0
     };
     let height = (WAVE_HEIGHT_PER_WIND_SQ * wind * wind / GRAVITY_MPS2).min(SEA_STATE_MAX_M);
+    let [flow_x, flow_z] = area.flow;
     let [towards_x, _, towards_z] = wind_towards(env.wind_direction_deg);
     vc::Sea {
         level: area.level as f32,
@@ -160,7 +164,7 @@ fn surface(area: &WaterArea, env: &Environment) -> vc::Sea {
         direction: [towards_x as f32, towards_z as f32],
         color: DEEP_WATER_COLOR,
         turbidity: 1.0 - CLARITY,
-        flow: [0.0; 2],
+        flow: [flow_x as f32, flow_z as f32],
         foam: FOAM,
         // The sea never freezes (still inland water did, when it was drawn as a sea).
         freezes: false,
@@ -316,5 +320,44 @@ mod tests {
         let material = pond_material();
         assert_eq!(material.surface, vc::Surface::Water);
         assert!((material.base_color[3] - (1.0 - CLARITY)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_flowing_sea_hands_its_flow_to_visioncraft_and_a_still_one_carries_none() {
+        let mut world = World::new("current", 1);
+        world
+            .add_entity(EntityDraft {
+                name: "Sea".into(),
+                position: [0.0, -1.0, 0.0],
+                components: vec![Component::Water(Water::default().with_flow([1.2, -0.5]))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let [fx, fz] = plan(&world, &env(3.0, 15.0)).sea.unwrap().flow;
+        assert!(
+            (fx - 1.2).abs() < 1e-6 && (fz + 0.5).abs() < 1e-6,
+            "{fx} {fz}"
+        );
+        // An outlined area that flows is a pond: flat and still, as VisionCraft draws a pond.
+        let mut river = pond(
+            "River",
+            0.0,
+            vec![[-40.0, -2.0], [40.0, -2.0], [40.0, 2.0], [-40.0, 2.0]],
+        );
+        river.components = vec![Component::Water(
+            Water::new(
+                0.0,
+                vec![[-40.0, -2.0], [40.0, -2.0], [40.0, 2.0], [-40.0, 2.0]],
+            )
+            .with_flow([1.0, 0.0]),
+        )];
+        world.add_entity(river).unwrap();
+        let planned = plan(&world, &env(3.0, 15.0));
+        assert_eq!(planned.ponds.len(), 1, "{:?}", planned.problems);
+        assert!(planned.problems.is_empty());
+        // Still water is passed on as no flow at all.
+        let mut still = World::new("still", 1);
+        still.add_entity(pond("Sea", 0.0, Vec::new())).unwrap();
+        assert_eq!(plan(&still, &env(3.0, 15.0)).sea.unwrap().flow, [0.0; 2]);
     }
 }
