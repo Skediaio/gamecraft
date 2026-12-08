@@ -271,7 +271,7 @@ mod tests {
         for (name, _) in JOINTS {
             let in_table: Vec<&str> = regions
                 .iter()
-                .filter(|r| r.joints.contains(name))
+                .filter(|r| r.joints.contains(&name))
                 .map(|r| r.name)
                 .collect();
             assert_eq!(in_table.len(), 1, "{name} is in {in_table:?}");

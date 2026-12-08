@@ -1056,7 +1056,7 @@ mod tests {
                 Some(torso),
                 Some(arm),
                 Some(torso),
-                Some(region_index("body_hand_l")),
+                region_index("body_hand_l"),
                 None,
             ]
         );
@@ -1161,7 +1161,7 @@ mod tests {
             of_in(&r, "shirt").regions.names().collect::<Vec<_>>(),
             ["body_torso", "body_upperarm_l", "body_upperarm_r"]
         );
-        fn of_in<'a>(r: &Resolved<'a>, id: &str) -> &Item<'a> {
+        fn of_in<'a>(r: &'a Resolved<'a>, id: &str) -> &'a Item<'a> {
             r.items.iter().find(|i| i.worn.id == id).unwrap()
         }
     }
