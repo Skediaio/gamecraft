@@ -268,7 +268,7 @@ pub struct RiverPlace {
 /// parabola to [`RIVER_BANK_FLOW_SHARE`] at the bank and no further. Fastest in mid-stream where
 /// the water is deepest, slowest at the banks where the bed holds it back.
 pub fn flow_profile(across_m: f64, half_width: f64) -> f64 {
-    if !(half_width > 0.0) || !across_m.is_finite() {
+    if half_width <= 0.0 || !half_width.is_finite() || !across_m.is_finite() {
         return RIVER_BANK_FLOW_SHARE;
     }
     let u = (across_m / half_width).clamp(0.0, 1.0);
@@ -304,7 +304,7 @@ impl RiverCourse {
     /// `None`). A course no wider than 0 covers nothing.
     pub fn place(&self, x: f64, z: f64) -> Option<RiverPlace> {
         let half = self.half_width();
-        if !(half > 0.0) || !half.is_finite() {
+        if half <= 0.0 || !half.is_finite() {
             return None;
         }
         self.nearest_within(x, z, half)
@@ -339,7 +339,7 @@ impl RiverCourse {
             let len2 = dx * dx + dz * dz;
             // A piece of no length is no piece: the course's points are a hair apart at the
             // least, but a course is read from whatever it was given.
-            if !(len2 > 0.0) || !len2.is_finite() {
+            if len2 <= 0.0 || !len2.is_finite() {
                 continue;
             }
             let t = (((x - ax) * dx + (z - az) * dz) / len2).clamp(0.0, 1.0);

@@ -621,7 +621,7 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
     let half = course.half_width();
     let points = &course.points;
     if points.len() < 2
-        || !(half > 0.0)
+        || half <= 0.0
         || !half.is_finite()
         || points.iter().flatten().any(|c| !c.is_finite())
     {

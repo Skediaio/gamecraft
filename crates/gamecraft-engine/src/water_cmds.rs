@@ -408,27 +408,31 @@ fn answer(edit: &Edit<'_>, id: EntityId) -> Result<Value, CommandError> {
             )
         }
         Some(_) => {
-            let course = area.as_ref().and_then(|a| a.river.as_ref());
-            let shape = course.map(|c| {
+            // The level at the source, the area of the strip, the length and the fall of the
+            // course, and the current in mid-stream there.
+            let said = area.as_ref().and_then(|a| {
+                let c = a.river.as_ref()?;
                 let source = c.points.first().copied().unwrap_or([0.0; 3]);
                 let mouth = c.points.last().copied().unwrap_or([0.0; 3]);
-                (c.area_m2(), c.length_m(), (source[1] - mouth[1]).max(0.0))
+                let flow = c.place(source[0], source[2]).map_or([0.0; 2], |at| at.flow);
+                Some((
+                    a.level,
+                    c.area_m2(),
+                    c.length_m(),
+                    (source[1] - mouth[1]).max(0.0),
+                    flow,
+                ))
             });
-            let flow = course
-                .and_then(|c| c.points.first())
-                .and_then(|p| c.place(p[0], p[2]))
-                .map(|place| place.flow)
-                .unwrap_or([0.0; 2]);
-            (
-                shape
-                    .as_ref()
-                    .map(|_| json!(area.as_ref().map_or(0.0, |a| a.level)))
-                    .unwrap_or(Value::Null),
-                shape.as_ref().map_or(Value::Null, |s| json!(s.0)),
-                shape.as_ref().map_or(Value::Null, |s| json!(s.1)),
-                shape.as_ref().map_or(Value::Null, |s| json!(s.2)),
-                flow,
-            )
+            match said {
+                Some((level, area_m2, length_m, fall_m, flow)) => (
+                    json!(level),
+                    json!(area_m2),
+                    json!(length_m),
+                    json!(fall_m),
+                    flow,
+                ),
+                None => (Value::Null, Value::Null, Value::Null, Value::Null, [0.0; 2]),
+            }
         }
     };
     Ok(json!({
@@ -525,17 +529,18 @@ fn river_of(e: &Entity, args: RiverArgs, old: Option<&River>) -> Result<River, C
             ));
         }
     };
-    let river = River::new(points, levels);
-    let river = match (args.width, old) {
-        (Some(width), _) => river.with_width(width),
-        (None, Some(river)) => river.with_width(river.width_m),
-        (None, None) => river,
-    };
-    let river = match (args.speed, old) {
-        (Some(speed), _) => river.with_speed(speed),
-        (None, Some(river)) => river.with_speed(river.speed_mps),
-        (None, None) => river,
-    };
+    let mut river = River::new(points, levels);
+    // What it keeps of the river it was: its width and its speed, where they are not given.
+    if let Some(before) = old {
+        river.width_m = before.width_m;
+        river.speed_mps = before.speed_mps;
+    }
+    if let Some(width) = args.width {
+        river = river.with_width(width);
+    }
+    if let Some(speed) = args.speed {
+        river = river.with_speed(speed);
+    }
     Ok(river)
 }
 

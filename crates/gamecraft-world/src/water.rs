@@ -134,7 +134,7 @@ impl Water {
 
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         // A water is an area or a river: with a river, nothing of an area is set.
-        if let Some(river) = &self.river {
+        if self.river.is_some() {
             let n = self.outline.len();
             if n != 0 {
                 return Err(ctx.invalid(

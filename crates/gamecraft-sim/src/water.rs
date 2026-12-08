@@ -176,6 +176,7 @@ impl Waters {
     }
 
     /// The area of the entity `id`, when it is water: the river a round lies in, for one.
+    #[cfg(test)]
     pub(crate) fn get(&self, id: EntityId) -> Option<&WaterArea> {
         self.areas.iter().find(|area| area.entity == id)
     }
