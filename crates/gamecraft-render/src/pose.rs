@@ -1970,8 +1970,10 @@ mod tests {
                 Vec3::ZERO,
             ] {
                 let p = row.transform_point3(v);
+                // The vertex's own length, times the scale, and f32's rounding of the sum.
                 assert!(
-                    (p - at).length() <= LEFT_OUT_SCALE * 3.0,
+                    (p - at).length() as f64
+                        <= f64::from(LEFT_OUT_SCALE) * f64::from(v.length()) * 1.01,
                     "{v:?} lands at {p:?}, not at {at:?}"
                 );
             }

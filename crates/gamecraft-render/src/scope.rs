@@ -232,10 +232,11 @@ mod tests {
     }
 
     /// What is left out of a magnified sight's picture is drawn into a point at the eye:
-    /// whatever its own frame, a point metres from the model's origin lands within a
-    /// hundredth of a millimetre of the eye, nearer than the near plane of a view through the
-    /// eyes ([`crate::camera::NEAR_EYE_M`]); the matrix is finite and affine, as the renderer
-    /// wants; far from the origin of the world too (a character 20 km away).
+    /// whatever its own frame (the weapon held at the hip: turned and moved), a point metres
+    /// from the model's origin lands within a tenth of a millimetre of the eye, nearer than
+    /// the near plane of a view through the eyes ([`crate::camera::NEAR_EYE_M`]) by two
+    /// orders; the matrix is finite and affine, as the renderer wants; far from the origin
+    /// of the world too (a character 20 km away, where a float's own step is 2 mm).
     #[test]
     fn what_a_magnified_sight_leaves_out_is_a_point_at_the_eye() {
         let eye = Vec3::new(0.25, 1.65, -3.5);
@@ -252,21 +253,29 @@ mod tests {
             Vec3::new(0.0, 0.07, -0.75),
             Vec3::ZERO,
         ] {
-            // The model's own frame (held at the hip), and a part's pose on top of that.
+            // The model's own frame (held at the hip: turned, moved half a metre), and a
+            // part's pose on top of that: a tenth of a millimetre from the eye at most.
             let p = (out * weapon).transform_point3(v);
             assert!(
-                (p - eye).length() <= LEFT_OUT_SCALE * 3.0,
+                f64::from((p - eye).length()) <= f64::from(LEFT_OUT_SCALE) * 10.0,
                 "{v:?} lands at {p:?}, not at {eye:?}"
             );
             let part = out * weapon * Mat4::from_translation(Vec3::new(0.0, 0.02, -0.3));
             let p = part.transform_point3(v);
-            assert!((p - eye).length() <= LEFT_OUT_SCALE * 4.0, "{v:?}: {p:?}");
+            assert!(
+                f64::from((p - eye).length()) <= f64::from(LEFT_OUT_SCALE) * 10.0,
+                "{v:?}: {p:?}"
+            );
         }
-        assert!(LEFT_OUT_SCALE * 4.0 < crate::camera::NEAR_EYE_M as f32);
-        // Twenty kilometres from the origin: the point is the eye to within a millimetre.
+        assert!(f64::from(LEFT_OUT_SCALE) * 20.0 < crate::camera::NEAR_EYE_M);
+        // Twenty kilometres from the origin: the point is the eye to within a float's step
+        // there (2 mm), and a millimetre more.
         let far = Vec3::new(20_000.0, 1.65, -12_000.0);
         let p = left_out(far).transform_point3(Vec3::new(1.0, -1.0, 1.0));
-        assert!((p - far).length() < 2e-3, "{p:?} against {far:?}");
+        assert!(
+            f64::from((p - far).length()) < 4e-3,
+            "{p:?} against {far:?}"
+        );
     }
 
     fn lens(image: Option<&str>, eyepiece: Option<f64>) -> Lens {

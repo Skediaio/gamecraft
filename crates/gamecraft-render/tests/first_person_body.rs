@@ -1,12 +1,14 @@
 //! The viewer's own body in the first person (`docs/design/held-weapon.md`, *The body in the
 //! first person*): the body is single-sided, so its back faces are culled from the eye; the
 //! head, a helmet skinned to it and a rigid one on `socket_head` draw nothing in the first
-//! person (the helmet is drawn again from the side); and so looking down 60 degrees with the
-//! rifle at the hip shows the chest and the carrier as closed surfaces (not one pixel of the
-//! ground where the body is), with the hands on the weapon. The still `fp-look-down.png` is
-//! written to `out/` (or `GAMECRAFT_OUT_DIR`). The tests skip without a GPU adapter and fail
-//! with `GAMECRAFT_REQUIRE_GPU=1`. What the view leaves free is
-//! `tests/first_person_view.rs`; the stills of every state are `tests/first_person_stills.rs`.
+//! person (the helmet is drawn again from the side); looking down 60 degrees with the rifle
+//! at the hip shows the chest and the carrier as closed surfaces (not one pixel of the ground
+//! where the body is), with the hands on the weapon; and through a sight that magnifies the
+//! viewer's own body, hands, gear and weapon draw nothing. The stills `fp-look-down.png`,
+//! `fp-scope-4x.png` and `fp-scope-dot.png` are written to `out/` (or `GAMECRAFT_OUT_DIR`).
+//! The tests skip without a GPU adapter and fail with `GAMECRAFT_REQUIRE_GPU=1`. What the
+//! view leaves free is `tests/first_person_view.rs`; the stills of every state are
+//! `tests/first_person_stills.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -19,9 +21,16 @@
 mod common;
 
 use common::first_person::*;
+use common::glb::box_mesh;
 
-use gamecraft_render::held::Held;
+use gamecraft_project::textures::pack_glb;
+use gamecraft_render::held::{AIM_FOV_SHARE, Held, fov_lens_deg, lens_magnifies};
+use gamecraft_world::Component;
+use gamecraft_world::attachments::Attachment;
 use gamecraft_world::gear::{FirstPerson, Worn};
+use gamecraft_world::held::{Focus, Lens};
+use serde_json::json;
+use std::collections::BTreeMap;
 
 /// Looking down 60 degrees in the first person, the rifle at the hip: the chest and the
 /// carrier are there as closed surfaces (not one pixel of the ground where the body is), and
@@ -147,5 +156,193 @@ fn the_head_and_the_helmet_draw_nothing_in_the_first_person() {
     assert!(
         differing_pixels(&with, &without) > 500,
         "the helmet is drawn from the side"
+    );
+}
+
+/// The test's optic, as the weapon slot's attachment names it.
+const PRISM: &str = "gear/prism.glb";
+
+/// The weapon's id colour of the id pictures ([`Adapter::renderer_ids`]).
+const WEAPON_ID: [f32; 3] = [1.0, 0.25, 0.0];
+
+/// An optic standing on `socket_sight` of the example weapon: a dark housing 30 x 60 x 90 mm
+/// with its base on the socket, and a lens at the housing's centre, 30 mm up, that declares
+/// a cyan dot (no id colour of the pictures). `magnified`: the lens magnifies 4x and the
+/// view ends in a 40 mm eyepiece; else it is a red dot. With `id`, every material black and
+/// that colour as emissive light, as an id picture wants.
+fn prism(magnified: bool, id: Option<[f32; 3]>) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let mut doc = json!({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+        "nodes": [], "meshes": [], "materials": [], "bufferViews": [], "accessors": []});
+    let housing = box_mesh(
+        &mut doc,
+        &mut bin,
+        "housing",
+        ([-0.015, 0.0, -0.045], [0.015, 0.06, 0.045], [0.0; 3]),
+        (None, [0.05, 0.05, 0.05]),
+    );
+    let mut reticle = json!({
+        "shape": "dot", "radius_moa": 2, "aperture_m": 0.012, "color_srgb": [0, 255, 255],
+    });
+    if magnified {
+        reticle["magnification"] = json!(4);
+        reticle["eyepiece_diameter_m"] = json!(0.04);
+    }
+    doc["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "prism", "mesh": housing}));
+    doc["nodes"].as_array_mut().unwrap().push(json!({
+        "name": "lens", "translation": [0.0, 0.03, 0.0],
+        "extras": {"gamecraft": {"reticle": reticle}},
+    }));
+    if let Some(color) = id {
+        for m in doc["materials"].as_array_mut().unwrap() {
+            m["pbrMetallicRoughness"]["baseColorFactor"] = json!([0.0, 0.0, 0.0, 1.0]);
+            m["pbrMetallicRoughness"]["metallicFactor"] = json!(0.0);
+            m["emissiveFactor"] = json!(color);
+        }
+    }
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
+    pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// The dressed soldier with an optic on its weapon's sight (the node `socket_sight`), and
+/// what the host measured of the optic for the first person (its lens), handed to the world
+/// with the rest.
+fn with_optic(
+    magnified: bool,
+) -> (
+    gamecraft_world::World,
+    gamecraft_world::HeightField,
+    gamecraft_world::EntityId,
+) {
+    let (mut world, hf, id) = soldier(dressed());
+    let entity = world.entity_mut(id).unwrap();
+    let mut weapons = entity.weapons().unwrap().clone();
+    // The mount names the socket without its prefix (`socket_sight` is `sight`).
+    weapons.slots[0]
+        .attachments
+        .push(Attachment::new("sight", PRISM));
+    entity.set_component(Component::Weapons(weapons));
+    let summary = gamecraft_project::inspect(&prism(magnified, None), &|_: &str| None).unwrap();
+    assert!(summary.warnings().is_empty(), "{:?}", summary.warnings());
+    let mut held = world.all_model_held().clone();
+    held.insert(PRISM.into(), summary.held.clone());
+    world.set_model_holds(held);
+    (world, hf, id)
+}
+
+/// The soldier's view through its eyes, aimed, after the clips have faded in (the clock runs
+/// without drawing), in a camera of the field `lens` asks for.
+fn through(
+    r: &mut gamecraft_render::WorldRenderer,
+    world: &gamecraft_world::World,
+    hf: &gamecraft_world::HeightField,
+    id: gamecraft_world::EntityId,
+    lens: Option<&Lens>,
+) -> gamecraft_render::Picture {
+    let plain = Focus::default();
+    let mut camera = eyes(0.0, 0.0);
+    camera.fov_y_deg = fov_lens_deg(70.0, AIM_FOV_SHARE, 0.0, plain, plain, lens);
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    r.set_held(Some(Held::settled(true)));
+    r.set_bodies(BTreeMap::from([(id, body(true, 0.0))]));
+    let problems = r.sync(world, Some(hf));
+    let unsaid: Vec<String> = problems
+        .iter()
+        .filter(|p| !p.contains("no clip `prone_idle`") && !p.contains("no clip `crawl`"))
+        .cloned()
+        .collect();
+    assert!(unsaid.is_empty(), "{unsaid:?}");
+    let mut t = 0.0;
+    for _ in 0..6 {
+        t += 0.2;
+        r.advance(camera, t).unwrap();
+    }
+    picture(r, camera, t)
+}
+
+/// Through a sight that magnifies the viewer's own body, hands, gear and weapon draw nothing
+/// (`docs/design/held-weapon.md`, *Magnification*; 2026-12-08, a game's request): the lens's
+/// picture is the world alone. What decides is the lens's magnification over the aimed view
+/// ([`lens_magnifies`]). With a 4x optic on the example weapon's sight, aimed, not one pixel
+/// inside the eyepiece of the id picture is the body's, the gear's or the weapon's (before
+/// that day the weapon's own sight, the receiver and the hands on it stood in the lens,
+/// magnified); with the same optic as a red dot, which magnifies nothing, all of them are
+/// drawn, as in any aimed view. The stills `fp-scope-4x.png` and `fp-scope-dot.png` are the
+/// views in their own colours.
+#[test]
+fn a_magnified_sight_leaves_the_viewer_s_body_hands_and_weapon_out_of_its_picture() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let scope = gamecraft_project::inspect(&prism(true, None), &|_: &str| None)
+        .unwrap()
+        .held
+        .lens
+        .clone()
+        .expect("the prism declares a lens");
+    assert_eq!(scope.magnification, 4.0);
+    assert!(lens_magnifies(Some(&scope), 70.0));
+    assert!(!lens_magnifies(None, 70.0), "a red dot magnifies nothing");
+
+    // The weapon is aimed through the optic's lens: it is the sight.
+    let (world, hf, id) = with_optic(true);
+    let carried = gamecraft_render::held::carried(&world, world.entity(id).unwrap())
+        .expect("the soldier carries its weapon");
+    assert!(
+        carried.sight_is_lens && lens_magnifies(carried.lens.as_ref(), 70.0),
+        "the weapon is aimed through the optic's lens: {:?}",
+        carried.lens
+    );
+    // The views in their own colours.
+    let mut r = adapter.renderer();
+    r.provide_asset(PRISM, prism(true, None));
+    let p = through(&mut r, &world, &hf, id, Some(&scope));
+    save("fp-scope-4x.png", &p);
+    drop(r);
+    let mut r = adapter.renderer();
+    r.provide_asset(PRISM, prism(false, None));
+    let (world, hf, id) = with_optic(false);
+    let q = through(&mut r, &world, &hf, id, None);
+    save("fp-scope-dot.png", &q);
+    drop(r);
+
+    // The id pictures: the body magenta, the gear green, the weapon (the optic with it)
+    // orange. Inside the eyepiece (40 mm from 20 cm: 241 pixels of 720 lines) and the same
+    // square of the red dot's view.
+    let half = 200.0;
+    let (cx, cy) = ((W / 2) as usize, (H / 2) as usize);
+    let mut ids = adapter.renderer_ids();
+    ids.provide_asset(PRISM, prism(true, Some(WEAPON_ID)));
+    let (world, hf, id) = with_optic(true);
+    let p = through(&mut ids, &world, &hf, id, Some(&scope));
+    let [body, gear, weapon, _, total] = ids_in(&p, cx, cy, half);
+    println!(
+        "through the 4x optic: {body} pixels of the body, {gear} of the gear, {weapon} of the          weapon in the {total} pixels round the middle"
+    );
+    assert_eq!(
+        body + gear + weapon,
+        0,
+        "the viewer's own body, gear or weapon is drawn inside the eyepiece"
+    );
+    drop(ids);
+    let mut ids = adapter.renderer_ids();
+    ids.provide_asset(PRISM, prism(false, Some(WEAPON_ID)));
+    let (world, hf, id) = with_optic(false);
+    let q = through(&mut ids, &world, &hf, id, None);
+    let [body, gear, weapon, _, _] = ids_in(&q, cx, cy, half);
+    println!(
+        "through the red dot: {body} pixels of the body, {gear} of the gear, {weapon} of the weapon"
+    );
+    assert!(
+        body + gear + weapon > 2000,
+        "through the red dot the weapon and the hands on it are drawn: {body}, {gear}, {weapon}"
+    );
+    assert!(
+        weapon > 500,
+        "{weapon} pixels of the weapon through the red dot"
     );
 }
