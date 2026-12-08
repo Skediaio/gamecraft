@@ -259,7 +259,7 @@ fn pennant(a: &Animation, plays: &[Play], t: f64) -> [f32; 3] {
 #[test]
 fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
     let data = read(&file());
-    assert!(data.warnings.is_empty(), "{:?}", data.warnings);
+    assert!(data.warnings.is_empty(), "{data.warnings:?}");
     let a = animation(&data);
     let (spin, wave, brake) = (
         a.clip("spin").unwrap(),
@@ -302,7 +302,7 @@ fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
         ],
         json!({"gamecraft": {"autoplay": 3}}),
     ));
-    assert!(data.warnings.is_empty(), "{:?}", data.warnings);
+    assert!(data.warnings.is_empty(), "{data.warnings:?}");
     let a = animation(&data);
     assert!(!a.play_of(a.clip("spin").unwrap()).looped);
     assert_eq!(a.play_of(a.clip("brake").unwrap()).blend_s, BLEND_S as f32);
@@ -326,7 +326,7 @@ fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
     // An empty name, or no word at all, is as good as none and says nothing.
     for asset in [json!({}), json!({"gamecraft": {"autoplay": "  "}})] {
         let data = read(&windmill(&[], asset));
-        assert!(data.warnings.is_empty(), "{:?}", data.warnings);
+        assert!(data.warnings.is_empty(), "{data.warnings:?}");
         assert_eq!(animation(&data).autoplay, None);
     }
 }
@@ -547,7 +547,7 @@ fn a_hostile_clip_or_time_gives_a_finite_pose() {
     let many: Vec<Play> = (0..(MAX_LAYERS + 4))
         .map(|i| {
             by_name(
-                if i % 2 == 0 { "brake" } else { "spin" },
+                if i.is_multiple_of(2) { "brake" } else { "spin" },
                 5.0 + i as f64 * 0.3,
             )
         })

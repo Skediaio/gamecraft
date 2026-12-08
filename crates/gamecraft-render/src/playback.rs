@@ -413,7 +413,7 @@ pub fn nodes(rig: &keyframes::Rig, plays: &[NodePlay], t: f64) -> Vec<Trs> {
 /// instant of the take-over, where the pose that showed is kept, to before its end. A weight
 /// that is not a number (a blend of no seconds) is none.
 fn blending(w: f64) -> bool {
-    w >= 0.0 && w < 1.0
+    (0.0..1.0).contains(&w)
 }
 
 /// The transform of `node` at `t` under the plays `layers`, which all started by `t` and are
