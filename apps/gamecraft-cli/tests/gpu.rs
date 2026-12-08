@@ -681,7 +681,8 @@ fn flash_pixels_near(
 #[test]
 fn a_still_one_frame_after_a_shot_shows_the_flash_and_none_half_a_second_on() {
     let dir = Temp::new("shots");
-    let mut s = Server::start("serve", &[], &dir.0);
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start("serve", &["--automation-write-root", &root], &dir.0);
     s.ok("file.new", json!({"name": "F"}));
     s.ok(
         "terrain.set",
