@@ -5,7 +5,10 @@ on:
     # A `gate/<name>` branch is a merge waiting for its gate: the same checks as main, run before
     # main moves to it.
     branches: [main, 'gate/**']
+  # A merge goes to main as a pull request (docs/development.md, *Merging*): while it is a draft
+  # only the `quick` job runs; marked ready, the full gate runs.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The release pipeline runs this same gate on a tagged commit (release.yml), there on the
   # tag's ref and without the build caches: a release is built from a clean checkout.
   workflow_call:
@@ -26,17 +29,46 @@ permissions:
 # before it, which it supersedes. The gate the release pipeline calls is not such a run: it is
 # known by the ref the release passed in (only a workflow_call sets it), it has a group of its
 # own, named after the tag, and it is never cancelled, so no push to main can cancel a release.
-# The runs of a pull request are not grouped.
+# A pull request's run is cancelled by its next push, or by its being marked ready.
 concurrency:
-  group: ci-${{ (inputs.ref || '') != '' && format('release-{0}', inputs.ref) || github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ (inputs.ref || '') == '' && github.event_name == 'push' }}
+  group: ci-${{ (inputs.ref || '') != '' && format('release-{0}', inputs.ref) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ (inputs.ref || '') == '' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 
 env:
   CARGO_TERM_COLOR: always
 
 # Every action is pinned to the commit its version tag resolves to (docs/releasing.md).
 jobs:
+  # A draft pull request's gate: what breaks a merge most often, in about a quarter of an hour.
+  # Formatting, clippy over the workspace and over the window with its sound, the WebAssembly
+  # check, the layers and xtask's own tests (among them the GPU list against the nextest
+  # configuration). No other tests, no pictures: those are the full gate's, which a draft does
+  # not run.
+  quick:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: ALSA (cpal)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p gamecraft --features native-audio --all-targets -- -D warnings
+      - run: cargo xtask layers
+      - run: cargo xtask wasm
+      - run: cargo test -p xtask
+
   check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -86,6 +118,7 @@ jobs:
 
   # Compile the picture binaries once; the archive preserves executable permissions.
   gpu-build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -134,6 +167,7 @@ jobs:
   # by the seconds each binary took on a hosted runner.
   gpu-tests:
     needs: gpu-build
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -164,6 +198,7 @@ jobs:
   # The determinism scenarios natively and as WebAssembly in Node, every hash compared
   # (docs/architecture.md, Determinism).
   wasm-hash:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     env:
       # The CLI must be the version of the `wasm-bindgen` crate the workspace pins.
@@ -198,6 +233,7 @@ jobs:
   # The window in a browser (docs/roadmap.md, M1): Trunk builds it for wasm32, the smoke test
   # walks it in headless Chrome on WebGPU over SwiftShader, and its two pictures are kept.
   browser-smoke:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -262,6 +298,7 @@ jobs:
   # The window's sound output (cpal, `native-audio`) is opt-in and needs ALSA's development
   # files, which the other jobs do not have: this job keeps it compiling and clippy-clean.
   native-audio:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
