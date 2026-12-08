@@ -3840,9 +3840,9 @@ pub fn water_flow(hashes: &mut Hashes) -> Result<(), String> {
             &json!({"x": x, "z": z}),
         )?;
         said.push(json!([
-            ground["surface"],
-            ground["water_depth_m"],
-            ground["water_flow_mps"]
+            ground.get("surface"),
+            ground.get("water_depth_m"),
+            ground.get("water_flow_mps")
         ]));
     }
     let flows = Value::Array(said);
@@ -3870,7 +3870,7 @@ pub fn water_flow(hashes: &mut Hashes) -> Result<(), String> {
     let mut ended = Vec::new();
     for name in ["Stiller", "Carrier", "Wader", "Ball"] {
         let e = run(&mut play, "entity.get", &json!({"id": name}))?;
-        ended.push(json!([name, e["position"].clone()]));
+        ended.push(json!([name, e.get("position")]));
     }
     let x_of = |who: usize| -> Result<f64, String> {
         ended
