@@ -409,9 +409,12 @@ impl GpuPictures {
             request.wind.map(|c| c as f32),
         );
         // Through that character's eyes its weapon is held to the eye: aimed when its input
-        // says so, and the view narrowed with it.
+        // says so, resting at the height of its sight while its body lies (as the window
+        // holds it: the request carries the share the simulation's posture gives), and the
+        // view narrowed with it.
         let held = request.hidden.map(|_| {
             gamecraft_render::held::Held::settled(request.aiming)
+                .lying(request.lying)
                 .reloading(request.reload.map(|r| r.done))
                 .down(request.down.map_or(gamecraft_render::hold::Down::UP, |d| {
                     gamecraft_render::hold::Down {

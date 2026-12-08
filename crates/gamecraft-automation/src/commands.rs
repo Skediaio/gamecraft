@@ -1012,6 +1012,7 @@ impl Host {
             // as a picture poses it: lowered, or tilting in a reload.
             reload: None,
             down: None,
+            lying: 0.0,
             shadow_filter: None,
             shadow_radius_m: None,
             exposure: None,
@@ -1394,6 +1395,14 @@ impl Host {
                 .and_then(|id| sim.weapon_down(id))
                 .map(crate::host::DownState::of)
         });
+        // How far the followed character's body lies, as the simulation says of its posture:
+        // through its eyes what it carries rests at the height of its sight, as the window
+        // holds it (the same function, `Posture::lying`).
+        let lying = self
+            .session
+            .live()
+            .and_then(|sim| followed.and_then(|id| sim.posture(id)))
+            .map_or(0.0, gamecraft_sim::Posture::lying);
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton; nothing when nothing plays.
         let bodies = self.live_bodies();
@@ -1581,6 +1590,8 @@ impl Host {
             reloads,
             downs,
             down,
+            // Through its eyes a lying body rests what it carries at the height of its sight.
+            lying,
             bodies,
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),

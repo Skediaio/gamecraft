@@ -123,6 +123,77 @@ fn bindings_read_the_character_in_the_document_and_in_play() {
     );
 }
 
+/// The built-in profile's magazine by feel says `MAGAZINE FULL` only of a full magazine
+/// (2026-12-08): a shot leaves the magazine a round short, and the corner of the HUD says
+/// `MAGAZINE NEARLY FULL`. Until then its top band held every share from 0.75 up, so the first
+/// shots of a full magazine read `MAGAZINE FULL`, in the window and in a picture taken after
+/// `sim.fire` (found by the effects work, PR #9). The words follow the share, which is the
+/// truth an agent reads (`value`), and a refilled magazine is full again.
+#[test]
+fn the_builtin_magazine_by_feel_says_full_only_of_a_full_magazine() {
+    let mut s = range();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    // A check of the magazine before any shot: full, and shown for it.
+    s.run("hud.check", &json!({"entity": "Shooter"})).unwrap();
+    let share = widget(&widgets(&mut s, "builtin"), "text", "weapon.magazine.share");
+    assert_eq!(share["drawn"], json!(true), "{share}");
+    assert_eq!(share["value"], json!(1.0), "{share}");
+    assert_eq!(share["text_key"], json!("hud.magazine.full"), "{share}");
+    assert_eq!(share["text"], json!("MAGAZINE FULL"), "{share}");
+    // Shot by shot, six rounds: the words follow the share, and one round short is not full.
+    for (left, key, text) in [
+        (5, "hud.magazine.nearly_full", "MAGAZINE NEARLY FULL"),
+        (4, "hud.magazine.about_half", "MAGAZINE ABOUT HALF"),
+        (3, "hud.magazine.about_half", "MAGAZINE ABOUT HALF"),
+        (2, "hud.magazine.low", "MAGAZINE LOW"),
+        (1, "hud.magazine.low", "MAGAZINE LOW"),
+    ] {
+        let shot = s.run("sim.fire", &json!({"entity": "Shooter"})).unwrap();
+        assert_eq!(shot["magazine"]["left"], json!(left), "{shot}");
+        // The launcher is ready again (0.2 s); the shot is still recent (3 s).
+        s.run("sim.step", &json!({"ticks": 13})).unwrap();
+        let list = widgets(&mut s, "builtin");
+        let share = widget(&list, "text", "weapon.magazine.share");
+        assert_eq!(
+            share["value"],
+            json!(f64::from(left) / 6.0),
+            "{left} left: {share}"
+        );
+        assert_eq!(share["drawn"], json!(true), "{left} left: {share}");
+        assert_eq!(share["text_key"], json!(key), "{left} left: {share}");
+        assert_eq!(share["text"], json!(text), "{left} left: {share}");
+        assert_ne!(
+            share["text"],
+            json!("MAGAZINE FULL"),
+            "{left} of 6 is not full: {share}"
+        );
+    }
+    // The last round: the magazine empties, its reload begins at once and is shown; nothing
+    // is said by feel over it.
+    let last = s.run("sim.fire", &json!({"entity": "Shooter"})).unwrap();
+    assert_eq!(last["magazine"]["left"], json!(0), "{last}");
+    assert_eq!(last["magazine"]["reloading"], json!(true), "{last}");
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let list = widgets(&mut s, "builtin");
+    assert_eq!(
+        widget(&list, "text", "weapon.magazine.share")["drawn"],
+        json!(false),
+        "{list:?}"
+    );
+    let reloading = widget(&list, "text", "weapon.reloading");
+    assert_eq!(reloading["drawn"], json!(true), "{reloading}");
+    assert_eq!(reloading["text"], json!("RELOADING"), "{reloading}");
+    // The reload done (2.5 s), while the shot is still recent (3 s): full again, in truth.
+    s.run("sim.step", &json!({"ticks": 160})).unwrap();
+    let list = widgets(&mut s, "builtin");
+    let share = widget(&list, "text", "weapon.magazine.share");
+    assert_eq!(share["value"], json!(1.0), "{share}");
+    assert_eq!(share["drawn"], json!(true), "{share}");
+    assert_eq!(share["text_key"], json!("hud.magazine.full"), "{share}");
+    assert_eq!(share["text"], json!("MAGAZINE FULL"), "{share}");
+}
+
 /// A profile with one prompt widget bound to `interact.prompt`, set as the one in use.
 fn prompt_profile(s: &mut Session) {
     let sample = Profile::parse(

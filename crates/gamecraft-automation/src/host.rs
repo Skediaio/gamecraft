@@ -368,6 +368,16 @@ pub struct RenderRequest {
     /// sights. A renderer applies it to `gamecraft_render::WorldRenderer::set_held`'s pose
     /// (`gamecraft_render::held::Held::lowered`/`running`). `None` when it is up.
     pub down: Option<DownState>,
+    /// How far the character the camera follows in the first person lies, 0 (standing or
+    /// crouched) to 1 (prone), as the simulation says of its posture
+    /// ([`gamecraft_sim::Posture::lying`]): what it carries then rests at the height of its
+    /// sight, where a standing body carries it 20 cm under the eye and the lower part of a
+    /// rifle would be under the ground (`docs/design/held-weapon.md`, *Lying*). The window
+    /// works its own frame's share out by the same function, so a picture and the window
+    /// cannot drift apart. A renderer applies it to
+    /// `gamecraft_render::WorldRenderer::set_held`'s pose (`gamecraft_render::held::Held::lying`).
+    /// 0 in the third person, while nothing plays, and for a body that does not lie.
+    pub lying: f64,
     /// Settled or partial visual focus requested for a first-person picture, 0 to 1.
     /// Focus is window-local, not simulation input.
     pub focus: f64,
