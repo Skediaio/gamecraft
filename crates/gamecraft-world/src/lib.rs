@@ -348,7 +348,7 @@ pub use treatment::{
 pub use trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 pub use vault::Vault;
 pub use vehicle::{
-    AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Vehicle, VehicleZone, Wheel, ZoneBox,
+    AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Steering, Vehicle, VehicleZone, Wheel, ZoneBox,
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};

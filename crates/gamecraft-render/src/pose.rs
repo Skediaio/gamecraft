@@ -228,6 +228,9 @@ pub struct Motion {
     pub grounded: bool,
     /// The simulation lets the character run and its input asks to: running is standing only.
     pub run: bool,
+    /// Where the character sits ([`crate::seated`]): in no seat, or in a seat, the driver's
+    /// or another. A seated body takes the stance pose and sits; it plays no locomotion clip.
+    pub seat: crate::seated::Seat,
 }
 
 impl Default for Motion {
@@ -246,6 +249,7 @@ impl Default for Motion {
             turn_rate_deg: 0.0,
             grounded: true,
             run: false,
+            seat: crate::seated::Seat::None,
         }
     }
 }
@@ -286,6 +290,7 @@ impl Motion {
             turn_rate_deg: finite_or_zero(self.turn_rate_deg),
             grounded: self.grounded,
             run: self.run,
+            seat: self.seat,
         }
     }
 
@@ -365,6 +370,8 @@ pub struct StanceReport {
     pub head_limited: bool,
     /// The lean asked for more roll than [`Limits`] allows.
     pub lean_limited: bool,
+    /// The character sits ([`Skeleton::sits`]): what sitting did; `None` standing.
+    pub seat: Option<crate::seated::SeatReport>,
 }
 
 /// The matrix at `i`, the identity beyond the list.
@@ -1295,8 +1302,9 @@ impl Skeleton {
     /// (model units), bending its knee towards `pole`, back to the ankle position `planted`
     /// its clip had before anything moved; writes the solution into `locals`: how far the
     /// ankle then is from that place, in the model's units (the caller scales it). A leg that
-    /// cannot be solved stays where the shift put it.
-    fn plant_leg(
+    /// cannot be solved stays where the shift put it. A seat folds its legs with it too
+    /// ([`Skeleton::sits`]).
+    pub(crate) fn plant_leg(
         &self,
         leg: [usize; 3],
         dy: f32,
@@ -1816,6 +1824,7 @@ mod tests {
             turn_rate_deg: f32::NEG_INFINITY,
             grounded: false,
             run: true,
+            seat: crate::seated::Seat::None,
         };
         assert_eq!(
             weird.sane(),
@@ -1832,6 +1841,7 @@ mod tests {
                 turn_rate_deg: 0.0,
                 grounded: false,
                 run: true,
+                seat: crate::seated::Seat::None,
             }
         );
         assert_eq!(weird.sane().eye(), Vec3::new(0.0, 0.0, 0.0));

@@ -313,6 +313,8 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
         yaw_deg: 0.0,
         camera: None,
+        eye: None,
+        door: true,
         mount: None,
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
@@ -384,7 +386,6 @@ fn session_with_mount() -> Session {
 /// material that wears in the table and a plate of it over Scout's thorax added to the
 /// document before the session starts, which is no undo step.
 const NEEDS_PLATE: &str = "plate.";
-
 fn session_with_plate(playing: bool) -> Session {
     use gamecraft_world::{Component, EntityId, Material, Plate, PlateFacing, Plates, Wear};
     let mut world = example().document().clone();
@@ -628,11 +629,13 @@ fn session_with_sheet(playing: bool) -> Session {
     s
 }
 
-/// Commands whose example needs a material: the example world's table is empty (giving it
-/// one would change its hash), so they run on the example world with a `drywall` material
-/// added to the document before the session starts, which is no undo step. `material.set`'s
-/// own example adds one called `drywall`.
+/// Commands whose example needs a material or a surface: the example world's tables are
+/// empty (giving them one would change its hash), so they run on the example world with a
+/// `drywall` material and the surface of a `clay` added to the document before the session
+/// starts, which is no undo step. `material.set`'s own example adds one called `drywall`, and
+/// `surface.set`'s own example the surface of the `clay`.
 const NEEDS_MATERIAL: &str = "material.";
+const NEEDS_SURFACE: &str = "surface.";
 
 fn session_with_material(playing: bool) -> Session {
     use gamecraft_world::Material;
@@ -649,6 +652,9 @@ fn session_with_material(playing: bool) -> Session {
             wear: None,
         },
     );
+    world
+        .surfaces
+        .insert("clay".into(), gamecraft_world::Surface::FULL);
     let mut s = Session::new(world);
     if playing {
         s.run("sim.start", &serde_json::json!({})).unwrap();
@@ -727,7 +733,9 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_tilemap(scope == Scope::Play)
     } else if name.starts_with(NEEDS_SHEET) && name != "sheet.add" {
         session_with_sheet(scope == Scope::Play)
-    } else if name.starts_with(NEEDS_MATERIAL) && name != "material.set" {
+    } else if (name.starts_with(NEEDS_MATERIAL) && name != "material.set")
+        || (name.starts_with(NEEDS_SURFACE) && name != "surface.set")
+    {
         session_with_material(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()

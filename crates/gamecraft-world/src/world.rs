@@ -25,9 +25,9 @@ use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
 use crate::surface::Surface;
 use crate::{
-    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, Inside, MarkingKind,
-    ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer,
-    Trigger, VarValue, View, WorldError,
+    Ammo, Component, Entity, EntityDraft, EntityId, Environment, HeightField, Heightmap, Inside,
+    MarkingKind, ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain,
+    Timer, Trigger, VarValue, View, WorldError,
 };
 use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
@@ -1016,12 +1016,27 @@ impl World {
         self.terrain.as_ref().and_then(|t| t.material.as_deref())
     }
 
+    /// What the ground is made of at world `x`, `z`, since 2026-12-07: the `made_of` of the
+    /// terrain layer that covers the point most ([`HeightField::top_layer_at`]), else the
+    /// terrain's own `material`; `None` without a terrain, outside it, or where neither names
+    /// one. What a wheel, a foot, a round and the ground queries find on the ground there.
+    pub fn ground_material_at(&self, field: &HeightField, x: f64, z: f64) -> Option<&str> {
+        let terrain = self.terrain.as_ref()?;
+        // A field without a painted layer anywhere gives no top layer: the terrain's own then.
+        terrain
+            .layers
+            .get(field.top_layer_at(x, z).unwrap_or(usize::MAX))
+            .and_then(|layer| layer.made_of.as_deref())
+            .or(terrain.material.as_deref())
+    }
+
     /// The material of the world's `materials` with this name.
     pub fn material(&self, name: &str) -> Option<&Material> {
         self.materials.get(name)
     }
 
-    /// What still names the material `name` ([`MaterialUsers`]): the ground, every entity with
+    /// What still names the material `name` ([`MaterialUsers`]): the ground, every terrain
+    /// layer whose `made_of` is it, every entity with
     /// a `material` component of it, every character that wears a plate of it, and every entity
     /// whose model collides as its own geometry with a part the asset says is made of it. One
     /// walk over the entities, in id order. A name the world's `materials` does not have is
@@ -1031,6 +1046,13 @@ impl World {
             ground: self.ground_material_name() == Some(name),
             ..MaterialUsers::default()
         };
+        if let Some(terrain) = &self.terrain {
+            for (index, layer) in terrain.layers.iter().enumerate() {
+                if layer.made_of.as_deref() == Some(name) {
+                    users.layers.push((index, layer.name.clone()));
+                }
+            }
+        }
         for entity in self.entities() {
             if entity.made_of().is_some_and(|m| m.material == name) {
                 users.made_of.push(entity.id);
@@ -2568,6 +2590,23 @@ impl World {
                 name,
                 self.materials.keys().cloned(),
             ));
+        }
+        for (i, layer) in self
+            .terrain
+            .iter()
+            .flat_map(|t| t.layers.iter())
+            .enumerate()
+        {
+            if let Some(name) = layer.made_of.as_deref()
+                && !self.materials.contains_key(name)
+            {
+                return Err(unknown_material(
+                    ctx,
+                    &format!("terrain.layers[{i}].made_of"),
+                    name,
+                    self.materials.keys().cloned(),
+                ));
+            }
         }
         Ok(())
     }

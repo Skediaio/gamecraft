@@ -128,6 +128,7 @@ pub mod road_surface;
 pub mod roads;
 pub mod ruts;
 mod scope;
+pub mod seated;
 mod shadows;
 pub mod sheets;
 pub mod skinned_lod;

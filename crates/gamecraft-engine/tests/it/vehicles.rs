@@ -169,6 +169,7 @@ fn vehicle_add_set_and_remove_are_edits_of_the_document() {
                 "anti_roll": [],
                 "drivetrain": null,
                 "brakes": null,
+                "steering": null,
                 "zones": [],
                 "sound": null
             })
@@ -269,6 +270,7 @@ fn the_catalog_documents_the_vehicle() {
             "anti_roll",
             "drivetrain",
             "brakes",
+            "steering",
             "zones",
             "sound"
         ]

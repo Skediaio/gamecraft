@@ -92,6 +92,7 @@ pub mod plants;
 mod plate_cmds;
 mod play_cmds;
 mod prefab_cmds;
+mod record_cmds;
 mod road_cmds;
 mod road_junction_cmds;
 pub mod save;

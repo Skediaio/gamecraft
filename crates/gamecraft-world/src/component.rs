@@ -749,6 +749,11 @@ pub struct Character {
     /// `docs/design/vault.md`). Left out: the engine's numbers, on a press of `vault` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault: Option<crate::vault::Vault>,
+    /// That it is drawn: its model, else its capsule. `false` (since 2026-12-07): it draws
+    /// nothing, as a hidden model or shape does, and still walks, collides, sits in a vehicle
+    /// and is followed by the camera: the unseen driver of a car (`entity.set {visible}`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub visible: bool,
 }
 
 impl Default for Character {
@@ -771,6 +776,7 @@ impl Default for Character {
             throw: None,
             sway: None,
             vault: None,
+            visible: true,
         }
     }
 }

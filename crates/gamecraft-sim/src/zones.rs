@@ -1144,7 +1144,7 @@ pub(crate) fn meet(
                                 target: Some(id),
                                 point,
                                 normal,
-                                material: plate.material.clone(),
+                                material: Some(plate.material.clone()),
                                 entry_speed_mps: speed,
                                 entry_energy_j: energy,
                                 speed_mps: speed_out,

@@ -33,14 +33,20 @@ only while playing, it is part of the state hash, and `sim.state` lists the ones
   - drag: `a = -(rho / rho0) * v_rel * |v_rel| * Cd(Mach) / (BC)` with `v_rel` the velocity
     relative to the air and `Cd(Mach)` the G7 reference drag function (a published table,
     interpolated linearly), integrated with a second-order scheme;
-  - gravity.
+  - gravity;
+  - water (`water.md`, *Rounds in water*, since 2026-12-08): where a substep's way meets the
+    surface of a water area, or a round lies under one, the substep is cut there and each
+    stretch flies in its own medium: a grazing round skips off the surface, a steeper one goes
+    in, is slowed by the water and spent (*In water*).
   Rain and mist do not move a projectile; they shorten what characters see (below).
 - **Hits**: the segment flown in a substep is tested against the terrain, every shape, every
   model's collider box and every character (a capsule from feet to head; the ones near the
   segment are found through the cells of the tick, see *As built*). The first hit ends the
   flight and produces a `hit` event `{projectile, shooter, target?, point, normal, speed_mps,
-  energy_j, material?, depth_m?, zone?, plate?}`; a projectile that falls below the ground, leaves
-  the terrain by more than its size or flies longer than `max_flight_s` ends without one. A
+  energy_j, material?, depth_m?, zone?, plate?, medium?}` (`medium` is `water` for a hit under
+  the surface of a water area, left out in the air); a projectile that falls below the ground, leaves
+  the terrain by more than its size or flies longer than `max_flight_s` ends without one, and
+  one that is spent under water ends with a `spent` event and none. A
   surface made of a material does not end the flight when the round goes through it or bounces
   off it: *Materials*. A character with hit zones is asked which zone the round entered, and a
   round can leave it and hit the next: *Bodies*.
@@ -90,6 +96,48 @@ coefficient 150 kg/m2, the 100 m row is 0.117 s, 806 m/s and 6.5 cm drop
 (`crates/gamecraft-sim/tests/flight_table.rs`).
 The `query.flight_table` command exposes these samples for a launcher component or entity in
 still standard air or the current world's air at the origin.
+
+### In water
+
+Water is a medium a round flies through, not a surface it passes (`water.md`, *Rounds in
+water*, since 2026-12-08). Where a point lies under water is what the engine already had, the
+`water` component's rule, as `query.ground` says it: under the level of an area that covers the
+point, where the ground lies below the surface. No second lookup was added.
+
+- **The surface.** A substep of the tick is cut where the round's straight way meets the
+  surface going down, and each stretch flies in its own medium. A round that meets the surface
+  under `WATER_RICOCHET_DEG` (7 degrees, taken between its path and the surface) skips off: a
+  `splash` event and a `ricochet` event whose `target` is the water area and that names no
+  material. It leaves at `WATER_RICOCHET_TURN` (2) times the angle it came in at, with its
+  speed, turned by the same seeded scatter as a ricochet off a hard surface
+  (`RICOCHET_SCATTER_MRAD`, forked by the world's seed, the projectile and its turns), and it
+  has lost its stability as after any bounce: tumbled, with `TUMBLED_BC_SHARE` of its
+  coefficient from then on. A round is turned by at most `MAX_SURFACES_PER_ROUND` surfaces;
+  one that has used them up goes in. A steeper round goes in: a `splash`, and the stretch from
+  the surface on is flown through water.
+- **The drag in water.** The law of the air, `a = -(rho / rho0) * v_rel * |v_rel| * Cd(Mach) /
+  (BC)`, with the density of water (`WATER_DENSITY_KG_M3`, 1000 kg/m3) in the place of the
+  air's, multiplied by `WATER_TUMBLE_DRAG` (5): a rifle round is not stable in water and
+  tumbles within some 10 cm, which multiplies what its drag point-forward gives. A stretch is
+  integrated in closed form, quadratic drag over a stretch: the speed after it is
+  `v' = (v + g dt) / (1 + k |v| dt)` with `k = rho_w * Cd(Mach) * WATER_TUMBLE_DRAG / (2 BC)`
+  (`gamecraft_sim::ballistics::advance_in_water`), because Heun's step at the stiffness water
+  brings would not be stable. A round of G7 135 kg/m2 at 922 m/s, the M855, is at 90 m/s
+  after 0.49 m.
+- **Spent.** A round that ends a stretch under water slower than `WATER_SPENT_MPS` (30 m/s,
+  about a thousandth of the energy it left with) is spent: its flight ends there, without a
+  hit, with a `spent` event `{tick, event: "spent", projectile, shooter, target (the water
+  area), point, speed_mps, medium}`. An M855 fired straight down is spent about a metre under
+  the surface: a target two metres down is not hit by a round from the bank. A round fired
+  under water (a launcher under the surface) flies the same way, and one that comes up out of
+  the water leaves it tumbled.
+- **Said where it matters.** `hit` gains `medium: water` under the surface (left out
+  elsewhere, so every hit in the air is the JSON it was), `spent` says it, and `sim.state`
+  says `medium: water` of a round in flight under the surface
+  (`gamecraft_sim::Sim::projectile_medium`). No trigger waits for `spent` yet.
+- **What does not change.** Rays and lines of sight pass through water unchanged: sight under
+  water is open (`water.md`). A world where no round meets water is the same to the bit: a
+  substep without a surface in it is flown by the same `advance` as before.
 
 ## The round in the shot
 
@@ -2237,3 +2285,30 @@ tabulates it), `drag_coefficient(table, mach)` and `advance_by(flight, bc, air, 
 `crates/gamecraft-sim/tests/it/ballistics.rs` (`a_round_of_measured_drag_matches_its_textbook_table`,
 `a_g1_round_matches_a_published_g1_table`, `two_rounds_match_a_public_calculator`,
 `a_wrong_form_of_the_coefficient_or_a_triple_drag_misses_the_table`).
+
+## As built: rounds in water (2026-12-08)
+
+Built as *In water* says, in `gamecraft-sim`: `Waters::submerged` (the lookup of the `water`
+component, beside the `crossing` the splashes used), `Surface` and the stretches of
+`combat::fly`, the constants `WATER_DENSITY_KG_M3`, `WATER_TUMBLE_DRAG`, `WATER_SPENT_MPS`,
+`WATER_RICOCHET_DEG` and `WATER_RICOCHET_TURN`, `ballistics::advance_in_water` and
+`advance_for`, `penetrate::skip`, the `Medium` enum, the `spent` event, and `medium` on a
+`hit` and on a projectile of `sim.state`. The engine raises no burst of its own for a ricochet
+off water (the splash beside it is what it throws up), and a `ricochet` names no material
+there. The decisions and their sources: `decisions.md`, 2026-12-08.
+
+Tests, red before green (`crates/gamecraft-sim/tests/it/water.rs`): a round 10 degrees down is
+splashed where it crosses (2.84 m along its way) and spent between 0.7 and 1 m under the
+surface; a round fired straight down into 3 m of water is spent 0.7 to 1.4 m down, slower
+than 30 m/s, and hits nothing; a target 2 m under the surface is not hit by that round, and
+is hit and hurt by the same shot on dry ground; a round 5 degrees down skips off with a
+`splash` and a `ricochet` at the surface (5.7 m along its way), leaving at more than twice
+its angle in, with 97 % of its speed or more, tumbled (`turns` 1, coefficient 54), and the
+round 10 degrees down goes in; a round fired under water is spent within a metre of its
+muzzle; water over the whole world spends a round at a finite place and never panics; the same
+shot twice ends on the same hash; and a shot that meets no water gives the same projectiles
+and events, tick by tick, to the bit, in a dry world and in one with a pond beside its way. The unit
+tests of `ballistics.rs` hold the closed form to its numbers (90.5 m/s and 0.485 m for the
+M855) for service numbers and for hostile ones, and `advance_for` to `advance` for a whole
+substep, bit for bit. The engine's test that a burst is raised where a round hits now finds
+none under the pond (`crates/gamecraft-engine/tests/it/effects.rs`).

@@ -22,6 +22,13 @@
 //!   sane: it never takes more from the engine than keeps that above its idle (a car in gear at
 //!   a closed throttle holds still, to the bit), and never gives it more than keeps it under the
 //!   limiter.
+//! - **The launch** is a driver's or a converter's: under an open throttle, while the wheels
+//!   turn slower than the engine's launch speed (where it pulls most), the clutch slips and
+//!   keeps the engine there: open until the engine is up to it, then passing what holds it
+//!   there, within its capacity. The wheels get the engine's pull from a standstill, so a
+//!   heavy vehicle starts on a hill; with the engine the faster side the clutch never carries
+//!   more than that capacity, and an engine over its limiter by its own throttle is the fuel
+//!   cut's to hold.
 //! - **The gearbox** is one ratio at a time, with the final drive: -1 is reverse, 0 neutral, 1
 //!   and up the forward gears. A shift opens the clutch for the shift time, cuts the throttle
 //!   and changes the gear at half of it, and is rev-matched: over its second half the engine
@@ -57,6 +64,10 @@ const RAD_S_PER_RPM: f64 = core::f64::consts::TAU / 60.0;
 /// The least of the clutch's capacity that engages at a standstill: a third is enough to
 /// launch on and low enough for the engine to rev against.
 pub const LAUNCH_ENGAGEMENT_MIN: f64 = 0.3;
+/// How many times its idle an engine is launched at, at most: where a torque converter stalls
+/// its engine, off the idle where an engine pulls little and under the peak-torque speed of a
+/// petrol engine, where it would scream. A diesel's peak lies under it, a petrol's over it.
+pub const LAUNCH_SPEED_OVER_IDLE: f64 = 2.5;
 
 /// Where an automatic shifts at a closed throttle, as a share of its shift points: the
 /// throttle open, it holds the gear up to the up-shift point itself and down to the
@@ -101,6 +112,9 @@ pub struct EngineModel {
     limiter_rad_s: f64,
     inertia_kg_m2: f64,
     braking_nm: f64,
+    /// Where it is launched: the lowest speed of its curve's greatest torque, at most
+    /// [`LAUNCH_SPEED_OVER_IDLE`] times the idle, within the idle and the limiter.
+    launch_rad_s: f64,
     /// The steepest its torque changes with its speed, newton-metres per radian per second:
     /// the curve's, the idle holder's and the engine braking's.
     steepest_nm_s_per_rad: f64,
@@ -186,12 +200,25 @@ impl EngineModel {
             limiter_rad_s,
             inertia_kg_m2,
             braking_nm,
+            launch_rad_s: idle_rad_s,
             steepest_nm_s_per_rad: 0.0,
         };
         let holder = idle.torque_at(idle_rad_s) / (IDLE_HOLD_BAND * idle_rad_s);
         let drag = braking_nm / (limiter_rad_s - idle_rad_s);
+        let mut launch_rad_s = idle_rad_s;
+        let mut most = 0.0_f64;
+        for &[speed, torque] in &curve {
+            if torque > most && speed >= idle_rad_s {
+                most = torque;
+                launch_rad_s = speed;
+            }
+        }
         Ok(EngineModel {
             steepest_nm_s_per_rad: steepest.max(holder).max(drag),
+            launch_rad_s: launch_rad_s
+                .min(LAUNCH_SPEED_OVER_IDLE * idle_rad_s)
+                .max(idle_rad_s)
+                .min(limiter_rad_s),
             ..idle
         })
     }
@@ -655,7 +682,10 @@ impl DrivetrainModel {
         if state.shift_left == 0 {
             let gear = state.gear;
             let rho = self.gearbox.ratio(gear);
-            let w_in = (rho * case_rad_s).abs();
+            // The input speed of the box, signed as the gear turns: negative while the
+            // wheels turn against the gear's way (a car in a forward gear rolling back down
+            // a hill), when no gear is changed upwards and the lower one is taken.
+            let w_in = (rho * case_rad_s).max(0.0);
             let forward = self.gearbox.forward;
             let in_forward = usize::try_from(gear).unwrap_or(0);
             if self.gearbox.automatic {
@@ -725,7 +755,7 @@ impl DrivetrainModel {
             (1.0 - pedal)
                 * (LAUNCH_ENGAGEMENT_MIN
                     + (1.0 - LAUNCH_ENGAGEMENT_MIN)
-                        * ((rho * case_rad_s).abs() / self.engine.idle_rad_s).clamp(0.0, 1.0))
+                        * ((rho * case_rad_s).max(0.0) / self.engine.idle_rad_s).clamp(0.0, 1.0))
         };
         Held { engagement, share }
     }
@@ -855,13 +885,34 @@ impl DrivetrainModel {
         let cap = held.engagement.clamp(0.0, 1.0) * self.clutch_torque_nm;
         let stall = t_e + inertia * (state.engine_rad_s - idle) / h;
         let over = t_e - inertia * (OVER_REV_SHARE * limiter - state.engine_rad_s) / h;
-        let (mut t_c, mut locked) = if rho == 0.0 {
+        // The launch: under an open throttle, while the wheels turn slower than the engine's
+        // launch speed in the gear, the clutch slips and keeps the engine there, where it
+        // pulls most. Up to that speed it is open and the engine comes up by its own torque,
+        // as a driver revs it before the clutch bites and a converter's pump spins it up;
+        // from there it passes what holds the engine there, within its capacity, so the
+        // wheels get the engine's pull from a standstill and a heavy vehicle starts on a hill.
+        let launching = held.share > 0.0 && w_in < self.engine.launch_rad_s;
+        let (mut t_c, mut locked) = if rho == 0.0
+            || (launching && state.engine_rad_s < self.engine.launch_rad_s)
+        {
             (0.0, false)
         } else if t_lock.abs() <= cap && w_in >= 0.0 {
             (t_lock, true)
+        } else if launching {
+            // The whole capacity, not the pedal's share: a converter holds its engine at
+            // its stall speed whatever a driver's foot does with the lock-up clutch. The
+            // lock-up comes where the wheels are near the engine, as a converter's does.
+            (
+                self.clutch_torque_nm.min(
+                    (t_e + inertia * (state.engine_rad_s - self.engine.launch_rad_s) / h).max(0.0),
+                ),
+                false,
+            )
         } else {
             (cap.copysign(d_omega), false)
         };
+        let slipping_before = !locked && rho != 0.0;
+        let uncapped = t_c;
         let capped = if over > stall {
             stall
         } else {
@@ -870,6 +921,14 @@ impl DrivetrainModel {
         if capped != t_c {
             t_c = capped;
             locked = false;
+        }
+        // With the engine the faster side, the bound that keeps it under its limiter would
+        // have a slipping clutch brake an engine that revs past it under its own throttle,
+        // and hand that to the wheels as a spike, beyond what the clutch can hold: an
+        // engine over its limiter by its own throttle is the fuel cut's to hold. The bound
+        // that keeps it above its idle still stands.
+        if d_omega >= 0.0 && slipping_before && capped > uncapped {
+            t_c = uncapped;
         }
         // The torque to the wheels, shared over the axles; a limited-slip transfer case
         // moves part of it from the fastest axle to the slowest.
@@ -2088,9 +2147,46 @@ mod tests {
         assert_eq!(sums.engine_torque_nm, 0.0, "no engine braking at the idle");
         assert_eq!(final_spin, [None; 4]);
 
-        // Throttle open at a standstill: the clutch slips at its capacity from the engine
-        // to the wheels, and the engine revs up.
+        // Throttle open at a standstill: the launch. Under its launch speed the clutch is
+        // open: the engine comes up by its own torque and nothing reaches the wheels.
         let mut state = model.new_state();
+        let mut drive_nm = [0.0; 4];
+        let mut final_spin = [None; 4];
+        let mut sums = Sums::new(4);
+        let idle_torque = model.engine.torque(IDLE, 1.0);
+        let locked = model
+            .solve(
+                &mut state,
+                Held {
+                    engagement: LAUNCH_ENGAGEMENT_MIN,
+                    share: 1.0,
+                },
+                &parked,
+                H,
+                &mut drive_nm,
+                &mut final_spin,
+                &mut sums,
+            )
+            .expect("the substep solves");
+        assert!(!locked);
+        assert_eq!(drive_nm, [0.0; 4]);
+        assert_eq!(sums.clutch_torque_nm, 0.0, "open under the launch speed");
+        assert!(
+            (state.engine_rad_s - (IDLE + H * idle_torque / ENGINE_INERTIA_DEFAULT_KG_M2)).abs()
+                < 1e-9,
+            "the engine revs up by its own torque: {}",
+            state.engine_rad_s
+        );
+
+        // Up to its launch speed the clutch holds the engine there: it passes what the engine
+        // pulls with there, within its capacity, so the wheels get the engine's pull and the
+        // engine stays, to the bit.
+        let launch = model.engine.launch_rad_s;
+        assert!(launch > IDLE && launch <= LAUNCH_SPEED_OVER_IDLE * IDLE);
+        let mut state = DrivetrainState {
+            engine_rad_s: launch,
+            ..model.new_state()
+        };
         let mut drive_nm = [0.0; 4];
         let mut final_spin = [None; 4];
         let mut sums = Sums::new(4);
@@ -2108,25 +2204,27 @@ mod tests {
                 &mut sums,
             )
             .expect("the substep solves");
-        assert!(!locked);
-        let capacity = LAUNCH_ENGAGEMENT_MIN * CLUTCH_TORQUE_DEFAULT_NM;
+        assert!(!locked, "the wheels stand still: it slips");
+        let pull = model.engine.torque(launch, 1.0);
         assert!(
-            (sums.clutch_torque_nm / H - capacity).abs() < 1e-9,
-            "{}",
+            pull < CLUTCH_TORQUE_DEFAULT_NM,
+            "within the clutch's capacity"
+        );
+        assert!(
+            (sums.clutch_torque_nm / H - pull).abs() < 1e-9,
+            "the clutch passes the engine's pull: {}",
             sums.clutch_torque_nm / H
         );
-        let to_each = capacity * model.ratio(1) / 2.0;
+        assert_eq!(
+            state.engine_rad_s, launch,
+            "the engine stays there, to the bit"
+        );
+        let to_each = pull * model.ratio(1) / 2.0;
         assert!((drive_nm[2] - to_each).abs() < 1e-9 && (drive_nm[3] - to_each).abs() < 1e-9);
         assert_eq!(
             (drive_nm[0], drive_nm[1]),
             (0.0, 0.0),
             "the front wheels are not driven"
-        );
-        assert!(state.engine_rad_s > IDLE);
-        assert!(
-            (state.engine_rad_s - (IDLE + H * (105.0 - capacity) / ENGINE_INERTIA_DEFAULT_KG_M2))
-                .abs()
-                < 1e-9
         );
 
         // Neutral: nothing crosses the clutch, whatever it does.
@@ -2243,14 +2341,18 @@ mod tests {
                 },
             )
             .expect("it resolves");
+            // The axle's mean spin just over the engine's launch speed through first gear, so
+            // the throttle open is not a launch (which lets the clutch go until the engine is
+            // up to that speed).
+            let mean = (model.engine.launch_rad_s / model.ratio(1)).ceil() + 1.0;
             let mut state = DrivetrainState {
-                engine_rad_s: model.ratio(1) * 10.0,
+                engine_rad_s: model.ratio(1) * mean,
                 ..model.new_state()
             };
-            // The left wheel on the ground and rolling at 20 rad/s, the right in the air
-            // and still; the engine in step with their mean.
+            // The left wheel on the ground and rolling at twice the mean, the right in the
+            // air and still; the engine in step with their mean.
             let left = WheelLoad {
-                spin_rad_s: 20.0,
+                spin_rad_s: 2.0 * mean,
                 spin_damping: 1500.0,
                 ..WHEEL
             };
@@ -2283,7 +2385,10 @@ mod tests {
                     panic!("a locked axle fixes both its wheels' spin");
                 };
                 assert!((a - b).abs() < 1e-9, "{a} against {b}");
-                assert!(a > 0.0 && a < 20.0, "between the two by momentum: {a}");
+                assert!(
+                    a > 0.0 && a < 2.0 * mean,
+                    "between the two by momentum: {a}"
+                );
             } else {
                 assert_eq!(
                     (final_spin[2], final_spin[3]),

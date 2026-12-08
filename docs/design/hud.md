@@ -99,6 +99,12 @@ of text.
 | `damage.flash_s` | counts down 0.4 s after the character was hit |
 | `death.killer`, `death.killer_m`, `death.s` | who brought the character down, how far, and seconds since |
 | `held.body`, `throw.charge`, `throw.arc` | (since 2026-12-05) the rigid body in the character's hands (`design/physics.md`, *Pick up and throw*): its name (or `entity <id>`), how far a throw is charged (0 to 1), and the arc the body would fly as a list of points `[[x, y, z], ...]` in metres (the first where it is held, the last where it lands: the same maths as the simulation's step, so a `view.render` shows the body land where the dots end). All three read `null` with empty hands, so their widgets are not drawn |
+| `record.<name>` | (since 2026-12-07) the record `name` of the player's runs beside the world (`record.set`, `design/records.md`): a number; `null` until it is set and after `record.remove`, and then a widget bound to it is not drawn |
+| `vehicle.speed_mps`, `vehicle.speed_kmh`, `vehicle.gear`, `vehicle.engine_rpm` | (since 2026-12-07) the vehicle the character is seated in (`vehicle.enter`, `design/vehicle-dynamics.md`): how fast it moves in m/s and in km/h, the gear in use (a negative one is reverse) and the engine's turns per minute; `null` on foot, and the last two for a vehicle without a drivetrain. The built-in profile
+(since 2026-12-08) has a dashboard at the bottom left: `{0} km/h` bound to `vehicle.speed_kmh`
+and the gear in words bound to `vehicle.gear` (`hud.gear_forward`, `hud.gear_neutral`,
+`hud.gear_reverse`: "Gear 3", "Neutral", "Reverse"), drawn only while the character sits in a
+vehicle; in a picture whose camera follows the vehicle, of the character seated in it (*Pictures and `hud.state`*) |
 | `var.<name>` | (since 2026-12-05) the world variable `name` of `vars` (`design/scenarios.md`): a number, a boolean or a text, as a rule counts into it (`var.set`, a script, a trigger), read from the running world while it plays and from the document otherwise; `null` until it is set and after `var.remove`, and then the widget is not drawn |
 | `weapon.chambered`, `weapon.pouch.full`, `weapon.pouch.partly`, `load.counted_kg`, `held.item`, `held.view` | **read `null` until the mechanisms exist** (chamber, pouch by feel, counted load, held item: items and containers, slice 1 and 5) |
 
@@ -161,7 +167,18 @@ strength, key, the `lines` of a `notices` widget (`{text, text_key?, role, left_
 it is **drawn**: it is the oracle tests read, and what the renderer draws is exactly this list.
 `notices` lists every notice showing for the character, oldest first, as `message.show` answers
 it with `left_s`, how long it still has in seconds (0 at the tick it goes). `view.render {hud:
-"<id>"}` draws that profile for the followed character and answers `hud: {profile, drawn}`.
+"<id>"}` draws that profile for the followed character and answers `hud: {profile, for, drawn}`.
+
+**Whose HUD a vehicle's camera shows** (2026-12-08). A HUD is always a character's, so a camera
+that follows a vehicle (`follow` of the vehicle, or a world camera's `target`) shows the HUD of
+the character seated in it that the view belongs to: the player's character (the world's first
+character in id order, the one the window follows) when it sits in this vehicle, else the
+occupant of the driver's seat, else that of the first occupied seat in seat order. A vehicle
+nobody sits in (a document's, one whose seats are free or that has none) shows the player's
+character on foot: no dashboard, no error; a world without a character shows nobody's. One rule
+in the engine (`Session::hud_character_of`), which `hud.state {for: <vehicle>}` answers and the
+window and the picture draw by, so they cannot drift apart. A speed or an engine speed that is
+not a finite number reads `null` and draws nothing.
 
 The key name on a prompt comes from the host's controls (`ActionMap::key_label`): `interact`
 bound to `KeyE` shows `E`.

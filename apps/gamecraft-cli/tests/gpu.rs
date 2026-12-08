@@ -673,10 +673,18 @@ fn view_render_draws_the_hud_of_a_profile_over_the_picture() {
             {"type": "launcher", "magazine": 30, "rate_s": 0.2}]}),
     );
     s.ok("sim.start", json!({}));
-    s.ok("sim.input", json!({"entity": "Scout", "fire": true}));
-    s.ok("sim.step", json!({"ticks": 3, "hash": false}));
-    s.ok("sim.input", json!({"entity": "Scout", "fire": false}));
-    s.ok("sim.step", json!({"ticks": 3, "hash": false}));
+    s.ok("sim.step", json!({"ticks": 1, "hash": false}));
+    // The built-in profile's magazine by feel, as `hud.state` shows it.
+    let words = |s: &mut Server| -> Value {
+        let state = s.ok("hud.state", json!({"for": "Scout", "profile": "builtin"}));
+        state["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["kind"] == "text" && w["bind"] == "weapon.magazine.share")
+            .cloned()
+            .unwrap_or_else(|| panic!("no magazine by feel in {state}"))
+    };
     let params = |hud: Option<&str>, file: &str| {
         let mut p = json!({"width": 640, "height": 360, "path": file,
                            "follow": {"entity": "Scout", "view": "first_person"}});
@@ -685,10 +693,35 @@ fn view_render_draws_the_hud_of_a_profile_over_the_picture() {
         }
         p
     };
-    let plain = s.reply("view.render", params(None, "plain.png"));
-    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+    // The magazine felt before any shot (`hud.check`): full, and the corner says so.
+    s.ok("hud.check", json!({"entity": "Scout"}));
+    let full = words(&mut s);
+    assert_eq!(full["drawn"], json!(true), "{full}");
+    assert_eq!(full["value"], json!(1.0), "{full}");
+    assert_eq!(full["text_key"], json!("hud.magazine.full"), "{full}");
+    assert_eq!(full["text"], json!("MAGAZINE FULL"), "{full}");
+    let full_png = s.reply("view.render", params(Some("builtin"), "full.png"));
+    if full_png["ok"] != true && !has_gpu(full_png["error"].as_str().unwrap_or("")) {
         return;
     }
+    assert_eq!(full_png["ok"], true, "{full_png}");
+    // One shot of thirty, given with `sim.fire`: the magazine is a round short, and the
+    // corner says nearly full (2026-12-08: until then its top band held every share from
+    // three quarters up, so the first shots of a full magazine read `MAGAZINE FULL`, in a
+    // picture as in the window).
+    let fired = s.ok("sim.fire", json!({"entity": "Scout"}));
+    assert_eq!(fired["magazine"]["left"], json!(29), "{fired}");
+    s.ok("sim.step", json!({"ticks": 3, "hash": false}));
+    let shot = words(&mut s);
+    assert_eq!(shot["drawn"], json!(true), "{shot}");
+    assert_eq!(shot["value"], json!(29.0 / 30.0), "{shot}");
+    assert_eq!(
+        shot["text_key"],
+        json!("hud.magazine.nearly_full"),
+        "{shot}"
+    );
+    assert_eq!(shot["text"], json!("MAGAZINE NEARLY FULL"), "{shot}");
+    let plain = s.reply("view.render", params(None, "plain.png"));
     assert_eq!(plain["ok"], true, "{plain}");
     assert!(
         plain["result"].get("hud").is_none(),
@@ -702,18 +735,35 @@ fn view_render_draws_the_hud_of_a_profile_over_the_picture() {
         "{with}"
     );
     assert_eq!(with["result"]["problems"], json!([]), "{with}");
-    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
-    let (plain, with) = (pic("plain.png"), pic("with.png"));
-    // After a shot the built-in profile shows the fire mode and the magazine low at the right;
-    // nothing is drawn at the top left.
-    assert!(differing(&plain, &with, (400, 250, 640, 360)) > 100);
-    assert_eq!(differing(&plain, &with, (0, 0, 300, 150)), 0);
     // A profile that does not exist is refused, naming the parameter and the profiles.
     let bad = s.reply("view.render", params(Some("nope"), "bad.png"));
     assert_eq!(bad["ok"], false, "{bad}");
     let why = bad["error"].as_str().unwrap();
     assert!(why.contains("hud") && why.contains("builtin"), "{why}");
     assert!(s.finish());
+    // For a person to look at.
+    if let Some(out) = std::env::var_os("GAMECRAFT_OUT_DIR") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        for (name, kept) in [
+            ("with.png", "render-hud-after-a-shot.png"),
+            ("full.png", "render-hud-magazine-full.png"),
+        ] {
+            std::fs::copy(dir.path(name), out.join(kept)).unwrap();
+        }
+    }
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (plain, with, full) = (pic("plain.png"), pic("with.png"), pic("full.png"));
+    // After a shot the built-in profile shows the fire mode and the magazine by feel (nearly
+    // full after one round) at the right; nothing is drawn at the top left.
+    assert!(differing(&plain, &with, (400, 250, 640, 360)) > 100);
+    assert_eq!(differing(&plain, &with, (0, 0, 300, 150)), 0);
+    // With a full magazine that was felt, the corner shows words too (`full.png` was taken
+    // before the shot, so the shot's effects are not in it, and its scene is compared with
+    // nothing else).
+    let felt = differing(&plain, &full, (400, 250, 640, 360));
+    println!("the corner with a full magazine that was felt: {felt} pixels differ");
+    assert!(felt > 20, "no words in the corner");
 }
 
 /// Whether the widget of `kind` bound to `bind` is drawn in a `hud.state` answer.

@@ -113,7 +113,14 @@ override does not edit the document or running world.
 A seat of a vehicle may carry a camera block (`physics.md`, *Seats*; the format is *Camera
 fields*): it is the camera of the player seated there, and of nobody else. Without a block the
 seated player keeps its usual camera at the seat: the first-person eye or the third-person boom
-of a character standing where the seat put it. With one:
+of a character standing where the seat put it. Since 2026-12-08 a seat may name its eye instead
+(`eye`, `[x, y, z]` from the vehicle's base): the first-person camera of the seated player
+stands there. The simulation has the seated player's eyes there too (`Sim::eye`, since the
+same day's follow-up), so a host that asks it for the eyes of the character it follows
+(`view.render`'s first person) stands inside the cab where the window does, looking where the
+player looks. The third person orbits the vehicle's middle with a boom by the vehicle's
+size (`rig::vehicle_boom`: 1.5 times its width or its length, at least 4 m), so the whole
+vehicle is in view and the mouse swings the boom round it. With a block:
 
 - `first_person` and `third_person` keep the player's rig where the seat is and take the
   block's field of view, projection and clipping (`camera.fov_deg`, `projection`, `near_m`,

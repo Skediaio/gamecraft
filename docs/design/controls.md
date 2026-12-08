@@ -94,7 +94,7 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |
 | `free_look` | button | `sim.input` (`head_yaw_deg`, `head_pitch_deg`) | View | `AltLeft` hold, `AltLeft` double tap, `AltRight` hold, `AltRight` double tap |
 | `toggle_view` | button | window | View | `F1`, `PadSelect` |
-| `interact` | button | `sim.input` (`interact`) | Interface | `KeyE`, `PadWest` |
+| `interact` | button | `sim.input` (`interact`) | Interface | `KeyE`, `KeyF` (since 2026-12-08: gets in and out of a vehicle), `PadWest` |
 | `pause` | button | window | Interface | `KeyP`, `PadStart` |
 | `map` | button | window (the map screen: `design/map.md`) | Interface | `KeyM`, `PadEast` |
 | `map_tool` | button | window (while the map is open, its next tool; silent otherwise: `design/map.md`, *The tools*) | Interface | `Tab`, `PadDpadRight` |
@@ -119,7 +119,8 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `gm_list_up`, `gm_list_down`, `gm_erase` | button | window (the game master's mode) | Game master | none; `ArrowUp`, `ArrowDown`, `Backspace` while the mode is on |
 | `throttle` | held axis | `sim.input` (`throttle`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyW` +1, `KeyS` -1, `PadLeftStickY` +1 while the mode is on |
 | `steer` | held axis | `sim.input` (`steer`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyA` +1, `KeyD` -1, `PadLeftStickX` -1 while the mode is on |
-| `brake` | held axis | `sim.input` (`brake`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `Space` +1, `PadSouth` +1 while the mode is on |
+| `brake` | held axis | `sim.input` (`brake`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyS` +1 (the back pedal, since 2026-12-08), `PadSouth` +1, `PadLeftStickY` -1 while the mode is on |
+| `seat_next`, `seat_previous` | button | `sim.input` (`seat_next`, `seat_previous`), while the character sits in any seat | Vehicles | none; `KeyR`, `KeyT` while the mode is on (since 2026-12-08) |
 
 The defaults are the window's keys of before, unchanged, and one binding added 2026-11-30 to
 an input nothing was on: the plain wheel steps the walking pace (`pace_adjust`). So nothing
@@ -127,7 +128,7 @@ moves for anybody who never turns the wheel while walking; a pack or a user who 
 wheel for something else (reload) takes the pace off it (`input.unbind {action:
 "pace_adjust"}`) or binds the pace elsewhere, and until then both act and `input.conflicts`
 reports the two. The driving keys are the same keys again, but bound only while the
-character sits in a driver's seat (*Driving*).
+character sits in a seat (*Driving*).
 
 ### A mode's layer
 
@@ -148,37 +149,53 @@ modes that bind the same action, the one installed later gives its list.
 
 ### Driving
 
-A character seated in a driver's seat (`vehicle.enter`; `design/physics.md`, *Seats*) drives
-with the walking keys: the window installs the **driving mode's layer**
+A character seated in a vehicle (`vehicle.enter`; `design/physics.md`, *Seats*) drives with
+the walking keys: the window installs the **driving mode's layer**
 (`gamecraft_engine::controls::install_driving`) in the host's map when the character it plays
-sits down in a driver's seat and takes it off when it gets out, a mode like the game master's
-(a fourth layer between a pack's and the defaults, so a game and a player rebind it like any
+sits down in any seat and takes it off when it gets out, a mode like the game master's (a
+fourth layer between a pack's and the defaults, so a game and a player rebind it like any
 other). The layer binds the actions of the group *vehicles*, which the defaults leave unbound:
-`throttle` (W +1, S -1, the pad's left stick +1), `steer` (A +1, D -1, the pad's left stick -1:
-left is +1, as `steer` counts), `brake` (Space +1, the pad's south button +1) and, for a car
-with a drivetrain (`design/vehicle-dynamics.md`, *Step 3*), `handbrake` (H +1, the pad's right
-stick pressed +1), `clutch` (X +1), `gear_up` (Arrow Up, the pad's cross up) and `gear_down`
-(Arrow Down, the pad's cross down), once a press each, and `diff_lock` (G), a toggle once a
-press. The three are sent with every record while the character sits there, zeros included
-(`sim.input` holds what it was given), and nothing of them is sent on foot; the simulation lets
-them go when the character gets out. The rest go with every record that lists them, as the
-extra actions do: off, they are nothing, so they reach a car without a drivetrain or with a
-gearbox that shifts by itself without harm, and on, the simulation refuses them, by name, for
-a vehicle without what they need. The clutch and the lock have no pad button by default: a
-pack or a player binds them where its cars need them. A character that is not a driver is given
-none of them: the simulation refuses them, by name, for one on foot or in another seat.
+`throttle` (W +1 and S -1, the pad's left stick +1), `steer` (A +1, D -1, the pad's left stick
+-1: left is +1, as `steer` counts), `brake` (S +1, the pad's south button and its left stick
+back +1) and, for a car with a drivetrain (`design/vehicle-dynamics.md`, *Step 3*), `handbrake`
+(Space +1, the pad's right stick pressed +1), `clutch` (X +1), `gear_up` (Arrow Up, the pad's
+cross up) and `gear_down` (Arrow Down, the pad's cross down), once a press each, and `diff_lock`
+(G), a toggle once a press. Two buttons change seats from any seat: `seat_next` (R) and
+`seat_previous` (T), once a press. Getting in and out is `interact`: E, F or the pad's west
+button, the same key that acts on foot.
+
+**The back pedal (2026-12-08).** S is the brake and the reverse in one key: the window sends
+it as `brake` 1 with `throttle` -1, and the simulation keeps the brake above 0.5 m/s and the
+reverse throttle under it (`PEDAL_STOP_MPS`; `design/physics.md`, *Seats*). So S stops the car
+and backs it once it stands, and W with S sends no throttle and the brake. (Until 2026-12-08 S
+was the reverse alone, Space the brake and H the handbrake, the layer came only in a driver's
+seat, and `interact` was E.)
+
+The three pedals are sent with every record while the character sits in a driver's seat, zeros
+included (`sim.input` holds what it was given), and nothing of them is sent on foot; the
+simulation lets them go when the character gets out. The seat buttons go with every record
+while it sits in any seat. The rest go with every record that lists them, as the extra actions
+do: off, they are nothing, so they reach a car without a drivetrain or with a gearbox that
+shifts by itself without harm, and on, the simulation refuses them, by name, for a vehicle
+without what they need. The clutch and the lock have no pad button by default: a pack or a
+player binds them where its cars need them. A character in a passenger's seat is given none of
+the pedals: the simulation refuses them, by name, for one on foot or in another seat.
 
 On foot the three actions are bound to nothing, so `input.conflicts` is quiet; while the mode is
 on it reports the walking keys shared, as it does for the game master's `KeyE`: both act, and
 nothing comes of walking while the character sits. A pack or a player who wants other keys
-binds `throttle`, `steer` or `brake` in the usual layers, over the mode's.
+binds `throttle`, `steer`, `brake` or a seat button in the usual layers, over the mode's. With
+the game master's mode on at the same time, F, R and T are its keys too (`gm_formation`,
+`gm_rotate`, `gm_patrol`), as E has been: both act, and nothing comes of them while the
+window's own character stands parked.
 
 The view turns with the seat. While the character drives the body's facing is the seat's (the
 window keeps `yaw_deg` at the pose the simulation gives the seated character each frame), the
 mouse turns the head apart from it as far round as it likes (`head_yaw_deg` goes to the
 simulation within its limits; the view turns the whole way), and the tilt stays the aim's. The
-seated player's camera is the seat's (`design/camera.md`, *A camera per seat*). `interact`
-gets the seated character out, as it got it in.
+seated player's camera is the seat's (`design/camera.md`, *A camera per seat*): in the first
+person the seat's `eye`, in the third an orbit around the vehicle. `interact` gets the seated
+character out, as it got it in.
 
 ## Inputs
 

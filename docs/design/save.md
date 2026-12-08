@@ -115,3 +115,10 @@ that says so and names both files. Its entry count identifies
 the boundary even if several commands were recorded at the same tick.
 `journal.get` reports `started_from` after a load, and the journal retains the prefix
 so it can also replay from the beginning.
+
+## Records
+
+The records of the player's runs beside the world (`design/records.md`: a best time, a score)
+are not saves and not in a save: a host keeps them in their own file beside the saves of the
+world (`records.json` in the folder of the world, below) and hands them back when the world is
+opened again. A save loaded again starts with the records the player has now.

@@ -407,6 +407,45 @@ the scene within 1.5 cm where before one floated and one sank, and the stills ar
 (`out/foot-ik-evidence/`). `gamecraft-cli`'s `view.render` draws the body lower on the slope
 than on flat ground by the pelvis drop (`out/foot-ik-picture/`).
 
+### Sitting (2026-12-08)
+
+A character in a seat is drawn sitting, a pose the engine makes from its skeleton: no asset of
+its own (`seated.rs`; `physics.md`, *Seats*). The host says who sits and how with the body it
+hands over each frame (`BodyMotion::seat`, from the simulation's `seated_as_driver`): in no
+seat, in a seat that is not a driver's (`lap`) or in the driver's (`wheel`). A seated body takes
+the stance pose (it plays no locomotion clip, as its feet do not move it, and no foot is put on
+ground) and then sits:
+
+- the pelvis comes down until the hips stand at 0.98 of the shin over each ankle, at most
+  0.6 m, and no further than the legs fold;
+- each ankle stands ahead of its hip by its thigh and by 12 degrees of its shin, on the base
+  where the stance planted it, and each leg is solved by the two-bone solver from the hip to
+  that ankle: the thigh lies forward, the knee is bent, the shin leans forward and the sole
+  stays on the base;
+- the rest of the body comes down with the pelvis (the fit carries the drop, as the feet on
+  uneven ground do it): the head ends a sitting body's height over the base (the mannequin:
+  about 1.4 m);
+- the driver's hands reach towards a wheel 0.45 m ahead of the hips and 0.4 m over them, a hand
+  on each side of a rim of 0.18 m, an arm never stretched (it reaches 0.96 of its bones at
+  most); anyone else seated rests its hands on the thighs just behind the knees. A hand that
+  cannot reach stops as far as the bones go, and the miss is in the report
+  (`StanceReport::seat`: the pelvis' drop, how far each knee is ahead of its hip, the top of
+  the head over the base, each hand's miss).
+
+A character that holds a weapon keeps the weapon pose for its arms (`held-weapon.md`), as after
+the feet on uneven ground. The same inputs give the same bits; nothing is hashed and nothing
+reaches the simulation. A seat's `eye` belongs where a sitting body's eyes are over the seat's
+base (the mannequin's: about 1.2 m): the simulation has a seated player's eyes there
+(`physics.md`, *Seats*), and a player seen through a weapon's held view has the body moved so
+that its eye is the camera, so the two belong together.
+
+**Checked.** The render crate's `seated` tests, on the CPU: on the box mannequin in closed form
+(the hips at the ankle's 0.08 m and 0.98 of the 0.39 m shin, the thigh level and its length
+forward, the foot on the base ahead of the hips by the thigh and the lean of the shin, the head
+down by the pelvis' drop, to 1.39 m); on the engine's mannequin a drop between 0.3 and 0.5 m,
+the head's top under a cab's roof with room to spare, the hands over the knees and on the rim,
+no leg or arm longer than its bones, and nothing moved for a body that does not sit.
+
 ### Not yet
 
 - Captures under a licence the engine may ship, with directional variants, turns in place,

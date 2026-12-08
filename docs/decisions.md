@@ -8,6 +8,28 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
+
+Picture parity, two gaps found on 2026-12-08 ("a picture shows what the window shows").
+Decisions:
+
+- **The lie share is the simulation's: `gamecraft_sim::Posture::lying`.** The window worked
+  it out in its own rig and `view.render` did not pass it at all, so a still of a character
+  lying on the ground drew its weapon 20 cm under the eye, its lower half under the ground
+  (`design/held-weapon.md`, *Lying*). The function moved to the simulation, where `reach`
+  already grew by the same share, and both the window's rig and the host take it from there:
+  `RenderRequest.lying` of a first-person request that follows a character of a running
+  world, 0 otherwise. One function, so the two cannot drift apart again.
+- **`MAGAZINE FULL` says so only of a full magazine.** The built-in profile's magazine by
+  feel held every share from 0.75 up in its top band, so the first shots of every magazine
+  read `MAGAZINE FULL`, in the window and in a picture after `sim.fire`. The band is
+  `nearly_full` from 0.75 up (`hud.magazine.nearly_full`), and `full` from 1. Chosen because
+  the words are a person's reading of a share an agent reads as a number (`hud.state`'s
+  `value`), and a magazine a round short is not full. A pack's own profile keeps its bands.
+
+Why: the same world is shown the same way to a person at the window, a picture and an agent,
+and whatever the engine knows an agent can ask for (rule 4): the share is the truth, the words
+of a HUD are a reading of it.
 ### 2026-12-08: A model's `trimesh` collider is the triangles of its collision meshes, for models that never move
 
 Item 11's last open point: a ruin, an arch, a cave mouth or an L-shaped wall that collides with
@@ -8803,6 +8825,48 @@ Out, and left to a game that asks for it: a blend of more than one recording per
 the load, a transmission whine, a turbo, brakes and damage heard, the Doppler of a passing
 vehicle, reverb.
 
+### 2026-12-07: A rule may run `body.teleport`: the reset key of a pack's game is a script
+
+Ridgeback Run (`examples/ridgeback-run`, the game of M4 vehicle dynamics step 5) puts the car
+back on the road when the player presses R: at the spot before its last gate, standing still,
+for ten seconds of penalty. That is a rule of the game, so it is a trigger on the `reset`
+action whose script does it, and the script needed one command no rule could run:
+`body.teleport {still: true}`.
+
+- **`body.teleport` joins the commands a rule may run** beside world commands
+  (`TRIGGER_PLAY_COMMANDS` of `triggers.rs`: messages, timers, animations, music, sounds,
+  effects, `vehicle.enter`, `vehicle.exit`, `ai.drive`, the records). Chosen over a command of
+  its own for a reset (`vehicle.reset`): where the car goes, how it faces and what it costs are
+  the pack's to say, and the teleport already did what is needed between two ticks. What stays
+  out is the flow of the session itself: starting and stopping the simulation, saving and the
+  files.
+- **One list names them twice.** The same list says what a trigger's `do` may run at run time
+  and writes the sentence with which `script.add` refuses a step (`rule_commands()`). Before,
+  the sentence was written by hand (`scenario_cmds.rs`), so it could name other commands than
+  the check allowed: a command added to the list was still refused by the sentence meant to say
+  what a rule may run.
+- **A document keeps its text.** Nothing changes for a world that runs no teleport from a
+  rule: no hash moves.
+
+### 2026-12-07: A character can be hidden: the unseen driver of a car
+
+A character without a model is drawn as a capsule. The driver of Ridgeback Run sits in a car,
+and the engine has no pose for a seated character (`design/physics.md`, *Seats*): a capsule
+standing in the car where a head should be was worse than no driver in the picture.
+
+- **`visible` on the character** (`Character.visible`, true by default and written only when
+  false, as the other `visible` flags are), and `entity.set {visible}` sets it for an entity
+  that has neither a model nor a shape. Before, the command refused such an entity: it had
+  nothing to show or hide. Chosen over a model for the driver (it needs the seated pose the
+  engine lacks) and over a tag or a layer for "not drawn" (a flag of the component is what the
+  other pictures have, and the renderer asks one place).
+- **Hidden is not gone.** A hidden character walks, collides, sits in its vehicle, is followed
+  by the camera and is the HUD's player: only the picture leaves it out. A character with a
+  model is not touched: its model's `visible` is what hides it, as before, and no capsule takes
+  the model's place.
+- **No hash moves**: a document that hides nobody keeps its text, and the flag is not state the
+  simulation hashes.
+
 
 ### 2026-12-08: Any entity can belong to another; a body and a character carry their children, and below them a child holds no collider
 
@@ -8926,3 +8990,60 @@ the air above its weapon; units are not assumed (rule 8): metres, from the docum
 heights. Out, and left to a game that asks for it: a turn of the weapon with the stance (the
 simulation keeps nothing that says how the hands hold it), and a pose per stance of the third
 person's rig read back into the simulation.
+
+### 2026-12-08: Water is a medium to a round: the air's drag law in the density of water times a tumble, spent under 30 m/s, and off the surface under 7 degrees
+
+The open item of `design/water.md`, *projectiles slow down and lose their way in water*, built
+in `gamecraft-sim` (`design/ballistics.md`, *In water* and *As built: rounds in water*).
+
+- **Where a round is under water is the `water` component's rule, and no second one.** Under
+  the level of an area that covers the point, where the ground lies below the surface: what
+  `query.ground` answers, as `Waters::submerged` says it of a round, beside the `crossing`
+  the splashes already used. A substep of a round's way is cut where it meets the surface, and
+  each stretch flies in its own medium. Chosen over a lookup of the sea level or of the
+  renderer's water: the document is the source of truth (rule 2), and a world where no round
+  meets water flies by the same `advance` as before, to the bit.
+- **The drag is the air's law with 1000 kg/m3 in the place of the air's density, times
+  `WATER_TUMBLE_DRAG` (5).** A rifle round is not stable in water: it tumbles within some
+  10 cm, which is several times the drag of its point. With the drag of the point alone an
+  M855 at 922 m/s would still go at 325 m/s after its first substep, and be spent 6 m down
+  (the M80, 8); with 5 the round of G7 135 kg/m2 is spent 1.0 m under the surface and the
+  7.62 mm M80 (G7 179) in 1.4 m (a probe of the closed form at the engine's step,
+  2026-12-08). Public sources put a .30-06 M2 ball, fired straight down, as spent and safe
+  within 3.5 to 4 ft of water and within 2.5 ft at 30 degrees (Hatcher's *Notebook*, as
+  frfrogspad.com quotes it), so 5 is the low end of what the reality gives, a band and not a
+  measurement of one round, chosen so that a swimming character is out of a rifle's reach from
+  the bank and a round is never seen to drift on for minutes under water. A pack that needs
+  a round of its own tumble may name one later.
+- **A stretch in water is integrated in closed form**, quadratic drag over a stretch
+  (`v' = (v + g dt) / (1 + k |v| dt)`, the way covered `ln(1 + k |v| dt) / k`), because Heun's
+  step is not stable where `k v dt` is 9 at the muzzle. In the air nothing changed: the
+  substep is the same function as before, bit for bit.
+- **Spent under `WATER_SPENT_MPS` (30 m/s)**: a round slower than that, at the end of a
+  stretch under water, ends its flight there with a `spent` event and no hit. 30 m/s is about
+  a thousandth of the energy an M855 leaves with: a round of a few grams carries no more than
+  a couple of joules there. Chosen over letting the
+  round sink on: it would fly at the pace of its fall for as long as `max_flight_s`, in a
+  place nobody sees, for a hash that moves on a round that is out of the fight.
+- **The critical angle on water is 7 degrees** (`WATER_RICOCHET_DEG`, between the path and the
+  surface): Burke and Rowe, *Bullet Ricochet: A Comprehensive Review*, Journal of Forensic
+  Sciences 37(5), 1992, give 6 to 7 degrees for water. Under it a round skips off with its
+  speed, turned by the same seeded scatter as a ricochet, and leaves at
+  `WATER_RICOCHET_TURN` (2) times the angle it came in at: Di Maio, *Gunshot Wounds*, gives
+  two to three times the impact angle. What the splash it throws costs the round is not a
+  number the sources give, so the engine keeps all of its speed; it has lost its stability,
+  as after any bounce, which costs far more. A round that has been turned by as many surfaces
+  as a round may be turned by goes in.
+- **Said, not hidden** (rule 4): `spent` `{projectile, shooter, target (the water area),
+  point, speed_mps, medium}` after the `splash`; `medium: water` on a `hit` under the surface
+  and on a round in flight under it in `sim.state`; a `ricochet` off water has the water area
+  as its `target` and names no material, and raises no burst of its own in the window: the
+  splash beside it is what it throws up.
+
+Why: the state hash is the oracle (rule 3: the same shot into water ends on the same hash),
+whatever the engine knows an agent can ask for (rule 4), units and named constants (rule 8),
+and a capability belongs in the engine, in its general form (rule 16): no round is named.
+
+Out, on purpose: sight under water (rays and lines of sight pass through it unchanged), a
+spent round that sinks or rises by its buoyancy, a round that yaws in water by a number of its
+own card, the sound of a round under water, and a mark where one skipped off.

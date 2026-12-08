@@ -1,0 +1,258 @@
+{
+  "gamecraft_hud": 1,
+  "id": "ridgeback",
+  "name": "Ridgeback Run",
+  "inventory_rounds": false,
+  "widgets": [
+    {
+      "kind": "text",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.03
+      ],
+      "size": 0.06,
+      "bind": "var.clock_text",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.04
+      ],
+      "size": 0.034,
+      "bind": "var.next",
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.next",
+            "op": "<=",
+            "value": 8
+          }
+        ]
+      },
+      "format": {
+        "key": "rr.hud_gate",
+        "args": {
+          "n": {
+            "bind": "var.next"
+          },
+          "count": 8
+        }
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.04
+      ],
+      "size": 0.034,
+      "bind": "var.next",
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.next",
+            "op": ">",
+            "value": 8
+          }
+        ]
+      },
+      "format": {
+        "key": "rr.hud_finish"
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.03,
+        0.04
+      ],
+      "size": 0.03,
+      "bind": "var.best_text",
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.has_best",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "format": {
+        "key": "rr.hud_best",
+        "args": {
+          "best": {
+            "bind": "var.best_text"
+          }
+        }
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_right",
+      "offset": [
+        -0.03,
+        -0.04
+      ],
+      "size": 0.07,
+      "bind": "vehicle.speed_kmh",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "format": "{0} km/h"
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_right",
+      "offset": [
+        -0.03,
+        -0.115
+      ],
+      "size": 0.034,
+      "bind": "vehicle.gear",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "rr.hud_gear"
+      }
+    },
+    {
+      "kind": "bar",
+      "anchor": "bottom_right",
+      "offset": [
+        -0.03,
+        -0.16
+      ],
+      "size": 0.012,
+      "bind": "vehicle.engine_rpm",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "range": [
+        0,
+        6500
+      ],
+      "length": 0.2,
+      "color": [
+        0.95,
+        0.45,
+        0.12,
+        0.95
+      ],
+      "back_color": [
+        0.08,
+        0.09,
+        0.14,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "center",
+      "offset": [
+        0.0,
+        -0.12
+      ],
+      "size": 0.04,
+      "bind": "var.rolled_since",
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "when": {
+        "bind": "var.rolled_since",
+        "op": ">",
+        "value": 0
+      },
+      "format": {
+        "key": "rr.msg_rolled"
+      }
+    },
+    {
+      "kind": "notices",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.12
+      ],
+      "size": 0.03,
+      "lines": 3,
+      "fade_s": 0.5,
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.55
+      ]
+    }
+  ]
+}

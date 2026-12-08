@@ -129,8 +129,10 @@ fn ground_height_spec() -> CommandSpec {
          there is \"water\" and `water_depth_m` how deep the ground is under it, else the \
          surface is \"ground\" and both are null). A rut the wheels of the run left in soft \
          ground (`design/vehicle-dynamics.md`, *Step 4*) is taken off the height, and \
-         `rut_depth_m` says how deep: 0 where none is. Terrain only (shapes are not ground); \
-         null outside the terrain or without one.",
+         `rut_depth_m` says how deep: 0 where none is. `material` is what the ground is made \
+         of there: the name of the terrain layer's `made_of` where one is painted, else the \
+         terrain's `material`; null where neither names one. Terrain only (shapes are not \
+         ground); null outside the terrain or without one.",
         vec![
             param("x", T::Number, "East-west coordinate.")
                 .required()
@@ -141,7 +143,7 @@ fn ground_height_spec() -> CommandSpec {
         ],
         "{x, z, height_m: number | null, normal: [x, y, z] | null, slope_deg: number | null, \
          surface: \"ground\" | \"water\" | null, water_level_m: number | null, water_depth_m: \
-         number | null, rut_depth_m: number | null}",
+         number | null, rut_depth_m: number | null, material: string | null}",
         json!({"x": 8, "z": -10}),
     )
     .query()
@@ -151,6 +153,7 @@ fn ground_height_spec() -> CommandSpec {
 /// deep taken off it: the answer of `query.ground_height` for one point (nulls without
 /// ground).
 fn ground_point(
+    world: &gamecraft_world::World,
     field: Option<&gamecraft_world::HeightField>,
     areas: &[WaterArea],
     x: f64,
@@ -173,6 +176,11 @@ fn ground_point(
         "water_level_m": level,
         "water_depth_m": wet,
         "rut_depth_m": height.map(|_| rut_m),
+        // What the ground is made of there: the painted layer's material, else the terrain's.
+        "material": height.map_or(Value::Null, |_| {
+            field.and_then(|f| world.ground_material_at(f, x, z))
+                .map_or(Value::Null, |m| json!(m))
+        }),
     })
 }
 
@@ -181,7 +189,14 @@ fn ground_height(session: &Session, p: Params<'_>) -> Result<Value, CommandError
     let z = p.f64("z")?.ok_or_else(|| bad("missing `z`"))?;
     let areas = water_areas(session.current_world());
     let rut = session.current_rut_depth(x, z);
-    Ok(ground_point(session.current_heights(), &areas, x, z, rut))
+    Ok(ground_point(
+        session.current_world(),
+        session.current_heights(),
+        &areas,
+        x,
+        z,
+        rut,
+    ))
 }
 
 fn ground_spec() -> CommandSpec {
@@ -247,6 +262,7 @@ fn ground(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 .ok_or_else(|| wrong(&crate::spec::kind_of(item)))?;
         }
         points.push(ground_point(
+            session.current_world(),
             field,
             &areas,
             xz[0],

@@ -54,6 +54,7 @@ mod menu;
 mod model_check;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
+pub mod records;
 #[cfg(not(target_arch = "wasm32"))]
 mod reimport;
 pub mod rpc;
@@ -78,7 +79,7 @@ pub use files::{read_save_json, write_save_json};
 pub use host::{
     Access, BodyState, CameraRequest, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame, Host,
     Indexer, MapRequest, PictureShadowFilter, Pictures, PoseAnswer, PoseRequest, ProjectIndex,
-    RenderRequest, Rendered, SocketFrame, hidden_body,
+    RenderRequest, Rendered, SeatState, SocketFrame, hidden_body,
 };
 pub use lines::{Line, read_line};
 #[cfg(not(target_arch = "wasm32"))]

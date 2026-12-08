@@ -351,6 +351,14 @@ impl Entity {
         })
     }
 
+    /// The character component, if any, to change.
+    pub fn character_mut(&mut self) -> Option<&mut Character> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Character(ch) => Some(ch),
+            _ => None,
+        })
+    }
+
     /// The zone component, if any.
     pub fn zone(&self) -> Option<&Zone> {
         self.components.iter().find_map(|c| match c {

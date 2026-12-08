@@ -220,6 +220,14 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::lamplighter_crash,
     },
     Scenario {
+        name: "ridgeback-run-playthrough",
+        run: scenarios::ridgeback,
+    },
+    Scenario {
+        name: "ridgeback-run-roofed",
+        run: scenarios::ridgeback_roofed,
+    },
+    Scenario {
         name: "query-aim",
         run: scenarios::aim,
     },
