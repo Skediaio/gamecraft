@@ -436,6 +436,17 @@ fn every_listed_example_runs() {
                 );
             }
         }
+        // The profile query's example names the road `Lane` (as the engine's own tests give
+        // it), which the example world has not (giving it one would change its hash): the
+        // session gets one first, flattening the ground with a wall as the query reads it.
+        if id == "query.road_profile" {
+            ok(
+                &mut fresh,
+                "road.add",
+                json!({"name": "Lane", "points": [[20, 40], [60, 40]],
+                       "flatten": {"shoulder_m": 8, "wall": {"above_m": 0.5}}}),
+            );
+        }
         // The script.remove example needs a script in the active world.
         if id == "script.remove" {
             ok(
