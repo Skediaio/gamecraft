@@ -108,9 +108,10 @@ pub const WATER_DENSITY_KG_M3: f64 = 1000.0;
 /// Times the drag of its own numbers a round meets in water. A rifle round is spin-stabilised
 /// in air; in water, 800 times denser, the overturning moment is 800 times stronger against
 /// the same spin, so it yaws within a hand's width of the surface and tumbles: it shows the
-/// water its flank, four calibres long and as blunt as a cylinder's side. Fitted to the
-/// firing tests Hatcher reports, in which a .30-06 ball at 844 m/s is spent in about a metre
-/// of water: the point-forward drag alone would take 5.8 m of it
+/// water its flank, four calibres long and as blunt as a cylinder's side. Fitted so that a
+/// round is spent where the firing tests say: with 5 a 5.56 mm M855 at 922 m/s is spent
+/// 1.0 m under the surface and a 7.62 mm M80 at 838 m/s in 1.4 m (Hatcher reports a .30-06
+/// ball spent within about a metre), where the drag of the point alone would take 6 and 8 m
 /// (`docs/decisions.md`, 2026-12-08).
 pub const WATER_TUMBLE_DRAG: f64 = 5.0;
 /// Below this speed, metres per second, a round in water is spent: its flight ends with a

@@ -8736,12 +8736,13 @@ in `gamecraft-sim` (`design/ballistics.md`, *In water* and *As built: rounds in 
   meets water flies by the same `advance` as before, to the bit.
 - **The drag is the air's law with 1000 kg/m3 in the place of the air's density, times
   `WATER_TUMBLE_DRAG` (5).** A rifle round is not stable in water: it tumbles within some
-  10 cm, which is several times the drag of its point. With the point-forward drag alone an
-  M855 at 922 m/s would still go at 325 m/s after a metre; with 5 the round of G7 135 kg/m2
-  is spent in about 1.0 m and the 7.62 mm M80 in 1.2 to 1.3 m (a probe of the closed form,
+  10 cm, which is several times the drag of its point. With the drag of the point alone an
+  M855 at 922 m/s would still go at 325 m/s after its first substep, and be spent 6 m down
+  (the M80, 8); with 5 the round of G7 135 kg/m2 is spent 1.0 m under the surface and the
+  7.62 mm M80 (G7 179) in 1.4 m (a probe of the closed form at the engine's step,
   2026-12-08). Public sources put a .30-06 M2 ball, fired straight down, as spent and safe
   within 3.5 to 4 ft of water and within 2.5 ft at 30 degrees (Hatcher's *Notebook*, as
-  frfrogspad.com quotes it), so 5 is the low end of what the reality gives: a band, not a
+  frfrogspad.com quotes it), so 5 is the low end of what the reality gives, a band and not a
   measurement of one round, chosen so that a swimming character is out of a rifle's reach from
   the bank and a round is never seen to drift on for minutes under water. A pack that needs
   a round of its own tumble may name one later.
@@ -8751,8 +8752,8 @@ in `gamecraft-sim` (`design/ballistics.md`, *In water* and *As built: rounds in 
   substep is the same function as before, bit for bit.
 - **Spent under `WATER_SPENT_MPS` (30 m/s)**: a round slower than that, at the end of a
   stretch under water, ends its flight there with a `spent` event and no hit. 30 m/s is about
-  a thousandth of the energy an M855 leaves with, and the slowest a round can be and break
-  skin lies well above it, so nothing a round does past it is a wound. Chosen over letting the
+  a thousandth of the energy an M855 leaves with: a round of a few grams carries no more than
+  a couple of joules there. Chosen over letting the
   round sink on: it would fly at the pace of its fall for as long as `max_flight_s`, in a
   place nobody sees, for a hash that moves on a round that is out of the fight.
 - **The critical angle on water is 7 degrees** (`WATER_RICOCHET_DEG`, between the path and the
