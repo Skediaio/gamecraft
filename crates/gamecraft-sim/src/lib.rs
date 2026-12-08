@@ -3600,7 +3600,7 @@ impl Sim {
 
     /// The medium the projectile `p` of [`Sim::projectiles`] flies through at its position:
     /// [`Medium::Water`] under the surface of a water area that lies over the ground there
-    /// ([`water::Waters::submerged`]), `None` in the air. Derived, not stored: what
+    /// (`Waters::submerged` of `water`), `None` in the air. Derived, not stored: what
     /// `sim.state` says of a round as `medium` (`docs/design/ballistics.md`, *In water*).
     pub fn projectile_medium(&self, p: &Projectile) -> Option<Medium> {
         self.water
