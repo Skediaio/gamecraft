@@ -44,6 +44,7 @@ fn hand_over(from: &Session, to: &mut Session) -> Result<(), String> {
         host.all_model_part_materials().clone(),
     );
     to.set_model_hulls(host.all_model_hulls().clone());
+    to.set_model_meshes(host.all_model_meshes().clone());
     to.set_model_defaults(host.all_model_defaults().clone());
     to.set_model_sockets(host.all_model_sockets().clone());
     to.set_model_holds(host.all_model_held().clone());

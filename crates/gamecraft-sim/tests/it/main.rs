@@ -77,6 +77,7 @@ mod teams;
 mod throw;
 mod timers;
 mod tourniquet;
+mod trimesh;
 mod tyre_grip;
 mod vault;
 mod vehicle_damage;

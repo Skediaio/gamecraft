@@ -167,6 +167,21 @@ impl Entity {
         {
             self.check_prism_body(ctx, shape)?;
         }
+        if self
+            .model()
+            .is_some_and(|model| model.collider == crate::ModelCollider::Trimesh)
+        {
+            // The physics meets a trimesh as the triangles of its meshes, which have no
+            // inside for a body to be: it is a fixed collider, as a ruin is. (For `auto` the
+            // file's collider is the simulation's to know: its own fence refuses it.)
+            return Err(ctx.invalid(
+                "model.collider",
+                "\"trimesh\"",
+                "a model with the `trimesh` collider is a fixed collider, never a rigid body: its \
+                 triangles have no inside for a body to be; give the model the `convex` collider \
+                 (the hull of its mesh) or `box`, or take the `body` off",
+            ));
+        }
         if body.mass_kg.is_none() {
             // An item's body weighs the item; any other's, its volume at the default density.
             let taken = match self.item() {

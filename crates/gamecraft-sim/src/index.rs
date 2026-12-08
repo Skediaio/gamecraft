@@ -162,7 +162,8 @@ fn parts_box(
         }
     }
     // The model's collider: its bounding box, each part of its own geometry, or the ground
-    // under the corners of each hull of a `convex` collider.
+    // under the corners of each hull of a `convex` collider and each corner of a mesh of a
+    // `trimesh` collider.
     world.model_parts_placed(e, &mut |part, _| match part {
         ModelPart::Box(b) => {
             let [cx, _, cz] = b.center;
@@ -176,6 +177,11 @@ fn parts_box(
         }
         ModelPart::Hull(hull) => {
             for corner in hull.points() {
+                grow(corner[0], corner[2], corner[0], corner[2]);
+            }
+        }
+        ModelPart::Mesh(mesh) => {
+            for corner in &mesh.positions {
                 grow(corner[0], corner[2], corner[0], corner[2]);
             }
         }
@@ -391,6 +397,7 @@ impl SpatialIndex {
         if world.all_model_bounds() != before.all_model_bounds()
             || world.all_model_parts() != before.all_model_parts()
             || world.all_model_hulls() != before.all_model_hulls()
+            || world.all_model_meshes() != before.all_model_meshes()
             || world.all_model_defaults() != before.all_model_defaults()
         {
             *self = SpatialIndex::build_with_plants(world, plants);

@@ -573,6 +573,9 @@ impl LooseWorld {
                 colliders::Fixed::Prism { pose, mesh } => {
                     physics.add_fixed_prism(id, pose, &mesh, material)
                 }
+                colliders::Fixed::Meshes { meshes, mounted } => {
+                    physics.add_fixed_meshes(id, &meshes, &mounted, material)
+                }
             };
             if made.is_ok() {
                 self.solids.push(id);

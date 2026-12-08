@@ -11,16 +11,17 @@
 //! component is a fixed collider; an entity with a `body` is a dynamic body: its shape's, or
 //! without a shape its model's box (or, for a `convex` collider with one hull for it, that
 //! hull: [`Shape::Convex`]), with the attachments' colliders mounted on it ([`Mounted`]),
-//! their mass its mass. A prism that stands still is met as the triangles of its surface are
-//! ([`Fixed::Prism`]), its walls taken down to the ground for one on the terrain; a rigid
-//! prism (a convex outline, no holes) is the hull of its extrusion, as a model's one hull is;
-//! the hulls of a `convex` collider are met as the convex polyhedra they are
-//! ([`Fixed::Hulls`]).
+//! their mass its mass. A prism that stands still is met as the triangles of its
+//! surface are ([`Fixed::Prism`]), its walls taken down to the ground for one on the
+//! terrain; a rigid prism (a convex outline, no holes) is the hull of its extrusion, as
+//! a model's one hull is; the hulls of a `convex` collider are met as the convex
+//! polyhedra they are ([`Fixed::Hulls`]), and the triangles of a `trimesh` collider as
+//! a fixed triangle mesh is ([`Fixed::Meshes`]).
 
 use crate::SimError;
 use crate::physics::{Material, Mounted, Pose, Shape};
 use gamecraft_world::{
-    Attachment, ConvexHull, Entity, HeightField, ModelPart, ShapeCollider, World,
+    Attachment, ConvexHull, Entity, HeightField, ModelPart, ShapeCollider, TriMesh, World,
 };
 use std::sync::Arc;
 
@@ -77,6 +78,17 @@ pub(crate) enum Fixed {
         /// The boxes mounted on it, in the order the model lists its attachments.
         mounted: Vec<(Pose, [f64; 3])>,
     },
+    /// The triangles of its model's `trimesh` collider, each on the world axes where the
+    /// entity puts it: what the physics meets as a fixed triangle mesh, so a body, a ray and
+    /// a swept shape meet a ruin, an arch or a wall at its own triangles; and after them the
+    /// collider of each of its attachments that declares one ([`Mounted`]), a box as every
+    /// mount's collider is.
+    Meshes {
+        /// The meshes: the model's own.
+        meshes: Vec<TriMesh>,
+        /// The boxes mounted on it, in the order the model lists its attachments.
+        mounted: Vec<(Pose, [f64; 3])>,
+    },
     /// A prism: the triangles of its surface in the entity's own frame, standing on the base
     /// of its `pose` (a prism on the terrain with its walls taken down to the ground under
     /// their corners: [`gamecraft_world::Shape::bottoms_on`]). The library meets them as a
@@ -109,6 +121,20 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
     let body = entity
         .body()
         .ok_or_else(|| SimError::BadInput(no_shape(entity)))?;
+    if entity
+        .model()
+        .is_some_and(|model| model.collider == gamecraft_world::ModelCollider::Trimesh)
+    {
+        // The document refuses one; this is the simulation's own fence. A mesh is a surface,
+        // with no inside for a body to be.
+        return Err(SimError::BadInput(format!(
+            "entity {} (\"{}\") has a `body` component and a model with the `trimesh` collider; \
+             a trimesh is a fixed collider, never a rigid body (the physics meets it as the \
+             triangles of its meshes). Take the `body` off, or give the model the `convex` \
+             collider",
+            entity.id, entity.name
+        )));
+    }
     let (shape, at) = match shaped(entity) {
         Some(found) => found,
         // A `convex` collider with one hull for it: that hull is the body's shape.
@@ -230,10 +256,11 @@ pub(crate) fn fixed(world: &World, entity: &Entity, ground: Option<&HeightField>
     if !model.solid {
         return None;
     }
-    // Its own parts (hulls, or boxes: none when its collider is `none`) and the boxes of its
-    // attachments, the model's own counted so a query can say which it met.
+    // Its own parts (meshes, hulls, or boxes: none when its collider is `none`) and the
+    // boxes of its attachments, the model's own counted so a query can say which it met.
     let mut boxes = Vec::new();
     let mut hulls = Vec::new();
+    let mut meshes: Vec<TriMesh> = Vec::new();
     let mut own = 0;
     world.model_parts_described(entity, &mut |part, _, attachment| {
         match part {
@@ -248,11 +275,18 @@ pub(crate) fn fixed(world: &World, entity: &Entity, ground: Option<&HeightField>
                 ));
             }
             ModelPart::Hull(hull) => hulls.push(hull.clone()),
+            ModelPart::Mesh(mesh) => meshes.push(mesh.clone()),
         }
         if attachment.is_none() {
             own += 1;
         }
     });
+    if !meshes.is_empty() {
+        // A `trimesh` collider is meshes, never boxes of its own; what comes after them is
+        // mounted.
+        let mounted = boxes.split_off(own.min(boxes.len()));
+        return Some(Fixed::Meshes { meshes, mounted });
+    }
     if !hulls.is_empty() {
         // A `convex` collider is hulls, never boxes of its own; what comes after them is
         // mounted.

@@ -169,6 +169,50 @@ Decisions:
 Why: the same world is shown the same way to a person at the window, a picture and an agent,
 and whatever the engine knows an agent can ask for (rule 4): the share is the truth, the words
 of a HUD are a reading of it.
+### 2026-12-08: A model's `trimesh` collider is the triangles of its collision meshes, for models that never move
+
+Item 11's last open point: a ruin, an arch, a cave mouth or an L-shaped wall that collides with
+its own triangles, as most engines let a static model do.
+
+- **`collider: "trimesh"`** is every triangle of each collision mesh (the `*_collider` nodes
+  when the file has them, else each mesh of the finest level, read as the `convex` collider
+  reads its vertices and placed as its node places it). A character's circle stops at a wall,
+  stands on a deck and is stopped by a low roof; a ray, a line of sight, a sound's way, a
+  projectile (its ricochet and penetration as today) and a swept shape are cut by the
+  triangles from either side; a rigid body lands on them and comes to rest against them. The
+  mesh has no inside: an L-shaped wall leaves its inner corner free, where its box and a
+  convex decomposition filled it. Chosen for what `convex` could not do (a wall with a
+  doorway, a courtyard) and over convex decomposition (a solver and derived data to rebuild;
+  and a decomposition still fills what is open).
+- **It is a collider for models that never move.** `body` together with `trimesh` is refused
+  by the document (`model.collider`), naming the `convex` collider (the hull of the mesh) or
+  `box` to take instead, and the simulation keeps the same fence: a moving triangle mesh has
+  no inside for anything to be pushed out of, as in Rapier and most engines.
+- **The triangles are derived data** (AGENTS.md rule 2), as the boxes and the hulls are: read
+  by `gamecraft_project::inspect` (the mesh's vertices where its node places it, as triangles
+  whatever the file's mode: triangles, strip or fan), handed to the session
+  (`Session::set_model_meshes`: the document, the history and the running world), never
+  written into a document. The library meets them behind the physics adapter as one fixed
+  `TriMesh` per mesh, met from both sides, its internal edges mended (the library's
+  `FIX_INTERNAL_EDGES_TWO_SIDED`: a contact at an edge two triangles share takes both faces
+  into account, as the terrain's do). The rest is the engine's own maths on the triangles, as
+  for a prism, so a walk gives the same result natively and in the browser. The static hash writes
+  the triangles of an asset's meshes under a mark of their own, only for models that collide
+  as them: no hash made before moves.
+- **Caps, with a sentence that names the model and the mesh.** At most 65 536 triangles a mesh
+  and 262 144 an asset (`gamecraft-world`'s `trimesh.rs`): a mesh over the first is left out
+  by the host with a note, an asset over the second loses the meshes at the end of its list
+  with a note, and the physics refuses what it is handed over the caps. A mesh with no
+  triangles, a vertex that is not a finite number or a triangle naming a vertex that does not
+  exist is refused before anything is inserted; a triangle without area is skipped by the
+  rays and by the character's solids. Until the host hands the meshes over, or when it could
+  not, the model collides as its bounding box and the simulation's `problems` say which
+  entity and why.
+- **A file may declare it**: `asset.extras.gamecraft.collider` takes `trimesh` for a model
+  that says `auto`, as it takes `convex`.
+- **Open, written down as such:** a character does not vault over a mesh wall (the vault reads
+  a solid's span, which a mesh has not), and a slope of a mesh is a block to the navigation
+  mesh, as a tipped box is (`design/navigation.md`, *Open*).
 
 ### 2026-12-08: A container with endless stock copies an item when it is taken out, and the original never leaves its slot
 
