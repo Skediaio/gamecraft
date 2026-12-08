@@ -103,8 +103,8 @@ pub const CONTACT_LOST_S: f64 = 10.0;
 /// How far behind its place in the formation a follower must be, metres, for its leader to
 /// wait for it out of contact ([`waiting`]; 2026-12-08), counted along the leader's facing:
 /// a follower beside its place is not behind. A leader walks a metre and a half a second and
-/// its follower as fast, so a follower more than this behind is one that a wall, a door or a
-/// fight held up, not one that merely stops a moment to look.
+/// a follower that keeps up runs five, so a follower more than this behind is one that a
+/// wall, a door or a fight held up, not one that stops a moment to look.
 pub const WAIT_FOR_M: f64 = 15.0;
 /// The leader that waits goes on once the follower is within this distance of its place,
 /// metres ([`WAIT_FOR_M`]). A follower this close keeps up from here on.
@@ -202,7 +202,7 @@ pub(crate) fn views(world: &World, team_entities: &[EntityId]) -> Vec<TeamView> 
 
 /// The follower the leader waits for, and since which tick ([`waiting`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Waiting {
+pub struct WaitingFor {
     /// The follower, by id.
     pub who: EntityId,
     /// The tick the leader began to wait.
@@ -340,7 +340,7 @@ pub(crate) struct TeamMind {
     pub overwatch: Overwatch,
     /// The follower the leader waits for, out of contact, and since which tick
     /// ([`waiting`]); hashed only while a leader waits.
-    pub waiting: Option<Waiting>,
+    pub waiting: Option<WaitingFor>,
     /// The follower the leader stopped waiting for because the time ran out: it is not
     /// waited for again until it has been near its place once ([`waiting`]); hashed only
     /// while set.
@@ -441,8 +441,8 @@ pub(crate) struct ContactReport {
     position: [f64; 3],
 }
 
-impl ContactReport {
-    fn new() -> Self {
+impl Default for ContactReport {
+    fn default() -> Self {
         ContactReport {
             said: false,
             unknown_since: None,
@@ -507,7 +507,10 @@ impl Contacts {
                 .copied()
                 .filter(|m| !taken_over.contains(m))
                 .collect();
-            let report = self.teams.entry(view.id).or_insert_with(ContactReport::new);
+            let report = self
+                .teams
+                .entry(view.id)
+                .or_insert_with(ContactReport::default);
             episode(
                 Some(view.id),
                 &deciding,
@@ -524,7 +527,7 @@ impl Contacts {
             .filter(|id| on_its_own(*id, world, brains, taken_over, &in_a_team))
             .collect();
         for id in alone {
-            let report = self.lone.entry(id).or_insert_with(ContactReport::new);
+            let report = self.lone.entry(id).or_insert_with(ContactReport::default);
             episode(None, &[id], world, brains, report, &mut raised, tick);
         }
         raised
@@ -616,7 +619,7 @@ fn episode(
                 enemy: report.enemy,
                 position: report.position,
             });
-            *report = ContactReport::new();
+            *report = ContactReport::default();
         }
     }
 }
@@ -700,7 +703,7 @@ pub(crate) fn waiting(
             && far > WAIT_FOR_M
             && mind.gave_up != Some(who)
         {
-            mind.waiting = Some(Waiting { who, since: tick });
+            mind.waiting = Some(WaitingFor { who, since: tick });
         }
     }
 }

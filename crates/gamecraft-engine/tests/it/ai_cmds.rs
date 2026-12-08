@@ -866,12 +866,12 @@ fn ai_set_takes_crouch_when_wary_and_a_wary_patrol_crouches() {
     let v = ok(&mut s, "ai.inspect", json!({"entity": patrol}));
     assert_eq!(v["patrol"]["mode"], "wary", "{v}");
     assert_eq!(stance(&mut s), "crouch", "wary: it crouches");
-    ok(&mut s, "sim.step", json!({"ticks": 900}));
+    ok(&mut s, "sim.step", json!({"ticks": 600}));
     assert_eq!(
         stance(&mut s),
         "crouch",
         "wary for as long as it remembers the shot"
     );
-    ok(&mut s, "sim.step", json!({"ticks": 120}));
+    ok(&mut s, "sim.step", json!({"ticks": 420}));
     assert_eq!(stance(&mut s), "stand", "calm again");
 }

@@ -1031,7 +1031,9 @@ fn a_leader_waits_for_a_follower_and_inspect_says_which_one() {
 /// as `$who` and `$target` (2026-12-08): said once each.
 #[test]
 fn contact_and_contact_lost_run_triggers_with_who_and_target() {
-    let mut s = field(json!(100));
+    // A view of 60 m: the player 40 m off is seen, 140 m off is not, even from where the
+    // search ends.
+    let mut s = field(json!(60));
     let id = ok(
         &mut s,
         "team.add",
@@ -1082,11 +1084,14 @@ fn contact_and_contact_lost_run_triggers_with_who_and_target() {
         at[0].as_f64().unwrap().abs() < 1e-6 && (at[2].as_f64().unwrap() - 20.0).abs() < 1e-6,
         "where the guard knew the player: {c}"
     );
-    assert!(c["tick"].as_u64().unwrap() <= 2, "the tick the guard first reacts: {c}");
-    assert_eq!(
-        s.current_world().vars["met"],
-        gamecraft_world::VarValue::Number(1.0)
+    assert!(
+        c["tick"].as_u64().unwrap() <= 2,
+        "the tick the guard first reacts: {c}"
     );
+    assert!(matches!(
+        s.current_world().vars["met"],
+        gamecraft_world::VarValue::Number(n) if n == 1.0
+    ));
     let state = ok(&mut s, "sim.state", json!({}));
     assert_eq!(
         state["messages"][0]["text"], "Guard knows Player",
@@ -1095,10 +1100,10 @@ fn contact_and_contact_lost_run_triggers_with_who_and_target() {
     assert_eq!(s.current_world().vars.get("lost"), None);
     // In contact all the time: nothing more is said, the triggers do not run again.
     ok(&mut s, "sim.step", json!({"ticks": 300}));
-    assert_eq!(
+    assert!(matches!(
         s.current_world().vars["met"],
-        gamecraft_world::VarValue::Number(1.0)
-    );
+        gamecraft_world::VarValue::Number(n) if n == 1.0
+    ));
     assert_eq!(
         s.current_world().vars.get("lost"),
         None,
@@ -1136,10 +1141,10 @@ fn contact_and_contact_lost_run_triggers_with_who_and_target() {
         "{}",
         lost[0]
     );
-    assert_eq!(
+    assert!(matches!(
         s.current_world().vars["lost"],
-        gamecraft_world::VarValue::Number(1.0)
-    );
+        gamecraft_world::VarValue::Number(n) if n == 1.0
+    ));
     assert_eq!(s.current_world().vars.get("never"), None);
     let t = &ok(&mut s, "team.inspect", json!({"team": id}))["teams"][0];
     assert_eq!(t["contact"], false, "{t}");

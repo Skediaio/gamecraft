@@ -10,7 +10,7 @@ use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
 use gamecraft_sim::DT;
 use gamecraft_sim::behaviour::team_of;
-use gamecraft_sim::{Overwatch, WAIT_MAX_S, Waiting};
+use gamecraft_sim::{Overwatch, WAIT_MAX_S, WaitingFor};
 use gamecraft_world::limits::{
     BEHAVIOUR_TIME_MAX_S, TEAM_BOUND_MIN_S, TEAM_MEMBERS_MAX, TEAM_SPACING_MAX_M,
     TEAM_SPACING_MIN_M,
@@ -141,7 +141,7 @@ fn add_spec() -> CommandSpec {
                 "The shape the followers keep out of contact (`design/ai.md`, *Formations*): \
                  \"file\" (each behind the one in front of it), \"wedge\" (in pairs behind the \
                  leader, a spacing farther back and out each) or \"line\" (in pairs beside the \
-                 leader). Default \"file\".",
+                 leader); \"column\" is the file. Default \"file\".",
             ),
             param(
                 "at",
@@ -153,7 +153,7 @@ fn add_spec() -> CommandSpec {
         ],
         "{team: {id, name, leader, members, spacing_m, share_delay_s, share_loss, bound_s, \
         formation, behaviours_given?}}",
-        json!({"name": "Squad", "members": ["Scout", "Pointman", "Tailgunner"], "formation": "wedge"}),
+        json!({"name": "Squad", "members": ["Scout"], "formation": "wedge"}),
     )
 }
 
@@ -458,7 +458,7 @@ fn numbers(p: Params<'_>) -> Result<Numbers, CommandError> {
             " seconds",
         )?,
         formation: match p.str("formation")? {
-            Some(f) => Some(Formation::from_name(f).ok_or_else(|| {
+            Some(f) => Some(formation_named(f).ok_or_else(|| {
                 bad(format!(
                     "`formation` is {}; it must be one of {}",
                     excerpt(f),
@@ -468,6 +468,12 @@ fn numbers(p: Params<'_>) -> Result<Numbers, CommandError> {
             None => None,
         },
     })
+}
+
+/// The formation of a name as a command takes it: as in JSON, and `column`, the game
+/// master's word for the file (`gm.order`).
+fn formation_named(name: &str) -> Option<Formation> {
+    Formation::from_name(name).or_else(|| (name == "column").then_some(Formation::File))
 }
 
 /// Sets the numbers that were given.
@@ -665,9 +671,9 @@ fn overwatch_json(o: Overwatch) -> Value {
     }
 }
 
-/// The follower a leader waits for, as `team.inspect` says it ([`Waiting`]): which member,
+/// The follower a leader waits for, as `team.inspect` says it ([`WaitingFor`]): which member,
 /// since which tick, and how many seconds the leader waits at most from now on.
-fn waiting_json(world: &World, waiting: Waiting, tick: u64) -> Value {
+fn waiting_json(world: &World, waiting: WaitingFor, tick: u64) -> Value {
     let left_s = (WAIT_MAX_S - tick.saturating_sub(waiting.since) as f64 * DT).max(0.0);
     json!({
         "id": waiting.who.0,

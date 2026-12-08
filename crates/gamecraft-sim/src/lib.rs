@@ -358,7 +358,7 @@ pub use sway::{LABEL_SWAY, offset_mrad as sway_offset_mrad};
 pub use tasks::TaskMind;
 pub use teams::{
     CONTACT_LOST_S, LINE_SIDE_SHARE, Overwatch, WAIT_FOR_M, WAIT_MAX_S, WAIT_UNTIL_M,
-    WEDGE_BACK_SHARE, WEDGE_SIDE_SHARE, Waiting, offsets,
+    WEDGE_BACK_SHARE, WEDGE_SIDE_SHARE, WaitingFor, offsets,
 };
 pub use throw::{
     ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
@@ -2786,7 +2786,7 @@ impl Sim {
     /// The follower the leader of the team `team` waits for, out of contact, and since which
     /// tick ([`teams::waiting`]): `None` while it leads on, before the first tick and for a
     /// team without a member that acts.
-    pub fn waiting_for(&self, team: EntityId) -> Option<teams::Waiting> {
+    pub fn waiting_for(&self, team: EntityId) -> Option<teams::WaitingFor> {
         self.teams.get(&team).and_then(|m| m.waiting)
     }
 

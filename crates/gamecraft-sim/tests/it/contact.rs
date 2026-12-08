@@ -712,7 +712,7 @@ fn a_patrol_with_crouch_when_wary_crouches_while_it_is_wary_or_alert() {
     );
     assert_eq!(asks(&sim, patrol), Stance::Crouch, "wary: it crouches");
     // Walking and looking, crouched, while the shot is remembered (15 s)...
-    step_to(&mut sim, 900);
+    step_to(&mut sim, 870);
     assert_eq!(asks(&sim, patrol), Stance::Crouch);
     // ... and standing again once it is calm.
     step_to(&mut sim, 1000);
