@@ -1340,7 +1340,7 @@ fn a_mount_s_factors_are_written_only_when_set_checked_by_name_and_multiply_in_t
         (
             model(vec![Attachment::new("rail_top", "models/adapter.glb").tap(
                 |m| {
-                    m.attachments[0].attachments.push(Attachment {
+                    m.attachments.push(Attachment {
                         aim_zoom: Some(0.5),
                         ..Attachment::new("top", "models/optic.glb")
                     })
@@ -1351,7 +1351,7 @@ fn a_mount_s_factors_are_written_only_when_set_checked_by_name_and_multiply_in_t
         (
             model(vec![Attachment::new("rail_top", "models/adapter.glb").tap(
                 |m| {
-                    m.attachments[0].attachments.push(Attachment {
+                    m.attachments.push(Attachment {
                         aim_zoom: Some(51.0),
                         ..Attachment::new("top", "models/optic.glb")
                     })

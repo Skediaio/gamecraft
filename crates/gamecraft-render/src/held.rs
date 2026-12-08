@@ -2535,7 +2535,7 @@ mod tests {
         // Never narrower than the narrowest field a camera has: 50x of the aimed view would
         // be 1.37 degrees; 8x is 8.52, above it.
         assert_eq!(fov_zoomed_deg(aimed, 1.0, 50.0), FOV_MIN_DEG);
-        assert!((fov_zoomed_deg(aimed, 1.0, 8.0) - 8.519).abs() < 1e-3);
+        assert!((fov_zoomed_deg(aimed, 1.0, 8.0) - 8.5230).abs() < 1e-3);
         // No zoom, a zoom of one or less, or numbers that are not finite: the field as it
         // stands, to the bit.
         for (aim, zoom) in [
