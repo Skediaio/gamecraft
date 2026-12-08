@@ -220,28 +220,20 @@ fn a_trimesh_model_collides_as_the_meshes_of_its_asset() {
     assert_eq!(b.max, [16.0, 5.0, 2.0]);
     assert!(w.model_mesh_trouble(w.entities().next().unwrap()).is_none());
     // The box around a mesh is in the entity's frame: the box the bounds always gave.
-    let entity = w.entities().next().unwrap();
-    let around = given[0].0.box_around(entity).unwrap();
+    let id = w.entities().next().unwrap().id;
+    let around = given[0].0.box_around(w.entity(id).unwrap()).unwrap();
     assert_eq!(around.center, [13.0, 3.5, -1.0]);
     assert_eq!(around.half, [3.0, 1.5, 3.0]);
     let mut boxes = Vec::new();
-    w.model_boxes_with_materials(entity, &mut |b, material| {
+    w.model_boxes_with_materials(w.entity(id).unwrap(), &mut |b, material| {
         boxes.push((b, material.map(str::to_string)));
     });
     assert_eq!(boxes.len(), 1);
     assert_eq!(boxes[0].1.as_deref(), Some("stone"));
     // The trouble of another collider is not this one's.
-    w.entity_mut(entity.id)
-        .unwrap()
-        .model_mut()
-        .unwrap()
-        .collider = ModelCollider::Box;
-    assert!(w.model_mesh_trouble(w.entity(entity.id).unwrap()).is_none());
-    w.entity_mut(entity.id)
-        .unwrap()
-        .model_mut()
-        .unwrap()
-        .collider = ModelCollider::Trimesh;
+    w.entity_mut(id).unwrap().model_mut().unwrap().collider = ModelCollider::Box;
+    assert!(w.model_mesh_trouble(w.entity(id).unwrap()).is_none());
+    w.entity_mut(id).unwrap().model_mut().unwrap().collider = ModelCollider::Trimesh;
     // A mesh the host measured but that is left out: said, naming it.
     let mut measured = meshes();
     measured.get_mut(ASSET).unwrap().meshes.clear();
@@ -249,7 +241,7 @@ fn a_trimesh_model_collides_as_the_meshes_of_its_asset() {
         vec!["the mesh `Ruin` has more triangles than a collision mesh may hold".into()];
     w.set_model_meshes(measured);
     assert!(matches!(parts(&w)[0].0, ModelPart::Box(_)));
-    let trouble = w.model_mesh_trouble(w.entity(entity.id).unwrap()).unwrap();
+    let trouble = w.model_mesh_trouble(w.entity(id).unwrap()).unwrap();
     assert!(
         trouble.contains("`Ruin`") && trouble.contains("triangles"),
         "{trouble}"
@@ -297,23 +289,29 @@ fn a_turned_scaled_model_turns_and_scales_its_mesh() {
 #[test]
 fn a_model_written_auto_takes_its_asset_s_trimesh() {
     let mut w = world_with(ruin(ModelCollider::Auto), Vec::new()).unwrap();
-    let entity = w.entities().next().unwrap();
-    assert_eq!(w.model_collider(entity), Some(&ModelCollider::Box));
+    let id = w.entities().next().unwrap().id;
+    assert_eq!(
+        w.model_collider(w.entity(id).unwrap()),
+        Some(&ModelCollider::Box)
+    );
     assert!(matches!(parts(&w)[0].0, ModelPart::Box(_)));
     w.set_model_defaults(BTreeMap::from([(
         ASSET.to_string(),
         ModelCollider::Trimesh,
     )]));
-    assert_eq!(w.model_collider(entity), Some(&ModelCollider::Trimesh));
+    assert_eq!(
+        w.model_collider(w.entity(id).unwrap()),
+        Some(&ModelCollider::Trimesh)
+    );
     assert!(
-        w.model_mesh_trouble(entity).is_some(),
+        w.model_mesh_trouble(w.entity(id).unwrap()).is_some(),
         "the file says trimesh and no mesh was handed over"
     );
     w.set_model_meshes(meshes());
     assert!(matches!(parts(&w)[0].0, ModelPart::Mesh(_)));
     // What a mesh is made of keeps its material in the world.
     let users = w.material_users("stone");
-    assert_eq!(users.model_parts, vec![(entity.id, ASSET.to_string())]);
+    assert_eq!(users.model_parts, vec![(id, ASSET.to_string())]);
     assert!(w.material_users("wood").is_empty());
 }
 
