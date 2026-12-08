@@ -3875,6 +3875,7 @@ impl Sim {
             carrying,
             number: magazine.shots,
             case_of: case,
+            posture,
         })
         .collect();
         for t in &thrown {
@@ -4646,6 +4647,7 @@ impl Sim {
                     carrying,
                     number: magazine.shots,
                     case_of: case,
+                    posture,
                 }));
                 if flies || blank {
                     self.reveal(id);
