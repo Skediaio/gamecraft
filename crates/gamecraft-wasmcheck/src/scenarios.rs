@@ -110,6 +110,19 @@ const LAMPLIGHTER_CRASH: &str = include_str!("../../../examples/lamplighter-drif
 /// the crashes end the game at 10 s).
 const LAMPLIGHTER_END_S: u64 = 40;
 
+/// The Ridgeback Run example, as committed, and the playthrough that wins it: a car's lap of
+/// the Ridge course (1.2 km: the mud of the hollow, the ford, the jump, the wood), eight
+/// gates, five scripts.
+const RIDGEBACK_WORLD: &str = include_str!("../../../examples/ridgeback-run/world.gamecraft");
+const RIDGEBACK_PLAYTHROUGH: &str =
+    include_str!("../../../examples/ridgeback-run/playthrough.json");
+/// The script that loses Ridgeback Run: the car on its roof, and nobody presses R.
+const RIDGEBACK_ROOFED: &str = include_str!("../../../examples/ridgeback-run/lose-rolled.json");
+/// Ridgeback Run is played to 97 s (its playthrough wins at 94.1 s) and its loss to 14 s: the
+/// script that rolls the car steps to tick 840 by itself.
+const RIDGEBACK_END_S: u64 = 97;
+const RIDGEBACK_ROOFED_END_S: u64 = 14;
+
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
 
@@ -504,6 +517,29 @@ pub fn lamplighter_crash(hashes: &mut Hashes) -> Result<(), String> {
         LAMPLIGHTER_CRASH,
         LAMPLIGHTER_END_S,
         "light",
+    )
+}
+
+/// Ridgeback Run won by its playthrough: the lap of the Ridge course through eight gates, over
+/// the ford and the jump, in 95.6 s, the vehicle dynamics the same bit for bit as wasm.
+pub fn ridgeback(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        RIDGEBACK_WORLD,
+        RIDGEBACK_PLAYTHROUGH,
+        RIDGEBACK_END_S,
+        "course",
+    )
+}
+
+/// Ridgeback Run lost: the car on its roof for ten seconds, the objective fails.
+pub fn ridgeback_roofed(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        RIDGEBACK_WORLD,
+        RIDGEBACK_ROOFED,
+        RIDGEBACK_ROOFED_END_S,
+        "course",
     )
 }
 

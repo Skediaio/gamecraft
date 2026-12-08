@@ -2454,7 +2454,8 @@ fn drawn_slots(e: &Entity) -> Vec<DrawnSlot> {
 /// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape or a
 /// model with `visible: false` neither, in anything: items, far levels). A character draws its
 /// model, or its capsule when it has no model: with a hidden model it draws nothing, and no
-/// capsule takes the model's place. A hidden sprite or tile map still counts: it is shown and
+/// capsule takes the model's place; with `visible: false` itself it draws nothing either (since
+/// 2026-12-07: the unseen driver of a car). A hidden sprite or tile map still counts: it is shown and
 /// hidden without a rebuild ([`WorldRenderer::move_sprites`],
 /// [`WorldRenderer::refresh_tiles`]), so the scene's key keeps the entity. A hidden glow does
 /// not: its item is made again.
@@ -2462,7 +2463,7 @@ fn draws(e: &Entity) -> bool {
     e.visible_shape().is_some()
         || e.plant().is_some()
         || e.visible_model().is_some()
-        || (e.character().is_some() && e.model().is_none())
+        || (e.character().is_some_and(|c| c.visible) && e.model().is_none())
         || e.road().is_some()
         || e.water().is_some()
         || e.cable().is_some()
@@ -12450,7 +12451,8 @@ impl Scene<'_> {
         let mut groups: BTreeMap<[u64; 3], Group> = BTreeMap::new();
         for e in world.entities() {
             let Some(c) = e.character() else { continue };
-            if e.model().is_some() {
+            // A character with a model is drawn by `Scene::models`; a hidden one by nothing.
+            if e.model().is_some() || !c.visible {
                 continue;
             }
             let key = [c.height_m, c.radius_m, c.eye_height_m].map(f64::to_bits);
@@ -13427,6 +13429,35 @@ mod tests {
             !still_matches_while_walking(&mut world, id),
             "a model without a character is static geometry"
         );
+    }
+
+    #[test]
+    fn a_hidden_character_without_a_model_draws_no_capsule() {
+        // The unseen driver of a car (since 2026-12-07): a pack hides the character, and the
+        // car is what is drawn; no capsule takes its place.
+        let (mut world, id) = world_with(vec![Component::Character(Character::default())]);
+        let shown = GeometryKey::of(&world, None, 0);
+        assert!(draws(world.entity(id).unwrap()));
+        world
+            .entity_mut(id)
+            .unwrap()
+            .character_mut()
+            .unwrap()
+            .visible = false;
+        let e = world.entity(id).unwrap();
+        assert!(!draws(e), "a hidden character draws nothing");
+        assert!(DrawnEntity::of(e).is_none());
+        assert!(
+            !shown.matches(&world, None, 0),
+            "hiding a character is other geometry"
+        );
+        world
+            .entity_mut(id)
+            .unwrap()
+            .character_mut()
+            .unwrap()
+            .visible = true;
+        assert!(shown.matches(&world, None, 0));
     }
 
     #[test]

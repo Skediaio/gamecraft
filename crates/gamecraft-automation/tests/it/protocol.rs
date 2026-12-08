@@ -351,11 +351,25 @@ fn every_listed_example_runs() {
                 json!({"name": "Section", "members": ["Scout"]}),
             );
         }
-        // The material commands' examples but `material.add` name the material `drywall` and
-        // the surface commands' but `surface.set` the material `clay`, which the example world
-        // has not (giving it either would change its hash): the session gets them first.
-        if id.starts_with("material.") && id != "material.add" {
-            ok(&mut fresh, "material.add", json!({"name": "drywall"}));
+        // The material commands' examples but `material.set`'s name the material `drywall`
+        // (as the engine's tests/examples.rs gives it), which the example world has not (giving
+        // it one would change its hash): the session gets one first.
+        if id.starts_with("material.") && id != "material.set" {
+            use gamecraft_world::Material;
+            let mut world = fresh.session().document().clone();
+            world.materials.insert(
+                "drywall".into(),
+                Material {
+                    effect: None,
+                    resistance_mpa: 270.0,
+                    hard: false,
+                    ricochet_deg: 0.0,
+                    deflect_mrad_per_m: 300.0,
+                    density_kg_m3: Some(800.0),
+                    wear: None,
+                },
+            );
+            fresh.session_mut().replace_document(world);
         }
         if id.starts_with("surface.") && id != "surface.set" {
             ok(

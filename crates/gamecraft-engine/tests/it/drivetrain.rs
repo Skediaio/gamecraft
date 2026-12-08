@@ -687,7 +687,7 @@ fn the_heavy_four_by_four_is_driven_by_input_records_through_the_commands() {
     let mut s = Session::new(World::new("drive", 7));
     run(
         &mut s,
-        "material.add",
+        "material.set",
         json!({"name": "asphalt", "resistance_mpa": 5.0}),
     );
     run(

@@ -2,3 +2,6 @@
 .tmp-project/
 __pycache__/
 probe-out/
+shots/
+.slopes.log
+.slopes.before

@@ -1,0 +1,33 @@
+[
+ [
+  "var.set",
+  {
+   "name": "phase",
+   "value": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "body.teleport",
+  {
+   "entity": "Car",
+   "position": [
+    6.57,
+    -11.2,
+    -86.62
+   ],
+   "still": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 12
+  }
+ ]
+]

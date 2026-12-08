@@ -942,7 +942,8 @@ impl World {
         self.materials.get(name)
     }
 
-    /// What still names the material `name` ([`MaterialUsers`]): the ground, every entity with
+    /// What still names the material `name` ([`MaterialUsers`]): the ground, every terrain
+    /// layer whose `made_of` is it, every entity with
     /// a `material` component of it, every character that wears a plate of it, and every entity
     /// whose model collides as its own geometry with a part the asset says is made of it. One
     /// walk over the entities, in id order. A name the world's `materials` does not have is

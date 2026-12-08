@@ -3372,15 +3372,22 @@ impl Physics {
                 body.set_linvel(Vector::ZERO, false);
                 body.set_angvel(Vector::ZERO, false);
                 for (wheel, before) in vehicle.state.wheels.iter_mut().zip(&held.wheels) {
-                    // What this step learned of the ground stays: the load its tyre gave it,
-                    // which the soil answers at the next (step 4). Held back with the rest, a
-                    // car at rest never noticed that the ground under it turned soft
-                    // (`surface.set` while it stands): the load was nought at every step, the
-                    // soil answered nothing, and nothing moved (2026-12-07). It is not hashed
-                    // while the wheel sank nowhere ([`SoftState::is_kept`]).
+                    // What this step learned of the ground stays while the wheel has nothing
+                    // of soft ground yet: the load its tyre gave it, which the soil answers at
+                    // the next (step 4). Held back with the rest, a car at rest never noticed
+                    // that the ground under it turned soft (`surface.set` while it stands): the
+                    // load was nought at every step, the soil answered nothing, and nothing
+                    // moved (2026-12-07). Once the wheel has sunk, the load is held with the
+                    // rest: kept on, it went on following the tyre's load at its rate while
+                    // the car stood still, the soil answered each step another sinkage, and
+                    // a car parked in its ruts in mud never held still to the bit
+                    // (2026-12-08). Neither is hashed while the wheel sank nowhere
+                    // ([`SoftState::is_kept`]).
                     let load_n = wheel.soft.load_n;
                     *wheel = *before;
-                    wheel.soft.load_n = load_n;
+                    if !before.soft.is_kept() {
+                        wheel.soft.load_n = load_n;
+                    }
                 }
                 // What the tick read of a tyred wheel says the same (a tyre-less wheel's sag is
                 // read from the ground each tick and is right as it is).

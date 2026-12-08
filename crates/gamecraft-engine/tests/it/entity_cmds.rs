@@ -671,3 +671,88 @@ fn remove_many_removes_a_set_with_its_children_once_checked() {
         &["`ids` must be array"],
     );
 }
+
+/// A character can be hidden (`entity.set {visible: false}`, 2026-12-07): the unseen driver of
+/// a car, whose car is what is drawn. Before, the command refused a character: it had no shape
+/// or model to show or hide. A hidden character still walks, and a document that never hides
+/// one keeps its text.
+#[test]
+fn a_character_can_be_hidden_and_shown_and_keeps_walking() {
+    fn named(s: &Session, name: &str) -> gamecraft_world::EntityId {
+        s.current_world()
+            .entities()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("no entity named {name}"))
+            .id
+    }
+    let mut s = example();
+    s.run(
+        "entity.add",
+        &json!({"name": "Driver", "at": [2, 2], "components": [{"type": "character"}]}),
+    )
+    .unwrap();
+    let before = s.current_world().to_json().unwrap();
+    assert!(!before.contains("\"visible\""), "{before}");
+    let hidden = s
+        .run("entity.set", &json!({"id": "Driver", "visible": false}))
+        .unwrap();
+    assert_eq!(hidden["id"], json!(named(&s, "Driver").0));
+    let text = s.current_world().to_json().unwrap();
+    assert_eq!(text.matches("\"visible\": false").count(), 1, "{text}");
+    assert!(
+        !s.current_world()
+            .entity(named(&s, "Driver"))
+            .unwrap()
+            .character()
+            .unwrap()
+            .visible
+    );
+    // Shown again: the flag leaves the text, so the document is the one it was.
+    s.run("entity.set", &json!({"id": "Driver", "visible": true}))
+        .unwrap();
+    assert_eq!(s.current_world().to_json().unwrap(), before);
+    s.run("entity.set", &json!({"id": "Driver", "visible": false}))
+        .unwrap();
+    // A hidden character is a character still: it walks.
+    s.run("sim.start", &json!({})).unwrap();
+    let at = |s: &mut Session| {
+        let state = s
+            .run("sim.state", &json!({"for": "Driver", "hash": false}))
+            .unwrap();
+        state["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Driver")
+            .unwrap()["position"]
+            .clone()
+    };
+    let start = at(&mut s);
+    s.run(
+        "sim.input",
+        &json!({"entity": "Driver", "forward": 1.0, "run": true}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    let moved = at(&mut s);
+    let (dx, dz) = (
+        moved[0].as_f64().unwrap() - start[0].as_f64().unwrap(),
+        moved[2].as_f64().unwrap() - start[2].as_f64().unwrap(),
+    );
+    assert!((dx * dx + dz * dz).sqrt() > 1.0, "{start} -> {moved}");
+    // A shape beside it is what `visible` shows and hides first, as for any entity.
+    s.run(
+        "entity.add",
+        &json!({"name": "Ghost", "at": [4, 2], "components": [
+            {"type": "character"}, {"type": "shape", "kind": "box", "size": [0.2, 0.2, 0.2]}]}),
+    )
+    .unwrap();
+    s.run("entity.set", &json!({"id": "Ghost", "visible": false}))
+        .unwrap();
+    let ghost = s.current_world().entity(named(&s, "Ghost")).unwrap();
+    assert!(!ghost.shape().unwrap().visible);
+    assert!(
+        ghost.character().unwrap().visible,
+        "the character is not what it shows"
+    );
+}

@@ -1,7 +1,7 @@
 """Talks to a `gamecraft-cli serve` process over its stdin and stdout, one JSON line each way.
 
-The pack's tools use it on a build server, where the CLI is built (`target/debug/gamecraft-cli`
-from the root of the checkout): run cargo on a build server, never where you edit (AGENTS.md).
+The pack's tools use it where the CLI is built (`target/debug/gamecraft-cli` from the root of
+the checkout).
 """
 
 import json
@@ -10,8 +10,7 @@ import subprocess
 
 
 def build(root):
-    """Builds the CLI in the checkout on the build server (a pool slot may hold another
-    checkout's engine)."""
+    """Builds the CLI of the checkout (`target/debug/gamecraft-cli`)."""
     subprocess.run(["cargo", "build", "-q", "-p", "gamecraft-cli"], cwd=root, check=True)
 
 
@@ -19,7 +18,12 @@ class Cli:
     """A `serve` process. `ask(command, **params)` sends one line and returns the reply;
     a reply that is not `ok` raises with its error."""
 
-    def __init__(self, root, cli="target/debug/gamecraft-cli", file_=None, extra=(), pre=()):
+    def __init__(self, root, cli="target/debug/gamecraft-cli", file_=None, extra=(), pre=(),
+                 write=False):
+        """`write`: the server may read files of the checkout and write into it
+        (`--automation-read-root` and `--automation-write-root`): pictures, saves, imports."""
+        if write:
+            extra = ("--automation-read-root", ".", "--automation-write-root", ".") + tuple(extra)
         # `pre` are the words before `serve`: `cli` for the `AppRun` of an exported bundle.
         cmd = [os.path.join(root, cli), *pre, "serve"]
         if file_:

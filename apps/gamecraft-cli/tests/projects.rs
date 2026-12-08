@@ -499,6 +499,45 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
             ],
             vec!["move_forward", "jump", "fire", "map"],
         ),
+        // Ridgeback Run drives: the engine's driving actions as the pack binds them (the
+        // walking keys and the arrow keys), its own `reset`, and nothing of a walker's: the
+        // gearbox shifts by itself, so the arrows do not shift.
+        (
+            "ridgeback-run",
+            vec![
+                ("throttle", "KeyW", 1.0),
+                ("throttle", "ArrowUp", 1.0),
+                ("throttle", "KeyS", -1.0),
+                ("throttle", "ArrowDown", -1.0),
+                ("steer", "KeyA", 1.0),
+                ("steer", "ArrowLeft", 1.0),
+                ("steer", "KeyD", -1.0),
+                ("steer", "ArrowRight", -1.0),
+                ("brake", "Space", 1.0),
+                ("handbrake", "KeyH", 1.0),
+                ("reset", "KeyR", 1.0),
+                ("pause", "KeyP", 1.0),
+                ("mute", "KeyM", 1.0),
+                ("release", "Escape", 1.0),
+            ],
+            vec![
+                "move_forward",
+                "move_right",
+                "run",
+                "jump",
+                "interact",
+                "fire",
+                "map",
+                "map_tool",
+                "map_erase",
+                "restart",
+                "quick_save",
+                "quick_load",
+                "gear_up",
+                "gear_down",
+                "clutch",
+            ],
+        ),
         (
             "stackfall",
             vec![
@@ -1258,4 +1297,125 @@ fn the_skyllop_project_is_the_committed_world_and_plays_the_same() {
     ]);
     assert_eq!(played["hash"], lone["hash"], "{played}");
     assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
+}
+
+/// The state hash of the Ridgeback Run project after the playthrough and 97 s in all. It is
+/// not the lone world's (`RIDGEBACK_WON_HASH` in `prototypes.rs`): a project's world.json names
+/// the camera's target (`Car`) where the world file gives its id, and the camera is document
+/// text, hashed as every camera field is.
+const RIDGEBACK_PROJECT_HASH: &str = "2359ae16ccaacc36";
+
+/// Ridgeback Run as a project: the camera behind the car came along, the ground with its
+/// edits and its layers too, it is the committed world and it plays the same race.
+#[test]
+fn the_ridgeback_run_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("ridgeback-project");
+    let dir = examples().join("ridgeback-run");
+    let project = exported(&dir.join("project"), &temp);
+    assert!(
+        project.sheets.is_empty(),
+        "a world of shapes and models: no sheets"
+    );
+    let camera = project
+        .view
+        .camera
+        .clone()
+        .expect("the project keeps its camera");
+    assert_eq!(
+        camera.mode,
+        gamecraft_world::CameraMode::Follow,
+        "the project keeps the camera that follows the car: {camera:?}"
+    );
+    assert_eq!(camera.turn_with_entity, Some(true), "{camera:?}");
+    assert_eq!(camera.offset, Some([0.0, 2.0, 8.0]), "{camera:?}");
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    // The ground came along with what was done to it, read through the CLI: the hollow is
+    // mud, the track dirt and the meadow grass, at the same heights as the committed world.
+    let ground = |file: &str| {
+        let mut server = Server::start(
+            "serve",
+            &[
+                "--file",
+                file,
+                "--automation-read-root",
+                &text(dir.parent().unwrap()),
+            ],
+            &temp.0,
+        );
+        let found = server.ok(
+            "query.ground",
+            json!({"points": [[-30.0, -20.0], [-52.0, 20.0], [204.0, -138.0], [-160.0, 60.0]]}),
+        );
+        assert!(server.finish());
+        found["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                (
+                    g["material"].as_str().unwrap().to_string(),
+                    g["height_m"].as_f64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let project_ground = ground(&text(&dir.join("project")));
+    assert_eq!(project_ground, ground(&text(&dir.join("world.gamecraft"))));
+    assert_eq!(
+        project_ground
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .collect::<Vec<_>>(),
+        ["mud", "gravel", "gravel", "grass"],
+        "{project_ground:?}"
+    );
+    // The project names the camera's target (`Car`), the committed file gives its id: the
+    // same entity, so the target is compared apart from the rest.
+    let (project_focus, committed_focus) = (
+        project
+            .view
+            .camera
+            .as_ref()
+            .and_then(|c| c.resolve_target(&project))
+            .map(|e| e.id),
+        committed
+            .view
+            .camera
+            .as_ref()
+            .and_then(|c| c.resolve_target(&committed))
+            .map(|e| e.id),
+    );
+    assert_eq!(
+        project_focus, committed_focus,
+        "the camera follows the same entity"
+    );
+    let as_json = |w: &World| {
+        let mut v: Value =
+            serde_json::from_str(&without_layers(w.clone()).to_json().unwrap()).unwrap();
+        v["view"]["camera"]["target"] = json!("apart");
+        v
+    };
+    assert_eq!(
+        as_json(&project),
+        as_json(&committed),
+        "the project is the committed world"
+    );
+    let args = [
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "97",
+    ];
+    let first = json_of(&args);
+    let second = json_of(&args);
+    assert_eq!(first["objectives"][0]["status"], json!("done"), "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(
+        first["hash"], second["hash"],
+        "the project plays the same twice"
+    );
+    assert_eq!(first["hash"], RIDGEBACK_PROJECT_HASH, "golden hash changed");
 }

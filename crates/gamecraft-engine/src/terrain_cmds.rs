@@ -440,7 +440,7 @@ fn layers_spec() -> CommandSpec {
                  images modulate the layer's color, which is their tint (default 0.5), fade_m?: \
                  the distance to the eye they have faded out at, 1 to 10000, at full strength up \
                  to 0.6 of it (default 30); made_of?: the name of a material of the world's \
-                 `materials` (material.add) the ground is made of where this layer covers most, \
+                 `materials` (material.set) the ground is made of where this layer covers most, \
                  such as \"mud\"}}]. `base` or `normal` is required; asset.import adds an image \
                  to the pack; a file the host cannot hand over is a problem line of view.render, \
                  and the layer is drawn in its colour.",

@@ -1,0 +1,116 @@
+{
+  "gamecraft_menu": 1,
+  "id": "start",
+  "pause": true,
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 0
+  },
+  "screens": [
+    {
+      "id": "start",
+      "title": {
+        "key": "rr.title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "rules1",
+              "text": {
+                "key": "rr.rules1",
+                "args": {
+                  "gates": 8,
+                  "penalty": 10
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "rules2",
+              "text": {
+                "key": "rr.rules2"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "rules3",
+              "text": {
+                "key": "rr.rules3",
+                "args": {
+                  "penalty": 10
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "keys",
+              "text": {
+                "key": "rr.keys"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "play",
+              "text": {
+                "key": "rr.play_dry"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "phase",
+                  "value": 1
+                }
+              },
+              "space": 1
+            },
+            {
+              "kind": "button",
+              "id": "play_wet",
+              "text": {
+                "key": "rr.play_wet"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "wet",
+                  "value": 1
+                }
+              }
+            },
+            {
+              "kind": "button",
+              "id": "settings",
+              "text": {
+                "key": "menu.settings"
+              },
+              "act": {
+                "op": "open",
+                "menu": "settings"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

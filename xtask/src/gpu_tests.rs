@@ -213,6 +213,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "mirror_garden_pictures", 60),
     gpu("gamecraft-cli", "lamplighter_pictures", 55),
     gpu("gamecraft-cli", "reimport", 55),
+    // Seven stills of 1280x720, menus and a whole playthrough over `serve`: an estimate; its
+    // first gate replaces it with what it reports.
+    gpu("gamecraft-cli", "ridgeback_pictures", 400),
     gpu("gamecraft-cli", "skyllop_pictures", 120),
     gpu("gamecraft-cli", "sights", 105),
     gpu("gamecraft-cli", "stackfall_pictures", 55),
