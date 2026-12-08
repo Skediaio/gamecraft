@@ -19,7 +19,8 @@
 use gamecraft_render::keyframes::Trs;
 use gamecraft_render::model::{self, Animation, ModelData, NodeClipPlay};
 use gamecraft_render::playback::{self, BLEND_S, MAX_BLEND_S, MAX_LAYERS, NodePlay};
-use gamecraft_render::{Clip, EntityId, Play};
+use gamecraft_render::{Clip, Play};
+use gamecraft_world::EntityId;
 use glam::Quat;
 use serde_json::{Value, json};
 use std::f32::consts::FRAC_1_SQRT_2;

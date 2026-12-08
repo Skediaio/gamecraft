@@ -409,6 +409,13 @@ pub fn nodes(rig: &keyframes::Rig, plays: &[NodePlay], t: f64) -> Vec<Trs> {
     out
 }
 
+/// Whether a blend is under way at weight `w` (how far the clock is into it): from the
+/// instant of the take-over, where the pose that showed is kept, to before its end. A weight
+/// that is not a number (a blend of no seconds) is none.
+fn blending(w: f64) -> bool {
+    w >= 0.0 && w < 1.0
+}
+
 /// The transform of `node` at `t` under the plays `layers`, which all started by `t` and are
 /// oldest first ([`nodes`]). [`MAX_LAYERS`] folds deep, then a play shows unblended.
 fn folded(rig: &keyframes::Rig, node: usize, layers: &[&NodePlay], t: f64, depth: usize) -> Trs {
@@ -436,7 +443,7 @@ fn folded(rig: &keyframes::Rig, node: usize, layers: &[&NodePlay], t: f64, depth
     let own = || owner.sample(rig, node, t);
     // A blend of no seconds, one that is over, or a stack too deep: the owner's own pose.
     let w = (t - since) / owner.blend_s;
-    if !(w < 1.0) || depth == 0 {
+    if !blending(w) || depth == 0 {
         return own();
     }
     let from = match newest {
@@ -464,7 +471,7 @@ fn shown(
     };
     let own = || play.sample(rig, node, at);
     let w = (at - play.start_s) / play.blend_s;
-    if !(w < 1.0) || depth == 0 || j == 0 {
+    if !blending(w) || depth == 0 || j == 0 {
         return own();
     }
     let from = folded(
@@ -653,10 +660,12 @@ impl Playback {
         true
     }
 
-    /// A shot of `entity` at `start_s` kicks it.
+    /// A shot of `entity` at `start_s` kicks it, in place of its earlier kicks: the latest
+    /// shot of an entity is the one that kicks. The same shot again changes nothing (a host
+    /// hands the same shots over with every picture).
     pub fn recoil(&mut self, entity: EntityId, start_s: f64) {
         self.recoils
-            .retain(|r| !(r.entity == entity && r.start_s < start_s));
+            .retain(|r| !(r.entity == entity && r.start_s <= start_s));
         self.recoils.push(Recoil { entity, start_s });
     }
 
@@ -757,7 +766,7 @@ mod tests {
     /// A flash shows for two frames at 60 a second, one at 30, and never before it starts;
     /// 16 show at once, and the oldest end is dropped past 256 kept.
     #[test]
-    fn the_same_flash_twice_is_one_flash() {
+    fn the_same_flash_and_kick_twice_are_one() {
         let mut p = Playback::default();
         assert!(p.flash(Flash::muzzle(10.0, [1.0; 3])));
         assert!(p.flash(Flash::muzzle(10.0, [1.0; 3])));
@@ -765,6 +774,13 @@ mod tests {
         // Another place is another flash.
         assert!(p.flash(Flash::muzzle(10.0, [2.0; 3])));
         assert_eq!(p.flashes().len(), 2);
+        p.recoil(EntityId(1), 10.0);
+        p.recoil(EntityId(1), 10.0);
+        assert_eq!(p.recoils().len(), 1, "the same shot kicks once");
+        p.recoil(EntityId(1), 10.1);
+        assert_eq!(p.recoils().len(), 1, "the latest shot of an entity");
+        p.recoil(EntityId(2), 10.1);
+        assert_eq!(p.recoils().len(), 2);
     }
 
     #[test]
