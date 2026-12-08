@@ -1107,7 +1107,8 @@ mod carried {
         sim.step(1);
         let parts = sim.loose_parts();
         assert_eq!(parts.len(), 1, "a case: {:?}", sim.problems());
-        (sim, id, parts[0].clone())
+        let case = parts[0].clone();
+        (sim, id, case)
     }
 
     /// A body lying throws its case from where it carries the weapon: the port level with
