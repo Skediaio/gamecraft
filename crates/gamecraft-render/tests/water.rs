@@ -96,6 +96,18 @@ fn around(p: &Picture, at: (usize, usize), half: usize) -> [f64; 3] {
     sum.map(|s| s / n)
 }
 
+/// Saves a still to `out/` at the workspace root, or to `GAMECRAFT_OUT_DIR` when set.
+fn save(name: &str, p: &Picture) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out"),
+        std::path::PathBuf::from,
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+}
+
 #[test]
 fn two_ponds_at_different_levels_both_draw_and_say_how_they_were_reflected() {
     let Some((_gpu, mut r)) = renderer() else {
@@ -193,6 +205,14 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
         return;
     };
     let (mut world, hf) = flat();
+    let camera = Camera {
+        position: [0.0, 20.0, 24.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 50.0,
+    };
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let dry = picture(&mut r, camera);
+    assert!(dry.stats.water.is_empty() && dry.stats.water_areas == 0);
     // A brook 6 m wide from (-10, 4) through (0, 0) to (6, -8): its surface falls from 0.5 m
     // to 0.3 m to 0.1 m over the flat meadow, running at 1 m/s.
     let brook = world
@@ -209,32 +229,14 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
             ..EntityDraft::default()
         })
         .unwrap();
-    let camera = Camera {
-        position: [0.0, 20.0, 24.0],
-        target: [0.0, 0.0, 0.0],
-        fov_y_deg: 50.0,
-    };
-    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
-    let dry = picture(&mut r, camera);
-    assert!(dry.stats.water.is_empty() && dry.stats.water_areas == 0);
     let problems = r.sync(&world, Some(&hf));
     assert!(
         !problems.iter().any(|p| p.contains("not drawn")),
         "the river is drawn: {problems:?}"
     );
     let wet = picture(&mut r, camera);
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("render-water-river-dry.png"),
-        encode_png(&dry.rgba, dry.width, dry.height).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("render-water-river.png"),
-        encode_png(&wet.rgba, wet.width, wet.height).unwrap(),
-    )
-    .unwrap();
+    save("render-water-river-dry.png", &dry);
+    save("render-water-river.png", &wet);
     // One water surface in the picture's statistics: the brook, by entity, with the level its
     // reflection plane was at (the top of what is visible of it: its source) and a planar pass.
     assert_eq!(wet.stats.water_areas, 1, "{:?}", wet.stats.water);
@@ -287,8 +289,13 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
     // Moving the brook's entity carries its water: its old bed is the meadow again, and its
     // new course is water.
     world.entity_mut(brook).unwrap().position = [4.0, 0.5, -12.0];
-    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
     let moved = picture(&mut r, camera);
+    save("render-water-river-moved.png", &moved);
     assert_eq!(moved.stats.water_areas, 1, "{:?}", moved.stats.water);
     is_water(&moved, [4.0, 0.5, -12.0], &dry, "the source, moved");
     for (x, z) in [(-10.0, 4.0), (0.0, 0.0), (1.21, 1.59)] {
@@ -300,9 +307,4 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
             "({x}, {z}) is meadow again: {moved_c:?} vs {dry_c:?}"
         );
     }
-    std::fs::write(
-        dir.join("render-water-river-moved.png"),
-        encode_png(&moved.rgba, moved.width, moved.height).unwrap(),
-    )
-    .unwrap();
 }

@@ -38,11 +38,11 @@ fn brook(points: [[f64; 2]; 3], levels: [f64; 3], width: f64, speed: f64) -> Wor
         .add_entity(EntityDraft {
             name: "Brook".into(),
             position: [source[0], level, source[1]],
-            components: vec![Component::Water(
-                Water::with_river(River::new(course, heights))
+            components: vec![Component::Water(Water::with_river(
+                River::new(course, heights)
                     .with_width(width)
                     .with_speed(speed),
-            )],
+            ))],
             ..EntityDraft::default()
         })
         .unwrap();
