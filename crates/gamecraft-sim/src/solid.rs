@@ -1538,10 +1538,8 @@ impl Mesh {
             }
             triangles.push(triangle);
             for corner in &triangle {
-                for k in 0..2 {
-                    if let (Some(low), Some(high), Some(&value)) =
-                        (lo.get_mut(k), hi.get_mut(k), corner.get(k))
-                    {
+                for (k, value) in [(0usize, corner[0]), (1, corner[2])] {
+                    if let (Some(low), Some(high)) = (lo.get_mut(k), hi.get_mut(k)) {
                         *low = low.min(value);
                         *high = high.max(value);
                     }
@@ -2558,13 +2556,11 @@ mod tests {
             (out[0] - 3.0).abs() < 1e-9 && (out[1].abs() - 0.3).abs() < 1e-9,
             "{out:?}"
         );
-        // Round the inner corner, where the two inner faces end: a radius from the corner,
-        // on the side the circle came from.
+        // Round the inner corner, where the two inner faces end: a circle inside the corner
+        // is set a radius from each of the two walls; one round the corner's end, a radius
+        // from it, on the side the circle came from.
         let k = 0.3 * std::f64::consts::FRAC_1_SQRT_2;
-        assert!(close(
-            ell.push([2.1, 2.1], 0.3, 0.0, 1.7),
-            [2.0 + k, 2.0 + k]
-        ));
+        assert!(close(ell.push([2.1, 2.1], 0.3, 0.0, 1.7), [2.3, 2.3]));
         assert!(close(
             ell.push([1.9, 1.9], 0.3, 0.0, 1.7),
             [2.0 - k, 2.0 - k]

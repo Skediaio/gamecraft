@@ -626,6 +626,12 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
     }
 }
 
+/// Below this share of the square of the length of a triangle's normal, the normal's part
+/// across the ground plane or along the upright is called nothing: a triangle whose normal
+/// stands upright is a floor, one whose normal lies in the ground plane is a wall, seen
+/// edge-on from above.
+const UPRIGHT_SHARE: f64 = 1e-12;
+
 /// The solids of the triangles of a collision mesh (a `trimesh` collider), as the navigation
 /// mesh sees them: a wall (a triangle seen edge-on from above) is a panel [`WALL_PANEL_M`]
 /// wide over its line, from its foot to its top; a flat triangle is a surface to stand on at
@@ -652,8 +658,13 @@ fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
         let bottom = a[1].min(b[1]).min(c[1]);
         let top = a[1].max(b[1]).max(c[1]);
         let shadow = [[a[0], a[2]], [b[0], b[2]], [c[0], c[2]]];
-        let flat = normal[0] * normal[0] + normal[2] * normal[2];
-        if flat <= 1e-12 * norm_sq {
+        // The normal's square along the upright, and across the ground plane: a wall has
+        // none of the first (it is seen edge-on from above), a floor none of the second.
+        let (level, across) = (
+            normal[1] * normal[1],
+            normal[0] * normal[0] + normal[2] * normal[2],
+        );
+        if level <= UPRIGHT_SHARE * norm_sq {
             // A wall over the line between the two corners the ground plane tells apart.
             let [s0, s1, s2] = shadow;
             let (from, to) = if flat2(s0, s1) > 0.0 {
@@ -686,7 +697,7 @@ fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
         if outline.len() < 3 {
             continue;
         }
-        let flat_triangle = flat == 0.0;
+        let flat_triangle = across <= UPRIGHT_SHARE * norm_sq;
         out.push(Solid {
             footprint: solid::Footprint::prism(vec![outline]),
             bottom: if flat_triangle {

@@ -474,20 +474,33 @@ fn strips_and_fans_are_cut_into_triangles() {
     };
     let s = read(&glb(&[fan], &[Nd::new("Fan", Some(0))], &[0], Value::Null));
     assert_eq!(s.collider.meshes[0].mesh.indices, vec![0, 1, 2, 0, 2, 3]);
-    // Lines draw no triangles: no mesh, and no note.
+    // Lines draw no triangles: a node of lines gives no mesh and no note, beside one with a
+    // triangle, which gives one.
     let lines = Prim {
         name: "Lines".into(),
         positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
         indices: None,
         mode: Some(1),
     };
+    let triangle = Prim {
+        name: "Floor".into(),
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        indices: None,
+        mode: None,
+    };
     let s = read(&glb(
-        &[lines],
-        &[Nd::new("Lines", Some(0))],
-        &[0],
+        &[triangle, lines],
+        &[Nd::new("Floor", Some(0)), Nd::new("Lines", Some(1))],
+        &[0, 1],
         Value::Null,
     ));
-    assert!(s.collider.meshes.is_empty() && s.collider.mesh_notes.is_empty());
+    assert_eq!(s.collider.meshes.len(), 1, "{:?}", s.collider.mesh_notes);
+    assert_eq!(s.collider.meshes[0].name, "Floor");
+    assert!(
+        s.collider.mesh_notes.is_empty(),
+        "{:?}",
+        s.collider.mesh_notes
+    );
 }
 
 #[test]

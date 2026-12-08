@@ -671,8 +671,9 @@ fn a_ball_sent_into_the_l_comes_to_rest_in_its_corner_and_a_swept_ball_meets_its
         Vec::new(),
     );
     // On the ground a metre from both walls of the inner corner, sent a metre a second
-    // along each of them: it meets both at once and stays, a radius from each. Where the box
-    // around the L was solid, so nothing could lie.
+    // along each of them: it meets both at once and stays, a radius from each, asleep. (With
+    // the seam of each wall's two triangles unmended, it was pushed up that seam.) Where the
+    // box around the L was solid, so nothing could lie.
     let ball = ball(&mut world, [11.2, 0.0, 11.2], 0.2);
     let mut sim = Sim::new(world).unwrap();
     sim.set_body_velocity(ball, [-1.0, 0.0, -1.0], [0.0; 3])
@@ -1031,6 +1032,9 @@ fn a_trimesh_model_without_meshes_is_its_box_and_says_why() {
             && trouble.contains("bounding box"),
         "{trouble}"
     );
+    // The physics keeps a world's fixed colliders while a body is there to meet them: a
+    // loose ball far from the ruin puts the ruin's among them, and its trouble is said once.
+    ball(&mut world, [40.0, 0.0, 40.0], 0.2);
     let mut sim = Sim::new(world).unwrap();
     for _ in 0..5 {
         sim.step(1);

@@ -32,11 +32,12 @@ its own triangles, as most engines let a static model do.
   whatever the file's mode: triangles, strip or fan), handed to the session
   (`Session::set_model_meshes`: the document, the history and the running world), never
   written into a document. The library meets them behind the physics adapter as one fixed
-  `TriMesh` per mesh with the flags a prism's surface has (met from both sides, no internal
-  edges mended). The rest is the engine's own maths on the triangles, as for a prism, so a
-  walk gives the same result natively and in the browser. The static hash writes the
-  triangles of an asset's meshes under a mark of their own, only for models that collide as
-  them: no hash made before moves.
+  `TriMesh` per mesh, met from both sides, its internal edges mended (a ball thrown at a wall
+  near the seam of two of its triangles is not deflected up it; found with the first native
+  run, where one climbed an L). The rest is the engine's own maths on the triangles, as for a
+  prism, so a walk gives the same result natively and in the browser. The static hash writes
+  the triangles of an asset's meshes under a mark of their own, only for models that collide
+  as them: no hash made before moves.
 - **Caps, with a sentence that names the model and the mesh.** At most 65 536 triangles a mesh
   and 262 144 an asset (`gamecraft-world`'s `trimesh.rs`): a mesh over the first is left out
   by the host with a note, an asset over the second loses the meshes at the end of its list

@@ -416,12 +416,15 @@ ticks (the test of `take_over` with bodies).
   models that never move: the document refuses `body` together with `trimesh`, naming
   `model.collider` and the `convex` collider to take instead, and the simulation keeps the
   same fence (`decisions.md`, 2026-12-08). The library meets it as one fixed `TriMesh` collider
-  per mesh with the flags a prism's surface has (met from both sides, no internal edges
-  mended): a rigid body and a swept shape meet the triangles there. The rest is the engine's
-  own maths on the triangles, as for a prism. A ray, a line of sight and a sound's way are cut
-  by every triangle (Möller–Trumbore) from either side; the exit is the next crossing past
-  the entry, or a tenth of a metre on (`MESH_SURFACE_M`) where the mesh gives a surface no far
-  side. A character's circle is pushed off the shadow a wall throws on the ground plane, from
+  per mesh, met from both sides, with the edges its triangles share mended (the library's
+  `FIX_INTERNAL_EDGES_TWO_SIDED`; a prism's surface has none of that): the contact at such an
+  edge takes both faces into account, so a ball thrown at a wall near the seam of two of its
+  triangles is not deflected up it. A rigid body and a swept shape meet the triangles there.
+  The rest is the engine's own maths on the triangles, as for a prism. A ray, a line of sight
+  and a sound's way are cut by every triangle (Möller–Trumbore) from either side; the entry's
+  normal faces the ray, and the exit is the next crossing past it, its normal on along the ray
+  (as the outward normal of the face a box is left through), or a tenth of a metre on
+  (`MESH_SURFACE_M`) where the mesh gives a surface no far side. A character's circle is pushed off the shadow a wall throws on the ground plane, from
   the wall's foot up to its top; a floor, a ramp or a deck is the ground under the point it
   covers, however it slopes; a surface between a step above the feet and the head pushes the
   circle out, as a low roof does, and one over the head as it stands stops a rise. The mesh has

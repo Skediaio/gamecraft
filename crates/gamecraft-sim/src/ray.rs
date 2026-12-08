@@ -812,20 +812,30 @@ pub fn cut_mesh(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option
         if !length.is_finite() || length <= 0.0 {
             continue;
         }
-        let mut normal = [normal[0] / length, normal[1] / length, normal[2] / length];
-        if dot(normal, dir) > 0.0 {
-            normal = [-normal[0], -normal[1], -normal[2]];
-        }
+        // The face's normal as it is wound, kept for the crossing: a mesh is met from either
+        // side, and each crossing is turned to its own side of the cut below.
+        let normal = [normal[0] / length, normal[1] / length, normal[2] / length];
         if let Some(hit) = finish(distance, normal) {
             hits.push(hit);
         }
     }
     hits.sort_by(|x, y| x.distance_m.total_cmp(&y.distance_m));
-    let entry = hits.first().copied()?;
+    let turned = |hit: RayHit, along: bool| RayHit {
+        distance_m: hit.distance_m,
+        normal: if (dot(hit.normal, dir) > 0.0) == along {
+            hit.normal
+        } else {
+            [-hit.normal[0], -hit.normal[1], -hit.normal[2]]
+        },
+    };
+    // In with the normal facing the ray, as out of every solid; out with the normal on
+    // along it, as the outward normal of the face a ray leaves a box through.
+    let entry = turned(*hits.first()?, false);
     let exit = hits
         .iter()
         .copied()
         .find(|hit| hit.distance_m > entry.distance_m + CUT_SAME_POINT_M)
+        .map(|hit| turned(hit, true))
         .unwrap_or_else(|| RayHit {
             distance_m: entry.distance_m + MESH_SURFACE_M,
             normal: [-entry.normal[0], -entry.normal[1], -entry.normal[2]],
@@ -1619,9 +1629,22 @@ mod tests {
             positions,
             vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11],
         );
-        // East from x = -5: in at the lone wall, which has no far side: out a surface's
-        // thickness on, both normals facing the ray.
+        // East from x = -5: in at the first triangle met, the lone wall at x = 0, its normal
+        // facing the ray; out at the next crossing, the double wall's near side at x = 2,
+        // its normal on along the ray: what a round goes through runs from the first
+        // triangle to the next, whatever drew them.
         let cut = cut_mesh([-5.0, 1.0, 0.3], [1.0, 0.0, 0.0], &mesh).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 5.0) && close3(cut.hit.normal, [-1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 7.0) && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        // A wall drawn once has no far side: out a surface's thickness on, the normal turned.
+        let lone = TriMesh::new(quad(0.0), vec![0, 1, 2, 0, 2, 3]);
+        let cut = cut_mesh([-5.0, 1.0, 0.3], [1.0, 0.0, 0.0], &lone).unwrap();
         assert!(
             close(cut.hit.distance_m, 5.0) && close3(cut.hit.normal, [-1.0, 0.0, 0.0]),
             "{cut:?}"
@@ -1631,14 +1654,15 @@ mod tests {
                 && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
             "{cut:?}"
         );
-        // West from x = 5: in at the double wall's near side, out at its far side.
+        // West from x = 5: in at the double wall's near side (x = 2.2), facing the ray; out
+        // at its far side (x = 2), along it.
         let cut = cut_mesh([5.0, 1.0, -0.3], [-1.0, 0.0, 0.0], &mesh).unwrap();
         assert!(
             close(cut.hit.distance_m, 2.8) && close3(cut.hit.normal, [1.0, 0.0, 0.0]),
             "{cut:?}"
         );
         assert!(
-            close(cut.exit.distance_m, 3.0) && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
+            close(cut.exit.distance_m, 3.0) && close3(cut.exit.normal, [-1.0, 0.0, 0.0]),
             "{cut:?}"
         );
         assert_eq!(

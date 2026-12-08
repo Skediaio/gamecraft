@@ -101,6 +101,7 @@ use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
     Array2, Collider, ColliderBuilder, ColliderHandle, Group, HeightField as LibraryHeightField,
     HeightFieldCellStatus, HeightFieldFlags, InteractionGroups, Ray, RayCast, SharedShape,
+    TriMeshFlags,
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
@@ -589,9 +590,36 @@ fn mesh_shared(mesh: &gamecraft_world::prism::PrismMesh) -> SharedShape {
 /// origin; one the library refuses is a ball of no radius, which meets nothing (the checks
 /// before an insertion let none such get here).
 fn mesh_shared_of(mesh: &TriMesh) -> SharedShape {
-    triangles_collider(&mesh.positions, &mesh.indices, "the mesh")
+    mended_collider(&mesh.positions, &mesh.indices, "the mesh")
         .map(|collider| collider.shared_shape().clone())
         .unwrap_or_else(|_| SharedShape::ball(0.0))
+}
+
+/// How the library takes a model's collision mesh (a `trimesh` collider): met from both sides,
+/// and with the edges its triangles share mended (its `FIX_INTERNAL_EDGES_TWO_SIDED`). The
+/// contact at such an edge takes both faces into account, so a ball thrown at a wall near the
+/// seam of two of its triangles is not deflected up it, and one rolling over a floor of
+/// triangles does not catch on their seams. To find those edges the library merges corners at
+/// the same place, the first of each in the order of the triangles: the same mesh gives the
+/// same collider on every run.
+const MODEL_MESH_FLAGS: TriMeshFlags = TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED;
+
+/// The library's collider of the triangles `indices` join in `positions` as a model's
+/// collision mesh ([`MODEL_MESH_FLAGS`]); `Err` with the sentence, naming `what` it is, when
+/// the library refuses them.
+fn mended_collider(
+    positions: &[[f64; 3]],
+    indices: &[u32],
+    what: &str,
+) -> Result<Collider, SimError> {
+    let points: Vec<Vector> = positions.iter().map(|v| vector(*v)).collect();
+    let mut triangles = Vec::with_capacity(indices.len() / 3);
+    for [a, b, c] in indices.as_chunks::<3>().0 {
+        triangles.push([*a, *b, *c]);
+    }
+    ColliderBuilder::trimesh_with_flags(points, triangles, MODEL_MESH_FLAGS)
+        .map(|collider| collider.build())
+        .map_err(|e| SimError::BadInput(format!("{what} was refused: {e}")))
 }
 
 /// The library's collider of a prism's surface, at its own origin; `Err` with the sentence
@@ -2394,7 +2422,7 @@ impl Physics {
         }
         let mut colliders = Vec::with_capacity(meshes.len() + mounted.len());
         for (n, mesh) in meshes.iter().enumerate() {
-            let mut collider = triangles_collider(
+            let mut collider = mended_collider(
                 &mesh.positions,
                 &mesh.indices,
                 &format!("the collision mesh {n} of entity {id}"),
