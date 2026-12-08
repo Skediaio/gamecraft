@@ -43,12 +43,13 @@ pub fn eye(pose: &Pose, character: &Character, yaw_deg: f64) -> DVec3 {
     DVec3::from_array(pose.posture.eye(pose.position, yaw_deg, character))
 }
 
-/// How far the body in `posture` lies, for what it carries: the simulation's own
-/// [`Posture::lying`], so that a picture (`view.render`) rests the weapon exactly as the
-/// window does. 1 from prone's highest notch down (up on the elbows, and flat), where in the
-/// first person the weapon rests at the height of its sight instead of 20 cm under the eye,
-/// where it would sink into the ground; 0 from the crouch's lowest notch up, where the hip
-/// carries it as standing does; by share in between, as the body goes down and comes up.
+/// How far the body in `posture` lies, for what it carries: 1 from prone's highest notch down
+/// (up on the elbows, and flat), where in the first person the weapon rests at the height of
+/// its sight instead of 20 cm under the eye, where it would sink into the ground; 0 from the
+/// crouch's lowest notch up, where the hip carries it as standing does; by share in between,
+/// as the body goes down and comes up. The simulation's own share ([`Posture::lying`]), the
+/// one its carried weapon's frame is placed by: the picture and the simulation take it from
+/// the same place, so a lying body's parts leave the drawn weapon's port.
 pub fn lying(posture: &Posture) -> f64 {
     posture.lying()
 }
