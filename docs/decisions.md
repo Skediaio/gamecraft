@@ -31,6 +31,43 @@ Why: the same world is shown the same way to a person at the window, a picture a
 and whatever the engine knows an agent can ask for (rule 4): the share is the truth, the words
 of a HUD are a reading of it.
 
+### 2026-12-08: A container with endless stock copies an item when it is taken out, and the original never leaves its slot
+
+The sandbox game asked for an arsenal (game request 102): a crate the game master places with
+every weapon, magazine and attachment, to take from in play without ever running empty. It is
+`stock: endless` on a `container` component (`design/inventory.md`, *Endless stock*).
+Decisions:
+
+- **Copy on take; the original never leaves.** A take out of an endless container, by a
+  character or the game master, lands a copy in the target and leaves the item in its slot.
+  Chosen over refilling the crate afterwards (putting a fresh copy back when a slot empties):
+  the crate's contents and their order stay as they are, so a loot screen that lists the crate
+  shows the same rows before and after a take, an id the screen holds on to stays valid, and
+  nothing has to be put back when the target refuses the move as it lands. The cost is one
+  copy per take, bounded by the cap below.
+- **It is a capability of the engine, not a thing of a pack.** Any game's supply depot or shop
+  uses it (`AGENTS.md`, rule 16). The crate itself, its look and its loot prompt are the game's.
+- **The copy is everything the item is.** The entity with its components, what it holds at any
+  depth (a weapon's magazine with its rounds, its attachments, a pouch's contents) and what
+  belongs to each of them (a prefab's children), each under the next free id of the world, in
+  a fixed order (the item, its children, what it holds, depth first), so the state hash stays
+  the oracle (rule 3). A copy made once is an item like any other: the next take out of it
+  moves it.
+- **The container decides, not the item.** A box inside an endless crate is endless only when
+  its own `stock` says so. The alternative, "everything inside an endless container is
+  endless", would have made a looted box taken from the crate endless too, in every container
+  after that.
+- **A copy is at most 256 entities** (`STOCK_COPY_MAX_ENTITIES`). A kit is a few dozen entities
+  at the most; the cap keeps a bad document (a crate holding a crate holding a crate) from
+  copying the world on one take. A larger one is refused with `too_large`, naming the item,
+  and nothing changes.
+- **Every landing goes through two functions**, `World::move_into` (into a slot) and
+  `World::take_out` (onto the ground), so a character's timed transfer, the game master's
+  move, a drop, a throw and a reload's magazine behave the same. A reload out of an endless
+  pouch puts a copy in the well and keeps the pouch full.
+- **`stock` is written only when it is `endless`.** A world without it is byte for byte as
+  before and keeps its hashes; the field is not in the hash pins.
+
 ### 2026-12-08: A pane's scroll ends where its last row is the last one the pane shows, by one rule for `ui.act`, the wheel and the picture
 
 A game asked (request 100): `ui.act {op: "scroll", pane: "own", by: 1000}` on the inventory

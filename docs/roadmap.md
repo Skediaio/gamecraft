@@ -1808,6 +1808,17 @@ Pulled forward in part (2026-11-28, play tests):
   weapon's sight, in an id picture (`crates/gamecraft-render/tests/first_person_body.rs`,
   stills `fp-scope-4x.png` and `fp-scope-dot.png`). Open: a faint, defocused silhouette of
   the weapon in its place, as data on the optic (off by default).
+- ~~**An arsenal: a container whose stock does not run out**~~ (the sandbox game's request
+  102): done 2026-12-08 (`design/inventory.md`, *Endless stock*; `decisions.md`,
+  2026-12-08). `stock: endless` on a `container`: a take out of it, by a character or the
+  game master, lands a copy of the item and of everything it holds (a weapon's magazine with
+  its rounds, a pouch's contents, a prefab's children), every entity under a fresh id in a
+  fixed order, and the original stays in its slot, so the crate's contents and their order
+  are stable for a loot screen. A container inside it is endless only if it says so. A copy
+  is at most 256 entities (`too_large`), putting in stores as any container does, and
+  `inventory.get` and `entity.get` show `stock`. No hash moved. Open: the inventory screen's
+  layout has no words for `too_large` (the engine's sentence is shown); the arsenal crate,
+  its look and its loot prompt are the game's.
 - ~~**Focus zoom: a click of the aim button toggles the aim, holding it focuses the view**~~:
   done 2026-12-01, from a play test (`design/controls.md`, *A click and a hold on one button*;
   `design/held-weapon.md`, *Focus*). A `click` trigger beside the `hold` on one button: the
