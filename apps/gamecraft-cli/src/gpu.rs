@@ -731,6 +731,9 @@ impl GpuPictures {
                             "culled": m.culled,
                             "until_m": m.until_m,
                             "own_until_m": m.own_until_m,
+                            // What a layer worn over the model covers of the garment under:
+                            // the triangles its meshes leave out.
+                            "covered_triangles": m.covered_triangles,
                             "levels": m.levels.iter().map(|l| {
                                 json!({"level": l.level, "instances": l.instances, "triangles": l.triangles})
                             }).collect::<Vec<_>>(),
