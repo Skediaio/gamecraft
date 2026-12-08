@@ -35,7 +35,9 @@ a game master on a running world. Decisions:
   buoyancy model: the body is not lifted, only carried; floating is open.
 - **Still water changes nothing, to the bit.** The flow is written only where it is not 0, a
   world without a flowing area takes none of the new path, and the state hash does not change:
-  no pinned hash moved. All of it is `f64` with `+`, `-`, `*` and `/` only, in id order;
+  no pinned hash moved, and `sim.state` lists a character's `water_flow_mps` only where the
+  water flows, so no hashed answer of a still world changed either. All of it is `f64` with
+  `+`, `-`, `*` and `/` only, in id order;
   `gamecraft-wasmcheck`'s `water-flow` scenario plays it natively and as wasm.
 - **The picture gets the sea's flow only.** The render adapter hands `flow` to VisionCraft's
   `Sea.flow` (a sea that flows is drawn as a river). An outlined area that flows is drawn as the

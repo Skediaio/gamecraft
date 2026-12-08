@@ -3851,7 +3851,7 @@ pub fn water_flow(hashes: &mut Hashes) -> Result<(), String> {
             ["water", 2.0, [0.0, 0.0]],
             ["water", 2.0, [2.0, 0.0]],
             ["water", 1.0, [2.0, 0.0]],
-            [null, null, null],
+            ["ground", null, null],
         ])
     {
         return Err(format!("the ground does not tell the flows apart: {flows}"));

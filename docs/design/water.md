@@ -12,7 +12,7 @@ An entity with a `water` component is an area of water: a flat surface at one le
 outline of the ground plane, or over everything (the sea out to the horizon).
 
 ```json
-{"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]]}
+{"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}
 ```
 
 - `level_m`: the height of the surface above the entity's position, metres. Default 0, written
@@ -160,8 +160,9 @@ All of it is `f64` with `+`, `-`, `*` and `/` only, in id order, so the state ha
   `water_level_m`, `water_depth_m` and `water_flow_mps` (the flow of the water there, `[0, 0]`
   where it is still; all null on dry land, and without ground): for the generator of a map,
   before anything is simulated.
-- `sim.state` and `sim.step` give each character's `water_depth_m` and `water_flow_mps` while
-  playing (the flow of the water it stands in: `[0, 0]` where it is still, null on dry land),
+- `sim.state` and `sim.step` give each character's `water_depth_m` while playing, and
+  `water_flow_mps` only while it stands in water that flows (how fast the water carries it;
+  absent in still water and on dry land, so a world without a flow lists what it always did),
   and `swimming` while its `character` has a `swim` block.
 - `nav.path` says how many metres of a way are swum (`swim_m`) for an agent that swims
   (`navigation.md`, *Swimming*).

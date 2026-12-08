@@ -2222,7 +2222,7 @@ const KINDS: &[Kind] = &[
                   the sea or the largest area.",
         fields: WATER_FIELDS,
         minimal: || json!({"type": "water"}),
-        example: || json!({"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]]}),
+        example: || json!({"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}),
     },
     Kind {
         kind: "camera",
@@ -2631,13 +2631,6 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "joint", "kind": "prismatic", "axis": [0.0, 1.0, 0.0], "limits_m": [0.0, 0.6]}),
             || json!({"type": "joint", "kind": "spherical", "cone_deg": 30.0, "axis": [0.0, 1.0, 0.0]}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
-        ],
-    ),
-    // A river reach: water that flows east at 1.2 m/s and carries what is in it.
-    (
-        "water",
-        &[
-            || json!({"type": "water", "level_m": -0.3, "outline": [[0.0, 0.0], [60.0, 0.0], [60.0, 5.0], [0.0, 5.0]], "flow": [1.2, 0.0]}),
         ],
     ),
 ];

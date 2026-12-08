@@ -1027,7 +1027,7 @@ fn while_playing_a_wader_is_pushed_by_the_flow_and_the_state_says_it() {
     let wader = character(&state, "Wader");
     assert_eq!(wader["water_flow_mps"], json!([2.0, 0.0]), "{wader}");
     assert_eq!(wader["water_depth_m"], 1.0);
-    assert_eq!(character(&state, "Dry")["water_flow_mps"], Value::Null);
+    assert!(character(&state, "Dry").get("water_flow_mps").is_none());
     // 5 s: 3.33 m downstream, to within a pushed step; the dry one has not moved and the
     // ball has drifted with the water, no faster than it.
     s.run("sim.step", &json!({"seconds": 5})).unwrap();
@@ -1041,9 +1041,9 @@ fn while_playing_a_wader_is_pushed_by_the_flow_and_the_state_says_it() {
     s.run("water.set", &json!({"id": "Pond", "flow": [0, 0]}))
         .unwrap();
     let state = s.run("sim.state", &json!({})).unwrap();
-    assert_eq!(
-        character(&state, "Wader")["water_flow_mps"],
-        json!([0.0, 0.0])
+    assert!(
+        character(&state, "Wader").get("water_flow_mps").is_none(),
+        "still water carries nothing"
     );
     s.run("sim.step", &json!({"seconds": 5})).unwrap();
     assert_eq!(x_of(&mut s, "Wader"), x, "still water carries nothing");
