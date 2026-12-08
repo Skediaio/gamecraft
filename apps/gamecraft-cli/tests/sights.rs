@@ -1131,11 +1131,13 @@ fn a_picture_through_a_lying_body_s_eyes_rests_its_weapon_at_its_sight() {
     let ahead = target - eye;
     let resting = root_frame(eye, ahead, Held::settled(false).lying(1.0), &hold).unwrap();
     let carried = root_frame(eye, ahead, Held::settled(false), &hold).unwrap();
-    // Points on the weapon in its own axes: the top of the receiver, the middle of it and
-    // further along, the top of the barrel, and the receiver's left side.
+    // Points on the weapon in its own axes, well inside a face (the eye looks down on the
+    // top faces at a grazing angle, so they are a thin band of rows far from the eye): the
+    // top of the receiver near its rear and further along, the top of the barrel, and the
+    // receiver's left side.
     let tops = [
         [0.0, 0.087, -0.1],
-        [0.0, 0.087, -0.3],
+        [0.0, 0.087, -0.2],
         [0.0, 0.052, -0.425],
         [-0.025, 0.052, -0.2],
     ];
