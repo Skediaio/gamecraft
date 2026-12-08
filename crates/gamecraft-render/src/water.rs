@@ -345,8 +345,11 @@ mod tests {
             vec![[-40.0, -2.0], [40.0, -2.0], [40.0, 2.0], [-40.0, 2.0]],
         );
         river.components = vec![Component::Water(
-            Water::new(0.0, vec![[-40.0, -2.0], [40.0, -2.0], [40.0, 2.0], [-40.0, 2.0]])
-                .with_flow([1.0, 0.0]),
+            Water::new(
+                0.0,
+                vec![[-40.0, -2.0], [40.0, -2.0], [40.0, 2.0], [-40.0, 2.0]],
+            )
+            .with_flow([1.0, 0.0]),
         )];
         world.add_entity(river).unwrap();
         let planned = plan(&world, &env(3.0, 15.0));
