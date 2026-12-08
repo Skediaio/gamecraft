@@ -93,11 +93,11 @@ fn same_place(a: [f64; 3], b: [f64; 3]) -> bool {
 
 /// The prefab child `entity` is (`prefab_child`), as its parent's prefab defines it, when
 /// the entity stands exactly where the prefab places it.
-fn stands_as_prefab_child(
-    world: &World,
+fn stands_as_prefab_child<'a>(
+    world: &'a World,
     entity: &Entity,
     parent: &Entity,
-) -> Option<(u32, &PrefabChild)> {
+) -> Option<(u32, &'a PrefabChild)> {
     let slot = entity.prefab_child?;
     let def = world
         .prefab(parent.prefab.as_deref()?)
@@ -268,10 +268,9 @@ impl Sim {
                 let Some(carry) = self.carries.get(&id).copied() else {
                     continue;
                 };
-                let (Some(entity), Some(parent)) = (
-                    self.world.entity(id),
-                    carry.parent.and_then(|p| self.world.entity(p)),
-                ) else {
+                let (Some(entity), Some(parent)) =
+                    (self.world.entity(id), self.world.entity(carry.parent))
+                else {
                     // Gone, with the parent it had (a tick took an item out of the world).
                     self.carries.remove(&id);
                     continue;

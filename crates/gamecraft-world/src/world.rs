@@ -2505,11 +2505,12 @@ impl World {
                 return Some(levels);
             }
             above = self.entities.get(above)?.parent?;
+            levels += 1;
         }
         None
     }
 
-    /// What `entity` may be below the first mover above it ([`World::mover_above`]), when it
+    /// What `entity` may be below the first mover above it ([`World::child_foul`]), when it
     /// has a parent: below a rigid body or a character a child holds no collider (a `shape`
     /// that is solid, or a `model` that is: it would be a collider where the mover is moved,
     /// and shove the body or stop the character), and below a rigid body a child is no
@@ -3103,7 +3104,6 @@ fn below_mover(
     of_mover: bool,
 ) -> WorldError {
     let mover = if body { "a rigid body" } else { "a character" };
-    let component = if body { "body" } else { "character" };
     let up = if levels == 1 {
         String::new()
     } else {
