@@ -270,7 +270,6 @@ fn what_still_names_a_material_is_listed_by_what_it_leaves_dangling() {
             made_of: vec![wall],
             plates: Vec::new(),
             model_parts: Vec::new(),
-            layers: Vec::new(),
         }
     );
     assert!(!users.is_empty() && users.len() == 1);

@@ -422,7 +422,13 @@ our own measurements, never from another engine's code, files or numbers.
     1 m/s at most. Without it a wheel on ground as weak as deep mud rocked its car from its
     stops, tick by tick, and launched it (found 2026-12-06); with it a wheel creeps into a deep
     rut in half a second. Within a tenth of a micron of the answer a wheel stands still, so a
-    parked car's state holds still, on deep mud with the rest.
+    parked car's state holds still, on deep mud with the rest. A vehicle held at rest (a body
+    still before and after the step, on all its wheels) keeps what its wheels had, the load
+    included, once any of them has sunk; until then the load this step gave stays, so that
+    ground which turns soft under a standing car (`surface.set`) is answered at the next tick
+    (2026-12-07). Kept on after the sinking too, the load went on following the strut's at
+    12 kN/s while the car stood, each step bought another sinkage, and a car parked in its ruts
+    in mud never held still to the bit (found 2026-12-08).
   - **Grip.** The soil's shear strength, `c / p + tan(phi)`, caps the tyre's grip: a narrow, hard
     tyre finds less, as its pressure is higher. Where the soil gives way before the rubber does,
     a sliding contact shears the soil, and its thrust grows with the slip displacement along the
