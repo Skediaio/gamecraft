@@ -743,7 +743,13 @@ mod tests {
         // bag rides with the rider.
         assert!(near(offset_of(sim.world(), walker, rider), [1.2, 0.0, 0.0]));
         assert!(near(offset_of(sim.world(), rider, bag), [-0.3, 1.0, 0.2]));
-        // The rider walks too: it keeps what it walks itself, on the platform it stands on.
+        // The rider walks too: what it walks itself is kept in the walker's frame, as on a
+        // moving walkway: it gets ahead by the distance it walked itself, stays 1.2 m to
+        // the walker's right, and the bag rides with the rider.
+        let (walker_from, rider_from) = (
+            sim.world().entity(walker).expect("the walker").position,
+            sim.world().entity(rider).expect("the rider").position,
+        );
         sim.set_input(
             rider,
             Input {
@@ -752,13 +758,21 @@ mod tests {
             },
         )
         .expect("an input");
-        let before = sim.world().entity(rider).expect("the rider").position;
         sim.step(120);
-        let after = sim.world().entity(rider).expect("the rider").position;
-        assert!(near(offset_of(sim.world(), walker, rider), [1.2, 0.0, 0.0]));
+        let (walker_to, rider_to) = (
+            sim.world().entity(walker).expect("the walker").position,
+            sim.world().entity(rider).expect("the rider").position,
+        );
+        let (walker_went, rider_went) =
+            (walker_from[2] - walker_to[2], rider_from[2] - rider_to[2]);
         assert!(
-            before[2] - after[2] > 2.0,
-            "the rider walked itself and rode: {before:?} to {after:?}"
+            rider_went > walker_went + 2.0,
+            "the rider walked itself and rode: {rider_from:?} to {rider_to:?}"
+        );
+        let offset = offset_of(sim.world(), walker, rider);
+        assert!(
+            near(offset, [1.2, 0.0, -(rider_went - walker_went)]),
+            "{offset:?}, the rider {rider_went} and the walker {walker_went}"
         );
         assert!(near(offset_of(sim.world(), rider, bag), [-0.3, 1.0, 0.2]));
         sim.world().validate().expect("a valid document");

@@ -410,7 +410,7 @@ fn a_dynamic_body_is_not_attached_and_holds_no_collider_below_it() {
         &mut s,
         "body.add",
         json!({"entity": table["id"].clone()}),
-        &["children", "collider"],
+        &["collider"],
     );
     assert_eq!(leg["parent"].as_u64(), table["id"].as_u64());
     s.document().validate().unwrap();
