@@ -35,6 +35,11 @@ against 0.6 s, `first_person_view` 69 s against 0.7 s.
 - **What stays slow**: a window's `view.render` compiles at every picture until VisionCraft
   keeps a still's pipelines, and the tests that change the quality (`lod`, `far_cells`,
   `ssao`, ...) keep renderers made with `new`.
+- **The weights of the shards are counts now** (`xtask/src/gpu_tests.rs`): 20 s a renderer,
+  1 s a picture, 8 s a sync with models uploaded and 30 s a binary for the rest, from what
+  `GAMECRAFT_PICTURE_LOG` says each binary does, until the next gate times them. The total of
+  the picture tests went from 46 037 s to 14 873 s, and no binary is over 25 minutes by
+  weight; sixteen shards stay until a gate has timed the counted weights.
 
 ### 2026-12-07: The gear of a wearer is three picture test files, split from `gear_worn` by subject
 
