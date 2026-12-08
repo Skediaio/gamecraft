@@ -230,6 +230,15 @@ fn a_swimmer_dives_with_the_crouch_to_the_bed_and_rises_with_the_jump() {
         (215..=240).contains(&ticks),
         "not quite 4 m to the level at 1 m/s: {ticks}"
     );
+    // Out, with its breath to get back: from that tick it comes back. It was under water
+    // for about 578 ticks, 9.6 s in all, so about 20.4 s are left.
+    let diving = sim.diving(id).unwrap();
+    assert!(!diving.under, "{}", diving.left_s);
+    assert!(
+        diving.left_s > 20.0 && diving.left_s < 21.0,
+        "{}",
+        diving.left_s
+    );
     events.extend(run(&mut sim, 120));
     twice.step(120);
     assert!(
@@ -245,16 +254,8 @@ fn a_swimmer_dives_with_the_crouch_to_the_bed_and_rises_with_the_jump() {
     );
     assert_eq!(sim.state_hash(), twice.state_hash(), "the same run twice");
 
-    // Out, with its breath to get back: from that tick it comes back, and whole it keeps no
-    // record: nothing of the dive is left in the state. It was under water for about 577
-    // ticks, 9.6 s in all, so about 20.4 s are left.
-    let diving = sim.diving(id).unwrap();
-    assert!(!diving.under, "{}", diving.left_s);
-    assert!(
-        diving.left_s > 20.0 && diving.left_s < 21.0,
-        "{}",
-        diving.left_s
-    );
+    // Whole again within six seconds of the surface, and then it keeps no record: nothing of
+    // the dive is left in the state.
     run(&mut sim, (BREATH_RECOVER_S / DT) as u32 + 2);
     assert!(
         sim.diving(id).is_none(),
