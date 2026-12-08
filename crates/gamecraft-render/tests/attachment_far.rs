@@ -137,7 +137,7 @@ fn cap_glb() -> Vec<u8> {
 /// (`model.rs`): one level's row of cubes per primitive.
 fn levels_of(file: &[u8]) -> Vec<Vec<[f32; 3]>> {
     let (doc, blob) = gamecraft_project::model::open(file).unwrap();
-    let buffers = vec![blob];
+    let buffers = [blob];
     let data = |b: gltf::Buffer| buffers.get(b.index()).and_then(|d| d.as_deref());
     let mut levels: Vec<Vec<[f32; 3]>> = Vec::new();
     for mesh in doc.meshes() {
@@ -182,7 +182,7 @@ fn the_cubes_of_the_models_are_whole_and_count_what_the_pictures_check() {
             );
             for (i, cube) in vertices.chunks(36).enumerate() {
                 let centre = Vec3::new(i as f32 + 0.5, 0.5, 0.5);
-                for t in cube.chunks_exact(3) {
+                for t in cube.as_chunks::<3>().0 {
                     let (p, q, r) = (Vec3::from(t[0]), Vec3::from(t[1]), Vec3::from(t[2]));
                     // Where the front of the triangle faces, by the right-hand rule.
                     let front = (q - p).cross(r - p);
