@@ -108,46 +108,24 @@ jobs:
           python3 examples/ridgeback-run/tools/pin.py --no-build > /tmp/laps/pin.log 2>&1 || true
           echo "pin: $?" | tee -a /tmp/laps/status
           # The reset script, tick by tick, with what the car and its drivetrain say: why a
-          # car put back on a sloped road rolls after the reset (reset.log).
-          python3 - > /tmp/laps/reset.log 2>&1 <<'PY' || true
-          import json, os, sys
-          ROOT = os.getcwd()
-          sys.path.insert(0, os.path.join(ROOT, "examples/ridgeback-run", "tools"))
-          import course
-          from cli import Cli
-          from drive import Drive
-          c = Cli(ROOT)
-          d = Drive(c, course.Track())
-          d.build()
-          steps = json.load(open(os.path.join(ROOT, "examples/ridgeback-run", "reset.json")))
-          def show(tag):
-              state = d.ask("sim.state", **{"for": "Driver", "hash": False})
-              body = next(b for b in state["bodies"] if b["name"] == "Car")
-              v = d.ask("vehicle.inspect", entity="Car")
-              brief = {k: v[k] for k in v if k not in ("wheels",)}
-              print(tag, "pos", [round(q, 3) for q in body["position"]], "vel",
-                    [round(q, 3) for q in body["velocity_mps"]], "pitch", round(body["pitch_deg"], 2),
-                    "roll", round(body["roll_deg"], 2), "sleep", body["sleeping"], json.dumps(brief)[:900], flush=True)
-          for command, params in steps[:2]:
-              d.ask(command, **params)
-          for command, params in steps[2:]:
-              if command == "sim.step" and params.get("ticks"):
-                  left = params["ticks"]
-                  while left > 0:
-                      n = 1 if left <= 45 else 15
-                      d.ask("sim.step", ticks=n)
-                      left -= n
-                      show(f"{command} +{n}")
-              else:
-                  r = d.ask(command, **params)
-                  show(f"{command} {json.dumps(params)[:160]} -> {json.dumps(r)[:200]}")
-          print("--- two more seconds, as the test steps them")
-          for _ in range(8):
-              d.ask("sim.step", ticks=15)
-              show("sim.step +15")
-          c.close()
+          # car put back on a sloped road rolls after the reset (reset.log). Then the same with
+          # the clutch's engagement scaled by the speed's size, as it was before the epic
+          # (reset-abs.log): a try, put back after.
+          python3 examples/ridgeback-run/tools/trace.py reset.json > /tmp/laps/reset.log 2>&1 || true
+          echo "trace: $?" | tee -a /tmp/laps/status
+          cp crates/gamecraft-sim/src/drivetrain.rs /tmp/laps/drivetrain.rs.orig
+          python3 - <<'PY' || true
+          p = "crates/gamecraft-sim/src/drivetrain.rs"
+          s = open(p).read()
+          old = "((rho * case_rad_s).max(0.0) / self.engine.idle_rad_s).clamp(0.0, 1.0))"
+          new = "((rho * case_rad_s).abs() / self.engine.idle_rad_s).clamp(0.0, 1.0))"
+          assert s.count(old) == 1
+          open(p, "w").write(s.replace(old, new))
           PY
-          echo "reset probe: $?" | tee -a /tmp/laps/status
+          cargo build -q -p gamecraft-cli 2>&1 | tail -5
+          python3 examples/ridgeback-run/tools/trace.py reset.json --cli target/debug/gamecraft-cli > /tmp/laps/reset-abs.log 2>&1 || true
+          echo "trace abs: $?" | tee -a /tmp/laps/status
+          cp /tmp/laps/drivetrain.rs.orig crates/gamecraft-sim/src/drivetrain.rs
           git status --short | tee /tmp/laps/files
           git diff --stat | tee -a /tmp/laps/files
       - name: The laps and the pins as an artifact
