@@ -170,7 +170,7 @@ fn material_remove_refuses_while_the_terrain_or_an_entity_names_it_and_names_eac
         &mut s,
         "material.remove",
         json!({"name": "mud"}),
-        &["no material has that name; the materials are: grass"],
+        &["no material has that name", "the materials are: grass"],
     );
     common::refuse(
         &mut s,
