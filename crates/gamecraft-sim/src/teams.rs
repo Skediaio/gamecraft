@@ -402,7 +402,7 @@ fn in_contact(brain: &Brain) -> bool {
 fn contact_of(world: &World, member: EntityId, brain: &Brain) -> Option<(EntityId, [f64; 3])> {
     let ai = brain.ai.as_ref();
     let enemy = brain.state.target().or_else(|| {
-        ai.map(|a| {
+        ai.and_then(|a| {
             a.knowledge
                 .iter()
                 .filter(|(_, k)| k.knowledge > 0.0)
@@ -679,7 +679,7 @@ pub(crate) fn waiting(
                 behind.push((m, far));
             }
         }
-        behind.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        behind.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         // Near its place, or no follower that falls in any more.
         let caught_up = |id: EntityId| {
             behind
