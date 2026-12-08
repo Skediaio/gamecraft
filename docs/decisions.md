@@ -36,8 +36,9 @@ is the time to 300 yards. Decisions:
   every shot, and its `hit at N m` checkpoints held the guard's hits on the enemy. Now the
   screens come one at a time while the world is played, the farthest first (a level look
   always flies the same path), each shot's own hit is told by its projectile and checked to be
-  on its screen. Its four hit hashes and its state hashes moved and were re-pinned natively
-  (2026-12-08): no state hash of any world did.
+  on its screen. Its `tick 0`, its four hit hashes, its three state hashes and its `guard's
+  first hit` (the guard's first hit now, not its first after the shots) moved and were
+  re-pinned natively (2026-12-08); no hash of any other scenario or example did.
 
 ### 2026-12-07: A test runs the renderer's clock without drawing
 

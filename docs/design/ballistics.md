@@ -2168,7 +2168,9 @@ ground now (y 0 to 30, a centimetre thick) and come one at a time while the worl
 the farthest first, since a level look always flies the same path and a nearer screen would
 take every shot. Each shot's own hit is told by its projectile and checked to be on its
 screen, and a shot that lands anywhere else fails the scenario (`gamecraft-wasmcheck`; its
-four hit hashes and its state hashes moved, re-pinned natively on 2026-12-08).
+`tick 0`, its four hit hashes, its three state hashes and its `guard's first hit` moved,
+re-pinned natively on 2026-12-08: the last is the guard's first hit now, where before the
+checkpoint held the first hit after the shots).
 
 **Built.** `gamecraft_sim::ballistics::G1` (the BRL's G1 table, 79 points, as py-ballisticcalc
 tabulates it), `drag_coefficient(table, mach)` and `advance_by(flight, bc, air, table)`, with
