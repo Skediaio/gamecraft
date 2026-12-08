@@ -186,7 +186,7 @@ mod tests;
 
 pub use ammo::{Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, Tracer, round_at, validate_ammo_refs};
 pub use attachments::{
-    Attachment, AttachmentCollider, BOX_ANGLE_NOISE_DEG, ColliderBox, LocalFrame,
+    Attachment, AttachmentCollider, BOX_ANGLE_NOISE_DEG, ColliderBox, Factors, LocalFrame,
     MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS,
     MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, collider, collider_below, hidden_nodes,
     is_node_name, is_socket_name, list_sockets, place, socket_name_of, visit_colliders,

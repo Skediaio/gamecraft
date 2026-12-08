@@ -28,6 +28,7 @@
 //! stops; walking bobs it ([`bob_m`]), less while aimed; out of a wall it comes in
 //! [`crate::obstruct`]'s time; a shot's kick is the renderer's own.
 
+use crate::camera::FOV_MIN_DEG;
 use crate::obstruct::Obstruct;
 use gamecraft_math::{
     DMat4, DQuat, DVec3, deg_to_rad, rad_to_deg, wrap_deg, wrap_deg_signed, yaw_forward, yaw_of,
@@ -545,6 +546,39 @@ pub fn fov_lens_deg(
             (deg_to_rad(fov_deg(base_deg, aim) / 2.0).tan() / (1.0 + (m - 1.0) * aim)).atan(),
         );
     magnified * (1.0 - (1.0 - focus_zoom(aim, hip, sight)) * focus.clamp(0.0, 1.0))
+}
+
+/// The vertical field of view of `field_deg`, what the aim, a lens and the focus left of the
+/// base field, magnified by what is mounted on the weapon: the `aim_zoom` of the mounts of the
+/// weapon's tree combined (`gamecraft_sim::Sim::aim_zoom`; `docs/design/attachments.md`, *What
+/// an attachment changes about its weapon*). Through the tangent, as a lens's magnification is
+/// ([`fov_lens_deg`]): the tangent of half the field is divided by the zoom, met along the
+/// aim's way (`1 + (zoom - 1) x aim`: nothing at the hip, the whole of it on the sights), so a
+/// 4x mount shows an object four times as many pixels. Never narrower than [`FOV_MIN_DEG`],
+/// the narrowest field a camera has (50x of an aimed view would come under it). `field_deg`
+/// itself for a zoom that is not a finite number above 1, an aim that is not a number, and a
+/// field that is not a finite number inside (0, 180).
+pub fn fov_zoomed_deg(field_deg: f64, aim: f64, zoom: f64) -> f64 {
+    if !(field_deg.is_finite()
+        && field_deg > 0.0
+        && field_deg < 180.0
+        && aim.is_finite()
+        && zoom.is_finite()
+        && zoom > 1.0)
+    {
+        return field_deg;
+    }
+    let met = 1.0 + (zoom - 1.0) * aim.clamp(0.0, 1.0);
+    // At the hip the zoom is not met at all: the field as it stands, to the bit.
+    if met <= 1.0 {
+        return field_deg;
+    }
+    let narrowed = 2.0 * rad_to_deg((deg_to_rad(field_deg / 2.0).tan() / met).atan());
+    if narrowed.is_finite() {
+        narrowed.max(FOV_MIN_DEG)
+    } else {
+        field_deg
+    }
 }
 
 /// The near plane of a view through the eyes aimed `aim` of the way (0 to 1) through the
@@ -2467,6 +2501,56 @@ mod tests {
             None
         );
         assert_eq!(lens_magnification(Some(&four), f64::NAN), None);
+    }
+
+    #[test]
+    fn a_mount_s_zoom_magnifies_the_field_through_the_tangent_met_along_the_aim_s_way() {
+        const BASE: f64 = 70.0;
+        let plain = Focus::default();
+        let tangent = |field: f64| deg_to_rad(field / 2.0).tan();
+        let aimed = fov_deg(BASE, 1.0);
+        // On the sights through a 4x mount: a quarter of the tangent of half the aimed field,
+        // 16.96 degrees, where a quarter of the degrees would be 15.4.
+        let four = fov_zoomed_deg(aimed, 1.0, 4.0);
+        assert!(
+            (tangent(four) - tangent(aimed) / 4.0).abs() < 1e-12,
+            "{four}"
+        );
+        assert!((four - 16.958).abs() < 1e-3, "{four}");
+        assert!(four > aimed / 4.0, "four times the pixels, not more");
+        // At the hip nothing; half way to the sights met along the way: 1 + 3 x 0.5.
+        assert_eq!(fov_zoomed_deg(aimed, 0.0, 4.0), aimed);
+        let half = fov_zoomed_deg(aimed, 0.5, 4.0);
+        assert!(
+            (tangent(half) - tangent(aimed) / 2.5).abs() < 1e-12,
+            "{half}"
+        );
+        // Over a lens: 4x and then 2x is 8x, the tangent of half the aimed field over eight.
+        let lens = fov_lens_deg(BASE, 1.0, 0.0, plain, plain, Some(&four_times()));
+        let both = fov_zoomed_deg(lens, 1.0, 2.0);
+        assert!(
+            (tangent(both) - tangent(aimed) / 8.0).abs() < 1e-12,
+            "{both}"
+        );
+        // Never narrower than the narrowest field a camera has: 50x of the aimed view would
+        // be 1.37 degrees; 8x is 8.52, above it.
+        assert_eq!(fov_zoomed_deg(aimed, 1.0, 50.0), FOV_MIN_DEG);
+        assert!((fov_zoomed_deg(aimed, 1.0, 8.0) - 8.519).abs() < 1e-3);
+        // No zoom, a zoom of one or less, or numbers that are not finite: the field as it
+        // stands, to the bit.
+        for (aim, zoom) in [
+            (1.0, 1.0),
+            (1.0, 0.5),
+            (1.0, f64::NAN),
+            (1.0, f64::INFINITY),
+            (f64::NAN, 4.0),
+        ] {
+            assert_eq!(fov_zoomed_deg(aimed, aim, zoom), aimed, "{aim} {zoom}");
+        }
+        for field in [0.0, 180.0, -5.0, f64::INFINITY] {
+            assert_eq!(fov_zoomed_deg(field, 1.0, 4.0), field, "{field}");
+        }
+        assert!(fov_zoomed_deg(f64::NAN, 1.0, 4.0).is_nan());
     }
 
     #[test]

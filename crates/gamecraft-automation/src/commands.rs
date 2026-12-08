@@ -998,6 +998,7 @@ impl Host {
             natural: self.session.current_ground().and_then(|g| g.natural),
             hidden: None,
             aiming: false,
+            aim_zoom: 1.0,
             focus: 0.0,
             held_view: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1563,6 +1564,7 @@ impl Host {
             hidden,
             plays: self.live_plays(),
             aiming,
+            aim_zoom: 1.0,
             reload,
             focus,
             held_view,

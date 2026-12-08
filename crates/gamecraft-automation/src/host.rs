@@ -332,6 +332,12 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// The magnification the mounts of the weapon of the character the camera follows in the
+    /// first person give its aim, while the world plays: the `aim_zoom` of every mount of the
+    /// weapon's tree combined (`gamecraft_sim::Sim::aim_zoom`), 1 without such a mount and
+    /// while nothing plays. A renderer narrows the aimed field of view through the tangent by
+    /// it, met along the aim's way (`gamecraft_render::held::fov_zoomed_deg`).
+    pub aim_zoom: f64,
     /// The reload under way for the character the camera follows in the first person, as the
     /// simulation says ([`ReloadState`]): what it carries tilts by it. A renderer applies it
     /// to `gamecraft_render::WorldRenderer::set_held`'s pose. `None` otherwise.

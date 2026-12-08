@@ -235,8 +235,8 @@ use gamecraft_world::layers::{LayerMasks, LayerTable};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Deformation, Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors,
-    Part, PartRole, PartStates, Task, WalkStyle, World,
+    Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
+    LoadFactors, Part, PartRole, PartStates, Task, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -4945,6 +4945,52 @@ impl Sim {
     /// `None` while nothing is kicked (no recoil, or fully recovered).
     pub fn kick(&self, id: EntityId) -> Option<Kick> {
         self.kicks.get(&id).copied()
+    }
+
+    /// What the attachments of the weapon of the entity `id` change about it
+    /// ([`gamecraft_world::Factors`]; `docs/design/attachments.md`, *What an attachment
+    /// changes about its weapon*): the factors of every mount of the weapon's tree, multiplied
+    /// in the order of the tree. The weapon is the launcher that acts for the entity
+    /// ([`Sim::launcher_of`]): the mounts of the entity's own `model`, of the weapon item in
+    /// its hands (the item's `model`) or of the `weapons` slot in its hands (the slot's
+    /// `attachments`). A gunner serving a ring mount fires the mount's launcher, which has no
+    /// mounts; nothing acts for an entity without a launcher. Read from the document every
+    /// time, so a mount added, swapped or taken off while the world plays changes the factors
+    /// from the next shot, the next tick's sway and the next frame's view; without such a
+    /// mount every factor is 1 and nothing is as it was not, bit for bit.
+    pub fn weapon_factors(&self, id: EntityId) -> Factors {
+        if self.mount_at(id).is_some() {
+            return Factors::NONE;
+        }
+        let Some(entity) = self.world.entity(id) else {
+            return Factors::NONE;
+        };
+        let nothing: &[gamecraft_world::Attachment] = &[];
+        let mounts = match keeping_of(&self.world, entity, self.slot_in_hands(id)) {
+            Some(Keeping::Own) => entity
+                .model()
+                .map_or(nothing, |model| model.attachments.as_slice()),
+            Some(Keeping::Slot(slot)) => entity
+                .weapons()
+                .and_then(|weapons| weapons.slots.get(slot))
+                .map_or(nothing, |slot| slot.attachments.as_slice()),
+            Some(Keeping::Item(weapon)) => self
+                .world
+                .entity(weapon)
+                .and_then(Entity::model)
+                .map_or(nothing, |model| model.attachments.as_slice()),
+            None => return Factors::NONE,
+        };
+        Factors::of(mounts)
+    }
+
+    /// The magnification of the first-person view while the entity `id` aims through the
+    /// weapon in its hands: the `aim_zoom` of the mounts of its weapon, combined
+    /// ([`Sim::weapon_factors`]); 1 without such a mount, and for anything that carries no
+    /// weapon. The view's field of view is narrowed through the tangent by it, as a lens's
+    /// magnification is (`gamecraft_render::held`), met along the aim's way.
+    pub fn aim_zoom(&self, id: EntityId) -> f64 {
+        self.weapon_factors(id).aim_zoom
     }
 
     /// The amplitude of the sway of the sight line of the character `id`, milliradians: its

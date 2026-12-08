@@ -808,6 +808,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         held_view,
         collider: collider.flatten(),
         mass_kg: mass_kg.flatten(),
+        recoil_scale: None,
+        sway_scale: None,
+        aim_zoom: None,
     };
     let mut edited = model_of(edit, id)?;
     // The list of what is mounted on the attachment at `path`, or the model's own list.
