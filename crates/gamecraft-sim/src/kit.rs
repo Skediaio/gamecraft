@@ -980,6 +980,8 @@ impl Sim {
                 carrying,
                 case_of: None,
                 item: Some(mag),
+                // Where the body carries the weapon it drops it from.
+                posture: self.posture_or_default(id),
             };
             let next = self.loose.next_id();
             if let (Some(entity), Some(launcher)) = (

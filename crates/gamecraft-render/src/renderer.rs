@@ -7424,8 +7424,9 @@ impl WorldRenderer {
     /// while the part is in its first moments; `None` once the handover's time is over, when
     /// nothing is drawn on the held frame, when the drawn weapon has no such socket (it is
     /// gone, or another model than the one that threw the part), or when its port is further
-    /// from the body's than [`parts::HANDOVER_MAX_M`] (a body crouched or lying). The part's
-    /// number joins `handed` when a handover is kept.
+    /// from the body's than [`parts::HANDOVER_MAX_M`] (not the weapon as the simulation has
+    /// it: the body's frame follows its stance, so a body crouched or lying is within it). The
+    /// part's number joins `handed` when a handover is kept.
     fn handover_of(
         &mut self,
         thrown: &parts::Thrown,
@@ -7448,7 +7449,8 @@ impl WorldRenderer {
     /// weapon as drawn this frame ([`Self::held_frame`]), against where the simulation had it
     /// at the shot. `None` when nothing is drawn on the held frame, when what the hidden
     /// character carries is not known, when its model has no such socket, or when the two
-    /// ports are further apart than [`parts::HANDOVER_MAX_M`].
+    /// ports are further apart than [`parts::HANDOVER_MAX_M`] (the simulation's weapon is
+    /// carried by the body's posture, so a body crouched or lying is not).
     fn take_handover(&self, thrown: &parts::Thrown) -> Option<parts::Handover> {
         let frame = self.held_frame?;
         let world = self.last_world.as_ref()?;

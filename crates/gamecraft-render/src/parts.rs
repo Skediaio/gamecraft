@@ -14,8 +14,9 @@
 //! weapon on the eye's frame, somewhere else. For its first [`HANDOVER_S`] the part is drawn
 //! moved by the distance between the two ports, so it flies as the simulation flies it out of
 //! the weapon as it is drawn, and the move fades to nothing; only while the two ports are
-//! within [`HANDOVER_MAX_M`] of each other, one weapon drawn at two places on a body that
-//! stands. The picture only: where a part flies, lands and rests is the simulation's.
+//! within [`HANDOVER_MAX_M`] of each other, one weapon drawn at two places a hand's width
+//! apart on a body that stands, crouches or lies. The picture only: where a part flies, lands
+//! and rests is the simulation's.
 
 use gamecraft_world::EntityId;
 use glam::{DMat4, DQuat, DVec3};
@@ -110,12 +111,14 @@ pub const HANDOVER_S: f64 = 0.12;
 
 /// How far apart the port on the body's weapon and the port of the weapon as the view draws
 /// it may be for a part to be handed over at all. Half a metre is one weapon drawn at two
-/// places on a body that stands: at the hip, aimed, leaning. Further apart the simulation's
-/// weapon is not the weapon as drawn: the simulation stands a carried weapon on the entity's
-/// frame whatever the stance, and a body crouched or lying draws it 0.6 m to 1.25 m lower
-/// (`docs/design/held-weapon.md`, *Lying*). A part moved that far in [`HANDOVER_S`] would be
-/// seen to jump, so there it is where the simulation has it from the first frame
-/// (`decisions.md`, 2026-12-03; the simulation's frame following the stance is open there).
+/// places on a body: at the hip (14 cm right, 20 cm low and 10 cm ahead of where the body
+/// carries it), aimed, leaning, and since the simulation's weapon frame follows the stance
+/// (2026-12-08) crouched and lying too, where the hip's offsets are the same as standing's
+/// and a lying body's is a few centimetres in height (the simulation has the port level with
+/// the bore, the picture the sight level with the eye). Further apart the simulation's weapon
+/// is not the weapon as drawn (a mount the picture does not know, a weapon of another model):
+/// a part moved that far in [`HANDOVER_S`] would be seen to jump, so there it is where the
+/// simulation has it from the first frame (`decisions.md`, 2026-12-03 and 2026-12-08).
 pub const HANDOVER_MAX_M: f64 = 0.5;
 
 /// The share of the handover still in the picture of a loose part `age_s` after the shot: 1
@@ -347,9 +350,8 @@ mod tests {
 
     /// The handover is for one weapon drawn at two places a hand's width apart: within
     /// [`HANDOVER_MAX_M`] of each other the ports are handed over (the hip, the sights, a
-    /// lean), further apart they are not. A body crouched or lying draws its weapon 0.6 m and
-    /// more under where the simulation stands it, whatever the stance: there the part is where
-    /// the simulation has it from the first frame.
+    /// lean, a body crouched or lying: the simulation's frame follows the stance), further
+    /// apart they are not, and the part is where the simulation has it from the first frame.
     #[test]
     fn a_handover_is_refused_when_the_ports_are_further_apart_than_half_a_metre() {
         let outlet = (DVec3::new(0.02, 1.655, -0.2), DQuat::IDENTITY);
@@ -368,17 +370,35 @@ mod tests {
             Handover::between(port(0.02 + beyond, 1.655, -0.2), outlet).is_none(),
             "just beyond"
         );
-        let crouched = port(0.1, 1.0, -0.25);
+        // A crouched body: the simulation has the port as low as its eyes are (0.91 m for the
+        // middle crouch), the view draws it at the hip of that eye, as it does standing: 15 cm.
+        let crouched = outlet.0 - DVec3::new(0.0, 0.7425, 0.0);
+        let drawn_crouched = crouched + DVec3::new(0.14, -0.05, 0.0);
         assert!(
-            Handover::between(crouched, outlet).is_none(),
+            Handover::between(
+                (drawn_crouched, DQuat::IDENTITY),
+                (crouched, DQuat::IDENTITY)
+            )
+            .is_some(),
             "crouched, {:.2} m apart",
-            (crouched.0 - outlet.0).length()
+            (drawn_crouched - crouched).length()
         );
-        let lying = port(0.05, 0.33, -0.3);
+        // A lying body: the simulation has the port level with the bore, 1.2 m ahead of the
+        // feet where the eye is; the view rests the weapon at the height of its sight: 14 cm.
+        let lying = DVec3::new(0.02, 0.33, -1.4);
+        let drawn_lying = lying + DVec3::new(0.14, 0.025, 0.0);
         assert!(
-            Handover::between(lying, outlet).is_none(),
+            Handover::between((drawn_lying, DQuat::IDENTITY), (lying, DQuat::IDENTITY)).is_some(),
             "lying, {:.2} m apart",
-            (lying.0 - outlet.0).length()
+            (drawn_lying - lying).length()
+        );
+        // Not the same weapon: a port two thirds of a metre under where the simulation has
+        // it.
+        let elsewhere = port(0.1, 1.0, -0.25);
+        assert!(
+            Handover::between(elsewhere, outlet).is_none(),
+            "that far under: {:.2} m apart",
+            (elsewhere.0 - outlet.0).length()
         );
     }
 }
