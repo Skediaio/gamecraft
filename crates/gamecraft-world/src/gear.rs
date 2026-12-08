@@ -302,7 +302,7 @@ pub fn triangle_regions(
     let mut out = Vec::with_capacity(indices.len() / 3);
     // The influences of one triangle, as (region, weight).
     let mut influences: Vec<(u8, f32)> = Vec::with_capacity(3 * INFLUENCES);
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0 {
         influences.clear();
         let mut whole = true;
         for corner in triangle {

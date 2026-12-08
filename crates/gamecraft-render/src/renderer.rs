@@ -8375,6 +8375,18 @@ impl WorldRenderer {
                     distance,
                     lod_scale,
                 );
+                // What the instances drawn leave out to a layer over them, before the counts
+                // are given to the levels.
+                let covered_triangles: u64 = count
+                    .levels
+                    .iter()
+                    .zip(&item.covered)
+                    .map(|(&(instances, _), &covered)| {
+                        u64::try_from(instances)
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(covered)
+                    })
+                    .sum();
                 ModelStats {
                     asset: item.asset.clone(),
                     instances: item.instances.len(),
@@ -8390,16 +8402,7 @@ impl WorldRenderer {
                             triangles,
                         })
                         .collect(),
-                    covered_triangles: count
-                        .levels
-                        .iter()
-                        .zip(&item.covered)
-                        .map(|(&(instances, _), &covered)| {
-                            u64::try_from(instances)
-                                .unwrap_or(u64::MAX)
-                                .saturating_mul(covered)
-                        })
-                        .sum(),
+                    covered_triangles,
                     until_m: item.until_m.clone(),
                     own_until_m: item.own_until_m.clone(),
                 }
@@ -11088,7 +11091,7 @@ fn kept_triangles(data: &model::ModelData, prim: &model::Prim, regions: Regions)
     let of_triangle =
         gamecraft_world::gear::triangle_regions(names, &prim.joints, &prim.weights, &prim.indices);
     let mut kept = Vec::with_capacity(prim.indices.len());
-    for (triangle, region) in prim.indices.chunks_exact(3).zip(of_triangle) {
+    for (triangle, region) in prim.indices.as_chunks::<3>().0.iter().zip(of_triangle) {
         if !regions.hides(region) {
             kept.extend_from_slice(triangle);
         }
