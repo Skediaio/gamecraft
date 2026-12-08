@@ -775,12 +775,14 @@ pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
             hash_text(&answer.to_string()),
         ));
     }
-    // A crate on the held ground beside the cut of the north road, its weight over the
-    // edge: it tips over the wall into the cut.
+    // A crate on the held ground behind the wall of the north road's cut (the wall stands at
+    // x = 4, two metres of cells; the upper half of that road is cut, its lower half filled),
+    // its weight over the wall: it tips into the cut. Three seconds: it hangs a moment on the
+    // crest of the wall first.
     run(
         &mut session,
         "entity.add",
-        &json!({"name": "Crate", "position": [2.2, 62.0 * TAN_20 + 0.5, 61], "components": [
+        &json!({"name": "Crate", "position": [3.9, 150.0 * TAN_20 + 0.5, 150.0], "components": [
             {"type": "shape", "kind": "box", "size": [1, 1, 1]},
             {"type": "body", "mass_kg": 50}
         ]}),
@@ -802,7 +804,7 @@ pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
     };
     let (ta, ha, pa) = {
         let mut edited = Play::start(session.document().clone(), hashes)?;
-        edited.step(60)?;
+        edited.step(180)?;
         let (tick, hash) = edited.state()?;
         (tick, hash, place(&edited)?)
     };
@@ -811,7 +813,7 @@ pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
             World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
             hashes,
         )?;
-        built.step(60)?;
+        built.step(180)?;
         let (tick, hash) = built.state()?;
         (tick, hash, place(&built)?)
     };
@@ -823,12 +825,17 @@ pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
     if pa != pb {
         return Err("the crates stand apart".to_owned());
     }
+    if ta != 180 || pa.get(1).copied().unwrap_or(f64::NAN) > 150.0 * TAN_20 - 1.0 {
+        return Err(format!(
+            "the crate did not fall into the cut: tick {ta}, {pa:?}"
+        ));
+    }
     let mut crate_at = StateHasher::new();
     for v in pa {
         crate_at.write_f64(v);
     }
     hashes.push((
-        "crate over the wall, tick 60".to_owned(),
+        "crate over the wall, tick 180".to_owned(),
         hex(crate_at.finish()),
     ));
     Ok(())

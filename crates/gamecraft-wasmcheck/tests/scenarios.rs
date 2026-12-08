@@ -1239,6 +1239,48 @@ fn a_flattening_road_is_levelled_the_same_way_in_two_sessions() {
 }
 
 #[test]
+fn roads_that_meet_are_levelled_the_same_way_in_two_sessions_and_the_wall_holds() {
+    let o = outcome("road-junctions");
+    assert_eq!(
+        labels(&o),
+        [
+            "ground after the edits",
+            "height_at in and around the junction",
+            "query.road_junctions {}",
+            "query.road_walls {}",
+            "query.road_profile {\"id\":\"north\"}",
+            "query.road_profile {\"id\":\"main\"}",
+            "ground built in one go",
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "crate over the wall, tick 180",
+        ]
+    );
+    // Ground rebuilt edit by edit, and built in one go from the saved document: the same
+    // bits; the two sessions play the same (the scenario says so, or it would have been an
+    // error, as it says that the crate lies in the cut).
+    assert_eq!(
+        o.hashes[0].1, o.hashes[6].1,
+        "a rebuild in place is not the whole build"
+    );
+    for tick in 0..4 {
+        assert_eq!(
+            o.hashes[7 + tick].1,
+            o.hashes[11 + tick].1,
+            "the two sessions part at tick {}",
+            60 * tick
+        );
+    }
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+#[test]
 fn the_scatter_on_a_slope_tilts_its_copies_and_flat_ground_does_not() {
     let o = outcome("scatter-slope");
     assert_eq!(
