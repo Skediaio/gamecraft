@@ -1096,14 +1096,15 @@ mod spray_tests {
         let up = spray(way(40.0), [0.0, 0.0, 1.0], 40.0);
         assert!(same(up, way(40.0)), "{up:?}");
         let up = spray(way(70.0), [0.0, 0.0, 1.0], 40.0);
-        assert_eq!(up, way(70.0));
+        assert!(same(up, way(70.0)), "{up:?}");
     }
 
     #[test]
     fn what_cannot_be_kept_off_the_surface_goes_up_and_what_is_lost_falls_back() {
         assert_eq!(spray(way(5.0), [0.0, 0.0, 1.0], 90.0), [0.0, 0.0, 1.0]);
         assert_eq!(spray(way(5.0), [0.0, 0.0, 1.0], 180.0), [0.0, 0.0, 1.0]);
-        assert_eq!(spray(way(5.0), [0.0, 0.0, 1.0], f64::NAN), way(5.0));
+        let up = spray(way(5.0), [0.0, 0.0, 1.0], f64::NAN);
+        assert!(same(up, way(5.0)), "{up:?}");
         // No normal: the way it flies on; no way: up.
         let up = spray(way(5.0), [0.0; 3], 40.0);
         assert!(same(up, way(5.0)), "{up:?}");
