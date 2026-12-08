@@ -185,9 +185,10 @@ fn the_stills_show_the_start_screen_the_race_the_win_the_two_game_overs_and_the_
     play_to(&mut s, 480);
     let play = s.ok("view.render", still("play.png", None));
     assert_eq!(play["hud"]["profile"], json!("ridgeback"), "{play}");
-    // The gate and the clock are in the picture. The dashboard is not: a picture's HUD is
-    // worked out for the entity the camera follows, the car, which sits in nothing, so its
-    // `vehicle.*` bindings read null (`hud.state {for: "Driver"}` below is the oracle).
+    // The gate, the clock and the dashboard are in the picture: since 2026-12-08 a picture's
+    // HUD is the one of whoever sits in the vehicle the camera follows (before, it was worked
+    // out for the car itself, which sits in nothing, so its `vehicle.*` bindings read null).
+    // `hud.state` below stays the oracle for the numbers.
     assert!(
         play["hud"]["drawn"].as_u64().unwrap() >= 2,
         "the HUD's widgets: {play}"
