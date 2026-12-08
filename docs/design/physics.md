@@ -418,8 +418,8 @@ ticks (the test of `take_over` with bodies).
   same fence (`decisions.md`, 2026-12-08). The library meets it as one fixed `TriMesh` collider
   per mesh, met from both sides, with the edges its triangles share mended (the library's
   `FIX_INTERNAL_EDGES_TWO_SIDED`; a prism's surface has none of that): the contact at such an
-  edge takes both faces into account, so a ball thrown at a wall near the seam of two of its
-  triangles is not deflected up it. A rigid body and a swept shape meet the triangles there.
+  edge takes both faces into account, as the terrain's does. A rigid body and a swept shape
+  meet the triangles there.
   The rest is the engine's own maths on the triangles, as for a prism. A ray, a line of sight
   and a sound's way are cut by every triangle (Möller–Trumbore) from either side; the entry's
   normal faces the ray, and the exit is the next crossing past it, its normal on along the ray

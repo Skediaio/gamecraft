@@ -10528,7 +10528,7 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         )?;
     }
     let position_of = |play: &mut Play, name: &str| -> Result<[f64; 3], String> {
-        let entity = run(play, "entity.get", &json!({"id": name}))?;
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
         serde_json::from_value(
             entity
                 .get("position")
