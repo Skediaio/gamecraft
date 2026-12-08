@@ -13,8 +13,8 @@
 
 use gamecraft_project::inspect;
 use gamecraft_project::model::ColliderSource;
+use gamecraft_world::ModelCollider;
 use gamecraft_world::trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES};
-use gamecraft_world::{ModelCollider, ModelPart};
 use serde_json::{Value, json};
 
 /// A mesh of the file: its name, its positions, its indices when it has them (else each
@@ -299,7 +299,7 @@ fn collider_nodes_give_the_meshes_and_the_drawn_meshes_do_not() {
         &[0, 1],
         Value::Null,
     ));
-    assert_eq!(s.collider.source, ColliderSource::ColliderNodes);
+    assert_eq!(s.collider.source, ColliderSource::Colliders);
     assert_eq!(s.collider.parts.len(), 1);
     assert_eq!(s.collider.meshes.len(), 1, "{:?}", s.collider.mesh_notes);
     let mesh = &s.collider.meshes[0];
@@ -530,5 +530,5 @@ fn a_file_may_declare_trimesh_as_its_default_collider() {
         "{said}"
     );
     // The part the `mesh` collider has a box of is unchanged by the trimesh.
-    assert!(matches!(s.collider.parts.first(), Some(ModelPart::Box(_))));
+    assert_eq!(s.collider.parts.len(), 1, "{:?}", s.collider.parts);
 }

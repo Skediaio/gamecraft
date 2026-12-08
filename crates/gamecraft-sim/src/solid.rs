@@ -2657,8 +2657,8 @@ mod tests {
             [0.0, 0.6, 4.0],
         ));
         assert!(high.push([2.0, 3.9], 0.3, 0.0, 1.7).is_some());
-        // A mesh far off pushes nothing.
-        assert!(!deck.near([100.0, 100.0], 0.3));
+        // A mesh far off meets nothing.
+        assert!(!deck.meets_circle([100.0, 100.0], 0.3));
     }
 
     #[test]
@@ -2685,10 +2685,10 @@ mod tests {
         // At its foot, where it is at the feet: a step onto it.
         assert_eq!(ramp.push([-0.2, 2.0], 0.3, 0.0, 1.7), None);
         // Beside its high end, the head by the surface is blocked, a step away not.
-        assert!(ramp.head_blocked([3.0, 0.0, -0.02], 1.5, 0.05));
-        assert!(!ramp.head_blocked([3.0, 0.0, -0.2], 1.5, 0.05));
+        assert!(ramp.head_blocked([3.0, -0.02], 1.5, 0.05));
+        assert!(!ramp.head_blocked([3.0, -0.2], 1.5, 0.05));
         // On the ramp itself, the ground under the head is no wall to it.
-        assert!(!ramp.head_blocked([2.0, 1.6, 2.0], 0.05));
+        assert!(!ramp.head_blocked([2.0, 2.0], 1.6, 0.05));
     }
 
     #[test]

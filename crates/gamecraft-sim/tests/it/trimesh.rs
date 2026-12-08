@@ -19,8 +19,8 @@ use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_sim::{Event, EventKind, Groups, Met, Probe, Sim, ray};
 use gamecraft_world::trimesh::MAX_MESH_TRIANGLES;
 use gamecraft_world::{
-    Body, Component, EntityDraft, Model, ModelBounds, ModelCollider, ModelMesh, ModelMeshes, Scale,
-    TriMesh, World,
+    Body, Component, EntityDraft, EntityId, Model, ModelBounds, ModelCollider, ModelMesh,
+    ModelMeshes, Scale, TriMesh, World,
 };
 use std::collections::BTreeMap;
 
@@ -725,7 +725,6 @@ fn a_ball_sent_into_the_l_comes_to_rest_in_its_corner_and_a_swept_ball_meets_its
     // A ray cast through the physics (a query in the running world) meets the same wall.
     let hit = sim
         .raycast_moving([13.0, 1.0, 5.0], [0.0, 0.0, 1.0], 100.0, Groups::EVERYWHERE)
-        .unwrap()
         .expect("the ray meets the wall");
     assert_eq!(hit.met, Met::Solid(ruin), "{hit:?}");
     assert!((hit.at - 5.0).abs() < 1e-9, "{hit:?}");
