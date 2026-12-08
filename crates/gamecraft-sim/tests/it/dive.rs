@@ -114,10 +114,12 @@ fn a_swimmer_dives_with_the_crouch_to_the_bed_and_rises_with_the_jump() {
     let mut twice = Sim::new(world).unwrap();
     for s in [&mut sim, &mut twice] {
         settle(s);
-        // Placed at the level it floats at, it lands on it the next tick.
-        let (ticks, _) = until(s, 10, |s| s.body(id).is_some_and(|b| b.grounded));
-        assert_eq!(ticks, 1, "it lands on the surface the next tick");
     }
+    // Placed at the level it floats at, it lands on it in its first tick.
+    assert!(
+        sim.body(id).unwrap().grounded,
+        "it lands on the surface in its first tick"
+    );
     assert!((pos(&sim, id)[1] - 4.5).abs() < 1e-9);
     assert_eq!(sim.swimming(id), Some(true));
     assert!(
@@ -287,19 +289,20 @@ fn out_of_breath_it_loses_health_and_goes_down_by_drowning() {
     let (under, more) = until(&mut sim, 20, |s| s.diving(id).is_some_and(|d| d.under));
     events.extend(more);
     assert!((9..=10).contains(&under), "its eye is under: tick {under}");
-    // Nine seconds under water: its breath is nearly spent and it lost nothing.
+    // Nine seconds more under water: its breath is nearly spent and it lost nothing. (It
+    // went under in the tick `under`, 541 ticks under water by now.)
     events.extend(run(&mut sim, 540));
     assert_eq!(health(&sim, id), 100.0, "no damage while it has breath");
     let left = sim.diving(id).unwrap().left_s;
     assert!(
-        ((left - (10.0 - (540 + under) as f64 * DT)).abs() < 1e-9) && left > 0.8,
-        "one second of breath left: {left}"
+        ((left - (10.0 - 541.0 * DT)).abs() < 1e-9) && left > 0.9,
+        "a second of breath left: {left}"
     );
     // Ten seconds under: the breath is spent, and from the next tick on it loses 10 of its
     // 100 health a second.
     let (more, spent) = until(&mut sim, 120, |s| health(s, id) < 100.0);
     events.extend(spent);
-    let first = under + 540 + more + 1;
+    let first = 541 + more;
     assert!(
         (i64::from(first) - 601).abs() <= 2,
         "the first tick after ten seconds of breath: {first}"

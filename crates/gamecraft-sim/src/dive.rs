@@ -327,9 +327,16 @@ mod tests {
             ..Input::default()
         };
         assert_eq!(way(Some(&prone)), DIVE_BUOYANCY_MPS);
-        // No input (a character that is down): buoyant too.
+        // No input (a character that is down): buoyant too, and never faster than a jump
+        // brings it up.
         assert_eq!(way(None), DIVE_BUOYANCY_MPS);
-        assert!(DIVE_BUOYANCY_MPS < DIVE_SPEED_MPS);
+        assert!(
+            DIVE_BUOYANCY_MPS
+                < way(Some(&Input {
+                    jump: true,
+                    ..Input::default()
+                }))
+        );
     }
 
     #[test]

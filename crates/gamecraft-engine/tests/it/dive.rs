@@ -40,6 +40,13 @@ fn flat() -> Session {
 /// its `swim` block on (`breath_s` seconds of breath where `breath_s` is some, tagged
 /// `bubble`) and 100 health. Playing.
 fn pond_with_diver(level: f64, at: [f64; 3], breath_s: Option<f64>) -> Session {
+    let mut s = pond_and_diver(level, at, breath_s);
+    s.run("sim.start", &json!({})).unwrap();
+    s
+}
+
+/// [`pond_with_diver`] before the simulation starts, for what goes into the document.
+fn pond_and_diver(level: f64, at: [f64; 3], breath_s: Option<f64>) -> Session {
     let mut s = flat();
     s.run(
         "water.add",
@@ -58,7 +65,6 @@ fn pond_with_diver(level: f64, at: [f64; 3], breath_s: Option<f64>) -> Session {
             {"type": "tags", "tags": ["bubble"]}]}),
     )
     .unwrap();
-    s.run("sim.start", &json!({})).unwrap();
     s
 }
 
@@ -197,8 +203,9 @@ fn a_swimmer_dives_by_the_crouch_and_rises_by_the_jump_and_its_dive_is_said_and_
     let depth = d["diving"]["eye_depth_m"].as_f64().unwrap();
     assert!((depth - 0.85).abs() < 0.02, "{d}");
     assert_eq!(d["diving"]["breath_s"], 30.0, "the engine's breath: {d}");
+    // (The tick it went under in, 11, to the 62nd: 52 ticks.)
     let left = d["diving"]["breath_left_s"].as_f64().unwrap();
-    assert!((left - (30.0 - 50.0 / 60.0)).abs() < 0.03, "{d}");
+    assert!((left - (30.0 - 52.0 / 60.0)).abs() < 0.03, "{d}");
     assert!((d["diving"]["share"].as_f64().unwrap() - left / 30.0).abs() < 1e-12);
     // `entity.get` says of its body what `sim.state` says.
     let e = s.run("entity.get", &json!({"id": "Diver"})).unwrap();
@@ -295,7 +302,7 @@ fn a_trigger_waits_for_dived_and_surfaced_by_who_and_target_and_refuses_what_is_
     assert!(s.document().triggers.is_empty());
     // The pond of the diver, and another character besides: every filter a `dived` and a
     // `surfaced` take, none, the water area, and who (by name or tag).
-    let mut s = pond_with_diver(6.0, [7.0, 4.5, 0.0], None);
+    let mut s = pond_and_diver(6.0, [7.0, 4.5, 0.0], None);
     s.run(
         "entity.add",
         &json!({"name": "Other", "position": [7, 4.5, 5], "components": [{"type": "character"}]}),
@@ -325,6 +332,7 @@ fn a_trigger_waits_for_dived_and_surfaced_by_who_and_target_and_refuses_what_is_
     // The round trip of the `when` through the file.
     let text = s.document().to_json().unwrap();
     assert!(text.contains(r#""event": "surfaced""#), "{text}");
+    s.run("sim.start", &json!({})).unwrap();
     ticks(&mut s, 1);
     s.run("sim.input", &json!({"entity": "Diver", "stance": "crouch"}))
         .unwrap();
