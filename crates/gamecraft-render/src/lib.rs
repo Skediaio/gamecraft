@@ -111,9 +111,11 @@ pub mod marks;
 pub mod menu;
 pub mod mesh;
 pub mod model;
+pub mod mounts;
 pub mod obstruct;
 pub mod particles;
 pub mod parts;
+mod picture_log;
 mod plants;
 pub mod playback;
 pub mod plays;
@@ -176,6 +178,7 @@ pub use reload::ReloadPose;
 pub use renderer::WorldRenderer;
 /// Most sprites a picture draws; what is over it is left out and said at the sync.
 pub const MAX_SPRITES: usize = visioncraft_render::MAX_SPRITES;
+pub use mounts::MountPose;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;

@@ -995,6 +995,7 @@ impl Host {
             height: u32::try_from(PICTURE_MIN_SIDE).unwrap_or(16),
             camera,
             time_s,
+            natural: self.session.current_ground().and_then(|g| g.natural),
             hidden: None,
             aiming: false,
             focus: 0.0,
@@ -1015,6 +1016,7 @@ impl Host {
             plays: self.live_plays(),
             bodies,
             wheels: self.live_wheels(),
+            mounts: self.live_mounts(),
             ruts: self.live_ruts(),
             hands: self.live_hands(),
             lamps: std::collections::BTreeMap::new(),
@@ -1110,6 +1112,22 @@ impl Host {
             sim.vehicles()
                 .filter_map(|id| sim.vehicle(id).ok())
                 .map(|vehicle| (vehicle.id, vehicle.wheels))
+                .collect()
+        })
+    }
+
+    /// What the simulation has of each vehicle's ring mounts, by entity: the state of each
+    /// seat that has a `mount`, in the seats' order ([`gamecraft_sim::Sim::mount`]); empty
+    /// when nothing plays.
+    pub(crate) fn live_mounts(&self) -> Vec<(EntityId, Vec<gamecraft_sim::MountState>)> {
+        self.session.live().map_or_else(Vec::new, |sim| {
+            sim.vehicles()
+                .filter_map(|id| sim.vehicle(id).ok())
+                .map(|vehicle| {
+                    let mounts: Vec<_> = vehicle.mounts.into_iter().flatten().collect();
+                    (vehicle.id, mounts)
+                })
+                .filter(|(_, mounts)| !mounts.is_empty())
                 .collect()
         })
     }
@@ -1541,6 +1559,7 @@ impl Host {
             height,
             camera,
             time_s,
+            natural: self.session().current_ground().and_then(|g| g.natural),
             hidden,
             plays: self.live_plays(),
             aiming,
@@ -1557,6 +1576,7 @@ impl Host {
             down,
             bodies,
             wheels: self.live_wheels(),
+            mounts: self.live_mounts(),
             ruts: self.live_ruts(),
             hands: self.live_hands(),
             lamps,

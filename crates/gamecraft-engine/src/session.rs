@@ -218,6 +218,7 @@ const MODULES: &[&[Registration]] = &[
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,
     crate::ambience_cmds::SPECS,
+    crate::engine_sound_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::anim_cmds::SPECS,
     crate::prefab_cmds::SPECS,
@@ -230,6 +231,7 @@ const MODULES: &[&[Registration]] = &[
     crate::team_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
+    crate::road_junction_cmds::SPECS,
     crate::marking_cmds::SPECS,
     crate::water_cmds::SPECS,
     crate::attachment_cmds::SPECS,
@@ -239,10 +241,11 @@ const MODULES: &[&[Registration]] = &[
     crate::throw_cmds::SPECS,
     crate::joint_cmds::SPECS,
     crate::vehicle_cmds::SPECS,
+    crate::mount_cmds::SPECS,
     crate::seat_cmds::SPECS,
     crate::door_cmds::SPECS,
     crate::plate_cmds::SPECS,
-    crate::plate_cmds::SPECS,
+    crate::material_cmds::SPECS,
     crate::expr_cmds::SPECS,
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,
@@ -689,6 +692,16 @@ impl Session {
         }
     }
 
+    /// The ground of the current world: its height field and, while roads flatten it, the
+    /// terrain's own field beside it ([`gamecraft_world::Ground`]); `None` without terrain.
+    /// What the queries over roads that flatten the ground read.
+    pub fn current_ground(&self) -> Option<Ground> {
+        match &self.live {
+            Some(sim) => sim.ground(),
+            None => self.heights.ground.clone(),
+        }
+    }
+
     /// How deep the ground is sank at the point `x`, `z` of the ground plane, in a rut the
     /// wheels of the run left in soft ground: 0 where none is. While the world plays the
     /// simulation's deformation layer, sprung back to the tick; else the document's
@@ -914,15 +927,6 @@ impl Session {
         self.heights.ground.clone()
     }
 
-    /// The ground of [`Session::current_world`], `None` without terrain: the height field and
-    /// the terrain's own field, shared.
-    pub(crate) fn current_ground(&self) -> Option<Ground> {
-        match &self.live {
-            Some(sim) => sim.ground(),
-            None => self.heights.ground.clone(),
-        }
-    }
-
     /// The height field of the document (not of a running world), `None` without terrain: the
     /// terrain's with every road that flattens it applied.
     pub fn document_heights(&self) -> Option<&HeightField> {
@@ -1125,6 +1129,33 @@ impl Session {
         self.mixer
             .borrow_mut()
             .ambience_json(self.current_world(), at, environment)
+    }
+
+    /// A tick of the simulation ran (or a run began): the engines and tyres of the running
+    /// world's vehicles keep their speed and load for the arrival time, and what began or
+    /// ended is a one-shot (`audio.vehicle.state`). Like music, in no state hash.
+    pub(crate) fn engines_tick(&mut self) {
+        let now = self.mixer.borrow().now();
+        if let Some(sim) = self.live.as_ref() {
+            self.mixer.get_mut().engines.tick(sim, now);
+        }
+    }
+
+    /// `audio.vehicle.state` for the `listener`: the loops of the vehicles' `sound` blocks
+    /// (engines by speed and load, tyres by the ground and the speed) with their share, pitch
+    /// and level at the ear, and the one-shots on their way. `only` names one vehicle. The
+    /// load fades from where the last ask left it; a window asks every frame. In no state
+    /// hash and in no journal.
+    pub fn vehicle_sound(
+        &self,
+        listener: crate::engine_sound::VehicleListener,
+        only: Option<gamecraft_world::EntityId>,
+    ) -> Value {
+        let now = self.mixer.borrow().now();
+        self.mixer
+            .borrow_mut()
+            .engines
+            .state(self.live.as_ref(), listener, only, now)
     }
 
     /// Advances timed annotations and the mixer's music and fades on the window's edit

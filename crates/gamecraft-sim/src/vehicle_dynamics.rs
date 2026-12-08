@@ -3279,6 +3279,7 @@ mod tests {
             drag: 0.5,
             drivetrain: None,
             brakes: None,
+            zones: Vec::new(),
         }
     }
 
@@ -4397,6 +4398,7 @@ mod grip_tests {
             drag: 0.5,
             drivetrain: None,
             brakes: None,
+            zones: Vec::new(),
         }
     }
 

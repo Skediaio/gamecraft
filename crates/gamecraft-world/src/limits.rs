@@ -461,6 +461,43 @@ pub const ROAD_FLATTEN_SMOOTH_STATIONS: usize = 4;
 /// segments' boxes (with the shoulder), plus its profile's stations. About a second of work;
 /// like [`ROAD_DRAPE_WORK_MAX`] it is checked before anything is built.
 pub const ROAD_FLATTEN_WORK_MAX: u64 = 1 << 24;
+/// Largest `max_grade` of a balanced profile, percent (`road.flatten.max_grade`): 100 is a
+/// climb of 45 degrees.
+pub const ROAD_GRADE_MAX_PCT: f64 = 100.0;
+/// The `max_grade` of a balanced profile left out, percent: a main road's limit.
+pub const ROAD_GRADE_DEFAULT_PCT: f64 = 8.0;
+/// Shortest window of cut and fill balance of a balanced profile, metres
+/// (`road.flatten.balance_window_m`): two stations.
+pub const ROAD_BALANCE_WINDOW_MIN_M: f64 = 2.0 * ROAD_FLATTEN_STEP_M;
+/// Longest window of cut and fill balance, metres.
+pub const ROAD_BALANCE_WINDOW_MAX_M: f64 = 10_000.0;
+/// The window of cut and fill balance left out, metres.
+pub const ROAD_BALANCE_WINDOW_DEFAULT_M: f64 = 100.0;
+/// Most sweeps of the grade limit over a balanced profile: each moves a profile that is not
+/// within the limit towards the nearest one that is, whole stretches first and then single
+/// increments from both ends in turn (`crate::grade`); the profile is exact when a sweep
+/// moves nothing, which a few sweeps do.
+pub const ROAD_GRADE_CYCLES_MAX: usize = 32;
+/// A sweep that moves no increment by more than this, metres, is the last.
+pub const ROAD_GRADE_CYCLE_MOVE_M: f64 = 1e-9;
+/// Largest height difference a road's wall stands in for, metres (`road.flatten.wall.above_m`).
+pub const ROAD_WALL_MAX_M: f64 = 1000.0;
+/// Least height difference a road's wall stands in for, metres: below a step's height the
+/// ground is a slope however narrow.
+pub const ROAD_WALL_MIN_M: f64 = 0.25;
+/// How far beyond its edge, in terrain cells, a road with a wall levels the ground to its bed
+/// before the wall stands: a cell's diagonal, so that no triangle of the wall holds a piece
+/// of the footprint (the road's own surface stays level to its side).
+pub const ROAD_WALL_VERGE_CELLS: f64 = core::f64::consts::SQRT_2;
+/// The sides of a junction patch's outline: a regular polygon whose chords stay under a
+/// hundredth of its radius from the circle (`road_junctions`, `crate::junction`).
+pub const ROAD_JUNCTION_EDGES: usize = 24;
+/// How far apart the ends of two roads, or an end and a crossing, may lie and still be one
+/// meeting place of a junction patch, metres.
+pub const ROAD_JUNCTION_TOLERANCE_M: f64 = 2.0;
+/// Most roads that may meet at one junction patch; more make none (the roads keep the tier
+/// rule).
+pub const ROAD_JUNCTION_ROADS_MAX: usize = 16;
 
 /// Least metres one tile of a terrain layer's images covers (`terrain.layers[].material.tile_m`).
 pub const LAYER_TILE_MIN_M: f64 = 0.05;
@@ -1053,6 +1090,118 @@ pub const BRAKE_BIAS_MAX: f64 = 0.9;
 pub const SEAT_ROLE_DEFAULT: &str = "passenger";
 /// Most characters in the role of a seat.
 pub const SEAT_ROLE_MAX_CHARS: usize = 32;
+/// Most hit zones a vehicle has (`docs/design/physics.md`, *Vehicle damage*): each is a
+/// part a round can meet, with its armour and its health.
+pub const VEHICLE_ZONES_MAX: usize = 32;
+/// Most characters in the name of a zone's `part`.
+pub const ZONE_PART_MAX_CHARS: usize = 32;
+/// Most characters in the name of the model node a zone is.
+pub const ZONE_NODE_MAX_CHARS: usize = 128;
+/// What a zone of a vehicle is for, as its `part` names it: the engine gives no torque when
+/// the `engine` is at no health, a `fuel` tank at no health leaks, and a round that goes
+/// through `crew` goes on into the cabin. A zone with a `wheel` is a wheel's tyre whatever its
+/// `part`; any other text is a pack's own (shown, understood no further).
+pub const ZONE_PARTS: [&str; 3] = [ZONE_PART_ENGINE, ZONE_PART_FUEL, ZONE_PART_CREW];
+/// The part of a zone that is the engine.
+pub const ZONE_PART_ENGINE: &str = "engine";
+/// The part of a zone that is a fuel tank.
+pub const ZONE_PART_FUEL: &str = "fuel";
+/// The part of a zone that is the cabin, where the crew sits.
+pub const ZONE_PART_CREW: &str = "crew";
+/// The part of a zone that is a wheel.
+pub const ZONE_PART_WHEEL: &str = "wheel";
+/// Largest armour of a zone, millimetres of rolled homogeneous armour equivalent: a main
+/// battle tank's front is of this order.
+pub const ZONE_ARMOUR_MAX_MM: f64 = 1000.0;
+/// Below this angle between a round's path and the surface of a zone's armour, degrees, a
+/// round bounces off instead of going in, when the zone gives none: a plate met at less than
+/// 20 degrees throws a round off (the same rule as a material's `ricochet_deg`).
+pub const ZONE_RICOCHET_DEFAULT_DEG: f64 = 20.0;
+/// The health of a zone when its component gives none: a rifle round that goes in, at the
+/// damage a launcher gives per joule, uses it up.
+pub const ZONE_HEALTH_DEFAULT: f64 = 100.0;
+/// Largest health of a zone.
+pub const ZONE_HEALTH_MAX: f64 = 1.0e6;
+/// Each side of a zone's box, metres, at least this and at most this: a part of a vehicle,
+/// not a world.
+pub const ZONE_BOX_MIN_M: f64 = 0.001;
+pub const ZONE_BOX_MAX_M: f64 = 1000.0;
+/// How fast a fuel tank at no health leaks when its zone gives none, litres per second (a
+/// stated number: six litres a minute, a tank shot through).
+pub const FUEL_LEAK_DEFAULT_L_PER_S: f64 = 0.1;
+/// Largest leak of a fuel tank, litres per second.
+pub const FUEL_LEAK_MAX_L_PER_S: f64 = 100.0;
+/// Largest capacity of a fuel tank, litres.
+pub const FUEL_CAPACITY_MAX_L: f64 = 1.0e5;
+/// Largest penetration of a round's card (`launcher.penetration_mm`), millimetres of rolled
+/// homogeneous armour equivalent.
+pub const PENETRATION_MAX_MM: f64 = 1000.0;
+/// Least and largest reference speed of a round's card (`launcher.penetration_ref_mps`),
+/// metres per second.
+pub const PENETRATION_REF_MPS_MIN: f64 = 1.0;
+pub const PENETRATION_REF_MPS_MAX: f64 = 3000.0;
+/// How fast a ring mount's ring turns when its seat's mount gives no rate, degrees per
+/// second: a ring turned by hand (`docs/design/physics.md`, *A ring mount*).
+pub const MOUNT_TRAVERSE_RATE_DEFAULT_DEG_S: f64 = 30.0;
+/// How fast a ring mount's cradle raises and lowers the weapon when it gives no rate,
+/// degrees per second.
+pub const MOUNT_ELEVATION_RATE_DEFAULT_DEG_S: f64 = 20.0;
+/// Largest rate of a ring mount's ring or cradle, degrees per second.
+pub const MOUNT_RATE_MAX_DEG_S: f64 = 720.0;
+/// How far a ring mount's cradle lowers the weapon when its `elevation` gives no limits,
+/// degrees.
+pub const MOUNT_ELEVATION_MIN_DEFAULT_DEG: f64 = -10.0;
+/// How far a ring mount's cradle raises the weapon when its `elevation` gives no limits,
+/// degrees.
+pub const MOUNT_ELEVATION_MAX_DEFAULT_DEG: f64 = 60.0;
+/// Largest lowering or raising a ring mount's cradle may name, degrees either way (as far as
+/// a look tilts).
+pub const MOUNT_ELEVATION_DEG: f64 = 89.0;
+/// Largest distance of an end of a ring mount's sector from its rest, and the widest the
+/// sector may be, degrees: a turn.
+pub const MOUNT_SECTOR_DEG: f64 = 360.0;
+/// Most engine loops the `sound` block of a vehicle names, each recorded at one engine speed
+/// (`docs/design/sound.md`, *Engines*).
+pub const ENGINE_LOOPS_MAX: usize = 16;
+/// The level at 1 m of a vehicle's engine while it works, when its sound gives none, decibels:
+/// a six-litre diesel under load, a metre from its bonnet.
+pub const ENGINE_LEVEL_DEFAULT_DB: f64 = 100.0;
+/// The level at 1 m of a vehicle's engine while it is overrun or idles, when its sound gives
+/// none: about 15 dB under its work.
+pub const ENGINE_OFF_LOAD_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// The starter's level at 1 m when the sound gives none, decibels.
+pub const STARTER_LEVEL_DEFAULT_DB: f64 = 95.0;
+/// The level at 1 m of the clunk of a gear change when the sound gives none, decibels.
+pub const SHIFT_LEVEL_DEFAULT_DB: f64 = 88.0;
+/// How long a vehicle's engine takes from one loop to the next and from its on-load loops to
+/// its off-load ones, seconds, when its sound gives none.
+pub const ENGINE_FADE_DEFAULT_S: f64 = 0.2;
+/// Longest an engine's crossfade takes, seconds.
+pub const ENGINE_FADE_MAX_S: f64 = 60.0;
+/// How long the starter turns an engine before its loops sound whole, seconds, when the sound
+/// gives none.
+pub const ENGINE_START_DEFAULT_S: f64 = 1.0;
+/// Longest a start takes, seconds.
+pub const ENGINE_START_MAX_S: f64 = 10.0;
+/// Where an engine sounds from, in the entity's own frame, when its sound gives no `position`:
+/// a metre above the base, at the centre.
+pub const ENGINE_POSITION_DEFAULT_M: [f64; 3] = [0.0, 1.0, 0.0];
+/// The cutoff of a cabin's low-pass when the vehicle's sound gives none, hertz: a closed cab
+/// keeps the lows of the engine and the road.
+pub const CABIN_LOWPASS_DEFAULT_HZ: f64 = 1500.0;
+/// Least cutoff of a cabin's low-pass, hertz.
+pub const CABIN_LOWPASS_MIN_HZ: f64 = 20.0;
+/// Largest cutoff of a cabin's low-pass, hertz.
+pub const CABIN_LOWPASS_MAX_HZ: f64 = 20_000.0;
+/// Most tyre loops the `sound` block of a vehicle names.
+pub const TYRE_LOOPS_MAX: usize = 16;
+/// The speed a tyre loop is whole at, metres per second, when the sound gives none: a car
+/// on a country road.
+pub const TYRE_FULL_DEFAULT_MPS: f64 = 15.0;
+/// Largest speed a tyre loop names, metres per second.
+pub const TYRE_FULL_MAX_MPS: f64 = 100.0;
+/// The level at 1 m of a tyre loop at its whole speed when the sound gives none, decibels.
+pub const TYRE_LEVEL_DEFAULT_DB: f64 = 85.0;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).

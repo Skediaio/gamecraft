@@ -26,7 +26,7 @@ const SIDE: &str = "side";
 
 fn renderer() -> Option<WorldRenderer> {
     match headless_gpu() {
-        Ok((device, queue)) => Some(WorldRenderer::new(device, queue)),
+        Ok((device, queue)) => Some(WorldRenderer::new_for_stills(device, queue)),
         Err(e) => {
             if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
                 panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");

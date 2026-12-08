@@ -124,6 +124,7 @@ pub mod flatten;
 pub mod format;
 pub mod gear;
 mod glow;
+pub mod grade;
 mod grid_heights;
 pub mod ground;
 pub mod heightmap;
@@ -135,6 +136,7 @@ mod instance;
 pub mod inventory;
 pub mod joint;
 pub mod jump;
+pub mod junction;
 pub mod layers;
 pub mod limits;
 pub mod marking;
@@ -145,6 +147,7 @@ pub mod nav_link;
 mod placement;
 mod prefab;
 pub mod prism;
+pub mod ring_mount;
 pub mod road;
 mod scale;
 mod scenario;
@@ -170,6 +173,8 @@ pub mod treatment;
 pub mod vault;
 pub mod vehicle;
 pub mod vehicle_nodes;
+/// The `sound` block of the `vehicle` component (`docs/design/sound.md`, *Engines*).
+pub mod vehicle_sound;
 mod view;
 pub mod water;
 mod world;
@@ -200,9 +205,9 @@ pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
     Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DEFAULT_CONCEALED_FIRE_RANGE_M,
     DEFAULT_WARY_S, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Incapacitation,
-    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts, Recoil,
-    Select, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons,
-    is_event_name,
+    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts,
+    Penetration, Recoil, Select, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle,
+    WeaponSlot, Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
@@ -225,7 +230,7 @@ pub use effect::{
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
-pub use flatten::{FlattenStats, Flattener};
+pub use flatten::{FlattenStats, Flattener, ProfileStation, RetainingWall, RoadProfileRead};
 pub use format::ENGINE_VERSION;
 pub use glow::{Glow, Interior};
 pub use grid_heights::GridHeights;
@@ -252,14 +257,16 @@ pub use hull::{
 };
 pub use instance::ChildEdit;
 pub use inventory::{
-    AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, ReloadEmpty,
-    Slot, expand_pattern, is_tag,
+    AcceptRule, Container, Feed, ITEM_BOX_MAX_M, ITEM_BOX_MIN_M, Item, ItemHold, Lootable,
+    Magazine, NESTING_MAX, ReloadEmpty, Slot, expand_pattern, is_tag, item_collider,
 };
 pub use joint::{Joint, JointKind, JointMotor};
 pub use jump::Jump;
+pub use junction::RoadJunction;
 pub use layers::{
-    Collision, DEFAULT_LAYER, EVERY_LAYER, LayerMasks, LayerTable, Layers, MAX_COLLIDES_WITH,
-    MAX_LAYER_NAME_CHARS, MAX_LAYERS, is_collision_layer,
+    Collision, DEFAULT_LAYER, EVERY_LAYER, LOOSE_PASS_OVER_DEFAULT_KG, LOOSE_PASS_OVER_MAX_KG,
+    LayerMasks, LayerTable, Layers, LooseItems, MAX_COLLIDES_WITH, MAX_LAYER_NAME_CHARS,
+    MAX_LAYERS, is_collision_layer,
 };
 pub use limits::is_action_name;
 pub use marking::{
@@ -267,7 +274,7 @@ pub use marking::{
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
     validate_marking_kinds,
 };
-pub use material::{MadeOf, Material, Wear, is_material_name};
+pub use material::{MadeOf, Material, MaterialUsers, Wear, is_material_name};
 pub use mixer::{
     Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
     DUCK_TIME_MAX_S, Duck, EMPTY_AUDIO, MAX_BUS_DEPTH, MAX_BUSES, MAX_DUCKS, MAX_NAME_CHARS,
@@ -283,10 +290,11 @@ pub use model::{
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
+pub use ring_mount::RingMount;
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
-    RoadRuts, RoadUv, RoadWear, RutBand, free_road_tier, raycast_roads, retier_roads,
-    road_neighbours,
+    RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,
+    retier_roads, road_neighbours,
 };
 pub use scale::Scale;
 pub use scenario::{
@@ -314,15 +322,19 @@ pub use throw::Throw;
 pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};
 pub use tiles::CachedBuild;
 pub use transfer::{
-    Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
-    REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind, TransferRequest,
+    Applied, Found, ItemThrow, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport,
+    REACH_DEFAULT_M, REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind,
+    TransferRequest,
 };
 pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
 pub use vault::Vault;
-pub use vehicle::{AntiRollBar, SEAT_ROLES, Seat, Vehicle, Wheel};
+pub use vehicle::{
+    AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Vehicle, VehicleZone, Wheel, ZoneBox,
+};
+pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};

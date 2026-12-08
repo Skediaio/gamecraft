@@ -2,7 +2,7 @@
 
 use crate::door::Door;
 use crate::error::Ctx;
-use crate::inventory::{Container, Item, Magazine};
+use crate::inventory::{Container, Item, Magazine, item_collider};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::treatment::Treatment;
 use crate::{
@@ -150,12 +150,12 @@ impl Entity {
                  remove the `body` component or the `parent`",
             ));
         }
-        if self.shape().is_none() && self.model().is_none() {
+        if self.shape().is_none() && self.model().is_none() && self.item().is_none() {
             return Err(ctx.invalid(
                 "components",
                 "{\"type\": \"body\"}",
-                "a rigid body is the `shape` or the `model` of its entity; give the entity one \
-                 of the two",
+                "a rigid body is the `shape`, the `model` or, for an item, a cube of its \
+                 `item.volume_l`; give the entity one of the three",
             ));
         }
         if self
@@ -172,19 +172,33 @@ impl Entity {
                  the entity one of those, or take the `body` off",
             ));
         }
-        if body.mass_kg.is_none()
-            && let Some(volume) = self.body_volume_m3()
-        {
-            let mass = body.mass_kg(volume);
-            if !(BODY_MASS_MIN_KG..=BODY_MASS_MAX_KG).contains(&mass) {
+        if body.mass_kg.is_none() {
+            // An item's body weighs the item; any other's, its volume at the default density.
+            let taken = match self.item() {
+                Some(item) => Some((item.mass_kg * f64::from(item.count), None)),
+                None => self
+                    .body_volume_m3()
+                    .map(|volume| (body.mass_kg(volume), Some(volume))),
+            };
+            if let Some((mass, volume)) = taken
+                && !(BODY_MASS_MIN_KG..=BODY_MASS_MAX_KG).contains(&mass)
+            {
                 return Err(ctx.invalid(
                     "body.mass_kg",
                     mass,
-                    format!(
-                        "the mass it takes when none is given (the volume of its shape, \
-                         {volume} m3, at the default density) is outside the range a body has; \
-                         give a mass from {BODY_MASS_MIN_KG} to {BODY_MASS_MAX_KG} kilograms"
-                    ),
+                    match volume {
+                        Some(volume) => format!(
+                            "the mass it takes when none is given (the volume of its shape, \
+                             {volume} m3, at the default density) is outside the range a body \
+                             has; give a mass from {BODY_MASS_MIN_KG} to {BODY_MASS_MAX_KG} \
+                             kilograms"
+                        ),
+                        None => format!(
+                            "the mass it takes when none is given (what the item weighs) is \
+                             outside the range a body has; give a mass from {BODY_MASS_MIN_KG} \
+                             to {BODY_MASS_MAX_KG} kilograms"
+                        ),
+                    },
                 ));
             }
         }
@@ -193,11 +207,15 @@ impl Entity {
 
     /// The volume of the body's collider, cubic metres: that of its shape's collider
     /// ([`ShapeCollider`], the very one the simulation builds the body from, sized and summed
-    /// the same way), or `None` for a model (the volume of its asset's bounds is the host's to
-    /// hand over) and for anything that cannot be a body.
+    /// the same way), that of the cube of an item's volume ([`crate::item_collider`]), or
+    /// `None` for a model (the volume of its asset's bounds is the host's to hand over) and
+    /// for anything that cannot be a body.
     pub(crate) fn body_volume_m3(&self) -> Option<f64> {
-        let shape = self.shape()?;
-        Some(ShapeCollider::of(shape, self.scale).0.volume_m3())
+        if let Some(shape) = self.shape() {
+            return Some(ShapeCollider::of(shape, self.scale).0.volume_m3());
+        }
+        let item = self.item()?;
+        Some(item_collider(item, self.scale).0.volume_m3())
     }
 }
 

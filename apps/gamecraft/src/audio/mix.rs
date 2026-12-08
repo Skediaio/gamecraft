@@ -261,8 +261,8 @@ impl Mixer {
     }
 
     /// A voice to play; `step` follows from its source's rate, `wait` is for a cue that starts
-    /// later. Beyond [`MAX_VOICES`] the oldest sample voice makes way for a sample; a music
-    /// voice always goes in.
+    /// later. Beyond [`MAX_VOICES`] the oldest cue makes way for a cue; a music voice and a
+    /// loop voice (a voice of the window's, with an id) always go in.
     pub fn push(&mut self, bus: &str, mut voice: Voice) {
         let rate_hz = voice.source.rate_hz();
         voice.step = f64::from(rate_hz) / f64::from(self.rate_hz);
@@ -273,12 +273,59 @@ impl Mixer {
         voice.bus = self.bus_index(bus);
         voice.done = false;
         if voice.source.is_sample()
-            && self.voices.iter().filter(|v| v.source.is_sample()).count() >= MAX_VOICES
-            && let Some(oldest) = self.voices.iter().position(|v| v.source.is_sample())
+            && voice.id == 0
+            && self
+                .voices
+                .iter()
+                .filter(|v| v.source.is_sample() && v.id == 0)
+                .count()
+                >= MAX_VOICES
+            && let Some(oldest) = self
+                .voices
+                .iter()
+                .position(|v| v.source.is_sample() && v.id == 0)
         {
             self.voices.remove(oldest);
         }
         self.voices.push(voice);
+    }
+
+    /// Whether the loop voice `id` is sounding `sample` (the very one), or nothing without
+    /// one; a voice that is not there plays nothing.
+    pub fn voice_plays(&self, id: u64, sample: Option<&Arc<Sample>>) -> bool {
+        match self.voices.iter().find(|v| v.id == id && id != 0) {
+            None => false,
+            Some(voice) => match (&voice.source, sample) {
+                (Source::Sample(playing), Some(wanted)) => Arc::ptr_eq(playing, wanted),
+                (Source::Sample(_), None) => true,
+                (Source::Stream(_), _) => false,
+            },
+        }
+    }
+
+    /// A loop voice from now on ([`super::backend::LoopVoice`]): the gain, the side, the
+    /// low-pass and the rate of the voice `id` (its sample is not changed here: a new one is
+    /// pushed in its place). Nothing for a voice that is not there.
+    pub fn set_loop(&mut self, loop_: &super::backend::LoopVoice<'_>, rate_hz: u32) {
+        let id = loop_.voice;
+        let Some(voice) = self.voices.iter_mut().find(|v| v.id == id && id != 0) else {
+            return;
+        };
+        voice.gain = loop_.gain;
+        voice.pan = loop_.pan;
+        voice.rate = loop_.rate;
+        voice.step = f64::from(voice.source.rate_hz()) / f64::from(self.rate_hz.max(1))
+            * f64::from(voice.rate.clamp(0.25, 4.0));
+        voice.air = match (voice.air, loop_.lowpass_hz) {
+            (_, None) => None,
+            (None, Some(hz)) => air_of(Some(hz), rate_hz),
+            (Some(mut air), Some(hz)) => {
+                for filter in &mut air {
+                    filter.retune(hz, rate_hz);
+                }
+                Some(air)
+            }
+        };
     }
 
     /// The gain of the music voice `id` from the next block on (a crossfade moves it every
@@ -368,6 +415,10 @@ impl Mixer {
                 }
                 let (l, r) = match &voice.source {
                     Source::Sample(sample) => {
+                        // A loop voice starts over at the sample's end.
+                        if voice.loop_ && sample.frames() > 0 {
+                            voice.at %= sample.frames() as f64;
+                        }
                         let (l, r) = sample.at(voice.at as usize);
                         voice.at += voice.step;
                         (l, r)
@@ -475,7 +526,7 @@ impl Mixer {
         self.voices.retain(|v| {
             !v.done
                 && match &v.source {
-                    Source::Sample(sample) => v.at < sample.frames() as f64,
+                    Source::Sample(sample) => v.loop_ || v.at < sample.frames() as f64,
                     Source::Stream(_) => true,
                 }
         });
@@ -488,6 +539,79 @@ pub fn air_of(lowpass_hz: Option<f32>, rate_hz: u32) -> Option<[AirFilter; 2]> {
     lowpass_hz
         .filter(|hz| hz.is_finite() && *hz > 0.0)
         .map(|hz| [AirFilter::new(hz, rate_hz), AirFilter::new(hz, rate_hz)])
+}
+
+/// A mixer at 48 kHz with `effects` under `master`, playing one looping voice: a test's own
+/// 400 Hz tone (no pack's file), at `rate` (the pitch of an engine's speed over the one its
+/// loop was recorded at), through a cabin's low-pass of `lowpass_hz`, at `gain`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn engine_loop_mixer(rate: f32, lowpass_hz: Option<f32>, gain: f32) -> Mixer {
+    let rate_hz = 48_000u32;
+    let frames = 9_600usize;
+    let tone: Arc<Sample> = Arc::new(Sample::mono(
+        "assets/s/veh/600.wav",
+        rate_hz,
+        (0..frames)
+            .map(|i| {
+                (std::f64::consts::TAU * 400.0 * i as f64 / f64::from(rate_hz)).sin() as f32 * 0.5
+            })
+            .collect(),
+    ));
+    let mut mixer = Mixer::new(rate_hz, 2);
+    mixer.set_buses(&[
+        ("master".to_owned(), 1.0, None),
+        ("effects".to_owned(), 1.0, Some("master".to_owned())),
+    ]);
+    mixer.push(
+        "effects",
+        Voice {
+            id: 1 << 32,
+            source: Source::Sample(tone),
+            at: 0.0,
+            step: 0.0,
+            wait: 0,
+            gain: 1.0,
+            pan: 0.0,
+            air: None,
+            rate,
+            bus: 0,
+            loop_: true,
+            done: false,
+        },
+    );
+    mixer.set_loop(
+        &super::backend::LoopVoice {
+            voice: 1 << 32,
+            sample: None,
+            bus: "effects",
+            gain,
+            pan: 0.0,
+            lowpass_hz,
+            rate,
+        },
+        rate_hz,
+    );
+    mixer
+}
+
+/// How often `signal` rises through zero.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn crossings(signal: &[f32]) -> usize {
+    signal
+        .windows(2)
+        .filter(|w| w.first().is_some_and(|a| *a <= 0.0) && w.get(1).is_some_and(|b| *b > 0.0))
+        .count()
+}
+
+/// The root of the mean square of `signal`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn rms_of(signal: &[f32]) -> f64 {
+    (signal
+        .iter()
+        .map(|s| f64::from(*s) * f64::from(*s))
+        .sum::<f64>()
+        / signal.len().max(1) as f64)
+        .sqrt()
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -809,5 +933,73 @@ mod tests {
 
     fn with_decode(buffer: &Shared, until: u64, loop_: bool) {
         buffer.lock().unwrap().decode_until(until, loop_, 100);
+    }
+
+    /// A vehicle's engine loop plays: a loop voice plays at the pitch of the engine's speed,
+    /// starts over at its end, passes through the cabin's low-pass, and sounds nothing at no
+    /// share (`design/sound.md`, *Engines*); the speaker's path renders the same
+    /// (`backend.rs`).
+    #[test]
+    fn an_engine_loop_plays_looped_at_its_pitch_through_the_cabin_and_to_nothing() {
+        use super::{crossings, engine_loop_mixer, rms_of};
+        // Two fifths of a second at the rate of an engine at 500 rpm over a loop recorded at
+        // 400 (1.25): past the loop's end (0.16 s), and it goes on: 500 Hz gives 200 upward
+        // zero crossings in 0.4 s.
+        let left = |rate: f32, lowpass_hz: Option<f32>, gain: f32, out_frames: usize| {
+            let mut mixer = engine_loop_mixer(rate, lowpass_hz, gain);
+            let mut out = vec![0.0f32; 2 * out_frames];
+            mixer.render(&mut out);
+            out.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|f| f[0])
+                .collect::<Vec<f32>>()
+        };
+        let pitched = left(1.25, None, 1.0, 19_200);
+        assert!(
+            (198..=202).contains(&crossings(&pitched)),
+            "{} zero crossings",
+            crossings(&pitched)
+        );
+        // A tone of amplitude 0.5 (0.35) through the middle's equal-power share of an ear
+        // (0.71): 0.25.
+        assert!(
+            rms_of(&pitched[12_000..]) > 0.2,
+            "the loop starts over at its end"
+        );
+        // The listener sits in the vehicle: the same loop through the cabin's low-pass of
+        // 200 Hz is far quieter than in the open.
+        let open = left(1.25, None, 1.0, 4_800);
+        let cabin = left(1.25, Some(200.0), 1.0, 4_800);
+        assert!(rms_of(&open) > 0.2, "{}", rms_of(&open));
+        assert!(
+            rms_of(&cabin) < rms_of(&open) / 10.0,
+            "a 500 Hz loop through a 200 Hz cabin: {} over {}",
+            rms_of(&cabin),
+            rms_of(&open)
+        );
+        // No share: nothing; and a rate that moves moves the pitch (0.8: 320 Hz, 160
+        // crossings in half a second).
+        let silent = left(1.0, None, 0.0, 480);
+        assert!(silent.iter().all(|s| *s == 0.0), "{:?}", &silent[..8]);
+        let slower = left(0.8, None, 1.0, 24_000);
+        assert!(
+            (158..=162).contains(&crossings(&slower)),
+            "{} zero crossings",
+            crossings(&slower)
+        );
+        // A voice is known by its id and its very sample, and stopping it ends it.
+        let mut mixer = engine_loop_mixer(1.0, None, 1.0);
+        let voice = 1u64 << 32;
+        let tone: Arc<Sample> = match &mixer.voices[0].source {
+            Source::Sample(sample) => Arc::clone(sample),
+            _ => panic!("the voice plays the tone"),
+        };
+        assert!(mixer.voice_plays(voice, Some(&tone)));
+        let other: Arc<Sample> = Arc::new(Sample::mono("b", 48_000, vec![0.0; 4]));
+        assert!(!mixer.voice_plays(voice, Some(&other)));
+        assert!(mixer.voice_plays(voice, None));
+        mixer.stop(voice);
+        assert!(!mixer.voice_plays(voice, None));
     }
 }

@@ -56,6 +56,7 @@ fn seats_car(world: &mut gamecraft_world::World, name: &str, position: [f64; 3])
         exit,
         yaw_deg: 0.0,
         camera: None,
+        mount: None,
     };
     let front = |x: f64| Wheel {
         steer: true,

@@ -16,6 +16,7 @@
 )]
 
 pub mod first_person;
+pub mod gear;
 pub mod glb;
 pub mod skinned;
 pub mod soldier;
