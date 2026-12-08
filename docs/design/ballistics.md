@@ -2084,3 +2084,18 @@ hash did not change.
 - Tests: `crates/gamecraft-world/src/tests/combat.rs`, `crates/gamecraft-sim/tests/barrel.rs`,
   `crates/gamecraft-engine/tests/barrel_velocity.rs` and the `barrel-velocity` scenario of
   `gamecraft-wasmcheck`.
+
+## As built: a round's penetration card (2026-12-08)
+
+- `Launcher.penetration_mm` and `Launcher.penetration_ref_mps`, and the same two on `Ammo`:
+  a card in millimetres of rolled homogeneous armour equivalent at a reference speed, both
+  together or neither (the document refuses a half by name); written only when set.
+- `gamecraft_world::Penetration::at(speed)`: `mm x (speed / ref_mps)^2`, the simplest published
+  law (de Marre's, 1886, the first, puts the exponent on the speed at 1.43 for full-calibre
+  steel shot; the square is the brief's choice and the energy rule a material's layer follows
+  here). The card is flown with the round (`combat::Card::penetration`,
+  `Projectile::penetration`) and read where a round meets the armour of a vehicle's hit zone
+  (`design/physics.md`, *Vehicle damage*); against a material nothing changed: a layer goes by
+  the round's energy per front and the material's resistance, as before.
+- Tests: `crates/gamecraft-world/src/tests/combat.rs`, the sim's `vehicle_damage` tests.
+

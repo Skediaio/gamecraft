@@ -1049,6 +1049,76 @@ pub const BRAKE_BIAS_MAX: f64 = 0.9;
 pub const SEAT_ROLE_DEFAULT: &str = "passenger";
 /// Most characters in the role of a seat.
 pub const SEAT_ROLE_MAX_CHARS: usize = 32;
+/// Most hit zones a vehicle has (`docs/design/physics.md`, *Vehicle damage*): each is a
+/// part a round can meet, with its armour and its health.
+pub const VEHICLE_ZONES_MAX: usize = 32;
+/// Most characters in the name of a zone's `part`.
+pub const ZONE_PART_MAX_CHARS: usize = 32;
+/// Most characters in the name of the model node a zone is.
+pub const ZONE_NODE_MAX_CHARS: usize = 128;
+/// What a zone of a vehicle is for, as its `part` names it: the engine gives no torque when
+/// the `engine` is at no health, a `fuel` tank at no health leaks, and a round that goes
+/// through `crew` goes on into the cabin. A zone with a `wheel` is a wheel's tyre whatever its
+/// `part`; any other text is a pack's own (shown, understood no further).
+pub const ZONE_PARTS: [&str; 3] = [ZONE_PART_ENGINE, ZONE_PART_FUEL, ZONE_PART_CREW];
+/// The part of a zone that is the engine.
+pub const ZONE_PART_ENGINE: &str = "engine";
+/// The part of a zone that is a fuel tank.
+pub const ZONE_PART_FUEL: &str = "fuel";
+/// The part of a zone that is the cabin, where the crew sits.
+pub const ZONE_PART_CREW: &str = "crew";
+/// The part of a zone that is a wheel.
+pub const ZONE_PART_WHEEL: &str = "wheel";
+/// Largest armour of a zone, millimetres of rolled homogeneous armour equivalent: a main
+/// battle tank's front is of this order.
+pub const ZONE_ARMOUR_MAX_MM: f64 = 1000.0;
+/// Below this angle between a round's path and the surface of a zone's armour, degrees, a
+/// round bounces off instead of going in, when the zone gives none: a plate met at less than
+/// 20 degrees throws a round off (the same rule as a material's `ricochet_deg`).
+pub const ZONE_RICOCHET_DEFAULT_DEG: f64 = 20.0;
+/// The health of a zone when its component gives none: a rifle round that goes in, at the
+/// damage a launcher gives per joule, uses it up.
+pub const ZONE_HEALTH_DEFAULT: f64 = 100.0;
+/// Largest health of a zone.
+pub const ZONE_HEALTH_MAX: f64 = 1.0e6;
+/// Each side of a zone's box, metres, at least this and at most this: a part of a vehicle,
+/// not a world.
+pub const ZONE_BOX_MIN_M: f64 = 0.001;
+pub const ZONE_BOX_MAX_M: f64 = 1000.0;
+/// How fast a fuel tank at no health leaks when its zone gives none, litres per second (a
+/// stated number: six litres a minute, a tank shot through).
+pub const FUEL_LEAK_DEFAULT_L_PER_S: f64 = 0.1;
+/// Largest leak of a fuel tank, litres per second.
+pub const FUEL_LEAK_MAX_L_PER_S: f64 = 100.0;
+/// Largest capacity of a fuel tank, litres.
+pub const FUEL_CAPACITY_MAX_L: f64 = 1.0e5;
+/// Largest penetration of a round's card (`launcher.penetration_mm`), millimetres of rolled
+/// homogeneous armour equivalent.
+pub const PENETRATION_MAX_MM: f64 = 1000.0;
+/// Least and largest reference speed of a round's card (`launcher.penetration_ref_mps`),
+/// metres per second.
+pub const PENETRATION_REF_MPS_MIN: f64 = 1.0;
+pub const PENETRATION_REF_MPS_MAX: f64 = 3000.0;
+/// How fast a ring mount's ring turns when its seat's mount gives no rate, degrees per
+/// second: a ring turned by hand (`docs/design/physics.md`, *A ring mount*).
+pub const MOUNT_TRAVERSE_RATE_DEFAULT_DEG_S: f64 = 30.0;
+/// How fast a ring mount's cradle raises and lowers the weapon when it gives no rate,
+/// degrees per second.
+pub const MOUNT_ELEVATION_RATE_DEFAULT_DEG_S: f64 = 20.0;
+/// Largest rate of a ring mount's ring or cradle, degrees per second.
+pub const MOUNT_RATE_MAX_DEG_S: f64 = 720.0;
+/// How far a ring mount's cradle lowers the weapon when its `elevation` gives no limits,
+/// degrees.
+pub const MOUNT_ELEVATION_MIN_DEFAULT_DEG: f64 = -10.0;
+/// How far a ring mount's cradle raises the weapon when its `elevation` gives no limits,
+/// degrees.
+pub const MOUNT_ELEVATION_MAX_DEFAULT_DEG: f64 = 60.0;
+/// Largest lowering or raising a ring mount's cradle may name, degrees either way (as far as
+/// a look tilts).
+pub const MOUNT_ELEVATION_DEG: f64 = 89.0;
+/// Largest distance of an end of a ring mount's sector from its rest, and the widest the
+/// sector may be, degrees: a turn.
+pub const MOUNT_SECTOR_DEG: f64 = 360.0;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).

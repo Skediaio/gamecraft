@@ -102,8 +102,10 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-suspension-drop",
             "vehicle-seats",
             "vehicle-slope",
+            "ring-mount",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
+            "vehicle-damage",
             "character-body-lanes",
             "vault-wall",
             "recoil-and-sway",
@@ -1318,10 +1320,12 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
+/// Repinned 2026-12-08: since the first body of a running world meets every fixed solid (the
+/// item-tumble merge), the crate is held by every wall, and the scout arrives a little otherwise.
 /// The state hash when the scout is got round the crate and has arrived, and when the second
 /// one's order failed at the gate: the finding, the tries and the failure are the same on
 /// every target (the browser's half is `cargo xtask wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "e5ada036144df9f5";
+const HELD_BACK_ARRIVED: &str = "a6f884ea9449d5c3";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]
@@ -1864,6 +1868,67 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
     assert!(left <= 2_000, "{left}");
     let exit_err: i64 = o.hashes[SEATS_HASHES.len() + 4].1.parse().unwrap();
     assert!(exit_err <= 50, "{exit_err}");
+}
+
+/// The native checkpoints of `ring-mount`, pinned on 2026-12-07: a gunner seated at a mount,
+/// the ring turned 90 degrees to the left at half a degree a tick, an order beyond the sector
+/// refused by name, an order at a character 100 m ahead that brings the ring back, the
+/// cradle's limit refused by name, and a burst that hits the character. They move only when
+/// the Rapier version moves (the root `Cargo.toml`) or when the mount, the tick or the
+/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const RING_HASHES: [&str; 18] = [
+    "c49a7f7f5af0b258",
+    "beb04643c36070fc",
+    "a4cada694bbda7a2",
+    "38ad770446ae1dba",
+    "238123913556c3ee",
+    "2df98dc387840d8a",
+    "24b59b45145a2af8",
+    "24b59b45145a2af8",
+    "98a744285552852f",
+    "df61b0a3be2bbc29",
+    "73e259e44957ad74",
+    "70846406e735ef10",
+    "71b40f4e538ab606",
+    "71b40f4e538ab606",
+    "951980f095b860d7",
+    "1ba1117d2a9e0ec7",
+    "db5112009d42bb81",
+    "5b5e2a7164eeaaa2",
+];
+
+/// The ring mount (`ring-mount`) hashes tick 0, the tick the gunner sat and the tick it
+/// looked, every second while the ring turns, its arrival, each refusal, each order, and the
+/// tick after the burst; the scenario itself checks the bearing after each step, the two
+/// refusals and the hit.
+#[test]
+fn the_ring_mount_scenario_hashes_are_pinned_and_the_mount_did_what_it_says() {
+    let o = outcome("ring-mount");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "gunner seated",
+            "look 90 left",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "ring at 90",
+            "150 refused",
+            "order at the target",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "aimed",
+            "80 up refused",
+            "trigger held",
+            "tick 420",
+            "after the burst",
+            "tick 480",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, RING_HASHES, "golden hash changed");
 }
 
 /// The suspension scene's checkpoints: tick 0 and every 60 for fourteen seconds, and after each
@@ -2452,4 +2517,88 @@ fn recoil_and_sway_hashes_as_pinned() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// The vehicle damage scene's (`vehicle-damage`) checkpoints: tick 0, after each command and
+/// every second to the seventh.
+const VEHICLE_DAMAGE_HASHES: usize = 14;
+
+/// The native hashes of the vehicle damage scene (`vehicle-damage`).
+const VEHICLE_DAMAGE_PINS: [&str; VEHICLE_DAMAGE_HASHES] = [
+    "dbae0def9ccbce03",
+    "2838ab726925b9a0",
+    "171ab64725ecfefa",
+    "8e01f2e38d0bbe7b",
+    "6f8347ada86c00ba",
+    "c0159a10df275775",
+    "6f7e90042e26f85e",
+    "2efe530b12edd791",
+    "446dd06c58bdbd8c",
+    "1e68f5d3bdf869a3",
+    "88184441d4b6c85e",
+    "aec0d8e715cc07ec",
+    "2c5061c3b737728e",
+    "0b23f3e58e185e37",
+];
+
+/// The vehicle damage scene (`vehicle-damage`, `docs/design/physics.md`, *Vehicle damage*):
+/// a heavy round kills the engine and the car stays under an open throttle, a pistol-class
+/// round flattens the rear-left tyre, the engine mended the car drives and pulls to the left,
+/// and every zone mended it brakes.
+#[test]
+fn the_vehicle_damage_scene_hashes_are_pinned_a_dead_engine_stays_and_a_flat_tyre_pulls() {
+    let o = outcome("vehicle-damage");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(VEHICLE_DAMAGE_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "the metres the base went with a dead engine under an open throttle, thousandths",
+            "the metres the base went left in four seconds on a flat rear-left tyre, thousandths",
+            "the metres the base went in four seconds on a flat rear-left tyre, thousandths",
+            "whether the engine ran again once mended, with the tyre still flat",
+            "the speed at the end of the drive, thousandths of a metre per second",
+            "6 events",
+        ],
+        "{readings:?}"
+    );
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "driver seated",
+            "tick 1",
+            "the heavy round fired, the throttle open",
+            "tick 60",
+            "the pistol round fired",
+            "tick 120",
+            "engine mended",
+            "tick 180",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "every zone mended",
+            "tick 420",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..VEHICLE_DAMAGE_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, VEHICLE_DAMAGE_PINS, "golden hash changed: {got:#?}");
+    let values: Vec<&str> = o.hashes[VEHICLE_DAMAGE_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let dead: i64 = values[0].parse().unwrap();
+    assert!(
+        dead.abs() < 100,
+        "a dead engine: {dead} thousandths of a metre"
+    );
+    let left: i64 = values[1].parse().unwrap();
+    assert!(left < -5, "a flat rear-left tyre pulls to the left: {left}");
+    let went: i64 = values[2].parse().unwrap();
+    assert!(went < -1000, "it drives once the engine is mended: {went}");
+    assert_eq!(values[3], "true", "{}", values[3]);
 }

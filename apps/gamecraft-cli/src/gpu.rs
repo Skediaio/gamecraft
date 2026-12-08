@@ -216,6 +216,19 @@ impl Pictures for GpuPictures {
                 })
                 .collect(),
         );
+        // ... and of the vehicles' ring mounts: where each ring and cradle stand.
+        gpu.renderer.set_mounts(
+            request
+                .mounts
+                .iter()
+                .map(|(id, mounts)| {
+                    (
+                        *id,
+                        mounts.iter().map(gamecraft_render::MountPose::of).collect(),
+                    )
+                })
+                .collect(),
+        );
         // The ruts the wheels of the run left in soft ground, as the layer stands at the
         // picture's tick.
         gpu.renderer

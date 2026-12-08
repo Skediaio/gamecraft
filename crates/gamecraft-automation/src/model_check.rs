@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 /// `wheels` and the seats' `id`s are read for a check; the rest are the component's own,
 /// `wheel_substeps` and `anti_roll` (vehicle dynamics step 1) among them. Every parameter of
 /// `vehicle.add` but its `entity` is among them, and a test keeps it so.
-const VEHICLE_FIELDS: [&str; 14] = [
+const VEHICLE_FIELDS: [&str; 15] = [
     "type",
     "wheels",
     "max_steer_deg",
@@ -37,6 +37,7 @@ const VEHICLE_FIELDS: [&str; 14] = [
     "anti_roll",
     "drivetrain",
     "brakes",
+    "zones",
 ];
 const SEAT_FIELDS: [&str; 6] = ["id", "role", "position", "exit", "yaw_deg", "camera"];
 
@@ -190,6 +191,16 @@ pub(crate) fn vehicle_shape(command: &str, p: &Fields) -> Result<Option<VehicleS
                 describe(given)
             ));
         }
+    }
+    // The hit zones (the design's *Vehicle damage*) are the component's own too: an array
+    // or null, not read here.
+    if let Some(given) = v.get("zones")
+        && !given.is_array()
+    {
+        return Err(format!(
+            "`vehicle.zones` must be an array of zones, got {}",
+            describe(given)
+        ));
     }
     let mut seats: Vec<String> = Vec::new();
     if let Some(list) = v.array("seats").map_err(mine)? {
@@ -513,6 +524,7 @@ impl Host {
             plays: Vec::new(),
             bodies: Vec::new(),
             wheels: Vec::new(),
+            mounts: Vec::new(),
             ruts: None,
             hands: Default::default(),
             lamps: Default::default(),
@@ -651,10 +663,20 @@ mod tests {
         }
         for good in [
             json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": {}, "brakes": {}}),
-            json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": null, "brakes": null}),
+            json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": null, "brakes": null,
+                "zones": [{"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]}}]}),
             json!({"wheels": [{"position": [0.8, 0, -1.3]}]}),
         ] {
             assert_eq!(check(&good).unwrap().map(|shape| shape.wheels), Some(1));
+        }
+        {
+            let vehicle =
+                json!({"wheels": [{"position": [0.8, 0, -1.3]}], "zones": {"name": "engine"}});
+            let refused = check(&vehicle).unwrap_err();
+            assert!(
+                refused.contains("`vehicle.zones` must be an array of zones"),
+                "{refused}"
+            );
         }
         for (block, given) in [("drivetrain", json!(300)), ("brakes", json!([1, 2]))] {
             let vehicle = json!({"wheels": [{"position": [0.8, 0, -1.3]}], block: given});

@@ -534,6 +534,10 @@ pub struct Game {
     sent: Option<(EntityId, InputRecord)>,
     /// The player sat in a driver's seat at the last look ([`Game::driving_sync`]).
     driving: bool,
+    /// The ring mount the player serves, if any: its vehicle and seat
+    /// (`docs/design/physics.md`, *A ring mount*), to bring the controls in step when it
+    /// starts to.
+    mounted: Option<(EntityId, usize)>,
     notices: Notices,
     /// Whether the notices were read at least once since the start.
     noticed: bool,
@@ -965,6 +969,7 @@ impl Game {
             paused: false,
             sent: None,
             driving: false,
+            mounted: None,
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
@@ -3130,9 +3135,13 @@ impl Game {
         let ([eye_pitch, eye_yaw], _) = self.eye_split();
         // The sight line of the simulation stands from the look by the kick and the sway.
         let [offset_pitch, offset_yaw] = offset_deg;
-        let (yaw, pitch) = (
-            self.controls.view_yaw_deg() + eye_yaw + offset_yaw,
-            self.controls.view_pitch_deg() + offset_pitch + eye_pitch,
+        // A gunner serving a ring mount rides the cradle (`docs/design/camera.md`, *A gunner's
+        // camera*): the view looks where the bore points, which follows the mouse at the
+        // mount's rates and stops at its limits.
+        let [yaw, pitch] = rig::looks_along(
+            self.mount_bore(),
+            [self.controls.view_yaw_deg(), self.controls.view_pitch_deg()],
+            [eye_yaw + offset_yaw, eye_pitch + offset_pitch],
         );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
         // follows the mouse within a tick.
@@ -3644,6 +3653,30 @@ impl Game {
         {
             self.controls.face(pose.yaw_deg);
         }
+        // Whether the player serves a ring mount, and the controls in step with it when it
+        // starts to (`docs/design/physics.md`, *A ring mount*): the mouse looks where the
+        // mount's bore points at that moment, so the ring does not slew to wherever the view
+        // looked before. While it serves it, the view rides the cradle (`Game::rig_for`).
+        let mounted = self.player().and_then(|id| self.serves(id));
+        if mounted != self.mounted {
+            self.mounted = mounted;
+            if let Some([yaw_deg, pitch_deg]) = self.mount_bore() {
+                self.controls.face_towards(yaw_deg, pitch_deg);
+            }
+        }
+    }
+
+    /// The ring mount the character `id` serves: its vehicle and the place of its seat.
+    fn serves(&self, id: EntityId) -> Option<(EntityId, usize)> {
+        let at = self.session().live()?.mount_at(id)?;
+        Some((at.vehicle, at.seat))
+    }
+
+    /// Where the bore of the mount the player serves points, in the world: its yaw and pitch,
+    /// degrees. `None` on foot or in a seat without a mount.
+    fn mount_bore(&self) -> Option<[f64; 2]> {
+        let aim = self.session().live()?.mount_aim_of(self.player()?)?;
+        Some([aim.yaw_deg, aim.pitch_deg])
     }
 
     /// Whether `id` sits in a driver's seat of the running world.

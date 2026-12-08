@@ -202,6 +202,39 @@ fn session_with_vehicle(playing: bool) -> Session {
     s
 }
 
+/// The command whose example needs a vehicle with hit zones: `vehicle.repair` mends them.
+const NEEDS_ZONES: &str = "vehicle.repair";
+
+fn session_with_zones(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.set_component(gamecraft_world::Component::Body(
+        gamecraft_world::Body::default(),
+    ));
+    let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..gamecraft_world::Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = gamecraft_world::Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.zones = vec![gamecraft_world::VehicleZone::boxed(
+        "engine",
+        [0.0, 0.5, -1.6],
+        [1.4, 0.8, 1.0],
+    )];
+    crate_.set_component(gamecraft_world::Component::Vehicle(vehicle));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a vehicle with seats and Scout beside it: `vehicle.enter`
 /// seats it, and `vehicle.exit` and `ai.drive` need it seated already.
 const NEEDS_SEATS: [&str; 3] = ["vehicle.enter", "vehicle.exit", "ai.drive"];
@@ -235,6 +268,7 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
         yaw_deg: 0.0,
         camera: None,
+        mount: None,
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
         gamecraft_world::Vehicle {
@@ -262,6 +296,41 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         )
         .unwrap();
     }
+    s
+}
+
+/// Commands whose example needs a vehicle with a ring mount and Scout serving it:
+/// `vehicle.aim` turns the mount of the seat the gunner sits in.
+const NEEDS_MOUNT: [&str; 1] = ["vehicle.aim"];
+
+/// The crate with seats, playing, given a third seat `gunner` with a ring mount through
+/// `vehicle.set` while it plays, and Scout in it: the ring over its roof, the muzzle a metre
+/// ahead of the trunnion, a launcher without spread.
+fn session_with_mount() -> Session {
+    let mut s = session_with_seats(true, false);
+    let seats = serde_json::json!([
+        {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5],
+         "exit": [-1.6, 1.0, -0.5]},
+        {"id": "passenger", "role": "passenger", "position": [0.4, 0.1, -0.5],
+         "exit": [1.6, 1.0, -0.5]},
+        {"id": "gunner", "role": "gunner", "position": [0.0, 0.6, 0.9], "exit": [1.6, 1.0, 0.9],
+         "mount": {
+             "ring": "ring", "cradle": "cradle",
+             "trunnion": [0.0, 1.1, 0.2], "muzzle": [0.0, 1.2, -0.8],
+             "launcher": {"muzzle_velocity_mps": 800, "ballistic_coefficient": 199.6,
+                          "dispersion_mrad": 0, "magazine": 100}
+         }}
+    ]);
+    s.run(
+        "vehicle.set",
+        &serde_json::json!({"entity": "Crate", "seats": seats}),
+    )
+    .unwrap();
+    s.run(
+        "vehicle.enter",
+        &serde_json::json!({"entity": "Scout", "vehicle": "Crate", "seat": "gunner"}),
+    )
+    .unwrap();
     s
 }
 
@@ -555,6 +624,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_team(scope == Scope::Play)
     } else if NEEDS_SEATS.contains(&name) {
         session_with_seats(scope == Scope::Play, name != "vehicle.enter")
+    } else if NEEDS_MOUNT.contains(&name) {
+        session_with_mount()
     } else if NEEDS_HANDS.contains(&name) {
         session_with_hands(name != "body.pick_up")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
@@ -563,6 +634,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_task(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_ZONES) {
+        session_with_zones(scope == Scope::Play)
     } else if name.starts_with(NEEDS_VEHICLE) {
         session_with_vehicle(scope == Scope::Play)
     } else if name.starts_with(NEEDS_DOOR) && name != "door.add" {

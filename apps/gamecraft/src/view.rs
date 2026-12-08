@@ -191,6 +191,30 @@ impl GameView {
                     })
                     .collect()
             }));
+        // What the simulation has of the vehicles' ring mounts: where each ring and cradle
+        // stand.
+        self.renderer
+            .set_mounts(game.session().live().map_or_else(Default::default, |sim| {
+                sim.vehicles()
+                    .filter_map(|id| sim.vehicle(id).ok())
+                    .map(|vehicle| {
+                        (
+                            vehicle.id,
+                            vehicle
+                                .mounts
+                                .iter()
+                                .flatten()
+                                .map(gamecraft_render::MountPose::of)
+                                .collect(),
+                        )
+                    })
+                    .filter(
+                        |(_, mounts): &(EntityId, Vec<gamecraft_render::MountPose>)| {
+                            !mounts.is_empty()
+                        },
+                    )
+                    .collect()
+            }));
         // Where the wheels of the run left ruts in soft ground, as the layer stands now.
         self.renderer
             .set_ruts(game.session().live().map(|sim| (sim.ruts(), sim.tick())));

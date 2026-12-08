@@ -233,6 +233,18 @@ built, saved and changed with commands like everything else.
   steers a seated driver's vehicle to a point by pure pursuit and `ai.inspect` shows the order
   (`arrived`, `distance_m`); `to` left out ends it (`design/physics.md`, *Seats*; `design/ai.md`,
   *Driving*).
+- **A ring mount** is data of a seat: `{id: "gunner", role: "gunner", position: [0.4, 0.1, 0.2],
+  exit: [1.6, 0, 0.2], mount: {ring: "ring", cradle: "cradle", trunnion: [0, 1.1, 0.2], muzzle:
+  [0, 1.2, -0.8], launcher: {muzzle_velocity_mps: 800, ballistic_coefficient: 200, magazine:
+  100}, traverse: [-120, 120]}}` (the nodes of the vehicle's model that turn, and where the
+  cradle's axis and the muzzle are, in the entity's own frame). The gunner seated there aims it
+  with its look: `sim.input {entity: "Scout", yaw_deg: 90, pitch_deg: 0, fire: true}` turns ring
+  and cradle towards it at their rates (30 and 20 degrees a second), within the sector and the
+  cradle's limits, and fires from the muzzle; or `vehicle.aim {vehicle: "Car", at: [40, 1, -60]}`
+  gives the look (a point or an entity, or `yaw_deg` with `pitch_deg`), refused with the nearest
+  reachable one outside the limits. `query.aim {from: "Scout", to: ...}` solves from the muzzle
+  with the vehicle's velocity added, and `vehicle.inspect` shows each seat's `mount`
+  (`bearing_deg`, `elevation_deg`, its magazine) (`design/physics.md`, *A ring mount*).
 - **A door** is a `door` component on an entity whose solid box `shape` is the panel:
   `door.add {entity: "Door", open_s: 0.6, key: "Brass key"}` (the entity's pose is the closed
   pose; the key is an item). Closed, it blocks walking, sight and shots as its box does; open,

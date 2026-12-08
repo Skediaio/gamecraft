@@ -8,6 +8,49 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: A ring mount is data of a seat, the gunner's look turns it at its rates, an agent aims it with `vehicle.aim`, and its round carries the vehicle's velocity
+
+Vehicle sprint B (`design/physics.md`, *A ring mount*; `design/camera.md`, *A gunner's
+  camera*): `mount` on a seat of the `vehicle` component, the ring and the cradle turned by the
+gunner's look, `vehicle.aim`, `query.aim` for the mount, the round from the cradle's muzzle, the
+nodes drawn where the simulation has them and the gunner's camera on the cradle. Decisions:
+
+- **The mount is data of the seat, not of the vehicle.** One seat serves one mount; a vehicle
+  with several seats has several mounts, each with its own limits and launcher, and a seat
+  without one is as before. Chosen over a list on the vehicle that seats would name by index:
+  no second reference to keep stable (rule 7), and the fault of a mount is named where it
+  stands, `vehicle.seats[i].mount.<field>`.
+- **The gunner's look is the target, the mount moves towards it.** `sim.input`'s `yaw_deg` and
+  `pitch_deg` are the look in the world, as for a character on foot; each tick the ring and the
+  cradle step towards it at their rates and stop at their limits, and the gunner's body turns
+  with the ring. The sight lags the mouse, as a ring turned by hand does, and the same input
+  serves a player and a script (rule 5). Chosen over a bearing an input would give directly:
+  a player has a mouse, not a bearing, and an agent has `vehicle.aim`.
+- **`vehicle.aim` is a play command that sets the gunner's input**, after checking the look
+  against the limits; it is refused with the nearest reachable look in the vehicle's own frame,
+  and changes nothing. It is recorded in the journal, so a replay turns the mount again.
+- **A sector is `[from, to]`** in the vehicle's own frame, `to` above `from`, at most a turn
+  wide; the rest need not be inside it, and a mount whose sector does not hold its rest swings
+  to the end nearest its rest when its gunner first sits. The ring always takes the shortest
+  way to its target, as `wrap_deg_signed` says.
+- **The round is a normal projectile with the vehicle's velocity added** (`Shot.inherit`): the
+  ballistics, the hits, the events and the sounds are the ones built; `query.aim` solves with
+  `solve_moving` from the mount's muzzle. Nothing is inherited: bit for bit the shot of before.
+- **The cradle takes the kick.** A mount's aim is never kicked and nothing sways; a mount's
+  `launcher` has no `recoil`, `parts`, `ejects` or `drops` read for it, and **no impulse reaches
+  the vehicle's body**: a ring mount light enough to turn by hand does not move a vehicle of
+  tonnes, and an impulse would put the vehicle's hash in the hands of its gunner's rate of fire.
+  Open: a heavy mount's recoil as a force on the body, when a game asks for it.
+- **Hashed only once a gunner has sat**, under `HASH_MARK_MOUNTS`: every pinned hash stayed;
+  `ring-mount` is the wasmcheck oracle, with a hit on a character 100 m ahead.
+- **The gunner's camera rides the cradle** in the window: the view looks where the bore points,
+  so the player feels the lag and the limits; the controls face the bore when the player first
+  sits, so the ring does not slew. Nothing of the camera is simulation state.
+- **Drawn through the wheels' machinery**: the `ring` and `cradle` nodes are parts of the
+  model, turned about the trunnion by the same orientation the simulation gives the bore, so
+  the muzzle the picture draws is the muzzle the round leaves. A vehicle without a model draws
+  no mount (open: a placeholder ring and barrel for a mount on a shape).
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 ### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields
@@ -7161,6 +7204,17 @@ gear or out. The force model's 10 kN is left as it is for the worlds that have i
 they keep their hash; a pack moves its cars to the block (*The drivetrain is two blocks*,
 below).
 
+### Vehicle damage: fire, spall, overpressure, a zone's partial damage (open since 2026-12-08)
+
+A vehicle takes hits by zone since 2026-12-08 (`design/physics.md`, *Vehicle damage*): a
+round goes through what its card lets at its speed, a flat tyre pulls, a dead engine coasts, a
+tank leaks, and `vehicle.repair` mends. **Proposed, for the developer:** a tank at no health
+burns as an event a pack decides on (a trigger has `vehicle_disabled` today); nothing behind the
+armour (spall, overpressure) and no shaped charge; a zone's health is one number, so an engine
+does not lose torque gradually and a tyre does not leak slowly; a round's turn in armour is a
+seeded cone, not a function of the obliquity; a vehicle without a dynamic body (a prop) keeps a
+chassis that stops rounds. Each is a rule of its own when a pack needs it.
+
 ### Physics: own or an existing library (blocks M4)
 
 Writing rigid-body physics is a large work of its own; a pure-Rust library with a deterministic
@@ -8212,3 +8266,45 @@ engine the reaction (`held.rs`), in `gamecraft-world` the rule (`held_rule.rs`) 
   pushes the other along the wall (avoidance, not new); and one that avoidance pushed into
   the wall beside an opening is held by that wall, not by the character in the opening (the
   second hold of the Courier playthrough).
+
+### 2026-12-08: A vehicle takes hits by zone, the zones are data of its component, and a round goes through what its card lets at its speed
+
+Vehicle sprint C (`design/physics.md`, *Vehicle damage*; `design/ballistics.md`, *As built: a
+round's penetration card*). In `gamecraft-world` the zones and the card, in `gamecraft-sim`
+the meeting and the rule (`vehicle_damage.rs`, `penetrate.rs`, `physics.rs`), in the engine the
+`zones` parameter, `vehicle.repair` and what the state shows.
+
+- **The zones are data of the `vehicle` component**: each wheel's tyre, a box in the entity's
+  own frame, or a named node of the entity's model (the box the host measured around it, as a
+  launcher's loose parts are measured), with a `part` (engine, fuel, crew, or a pack's own),
+  armour in millimetres RHA, per face where a pack says so, health, a tank's litres and leak.
+  Chosen over deriving the zones from the model's `*_collider` nodes alone: a component that
+  is data works for a vehicle drawn from primitives, diffs and merges as text, and a round
+  needs no model to be loaded; the node is one of the three shapes, so a pack that follows the
+  convention writes `node` and gets the measured box. A vehicle with zones is no wall to a
+  round: its chassis is left out of what the round meets and it meets the zones, nearest face
+  first; where there is none the round passes.
+- **The card is millimetres at one speed, and the law is the square of the speed**
+  (`penetration_mm x (speed / penetration_ref_mps)^2`). Chosen over de Marre's law (1886,
+  exponent 1.43 on the speed) and over an energy ratio with a material's resistance: a card
+  with one reference speed is what a round's data gives for free, and the square is the
+  energy rule a material's layer follows in this design. Along the path the armour is
+  `thickness / cos(angle)`; below the zone's `ricochet_deg` (20) between path and surface the
+  round bounces as off a material.
+- **A solid zone ends the round and takes all it had going in; the cabin is hollow** and the
+  round goes on with the share the armour left, turned by a seeded cone, into the seated
+  characters; the way out of a hollow zone is no meeting (a round that went through the cabin's
+  wall was first met by the same wall again until it stopped: fixed 2026-12-08, with the test).
+  Chosen over one number of damage per zone type: `energy x damage_per_joule` is what a body
+  takes, so a pack tunes a vehicle with the healths it gives its zones.
+- **What is hurt is runtime state** (`Physics.damage`, kept by the entity's vehicle, outliving a
+  body made again while the zones are the same) and is written into the state hash **only while
+  anything is hurt**, so every world without a hurt vehicle keeps its hash, and the document
+  never holds a wound. A flat tyre stands at 0.75 of its radius with 0.6 of its grip and a drag
+  of 0.06 of its load; an engine at no health or an empty tank gives no torque; a tank leaks
+  its rate.
+- **`vehicle.repair {entity, zone?}` is a play command**, journaled as a hand's command is and
+  allowed in a trigger's `do` (not recorded there, as no trigger command is): a game master
+  mends from a rule of the world on `vehicle_disabled`.
+- **Open, on purpose** (*Vehicle damage*: fire, spall, overpressure, partial damage, the
+  obliquity, a prop's chassis): each waits for a pack that needs it.

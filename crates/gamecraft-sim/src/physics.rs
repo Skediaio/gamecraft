@@ -111,6 +111,10 @@ use std::sync::Arc;
 
 use crate::drivetrain::DrivetrainTick;
 use crate::ruts::Ruts;
+use crate::vehicle_damage::{
+    FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, VehicleDamage, ZoneCard, ZoneHealth,
+    ZoneRead,
+};
 use crate::vehicle_dynamics::{
     Chassis, ContactPlane, Dynamics, Landing, ModelError, SoftStand, TyreAsk, VehicleModel,
     VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
@@ -990,6 +994,9 @@ pub struct VehicleSpec {
     /// `brake_force_n` is not read. `None`: the brake is `brake_force_n`, a force split
     /// evenly over the wheels, as before.
     pub brakes: Option<gamecraft_world::Brakes>,
+    /// Its hit zones, in the order the document lists them ([`crate::vehicle_damage`]): what
+    /// each is for and its health whole. Empty: the vehicle is a wall to a round, as before.
+    pub zones: Vec<ZoneCard>,
 }
 
 /// The drivetrain as the simulation hands it over ([`VehicleSpec::drivetrain`]).
@@ -1291,6 +1298,10 @@ pub struct VehicleState {
     /// Its drivetrain, when the component has a `drivetrain` block: the engine, the clutch
     /// and the gear as the last step left them.
     pub drivetrain: Option<DrivetrainStateRead>,
+    /// The ring mounts of its seats ([`crate::mounts`] docs), by the seat's index: the state
+    /// of each seat that has one, `None` for each seat without one. Filled by
+    /// [`crate::Sim::vehicle`].
+    pub mounts: Vec<Option<crate::MountState>>,
 }
 
 /// A vehicle of the physics world: the wheel model over the entity's body, with what it
@@ -1526,6 +1537,47 @@ fn resist(
     let force = rolling_resistance * mass * GRAVITY_MPS2;
     let impulse = (force * dt).min(mass * along.abs());
     body.apply_impulse(forward * (-impulse * along.signum()), false);
+}
+
+/// What the flat tyres drag a vehicle back with ([`crate::vehicle_damage`]): each wheel
+/// whose zone is disabled and that is on the ground holds its share
+/// ([`FLAT_DRAG_SHARE`]) of its load against the way the body moves, as one impulse at the
+/// wheel's mount (so a wheel on one side turns the vehicle to its side), all together never
+/// more than what stops the body in this step: a body at rest is not pushed backwards.
+fn drag_flats(body: &mut RigidBody, vehicle: &Vehicle, flats: &[bool], dt: f64) {
+    let mass = body.mass();
+    let velocity = body.linvel();
+    let along = Vector::new(velocity.x, 0.0, velocity.z);
+    let speed = squared(along).sqrt();
+    if !(mass.is_finite() && mass > 0.0 && speed.is_finite() && speed > 0.0) {
+        return;
+    }
+    let asked: Vec<(usize, f64)> = vehicle
+        .ticks
+        .iter()
+        .enumerate()
+        .filter(|(index, wheel)| {
+            wheel.contact && flats.get(*index) == Some(&true) && wheel.normal_force_n.is_finite()
+        })
+        .filter_map(|(index, wheel)| {
+            let force = FLAT_DRAG_SHARE * wheel.normal_force_n;
+            (force > 0.0).then_some((index, force))
+        })
+        .collect();
+    let whole: f64 = asked.iter().map(|(_, force)| force).sum();
+    if !(whole.is_finite() && whole > 0.0 && dt.is_finite() && dt > 0.0) {
+        return;
+    }
+    let impulse = (whole * dt).min(mass * speed);
+    let share = impulse / (whole * dt);
+    for (index, force) in asked {
+        let Some(frame) = vehicle.frames.get(index) else {
+            continue;
+        };
+        let at = frame.mount;
+        let held = force * dt * share;
+        body.apply_impulse_at_point(along * (-held / speed), vector(at), false);
+    }
 }
 
 /// The compaction of the ruts ([`crate::vehicle_dynamics::compaction_n`]) as one impulse at
@@ -1900,6 +1952,11 @@ pub struct Physics {
     /// change and will be made again: it waits for the vehicle made on the new body, when
     /// that has as many wheels ([`Physics::sync_vehicle`]).
     parked: BTreeMap<EntityId, (Dynamics, Vec<f64>)>,
+    /// What the vehicles with hit zones keep from tick to tick, by entity
+    /// ([`crate::vehicle_damage`]): each zone's health and each tank's litres. It belongs to
+    /// the entity's vehicle, not to its body: it outlives a body made again and goes when the
+    /// component does.
+    damage: BTreeMap<EntityId, VehicleDamage>,
     /// The vehicles that stood on all their wheels before this tick's step and were still
     /// when it ended: where each body was, to be put back exactly by the wheel step of the
     /// tick ([`REST_SPEED_MPS`]).
@@ -2016,6 +2073,7 @@ impl Clone for Physics {
             anchor: self.anchor,
             vehicles: self.vehicles.clone(),
             parked: self.parked.clone(),
+            damage: self.damage.clone(),
             held: Vec::new(),
             dynamic: self.dynamic,
             work: self.work,
@@ -2044,6 +2102,7 @@ impl Physics {
             anchor: None,
             vehicles: BTreeMap::new(),
             parked: BTreeMap::new(),
+            damage: BTreeMap::new(),
             held: Vec::new(),
             dynamic: 0,
             work: Work::ZERO,
@@ -2935,6 +2994,29 @@ impl Physics {
             {
                 body.wake_up(true);
             }
+            // What hurt zones do ([`crate::vehicle_damage`]): the tanks that leak lose their
+            // litres over the tick, an engine at no health or an empty one gives no torque,
+            // and a wheel at no health is flat. Nothing of it where the vehicle has no zones.
+            let (runs, flats) = {
+                let Some(vehicle) = self.vehicles.get(&id) else {
+                    continue;
+                };
+                let count = vehicle.spec.wheels.len();
+                match self.damage.get_mut(&id) {
+                    Some(damage) if !vehicle.spec.zones.is_empty() => {
+                        damage.step(&vehicle.spec.zones, dt);
+                        let flats: Vec<bool> = (0..count)
+                            .map(|wheel| damage.flat(&vehicle.spec.zones, wheel))
+                            .collect();
+                        (damage.engine_runs(&vehicle.spec.zones), flats)
+                    }
+                    _ => (true, Vec::new()),
+                }
+            };
+            let asked_of = VehicleInput {
+                throttle: if runs { input.throttle } else { 0.0 },
+                ..input
+            };
             // The casts meet everything but the chassis itself: a cast that starts on its
             // own collider must not find it.
             let filter = QueryFilter::default().exclude_rigid_body(chassis);
@@ -2949,7 +3031,17 @@ impl Physics {
                 let Some(vehicle) = self.vehicles.get_mut(&id) else {
                     continue;
                 };
-                vehicle.feed(&input);
+                vehicle.feed(&asked_of);
+                // A flat tyre stands lower: at the share of its radius the rule gives.
+                for (index, wheel) in vehicle.model.wheels.iter_mut().enumerate() {
+                    if let Some(spec) = vehicle.spec.wheels.get(index) {
+                        wheel.radius_m = if flats.get(index) == Some(&true) {
+                            spec.radius * FLAT_RADIUS_SHARE
+                        } else {
+                            spec.radius
+                        };
+                    }
+                }
                 cast_wheels(
                     vehicle,
                     &stood,
@@ -3030,6 +3122,10 @@ impl Physics {
             {
                 asked.on = *on;
                 asked.grip_friction = surface.as_ref().map_or(1.0, |(_, under)| under.friction);
+                // A flat tyre keeps the smaller share of what the surface leaves it.
+                if flats.get(i) == Some(&true) {
+                    asked.grip_friction *= FLAT_GRIP_SHARE;
+                }
                 asked.soft = *stand;
                 if let Some(read) = vehicle.surfaces.get_mut(i) {
                     *read = surface
@@ -3038,7 +3134,7 @@ impl Physics {
                 }
             }
             let drive = crate::drivetrain::Drive {
-                throttle: input.throttle,
+                throttle: asked_of.throttle,
                 clutch: input.clutch,
                 gear_up: input.gear_up,
                 gear_down: input.gear_down,
@@ -3119,6 +3215,7 @@ impl Physics {
                     .filter(|moved: &Vector| moved.is_finite())
                     .unwrap_or(Vector::ZERO);
                 resist(body, &vehicle.spec, rolling, on_ground, moved, dt);
+                drag_flats(body, vehicle, &flats, dt);
                 compact(body, &stands, &mut tick, dt);
                 if on_ground {
                     body.wake_up(true);
@@ -4253,6 +4350,17 @@ impl Physics {
             .check(mass, gravity_xyz, dt)
             .map_err(|e| model_refused(id, e))?;
         let count = spec.wheels.len();
+        // What the zones keep: as it was while the zones are the same, whole otherwise, and
+        // nothing while the vehicle has no zones.
+        if spec.zones.is_empty() {
+            self.damage.remove(&id);
+        } else if self
+            .damage
+            .get(&id)
+            .is_none_or(|damage| !damage.fits(&spec.zones))
+        {
+            self.damage.insert(id, VehicleDamage::of(&spec.zones));
+        }
         // What the wheels keep: their state, when the vehicle is made again on its body with
         // as many wheels as before.
         let as_many = |state: &Dynamics| state.wheels.len() == model.wheels.len();
@@ -4330,6 +4438,7 @@ impl Physics {
         // What the wheels still hold on the body goes with it, and what waited for a vehicle
         // to come is not waited for any more.
         self.parked.remove(&id);
+        self.damage.remove(&id);
         match self.vehicles.remove(&id) {
             Some(vehicle) => {
                 if let Some(body) = self.world.bodies.get_mut(vehicle.chassis) {
@@ -4351,6 +4460,84 @@ impl Physics {
     /// The entities with a vehicle in the world, in id order.
     pub fn vehicle_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.vehicles.keys().copied()
+    }
+
+    /// The vehicles with hit zones, in id order ([`crate::vehicle_damage`]).
+    pub fn zoned(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.vehicles
+            .iter()
+            .filter(|(_, vehicle)| !vehicle.spec.zones.is_empty())
+            .map(|(id, _)| *id)
+    }
+
+    /// The hit zones of the vehicle `id` as they are: each zone's health and each tank's
+    /// litres ([`ZoneRead`]); `None` where the physics holds no vehicle with zones for it.
+    pub fn vehicle_zones(&self, id: EntityId) -> Option<Vec<ZoneRead>> {
+        let vehicle = self.vehicles.get(&id)?;
+        let damage = self.damage.get(&id)?;
+        Some(damage.read(&vehicle.spec.zones))
+    }
+
+    /// Whether the engine of the vehicle `id` gives torque: `None` where the physics holds no
+    /// vehicle with zones for it (then nothing stops it).
+    pub fn engine_runs(&self, id: EntityId) -> Option<bool> {
+        let vehicle = self.vehicles.get(&id)?;
+        let damage = self.damage.get(&id)?;
+        Some(damage.engine_runs(&vehicle.spec.zones))
+    }
+
+    /// The names of the zones of the vehicle `id`.
+    pub(crate) fn zone_names(&self, id: EntityId) -> Vec<&str> {
+        self.vehicles
+            .get(&id)
+            .map(|vehicle| {
+                vehicle
+                    .spec
+                    .zones
+                    .iter()
+                    .map(|card| card.name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Mends the zones of the vehicle `id` ([`VehicleDamage::repair`]): the zone at `zone` of
+    /// its list, or every zone; the names of the ones it mended.
+    /// [`SimError::NoVehicle`] where the physics holds no vehicle with zones for it.
+    pub fn repair_vehicle(
+        &mut self,
+        id: EntityId,
+        zone: Option<usize>,
+    ) -> Result<Vec<String>, SimError> {
+        let vehicle = self
+            .vehicles
+            .get(&id)
+            .filter(|vehicle| !vehicle.spec.zones.is_empty());
+        let damage = self.damage.get_mut(&id);
+        let (Some(vehicle), Some(damage)) = (vehicle, damage) else {
+            return Err(SimError::NoVehicle(id));
+        };
+        if zone.is_some_and(|zone| zone >= vehicle.spec.zones.len()) {
+            return Err(SimError::NoVehicle(id));
+        }
+        Ok(damage
+            .repair(&vehicle.spec.zones, zone)
+            .into_iter()
+            .filter_map(|index| vehicle.spec.zones.get(index).map(|card| card.name.clone()))
+            .collect())
+    }
+
+    /// The vehicles whose zones are hurt or whose tanks are not full, in id order, with what
+    /// they keep: what the state's hash writes ([`VehicleDamage::write`]).
+    pub fn damaged(&self) -> impl Iterator<Item = (EntityId, &VehicleDamage, &[ZoneCard])> {
+        self.damage.iter().filter_map(|(id, damage)| {
+            let vehicle = self.vehicles.get(id)?;
+            (!damage.is_whole(&vehicle.spec.zones)).then_some((
+                *id,
+                damage,
+                vehicle.spec.zones.as_slice(),
+            ))
+        })
     }
 
     /// Whether the world holds a vehicle: something the step drives.
@@ -4499,6 +4686,7 @@ impl Physics {
             problem: vehicle.problem.clone(),
             wheels,
             drivetrain,
+            mounts: Vec::new(),
         };
         let finite = state.speed_mps.is_finite()
             && state.yaw_rate_dps.is_finite()
@@ -5710,6 +5898,12 @@ fn dynamic_body(pose: Pose, velocity: Velocity) -> RigidBody {
         .build();
     body.set_rotation(rotation(pose.rotation), false);
     body
+}
+
+impl ZoneHealth for Physics {
+    fn hurt_zone(&mut self, vehicle: EntityId, zone: usize, damage: f64) -> Option<(f64, f64)> {
+        self.damage.get_mut(&vehicle)?.hurt(zone, damage)
+    }
 }
 
 #[cfg(test)]

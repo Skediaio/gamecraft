@@ -387,17 +387,24 @@ fn a_mount_drawn_as_far_as_its_root_is_merged_into_the_far_level_with_it() {
     );
 }
 
-/// What the far view says of a world's merged meshes: the triangles of its far levels, how
-/// many plants they hold and the triangles of those.
-fn far_level(r: &mut WorldRenderer, w: &World) -> (u64, usize, u64) {
+/// What the view from `from_m` says of a world's merged meshes: the triangles of its far
+/// levels, how many plants they hold and the triangles of those.
+fn far_level(r: &mut WorldRenderer, w: &World, from_m: f64) -> (u64, usize, u64) {
     assert_eq!(r.sync(w, None), Vec::<String>::new());
-    let p = picture(r, looking_from(FAR_M), (320, 240));
+    let p = picture(r, looking_from(from_m), (320, 240));
     (
         p.stats.hlod.triangles,
         p.stats.hlod.plants,
         p.stats.hlod.plant_triangles,
     )
 }
+
+/// How far away the view of the cell with the oak is. A cell takes over by its nearest point
+/// to the eye, and through the 5 degree lens every distance reads 13 times shorter: from
+/// `FAR_M` the rigs' cell is 302 m away, 2 m past the 300 it takes over at, and the oak's
+/// crown, 60 m towards the eye, takes that from it. From here the cell is 444 m away, however
+/// far its merged mesh reaches.
+const WITH_OAK_M: f64 = 6000.0;
 
 /// A plant in the rigs' cell, beside them: the merged mesh of the far level holds the plant's
 /// farthest level and the mounts together, the plants since 2026-12-07 (`hlod_plants.rs`),
@@ -449,6 +456,7 @@ fn a_plant_and_the_mounts_of_one_cell_are_both_in_its_far_level() {
     let (mounted, plants, plant_triangles) = far_level(
         &mut r,
         &with_a_plant(Some(DrawDistance::Root), Some(DrawDistance::Root)),
+        WITH_OAK_M,
     );
     assert_eq!(plants, 1, "the oak is in the far level");
     assert!(plant_triangles > 0, "{plant_triangles}");
@@ -459,7 +467,7 @@ fn a_plant_and_the_mounts_of_one_cell_are_both_in_its_far_level() {
     );
     // The caps off: the rigs and the oak. The oak's triangles are what they were: the mounts
     // changed nothing of the plants.
-    let (bare, plants, oak_again) = far_level(&mut r, &with_a_plant(None, None));
+    let (bare, plants, oak_again) = far_level(&mut r, &with_a_plant(None, None), WITH_OAK_M);
     assert_eq!((plants, oak_again), (1, plant_triangles));
     assert_eq!(bare, mounted - 2 * CAP_TRIANGLES[1], "only the caps left");
 }
