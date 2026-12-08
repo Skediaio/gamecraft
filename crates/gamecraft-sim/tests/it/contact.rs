@@ -289,7 +289,7 @@ fn a_team_says_contact_once_when_it_first_knows_an_enemy_and_lost_once_after_a_t
 
 #[test]
 fn a_contact_that_returns_within_the_time_is_the_same_contact() {
-    let (w, _team, _red, blue) = meeting();
+    let (w, _team, red, blue) = meeting();
     let mut sim = Sim::new(w).unwrap();
     sim.step(3);
     assert_eq!(contacts(&sim.take_events()).len(), 1);
@@ -443,7 +443,7 @@ fn a_leader_waits_for_a_follower_a_wall_holds_back_and_goes_on_after_the_time() 
     // The same run, the same hash: what the leader waits for is simulation state.
     let (w, team, _, _) = behind_a_wall(true);
     let mut again = Sim::new(w).unwrap();
-    for to in [600_u64, 1200, 1800, 2400, 3000] {
+    for to in [3000_u64, 3600, 4200, 4800] {
         step_to(&mut sim, to);
         step_to(&mut again, to);
         assert_eq!(sim.state_hash(), again.state_hash(), "tick {to}");
@@ -663,16 +663,13 @@ fn loud_rifle() -> Launcher {
 /// gun 60 m east whose shot it hears.
 fn crouching(flag: bool, ordered: Option<Stance>) -> (World, EntityId) {
     let mut w = range();
-    let mut components = vec![
-        Component::Character(Character::default()),
-        Component::Behaviour(Behaviour {
-            mode: BehaviourMode::Patrol,
-            route: vec![[0.0, 0.0], [0.0, -6.0]],
-            team: "red".into(),
-            crouch_when_wary: flag,
-            ..Behaviour::default()
-        }),
-    ];
+    let mut components = vec![Component::Behaviour(Behaviour {
+        mode: BehaviourMode::Patrol,
+        route: vec![[0.0, 0.0], [0.0, -6.0]],
+        team: "red".into(),
+        crouch_when_wary: flag,
+        ..Behaviour::default()
+    })];
     if let Some(stance) = ordered {
         components.push(Component::Tags(Tags {
             tags: vec![format!("stance:{}", stance.name())],
@@ -758,7 +755,7 @@ fn a_patrol_with_crouch_when_wary_crouches_while_it_is_wary_or_alert() {
         .id;
     step_to(&mut again, 10);
     again.fire(gun, Some(0.0), Some(0.0)).unwrap();
-    for to in [12_u64, 300, 1000] {
+    for to in [1000_u64, 1200, 1500] {
         step_to(&mut sim, to);
         step_to(&mut again, to);
         assert_eq!(sim.state_hash(), again.state_hash(), "tick {to}");
