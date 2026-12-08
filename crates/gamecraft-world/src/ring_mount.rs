@@ -109,7 +109,8 @@ impl RingMount {
             self.muzzle[1] - ty,
             self.muzzle[2] - tz,
         ];
-        Self::orientation(bearing_deg, elevation_deg).turn([tx + dx, ty + dy, tz + dz])
+        let [x, y, z] = Self::orientation(bearing_deg, elevation_deg).turn([dx, dy, dz]);
+        [tx + x, ty + y, tz + z]
     }
 
     /// The bearing (degrees, -180 to 180) and the elevation (degrees, -90 to 90) whose bore
@@ -437,20 +438,21 @@ mod tests {
     fn the_muzzle_turns_with_the_cradle_and_the_ring_about_the_trunnion() {
         let m = mount();
         assert_eq!(m.muzzle_at(0.0, 0.0), [0.0, 2.2, -1.0]);
-        // Raised: the muzzle comes up and in towards the trunnion (1.2 m ahead, 0.1 above).
+        // Raised: the muzzle comes up over the trunnion (the metre it was ahead becomes a
+        // metre up, and the 0.1 it was over the axis comes back).
         let up = m.muzzle_at(0.0, 90.0);
         assert!(
-            (up[0] - 0.0).abs() < 1e-9 && (up[1] - 3.3).abs() < 1e-9,
+            up[0].abs() < 1e-9 && (up[1] - 3.3).abs() < 1e-9 && (up[2] - 0.3).abs() < 1e-9,
             "{up:?}"
         );
-        assert!((up[2] - 0.2).abs() < 1e-9, "{up:?}");
         // Turned to the left: the muzzle swings round the ring's axis through the trunnion.
         let left = m.muzzle_at(90.0, 0.0);
         assert!(
-            (left[0] - 1.2).abs() < 1e-9 && (left[1] - 2.2).abs() < 1e-9,
+            (left[0] + 1.2).abs() < 1e-9
+                && (left[1] - 2.2).abs() < 1e-9
+                && (left[2] - 0.2).abs() < 1e-9,
             "{left:?}"
         );
-        assert!((left[2] - 0.2).abs() < 1e-9, "{left:?}");
         assert_eq!(m.bore_at(0.0, 0.0), [0.0, 0.0, -1.0]);
         let bore = m.bore_at(90.0, 0.0);
         assert!(
@@ -487,7 +489,8 @@ mod tests {
         assert_eq!(m.may_aim_at(10.0, 0.0), (false, true));
         assert_eq!(m.may_aim_at(180.0, 70.0), (true, false));
         assert_eq!(m.nearest_bearing_end(10.0), 100.0);
-        assert_eq!(m.nearest_bearing_end(-170.0), 260.0);
+        assert_eq!(m.nearest_bearing_end(-60.0), 260.0);
+        assert_eq!(m.nearest_bearing_end(170.0), 100.0, "inside: the start");
     }
 
     #[test]
@@ -520,8 +523,8 @@ mod tests {
         assert_eq!(m.step_bearing(10.0, 170.0, 500.0), 80.0, "it arrives there");
         assert_eq!(
             m.step_bearing(-60.0, 170.0, 5.0),
-            275.0,
-            "towards the end, 20 off"
+            -65.0,
+            "towards the end, 20 off: 300 towards 280"
         );
         m.traverse = Some([100.0, 260.0]);
         assert_eq!(
@@ -529,7 +532,9 @@ mod tests {
             0.5,
             "a tie goes to the start"
         );
-        assert_eq!(m.step_bearing(99.75, 180.0, 0.5), 100.25);
+        // Just outside the start: it reaches the sector this tick and goes on from there.
+        assert_eq!(m.step_bearing(99.75, 180.0, 0.5), 100.0, "into the sector");
+        assert_eq!(m.step_bearing(100.0, 180.0, 0.5), 100.5);
         assert_eq!(m.step_bearing(170.0, 170.0, 5.0), 170.0);
         // The cradle: within its limits, and never past them.
         assert_eq!(m.step_elevation(0.0, 70.0, 20.0 / 60.0), 20.0 / 60.0);
@@ -604,6 +609,10 @@ mod tests {
             let added = world.add_entity(crate::EntityDraft {
                 name: "Car".into(),
                 components: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]
+                    }))
+                    .unwrap(),
                     serde_json::from_value(serde_json::json!({"type": "body"})).unwrap(),
                     serde_json::from_value(serde_json::json!({
                         "type": "vehicle", "wheels": [{"position": [0.8, 0.0, -1.3]}],
