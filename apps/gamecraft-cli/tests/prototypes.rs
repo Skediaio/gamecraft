@@ -989,11 +989,11 @@ fn lamplighter_drift_is_lost_when_the_night_falls() {
 }
 
 /// The state hash after the Ridgeback Run playthrough (the course driven dry: eight gates, the
-/// jump, no penalty, the race won) and 95 s in all. A change means the simulation, the vehicle
+/// jump, no penalty, the race won) and 97 s in all. A change means the simulation, the vehicle
 /// model, the rules or the course of the example changed.
 const RIDGEBACK_WON_HASH: &str = "4fcd89f63040e207";
 /// After the playthrough in the rain (`wet` set, the rain at its fullest: 0.7 of the grip)
-/// and 115.5 s in all.
+/// and 117 s in all.
 const RIDGEBACK_WET_HASH: &str = "77ce42f0aef41993";
 /// After the script that starts the race and drives nothing, and 242 s in all: the clock
 /// ran out.
