@@ -19,12 +19,18 @@
 //!   `prone_db`. It starts where the character stands. A character in the air makes no step.
 //! - **An impact**: a projectile's `hit`. `impact_db` at 1 m, starting a centimetre off the
 //!   surface it struck, on the side it came from.
+//! - **A splash**: something met the surface of water, a round or a character that landed
+//!   ([`crate::EventKind::Splash`]). Its level at 1 m is by what went in and how fast
+//!   ([`splash_level_db`]): 75 dB for a round at 300 m/s, 95 dB for a landing at 5 m/s, 20 dB
+//!   more per tenfold speed, at most [`SPLASH_MAX_DB`]. It starts where it met the surface.
 //!
 //! A step names its **surface** ([`Sim::surface_under`]): the material of what is under the
-//!   foot, as a projectile's impact names the material of what it struck.
+//!   foot, as a projectile's impact names the material of what it struck and a splash the
+//!   material of the water area (`material` component).
 //!
 //! At most [`MAX_SOURCES_PER_TICK`] sounds start in one tick, in this order: the shots, the
-//!   impacts, the steps. Later ones are left out ([`crate::Sim::sounds_dropped`]).
+//!   impacts and the splashes of rounds, the steps, the splashes of landings. Later ones are
+//!   left out ([`crate::Sim::sounds_dropped`]).
 //!
 //! # Propagation
 //!
@@ -40,8 +46,9 @@
 //! distance. A character hears the sound when the level at its ear, where its posture puts
 //! its eye, is above `threshold_db`: a `heard` event with the kind and the level, and a
 //! behaviour that is not fighting searches towards it (a step of its own team it lets pass).
-//! The shooter never hears its own shot, nor its impact; nobody hears their own steps; a
-//! character that is down hears nothing.
+//! The shooter never hears its own shot, nor its impact, nor the splash of its round; nobody
+//! hears their own steps; a character that is down hears nothing. A splash of a landing is
+//! heard by the one who landed, like a sound a command started.
 //!
 //! Every number is `f64` with `+ - * /`, `sqrt` and `log10` through [`Portable`]: the same
 //! bits on every platform.
@@ -118,6 +125,25 @@ pub const FLYBY_DB: f64 = 100.0;
 /// How many decibels less a flyby is per tenfold miss distance: the noise of a round's way
 /// comes from the whole of its passing, and falls as a line of sources does (3 dB a doubling).
 pub const FLYBY_DB_PER_DECADE: f64 = 10.0;
+/// The level at 1 m of the splash of a round going [`SPLASH_ROUND_REF_MPS`], decibels: a
+/// stated figure for the first cut (`docs/design/sound.md`, *The splash*), as the crack's and
+/// the flyby's are, to be moved by measurements. Under a landing's: a round makes a small
+/// plop, however fast it goes.
+pub const SPLASH_ROUND_DB: f64 = 75.0;
+/// The speed of the reference round of a splash, metres a second.
+pub const SPLASH_ROUND_REF_MPS: f64 = 300.0;
+/// The level at 1 m of the splash of a body landing in water at [`SPLASH_LANDING_REF_MPS`]
+/// (a step off a ledge), decibels. A stated figure for the first cut, as the rest is.
+pub const SPLASH_LANDING_DB: f64 = 95.0;
+/// The speed of the reference landing, metres a second.
+pub const SPLASH_LANDING_REF_MPS: f64 = 5.0;
+/// How many decibels more a splash is per tenfold speed: it moves ten times the water in a
+/// tenth of the time. A round goes in at hundreds of metres a second, so its splash is 20 dB
+/// over its reference and still 20 dB under a walk off a ledge.
+pub const SPLASH_DB_PER_DECADE: f64 = 20.0;
+/// The loudest a splash is at 1 m, decibels: a landing faster than 89 m/s (a round than
+/// 53 km/s) is held there, where no ear tells one splash from a louder.
+pub const SPLASH_MAX_DB: f64 = 120.0;
 /// How far above a character's feet the probe for the surface under them starts, metres:
 /// inside its own capsule, which is not a surface.
 pub const SURFACE_PROBE_UP_M: f64 = 0.5;
@@ -147,6 +173,9 @@ pub enum SoundKind {
     Footstep,
     /// A projectile hit something.
     Impact,
+    /// Something met the surface of water: a round, or a character that landed in it
+    /// (`docs/design/water.md`).
+    Splash,
     /// The muzzle report of a shot as it reaches an ear: what a `heard` event of a shot in a
     /// world with settings names (what started it is a `shot`).
     Blast,
@@ -172,6 +201,7 @@ impl SoundKind {
             SoundKind::Shot => "shot",
             SoundKind::Footstep => "footstep",
             SoundKind::Impact => "impact",
+            SoundKind::Splash => "splash",
             SoundKind::Blast => "blast",
             SoundKind::Crack => "crack",
             SoundKind::Flyby => "flyby",
@@ -477,6 +507,24 @@ pub fn flyby_level_db(calibre_mm: f64, speed_mps: f64) -> f64 {
     round_way_level_db(FLYBY_DB, calibre_mm, speed_mps)
 }
 
+/// The level at 1 m of the splash of something that went into water at `speed_mps`: a
+/// landing's ([`SPLASH_LANDING_DB`] for [`SPLASH_LANDING_REF_MPS`]) or a round's
+/// ([`SPLASH_ROUND_DB`] for [`SPLASH_ROUND_REF_MPS`]), [`SPLASH_DB_PER_DECADE`] more per tenfold
+/// speed and at most [`SPLASH_MAX_DB`] (`docs/design/sound.md`, *The splash*). `None` for a
+/// speed that is not a finite number above 0: nothing went in, and nothing sounds.
+pub fn splash_level_db(landing: bool, speed_mps: f64) -> Option<f64> {
+    if !(speed_mps.is_finite() && speed_mps > 0.0) {
+        return None;
+    }
+    let (reference_db, reference_mps) = if landing {
+        (SPLASH_LANDING_DB, SPLASH_LANDING_REF_MPS)
+    } else {
+        (SPLASH_ROUND_DB, SPLASH_ROUND_REF_MPS)
+    };
+    let level = reference_db + SPLASH_DB_PER_DECADE * (speed_mps / reference_mps).plog10();
+    (level.is_finite() && level > 0.0).then_some(level.min(SPLASH_MAX_DB))
+}
+
 /// The level at 1 m from its path of the sound of the passing way of a round (a crack's shock
 /// wave, a flyby's hiss): `reference_db` for the reference round ([`CRACK_CALIBRE_MM`] at
 /// [`CRACK_MACH`]), [`CRACK_DB_PER_DECADE`] more for a round ten times as wide and 20 dB more
@@ -508,7 +556,8 @@ fn round_way_level_db(reference_db: f64, calibre_mm: f64, speed_mps: f64) -> f64
 pub struct SoundSource {
     /// What started it.
     pub kind: SoundKind,
-    /// The shooter, the character that stepped, the shooter of the projectile that hit.
+    /// The shooter, the character that stepped, the shooter of the projectile that hit, the
+    /// shooter of the round or the character that landed for a splash.
     pub source: EntityId,
     /// Where it started, world metres.
     pub point: [f64; 3],
@@ -518,22 +567,24 @@ pub struct SoundSource {
     /// the shot's for a shot.
     pub tick: u64,
     /// The tick whose end the sound starts at, which its arrival is counted from
-    /// ([`Arrival::travelling`]): `tick` for a shot, the tick before for a step or an impact
-    /// of a tick's events, as every sound of that tick starts with it.
+    /// ([`Arrival::travelling`]): `tick` for a shot, the tick before for a step, an impact or a
+    /// splash of a tick's events, as every sound of that tick starts with it.
     pub start_tick: u64,
     /// The last tick [`crate::Sim::audible`] keeps it in: it has reached every ear that could
     /// hear it, and a second passed ([`audible_until`]).
     pub until_tick: u64,
     /// The ammunition the shot named, while its launcher names any: a shot only.
     pub round: Option<String>,
-    /// The material of the surface under the foot, when it names one: a step only.
+    /// The material of the surface under the foot or of the water area a splash met, when it
+    /// names one: a step and a splash only.
     pub surface: Option<String>,
     /// The pack's sound event a command named for the sound (`Sim::emit_sound`), carried to
     /// its `heard` events for the window: a signal and its echoes only.
     pub event: Option<String>,
     /// Whether the entity the sound comes from hears it itself: so for a sound a command
-    /// started (a character that rings a bell hears it), never for a shot, a step or an
-    /// impact (the shooter and the stepper do not hear their own).
+    /// started (a character that rings a bell hears it) and for the splash of a landing (the
+    /// one who landed is in the water), never for a shot, a step, an impact or the splash of
+    /// a round (the shooter and the stepper do not hear their own).
     pub own_hears: bool,
 }
 
@@ -600,7 +651,8 @@ pub struct Audible {
     /// When it reaches the point ([`Arrival`]): the tick, and how many seconds into it.
     pub arrive_tick: u64,
     pub arrive_offset_s: f64,
-    /// The material of the surface under the foot, when it names one: a step only.
+    /// The material of the surface under the foot or of the water area a splash met, when it
+    /// names one: a step and a splash only.
     pub surface: Option<String>,
     /// The pack's sound event a command named for the sound, while it is a signal.
     pub event: Option<String>,
@@ -1561,10 +1613,43 @@ mod tests {
     }
 
     #[test]
+    fn a_splash_is_by_what_went_in_and_how_fast() {
+        use gamecraft_math::Portable;
+        // The references; 20 dB a tenfold; a landing of a body far over a round.
+        let near = |level: Option<f64>, wanted: f64| {
+            let level = level.unwrap_or_else(|| panic!("nothing sounds at {wanted} dB"));
+            assert!((level - wanted).abs() < 1e-9, "{level} against {wanted}");
+        };
+        near(splash_level_db(false, 300.0), 75.0);
+        near(splash_level_db(true, 5.0), 95.0);
+        near(splash_level_db(false, 3000.0), 95.0);
+        near(splash_level_db(false, 30.0), 55.0);
+        near(splash_level_db(true, 50.0), 115.0);
+        near(splash_level_db(true, 0.5), 75.0);
+        // The cap: a landing at 100 m/s would be 135 dB.
+        assert_eq!(splash_level_db(true, 500.0), Some(SPLASH_MAX_DB));
+        // A round of 922 m/s is the rule of the module docs, by the same sum.
+        let speed = 922.0;
+        let by_rule =
+            SPLASH_ROUND_DB + SPLASH_DB_PER_DECADE * (speed / SPLASH_ROUND_REF_MPS).plog10();
+        assert_eq!(splash_level_db(false, speed), Some(by_rule));
+        // Nothing went in: nothing sounds, whatever else the number is.
+        assert_eq!(splash_level_db(true, 0.0), None);
+        assert_eq!(splash_level_db(false, -1.0), None);
+        assert_eq!(splash_level_db(true, f64::NAN), None);
+        assert_eq!(splash_level_db(false, f64::INFINITY), None);
+    }
+
+    #[test]
     fn a_kind_and_a_band_have_their_names() {
         assert_eq!(SoundKind::Shot.name(), "shot");
         assert_eq!(SoundKind::Footstep.name(), "footstep");
         assert_eq!(SoundKind::Impact.name(), "impact");
+        assert_eq!(SoundKind::Splash.name(), "splash");
+        assert_eq!(
+            serde_json::to_string(&SoundKind::Splash).unwrap(),
+            "\"splash\""
+        );
         assert_eq!(SoundKind::Blast.name(), "blast");
         assert_eq!(SoundKind::Crack.name(), "crack");
         assert_eq!(

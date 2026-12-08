@@ -887,6 +887,41 @@ fn hurt_of(hits: &[EventKind], falls: &[EventKind]) -> Vec<EntityId> {
     })
 }
 
+/// The sound of a splash in `world`: a level by what went in and how fast
+/// ([`sound::splash_level_db`]: `landing` is a character that landed, else a round), starting
+/// where it met the surface, caused by the shooter or by the one who landed, and naming the
+/// material of the water area. A landing is heard by the one who landed; a round's splash is
+/// not heard by its shooter. `None` in a world without `sound` settings, or for a speed
+/// nothing went in at.
+fn splash_source(
+    world: &World,
+    who: EntityId,
+    target: EntityId,
+    point: [f64; 3],
+    speed_mps: f64,
+    landing: bool,
+    tick: u64,
+) -> Option<SoundSource> {
+    world.sound.as_ref()?;
+    Some(SoundSource {
+        kind: SoundKind::Splash,
+        source: who,
+        point,
+        level_db: sound::splash_level_db(landing, speed_mps)?,
+        tick,
+        // Heard with the tick's sounds, from the start of the tick.
+        start_tick: tick.saturating_sub(1),
+        until_tick: 0,
+        round: None,
+        surface: world
+            .entity(target)
+            .and_then(Entity::made_of)
+            .map(|made_of| made_of.material.clone()),
+        event: None,
+        own_hears: landing,
+    })
+}
+
 impl Default for Input {
     /// Standing still, facing north, standing tall at the top notch of the ladder (a derived
     /// default would ask for the lowest one).
@@ -3678,7 +3713,8 @@ impl Sim {
 
     /// Sounds left out since the start because more than
     /// [`sound::MAX_SOURCES_PER_TICK`] started in a tick (the shots first, then the
-    /// impacts, then the steps). 0 in a world without `sound` settings.
+    /// impacts and the splashes of rounds, then the steps, then the splashes of landings). 0
+    /// in a world without `sound` settings.
     pub fn sounds_dropped(&self) -> u64 {
         self.sounds_dropped
     }
@@ -3875,6 +3911,7 @@ impl Sim {
             carrying,
             number: magazine.shots,
             case_of: case,
+            posture,
         })
         .collect();
         for t in &thrown {
@@ -4171,12 +4208,18 @@ impl Sim {
             && self.brains.contains_key(who)
             && self.sounds.len() < MAX_PENDING_EVENTS
             && match kind {
-                // An impact, a crack, a flyby and an echo are a sound's consequence: what
-                // started it was heard or was not. A sound a command started is a thing's
-                // own: the character it came from does not go looking for it.
-                Some(SoundKind::Impact | SoundKind::Crack | SoundKind::Flyby | SoundKind::Echo) => {
-                    false
-                }
+                // An impact, a crack, a flyby, an echo and a splash are a sound's consequence,
+                // or the fall's or the shot's: what caused it was heard or was not (a
+                // character's own splash it hears itself, and does not go looking for). A
+                // sound a command started is a thing's own: the character it came from does
+                // not go looking for it.
+                Some(
+                    SoundKind::Impact
+                    | SoundKind::Crack
+                    | SoundKind::Flyby
+                    | SoundKind::Echo
+                    | SoundKind::Splash,
+                ) => false,
                 Some(SoundKind::Footstep) => !self.same_team(*who, *target),
                 Some(SoundKind::Signal) => *who != *target,
                 _ => true,
@@ -4646,6 +4689,7 @@ impl Sim {
                     carrying,
                     number: magazine.shots,
                     case_of: case,
+                    posture,
                 }));
                 if flies || blank {
                     self.reveal(id);
@@ -5524,10 +5568,13 @@ impl Sim {
             for kind in switched.into_iter().chain(kit_said) {
                 self.push_event(tick, kind);
             }
+            // A splash of a landing of the tick is one of the tick's sounds: they are made
+            // before anything more is given out, and said after the landings they came of.
+            let sounds = self.sounds_of(steps, shots, hits, &splashes);
             for kind in falls.into_iter().chain(splashes) {
                 self.push_event(tick, kind);
             }
-            for kind in self.sounds_of(steps, shots, hits) {
+            for kind in sounds {
                 self.note_sound(&kind);
                 self.push_event(tick, kind);
             }
@@ -5592,7 +5639,7 @@ impl Sim {
             let [vx, _, vz] = body.velocity;
             let speed = (vx * vx + vz * vz).sqrt();
             // On the ground, not in the water: a swimmer's strokes are not steps (the sound
-            // of water is not built).
+            // of water is a splash's, [`Sim::sounds_of`]).
             if !body.grounded || body.swimming {
                 continue;
             }
@@ -5638,12 +5685,15 @@ impl Sim {
 
     /// The events of the sounds of the tick that just ended: those of the shots (as they
     /// were heard), then each `hit` and what follows it with the `heard` of its impact's
-    /// sound, then the `heard` of the steps. The cap on sounds counts them in that order.
+    /// sound and each `splash` of a round with the `heard` of its own, then the `heard` of
+    /// the steps, then those of the `splashes` of the landings of the tick. The cap on sounds
+    /// counts them in that order.
     fn sounds_of(
         &mut self,
         steps: Vec<SoundSource>,
         shots: Vec<EventKind>,
         hits: Vec<EventKind>,
+        splashes: &[EventKind],
     ) -> Vec<EventKind> {
         let mut out = shots;
         // The sources are of the tick that just ended; the sounds started with the tick
@@ -5651,7 +5701,7 @@ impl Sim {
         let tick = self.tick;
         let started = tick.saturating_sub(1);
         for kind in hits {
-            let impact = match &kind {
+            let source = match &kind {
                 EventKind::Hit {
                     shooter,
                     point,
@@ -5670,10 +5720,20 @@ impl Sim {
                     event: None,
                     own_hears: false,
                 }),
+                // A round's splash sounds where it met the surface of the water, before the
+                // impact of what it hit further on: as its event is said before that.
+                EventKind::Splash {
+                    projectile: Some(_),
+                    who,
+                    target,
+                    point,
+                    speed_mps,
+                    ..
+                } => splash_source(&self.world, *who, *target, *point, *speed_mps, false, tick),
                 _ => None,
             };
             out.push(kind);
-            if let Some(source) = impact {
+            if let Some(source) = source {
                 let point = source.point;
                 out.extend(self.start(None, point, Some(source), started, None));
             }
@@ -5681,6 +5741,22 @@ impl Sim {
         for source in steps {
             let point = source.point;
             out.extend(self.start(None, point, Some(source), started, None));
+        }
+        // The splashes of the landings of the tick, where the feet went in: after the steps.
+        for kind in splashes {
+            if let EventKind::Splash {
+                who,
+                target,
+                point,
+                speed_mps,
+                ..
+            } = kind
+                && let Some(source) =
+                    splash_source(&self.world, *who, *target, *point, *speed_mps, true, tick)
+            {
+                let point = source.point;
+                out.extend(self.start(None, point, Some(source), started, None));
+            }
         }
         out
     }

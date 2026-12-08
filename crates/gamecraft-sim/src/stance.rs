@@ -32,7 +32,10 @@
 //! Everything between two notches is interpolated, so a character half way down is half way
 //! slower and half way lower. A character that is not standing still shoots worse: walking
 //! multiplies the dispersion by 1.5 and running by 2. A lean moves the eye, the shoulders and
-//! the muzzle [`LEAN_SHIFT_M`] sideways; the feet stay.
+//! the muzzle [`LEAN_SHIFT_M`] sideways; the feet stay. The weapon a body carries keeps its
+//! place relative to the eyes, and a body that lies brings it level with its bore
+//! ([`Posture::lying`], `parts::carried`); the first person's picture takes the same share
+//! from [`Posture::lying`] (`docs/design/held-weapon.md`, *Lying*).
 
 use gamecraft_math::yaw_forward;
 use gamecraft_world::Character;
@@ -336,14 +339,28 @@ impl Posture {
         self.upright * character.eye_height_m
     }
 
-    /// How far the body lies along the ground ahead of its feet, metres: 0 upright, and
-    /// `height - 2 * radius` once it is prone up on the elbows (the body's length without its
-    /// head and feet). It grows between the lowest crouch and prone.
-    pub fn reach(&self, character: &Character) -> f64 {
+    /// How far the body lies, for what it carries and where its eyes are: 1 from prone's
+    /// highest notch down (up on the elbows, and flat), 0 from the crouch's lowest notch up,
+    /// and by share in between as the body goes down and comes up. Worked out here only:
+    /// the reach of the eyes ahead of the feet ([`Posture::reach`]), the frame of the weapon
+    /// the body carries ([`crate::parts::carried`]) and the first person's picture, which
+    /// rests a lying body's weapon at the height of its sight (`docs/design/held-weapon.md`,
+    /// *Lying*), all take it from here, so the simulation and the picture cannot disagree.
+    /// 0 for an upright share that is not a number.
+    pub fn lying(&self) -> f64 {
         let (_, prone_high) = Stance::Prone.ends();
         let (crouch_low, _) = Stance::Crouch.ends();
-        let lying = ((crouch_low - self.upright) / (crouch_low - prone_high)).clamp(0.0, 1.0);
-        lying * (character.height_m - 2.0 * character.radius_m).max(0.0)
+        if !(prone_high < crouch_low && self.upright.is_finite()) {
+            return 0.0;
+        }
+        ((crouch_low - self.upright) / (crouch_low - prone_high)).clamp(0.0, 1.0)
+    }
+
+    /// How far the body lies along the ground ahead of its feet, metres: 0 upright, and
+    /// `height - 2 * radius` once it is prone up on the elbows (the body's length without its
+    /// head and feet). It grows between the lowest crouch and prone, by [`Posture::lying`].
+    pub fn reach(&self, character: &Character) -> f64 {
+        self.lying() * (character.height_m - 2.0 * character.radius_m).max(0.0)
     }
 
     /// Where the eye is: above the feet by the upright share of `eye_height_m`, ahead by
@@ -588,6 +605,47 @@ mod tests {
         assert_eq!(p.speed_share(), 1.0);
         assert_eq!(p.spread(0.0, 1.6), 1.0);
         assert_eq!(p.reach(&c()), 0.0);
+        assert_eq!(p.lying(), 0.0);
+    }
+
+    /// How far the body lies is 1 from prone's highest notch down and 0 from the crouch's
+    /// lowest notch up, the share in between, and never a number that is not one: the one
+    /// share the eye's reach, the carried weapon's frame and the first person's picture take.
+    #[test]
+    fn lying_is_one_on_prone_zero_from_the_lowest_crouch_and_by_share_between() {
+        for (notch, want) in [(0, 1.0), (1, 1.0), (2, 0.0), (3, 0.0), (8, 0.0)] {
+            let p = Posture {
+                upright: NOTCHES[notch],
+                ..Posture::default()
+            };
+            assert_eq!(p.lying(), want, "notch {notch}");
+        }
+        // Half way between prone, up and the lowest crouch: half lying, and the reach grows
+        // with it.
+        let half = Posture {
+            upright: 0.5 * (NOTCHES[1] + NOTCHES[2]),
+            ..Posture::default()
+        };
+        assert_eq!(half.lying(), 0.5);
+        assert!(
+            (half.reach(&c()) - 0.6).abs() < 1e-12,
+            "{}",
+            half.reach(&c())
+        );
+        // The head and the lean do not make a body lie; an upright share that is not a
+        // number gives none, never a number that is not one.
+        let turned = Posture {
+            lean: 1.0,
+            head_yaw_deg: 40.0,
+            ..Posture::default()
+        };
+        assert_eq!(turned.lying(), 0.0);
+        let nonsense = Posture {
+            upright: f64::NAN,
+            ..Posture::default()
+        };
+        assert_eq!(nonsense.lying(), 0.0);
+        assert_eq!(nonsense.reach(&c()), 0.0);
     }
 
     #[test]

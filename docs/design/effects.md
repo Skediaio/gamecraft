@@ -103,7 +103,8 @@ whole.
   (`IMPACT_SPLASH_COUNT`) and 160 for a landing (`LANDING_SPLASH_COUNT`). One event, one
   burst: a round that crosses the surface in a tick that also ends in a hit below splashes
   first and hits after, and a landing is said with its `fall`. A surface below the ground is
-  no water and nothing is said.
+  no water and nothing is said. Since 2026-12-08 the event is a trigger event too and, in a
+  world with `sound` settings, a sound (`sound.md`, *The splash*).
 - **Wheels on soft ground.** A wheel of a vehicle (`design/physics.md`, *Vehicles*) that
   stands on the terrain while the vehicle goes faster than 1.5 m/s raises a rate emitter of
   **dust** at the wheel's contact point, along the ground's normal, when the terrain's material

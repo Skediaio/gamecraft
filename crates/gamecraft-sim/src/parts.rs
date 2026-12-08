@@ -13,12 +13,14 @@
 //! its own that exists only while a part is loose: the ground under where the last part was
 //! thrown (a patch of the terrain's triangles), the solids within reach of it, and the parts.
 //! It starts at the frame of the socket it comes out of, on the weapon's model where a picture
-//! draws it ([`weapon_of`]). A part lives `life_s` and is in the state hash while it does:
+//! draws it ([`weapon_of`]), as the body's posture has it carried ([`carried`]). A part lives
+//! `life_s` and is in the state hash while it does:
 //! the same shots give the same parts at the same places. A world whose launchers declare
 //! none throws nothing and hashes as it always did.
 
-use crate::combat::{Fired, cone_offset};
+use crate::combat::{Fired, cone_offset, lower_to_bore};
 use crate::physics::{Dynamic, Material, Physics, Pose, Shape, Velocity};
+use crate::stance::Posture;
 use crate::{DT, SpatialIndex, colliders};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, Rng, StateHasher, deg_to_rad};
 use gamecraft_world::attachments::{self, Shown};
@@ -105,8 +107,8 @@ pub(crate) struct Rested {
 pub struct Outlet {
     /// The socket, by name without the `socket_` prefix (`ejects.socket`, `drops.socket`).
     pub socket: String,
-    /// The socket's frame in the world at the shot: on the weapon a picture draws at rest,
-    /// where a picture draws the weapon the body carries.
+    /// The socket's frame in the world at the shot: on the weapon as the body carries it in
+    /// its posture ([`carried`]), where a picture draws it.
     pub pose: Pose,
 }
 
@@ -130,6 +132,9 @@ pub(crate) struct Thrown {
     /// The magazine item this part stands for, taken out of the world while it flies and put
     /// on the ground where the part rests (`crate::kit`); `None` for any other part.
     pub item: Option<EntityId>,
+    /// The posture of the body that threw it, at the shot: where it carried its weapon
+    /// ([`carried`]).
+    pub posture: Posture,
 }
 
 /// What a launcher did in a tick that throws a part: a spent case on a shot, the empty
@@ -151,6 +156,9 @@ pub(crate) struct ThrowOf {
     pub carrying: [f64; 3],
     /// The case asset of the round the shot fired, when it has one ([`Thrown::case_of`]).
     pub case_of: Option<AmmoCase>,
+    /// The posture of the body that fired, at the shot: where it carried its weapon
+    /// ([`carried`]).
+    pub posture: Posture,
 }
 
 /// A held part as a picture draws it: the node, by base name, and the clip whose last pose the
@@ -176,6 +184,7 @@ pub(crate) fn thrown(shot: ThrowOf) -> impl Iterator<Item = Thrown> {
             // Only the case of a shot is the round's; a magazine dropped is the launcher's own.
             case_of: shot.case_of.clone().filter(|_| case),
             item: None,
+            posture: shot.posture,
         }
     }
     let case = shot.ejects.then(|| part(&shot, true));
@@ -267,7 +276,8 @@ impl LooseWorld {
 
     /// Throws the part of `thrown` from the launcher of `entity`: a spent case out of
     /// `ejects.socket`, along the socket's +X within its cone; the magazine out of
-    /// `drops.socket`, dropped. Nothing comes of a launcher that declares neither, whose
+    /// `drops.socket`, dropped; from where the body carried the weapon in its posture at the
+    /// shot ([`carried`]). Nothing comes of a launcher that declares neither, whose
     /// model the host did not measure the nodes or the socket of, or whose node has no box:
     /// there is nothing to draw then. A refusal of the physics is a sentence, said by the
     /// simulation once.
@@ -308,9 +318,10 @@ impl LooseWorld {
                     true,
                 )
             };
-        // The weapon that has the socket, where a picture draws it; the part is of its model.
-        let (weapon, frame) = weapon_of(world, entity, socket)?;
-        if !frame.to_cols_array().iter().all(|v| v.is_finite()) {
+        // The weapon that has the socket, where a picture draws a body that stands tall; the
+        // part is of its model.
+        let (weapon, mounted) = weapon_of(world, entity, socket)?;
+        if !mounted.to_cols_array().iter().all(|v| v.is_finite()) {
             return None;
         }
         let port: &gamecraft_world::Socket = world.model_sockets(&weapon)?.get(socket)?;
@@ -320,6 +331,11 @@ impl LooseWorld {
             .chain(&port.rotation)
             .all(|v| v.is_finite())
         {
+            return None;
+        }
+        // Where the body carried it when the part came loose.
+        let frame = carried(mounted, entity, &thrown.posture, launcher, port);
+        if !frame.to_cols_array().iter().all(|v| v.is_finite()) {
             return None;
         }
         // The launcher's own node, where it rests in the weapon's model: where the part
@@ -751,10 +767,10 @@ pub(crate) fn top_round_model(world: &World, entity: &Entity) -> Option<String> 
 
 /// The weapon of the launcher of `entity` that has the socket `socket`: its own model when it
 /// has the socket, else the first attachment shown on it that has it (a character's rifle in
-/// its hand). With the model's frame in the world, where a picture draws the weapon at rest:
-/// the entity's frame ([`attachments::entity_frame`]) or the attachment's
-/// ([`attachments::place`]). `None` when no model of the entity has the socket or the host did
-/// not measure it.
+/// its hand). With the model's frame in the world, where a picture draws a body standing tall
+/// at rest: the entity's frame ([`attachments::entity_frame`]) or the attachment's
+/// ([`attachments::place`]). Where the body carries it in its posture is [`carried`] on that
+/// frame. `None` when no model of the entity has the socket or the host did not measure it.
 pub(crate) fn weapon_of(world: &World, entity: &Entity, socket: &str) -> Option<(String, DMat4)> {
     let model = entity.model()?;
     if world
@@ -774,6 +790,61 @@ pub(crate) fn weapon_of(world: &World, entity: &Entity, socket: &str) -> Option<
     })?;
     let placed = attachments::place(entity, model, world.all_model_sockets(), &on.path)?;
     Some((on.asset.clone(), DMat4::from_cols_array(&placed.matrix)))
+}
+
+/// Where a body carries its weapon in its posture (`docs/decisions.md`, 2026-12-08, *A carried
+/// weapon's frame follows the stance*): the frame a body standing tall carries it at
+/// ([`weapon_of`]), as the body bends, leans and lies. Every number is the simulation's own or
+/// the document's: there is none here to drift from the picture's.
+///
+/// The weapon keeps its place relative to the body's eyes ([`Posture::eye`]): a body that
+/// crouches, or stands on a lower notch, carries it as low as its eyes are, and a lean carries
+/// it sideways with them, as a picture's weapon stays in the hands of the body it poses. A
+/// body that lies brings the socket `socket` it throws from level with the bore its shot leaves
+/// from (the eyes, `sight_height_m` lower with a sight, as [`crate::combat::muzzle`] has it),
+/// by the share it lies ([`Posture::lying`]): carried where a hip has it, a lying body's
+/// weapon would be under the ground, and the first person's picture lifts it to the height of
+/// its sight the same way (`docs/design/held-weapon.md`, *Lying*). The socket and not the
+/// model's origin, because a model's origin is wherever its maker put it (on the grip, on the
+/// ground under a stand) and the port is a hand's width from the bore of any weapon. The turn
+/// is the standing one: nothing the simulation keeps says how the hands hold it.
+///
+/// A character standing tall and not leaning gets its frame back untouched, bit for bit, and
+/// what is not a character (a launcher on a mount) never moves: a world that never bends keeps
+/// its hashes.
+pub(crate) fn carried(
+    mounted: DMat4,
+    entity: &Entity,
+    posture: &Posture,
+    launcher: &Launcher,
+    socket: &gamecraft_world::Socket,
+) -> DMat4 {
+    let Some(character) = entity.character() else {
+        return mounted;
+    };
+    if posture.is_default() {
+        return mounted;
+    }
+    let now = posture.eye(entity.position, entity.rotation_y_deg, character);
+    let tall = Posture::default().eye(entity.position, entity.rotation_y_deg, character);
+    let moved = DVec3::from_array(now) - DVec3::from_array(tall);
+    let mut frame = mounted;
+    if moved != DVec3::ZERO {
+        frame = DMat4 {
+            w_axis: frame.w_axis + moved.extend(0.0),
+            ..frame
+        };
+    }
+    let lying = posture.lying();
+    if lying > 0.0 {
+        let port_y = frame.transform_point3(DVec3::from_array(socket.position)).y;
+        let [_, bore_y, _] = lower_to_bore(now, launcher);
+        frame = DMat4 {
+            w_axis: frame.w_axis + DVec3::new(0.0, (bore_y - port_y) * lying, 0.0).extend(0.0),
+            ..frame
+        };
+    }
+    frame
 }
 
 /// A turn about the unit vector `axis` by `rad`.
