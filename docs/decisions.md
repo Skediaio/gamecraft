@@ -8,6 +8,76 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A container with endless stock copies an item when it is taken out, and the original never leaves its slot
+
+The sandbox game asked for an arsenal (game request 102): a crate the game master places with
+every weapon, magazine and attachment, to take from in play without ever running empty. It is
+`stock: endless` on a `container` component (`design/inventory.md`, *Endless stock*).
+Decisions:
+
+- **Copy on take; the original never leaves.** A take out of an endless container, by a
+  character or the game master, lands a copy in the target and leaves the item in its slot.
+  Chosen over refilling the crate afterwards (putting a fresh copy back when a slot empties):
+  the crate's contents and their order stay as they are, so a loot screen that lists the crate
+  shows the same rows before and after a take, an id the screen holds on to stays valid, and
+  nothing has to be put back when the target refuses the move as it lands. The cost is one
+  copy per take, bounded by the cap below.
+- **It is a capability of the engine, not a thing of a pack.** Any game's supply depot or shop
+  uses it (`AGENTS.md`, rule 16). The crate itself, its look and its loot prompt are the game's.
+- **The copy is everything the item is.** The entity with its components, what it holds at any
+  depth (a weapon's magazine with its rounds, its attachments, a pouch's contents) and what
+  belongs to each of them (a prefab's children), each under the next free id of the world, in
+  a fixed order (the item, its children, what it holds, depth first), so the state hash stays
+  the oracle (rule 3). A copy made once is an item like any other: the next take out of it
+  moves it.
+- **The container decides, not the item.** A box inside an endless crate is endless only when
+  its own `stock` says so. The alternative, "everything inside an endless container is
+  endless", would have made a looted box taken from the crate endless too, in every container
+  after that.
+- **A copy is at most 256 entities** (`STOCK_COPY_MAX_ENTITIES`). A kit is a few dozen entities
+  at the most; the cap keeps a bad document (a crate holding a crate holding a crate) from
+  copying the world on one take. A larger one is refused with `too_large`, naming the item,
+  and nothing changes.
+- **Every landing goes through two functions**, `World::move_into` (into a slot) and
+  `World::take_out` (onto the ground), so a character's timed transfer, the game master's
+  move, a drop, a throw and a reload's magazine behave the same. A reload out of an endless
+  pouch puts a copy in the well and keeps the pouch full.
+- **`stock` is written only when it is `endless`.** A world without it is byte for byte as
+  before and keeps its hashes; the field is not in the hash pins.
+
+### 2026-12-08: A splash is a trigger event and a sound; its level is the engine's rule by what went in and how fast, and no splash sample ships
+
+Roadmap M3, *Effects* (`design/sound.md`, *The splash*; `design/water.md`, *Splashes*). The
+`splash` event existed since 2026-12-07 as a drawn burst. Decisions:
+
+- **A trigger waits for a splash as for a hit.** `{"event": "splash", "who"?, "target"?,
+  "min_speed_mps"?, "max_speed_mps"?}`: `who` is the shooter of the round or the character
+  that landed, `target` the water area, `$who` and `$target` as for a `hit`. The speed bounds
+  (0 to 100 000 m/s, the lowest at most the highest) are what tells a landing, at a few metres
+  a second, from a round, at hundreds: a scenario wants one or the other, never both. An
+  unknown field is refused by name, as every `when` is.
+- **The level is by what went in and how fast**: 95 dB at 1 m for a landing at 5 m/s and
+  75 dB for a round at 300 m/s, 20 dB more per tenfold speed, at most 120 dB. A body moves more
+  water than a round does, and the same tenfold law as the spreading holds a splash to one
+  line. Stated figures for the first cut, as the crack's and the flyby's are, to be moved by
+  measurements. They are the engine's constants, not `sound` settings: no world's file or
+  hash moves, and a world without settings stays silent there, as for an impact.
+- **It is a consequence, not a thing to search towards.** A behaviour does not go looking
+  for a splash, as it does not for an impact: the shot or the fall was heard or was not. The
+  one who landed hears their own splash; the shooter does not hear their round's.
+- **The water's material is its surface.** The `heard` event carries the `material` of the
+  water area as `surface`, as a step carries the material under the foot, and the window
+  plays `splash.<material>`, else `splash`.
+- **No splash sample ships.** The window's own is made from noise and a sine at load, as its
+  other stand-ins are. A pack gives the real thing as the sound events `splash` and
+  `splash.<material>` under `sounds.events`, layered by id through the catalog and CC0 or
+  CC-BY with its licence file like every asset. The pack's event is heard as the splash of a
+  landing at 5 m/s: what the simulation heard under that is taken off it (a round's is 20 dB
+  below), never a boost, as the solids in the way are taken off any sound.
+- **Why not a setting per kind**: a second kind of what goes in (a stone, a vehicle) would each
+  ask for a figure, and a pack's event `loudness_db` already is the place a game sets how loud
+  its water sounds. The simulation keeps one rule for all.
+
 ### 2026-12-08: A pane's scroll ends where its last row is the last one the pane shows, by one rule for `ui.act`, the wheel and the picture
 
 A game asked (request 100): `ui.act {op: "scroll", pane: "own", by: 1000}` on the inventory
@@ -7565,19 +7635,19 @@ The command spec, the JSON-lines protocol and the MCP server exist three times n
 VisionCraft, GameCraft), ported each time. One shared crate would end that, at the price of a
 dependency between the projects.
 
-### A carried weapon's frame follows the stance (open since 2026-12-03)
+### A carried weapon's frame follows the stance (open since 2026-12-03; decided 2026-12-08)
 
-The simulation stands a character's carried weapon on the entity's frame whatever the stance
+~~The simulation stands a character's carried weapon on the entity's frame whatever the stance
 (`gamecraft_sim::parts::weapon_of`: the entity's own frame, or the attachment's place on it),
 and so throws its cases and drops its magazines from where a body that stands tall carries
 it. A picture of a crouched or lying body draws the weapon lower, on its rig and (in the first
 person) on the eye: for a character with its eyes at 1.65 m and the weapon on a chest socket
 1.5 m up, 0.6 to 1.0 m lower crouched and 1.25 m lying. So those parts leave from the air above
 the drawn weapon, in the third person too, and the first person hands nothing over there
-(2026-12-03, `HANDOVER_MAX_M`). To solve it the simulation's weapon frame would take the
-posture: a hash change for every run with loose parts fired from a crouched or lying body
-(their poses are hashed), so the scenario hashes are re-pinned on purpose. The developer's
-call. `design/clips.md`, *Open*.
+(2026-12-03, `HANDOVER_MAX_M`).~~ Decided 2026-12-08 by the orchestrator, the last entry under
+*Taken*: the simulation's weapon frame takes the posture, the first person hands a crouched or
+lying body's parts over as a standing body's, and a run with loose parts fired from such a body
+ends on another hash than before, on purpose.
 
 ### 2026-12-05: Fonts committed here stay CC0 or CC-BY
 
@@ -8726,3 +8796,71 @@ standing in the car where a head should be was worse than no driver in the pictu
   the model's place.
 - **No hash moves**: a document that hides nobody keeps its text, and the flag is not state the
   simulation hashes.
+
+### 2026-12-08: A carried weapon's frame follows the stance: where the body carries the weapon, and level with the bore when it lies
+
+Decided by the orchestrator, closing the item open since 2026-12-03; built in `feat/weapon-stance`.
+`design/stance.md`, *What the posture changes*; `design/held-weapon.md`, *Lying*;
+`design/clips.md`, *The first person*. Realism first: the parts leave where the weapon is drawn.
+
+- **The weapon keeps its place relative to a standing body's eyes.** `parts::carried` starts
+  from the frame the entity gives the weapon (`parts::weapon_of`: its own, or the attachment's
+  place on it), where a picture draws a body standing tall, and moves it by how far the
+  posture's eye is from that body's (`Posture::eye`). A body crouched, on a lower notch or
+  leaning carries its sockets as low, or as far sideways, as its eyes; its turn is not changed.
+  The shot's origin already did so (`combat::muzzle`); the ports now agree with it.
+- **A body that lies brings the port level with its bore.** By the share it lies
+  (`Posture::lying`: 1 from prone's highest notch down, 0 from crouch's lowest notch up, by
+  `upright` between), the frame is lifted from the socket's height to the bore's the shot
+  leaves from (`combat::lower_to_bore`: the eye, `sight_height_m` lower with a sight). Chosen
+  over keeping the height under the eye: a lying body rests its weapon with the sight at the
+  eye, as the first person's picture does (`held-weapon.md`, *Lying*), and a port kept at a
+  standing body's height under a lying body's eyes would be under the ground.
+- **The socket the part leaves from, not the model's origin.** A model's origin is where its
+  maker put it (on the grip, on the ground under a stand); the port is a hand's width from the
+  bore of any weapon, so the port is brought to the bore's height.
+- **A body standing tall is bit for bit as it was.** The default posture (standing tall, not
+  leaning, the head straight) gets its frame back untouched, and what is not a character (a
+  launcher on a mount) never moves. The four hashes of a run with loose parts pinned in
+  `crates/gamecraft-sim/tests/it/parts.rs` are of standing bodies and do not move.
+- **One place for the numbers.** No height of the crouch or of lying is written twice: the
+  frame is worked out from `Posture::eye`, `Posture::lying` and the launcher's
+  `sight_height_m`. The window's `rig::lying` (the share its first person lifts a lying body's
+  weapon by) is `Posture::lying` since this day, where it was the same sum written again.
+- **The frame moves continuously.** It is a function of the posture, which moves at its
+  bounded rates, so it never jumps. For the engine's character going from standing tall to
+  prone the port moves at most 5.5 cm a tick while the body is more upright than the highest
+  crouch (its eye at `RISE_FAST_PER_S`), and below that its eye 1.2 cm, its reach 3.6 cm and
+  the lift 1.5 cm a tick.
+  `the_carried_frame_follows_the_body_down_without_a_jump` shoots every few ticks on the way
+  down: the first case leaves from the standing port, the last from a lying body's, and no two
+  cases in a row leave more than half a metre apart.
+- **The handover reaches a body that crouches or lies.** `HANDOVER_MAX_M` stays half a metre
+  and keeps its meaning: one weapon at two places a hand's width apart. With the two frames
+  agreeing, the port of the weapon as the first person draws it and the port where the
+  simulation has it are 14 cm apart for the engine's crouched character and 16 cm for a lying
+  one, against 14 cm at the hip standing (measured on the GPU the tick after the shot); before,
+  0.6 m to 1.25 m. The lying 16: the example weapon declares no sight, so the view rests its
+  default sight line, 7 cm over its origin, level with the eye, and draws its port 9 cm over
+  the simulation's, which is level with the bore; a weapon that declares its sight 18 cm over
+  its origin has its port 2.5 cm under the eye, 14 cm (`held-weapon.md`, *Open*: the held
+  view's sight line). So the case is drawn out of the drawn weapon's port for a crouched or
+  lying body too (`render-fp-loose-crouched.png`, `render-fp-loose-lying.png`, 2.4 as wide as
+  high: beside the eye the weapon hides the case until it is at the edge of a picture 16 by
+  9). Further apart than half a metre is what it always meant: not the weapon as drawn. A
+  pack whose socket sits as low as a real sling carry (half a metre under the eye) puts a
+  crouched body's two ports at that limit; the engine's example puts its chest socket at the
+  eye.
+- **Hashes.** A loose part's pose is in the state hash, so a run that fires from a body that
+  is not standing tall, or drops its magazine there, ends on another hash than before this
+  day: on purpose, and the reason the item was the developer's to settle. No scenario the
+  repository pins fires from such a body, so no pinned hash moves.
+
+Why: the world document is the source of truth and the stance is in it (rule 2); the same
+world and the same inputs give the same parts (rule 3: the frame is a pure function of the
+posture, `f64`, no new map); whatever the engine knows a picture and an agent see the same
+way (rule 4): before this day a third-person picture showed a crouched body's cases leaving
+the air above its weapon; units are not assumed (rule 8): metres, from the document's own
+heights. Out, and left to a game that asks for it: a turn of the weapon with the stance (the
+simulation keeps nothing that says how the hands hold it), and a pose per stance of the third
+person's rig read back into the simulation.

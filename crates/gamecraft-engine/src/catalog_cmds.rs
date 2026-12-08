@@ -2364,10 +2364,11 @@ const KINDS: &[Kind] = &[
                   body. Each slot says which items it accepts (by tag), how much it holds in \
                   count, litres and kilograms, and lists the ids of the items in it, which is the \
                   one place an item's position is kept. Containers nest up to 4 deep and never \
-                  inside themselves. inventory.get lists one.",
+                  inside themselves. inventory.get lists one. One with `stock: endless` never \
+                  runs out: taking an item out lands a copy and the item stays.",
         fields: CONTAINER_FIELDS,
         minimal: || json!({"type": "container"}),
-        example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "primary", "weapon_key": 1}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4, "lootable_slot": true}], "held": "primary", "reload_from": ["mag_1"], "reload_empty": "keep", "lootable": "always", "loot_prompt": "Search", "pickup_order": ["main", "mag_1"]}),
+        example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "primary", "weapon_key": 1}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4, "lootable_slot": true}], "held": "primary", "reload_from": ["mag_1"], "reload_empty": "keep", "lootable": "always", "stock": "endless", "loot_prompt": "Search", "pickup_order": ["main", "mag_1"]}),
     },
     Kind {
         kind: "collision",
@@ -2815,6 +2816,16 @@ const CONTAINER_FIELDS: &[Field] = &[
         "Who may take things out: never, others while the owner is down (the default of a \
          character), always (a crate). Left out: `never` for anything but a character. Written \
          only when set.",
+    ),
+    field(
+        "stock",
+        "\"limited\"|\"endless\"",
+        None,
+        "Whether its stock runs out. `limited`: taking an item out moves it (the default). \
+         `endless`: taking an item out lands a copy of it and of everything it holds, every \
+         entity under a fresh id, and the item stays in its slot (a supply crate, a shop); a \
+         copy is at most 256 entities. A container inside an endless one is endless only if it \
+         says so. Left out: `limited`. Written only when it is `endless`.",
     ),
 ];
 

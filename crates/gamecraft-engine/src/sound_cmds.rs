@@ -292,10 +292,10 @@ fn audible_spec() -> CommandSpec {
                  the sounds the last {AUDIBLE_TICKS} ticks started.",
             ),
         ],
-        "{at, tick, threshold_db, sounds: [{kind: \"shot\" | \"footstep\" | \"impact\" | \
+        "{at, tick, threshold_db, sounds: [{kind: \"shot\" | \"footstep\" | \"impact\" | \"splash\" | \
          \"signal\", source, point, tick, distance_m, direction_deg (null at `at` itself), \
          solids, level_db, arrive_tick, arrive_offset_s, surface? (a step on a surface that \
-         names a material), event? (the sound event a signal names)}], \
+         names a material, or a splash and the material of its water area), event? (the sound event a signal names)}], \
          at_tick?, from_tick?, to_tick?, why?}: `at_tick` is the tick asked and `from_tick` to \
          `to_tick` the ticks its window covers, when `at_tick` is given. `why` says why nothing \
          can be listed: no simulation is running (tick is null then), or the world has no \
