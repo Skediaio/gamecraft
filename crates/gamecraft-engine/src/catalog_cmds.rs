@@ -2303,7 +2303,8 @@ const KINDS: &[Kind] = &[
                   falls, tumbles, lands and sleeps, and every tick its position and three angles \
                   are written back into the entity. body.add, body.set_velocity, body.impulse and \
                   body.teleport drive it while playing. Not on a character (one stands upright), nor \
-                  on a prefab's child, nor on an entity with children.",
+                  on any child (a parent moves it). Its children ride with it; below it none \
+                  of them may hold a collider or be a character.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
         example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80}),

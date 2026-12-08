@@ -389,10 +389,28 @@ fn what_a_child_of_a_mover_may_be() {
         "{e}"
     );
     // The rig a character: both stand below it, and walk.
-    w.entity_mut(rig)
-        .unwrap()
-        .set_component(Component::Character(Character::default()));
-    w.validate_change(&valid).unwrap();
+    let mut w = World::new("w", 3);
+    let rig = w
+        .add_entity(plain(
+            "Rig",
+            vec![Component::Character(Character::default())],
+        ))
+        .unwrap();
+    let driver = w
+        .add_entity_under(
+            plain("Driver", vec![Component::Character(Character::default())]),
+            rig,
+        )
+        .unwrap();
+    w.add_entity_under(
+        plain(
+            "Passenger",
+            vec![Component::Character(Character::default())],
+        ),
+        driver,
+    )
+    .unwrap();
+    w.validate().unwrap();
 }
 
 #[test]

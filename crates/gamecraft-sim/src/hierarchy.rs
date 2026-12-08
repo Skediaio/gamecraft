@@ -721,8 +721,8 @@ mod tests {
         // An entity the world no longer has is dropped by the pass, without a panic.
         assert!(sim.world.remove_entity(rider).is_some());
         sim.carry_children();
-        assert!(sim.carries.get(&rider).is_none());
-        assert!(sim.carries.get(&bag).is_none());
+        assert!(!sim.carries.contains_key(&rider));
+        assert!(!sim.carries.contains_key(&bag));
     }
 
     #[test]

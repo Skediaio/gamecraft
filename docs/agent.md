@@ -860,9 +860,9 @@ Everything else is as above: the commands, the units, the errors and the hash.
 ## Known limits of M0
 
 - Shapes are boxes, spheres and cylinders; there are no meshes or scripts yet, and packs hold
-  prefabs and worlds but no assets yet. A prefab's
-  children follow `entity.set`, not the simulation: a character that walks leaves its children
-  where they were.
+  prefabs and worlds but no assets yet. What belongs to an entity (a prefab's children, and
+  since 2026-12-08 anything attached to it with `entity.attach`) follows `entity.set`, and
+  below a rigid body or a character the simulation's tick carries it along.
 - Characters do not collide with each other; spheres block but cannot be stood on; plants are no
   obstacles. Rigid bodies exist since M4 (`body.add`: an entity's shape falls, lands and
   sleeps) but are no obstacle to characters yet, nor characters to them.
