@@ -850,7 +850,7 @@ fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, n
         );
         save(
             name,
-            third.expect("the third tick after the shot was drawn"),
+            &third.expect("the third tick after the shot was drawn"),
         );
         return;
     };

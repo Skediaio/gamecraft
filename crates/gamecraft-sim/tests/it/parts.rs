@@ -1091,7 +1091,7 @@ mod carried {
     fn shot_in(
         launcher: Launcher,
         input: &Input,
-        ticks: u64,
+        ticks: u32,
     ) -> (Sim, EntityId, gamecraft_sim::Loose) {
         let (mut sim, id) = armed(launcher);
         sim.set_input(id, input.clone()).unwrap();
@@ -1152,8 +1152,7 @@ mod carried {
             (at[0] - thrown_from[0]).abs() < 1e-6
                 && (at[1] - thrown_from[1]).abs() < 1e-3
                 && (at[2] - thrown_from[2]).abs() < 1e-9,
-            "{at:?} against {thrown_from:?}",
-            case.pose
+            "{at:?} against {thrown_from:?}"
         );
     }
 
