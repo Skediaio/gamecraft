@@ -48,11 +48,18 @@ edge. Decisions:
   with `follow`. Nothing is stored, and a world that leaves them out is the world it was.
 - **A retaining wall stands in for a deep cut or a high fill.** `road.flatten.wall = {above_m,
   color?, material?}`: where the ground beside the road would stand more than `above_m` (0.25
-  to 1000) above or below its bed, the shoulder is not a slope but keeps its natural height up
-  to the road's edge, and the step is a wall: one prism per triangle of a terrain cell between
-  the two grounds (`World::retaining_walls`), drawn with the `color` or the `material` (as a
-  road's material names images), with a fixed triangle mesh for a collider per road. Left out,
-  a slope everywhere as before.
+  to 1000) above or below its bed, the shoulder is not a slope: the ground is levelled to the
+  bed out to the wall and keeps its natural height from the wall on, and the step between the
+  two is a wall: one prism per triangle of a terrain cell between the two grounds
+  (`World::retaining_walls`), a face where they meet and over it the ground at the road's side
+  (the top of a fill, the held ground over the face of a cut), drawn with the `color` or the
+  `material` (as a road's material names images), with a fixed triangle mesh for a collider
+  per road. Left out, a slope everywhere as before. The wall stands a terrain cell's diagonal
+  from the road's edge, not at it (`ROAD_WALL_VERGE_CELLS`, 2026-12-08): the ground is a grid
+  of samples, and the road's own surface is draped on it: a step at the edge itself would
+  raise the road's rim by half the wall's height over the last piece of its width. So the
+  road runs level to its side, a strip of its bed stands between it and the wall, and no
+  triangle of the wall holds a piece of the footprint.
 - **The shoulder may be painted.** `road.flatten.shoulder_layer` names a terrain layer
   (`terrain.layers`); the ground beside the road takes it fully out to half the shoulder and
   fading to nothing at the shoulder's end. The weight is derived with the others when the

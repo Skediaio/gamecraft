@@ -320,7 +320,8 @@ found from the roads and drawn with the look of the road on top; `flatten.profil
 gives a road the window mean of the ground under `max_grade`, as much cut as filled;
 `flatten.wall` keeps the ground beside a deep cut or a high fill with a wall, solid in the
 simulation; `flatten.shoulder_layer` paints the shoulder (`query.road_junctions`,
-`query.road_walls`, `query.road_profile`; `decisions.md`, 2026-12-07).
+`query.road_walls`, `query.road_profile`; done 2026-12-07, the wall set back from the road's
+edge 2026-12-08; `design/roads.md`; `decisions.md`, 2026-12-07).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
