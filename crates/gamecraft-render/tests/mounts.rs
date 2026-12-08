@@ -54,7 +54,7 @@ const ASSET: &str = "models/car-mount.glb";
 /// The mount of the gunner's seat: the ring's axis over the roof, the cradle's at 1.1 m,
 /// the muzzle a metre ahead of the trunnion and 10 cm above it.
 const TRUNNION: [f64; 3] = [0.0, 1.1, 0.2];
-const MUZZLE: [f64; 3] = [0.0, 1.2, -0.8];
+const MUZZLE: [f64; 3] = [0.0, 1.1, -0.7];
 
 fn car() -> World {
     let mut world = World::new("yard", 1);
@@ -112,9 +112,10 @@ fn to_world(p: [f64; 3]) -> [f64; 3] {
 
 /// A GLB of centred cubes with three materials: a grey body, red (the cradle's barrel),
 /// blue (the ring). The body; each wheel's `wheel_<i>` over its `hub_<i>` as the conventions
-/// have them; and the mount's nodes: `ring`, its origin at the trunnion, with the ring's
-/// block and the `cradle` under it, whose origin is the trunnion too and whose barrel
-/// reaches the muzzle.
+/// have them; and the mount's nodes: `ring`, its origin at the trunnion, with a plate under
+/// the cradle and the `cradle` under it, whose origin is the trunnion too and which carries
+/// a barrel through the trunnion to the muzzle and a breech box behind it (a node with
+/// triangles under the cradle, moved with it).
 fn mount_glb() -> Vec<u8> {
     let cube = mesh::unit_box();
     let mut bin: Vec<u8> = Vec::new();
@@ -128,13 +129,14 @@ fn mount_glb() -> Vec<u8> {
     let block = |mesh: usize, c: [f64; 3], s: [f64; 3]| serde_json::json!({ "mesh": mesh, "translation": c, "scale": s });
     let mut nodes = vec![
         block(0, [0.0, BODY[1] / 2.0, 0.0], BODY),
-        // 1: the ring, at the trunnion; 2: its block, a slab over the roof round the axis.
+        // 1: the ring, at the trunnion; 2: its plate, just under the barrel, round the axis.
         serde_json::json!({ "translation": TRUNNION, "children": [2, 3] }),
-        block(2, [0.0, -0.15, 0.0], [0.6, 0.3, 0.6]),
-        // 3: the cradle, its origin the trunnion; 4: the barrel from 40 cm behind it to the
-        // muzzle.
-        serde_json::json!({ "translation": [0.0, 0.0, 0.0], "children": [4] }),
-        block(1, [0.0, 0.1, -0.4], [0.12, 0.12, 1.2]),
+        block(2, [0.0, -0.14, 0.0], [0.7, 0.14, 0.7]),
+        // 3: the cradle, its origin the trunnion; 4: the barrel, 1.8 m through it, its
+        // muzzle 0.9 m ahead; 5: a breech box behind it.
+        serde_json::json!({ "translation": [0.0, 0.0, 0.0], "children": [4, 5] }),
+        block(1, [0.0, 0.0, 0.0], [0.16, 0.16, 1.8]),
+        block(0, [0.0, 0.02, 0.75], [0.3, 0.32, 0.5]),
     ];
     let mut roots = vec![0, 1];
     for (index, [x, z]) in WHEEL_XZ.iter().enumerate() {
@@ -154,6 +156,7 @@ fn mount_glb() -> Vec<u8> {
     nodes[2]["name"] = serde_json::json!("ring_block");
     nodes[3]["name"] = serde_json::json!("cradle");
     nodes[4]["name"] = serde_json::json!("cradle_barrel");
+    nodes[5]["name"] = serde_json::json!("cradle_breech");
     nodes[0]["name"] = serde_json::json!("body");
     let mut doc = serde_json::json!({
         "asset": {"version": "2.0"},
@@ -201,18 +204,18 @@ fn mount_glb() -> Vec<u8> {
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
-/// Off the car's front, a little to its left and above the roof: the barrel seen end-on as it
-/// points the car's way and broadside once the ring turned it to the left.
+/// Off the car's front, to its left and above the roof: the barrel seen end-on as it points
+/// the car's way and broadside once the ring turned it to the left.
 const CAMERA: Camera = Camera {
-    position: [-2.5, 2.6, -6.0],
-    target: [0.0, 1.0, 0.0],
+    position: [-3.2, 3.2, -6.0],
+    target: [0.0, 1.0, 0.2],
     fov_y_deg: 50.0,
 };
 
 fn picture(r: &mut WorldRenderer) -> Picture {
     r.render(&PictureRequest {
-        width: 480,
-        height: 320,
+        width: 640,
+        height: 400,
         camera: CAMERA,
         time_s: 0.0,
         exposure: None,
@@ -328,8 +331,8 @@ fn a_seat_s_ring_mount_is_drawn_as_the_file_has_it_and_turned_as_the_simulation_
     // where the document has it.
     let rest = picture(&mut r);
     save("render-mount.png", &rest);
-    // A point of the ring's block top, beside the barrel.
-    let ring_at = pixel_of(&rest, to_world([0.2, 1.1, 0.2]));
+    // A point of the ring's plate, beside the barrel and clear of it from the camera.
+    let ring_at = pixel_of(&rest, to_world([-0.22, 1.03, 0.2]));
     assert!(
         near(&rest, ring_at, 2, is_blue),
         "the ring over the roof: {:?}",
