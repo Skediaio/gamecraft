@@ -328,6 +328,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
+            | (Happening::Sim(EventKind::Splash { .. }), When::Splash { .. })
             | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
             | (Happening::Sim(EventKind::PickedUp { .. }), When::PickedUp { .. })
             | (Happening::Sim(EventKind::PutDown { .. }), When::PutDown { .. })
@@ -835,6 +836,21 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         // waits for one of those.
         return Ok(None);
     }
+    // A splash waits for how fast it went in: a landing at a few metres a second, a round at
+    // hundreds.
+    if let (
+        When::Splash {
+            min_speed_mps,
+            max_speed_mps,
+            ..
+        },
+        EventKind::Splash { speed_mps, .. },
+    ) = (when, kind)
+        && (min_speed_mps.is_some_and(|min| *speed_mps < min)
+            || max_speed_mps.is_some_and(|max| *speed_mps > max))
+    {
+        return Ok(None);
+    }
     // A `weapon` event waits for its slots: out of the one and into the other.
     if let (When::Weapon { from, to, .. }, EventKind::Weapon { from: f, to: t, .. }) = (when, kind)
         && (from.as_ref().is_some_and(|wanted| wanted != f)
@@ -964,6 +980,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
+        | When::Splash { who, target, .. }
         | When::Vault { who, target }
         | When::PickedUp { who, target }
         | When::PutDown { who, target }

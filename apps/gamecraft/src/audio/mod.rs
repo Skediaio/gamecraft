@@ -201,7 +201,8 @@ pub struct Hearing {
     pub source_environment: Option<String>,
     /// The material a projectile struck, for an impact's `impact.<material>` event.
     pub material: Option<String>,
-    /// The material of the surface under the foot, for a step's `step.<surface>` event.
+    /// The material of the surface under the foot, for a step's `step.<surface>` event, and
+    /// of the water area, for a splash's `splash.<material>` event.
     pub surface: Option<String>,
 }
 
@@ -403,7 +404,7 @@ impl Audio {
         if self.muted || self.volume <= 0.0 {
             return;
         }
-        // The surface a step names is the simulation's, unless the host saw one.
+        // The surface a step or a splash names is the simulation's, unless the host saw one.
         if hearing.surface.is_none() {
             hearing.surface = hearing.event.as_ref().and_then(surface_of);
         }
@@ -418,8 +419,8 @@ impl Audio {
         let when_s = self.when(sound.arrival_s);
         let shooter = hearing.shooter.as_ref();
         // The event of the pack, when its launcher names one (a shot), its shot's event names
-        // the crack, or the pack names the step's surface, the impact's material or the
-        // flyby: its name and where the bank holds it.
+        // the crack, or the pack names the step's surface, the impact's material, the
+        // flyby or the splash's water: its name and where the bank holds it.
         let event = match sound.kind {
             Kind::Blast | Kind::OwnShot => shooter
                 .and_then(|s| s.event.clone())
@@ -458,6 +459,12 @@ impl Audio {
                 .flyby_event()
                 .and_then(|_| self.bank.event_index("flyby"))
                 .map(|i| ("flyby".to_owned(), i)),
+            // A splash switches on the material of its water area: `splash.<material>`,
+            // else `splash`: the name of the one the pack has, never of the one it lacks.
+            Kind::Splash => self
+                .bank
+                .splash_event_name(hearing.surface.as_deref())
+                .and_then(|name| self.bank.event_index(name).map(|i| (name.to_owned(), i))),
             // A signal plays the event its command named (`sound.emit {event}`), as a
             // launcher's names its shot's; an echo the pack's `echo`.
             Kind::Signal => hearing
@@ -503,6 +510,7 @@ impl Audio {
             Kind::Flyby => self.bank.flyby(),
             Kind::Signal => self.bank.chime(),
             Kind::Echo => self.bank.echo(),
+            Kind::Splash => self.bank.splash(),
         };
         // A blast's level is the simulation's at the ear; the shooter's own is its launcher's
         // at 1 m.
@@ -555,8 +563,13 @@ impl Audio {
             return;
         };
         // What the simulation took off that its law does not explain (the solids in the
-        // way), against the pack's level; and what a suppressor takes.
-        let extra_db = shooter.map_or(0.0, |s| s.silenced_db())
+        // way), against the pack's level; and what a suppressor takes, off a shot's sounds but
+        // not off the water a suppressed round fell into.
+        let suppressed_db = match kind {
+            Kind::Splash => 0.0,
+            _ => shooter.map_or(0.0, |s| s.silenced_db()),
+        };
+        let extra_db = suppressed_db
             + match (kind, level_db, shooter) {
                 (Kind::Blast, Some(level), Some(s)) => layers::solids_db(
                     level,
@@ -578,6 +591,14 @@ impl Audio {
                         s.speed_mps.unwrap_or(800.0),
                     ) - gamecraft_sim::sound::FLYBY_DB_PER_DECADE
                         * miss_m.unwrap_or(1.0).max(1.0).log10(),
+                ),
+                // A splash: the pack's event is the splash of a landing at 5 m/s; what the
+                // simulation heard under that (a round's, a slow landing's) is taken off it.
+                (Kind::Splash, Some(level), _) => layers::solids_db(
+                    level,
+                    gamecraft_sim::sound::SPLASH_LANDING_DB
+                        - 20.0 * distance_m.max(1.0).log10()
+                        - self.air_db_per_km * distance_m / 1000.0,
                 ),
                 _ => 0.0,
             };
@@ -911,6 +932,7 @@ fn heard_kind(event: &Value) -> Option<Kind> {
         "flyby" => Some(Kind::Flyby),
         "signal" => Some(Kind::Signal),
         "echo" => Some(Kind::Echo),
+        "splash" => Some(Kind::Splash),
         _ => None,
     }
 }
@@ -925,9 +947,11 @@ fn named_event(event: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The surface a `heard` step event names, for its `step.<surface>` event.
+/// The surface a `heard` step event names, for its `step.<surface>` event, or the material
+/// of the water area a `heard` splash event names, for its `splash.<material>` event.
 fn surface_of(event: &Value) -> Option<String> {
-    (event.get("kind").and_then(Value::as_str) == Some("footstep"))
+    let kind = event.get("kind").and_then(Value::as_str);
+    (kind == Some("footstep") || kind == Some("splash"))
         .then(|| event.get("surface"))
         .flatten()
         .and_then(Value::as_str)
@@ -1878,6 +1902,124 @@ mod tests {
             ["step.wav"],
             "a surface that is no name switches nothing"
         );
+    }
+
+    /// A pack with two splash events: one for every water and one for mud.
+    const SPLASH: &str = r#"{"id": "range", "worlds": ["range"], "sounds": {"events": {
+      "splash": {"loudness_db": 95.0, "layers": [
+        {"name": "splash", "files": ["assets/s/splash.wav"]}]},
+      "splash.mud": {"loudness_db": 90.0, "layers": [
+        {"name": "splash_mud", "files": ["assets/s/splash_mud.wav"]}]}
+    }}}"#;
+
+    fn splash_bank() -> Bank {
+        let sounds = Manifest::parse(SPLASH, "pack.json").unwrap().sounds;
+        bank_of(&sounds, |_path| {
+            Ok(sample::test_wav(8000, &[(0.5, 0.5), (0.25, 0.25)]))
+        })
+    }
+
+    #[test]
+    fn a_splash_plays_the_packs_event_by_the_water_s_material_or_the_windows_own() {
+        // The pack's event is the splash of a landing at 5 m/s (95 dB at 1 m): what the
+        // simulation heard under that is taken off it, and never a boost. A landing from 3 m
+        // goes in at 7.7 m/s, 98.7 dB at 1 m: over the reference, so whole; 4 m from the ear,
+        // in mud.
+        let landing_1m = 98.7;
+        let splash = |surface: &str, level_1m: f64| {
+            heard(
+                "splash",
+                10,
+                0.0,
+                level_1m - 20.0 * 4.0f64.log10(),
+                json!({"distance_m": 4.0, "surface": surface}),
+            )
+        };
+        let mut audio = Audio::silent(splash_bank());
+        audio.sync(0.0);
+        audio.set_air(0.0);
+        audio.hear(&splash("mud", landing_1m), None);
+        assert_eq!(names_of(&audio), ["splash_mud.wav"]);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(90.0 - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "over the reference is no boost: {gain}"
+        );
+        // Water the pack has no event for: the one `splash` event, the same way.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(&splash("water", landing_1m), None);
+        assert_eq!(names_of(&audio), ["splash.wav"]);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(95.0 - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "over the reference is no boost: {gain}"
+        );
+        // A round at 900 m/s, 20 dB under the landing's reference (84.5 dB at 1 m): the event,
+        // that much softer.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        let round_1m = 75.0 + 20.0 * 3.0f64.log10();
+        audio.hear(&splash("water", round_1m), None);
+        assert_eq!(names_of(&audio), ["splash.wav"]);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(95.0 + (round_1m - 95.0) - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "{gain}"
+        );
+        // A suppressed shooter's round: the suppressor takes nothing off the water.
+        let mut audio = Audio::silent(splash_bank());
+        audio.sync(0.0);
+        audio.set_air(0.0);
+        let mut suppressed = m4();
+        suppressed.shot_db = Some(140.0);
+        audio.hear(&splash("water", round_1m), Some(suppressed));
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(95.0 + (round_1m - 95.0) - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "{gain}"
+        );
+        // A slow landing, a step into the water at 2 m/s (83 dB at 1 m): under it too.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        let slow_1m = 95.0 + 20.0 * (2.0f64 / 5.0).log10();
+        audio.hear(&splash("water", slow_1m), None);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(95.0 + (slow_1m - 95.0) - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "{gain}"
+        );
+        // A surface that is no name switches nothing: the one event.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(&splash("not a name!", landing_1m), None);
+        assert_eq!(names_of(&audio), ["splash.wav"]);
+        // Without the events: the window's own splash at the simulation's level, from its side.
+        let mut audio = Audio::silent(pack_bank());
+        audio.sync(0.0);
+        audio.hear(
+            &heard(
+                "splash",
+                10,
+                0.0,
+                56.5,
+                json!({"distance_m": 25.0, "direction_deg": 90.0}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].sample, "synth:splash");
+        assert!((f64::from(played[0].gain) - f64::from(gain_of(56.5))).abs() < 1e-6);
+        assert_eq!(played[0].pan, -1.0, "from the east, at the left ear");
+        // The bank names the event by the water's material, and falls back to the one event;
+        // the window's own bank has none.
+        let bank = splash_bank();
+        assert_eq!(bank.splash_event_name(Some("mud")), Some("splash.mud"));
+        assert_eq!(bank.splash_event_name(Some("water")), Some("splash"));
+        assert_eq!(bank.splash_event_name(None), Some("splash"));
+        assert_eq!(Bank::own().splash_event_name(None), None);
+        assert_eq!(Bank::own().splash_event_name(Some("mud")), None);
     }
 
     /// A pack with two ambience layers: rain at -6 dB on the bus `ambience`, and birds on

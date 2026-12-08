@@ -90,7 +90,11 @@ found these gaps, now part of the milestones named:
   (`effects.json`, layered by id over the engine's four; `effect.presets`), splashes on water
   (a `splash` event where a round or a landing meets the surface, the burst raised there),
   ricochets (a short burst at the glancing point, along the new way) and the window's old
-  emissive impact puffs kept only where no burst draws the hit.
+  emissive impact puffs kept only where no burst draws the hit. **Done 2026-12-08:** a `splash`
+  is a trigger event (`{"event": "splash", "who"?, "target"?, "min_speed_mps"?,
+  "max_speed_mps"?}`) and, in a world with `sound` settings, a sound by what went in and how
+  fast, naming the water's material; a pack gives its sample as the events `splash` and
+  `splash.<material>`, the engine ships none ([design](design/sound.md), *The splash*).
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).

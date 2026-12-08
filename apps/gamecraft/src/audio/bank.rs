@@ -1,8 +1,9 @@
 //! The samples the window plays: a pack's, by the model of a launcher's weapon, the calibre
 //! of its round and the distance band or miss distance of a `heard` event
 //! (`docs/design/sound.md`, *The samples a pack gives*), and its sound events as layers
-//! (*Layers*: [`EventSamples`]); the window's own where the pack gives none. A sample that
-//! cannot be read is told once and the window's own is played in its place.
+//! (*Layers*: [`EventSamples`]); the window's own where the pack gives none (a splash is
+//! only the window's own made one, until a pack gives the event). A sample that cannot be
+//! read is told once and the window's own is played in its place.
 
 use std::sync::Arc;
 
@@ -54,6 +55,7 @@ pub struct Bank {
     own_flyby: usize,
     own_chime: usize,
     own_echo: usize,
+    own_splash: usize,
     /// The pack's sound events, by name.
     events: Vec<EventSamples>,
     /// The pack's ambience layers, as its manifest names them: the window plays them by the
@@ -79,6 +81,7 @@ impl Bank {
             own_flyby: 0,
             own_chime: 0,
             own_echo: 0,
+            own_splash: 0,
             events: Vec::new(),
             ambience: Vec::new(),
             problems: Vec::new(),
@@ -92,6 +95,7 @@ impl Bank {
         bank.own_flyby = bank.add(synth::flyby());
         bank.own_chime = bank.add(synth::chime());
         bank.own_echo = bank.add(synth::echo());
+        bank.own_splash = bank.add(synth::splash());
         bank
     }
 
@@ -339,6 +343,16 @@ impl Bank {
         self.event("flyby")
     }
 
+    /// The name of the event a splash plays in water whose area is made of `material`: the
+    /// pack's `splash.<material>`, else its `splash`; `None` when it has neither (the
+    /// window's own sample sounds).
+    pub fn splash_event_name(&self, material: Option<&str>) -> Option<&str> {
+        material
+            .and_then(|m| self.event_index(&format!("splash.{m}")))
+            .or_else(|| self.event_index("splash"))
+            .map(|index| self.events.get(index).map_or("", |e| e.name.as_str()))
+    }
+
     /// Every event, by name.
     pub fn events(&self) -> impl Iterator<Item = &EventSamples> {
         self.events.iter()
@@ -368,6 +382,12 @@ impl Bank {
     /// The echo of such a sound off a surface: the window's own.
     pub fn echo(&self) -> Arc<Sample> {
         self.get(self.own_echo)
+    }
+
+    /// A splash: the window's own, as no splash sample ships with the window (a pack gives
+    /// it as an event, `splash` or `splash.<material>`).
+    pub fn splash(&self) -> Arc<Sample> {
+        self.get(self.own_splash)
     }
 }
 
