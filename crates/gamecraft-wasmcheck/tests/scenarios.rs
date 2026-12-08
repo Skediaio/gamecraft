@@ -860,14 +860,16 @@ fn the_zeroed_shot_scenario_hashes_its_elevation_its_hits_and_its_ticks() {
             "tick 0",
             "elevation",
             "query.aim",
-            "hit at 100 m",
-            "hit at 200 m",
-            "hit at 300 m",
+            // The farthest screen first: a level look always flies the same path.
             "hit at 400 m",
-            // 56 ticks after the start: the four shots flew to their screens first.
-            "tick 116",
-            "tick 176",
-            "tick 236",
+            "hit at 300 m",
+            "hit at 200 m",
+            "hit at 100 m",
+            // 80 ticks after the start: the four shots flew to their screens first (34, 24,
+            // 15 and 7).
+            "tick 140",
+            "tick 200",
+            "tick 260",
             "guard's first hit",
         ]
     );
