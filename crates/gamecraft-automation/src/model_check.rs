@@ -513,6 +513,7 @@ impl Host {
             plays: Vec::new(),
             bodies: Vec::new(),
             wheels: Vec::new(),
+            mounts: Vec::new(),
             ruts: None,
             hands: Default::default(),
             lamps: Default::default(),

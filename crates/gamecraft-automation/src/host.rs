@@ -386,6 +386,12 @@ pub struct RenderRequest {
     /// them as `gamecraft_render::WorldRenderer::set_wheels`; a vehicle left out shows its
     /// wheels as the document has them, at rest.
     pub wheels: Vec<(EntityId, Vec<gamecraft_sim::WheelState>)>,
+    /// What the simulation has of each vehicle's ring mounts ([`gamecraft_sim::MountState`]),
+    /// one per seat of its `vehicle` component that has a `mount`, in the seats' order; empty
+    /// when nothing plays. A renderer applies them as
+    /// `gamecraft_render::WorldRenderer::set_mounts`; a vehicle left out shows its mounts as
+    /// the document has them, at rest.
+    pub mounts: Vec<(EntityId, Vec<gamecraft_sim::MountState>)>,
     /// Each character's selected weapon and its current switch, if any.
     pub hands: BTreeMap<EntityId, HandsState>,
     /// The lamps the running simulation switched on or off against the document's word, by
