@@ -51,6 +51,43 @@ nodes drawn where the simulation has them and the gunner's camera on the cradle.
   the muzzle the picture draws is the muzzle the round leaves. A vehicle without a model draws
   no mount (open: a placeholder ring and barrel for a mount on a shape).
 
+### 2026-12-07: The materials table is edited by commands, on the document and on a running world; a material goes only when no surface names it
+
+M5 step 2 left the table as document data (2026-11-29, *No command for the table yet*). Wanted:
+a game master changes what a wall stops between two shots (AGENTS.md rule 6), and a pack's
+script tunes a material while the world plays. Decisions (`design/ballistics.md`, *As built: the
+table while the world plays*):
+
+- **`material.set` is an upsert with the fields given.** It adds a material by name or changes
+  the one that has it; only the parameters given change, a null `density_kg_m3`, `wear` or
+  `effect` takes the field off, and `resistance_mpa` is required only for a material the world
+  does not have. Chosen over taking a whole entry (the file's shape, as `entity.set_component`
+  takes a whole component) because a game master changes one number of a material the pack
+  numbered, and over `material.add` beside `material.set` (as the sheets have) because one verb
+  is enough for a table of 256 whose key is the name.
+- **`material.remove` refuses while a surface names it**, as decided on 2026-11-29, and names
+  every surface: the ground, an entity's `material` component, a plate a character wears with
+  its zones, and a collider part of a model asset that an entity shows with the `mesh`
+  collider. The last is the asset's to say and the document's validation cannot check it; a
+  command that removed such a material would make a round stop in that part as no material
+  would, on a running world, with nothing said. Chosen over the fallback the design has for a
+  typo in a file (the event says the name) because that is for a mistake, not for something a
+  command does on purpose.
+- **Both are World commands**, so everything rule 6 promises comes with the session and no
+  mechanism was added: the copy of the running world is taken over, the change is seen from
+  the next tick, the state hash moves with the world's text (the table is in it), the journal
+  records the command and a replay ends on the same hash, `sim.undo` gives a turn back with it,
+  and the document is untouched until the session keeps the result. The simulation reads a
+  material at hit time and the engine its effect at event time; neither keeps a copy.
+- **A material that came or changed is a change that touched no entity.** `World::changes_since`
+  sent every change of the table down the whole take-over (every entity read again, the static
+  hash's text written whole) because a material that went can leave a reference dangling; one
+  that came or changed its numbers cannot, and nothing an entity is checked against reads a
+  material's fields. From today only a material that went is a whole take-over, and
+  `material.set` costs the table and the frame of the text (rule 18).
+- **`world.inspect` lists a material's `effect`**, which it left out although it says every
+  field.
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 ### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields
@@ -3158,7 +3195,8 @@ car door and a sandbag do to a round, with numbers a pack can tune. Decisions (M
   usual guess). The draws are forked by a label, the round's id and its number of turns.
 - **No command for the table yet.** The table comes with a world's layers or a prefab and
   `world.inspect` lists it; `material.set` and `material.remove` are a small follow-up, with the
-  check that no surface names a material still in use.
+  check that no surface names a material still in use. (Done 2026-12-07: the decision of that
+  day, *The materials table is edited by commands*.)
 
 ### 2026-11-29: The window asks the adapter for its real buffer limits
 

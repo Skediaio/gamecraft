@@ -5218,6 +5218,319 @@ pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// One round from the gun called `gun` of `play` (`pitch_deg` when given), then `ticks` on
+/// without a hash per step; the step's events go to `events`, the state hash to `hashes` under
+/// `label`, and the step's answer is given back.
+fn shoot(
+    play: &mut Play<'_>,
+    gun: &str,
+    pitch_deg: Option<f64>,
+    ticks: u64,
+    label: &str,
+    events: &mut Vec<String>,
+) -> Result<Value, String> {
+    let fire = match pitch_deg {
+        Some(pitch) => json!({"entity": gun, "pitch_deg": pitch}),
+        None => json!({"entity": gun}),
+    };
+    run(&mut play.session, "sim.fire", &fire)?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": ticks, "hash": false}),
+    )?;
+    for event in answer
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        events.push(event.to_string());
+    }
+    play.mark(label)?;
+    Ok(answer)
+}
+
+/// The first event of a shot's answer, as text.
+fn first_event(answer: &Value) -> Result<String, String> {
+    answer
+        .get("events")
+        .and_then(Value::as_array)
+        .and_then(|events| events.first())
+        .map(Value::to_string)
+        .ok_or_else(|| format!("no event in {answer}"))
+}
+
+/// The materials table while the world plays (`docs/design/ballistics.md`, *As built: the
+/// table while the world plays*, 2026-12-07): the range of the burst, with ground of earth
+/// and a soldier in a plate of ceramic beside the board. Three guns put a round each into the
+/// board, the plate and the ground; `material.set` changes each material between two shots
+/// (the board stops its round, the plate lets its round into the thorax, the ground bounces
+/// one), `material.remove` is refused while the board names its material and takes a material
+/// nothing names. The state hash after every shot and command, the refusal's text, then every
+/// event's text and the table as `world.inspect` lists it at the end: the table is in the
+/// running world's text, so the hash moves with each change.
+pub fn material_live(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("material-live", 47);
+    world.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        material: Some("earth".to_string()),
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
+        gamecraft_world::Material {
+            effect: None,
+            resistance_mpa,
+            hard,
+            ricochet_deg,
+            deflect_mrad_per_m,
+            density_kg_m3: None,
+            wear: None,
+        }
+    };
+    for (name, m) in [
+        ("drywall", material(270.0, false, 0.0, 300.0)),
+        ("ceramic", material(5000.0, true, 25.0, 60.0)),
+        ("earth", material(100.0, false, 0.0, 500.0)),
+    ] {
+        world.materials.insert(name.to_string(), m);
+    }
+    let launcher = Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule: 0.05,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.25),
+        muzzle_height_m: 1.4,
+        ..Launcher::default()
+    };
+    let mut placed = |name: &str, draft: EntityDraft| -> Result<(), String> {
+        world
+            .add_entity(draft)
+            .map(|_| ())
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    for (name, at) in [
+        ("At the board", [0.0, 0.0, 0.0]),
+        ("At the plate", [5.0, 0.0, 0.0]),
+        ("At the ground", [-5.0, 0.0, 0.0]),
+    ] {
+        placed(
+            name,
+            EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(launcher.clone())],
+                ..EntityDraft::default()
+            },
+        )?;
+    }
+    // A board of drywall 12 mm thick in front of the first gun.
+    placed(
+        "Board",
+        EntityDraft {
+            name: "Board".to_string(),
+            position: [0.0, 0.0, -10.006],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [4.0, 3.0, 0.012],
+                    ..Shape::default()
+                }),
+                Component::Material(MadeOf {
+                    material: "drywall".to_string(),
+                }),
+            ],
+            ..EntityDraft::default()
+        },
+    )?;
+    // A soldier in front of the second, a plate of ceramic over the front of the thorax.
+    placed(
+        "Target",
+        EntityDraft {
+            name: "Target".to_string(),
+            position: [5.0, 0.0, -10.0],
+            rotation_y_deg: 180.0,
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health::default()),
+                Component::HitZones(gamecraft_world::HitZones::default()),
+                Component::Plates(gamecraft_world::Plates {
+                    plates: vec![gamecraft_world::Plate {
+                        zone: "thorax".to_string(),
+                        facing: gamecraft_world::PlateFacing::Front.into(),
+                        material: "ceramic".to_string(),
+                        thickness_m: 0.02,
+                        ..gamecraft_world::Plate::default()
+                    }],
+                }),
+            ],
+            ..EntityDraft::default()
+        },
+    )?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    // The board lets its round through, and stops the next one once its material is harder.
+    let answer = shoot(
+        &mut play,
+        "At the board",
+        None,
+        30,
+        "board through",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"penetrate\"") || !first.contains("\"material\":\"drywall\"") {
+        return Err(format!(
+            "the first round did not go through the board: {first}"
+        ));
+    }
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "drywall", "resistance_mpa": 5400, "hard": true}),
+    )?;
+    play.mark("board set")?;
+    let answer = shoot(
+        &mut play,
+        "At the board",
+        None,
+        30,
+        "board stopped",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"hit\"") || !first.contains("\"depth_m\"") {
+        return Err(format!("the board did not stop the second round: {first}"));
+    }
+    // The plate stops its round, and lets the next one into the thorax at a weaker ceramic.
+    let answer = shoot(
+        &mut play,
+        "At the plate",
+        None,
+        30,
+        "plate stopped",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"plate\":\"ceramic\"") {
+        return Err(format!("the plate did not stop the first round: {first}"));
+    }
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "ceramic", "resistance_mpa": 1500}),
+    )?;
+    play.mark("plate set")?;
+    let answer = shoot(
+        &mut play,
+        "At the plate",
+        None,
+        30,
+        "plate through",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"penetrate\"") || !first.contains("\"zone\":\"thorax\"") {
+        return Err(format!(
+            "the plate did not let the second round through: {first}"
+        ));
+    }
+    // The ground takes its round, and bounces the next one once its material says so.
+    let answer = shoot(
+        &mut play,
+        "At the ground",
+        Some(-5.0),
+        60,
+        "ground hit",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"hit\"") || !first.contains("\"material\":\"earth\"") {
+        return Err(format!("the ground did not take the first round: {first}"));
+    }
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "earth", "ricochet_deg": 20}),
+    )?;
+    play.mark("ground set")?;
+    let answer = shoot(
+        &mut play,
+        "At the ground",
+        Some(-5.0),
+        60,
+        "ground ricochet",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"ricochet\"") {
+        return Err(format!(
+            "the ground did not bounce the second round: {first}"
+        ));
+    }
+    // The board still names drywall: the removal is refused, and its sentence is hashed.
+    let refused = match play
+        .session
+        .run("material.remove", &json!({"name": "drywall"}))
+    {
+        Ok(_) => {
+            return Err(
+                "material.remove took the board's material while the board names it".to_string(),
+            );
+        }
+        Err(e) => e.to_string(),
+    };
+    play.hashes
+        .push(("removal refused".to_owned(), hash_text(&refused)));
+    // A material nothing names goes, and the hash comes back to what it was.
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "wood", "resistance_mpa": 60,
+                "wear": {"radius_m": 0.025, "loss_m_per_j": 1e-5}}),
+    )?;
+    play.mark("wood added")?;
+    run(
+        &mut play.session,
+        "material.remove",
+        &json!({"name": "wood"}),
+    )?;
+    play.mark("wood removed")?;
+    let inspect = run(
+        &mut play.session,
+        "world.inspect",
+        &json!({"entities": false}),
+    )?;
+    let materials = inspect
+        .get("materials")
+        .ok_or("world.inspect does not list the materials")?;
+    if materials.to_string().contains("wood") {
+        return Err(format!("wood is still in the table: {materials}"));
+    }
+    play.hashes
+        .push(("materials".to_owned(), hash_text(&materials.to_string())));
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    play.hashes
+        .push((format!("{} events", events.len()), hex(all.finish())));
+    Ok(())
+}
+
 /// A plate that wears (`docs/design/ballistics.md`, *Plates wear*): a ceramic tile over a
 /// soldier's thorax, of a material that loses a hundredth of a millimetre of effective
 /// thickness per joule within 25 mm of a hit and fails after 2500 J in all. A gun 10 m away

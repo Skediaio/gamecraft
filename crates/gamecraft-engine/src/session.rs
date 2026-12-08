@@ -244,7 +244,7 @@ const MODULES: &[&[Registration]] = &[
     crate::seat_cmds::SPECS,
     crate::door_cmds::SPECS,
     crate::plate_cmds::SPECS,
-    crate::plate_cmds::SPECS,
+    crate::material_cmds::SPECS,
     crate::expr_cmds::SPECS,
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,

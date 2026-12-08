@@ -78,6 +78,7 @@ mod journal_cmds;
 mod locale_cmds;
 pub mod marking_cmds;
 mod marks;
+pub mod material_cmds;
 pub mod menu;
 pub mod menu_cmds;
 pub mod mixer;

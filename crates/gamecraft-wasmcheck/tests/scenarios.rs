@@ -122,6 +122,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "weapon-kit-chamber",
             "weapon-downed",
             "plate-worn",
+            "material-live",
             "ai-skill",
             "treat-wounds",
             "ai-teams",
@@ -444,10 +445,12 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// same thirteen), and in the zeroed-shot play every hit is at another place of its screen
 /// (the elevation and `query.aim` are the look's, as they were). Re-pinned 2026-12-07: only
 /// the zeroed-shot `query.aim` moved, its answer saying `muzzle_velocity_mps` since the
-/// barrel (`decisions.md`, 2026-12-07); every state hash and every hit stands.
+/// barrel (`decisions.md`, 2026-12-07); every state hash and every hit stands. The table
+/// while the world plays (`material-live`) is pinned on 2026-12-07, natively: the hash moves
+/// with each change of the table and comes back when a material that came goes again.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
-    let pinned: [(&str, &[&str]); 3] = [
+    let pinned: [(&str, &[&str]); 4] = [
         (
             "hit-zones",
             &[
@@ -505,6 +508,41 @@ fn materials_without_wear_hash_as_they_did() {
                 "0399d717825303dd",
                 "guard's first hit",
                 "06f35e52bfcc2083",
+            ],
+        ),
+        (
+            "material-live",
+            &[
+                "tick 0",
+                "11c5431b71a18432",
+                "board through",
+                "2f52ed289f0dced5",
+                "board set",
+                "434969e07231412b",
+                "board stopped",
+                "fc5b0fe61d0e8314",
+                "plate stopped",
+                "804dfc8bfde8b62b",
+                "plate set",
+                "cdc335c28d308457",
+                "plate through",
+                "cd4d77f73834c327",
+                "ground hit",
+                "390a9750aea84693",
+                "ground set",
+                "2cabf708778ceedd",
+                "ground ricochet",
+                "90775fdbdf43ce44",
+                "removal refused",
+                "6890d422f8428898",
+                "wood added",
+                "edda00954b44dd6b",
+                "wood removed",
+                "90775fdbdf43ce44",
+                "materials",
+                "1b5b4c920a8a0dea",
+                "7 events",
+                "f70ddfef92381898",
             ],
         ),
     ];
@@ -1535,6 +1573,45 @@ fn the_plate_worn_scenario_stops_wears_fails_and_leaves_the_zone_open() {
             "fourth unprotected",
             "7 events",
             "plates",
+        ]
+    );
+}
+
+/// The materials table while the world plays (`material-live`): a hash after each shot and
+/// each change of the table and at the end, the refusal in between; the story is the one told
+/// above, and the hashes are the pinned ones (`materials_without_wear_hash_as_they_did`).
+#[test]
+fn the_material_live_scenario_changes_what_a_round_meets_between_two_shots() {
+    let o = outcome("material-live");
+    let mut all: Vec<&str> = o
+        .hashes
+        .iter()
+        .flat_map(|(l, h)| [l.as_str(), h.as_str()])
+        .collect();
+    let events = all.split_off(all.len() - 2).to_vec();
+    assert_eq!(
+        events,
+        ["7 events", "f70ddfef92381898"],
+        "seven events: through, stopped, stopped, through, hit, hit and bounced"
+    );
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "board through",
+            "board set",
+            "board stopped",
+            "plate stopped",
+            "plate set",
+            "plate through",
+            "ground hit",
+            "ground set",
+            "ground ricochet",
+            "removal refused",
+            "wood added",
+            "wood removed",
+            "materials",
+            "7 events",
         ]
     );
 }

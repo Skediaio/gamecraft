@@ -583,6 +583,34 @@ fn session_with_sheet(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a material: the example world's table is empty (giving it
+/// one would change its hash), so they run on the example world with a `drywall` material
+/// added to the document before the session starts, which is no undo step. `material.set`'s
+/// own example adds one called `drywall`.
+const NEEDS_MATERIAL: &str = "material.";
+
+fn session_with_material(playing: bool) -> Session {
+    use gamecraft_world::Material;
+    let mut world = example().document().clone();
+    world.materials.insert(
+        "drywall".into(),
+        Material {
+            effect: None,
+            resistance_mpa: 270.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 300.0,
+            density_kg_m3: Some(800.0),
+            wear: None,
+        },
+    );
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if name == "camera.clear" {
@@ -650,6 +678,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_tilemap(scope == Scope::Play)
     } else if name.starts_with(NEEDS_SHEET) && name != "sheet.add" {
         session_with_sheet(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_MATERIAL) && name != "material.set" {
+        session_with_material(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {

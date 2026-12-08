@@ -57,6 +57,7 @@ mod layers;
 mod loose_items;
 mod lower;
 mod marking_cmds;
+mod material_live;
 mod menus;
 mod models;
 mod mounts;
