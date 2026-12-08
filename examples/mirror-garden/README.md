@@ -73,7 +73,11 @@ its Play sends `var.set {name: "phase", value: 1}`. Escape opens the pause menu
 (`project/menus/pause.json`), which makes the game wait and has **Take back the last move**
 (`sim.undo`) and **Play this level again** (`again`: the level is grown again from the same
 seed, so it is the same level). The won screen (`project/menus/won.json`) opens while `phase`
-is 3 and offers *Next level* (`next`). Each says with `opens` which value of `phase` brings it
+is 3 and offers *Next level* (`next`) and the same level again. *Next level* and *Play this
+level again* are a move of the game (`move: true` in the button's `act`, `docs/design/ui.md`):
+the host sends the command and then `sim.step {move: true}`, so the won screen closes by its
+rule and the tick comes with the click, in a world that steps on its input
+(`docs/design/turns.md`). Each screen says with `opens` which value of `phase` brings it
 up (`docs/design/ui.md`). Their words are in `project/lang/`, English and Flemish Dutch.
 
 The HUD (`project/hud/mirror-garden.json`) binds text widgets to `var.level`, `var.moves` and
@@ -115,13 +119,17 @@ Everything is commands and data, nothing is engine code for this game:
   pieces of the one before are put away), `gs`, `gd` (the pieces are placed and turned, the
   crystals' pips set), `check` (the crystals, the `solved` flag), `fin` (turn or grow again a
   level that opens lit, or give the level free), `keys` (the four actions), `next` and `again`.
-- **A level is built over two steps.** The engine's scripts have a budget of 40 000 operations
+- **A level is built over two ticks.** The engine's scripts have a budget of 40 000 operations
   a tick, and growing the largest level, lighting it and drawing it do not fit in one: so the
-  growth runs while no tick passes (the step after *Next level*), the light of the level
-  before is hidden at its end, and the first press brings the tick that places the pieces,
-  turns them, lights them and draws them, each with a budget of its own. `a-light` is the rule
-  that runs first on every tick and starts that pass; one the budget cut short is ended on the
-  next tick (`pend`), and a level that has to be grown or turned again waits for it too.
+  growth runs on the step a level starts on (the one *Next level* brings, or `sim.start` for
+  the first), the light of the level before is hidden at its end, and its last script asks for
+  the next turn (`request_turn()`, `docs/design/turns.md`): the tick that places the pieces,
+  turns them, lights them and draws them, with a budget of its own and no key pressed. Before
+  2026-12-07 the player's first press brought that tick, so the garden stood empty until then.
+  `a-light` is the rule that runs first on every tick and starts that pass; a level that has to
+  be turned or grown again asks for its next tick in `fin`. (One the budget cut short is ended
+  on the next tick (`pend`): a press brings it, for the script that would ask was refused; no
+  level of the four seeds' 24 needs it.)
 - **Undo is the engine's** history (`sim.undo`), not a stack of the pack: a turn-based world
   keeps the simulation as it stood at the end of its last turns, and taking one back gives the
   earlier state hash exactly. The pack only sends the command.

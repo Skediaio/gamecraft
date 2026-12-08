@@ -376,3 +376,184 @@ fn collider_nodes_say_what_their_parts_are_made_of_and_the_session_gets_it() {
     assert_eq!(barn["collider"]["materials"], json!([null, null, null]));
     assert_eq!(barn["warnings"], json!([]), "{barn}");
 }
+
+/// The corners of a ramp: a square 2 m by 2 m on the ground and an edge 1 m up along z = 0.
+const RAMP: [[f32; 3]; 6] = [
+    [0.0, 0.0, 0.0],
+    [2.0, 0.0, 0.0],
+    [2.0, 0.0, 2.0],
+    [0.0, 0.0, 2.0],
+    [0.0, 1.0, 0.0],
+    [2.0, 1.0, 0.0],
+];
+
+/// The ramp's GLB, one mesh of 12 triangles, with `default` in `asset.extras.gamecraft.collider`
+/// (`Value::Null` for none).
+fn ramp(default: Value) -> Vec<u8> {
+    let [b0, b1, b2, b3, t0, t1] = RAMP;
+    let corners = [
+        b0, b1, b2, b0, b2, b3, b0, t0, t1, b0, t1, b1, t0, b3, b2, t0, b2, t1, b0, b3, t0, b1, t1,
+        b2,
+    ];
+    let mut bin = Vec::new();
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in corners {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+            bin.extend_from_slice(&p[k].to_le_bytes());
+        }
+    }
+    let mut asset = json!({"version": "2.0"});
+    if !default.is_null() {
+        asset["extras"] = json!({"gamecraft": {"collider": default}});
+    }
+    let doc = json!({
+        "asset": asset,
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "Ramp", "mesh": 0, "extras": {"gamecraft": {"material": "wood"}}}],
+        "meshes": [{"name": "RampMesh", "primitives": [{"attributes": {"POSITION": 0}}]}],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": bin.len()}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": corners.len(),
+                       "type": "VEC3", "min": lo, "max": hi}],
+    });
+    glb(&serde_json::to_vec(&doc).unwrap(), &bin)
+}
+
+/// The demo pack with a ramp imported as `models/ramp.glb`, opened.
+fn with_ramp(tag: &str, default: Value) -> (TempDir, Host) {
+    let dir = TempDir::new(tag);
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    fs::create_dir_all(dir.join("downloads")).unwrap();
+    fs::write(dir.join("downloads").join("ramp.glb"), ramp(default)).unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/ramp.glb", "to": "models/ramp.glb",
+               "license": "CC0-1.0", "author": "The GameCraft project",
+               "source_url": "https://example.org/ramp"}),
+    );
+    (dir, h)
+}
+
+/// A ray 0.75 m up, going west over the ramp's roof: inside its box, above its hull.
+fn over_the_roof(h: &mut Host, at: [f64; 3]) -> Value {
+    ok(
+        h,
+        "query.raycast",
+        json!({"origin": [at[0] + 5.0, at[1] + 0.75, at[2] + 1.5], "direction": [-1, 0, 0], "max_m": 12}),
+    )
+}
+
+#[test]
+fn a_ramp_s_hulls_and_its_file_s_collider_reach_the_list_and_the_session() {
+    let (_dir, mut h) = with_ramp(
+        "colliders-hulls",
+        json!({"shape": "convex", "from": "Ramp"}),
+    );
+    let list = ok(&mut h, "asset.list", json!({}));
+    let collider = &asset(&list, "models/ramp.glb")["collider"];
+    assert_eq!(collider["source"], "meshes", "{collider}");
+    assert_eq!(collider["materials"], json!(["wood"]), "{collider}");
+    let hulls = collider["hulls"].as_array().unwrap();
+    assert_eq!(hulls.len(), 1, "{collider}");
+    assert_eq!(hulls[0]["name"], "Ramp");
+    assert_eq!(hulls[0]["material"], "wood");
+    assert_eq!(hulls[0]["corners"].as_array().unwrap().len(), 6);
+    assert_eq!(hulls[0]["faces"].as_array().unwrap().len(), 8);
+    assert!(
+        (hulls[0]["volume_m3"].as_f64().unwrap() - 2.0).abs() < 1e-5,
+        "{hulls:?}"
+    );
+    assert_eq!(collider["hull_notes"], json!([]), "{collider}");
+    assert_eq!(
+        collider["default"],
+        json!({"shape": "convex", "from": "Ramp"}),
+        "{collider}"
+    );
+    // The session has them.
+    let document = h.session().document();
+    let hulls = document
+        .model_hulls("models/ramp.glb")
+        .expect("the hulls were handed over");
+    assert_eq!(hulls.hulls.len(), 1);
+    assert_eq!(hulls.hulls[0].name, "Ramp");
+    assert_eq!(
+        document.model_default("models/ramp.glb"),
+        Some(&gamecraft_world::ModelCollider::Convex {
+            from: Some("Ramp".into())
+        })
+    );
+    // A model of it that says `auto` takes the file's collider: the empty corner of the box
+    // is open to a ray, the roof is not.
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Ramp", "position": AT,
+               "components": [{"type": "model", "asset": "models/ramp.glb", "solid": true}]}),
+    );
+    let e = ok(&mut h, "entity.get", json!({"id": "Ramp"}));
+    assert_eq!(e["components"][0]["collider"], "auto");
+    let hit = over_the_roof(&mut h, AT);
+    assert_eq!(hit["hit"], false, "{hit}");
+    let hit = ok(
+        &mut h,
+        "query.raycast",
+        // The roof meets a ray going north at 0.75 m up, at z = 0.5.
+        json!({"origin": [AT[0] + 1.0, AT[1] + 0.75, AT[2] + 5.0], "direction": [0, 0, -1], "max_m": 12}),
+    );
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Ramp");
+    // The same from a world file in the pack: the hulls and the default come with the pack.
+    ok(&mut h, "file.save", json!({"path": "demo/ramp.gamecraft"}));
+    ok(&mut h, "file.open", json!({"path": "demo/ramp.gamecraft"}));
+    let hit = over_the_roof(&mut h, AT);
+    assert_eq!(hit["hit"], false, "from the world file: {hit}");
+    assert!(
+        h.session()
+            .document()
+            .model_default("models/ramp.glb")
+            .is_some(),
+        "the file's collider reached the session again"
+    );
+}
+
+#[test]
+fn a_file_s_collider_that_is_not_one_is_listed_as_a_warning_and_ignored() {
+    let (_dir, mut h) = with_ramp("colliders-bad-default", json!("meshh"));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let ramp = asset(&list, "models/ramp.glb");
+    assert!(ramp["collider"]["default"].is_null(), "{ramp}");
+    let warnings = ramp["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("asset.extras.gamecraft.collider")
+            && w.as_str().unwrap().contains("convex")),
+        "{warnings:?}"
+    );
+    assert!(
+        h.session()
+            .document()
+            .model_default("models/ramp.glb")
+            .is_none()
+    );
+    // Its hulls are there all the same.
+    assert_eq!(
+        h.session()
+            .document()
+            .model_hulls("models/ramp.glb")
+            .map(|h| h.hulls.len()),
+        Some(1)
+    );
+}

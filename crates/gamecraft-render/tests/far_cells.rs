@@ -158,7 +158,8 @@ fn a_far_cell_is_one_item_however_many_colours_it_shows() {
         HlodStats {
             cells: 64,
             drawn: 64,
-            triangles: 1024 * 12
+            triangles: 1024 * 12,
+            ..HlodStats::default()
         },
         "{:?}",
         p.stats.hlod

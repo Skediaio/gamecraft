@@ -1,10 +1,12 @@
-//! Far levels of detail for groups: the static shapes and models of a cell of the ground
-//! merged into one item per cell, a mesh per colour or material, drawn where the cell is far
-//! and its own items are culled. Per-model levels (step 2) still draw every instance; a
+//! Far levels of detail for groups: the static shapes, models and plants of a cell of the
+//! ground merged into one item per cell, a mesh per colour or material, drawn where the cell
+//! is far and its own items are culled. Per-model levels (step 2) still draw every instance; a
 //! district of a hundred thousand draws per pass needs a level per *group*.
 //!
 //! The ground is cut in cells of [`CELL_M`] metres. A cell's merged meshes hold every static
-//! shape under its entity's transform and every static model at its coarsest level; they take
+//! shape under its entity's transform, every static model at its coarsest level and every
+//! plant at its farthest level ([`crate::plants::generate_coarsest`]: no wind in a merged
+//! mesh); they take
 //! over where the cell is farther than the largest draw distance of its own
 //! items (at least [`NEAR_MIN_M`]) and is drawn until [`FAR_M`]. The real items of the cell
 //! draw until a cell's diagonal past that, so that a cluster at the cell's far corner never
@@ -26,7 +28,7 @@
 
 use crate::mesh::MeshData;
 use gamecraft_math::StateHasher;
-use gamecraft_world::{Entity, Model, Shape};
+use gamecraft_world::{Entity, Model, Plant, Shape};
 use glam::{Mat4, Vec3};
 
 /// The side of a cell of the ground, metres.
@@ -221,6 +223,19 @@ impl Content {
             }
             self.hasher.write_f64(glow.strength);
         }
+    }
+
+    /// A plant entity: its recipe (species, seed, growth) and the version of the generator
+    /// that grew its farthest level ([`crate::plants::GENERATOR_VERSION`]), so that another
+    /// recipe, or the same one grown by another generator, is another cell. The leaf density
+    /// is left out: no picture reads it.
+    pub fn plant(&mut self, e: &Entity, p: &Plant) {
+        self.pose(e);
+        self.hasher.write_u8(2);
+        self.hasher.write_str(&p.species);
+        self.hasher.write_u64(p.seed);
+        self.hasher.write_f64(p.growth);
+        self.hasher.write_u64(crate::plants::GENERATOR_VERSION);
     }
 
     /// The nodes of a model's asset that the attachments mounted on it hide
@@ -669,6 +684,67 @@ mod tests {
                 ..glow
             })),
             "another strength"
+        );
+        // A plant is its recipe: the species, the seed, the growth and the generator's
+        // version are the content; the leaf density is not, and no plant writes nothing (a
+        // cell without one keeps its hash).
+        let plant =
+            |species: &str, seed: u64, growth: f64, density: Option<f64>| gamecraft_world::Plant {
+                species: species.into(),
+                seed,
+                growth,
+                leaf_density_per_m: density,
+            };
+        let cell = Cell::of(0.0, 0.0);
+        let e = w.entity(id).unwrap();
+        let by_hand = |p: &gamecraft_world::Plant, version: u64| {
+            let mut c = Content::new(cell, 1);
+            c.model(e, &model);
+            c.pose(e);
+            c.hasher.write_u8(2);
+            c.hasher.write_str(&p.species);
+            c.hasher.write_u64(p.seed);
+            c.hasher.write_f64(p.growth);
+            c.hasher.write_u64(version);
+            c.finish()
+        };
+        let with = |p: &gamecraft_world::Plant| {
+            let mut c = Content::new(cell, 1);
+            c.model(e, &model);
+            c.plant(e, p);
+            c.finish()
+        };
+        let oak = plant("quercus-robur", 3, 1.0, None);
+        assert_eq!(with(&oak), with(&oak), "the same recipe");
+        assert_eq!(
+            with(&oak),
+            by_hand(&oak, crate::plants::GENERATOR_VERSION),
+            "the generator's version is part of the content"
+        );
+        assert_ne!(
+            with(&oak),
+            by_hand(&oak, crate::plants::GENERATOR_VERSION + 1),
+            "another generator is another cell"
+        );
+        assert_ne!(
+            with(&oak),
+            with(&plant("quercus-robur", 4, 1.0, None)),
+            "another seed"
+        );
+        assert_ne!(
+            with(&oak),
+            with(&plant("quercus-robur", 3, 0.5, None)),
+            "another growth"
+        );
+        assert_ne!(
+            with(&oak),
+            with(&plant("betula-pendula", 3, 1.0, None)),
+            "another species"
+        );
+        assert_eq!(
+            with(&oak),
+            with(&plant("quercus-robur", 3, 1.0, Some(0.4))),
+            "the leaf density is no content"
         );
     }
 }

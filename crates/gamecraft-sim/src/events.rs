@@ -1,4 +1,5 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
+//! a character held back on its way over the navigation mesh,
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
@@ -539,6 +540,20 @@ pub enum EventKind {
         /// How far the obstacle's top is above the feet where the move started, metres.
         height_m: f64,
     },
+    /// The character `who`, walking the navigation mesh, is held back by something the mesh
+    /// does not know (`crate::held_back`): it made less than a quarter of the progress it set
+    /// out to make for the seconds of its behaviour's `held` block. `target` is what holds it
+    /// when the collision or the avoidance named it (a character, a solid, a body), `None`
+    /// when nothing did; `at` is where it stood. Raised once per hold.
+    #[serde(rename = "nav.held")]
+    NavHeld {
+        /// The character (`$who`).
+        who: EntityId,
+        /// What holds it (`$target`), when it is known.
+        target: Option<EntityId>,
+        /// Where it stood, world metres.
+        at: [f64; 3],
+    },
     /// The character `who` took the rigid body `target` in its hands
     /// (`crate::throw` docs): by a press of `interact` or by `body.pick_up`. The body meets
     /// nothing until it leaves them.
@@ -837,6 +852,7 @@ impl EventKind {
             EventKind::Revived { .. } => "revived",
             EventKind::Entered { .. } => "entered",
             EventKind::Exited { .. } => "exited",
+            EventKind::NavHeld { .. } => "nav.held",
         }
     }
 
@@ -872,7 +888,8 @@ impl EventKind {
             | EventKind::Revived { who, .. }
             | EventKind::Entered { who, .. }
             | EventKind::Exited { who, .. }
-            | EventKind::ClipEnded { who, .. } => Some(*who),
+            | EventKind::ClipEnded { who, .. }
+            | EventKind::NavHeld { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. }
             | EventKind::DoorOpened { who, .. }
@@ -932,6 +949,7 @@ impl EventKind {
             | EventKind::Revived { target, .. }
             | EventKind::Entered { target, .. }
             | EventKind::Exited { target, .. } => Some(*target),
+            EventKind::NavHeld { target, .. } => *target,
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }

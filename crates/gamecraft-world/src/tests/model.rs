@@ -45,10 +45,21 @@ fn a_model_reads_with_its_defaults_and_writes_back() {
     let Component::Model(m) = &c else { panic!() };
     assert_eq!(m.scale, 1.0);
     assert!(!m.solid);
-    assert_eq!(m.collider, ModelCollider::Box);
+    // A collider left out is the asset's own default (else its box), written `auto`: what a
+    // file declares in `asset.extras.gamecraft.collider`, as the distances of detail do.
+    assert_eq!(m.collider, ModelCollider::Auto);
     let text = serde_json::to_string(&c).unwrap();
     assert_eq!(
         text,
+        r#"{"type":"model","asset":"models/crate.glb","scale":1.0,"solid":false,"collider":"auto"}"#
+    );
+    // A `box` written is a `box` read: a document of before keeps its text, to the bit.
+    let boxed: Component = serde_json::from_str(
+        r#"{"type":"model","asset":"models/crate.glb","scale":1.0,"solid":false,"collider":"box"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&boxed).unwrap(),
         r#"{"type":"model","asset":"models/crate.glb","scale":1.0,"solid":false,"collider":"box"}"#
     );
     assert!(
@@ -70,7 +81,7 @@ fn a_hidden_model_is_written_only_when_hidden() {
     let text = serde_json::to_string(&hidden).unwrap();
     assert_eq!(
         text,
-        r#"{"type":"model","asset":"models/crate.glb","scale":1.0,"solid":false,"collider":"box","visible":false}"#
+        r#"{"type":"model","asset":"models/crate.glb","scale":1.0,"solid":false,"collider":"auto","visible":false}"#
     );
     let again: Component = serde_json::from_str(&text).unwrap();
     assert_eq!(again, hidden);
@@ -299,12 +310,12 @@ fn lod_distances_are_optional_increasing_and_never_past_the_draw_distance() {
 
 #[test]
 fn an_emissive_override_round_trips_is_written_only_when_set_and_names_what_is_wrong() {
-    // Without it nothing is written: the text a model always had.
+    // Without it nothing is written: the text a model has without one.
     let plain: Component =
         serde_json::from_str(r#"{"type": "model", "asset": "models/lamp.glb"}"#).unwrap();
     assert_eq!(
         serde_json::to_string(&plain).unwrap(),
-        r#"{"type":"model","asset":"models/lamp.glb","scale":1.0,"solid":false,"collider":"box"}"#
+        r#"{"type":"model","asset":"models/lamp.glb","scale":1.0,"solid":false,"collider":"auto"}"#
     );
     // With it: after the rest of the component, and the same when read again.
     let text = r#"{"type":"model","asset":"models/lamp.glb","scale":1.0,"solid":false,"collider":"box","emissive":{"color":[1.0,0.5,0.25],"strength":40.0}}"#;

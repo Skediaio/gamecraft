@@ -42,7 +42,7 @@ fn entity_add_takes_a_model_and_a_bad_asset_names_the_field() {
     let got = s.run("entity.get", &json!({"id": "Crate"})).unwrap();
     let text = got.to_string();
     assert!(
-        text.contains("models/crate.glb") && text.contains("\"collider\":\"box\""),
+        text.contains("models/crate.glb") && text.contains("\"collider\":\"auto\""),
         "{text}"
     );
     let e = s

@@ -178,15 +178,18 @@ pub fn body(upright: f32, aiming: bool, pitch_deg: f32) -> BodyMotion {
     }
 }
 
-/// Pictures of the same state until the clips have faded in; the last is the one kept.
+/// The same state until the clips have faded in, then its picture. The clock runs without
+/// drawing (`WorldRenderer::advance`): a 1280x720 picture costs some 18 s on a hosted runner's
+/// software adapter, and six of them were drawn only to be thrown away until 2026-12-07.
 pub fn settle(r: &mut WorldRenderer, camera: Camera, t0: f64) -> (Picture, f64) {
     let mut t = t0;
-    let mut last = picture(r, camera, t);
-    for _ in 0..6 {
+    r.advance(camera, t).unwrap();
+    for _ in 0..5 {
         t += 0.2;
-        last = picture(r, camera, t);
+        r.advance(camera, t).unwrap();
     }
-    (last, t)
+    t += 0.2;
+    (picture(r, camera, t), t)
 }
 
 /// Views of a soldier whose stance has its middle at `y` over the ground and `z`: from its

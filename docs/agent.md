@@ -522,6 +522,15 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   heard, and home, a new way planned every tick it needs one; with no way it holds and
   `gm.overview`'s `steer.blocked` says why. Characters that walk the mesh give way to each
   other and never walk through one another (`design/navigation.md`, *Local avoidance*).
+- A character that walks the mesh and is held back by something the mesh does not know (one
+  that stands in its way, a vehicle, a crate dropped on its way after the mesh was built) says
+  so after a second: `nav.held` in `sim.state`, `entity.get` and `gm.overview` says since when,
+  `by` (the entity, or `unknown`), where it stood and how many tries were made, and a `nav.held`
+  event is raised (`{"event": "nav.held", "who", "target"}`). By default the engine gets it
+  round it: a sidestep, then a new way with what holds it kept out; when there is none the
+  order fails and `walk.blocked` or `steer.blocked` says by what. `ai.set {held_after_s,
+  held_tries}` changes the numbers per behaviour; `held_tries: 0` only reports, for a rule of
+  your own on the trigger (`design/navigation.md`, *Held back by what the mesh does not know*).
 - A character leaves a surface by a link too (`design/navigation.md`, *Off-mesh links*): it
   jumps down a ledge of at most its `max_drop_m` (2 m; `character.max_drop_m`), and climbs a
   ladder or vaults a fence declared as a `nav_link` component when its `can` names the kind
@@ -712,8 +721,9 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   hit a point or an entity in the current air and wind (`reachable`, `time_of_flight_s`,
   `drop_m`, `drift_m`); `sim.input {face_entity}` keeps a character facing a target with the
   pitch for the drop.
-- **Hits.** A projectile hits the terrain, any shape (solid or not), the collider boxes of
-  models and characters (a capsule from feet to head): a `hit` event `{projectile, shooter,
+- **Hits.** A projectile hits the terrain, any shape (solid or not), the collider of a model
+  (its box, its parts or the hulls of a `convex` collider) and characters (a capsule from
+  feet to head): a `hit` event `{projectile, shooter,
   target, point, normal, speed_mps, energy_j, material?, depth_m?, zone?, plate?}`; `target` is
   null for the terrain. `sim.step` and `sim.state` list the `projectiles` in flight, with each round's
   `energy_j` and how many surfaces have `turns` it.

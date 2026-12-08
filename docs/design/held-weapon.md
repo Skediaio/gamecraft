@@ -108,8 +108,10 @@ would have cost the far world ten times its depth resolution (a room 7 m behind 
 through from 2 km), so the 1 cm waited for a reversed-Z buffer in VisionCraft: there since
 v0.2.4, which resolves `2^-24 x distance` at any near plane (0.03 mm at 400 m), and the far
 world's depth tests hold with it (`tests/depth.rs`). The simulation keeps the eye 12 cm from
-what is solid (`EYE_CLEARANCE_M`), so the nearer plane never looks into a wall. What still
-follows: the lift of the decals, sized for the standard buffer (`decals.rs`), can shrink.
+what is solid (`EYE_CLEARANCE_M`), so the nearer plane never looks into a wall. The lift of
+the decals, sized for the standard buffer until then, shrank on 2026-12-07 to eight steps of
+the reversed buffer at the distance (`decals.rs`; `decisions.md`, *The lift of a decal is eight
+steps of the reversed-Z buffer*).
 
 ## The body in the first person
 

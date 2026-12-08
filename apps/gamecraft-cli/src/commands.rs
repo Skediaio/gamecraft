@@ -633,16 +633,21 @@ pub fn replay(raw: &[String]) -> Res {
         let cap = max_world_bytes()?.unwrap_or(gamecraft_automation::DEFAULT_MAX_WORLD_BYTES);
         let save =
             gamecraft_automation::read_save_json(Path::new(path), cap).map_err(CliError::Failed)?;
-        if let Some(world) = asset_world {
+        // A problem of the save, or of a save that is no checkpoint of this journal, is said
+        // to be that: only a simulation that cannot start is one that cannot start.
+        let replayed = if let Some(world) = asset_world {
             let session = opened(world, None, pack)?.into_session();
             journal.replay_from_in(session, &save, to_tick)
         } else {
             journal.replay_from(&save, to_tick)
-        }
+        };
+        replayed
+            .map_err(|e| CliError::Failed(format!("cannot replay `{file}` from `{path}`: {e}")))?
     } else {
-        journal.replay(to_tick)
-    }
-    .map_err(|e| CliError::Failed(format!("the journal cannot start: {e}")))?;
+        journal
+            .replay(to_tick)
+            .map_err(|e| CliError::Failed(format!("the journal cannot start: {e}")))?
+    };
     let divergence = replay
         .divergence
         .as_ref()

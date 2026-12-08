@@ -15,7 +15,7 @@
 //! the file before it is used, a chunk must decode to exactly the bytes its shape says, and a
 //! code or a distance that is not valid is an error.
 
-mod inflate;
+pub(crate) mod inflate;
 mod lzw;
 
 use gamecraft_math::utm::{UtmError, UtmZone, WGS84};

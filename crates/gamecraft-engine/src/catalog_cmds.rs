@@ -558,17 +558,22 @@ const MODEL_FIELDS: &[Field] = &[
         "solid",
         "boolean",
         None,
-        "Whether characters are blocked by its collider (the asset's bounding box, turned by \
-         the entity's yaw).",
+        "Whether characters are blocked by its collider (a `box`: the asset's bounding box, \
+         turned by the entity's yaw).",
     ),
     field(
         "collider",
-        "string",
+        "string | {shape, from?}",
         None,
-        "`box` (the asset's bounding box: rays hit it, and with `solid` characters are \
-         blocked), `mesh` (the asset's own geometry: a box per `*_collider` or `*-collider` node \
-         else per mesh, so a doorway is walked through and a balcony stood on; its bounding \
-         box until the host measured it) or `none`.",
+        "What the model meets as. `box`: the asset's bounding box (rays hit it, and with \
+         `solid` characters are blocked). `mesh`: the asset's own geometry, a box per \
+         `*_collider` or `*-collider` node else per mesh, so a doorway is walked through and a \
+         balcony stood on (its bounding box until the host measured it). `convex`, or \
+         {shape: convex, from: mesh}: the convex hull of every collision mesh of the asset, or \
+         of the one `from` names (a node's or mesh's name without its `_LOD<n>` suffix), so a \
+         ramp is met at its faces and not at the box around it (its bounding box until the \
+         host measured it, and for a mesh with no hull). `none`: nothing. Left out (`auto`): \
+         the collider the asset's file declares in asset.extras.gamecraft.collider, else `box`.",
     ),
     field(
         "lod_distances_m",
@@ -784,6 +789,17 @@ const DECAL_FIELDS: &[Field] = &[
         None,
         "alpha: blended over what is behind it, soft edges (stains); cutout: cut below 0.5 \
          alpha, hard edges (a poster, a bullet pock). Default alpha.",
+    ),
+    field(
+        "repeat_m",
+        "[rw, rh]",
+        Some("m"),
+        "The size of one repeat of the image along the quad's width and height, metres, \
+         before the entity's scale: the image is shown again at every multiple of it, so a \
+         stain size_m [30, 0.6] with repeat_m [1, 0.6] repeats its image 30 times along a \
+         wall's foot and shows it once from the ground up. 0.01 to 1000 each, and at most \
+         4096 repeats along a side (size_m over repeat_m). Default none: the image once over \
+         the quad.",
     ),
 ];
 
@@ -1149,7 +1165,35 @@ const LAUNCHER_FIELDS: &[Field] = &[
         "muzzle_velocity_mps",
         "number",
         Some("mps"),
-        "Speed of the projectile leaving the muzzle (the bore), above 0 and at most 3000.",
+        "Speed of the launcher's own projectile leaving the muzzle (the bore), above 0 and at \
+        most 3000: at reference_barrel_m where that is set with velocity_per_barrel_m, and \
+        taken at barrel_m. A launcher that names ammunition fires the round's card instead, at \
+        its barrel.",
+    ),
+    field(
+        "barrel_m",
+        "number",
+        Some("m"),
+        "Length of the launcher's rifled barrel, above 0 and at most 20: the barrel the round's \
+        speed is taken at, where the round's card says at which barrel its number holds and how \
+        it changes (a suppressor adds no rifled length). Left out: the card's reference barrel, \
+        and the speed is as it always was.",
+    ),
+    field(
+        "reference_barrel_m",
+        "number",
+        Some("m"),
+        "The barrel muzzle_velocity_mps is given at, above 0 and at most 20 (the launcher's own \
+        round). Left out, or set without velocity_per_barrel_m: the speed does not change with \
+        the barrel.",
+    ),
+    field(
+        "velocity_per_barrel_m",
+        "number",
+        Some("mps/m"),
+        "How much the speed of the launcher's own round changes per metre of barrel, signed \
+        (a rifle's round loses some 40 m/s from a 0.51 m barrel to a 0.37 m one at -300), from \
+        reference_barrel_m; it needs it. Left out: the speed does not change with the barrel.",
     ),
     field(
         "mass_kg",
@@ -2032,7 +2076,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "raise_s": 0.3, "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
+        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "raise_s": 0.3, "muzzle_velocity_mps": 790, "barrel_m": 0.508, "reference_barrel_m": 0.508, "velocity_per_barrel_m": 300, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
     },
     Kind {
         kind: "weapons",
@@ -2135,16 +2179,17 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         kind: "decal",
-        summary: "A flat image lying on a surface: a stain, a poster, a bullet pock. An image \
-                  of the pack, size_m [w, h], centred on the entity's position and facing \
-                  `normal` (+Y: on the ground; a wall: facing out of it), following its entity. \
-                  Drawn lifted off its surface by what the depth buffer resolves at its \
-                  distance, up to 200 m away, one draw item per image. It collides with \
-                  nothing: no ray, line of sight or projectile hits it, and nothing stands on \
-                  it.",
+        summary: "A flat image lying on a surface: a stain, a poster, a bullet pock, a tide \
+                  mark repeating along a wall's foot (repeat_m). An image of the pack, size_m \
+                  [w, h], centred on the entity's position and facing `normal` (+Y: on the \
+                  ground; a wall: facing out of it), following its entity. Drawn lifted off \
+                  its surface by what the depth buffer resolves at its distance, as far as a \
+                  model of its size (a decal a metre square until 331 m), one draw item per \
+                  image and repeat count. It collides with nothing: no ray, line of sight or \
+                  projectile hits it, and nothing stands on it.",
         fields: DECAL_FIELDS,
         minimal: || json!({"type": "decal", "image": "decals/dirt.png", "size_m": [2, 1]}),
-        example: || json!({"type": "decal", "image": "decals/poster.png", "size_m": [0.6, 0.9], "offset": [0, 1.6, 0.51], "normal": [0, 0, 1], "rotation_deg": 90, "tint": [0.5, 0.25, 1], "opacity": 0.8, "blend": "cutout"}),
+        example: || json!({"type": "decal", "image": "decals/poster.png", "size_m": [0.6, 0.9], "offset": [0, 1.6, 0.51], "normal": [0, 0, 1], "rotation_deg": 90, "tint": [0.5, 0.25, 1], "opacity": 0.8, "blend": "cutout", "repeat_m": [0.3, 0.45]}),
     },
     Kind {
         kind: "material",

@@ -111,6 +111,12 @@ the bare session of `Journal::replay`, which fires the same shots and ends on th
 A journal without `ammo` (written before, or by a host that handed no catalog) still diverges
 where the first shot names a round nobody handed a card of.
 
+The file writes each card's `meta` as the pack wrote it (typed, not through a value); a
+[save](save.md) is a JSON value, where it comes back compact with its keys sorted. A card is
+compared by the JSON its `meta` says, never by the text it keeps, so the journal of a save is
+the beginning of the run's journal whichever way each read its cards (2026-12-07: before, no
+save of a pack whose `ammo.json` was laid out over several lines replayed from).
+
 Still the host's to hand again: the measured models and sockets (`Session::set_model_nodes`),
 which are not embedded. A play that depends on them (the hit zones of a measured model, where a
 loose part starts) replays with `Journal::replay_in`, in a session the host set up on the

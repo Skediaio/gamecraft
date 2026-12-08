@@ -1051,6 +1051,8 @@ mod tests {
             peek: Some([x, 0.0, 1.0]),
             crowding: 0.0,
             score: 2.0 * protection - 0.05 * x.abs() + extra,
+            protected_by: None,
+            around: None,
         }
     }
 

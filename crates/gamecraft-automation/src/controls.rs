@@ -390,6 +390,14 @@ pub(crate) fn of_packs(packs: &BTreeMap<String, PackSource>) -> (Layer, Vec<Stri
                 if layer.hold_ms().is_some() {
                     merged.set_hold_ms(layer.hold_ms());
                 }
+                // The rules of every pack, in the packs' order: the map reads a layer's rules
+                // in order, so a later pack's rule for the same state and action replaces an
+                // earlier one's, and one without a `means` takes it away.
+                if !layer.rules().is_empty() {
+                    let mut rules = merged.rules().to_vec();
+                    rules.extend_from_slice(layer.rules());
+                    merged.set_rules(rules);
+                }
             }
             Err(why) => warnings.push(format!(
                 "the pack `{id}` has a {CONTROLS_FILE} that is not used, and the defaults are \
