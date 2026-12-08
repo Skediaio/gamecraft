@@ -671,12 +671,7 @@ fn a_body_rides_its_children_but_no_collider() {
         .unwrap()["id"]
         .as_u64()
         .unwrap();
-    refuse(
-        &mut s,
-        "body.add",
-        json!({"entity": table}),
-        &["children", "collider"],
-    );
+    refuse(&mut s, "body.add", json!({"entity": table}), &["collider"]);
     // The leg as a marker nothing meets: the table is a body above it, and the leg rides.
     s.run(
         "prefab.add",

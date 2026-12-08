@@ -367,15 +367,14 @@ fn what_a_child_of_a_mover_may_be() {
             rig,
         )
         .unwrap();
-    let passenger = w
-        .add_entity_under(
-            plain(
-                "Passenger",
-                vec![Component::Character(Character::default())],
-            ),
-            driver,
-        )
-        .unwrap();
+    w.add_entity_under(
+        plain(
+            "Passenger",
+            vec![Component::Character(Character::default())],
+        ),
+        driver,
+    )
+    .unwrap();
     w.validate().unwrap();
     let valid = w.clone();
     w.entity_mut(rig)

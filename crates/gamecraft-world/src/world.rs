@@ -2668,9 +2668,9 @@ impl World {
     /// Everything below the mover `entity` is checked against that mover, at however many
     /// levels: what the change made a mover is responsible for all of it, also below a mover
     /// of its own that was one before (a character below a character stands; below the rigid
-    /// body the character has come under, it does not). The error is the mover's, on the
-    /// component that made it one: that is what the change gave it, and what to take off or
-    /// what to change below it.
+    /// body the character has come under, it does not). The error is the first child's that is
+    /// not allowed, on its `parent`, the sentence a whole check gives for the same world: so a
+    /// change and a whole check report the same first error.
     fn check_mover(&self, entity: &Entity) -> Result<(), WorldError> {
         let body = entity.body().is_some();
         for below in self.descendants(entity.id) {
@@ -2682,7 +2682,7 @@ impl World {
                 continue;
             }
             if let Some(levels) = self.levels_under(child, entity.id) {
-                return Err(below_mover(child, entity.id, body, levels, collider, true));
+                return Err(below_mover(child, entity.id, body, levels, collider, false));
             }
         }
         Ok(())
@@ -3335,6 +3335,7 @@ fn below_mover(
     of_mover: bool,
 ) -> WorldError {
     let mover = if body { "a rigid body" } else { "a character" };
+    let component = if body { "body" } else { "character" };
     let up = if levels == 1 {
         String::new()
     } else {
@@ -3346,7 +3347,11 @@ fn below_mover(
                 "below {mover} a child holds no collider: its `{part}` would be one where \
                  entity {above} is moved, and shove it"
             ),
-            format!("take `solid` off that child's `{part}`, or the `parent` off it"),
+            format!(
+                "take `solid` off entity {}'s `{part}`, or the `parent` off it, or leave the \
+                 `{component}` off entity {above}",
+                child.id
+            ),
         ),
         None => (
             format!(
@@ -3354,11 +3359,14 @@ fn below_mover(
                  entity {above} and shove it; a character rides in a seat (vehicle.enter), or \
                  stands on the body, whose tick carries it"
             ),
-            "take the `character` off that child, or the `parent` off it".to_owned(),
+            format!(
+                "take the `character` off entity {}, or the `parent` off it, or leave the \
+                 `{component}` off entity {above}",
+                child.id
+            ),
         ),
     };
     if of_mover {
-        let component = if body { "body" } else { "character" };
         return Ctx::entity(above).invalid(
             "components",
             format!("{{\"type\": \"{component}\"}}"),

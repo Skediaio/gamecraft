@@ -398,12 +398,13 @@ fn a_body_rides_its_children_but_no_collider() {
     w.entity_mut(table)
         .unwrap()
         .set_component(Component::Body(Body::default()));
+    // The error is the child's, on its `parent`, and names both: the same sentence a change
+    // of a valid world gives.
     let e = w.validate().unwrap_err().to_string();
     assert!(
         e.contains(&format!("entity {table}"))
-            && e.contains("children")
             && e.contains("collider")
-            && e.contains(&format!("entity {leg}")),
+            && e.contains(&format!("entity {leg}: parent is {table}")),
         "{e}"
     );
     let e = w.validate_change(&valid).unwrap_err().to_string();

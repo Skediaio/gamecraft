@@ -539,8 +539,12 @@ fn attach_spec() -> CommandSpec {
 }
 
 fn attach(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
-    let id = p.required_entity("id", &edit.world)?;
-    let parent = p.required_entity("parent", &edit.world)?;
+    let id = p
+        .entity_named("id", &edit.world)?
+        .ok_or_else(|| bad("missing `id` (id or name)"))?;
+    let parent = p
+        .entity_named("parent", &edit.world)?
+        .ok_or_else(|| bad("missing `parent` (id or name)"))?;
     let keep_world = p.bool("keep_world")?.unwrap_or(true);
     edit.world
         .attach(id, parent, keep_world)
@@ -563,7 +567,9 @@ fn detach_spec() -> CommandSpec {
 }
 
 fn detach(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
-    let id = p.required_entity("id", &edit.world)?;
+    let id = p
+        .entity_named("id", &edit.world)?
+        .ok_or_else(|| bad("missing `id` (id or name)"))?;
     edit.world.detach(id).map_err(|e| bad(e.to_string()))?;
     let position = edit.world.entity(id).map_or([0.0; 3], |e| e.position);
     Ok(json!({"id": id.0, "parent": null, "position": position}))

@@ -224,9 +224,11 @@ fn attached_it_keeps_its_world_pose_detached_it_stays_and_undo_restores_the_pare
         get(&mut s, &post.to_string())["parent"].as_u64(),
         Some(crate_)
     );
+    // Then the crate's last move, then the attach.
+    s.undo().unwrap();
     s.undo().unwrap();
     assert_eq!(get(&mut s, &post.to_string())["parent"], Value::Null);
-    assert_eq!(common::undo_depth(&s) + 2, depth, "two steps");
+    assert_eq!(common::undo_depth(&s) + 3, depth, "three steps");
     s.redo().unwrap();
     assert_eq!(
         get(&mut s, &post.to_string())["parent"].as_u64(),

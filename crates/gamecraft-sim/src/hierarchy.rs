@@ -86,6 +86,13 @@ pub(crate) struct Carry {
     own: At,
 }
 
+/// Whether the ticks move an entity by themselves: it has a `body` or a `character`
+/// component (the document's rule for what may stand below it is
+/// [`gamecraft_world::World::attach`]'s).
+fn is_mover(entity: &Entity) -> bool {
+    entity.body().is_some() || entity.character().is_some()
+}
+
 /// Whether two places are the same bits.
 fn same_place(a: [f64; 3], b: [f64; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
@@ -208,31 +215,41 @@ impl Sim {
                 self.children.retain(|_, list| !list.is_empty());
             }
         }
-        // The levels: the children of the movers, then theirs, in id order.
+        // The levels: the children of the movers nothing carries (no mover above them), then
+        // theirs, a mover that is a child itself included: every entity once, each level in id
+        // order. A child is placed after its parent was, so a chain rides rigidly within one
+        // tick, and a child of a mover that hangs below another one is not placed before it.
         self.carried_levels.clear();
-        let movers = self
+        let movers: Vec<EntityId> = self
             .bodies
             .keys()
             .copied()
-            .chain(self.rigids.iter().copied());
-        let mut level: Vec<EntityId> = movers
-            .filter_map(|mover| self.children.get(&mover))
-            .flatten()
-            .copied()
+            .chain(self.rigids.iter().copied())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        while !level.is_empty() && self.carried_levels.len() < MAX_HIERARCHY_DEPTH {
-            let next: Vec<EntityId> = level
+        let mut above: Vec<EntityId> = movers
+            .iter()
+            .copied()
+            .filter(|mover| !self.has_mover_above(*mover))
+            .collect();
+        let mut seen: BTreeSet<EntityId> = above.iter().copied().collect();
+        while !above.is_empty() && self.carried_levels.len() < MAX_HIERARCHY_DEPTH {
+            let level: Vec<EntityId> = above
                 .iter()
                 .filter_map(|parent| self.children.get(parent))
                 .flatten()
                 .copied()
+                .filter(|child| !seen.contains(child))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            self.carried_levels.push(std::mem::take(&mut level));
-            level = next;
+            if level.is_empty() {
+                break;
+            }
+            seen.extend(level.iter().copied());
+            above.clone_from(&level);
+            self.carried_levels.push(level);
         }
         let mut carries = BTreeMap::new();
         for level in &self.carried_levels {
@@ -253,6 +270,26 @@ impl Sim {
             }
         }
         self.carries = carries;
+    }
+
+    /// Whether a mover stands above entity `id`: its parent, or one of theirs, at most
+    /// [`MAX_HIERARCHY_DEPTH`] levels up, has a `body` or a `character`.
+    fn has_mover_above(&self, id: EntityId) -> bool {
+        let Some(entity) = self.world.entity(id) else {
+            return false;
+        };
+        let mut above = entity.parent;
+        for _ in 0..MAX_HIERARCHY_DEPTH {
+            let Some(parent) = above else {
+                return false;
+            };
+            match self.world.entity(parent) {
+                Some(parent) if is_mover(parent) => return true,
+                Some(parent) => above = parent.parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Carries the children of what moved in this tick: after the characters, the bodies,
@@ -631,9 +668,11 @@ mod tests {
         let mut changed = listed.world().clone();
         changed.entity_mut(bystander).expect("the post").position = [21.0, 0.0, 20.0];
         listed.replace_world(changed).expect("a valid change");
+        let mut changed = whole.world().clone();
+        changed.entity_mut(bystander).expect("the post").position = [21.0, 0.0, 20.0];
         whole
-            .replace_world_whole(whole.world().clone())
-            .expect("a valid world");
+            .replace_world_whole(changed)
+            .expect("the same change, taken over whole");
         for sim in [&mut listed, &mut whole] {
             drive(sim);
             sim.step(90);
