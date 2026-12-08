@@ -1,8 +1,9 @@
 //! The window's own samples: what a pack without samples sounds like
 //! (`docs/design/sound.md`, *The samples a pack gives*). Made from noise and sines at load,
 //! the same on every run: a blast is a thump with a burst, a crack a short N-wave with a
-//! hiss, a flyby a hiss that swells and goes, a step a click, an impact a thud. Short and plain, so a play test hears where a
-//! sound comes from and when, until a pack gives the real thing.
+//! hiss, a flyby a hiss that swells and goes, a step a click, an impact a thud, a splash a
+//! plop under a spray. Short and plain, so a play test hears where a sound comes from and
+//! when, until a pack gives the real thing.
 
 use super::sample::Sample;
 
@@ -133,6 +134,23 @@ pub fn impact() -> Sample {
     })
 }
 
+/// A splash: a plop that falls from 300 to 80 Hz under a burst of noise through a filter
+/// that opens wide and shuts, as water closes over what went in. 350 ms.
+pub fn splash() -> Sample {
+    let mut plop = LowPass { y: 0.0 };
+    let mut spray = LowPass { y: 0.0 };
+    let mut phase = 0.0f64;
+    render("synth:splash", 0.35, 0.85, |t, noise| {
+        let hz = 80.0 + 220.0 * (-t * 18.0).exp();
+        phase += 2.0 * std::f64::consts::PI * hz / f64::from(RATE_HZ);
+        let plop_v = plop.feed(phase.sin() as f32, 600.0) * (-t * 9.0).exp() as f32;
+        // The spray: noise through a filter that is open for the first 40 ms and shuts.
+        let cutoff = 1200.0 + 6000.0 * (-t * 35.0).exp();
+        let spray_v = spray.feed(noise.next(), cutoff) * (-t * 14.0).exp() as f32;
+        plop_v + spray_v * 0.6
+    })
+}
+
 /// A hand bell's ring: three partials of a small bronze bell (the hum, the prime and the
 /// tierce, not in a whole-number ratio) that die away at their own rates. 1.2 s.
 pub fn chime() -> Sample {
@@ -181,7 +199,16 @@ mod tests {
         assert_eq!(a.rate_hz, RATE_HZ);
         assert_eq!(a.channels.len(), 1);
         assert!((a.duration_s() - 1.2).abs() < 1e-9);
-        for s in [a, crack(), flyby(), step(), impact(), chime(), echo()] {
+        for s in [
+            a,
+            crack(),
+            flyby(),
+            step(),
+            impact(),
+            chime(),
+            echo(),
+            splash(),
+        ] {
             let loudest = s.channels[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(loudest > 0.45 && loudest <= 0.96, "{}: {loudest}", s.name);
             assert!(s.channels[0].iter().all(|v| v.is_finite()));
@@ -190,6 +217,9 @@ mod tests {
         assert!((chime().duration_s() - 1.2).abs() < 1e-9);
         assert_eq!(chime(), chime());
         assert!((echo().duration_s() - 0.3).abs() < 1e-9);
+        // A splash takes a third of a second, the same twice.
+        assert!((splash().duration_s() - 0.35).abs() < 1e-9);
+        assert_eq!(splash(), splash());
         // The crack is over in a tenth of a second, a step in less; a flyby in a quarter.
         assert!(crack().duration_s() < 0.1);
         assert!((flyby().duration_s() - 0.25).abs() < 1e-9);
