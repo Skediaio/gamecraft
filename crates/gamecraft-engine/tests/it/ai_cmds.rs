@@ -844,7 +844,7 @@ fn ai_set_takes_crouch_when_wary_and_a_wary_patrol_crouches() {
         &mut s,
         "ai.set",
         json!({"entity": "Patrol", "crouch_when_wary": "yes"}),
-        &["`crouch_when_wary` must be a boolean"],
+        &["`crouch_when_wary` must be boolean"],
     );
     let stance = |s: &mut Session| {
         ok(s, "sim.state", json!({}))["characters"]

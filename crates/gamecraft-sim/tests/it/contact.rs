@@ -435,6 +435,11 @@ fn a_leader_waits_for_a_follower_a_wall_holds_back_and_goes_on_after_the_time() 
     assert!(flat(pos(&sim, leader), start) < 0.05, "it stood for 30 s");
     // The time is up: the leader goes on, and waits for that follower no more.
     step_to(&mut sim, since + 1800);
+    assert!(
+        sim.waiting_for(team).is_some(),
+        "to the last tick of the 30 s"
+    );
+    step_to(&mut sim, since + 1801);
     assert_eq!(sim.waiting_for(team), None, "the leader goes on");
     step_to(&mut sim, since + 2400);
     let at = pos(&sim, leader);

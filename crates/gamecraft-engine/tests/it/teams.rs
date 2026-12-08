@@ -553,7 +553,7 @@ fn the_team_commands_refuse_what_they_cannot_do_naming_the_parameter() {
         (
             // The team's entity goes on the ground: `position` is not a parameter.
             json!({"members": ["Reserve"], "at": [0, 0], "position": [0, 0, 0]}),
-            vec!["unknown parameter `position`", "bound_s, at"],
+            vec!["unknown parameter `position`", "bound_s, formation, at"],
         ),
         (json!({"members": ["Reserve"], "at": [0]}), vec!["`at`"]),
     ] {
@@ -930,13 +930,13 @@ fn team_set_formation_by_name() {
         &mut s,
         "team.set",
         json!({"team": "Squad", "formation": "square"}),
-        &["`formation` is \"square\"", "file, wedge, line"],
+        &["`formation` is square", "file, wedge, line"],
     );
     refuse(
         &mut s,
         "team.add",
         json!({"name": "Bad", "members": ["Reserve"], "formation": "blob"}),
-        &["`formation` is \"blob\""],
+        &["`formation` is blob"],
     );
 }
 
