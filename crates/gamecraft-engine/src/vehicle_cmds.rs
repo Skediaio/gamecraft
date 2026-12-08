@@ -13,7 +13,8 @@
 //! `vehicle.inspect` reads each zone's health and whether a wheel is flat.
 
 use crate::drivetrain_params::{
-    BRAKES_PARAM_DOC, DRIVETRAIN_PARAM_DOC, block, brakes_of, drivetrain_of,
+    BRAKES_PARAM_DOC, DRIVETRAIN_PARAM_DOC, STEERING_PARAM_DOC, block, brakes_of, drivetrain_of,
+    steering_of,
 };
 use crate::engine_sound::{SOUND_PARAM_DOC, sound_of};
 use crate::error::{CommandError, bad, failed};
@@ -231,6 +232,7 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
         // The blocks of step 3 and of sound.md, as the document writes them: null without one.
         "drivetrain": block_json(vehicle.drivetrain.as_ref()),
         "brakes": block_json(vehicle.brakes.as_ref()),
+        "steering": block_json(vehicle.steering.as_ref()),
         "sound": block_json(vehicle.sound.as_ref()),
     })
 }
@@ -272,11 +274,11 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
-     friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, mount}], \
-     zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
+     friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, \
+     eye, door, mount}], zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
      health?, capacity_l?, leak_l_per_s?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
-     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, sound}";
+     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, steering, sound}";
 
 /// The parameters every vehicle command takes besides the wheels, with their docs.
 fn seat_params() -> Vec<crate::spec::ParamSpec> {
@@ -506,6 +508,11 @@ fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandE
     } else if let Some(given) = p.value("brakes") {
         vehicle.brakes = Some(brakes_of(given)?);
     }
+    if p.is_null("steering") {
+        vehicle.steering = None;
+    } else if let Some(given) = p.value("steering") {
+        vehicle.steering = Some(steering_of(given)?);
+    }
     if let Some(zones) = zones_of(p)? {
         vehicle.zones = zones;
     }
@@ -653,7 +660,8 @@ fn add_spec() -> CommandSpec {
              each tick. `anti_roll` joins the two wheels of an axle. Driving is input (sim.input \
              for the vehicle's entity: `throttle`, `steer`, `brake`), \
              divided over the `drive` wheels as the engine's force and over all wheels as the \
-             brakes' force; the `steer` wheels turn by `steer` times `max_steer_deg`. A \
+             brakes' force; the `steer` wheels turn by `steer` times `max_steer_deg`, at once, or \
+             at the rate a `steering` block gives, falling with the speed. A \
              `drivetrain` block puts an engine, a clutch, a gearbox and differentials behind \
              the driven wheels instead, `throttle` a share of its torque curve, and a `brakes` \
              block makes the brakes a torque on each wheel, with a handbrake \
@@ -724,6 +732,7 @@ fn add_spec() -> CommandSpec {
             ),
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
+            param("steering", T::Object, STEERING_PARAM_DOC),
             param("zones", T::Array, ZONES_PARAM_DOC),
             param("sound", T::Object, SOUND_PARAM_DOC),
         ]
@@ -764,8 +773,8 @@ fn set_spec() -> CommandSpec {
         "vehicle.set",
         "Set Vehicle",
         "Changes the vehicle of the entity: a field left out keeps its value. `wheels`, \
-         `anti_roll`, `seats` and `zones` replace the whole list, and `drivetrain` and `brakes` \
-         the whole block (null takes one away) (a seat changed or gone under whoever \
+         `anti_roll`, `seats` and `zones` replace the whole list, and `drivetrain`, `brakes`, \
+         `steering` and `sound` the whole block (null takes one away) (a seat changed or gone under \
          sits in it stands that character where it was). While playing, the vehicle is made \
          again on its body where it stands and goes on with its input; how far its wheels have \
          compressed and rolled is kept while the wheels are the same in number, so a tyre's \
@@ -817,6 +826,7 @@ fn set_spec() -> CommandSpec {
             ),
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
+            param("steering", T::Object, STEERING_PARAM_DOC),
             param("zones", T::Array, ZONES_PARAM_DOC),
             param("sound", T::Object, SOUND_PARAM_DOC),
         ]
@@ -977,7 +987,8 @@ fn inspect_spec() -> CommandSpec {
          cylinder (`cast`): how \
          far the tyre is squashed (`tyre_deflection_m`), its `tyre_pressure_kpa` and \
          `tyre_stiffness_n_per_m`, how often its rim has met the ground (`rim_strikes`) and \
-         whether it is on it now (`on_rim`). On soft ground (*Step 4*): how far it has sunk \
+         whether it is on it now (`on_rim`). How far its steering wheels are turned (`steer_deg`: \
+         with a `steering` block, the angle they have reached, not the one asked). On soft ground (*Step 4*): how far it has sunk \
          (`sinkage_m`), the depth of the rut under it (`rut_depth_m`), the resistance of the \
          rut it compacts (`compaction_n`), the pressure it puts on the ground \
          (`ground_pressure_pa`), what the soil leaves of the tyre's grip (`soil_friction`, \
@@ -992,7 +1003,7 @@ fn inspect_spec() -> CommandSpec {
          `health_max`, and for a tank its `fuel_l` left and `leaked_l`. Before the first step \
          the wheels are not on the ground.",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
-        "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, drivetrain: null | \
+        "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, steer_deg, drivetrain: null | \
          {engine_rpm, engine_torque_nm, gear, gears, automatic, shifting, clutch, \
          clutch_slipping, clutch_torque_nm, differentials: [{wheels, transfer, locked}]}, \
          wheels: [{index, \
@@ -1160,6 +1171,7 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "casts": state.casts,
         "problem": state.problem,
         "input": input,
+        "steer_deg": state.steer_deg,
         "wheels": wheels,
         "drivetrain": drivetrain,
         "seats": seats,

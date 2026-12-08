@@ -44,12 +44,14 @@ fn sculpted() -> World {
     );
     t.layers = vec![
         TerrainLayer {
+            made_of: None,
             name: "grass".into(),
             color: [0.1, 0.2, 0.05],
             roughness: 0.9,
             material: None,
         },
         TerrainLayer {
+            made_of: None,
             name: "rock".into(),
             color: [0.3, 0.3, 0.3],
             roughness: 0.8,

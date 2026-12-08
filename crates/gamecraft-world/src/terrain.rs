@@ -810,6 +810,18 @@ impl HeightField {
         self.weight(col, row)
     }
 
+    /// The index of the terrain layer that covers world `x`, `z` most: the one with the
+    /// greatest weight at the nearest sample, the first of equal weights; `None` outside the
+    /// terrain, without layers, or where every weight is 0 (nothing painted).
+    pub fn top_layer_at(&self, x: f64, z: f64) -> Option<usize> {
+        let weights = self.weight_at(x, z)?;
+        let (index, top) = weights
+            .iter()
+            .enumerate()
+            .max_by_key(|&(i, w)| (*w, usize::MAX - i))?;
+        (index < self.layers && *top > 0).then_some(index)
+    }
+
     /// Writes `values` (row-major over `rect`) into the heights.
     pub(crate) fn put_heights(&mut self, rect: Rect, values: &[f64]) {
         let cols = self.cols;

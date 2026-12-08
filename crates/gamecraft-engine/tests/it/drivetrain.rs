@@ -668,3 +668,225 @@ fn without_the_blocks_a_vehicle_drives_as_before_and_the_new_pedals_are_refused_
         ],
     );
 }
+
+/// The generic heavy 4x4 (5.5 t, a diesel of 520 N.m, four gears) is driven through the
+/// commands, by input records (2026-12-08, the vehicle sprint): the throttle takes it from
+/// rest to 60 km/h on the flat in the time its engine allows, the steering turns the wheels
+/// at the rate the document gives and takes the vehicle round, the back pedal stops it and
+/// backs it, and the handbrake holds the rear axle.
+#[test]
+fn the_heavy_four_by_four_is_driven_by_input_records_through_the_commands() {
+    let wheel = |x: f64, z: f64, steer: bool| {
+        json!({"position": [x, 0.396, z], "steer": steer, "drive": true,
+               "radius_m": 0.47, "suspension_m": 0.3, "spring_n_per_m": 115900,
+               "bump_n_s_per_m": 6000, "rebound_n_s_per_m": 10000, "travel_m": 0.25,
+               "wheel_mass_kg": 70, "tyre_pressure_kpa": 300, "tyre_width_m": 0.3,
+               "tyre_sidewall_m": 0.25, "reference_load_n": 13500,
+               "cornering_stiffness_n_per_rad": 175000})
+    };
+    let mut s = Session::new(World::new("drive", 7));
+    run(
+        &mut s,
+        "material.set",
+        json!({"name": "asphalt", "resistance_mpa": 5.0}),
+    );
+    run(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 8192, "cell_m": 64, "material": "asphalt"}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "4x4", "at": [0, 0], "offset_m": 0.654, "components": [
+            {"type": "shape", "kind": "box", "size": [2.05, 1.4, 4.85]},
+            {"type": "body", "mass_kg": 5220},
+            {"type": "vehicle",
+             "wheels": [wheel(-0.93, -1.65, true), wheel(0.93, -1.65, true),
+                        wheel(-0.93, 1.65, false), wheel(0.93, 1.65, false)],
+             "max_steer_deg": 30, "rolling_resistance": 0.018, "drag": 1.84,
+             "steering": {"rate_dps": 60},
+             "anti_roll": [{"wheels": [0, 1], "n_per_m": 60000}, {"wheels": [2, 3], "n_per_m": 40000}],
+             "drivetrain": {
+                 "engine": {"torque_curve": [
+                     {"rpm": 700, "torque_nm": 300}, {"rpm": 1000, "torque_nm": 420},
+                     {"rpm": 1400, "torque_nm": 495}, {"rpm": 1800, "torque_nm": 520},
+                     {"rpm": 2200, "torque_nm": 512}, {"rpm": 2600, "torque_nm": 495},
+                     {"rpm": 3000, "torque_nm": 450}, {"rpm": 3400, "torque_nm": 398},
+                     {"rpm": 3600, "torque_nm": 330}],
+                     "inertia_kg_m2": 0.8, "braking_nm": 90},
+                 "clutch": {"torque_nm": 900},
+                 "gearbox": {"ratios": [4.08, 2.59, 1.59, 1.0], "final_drive": 5.13},
+                 "axles": [{"wheels": [0, 1]}, {"wheels": [2, 3]}],
+                 "transfer": {"kind": "limited_slip", "bias_ratio": 3.0, "lockable": true}
+             },
+             "brakes": {"torque_nm": 4500, "bias": 0.6, "front_wheels": [0, 1],
+                        "handbrake_wheels": [2, 3], "handbrake_torque_nm": 5000},
+             "seats": [
+                 {"id": "driver", "role": "driver", "position": [-0.5, -0.15, -0.9],
+                  "exit": [-1.9, -1.05, -0.9], "eye": [-0.5, 0.55, -1.05]},
+                 {"id": "gunner", "role": "gunner", "position": [0.0, 0.5, 0.2],
+                  "exit": [0.0, 0.5, 0.2], "door": false, "eye": [0.0, 1.25, 0.05]}
+             ]}
+        ]}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Driver", "at": [-1.9, 0.9], "components": [{"type": "character"}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    seconds(&mut s, 3);
+    // The nearest free seat with a door is the driver's.
+    run(
+        &mut s,
+        "vehicle.enter",
+        json!({"entity": "Driver", "vehicle": "4x4"}),
+    );
+    // At rest the dashboard reads the automatic's first gear and 0 km/h (for a vehicle that
+    // was never stepped the bindings read neutral and the idle from its component).
+    {
+        let widgets = run(&mut s, "hud.state", json!({"for": "Driver"}))["widgets"].clone();
+        let of = |bind: &str| {
+            widgets
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["bind"] == bind)
+                .map(|w| w["value"].clone())
+        };
+        assert_eq!(of("vehicle.gear"), Some(json!(1)), "{widgets}");
+        let speed = widgets
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["bind"] == "vehicle.speed_kmh")
+            .map(|w| w["text"].clone());
+        assert_eq!(speed, Some(json!("0 km/h")), "{widgets}");
+    }
+    let look = |s: &mut Session| run(s, "vehicle.inspect", json!({"entity": "4x4"}));
+    let speed_kmh = |s: &mut Session| {
+        run(s, "vehicle.inspect", json!({"entity": "4x4"}))["speed_mps"]
+            .as_f64()
+            .unwrap()
+            * 3.6
+    };
+    // From rest: the throttle alone, as the window's W sends it. The engine revs to its
+    // launch speed, the clutch takes hold and first gear pulls.
+    let mut t_s = 0.0;
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": 1.0, "steer": 0.0}),
+    );
+    while speed_kmh(&mut s) < 60.0 && t_s < 30.0 {
+        seconds(&mut s, 1);
+        t_s += 1.0;
+    }
+    assert!(
+        (4.0..=12.0).contains(&t_s),
+        "0 to 60 km/h in {t_s} s by the throttle alone"
+    );
+    let read = look(&mut s);
+    let gear = read["drivetrain"]["gear"].as_i64().unwrap();
+    assert!(
+        (2..=3).contains(&gear) && read["drivetrain"]["differentials"][2]["locked"] == json!(false),
+        "in second or third by 60, the transfer unlocked: {read}"
+    );
+    // `sim.state` says the same per vehicle (speed_mps, its wheels' steer_deg, the drivetrain's
+    // gear and engine_rpm) and what the seated driver asks.
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    let vehicles = state["vehicles"].as_array().unwrap();
+    assert_eq!(vehicles.len(), 1, "{state}");
+    let car = &vehicles[0];
+    assert!(
+        car["speed_mps"].as_f64().unwrap() > 16.0
+            && car["drivetrain"]["engine_rpm"].as_f64().unwrap() > 1500.0
+            && car["wheels"][0]["steer_deg"].as_f64().is_some(),
+        "{car}"
+    );
+    let driver = run(&mut s, "entity.get", json!({"id": "Driver"}))["id"]
+        .as_u64()
+        .unwrap();
+    let seated = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_u64() == Some(driver))
+        .unwrap()["seated"]
+        .clone();
+    assert_eq!(seated["seat"], json!("driver"), "{seated}");
+    assert_eq!(
+        (
+            seated["throttle"].as_f64(),
+            seated["steer"].as_f64(),
+            seated["brake"].as_f64()
+        ),
+        (Some(1.0), Some(0.0), Some(0.0)),
+        "{seated}"
+    );
+    // The steering turns the wheels at the document's rate and the vehicle round with them.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": 0.4, "steer": 1.0}),
+    );
+    ticks(&mut s, 30);
+    let read = look(&mut s);
+    let steer_deg = read["steer_deg"].as_f64().unwrap();
+    // The rate at the speed: 60 deg/s over `1 + (speed / half_rate)^2`, half a second of it.
+    let over =
+        read["speed_mps"].as_f64().unwrap() / gamecraft_world::limits::STEER_HALF_RATE_DEFAULT_MPS;
+    let expected = 0.5 * 60.0 / (1.0 + over * over);
+    assert!(
+        (steer_deg - expected).abs() < 1.5 && steer_deg < 30.0,
+        "half a second of full left lock, at its rate for the speed: {steer_deg} against {expected}"
+    );
+    let heading = |s: &mut Session| {
+        run(s, "entity.get", json!({"id": "4x4"}))["rotation_y_deg"]
+            .as_f64()
+            .unwrap()
+    };
+    let before = heading(&mut s);
+    seconds(&mut s, 3);
+    let turned = (heading(&mut s) - before + 360.0) % 360.0;
+    assert!(
+        turned > 20.0 && turned < 120.0,
+        "three seconds at lock take it round: {turned}"
+    );
+    // The back pedal: the brake, and the reverse once it has stopped.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": -1.0, "steer": 0.0, "brake": 1.0}),
+    );
+    let mut stop_s = 0;
+    while speed_kmh(&mut s) > 1.0 && stop_s < 15 {
+        ticks(&mut s, 15);
+        stop_s += 1;
+    }
+    assert!(stop_s < 15, "it stops under the back pedal");
+    seconds(&mut s, 4);
+    let read = look(&mut s);
+    assert!(
+        read["speed_mps"].as_f64().unwrap() < -1.0 && read["drivetrain"]["gear"] == json!(-1),
+        "and backs: {read}"
+    );
+    // The handbrake: the rear axle's brake, with the engine off the throttle.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": 0.0, "steer": 0.0, "brake": 0.0, "handbrake": 1.0}),
+    );
+    seconds(&mut s, 3);
+    let read = look(&mut s);
+    assert!(
+        read["speed_mps"].as_f64().unwrap().abs() < 0.2,
+        "held by the handbrake: {read}"
+    );
+    let wheels = read["wheels"].as_array().unwrap();
+    assert!(
+        wheels[2]["brake_torque_nm"].as_f64().unwrap() >= 500.0,
+        "on the rear wheels: {wheels:?}"
+    );
+}

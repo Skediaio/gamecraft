@@ -45,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05), saves by slot from a data menu with the list of the saved games, and one save root for slots and relative paths (2026-12-06) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 5: a game that shows it; the rest of step 8 as the example games ask for it |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); any entity can belong to another and the tick carries a mover's children: `entity.add` below a `parent`, `entity.attach`, `entity.detach` (2026-12-08); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); the vehicle sprint (2026-12-08): a heavy 4x4 as data drives and turns within its oracles, and a player drives it from the window (the driving keys, seats with doors, a seat's eye and the vehicle's orbit as cameras, a dashboard on the built-in HUD (since the same day over a picture whose camera follows the vehicle too: `view.render`'s `hud` shows the seated character's), and since the follow-up of the same day a seated pose made from the skeleton and the seat's eye as the simulation's); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06) built | |
@@ -148,7 +148,11 @@ found these gaps, now part of the milestones named:
   built*), the four scenes with a car re-pinned natively and in wasm; **grip per surface**
   (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
   asphalt to ice, wet under rain, read by every wheel. Open of it: the self-aligning moment
-  and a handbrake turn. Steps 3 to 5 are open.
+  and a handbrake turn. Steps 3 and 4 are done (2026-12-06: the M4 row above).
+  **Step 5, a game that shows it, is done (2026-12-08)**: Ridgeback Run
+  (`examples/ridgeback-run`, example 4), a time trial whose car is these four steps as they
+  are, on three of the engine's surfaces, dry and in the rain; what it asked of the engine is
+  in `design/vehicle-dynamics.md`, *Step 5*.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -624,11 +628,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
 10. ~~**Water as a surface kind in the simulation**~~: done 2026-11-26: a `water` component (an
     outline and a level, or the sea everywhere), `water.add`/`water.set`, `query.ground` and
     `sim.state` saying where it is water and how deep, a character wading by depth and refused
-    beyond 1.5 m, and the renderer's water for one surface (`design/water.md`). A `flow` on the
-    water that carries what is in it along, a swimmer at the whole flow, a wader by a share of
-    it, a loose body by drag, with `water_flow_mps` in the ground queries and `sim.state`: done
-    2026-12-08. Open: swimming, projectiles in water, several surfaces in one picture, a river
-    along a line.
+    beyond 1.5 m, and the renderer's water for one surface (`design/water.md`). Rounds in water
+    since 2026-12-08 (`design/water.md`, *Rounds in water*: slowed, spent, a grazing one skips
+    off). A `flow` on the water that carries what is in it along, a swimmer at the whole flow, a
+    wader by a share of it, a loose body by drag, with `water_flow_mps` in the ground queries and
+    `sim.state`: done 2026-12-08. Open: several surfaces in one picture, a river along a line.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
@@ -1042,16 +1046,21 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   centre of mass, and a top speed (**done 2026-12-05**, the mass and the centre of mass being
   the body's and the top speed what the forces give);
 - seats with roles (driver, gunner, passenger), entering and leaving by an action, a seated
-  character carried with the vehicle and hit inside it (**hit inside it done 2026-12-08**: a
-  round through the cabin goes on into the seated characters);
+  character carried with the vehicle and hit inside it (**done 2026-12-08**: by `interact`,
+  into the nearest free seat with a door, out by the seat's door, and `seat_next`/`seat_previous`
+  inside; and a round through the cabin goes on into the seated characters; since the
+  follow-up of the same day the one seated is drawn sitting, a pose made from its skeleton,
+  and the seat's eye is where the simulation has the player's eyes);
 - hit zones with armour from data (**done 2026-12-08**): each wheel, the engine, the fuel tank
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events
   `vehicle_hit` and `vehicle_disabled` (`design/physics.md`, *Vehicle damage*; fire is open);
 - `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
-  the controls for them in the controls file;
+  the controls for them in the controls file (**done 2026-12-08**: the driving mode's layer, W,
+  S as the back pedal, A and D with a steering rate, Space the handbrake);
 - a camera for each seat: the driver's view, a gunner's optic, a view from behind where the
-  world's `view` rule allows it;
+  world's `view` rule allows it (**done 2026-12-08**: a seat's `eye` in the first person, an
+  orbit around the vehicle in the third);
 - AI and game-master orders that drive (`gm.order` with a vehicle), after M7's steering;
 - the sound of a vehicle (**done 2026-12-08**, vehicle sprint D): a `sound` block of its
   `vehicle` component with engine loops recorded at engine speeds (the two nearest the rpm
@@ -1062,7 +1071,12 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   it; in no state hash (`design/sound.md`, *Engines*);
 - oracles: a straight line at a known speed, a turn of a computed radius, a stop within a
   braking distance (**done 2026-12-05**), a vehicle that climbs a stated slope and not a
-  steeper one.
+  steeper one. **The vehicle sprint (2026-12-08)**, `design/vehicle-dynamics.md`: a generic
+  heavy 4x4 as data passes 0 to 100 km/h in 23.4 s, a top speed of 115 km/h, 80 km/h to rest in
+  38.8 m, a turning circle of 15.5 m, a lane change at 60 km/h without lifting a wheel, a 20
+  degree gravel slope, and the same car driven through the commands by input records and from
+  the window's keys; the launch (an open clutch until the engine reaches its launch speed) is
+  what it needed to start on a hill.
 
 Vehicles follow the *Extensions* pattern: their own crate, a cargo feature, and a rule the game
 turns on.
@@ -1802,8 +1816,11 @@ Pulled forward in part (2026-11-28, play tests):
   index: nothing in a hash) and draws the weapon back and turns it up until its muzzle is its
   clearance in front of the wall, smoothly; while a solid is there the aim is let go, an
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
-  its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
-  not kept out of a wall.
+  its muzzle stays over the ground; since 2026-12-08 a picture rests it there too (the lie
+  share is the simulation's `Posture::lying`, handed to a renderer by `RenderRequest.lying`;
+  before, only the window worked it out and a still of a lying character drew its weapon 20 cm
+  under the eye). Open: `view.render` has no solids index, so a picture is not kept out of a
+  wall.
 - ~~**The magnified picture of an optic draws the shooter's own front sight**~~ (a game's
   request 101): done 2026-12-08 (`design/held-weapon.md`, *Magnification*;
   `decisions.md`). Since the held model was built, aiming through a 4x prism sight drew the
@@ -2137,7 +2154,14 @@ condition.
    `caught.json`, `lost.json`, `time-up.json`, in `courier_pictures`), and its controls list
    has no mouse look.
 4. **Ridge**, a vehicle game: a time trial over hills in a four-wheeled vehicle. Tests
-   vehicles, seats and the vehicle's camera (M4 step 8).
+   vehicles, seats and the vehicle's camera (M4 step 8). **Done 2026-12-08**
+   (`examples/ridgeback-run`, Ridgeback Run): one lap of 1.2 km across a generated ridge,
+   through eight gates in order and before four minutes, on gravel, grass and the soft mud of
+   a hollow, dry and in the rain; the car is the engine's vehicle dynamics as they are and
+   the course is terrain built by commands; the rules are five pack scripts and a trigger (the
+   reset key runs `body.teleport`), the best time of each weather a record; the laps of
+   `tools/drive.py` (95.0 s dry, 115.5 s in the rain) replay to one state hash natively and
+   as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
    carrying a token between them. Tests M9.
 

@@ -38,6 +38,7 @@ fn raise(center: [f64; 2], radius_m: f64, strength_m: f64) -> TerrainEdit {
 
 fn layer(name: &str, color: [f64; 3]) -> TerrainLayer {
     TerrainLayer {
+        made_of: None,
         name: name.into(),
         color,
         roughness: 0.9,

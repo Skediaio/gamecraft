@@ -6,7 +6,11 @@
 //! speed). Water deeper than [`WADE_MAX_DEPTH_M`] is refused, as most engines refuse deep
 //! water without swimming: a character does not step into it (the step is not taken, as a
 //! wall blocks it); one that is in it (placed there, or dropped into it) wades at the slowest
-//! share until it is out. Rays, lines of sight and projectiles pass through water unchanged.
+//! share until it is out. Rays and lines of sight pass through water unchanged. A projectile
+//! does not, since 2026-12-08: where it lies under the surface it flies through water, which
+//! slows it by the drag of its own numbers times the density of water, spends it below
+//! [`gamecraft_sim::ballistics::WATER_SPENT_MPS`] and throws a grazing one off its surface
+//! ([`gamecraft_sim::ballistics`], *In water*; `docs/design/ballistics.md`).
 //!
 //! # Swimming
 //!
@@ -85,10 +89,17 @@
 //! What meets the surface going down is said as a `splash` event ([`crate::EventKind::Splash`]),
 //! and the effect it raises is the engine's (`docs/design/effects.md`, *A splash*): a
 //! projectile whose way crosses the surface of an area, from above, where the ground lies
-//! below the level ([`Waters::crossing`]), flies on through the water unchanged; a character
+//! below the level ([`Waters::crossing`]); a character
 //! that lands in water, on the surface it floats at or on the bed under it, faster than
 //! [`SPLASH_MIN_MPS`] ([`Waters::landing`]). A rigid body meets no water: nothing floats it,
 //! so it falls through, and nothing is said of it.
+//!
+//! # Rounds in water
+//!
+//! Where a round lies is asked of the same areas: [`Waters::submerged`] says whether a point
+//! is under the surface that counts there, over ground that lies below it, as [`Waters::crossing`]
+//! does for a way that comes down through it. The flight in water is
+//! `gamecraft_sim::ballistics`' (*In water*).
 
 use gamecraft_world::{EntityId, WaterArea, World, depth_at};
 
@@ -234,6 +245,27 @@ impl Waters {
         let area = gamecraft_world::surface_at(&self.areas, x, z)?;
         (area.level > feet && area.level.is_finite()).then_some((area.entity, area.level))
     }
+
+    /// The water a point lies in: the surface that counts at its (`x`, `z`)
+    /// ([`gamecraft_world::surface_at`]) when the point lies at or below it and the ground
+    /// there lies below the surface (`heights`, where there is a terrain: without one the
+    /// whole area is water, as for a [`Waters::crossing`]). The rule of `query.ground`, for a
+    /// point of the air as much as of the ground: where it says water, a round flies through
+    /// water. `None` in the air, and for a point that is not finite.
+    pub(crate) fn submerged(
+        &self,
+        position: [f64; 3],
+        heights: Option<&gamecraft_world::HeightField>,
+    ) -> Option<&WaterArea> {
+        if self.areas.is_empty() || !position.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let [x, y, z] = position;
+        let area = gamecraft_world::surface_at(&self.areas, x, z)?;
+        (y <= area.level
+            && heights.is_none_or(|h| h.height_at(x, z).is_none_or(|ground| ground < area.level)))
+        .then_some(area)
+    }
 }
 
 /// The share of its speed a character keeps with its feet in water `depth` metres deep
@@ -276,6 +308,55 @@ pub fn wade_flow_share(depth: Option<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area(entity: u64, level: f64, outline: Vec<[f64; 2]>) -> WaterArea {
+        WaterArea {
+            entity: EntityId(entity),
+            level,
+            outline,
+        }
+    }
+
+    #[test]
+    fn a_point_is_in_the_water_that_counts_at_or_below_its_surface() {
+        // A pond 1 m deep from x = 2 to 12, and the sea at 0.3 everywhere. Without a terrain
+        // the whole area is water, as for a crossing.
+        let waters = Waters {
+            areas: vec![
+                area(1, 0.3, Vec::new()),
+                area(
+                    2,
+                    1.0,
+                    vec![[2.0, -20.0], [12.0, -20.0], [12.0, 20.0], [2.0, 20.0]],
+                ),
+            ],
+        };
+        // In the pond: at the surface (the line of `crossing`, which says a way met it
+        // there), under it, and as deep as the bed; not above the surface.
+        assert_eq!(
+            waters.submerged([7.0, 1.0, 0.0], None).map(|a| a.entity),
+            Some(EntityId(2))
+        );
+        assert_eq!(
+            waters.submerged([7.0, 0.5, 0.0], None).map(|a| a.level),
+            Some(1.0)
+        );
+        assert_eq!(
+            waters.submerged([7.0, -5.0, 19.9], None).map(|a| a.entity),
+            Some(EntityId(2))
+        );
+        assert!(waters.submerged([7.0, 1.5, 0.0], None).is_none());
+        // Outside the pond the sea counts; where both cover a point, the highest surface.
+        assert_eq!(
+            waters.submerged([20.0, 0.2, 0.0], None).map(|a| a.entity),
+            Some(EntityId(1))
+        );
+        assert!(waters.submerged([20.0, 0.31, 0.0], None).is_none());
+        // Nothing of the kind without water, or for a point that is not finite.
+        assert!(Waters::default().submerged([0.0, 0.0, 0.0], None).is_none());
+        assert!(waters.submerged([f64::NAN, 0.0, 0.0], None).is_none());
+        assert!(waters.submerged([f64::INFINITY; 3], None).is_none());
+    }
 
     #[test]
     fn the_share_falls_with_the_depth_and_stops_at_the_slowest() {

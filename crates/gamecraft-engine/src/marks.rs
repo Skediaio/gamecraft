@@ -197,6 +197,7 @@ mod tests {
             plate: None,
             plate_wear: None,
             plate_failed: None,
+            medium: None,
         }
     }
 

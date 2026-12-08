@@ -1063,6 +1063,8 @@ fn the_host_s_numbers_follow_the_simulation_and_it_never_hears() {
                 turn_rate_deg: Motion::turn_rate(yaw as f32, yaw_before as f32, DT as f32),
                 grounded: body.grounded,
                 run: running,
+
+                seat: gamecraft_render::seated::Seat::None,
             };
             yaw_before = yaw;
             if pose {

@@ -3,6 +3,7 @@ use crate::{Baked, Heightmap, Terrain, TerrainSource, WorldError};
 
 fn layer(name: &str) -> TerrainLayer {
     TerrainLayer {
+        made_of: None,
         name: name.into(),
         color: [0.2, 0.5, 0.1],
         roughness: 0.9,

@@ -496,11 +496,14 @@ example, a test of what it does, a test that bad parameters name the parameter a
   a `mass_kg` is 0.001 to 1e9, a friction 0 to 2. A body is the entity's `shape` (a box, a
   cylinder, a sphere, as the characters see it) or, without one, its `model`'s bounding box
   (whatever the model's collider; a model whose asset is not measured yet becomes a body once
-  the host hands the box over). A character cannot be a body, nor a prefab's child, nor an
-  entity with children: they would not follow the physics, and a solid child became a fixed
-  collider inside the body, shoving it. The document refuses the component on such an
-  entity (naming it and the child), and `prefab.spawn` refuses an instance that would be
-  one, the `body` being the prefab's or an `overrides`' (review fix, 2026-11-29).
+  the host hands the box over). A character cannot be a body, nor a prefab's child (it is
+  moved by its parent). A body may have children: while the world plays the tick carries
+  them at their place in its frame (`hierarchy.rs`, *Any entity's parent* in the journal,
+  2026-12-08). What is refused, on the entity the body is given to and naming the child, is
+  a child that holds a collider (a solid child became a fixed collider inside the body and
+  shoved it: the review fix of 2026-11-29, kept) or, below a rigid body, a character; and
+  `prefab.spawn` refuses an instance that would be one, the `body` being the prefab's or an
+  `overrides`'.
   `lock_rotation`, `ccd`, `gravity_scale` and `damping` wait for a pack that needs them.
 - ~~`body.set_velocity {id, velocity_mps?, angular_velocity_dps?}`, `body.impulse {id, impulse_ns?,
   torque_nms?, at?}` (applied in the next tick), `body.teleport {id, position?, pitch_deg?,
@@ -1078,25 +1081,46 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
 
 ### Seats (2026-12-05)
 
-A seat is data of the `vehicle` component: `seats: [{id, role, position, exit, yaw_deg?,
-camera?}]`, at most 16, in the entity's own frame (the format is `control-protocol.md`,
+A seat is data of the `vehicle` component: `seats: [{id, role, position, exit, yaw_deg?, door?,
+eye?, camera?}]`, at most 16, in the entity's own frame (the format is `control-protocol.md`,
 `vehicle.add`). `id` names the seat (`driver`), `role` says what it is for (`driver`, `gunner`
 and `passenger` are understood, a pack may name its own; only a `driver` drives), `position` is
 where a seated character's base goes, `exit` where it gets out, `yaw_deg` its facing apart from
 the vehicle's, and `camera` a camera block for the one seated there (`camera.md`, *A camera per
-seat*). The vehicle also says how far away a character may get in (`enter_reach_m`, 3 m) and
-what the window says beside it (`enter_prompt`).
+seat*). Since 2026-12-08 `door` (true) says the seat is reached from beside the vehicle, and
+`eye` is where the seated player's eyes are, in the entity's frame: the first-person camera of
+the window stands there, and so does the simulation have them (`Sim::eye`, `Sim::seat_eye`),
+so every host that asks it for the eyes of the character it follows (`view.render`'s first
+person) stands there too; left out, a standing eye above the seat, as before. The vehicle also says how far away a
+character may get in (`enter_reach_m`, 3 m) and what the window says beside it
+(`enter_prompt`).
 
 - **Getting in and out.** `vehicle.enter {entity, vehicle, seat?}` seats a character up and on
-  foot in the seat it names, or the free seat nearest to it; the seat must be within
-  `enter_reach_m` of the character. `vehicle.exit {entity}` puts it on the seat's `exit` point,
-  or the nearest free ground beside it: rings of 0.5 m outwards from the vehicle's base through
+  foot in the seat it names, or the free seat with a door nearest to it; the seat must be
+  within `enter_reach_m` of the character. `vehicle.exit {entity}` puts it on the seat's
+  `exit` point, or the nearest free ground beside it: rings of 0.5 m outwards from the vehicle's base through
   the exit point, 2.5 m at most, 0.5 m to either side, each point one a character stands on (a
   step of at most 0.35 m up, a drop of at most 3 m down, not inside a solid, with a way to it
   from the vehicle a slim capsule of 0.1 m clears). Both are play commands: journaled, allowed in
   a trigger's `do`, and nothing of them is a crash: every refusal is a sentence naming the seat,
   the distance or the seats that are free. The player's `interact` beside a vehicle with seats
-  gets in, and gets out again while seated.
+  gets in, and gets out again while seated (since 2026-12-08 the window's `interact` is E, F
+  or the pad's west button: the same key acts on foot, and beside a vehicle it gets in).
+- **Doors and changing seats (2026-12-08).** A seat with `door` false (a gunner's on the roof)
+  is not entered from beside the vehicle: the unnamed `vehicle.enter` passes it by, and naming it
+  is refused with the free seats that have a door. Inside, a press of `seat_next` or
+  `seat_previous` in the input of anybody seated moves the character to the next or the previous
+  seat round the list, the first free one, keeping the vehicle's speed and facing the new seat's
+  way; the button is hashed only while the press is on (`HASH_MARK_SEAT_BUTTONS`, only then),
+  and refused for a character on foot or down, a vehicle of one seat and when every other seat
+  is taken.
+- **The back pedal (2026-12-08).** A seated driver may send `brake` with a negative `throttle`:
+  the pedals it gets are a function of its speed alone (`PEDAL_STOP_MPS`, 0.5 m/s): above it the
+  brake holds and the throttle is 0, under it the reverse throttle passes and the brake is 0.
+  A forward throttle with the brake is the brake alone, however fast and whichever way it
+  goes: a brake held is held, and a car asked to drive and to brake brakes. A throttle alone,
+  or a brake alone, is read as before, so every input a world gave before drives as it did.
+  The window's S key sends the two together (*Controls*, *Driving*).
 - **A seated character.** It moves with the vehicle: its base and facing follow the seat every
   tick, after the vehicles step; it has no capsule in the physics until it stands again, so it
   never collides with its own vehicle; it cannot walk, jump or vault; a treatment it was
@@ -1117,19 +1141,29 @@ what the window says beside it (`enter_prompt`).
 - **Proven by.** The sim's `seats` tests: the nearest free seat and a named one, out of reach
   naming the reach, a full vehicle naming the count, the exit point and the nearest free ground
   (a box on the exit point), the driver's throttle equal to the vehicle's own to the bit, a
-  passenger's refused, the hash with and without a rider, a body gone freeing its seat. The
+  passenger's refused, the hash with and without a rider, a body gone freeing its seat; since
+  2026-12-08 the nearest free seat with a door and a doorless one refused from outside and
+  reached from inside, the seat buttons once a press and hashed while held, the back pedal
+  from 60 km/h to a stop and into reverse. The
   engine's `seats` tests: the commands' refusals by name, the state and `vehicle.inspect`, a
   trigger on `entered` and `exited`, a trigger that seats a character, the journal and its
   replay. The window's: the walking keys drive through the driving mode's layer, the view turns
-  with the seat, a camera per seat. The scene `vehicle-seats` of `gamecraft-wasmcheck` (both
+  with the seat, a camera per seat; since 2026-12-08 F beside the vehicle and F, R and T inside,
+  Space the handbrake, S the back pedal, and the seat's eye and the vehicle's orbit as cameras;
+  since the follow-up of the same day the seat's eye in the world as the vehicle is turned, on
+  foot and in a seat without one a standing body's eyes, and asking for the eye no simulation
+  state.
+  The scene `vehicle-seats` of `gamecraft-wasmcheck` (both
   getting in, three seconds of the driver's throttle at the speed the forces predict, an order
   that brings the car 50 m north within its tolerance, the driver out at its exit point) is the
   oracle that seats give the same bits natively and in wasm.
-- **Open.** No seated pose: a seated character is drawn standing at its seat, and its usual
-  camera is a standing eye above it (a seat's `camera` block cannot name an eye height: the
-  format has none). A seated character still fires what it holds. No seat belts, no refusing to
-  get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the
-  take-over makes the controller again: so it was for part 1).
+- **Sitting (2026-12-08).** A seated character is drawn sitting, a pose the engine makes from
+  its skeleton (`animation.md`, *Sitting*): the hands towards the wheel in a driver's seat, on
+  the thighs in any other.
+- **Open.** A seated character still fires what it holds from where it stands in the seat: the
+  simulation has no sitting body, only the seat's base and its `eye` for a host that asks. No
+  seat belts, no refusing to get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
+  controller again: so it was for part 1).
 
 ### A ring mount (2026-12-07)
 

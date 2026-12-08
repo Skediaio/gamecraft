@@ -330,8 +330,48 @@ our own measurements, never from another engine's code, files or numbers.
     one, hanging over it while the other three stand, then eight seconds at full throttle,
     hashed every second. With the axle open the engine spins the wheel in the air: the car
     goes 0.8 m in two seconds and the wheel finds the ramp out of the ditch only after four.
-    With it locked the wheel on the ground pulls: 3.8 m in two seconds and out of the ditch
-    in 1.9, and 67 m in eight against 17.
+    With it locked the wheel on the ground pulls: 2.7 m in two seconds and out of the ditch
+    in 2.2, and 54 m in eight against 17. (Re-pinned 2026-12-08 with the launch below: a
+    slipping clutch passes what the engine gives, up to its capacity, where before it passed
+    its whole capacity of 300 N·m from an engine of 130 at most, which launched the small car
+    harder than its engine can: the pins read 3.8 m, 1.9 s and 67 m.)
+
+- **The vehicle sprint (2026-12-08): a heavy 4x4 on a road.** The test vehicle is the generic
+  one of the public numbers, no maker's: 5500 kg on a 3.30 m wheelbase and a 1.86 m track, 37-inch
+  tyres (0.47 m), a diesel of 190 hp at 3400 rpm and 520 N·m at 1800 (its curve from 300 N·m at
+  700 rpm to the governor's cut-out at 3600), a flywheel of 0.8 kg·m², a clutch of 900 N·m, four
+  gears (4.08, 2.59, 1.59, 1.0) over a final drive of 5.13, permanent four-wheel drive over a
+  limited-slip centre differential of bias 3 that locks, brakes of 4500 N·m with 0.6 to the
+  front and a handbrake of 5000 N·m at the rear, anti-roll bars, and `steering` of 60 deg/s. It
+  is the world's data (`gamecraft-sim`: `tests/it/drive.rs`; the engine's `tests/it/drivetrain.rs`
+  adds the same by `vehicle.add` and drives it by `sim.input` records), not the engine's.
+  - **Oracles and what they measure.** 0 to 100 km/h on dry asphalt in 15 to 25 s (the bound
+    beneath is the kinetic energy over the rated power, 15 s): **23.4 s** through gears 1 to 4,
+    no wheelspin. Top speed 110 to 125 km/h (the governor in direct gear on the tyre:
+    3600 rpm is 124.5 km/h, and the tyre's deflection and slip make it less): **115.1 km/h** in
+    fourth at 3599 rpm. From 80 km/h to rest in 30 to 45 m: **38.8 m at 0.65 g**, every wheel
+    rolling, the torques 4500, 4500, 3000, 3000 N·m. The turning circle kerb to kerb 14 to 17 m
+    (a wheelbase of 3.3 m at 30 degrees of lock puts the outer front wheel on 7.4 m: Gillespie
+    1992, chapter 6): **15.5 m** at 1 m/s. A lane change at 60 km/h: **3.0 m sideways, 1.5
+    degrees of roll, the least wheel load 9169 N, no wheel off the ground**. A 20 degree slope of
+    gravel, started from rest 60 m down it with the centre differential locked by the driver
+    (`diff_lock`): it climbs (135 m in 30 s in first). Two runs agree to the bit.
+  - **What was wrong, and why it is fixed so.** (1) *A heavy car would not start on a hill:* the
+    engine was held at its idle while the clutch slipped under an open throttle, so the wheels
+    got the idle's torque only. Now the clutch is **open** while the engine revs, by its own
+    torque, to its launch speed: the lowest speed of its curve's greatest torque, between the
+    idle and the limiter and at most 2.5 times the idle (`LAUNCH_SPEED_OVER_IDLE`: where a torque
+    converter stalls its engine). From there the clutch passes its whole capacity towards the
+    wheels, and locks as the two speeds meet. No number was fitted: the launch is a phase of the
+    solve, not a parameter of the world. (2) *Rolling back in a forward gear shifted up:* the
+    gearbox read its input speed unsigned. It is signed now, so rolling back never shifts up.
+  - **The steering rate.** `steering {rate_dps, half_rate_mps}` of the vehicle: the wheels turn
+    towards the lock asked for at `rate_dps` over `1 + (speed / half_rate_mps)^2`, and back to
+    the centre at the same rate: at a standstill the wheel goes end to end in about a second
+    (60 deg/s over 60 degrees of lock), at 20 m/s a sixth of it (6 degrees in half a second, the
+    full lock in 2.5). A world without the block takes the lock at once, and its hash is what it
+    was.
+  - **The back pedal and the handbrake.** See `design/physics.md`, *Seats*.
 
 ## Step 4: soft ground
 
@@ -382,7 +422,13 @@ our own measurements, never from another engine's code, files or numbers.
     1 m/s at most. Without it a wheel on ground as weak as deep mud rocked its car from its
     stops, tick by tick, and launched it (found 2026-12-06); with it a wheel creeps into a deep
     rut in half a second. Within a tenth of a micron of the answer a wheel stands still, so a
-    parked car's state holds still, on deep mud with the rest.
+    parked car's state holds still, on deep mud with the rest. A vehicle held at rest (a body
+    still before and after the step, on all its wheels) keeps what its wheels had, the load
+    included, once any of them has sunk; until then the load this step gave stays, so that
+    ground which turns soft under a standing car (`surface.set`) is answered at the next tick
+    (2026-12-07). Kept on after the sinking too, the load went on following the strut's at
+    12 kN/s while the car stood, each step bought another sinkage, and a car parked in its ruts
+    in mud never held still to the bit (found 2026-12-08).
   - **Grip.** The soil's shear strength, `c / p + tan(phi)`, caps the tyre's grip: a narrow, hard
     tyre finds less, as its pressure is higher. Where the soil gives way before the rubber does,
     a sliding contact shears the soil, and its thrust grows with the slip displacement along the
@@ -449,6 +495,39 @@ our own measurements, never from another engine's code, files or numbers.
 An example game of the engine's own design built on steps 1 to 4: a short off-road or rally
 course with a goal, a timer and a score, menus and the controls shown, held to the definition of
 done of every example (`roadmap.md`, *What done means for an example*).
+
+Built 2026-12-08 as **Ridgeback Run** (`examples/ridgeback-run`; its README has the rules): a
+time trial of one lap, 1.2 km, across a generated ridge, through eight gates in order and
+before four minutes; a missed gate or a reset costs ten seconds, and a car on its side or its
+roof for ten seconds has lost. Dry and in the rain, with a best time per weather.
+
+- **The car is the engine's, as it is:** 1350 kg on four wheels of step 1 (a tyre that holds
+  air on a spring and a damper), the forces of step 2 from slip, the drivetrain of step 3 (a
+  torque curve, a five-gear automatic gearbox, a locked transfer box, limited-slip
+  differentials, the rear one lockable from the key) and the soft ground of step 4: in the mud
+  of the hollow the wheels sink 2.5 to 4 cm and the soil's shear strength bounds what they
+  give.
+- **The ground is three of the engine's surfaces:** gravel on the road (friction 0.6), grass
+  off it (0.45: leaving the road costs grip), mud in the hollow (0.6, but soft ground). A
+  terrain layer says what it is made of (`made_of`), and a wheel finds the material of the
+  layer painted under it (`World::ground_material_at`; the `material` of `query.ground` and of
+  each wheel of `vehicle.inspect`). In the rain every surface holds 0.7 of its friction.
+- **A lap driven by a script of inputs is bit-exact.** `tools/drive.py` drives with the engine
+  in the loop (pure pursuit on a bicycle model, a corner speed from the curvature of the road
+  ahead, the throttle held back while a wheel slips) and writes what it sent; `play` replays
+  it to one state hash, natively and as wasm (`gamecraft-wasmcheck`:
+  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 95.0 s
+  dry and 115.5 s in the rain.
+- **What the game asked of the engine**, built with it: the material and surface commands and
+  a layer's `made_of`; a vehicle held at rest noticing ground that turns soft under it;
+  `body.teleport {still: true}`, which a rule may run (the reset key, `decisions.md`); the
+  expressions `speed`, `tilt` and `facing`; the HUD bindings `vehicle.speed_kmh`,
+  `vehicle.gear` and `vehicle.engine_rpm`; records kept with `keep: "min"` (the best time of
+  each weather, `design/records.md`); and a character that is not drawn (`visible: false`:
+  the driver, for whom the engine has no seated pose).
+
+Not done here: a seated pose and a model for the driver, a driver's seat that looks around
+with the mouse, damage, pace notes, a second car on the course.
 
 ## Later
 

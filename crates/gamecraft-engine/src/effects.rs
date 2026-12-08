@@ -936,10 +936,11 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
             }
             // A round that glanced off: a short burst at the glancing point, along the way it
             // flies on, turned off the surface until the burst clears it (a direction that
-            // is not usable is up).
+            // is not usable is up). The surface of water (no material) raises none of its
+            // own: the `splash` beside the ricochet is what it throws up.
             EventKind::Ricochet {
                 point,
-                material,
+                material: Some(material),
                 direction,
                 normal,
                 ..

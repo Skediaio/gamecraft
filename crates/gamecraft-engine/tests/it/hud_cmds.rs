@@ -123,6 +123,77 @@ fn bindings_read_the_character_in_the_document_and_in_play() {
     );
 }
 
+/// The built-in profile's magazine by feel says `MAGAZINE FULL` only of a full magazine
+/// (2026-12-08): a shot leaves the magazine a round short, and the corner of the HUD says
+/// `MAGAZINE NEARLY FULL`. Until then its top band held every share from 0.75 up, so the first
+/// shots of a full magazine read `MAGAZINE FULL`, in the window and in a picture taken after
+/// `sim.fire` (found by the effects work, PR #9). The words follow the share, which is the
+/// truth an agent reads (`value`), and a refilled magazine is full again.
+#[test]
+fn the_builtin_magazine_by_feel_says_full_only_of_a_full_magazine() {
+    let mut s = range();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    // A check of the magazine before any shot: full, and shown for it.
+    s.run("hud.check", &json!({"entity": "Shooter"})).unwrap();
+    let share = widget(&widgets(&mut s, "builtin"), "text", "weapon.magazine.share");
+    assert_eq!(share["drawn"], json!(true), "{share}");
+    assert_eq!(share["value"], json!(1.0), "{share}");
+    assert_eq!(share["text_key"], json!("hud.magazine.full"), "{share}");
+    assert_eq!(share["text"], json!("MAGAZINE FULL"), "{share}");
+    // Shot by shot, six rounds: the words follow the share, and one round short is not full.
+    for (left, key, text) in [
+        (5, "hud.magazine.nearly_full", "MAGAZINE NEARLY FULL"),
+        (4, "hud.magazine.about_half", "MAGAZINE ABOUT HALF"),
+        (3, "hud.magazine.about_half", "MAGAZINE ABOUT HALF"),
+        (2, "hud.magazine.low", "MAGAZINE LOW"),
+        (1, "hud.magazine.low", "MAGAZINE LOW"),
+    ] {
+        let shot = s.run("sim.fire", &json!({"entity": "Shooter"})).unwrap();
+        assert_eq!(shot["magazine"]["left"], json!(left), "{shot}");
+        // The launcher is ready again (0.2 s); the shot is still recent (3 s).
+        s.run("sim.step", &json!({"ticks": 13})).unwrap();
+        let list = widgets(&mut s, "builtin");
+        let share = widget(&list, "text", "weapon.magazine.share");
+        assert_eq!(
+            share["value"],
+            json!(f64::from(left) / 6.0),
+            "{left} left: {share}"
+        );
+        assert_eq!(share["drawn"], json!(true), "{left} left: {share}");
+        assert_eq!(share["text_key"], json!(key), "{left} left: {share}");
+        assert_eq!(share["text"], json!(text), "{left} left: {share}");
+        assert_ne!(
+            share["text"],
+            json!("MAGAZINE FULL"),
+            "{left} of 6 is not full: {share}"
+        );
+    }
+    // The last round: the magazine empties, its reload begins at once and is shown; nothing
+    // is said by feel over it.
+    let last = s.run("sim.fire", &json!({"entity": "Shooter"})).unwrap();
+    assert_eq!(last["magazine"]["left"], json!(0), "{last}");
+    assert_eq!(last["magazine"]["reloading"], json!(true), "{last}");
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let list = widgets(&mut s, "builtin");
+    assert_eq!(
+        widget(&list, "text", "weapon.magazine.share")["drawn"],
+        json!(false),
+        "{list:?}"
+    );
+    let reloading = widget(&list, "text", "weapon.reloading");
+    assert_eq!(reloading["drawn"], json!(true), "{reloading}");
+    assert_eq!(reloading["text"], json!("RELOADING"), "{reloading}");
+    // The reload done (2.5 s), while the shot is still recent (3 s): full again, in truth.
+    s.run("sim.step", &json!({"ticks": 160})).unwrap();
+    let list = widgets(&mut s, "builtin");
+    let share = widget(&list, "text", "weapon.magazine.share");
+    assert_eq!(share["value"], json!(1.0), "{share}");
+    assert_eq!(share["drawn"], json!(true), "{share}");
+    assert_eq!(share["text_key"], json!("hud.magazine.full"), "{share}");
+    assert_eq!(share["text"], json!("MAGAZINE FULL"), "{share}");
+}
+
 /// A profile with one prompt widget bound to `interact.prompt`, set as the one in use.
 fn prompt_profile(s: &mut Session) {
     let sample = Profile::parse(
@@ -634,5 +705,268 @@ fn a_var_binding_reads_a_variable_of_the_world() {
         widget(&widgets(&mut s, "vars"), "text", "var.balls_left")["value"],
         json!(3.0),
         "not kept: the document's again"
+    );
+}
+
+// ---- The HUD of a camera that follows a vehicle (2026-12-08) ----
+
+/// The world of `common::vehicle_hud` (a car with a passenger's, a driver's and a bench seat,
+/// and a drivetrain; `Scout` the player, `Driver` and `Passenger`) in a session of its own,
+/// not playing.
+fn car_world() -> Session {
+    let mut s = Session::new(World::new("Cars", 7));
+    for (command, params) in common::vehicle_hud::steps() {
+        s.run(command, &params)
+            .unwrap_or_else(|e| panic!("{command} {params}: {e}"));
+    }
+    s
+}
+
+/// Runs `command`, which must succeed.
+fn car_run(s: &mut Session, command: &str, params: Value) -> Value {
+    s.run(command, &params)
+        .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
+}
+
+/// `hud.state` for the car, the entity a camera follows, in the built-in profile: whose HUD
+/// it is, and its widgets.
+fn car_hud(s: &mut Session) -> Value {
+    car_hud_in(s, "builtin")
+}
+
+/// `hud.state` for the car in the profile `profile`.
+fn car_hud_in(s: &mut Session, profile: &str) -> Value {
+    car_run(s, "hud.state", json!({"for": "Car", "profile": profile}))
+}
+
+/// A profile of two texts, bound to the dashboard's speed in m/s and the engine's turns: the
+/// built-in profile draws the speed in km/h and the gear only.
+fn readings_profile(s: &mut Session) {
+    let text = json!({"gamecraft_hud": 1, "id": "readings", "widgets": [
+        {"kind": "text", "bind": "vehicle.speed_mps", "format": "{}"},
+        {"kind": "text", "bind": "vehicle.engine_rpm", "format": "{0}"}]})
+    .to_string();
+    s.set_hud_catalog(HudCatalog {
+        profiles: vec![HudEntry {
+            profile: Arc::new(Profile::parse(&text, "readings.json").unwrap()),
+            pack: None,
+        }],
+        default: None,
+    });
+}
+
+/// What the widget bound to `bind` reads in a `hud.state` answer; null without such a widget.
+fn bound(hud: &Value, bind: &str) -> Value {
+    hud["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == bind)
+        .map(|w| w["value"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// Whether the widget bound to `bind` is drawn, and its words.
+fn drawn_words(hud: &Value, bind: &str) -> Option<(bool, Option<String>)> {
+    hud["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == bind)
+        .map(|w| {
+            (
+                w["drawn"] == json!(true),
+                w["text"].as_str().map(str::to_owned),
+            )
+        })
+}
+
+/// Seats `who` in the car's seat `seat`.
+fn sit(s: &mut Session, who: &str, seat: &str) {
+    car_run(
+        s,
+        "vehicle.enter",
+        json!({"entity": who, "vehicle": "Car", "seat": seat}),
+    );
+}
+
+/// How fast the car goes along its facing, m/s, as `vehicle.inspect` reads it.
+fn car_speed(s: &mut Session) -> f64 {
+    car_run(s, "vehicle.inspect", json!({"entity": "Car"}))["speed_mps"]
+        .as_f64()
+        .unwrap()
+}
+
+/// The HUD of a camera that follows a vehicle is the character's seated in it that the view
+/// belongs to: the player's character when it sits in the vehicle, even on the bench behind
+/// the driver, else the driver's. Its bindings are that character's: the car's dashboard (the
+/// speed and the gear as `vehicle.inspect` reads the car, in words) and its own magazine.
+#[test]
+fn a_vehicle_s_hud_is_the_player_s_seated_in_it_and_else_the_driver_s() {
+    let mut s = car_world();
+    let (scout, driver) = (id_of(&mut s, "Scout"), id_of(&mut s, "Driver"));
+    // A document: nobody sits, so the car's HUD is the player's, on foot: no dashboard.
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(scout));
+    assert_eq!(drawn_words(&hud, "vehicle.speed_kmh"), Some((false, None)));
+    assert_eq!(bound(&hud, "vehicle.gear"), Value::Null);
+    car_run(&mut s, "sim.start", json!({}));
+    // The player on the bench, behind a driver at the wheel: the player's, not the driver's
+    // (the driver's seat comes before the bench in seat order).
+    sit(&mut s, "Scout", "bench");
+    sit(&mut s, "Driver", "driver");
+    car_run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": 1.0, "steer": 0.0, "brake": 0.0}),
+    );
+    car_run(&mut s, "sim.step", json!({"ticks": 120}));
+    let car = car_run(&mut s, "vehicle.inspect", json!({"entity": "Car"}));
+    let speed = car["speed_mps"].as_f64().unwrap();
+    assert!(speed > 1.0, "the car gathers way: {car}");
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(scout));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(6));
+    assert_eq!(bound(&hud, "vehicle.speed_kmh"), json!(speed * 3.6));
+    assert_eq!(bound(&hud, "vehicle.gear"), car["drivetrain"]["gear"]);
+    assert_eq!(
+        drawn_words(&hud, "vehicle.speed_kmh"),
+        Some((true, Some(format!("{:.0} km/h", speed * 3.6))))
+    );
+    let gear = car["drivetrain"]["gear"].as_i64().unwrap();
+    assert_eq!(
+        drawn_words(&hud, "vehicle.gear"),
+        Some((true, Some(format!("Gear {gear}"))))
+    );
+    // The widgets are the player's own, as `hud.state` gives them for the player by name.
+    let own = car_run(
+        &mut s,
+        "hud.state",
+        json!({"for": "Scout", "profile": "builtin"}),
+    );
+    assert_eq!(own["widgets"], hud["widgets"]);
+    // The other two bindings of the dashboard, read by a profile of its own: the speed in m/s
+    // and the engine's turns, as `vehicle.inspect` reads the car.
+    readings_profile(&mut s);
+    let hud = car_hud_in(&mut s, "readings");
+    assert_eq!(hud["for"], json!(scout));
+    assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(car_speed(&mut s)));
+    let car = car_run(&mut s, "vehicle.inspect", json!({"entity": "Car"}));
+    assert_eq!(
+        bound(&hud, "vehicle.engine_rpm"),
+        car["drivetrain"]["engine_rpm"]
+    );
+    // The player gets out and stands beside the car: the driver is at the wheel, and the car's
+    // HUD is the driver's, with the dashboard of the car as it goes now.
+    car_run(&mut s, "vehicle.exit", json!({"entity": "Scout"}));
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(driver));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
+    assert_eq!(
+        bound(&hud, "vehicle.speed_kmh"),
+        json!(car_speed(&mut s) * 3.6)
+    );
+    let own = car_run(
+        &mut s,
+        "hud.state",
+        json!({"for": "Driver", "profile": "builtin"}),
+    );
+    assert_eq!(own["widgets"], hud["widgets"]);
+}
+
+/// With the player elsewhere the car's HUD is the driver's, and with the driver's seat free
+/// that of the first occupied seat in seat order; a car at rest reads 0 km/h and the
+/// automatic's first gear, in words.
+#[test]
+fn a_vehicle_s_hud_is_the_driver_s_and_else_the_first_occupied_seat_s() {
+    let mut s = car_world();
+    let (scout, driver, passenger) = (
+        id_of(&mut s, "Scout"),
+        id_of(&mut s, "Driver"),
+        id_of(&mut s, "Passenger"),
+    );
+    car_run(&mut s, "sim.start", json!({}));
+    // Nobody in the car: the player's, on foot, without the dashboard, and no error.
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(scout));
+    assert_eq!(drawn_words(&hud, "vehicle.speed_kmh"), Some((false, None)));
+    // The driver's seat is free and the passenger sits: the passenger's, the first occupied
+    // seat in seat order.
+    sit(&mut s, "Passenger", "passenger");
+    car_run(&mut s, "sim.step", json!({"ticks": 120}));
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(passenger));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(3));
+    assert_eq!(
+        bound(&hud, "vehicle.speed_kmh"),
+        json!(car_speed(&mut s) * 3.6)
+    );
+    assert_eq!(bound(&hud, "vehicle.gear"), json!(1));
+    assert_eq!(
+        drawn_words(&hud, "vehicle.speed_kmh"),
+        Some((true, Some(format!("{:.0} km/h", car_speed(&mut s) * 3.6))))
+    );
+    assert_eq!(
+        drawn_words(&hud, "vehicle.gear"),
+        Some((true, Some("Gear 1".to_owned())))
+    );
+    // A driver sits: the driver's, though the passenger's seat comes first in seat order.
+    sit(&mut s, "Driver", "driver");
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(driver));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
+    // The driver takes the passenger's seat and the passenger the bench: with nobody in the
+    // driver's seat, the first occupied seat in seat order is the passenger's, so the driver's.
+    car_run(&mut s, "vehicle.exit", json!({"entity": "Driver"}));
+    car_run(&mut s, "vehicle.exit", json!({"entity": "Passenger"}));
+    sit(&mut s, "Passenger", "bench");
+    sit(&mut s, "Driver", "passenger");
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(driver));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
+}
+
+/// What cannot be, handled: a character removed from the world while seated, the seats taken
+/// away under whoever sat in them, and the last character gone. The HUD of a camera that
+/// follows the car is worked out without a panic: the player's while there is one, nobody's
+/// after, and no dashboard in either case.
+#[test]
+fn a_vehicle_s_hud_survives_a_gone_occupant_an_empty_seat_list_and_no_character_left() {
+    let mut s = car_world();
+    let (driver, passenger) = (id_of(&mut s, "Driver"), id_of(&mut s, "Passenger"));
+    car_run(&mut s, "sim.start", json!({}));
+    sit(&mut s, "Driver", "driver");
+    sit(&mut s, "Scout", "bench");
+    // The player is removed while seated: the first character left is the driver, who sits in
+    // the car, so the car's HUD is the driver's.
+    car_run(&mut s, "entity.remove", json!({"id": "Scout"}));
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(driver));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
+    // The driver too: the player's character is now the passenger, on foot.
+    car_run(&mut s, "entity.remove", json!({"id": "Driver"}));
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(passenger));
+    assert_eq!(drawn_words(&hud, "vehicle.speed_kmh"), Some((false, None)));
+    // The seats are taken away under whoever sits in them: nobody sits, whatever the list was.
+    sit(&mut s, "Passenger", "passenger");
+    assert_eq!(car_hud(&mut s)["for"], json!(passenger));
+    car_run(&mut s, "vehicle.set", json!({"entity": "Car", "seats": []}));
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], json!(passenger));
+    assert_eq!(drawn_words(&hud, "vehicle.speed_kmh"), Some((false, None)));
+    // The last character goes: nobody's HUD, every widget at rest, and no error.
+    car_run(&mut s, "entity.remove", json!({"id": "Passenger"}));
+    let hud = car_hud(&mut s);
+    assert_eq!(hud["for"], Value::Null);
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), Value::Null);
+    assert_eq!(bound(&hud, "vehicle.gear"), Value::Null);
+    assert!(
+        hud["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["drawn"] == json!(false)),
+        "{hud}"
     );
 }
