@@ -88,6 +88,9 @@ pub const PRISM_POINTS_MIN: usize = 3;
 pub const PRISM_POINTS_MAX: usize = 256;
 /// Most points of a prism's outline and its holes together.
 pub const PRISM_POINTS_TOTAL_MAX: usize = 512;
+/// Most points of the outline of a prism that is a rigid body: the hull of its extrusion has
+/// twice as many corners, at most `MAX_HULL_VERTICES` of them.
+pub const PRISM_BODY_POINTS_MAX: usize = 128;
 /// Most holes in the outline of one prism.
 pub const PRISM_HOLES_MAX: usize = 16;
 /// Shortest distance between two consecutive points of a prism's ring (the last and the

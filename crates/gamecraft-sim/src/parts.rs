@@ -550,7 +550,7 @@ impl LooseWorld {
             let Some(entity) = world.entity(id) else {
                 continue;
             };
-            let Some(fixed) = colliders::fixed(world, entity) else {
+            let Some(fixed) = colliders::fixed(world, entity, heights) else {
                 continue;
             };
             let Some(physics) = self.physics.as_mut() else {

@@ -102,6 +102,13 @@
 //! the stops, the ball and the rays. So the hull a platform builds from a mesh is the same
 //! hull on every target: its own quickhull decides where a character stops.
 //!
+//! The prism with a body (`prism-body`, 2026-12-08): on a slope of 12 degrees a prism on the
+//! terrain meets a character and a ray down to the ground under its base, a rigid prism pushed
+//! high up tips over and lies on a side face, and the ground is made steeper under them while
+//! the world plays. The hash every second, then where each ended and the ray. So a
+//! convex hull a platform builds from an extrusion, and the walls a platform takes down to the
+//! ground, are the same on every target.
+//!
 //! The ring mount (`ring-mount`, 2026-12-07): a car with a gunner's seat that has a mount; the
 //! gunner looks 90 degrees to the left and the ring turns at its rate and stops there in three
 //! seconds; an order beyond the sector and one above the cradle's limit are refused by name; an
@@ -438,6 +445,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "prism-footprint",
         run: scenarios::prism_footprint,
+    },
+    Scenario {
+        name: "prism-body",
+        run: scenarios::prism_body,
     },
     Scenario {
         name: "convex-hulls",

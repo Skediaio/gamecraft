@@ -36,6 +36,19 @@ fn draft(name: &str, shape: Shape) -> EntityDraft {
     }
 }
 
+/// A draft with a `body` beside its shape.
+trait WithBody {
+    fn with_body(self) -> Self;
+}
+
+impl WithBody for EntityDraft {
+    fn with_body(mut self) -> Self {
+        self.components
+            .push(Component::Body(crate::Body::default()));
+        self
+    }
+}
+
 /// The error of adding `draft` to a world, as text.
 fn refused(draft: EntityDraft) -> String {
     let mut w = World::new("Test", 1);
@@ -433,7 +446,7 @@ fn on_square(half: f64, n: usize) -> Vec<[f64; 2]> {
 }
 
 #[test]
-fn a_prism_stands_upright_and_is_never_a_body() {
+fn a_prism_stands_upright_unless_it_is_a_body() {
     let tilted = EntityDraft {
         pitch_deg: 10.0,
         ..draft("Tilted", prism_shape(ell(), vec![], 3.0))
@@ -448,19 +461,58 @@ fn a_prism_stands_upright_and_is_never_a_body() {
     let text = refused(rolled);
     assert!(text.contains("roll_deg is -5"), "{text}");
 
+    // A rigid prism is convex: the L is refused, naming its inner corner.
+    let with = |shape: Shape| draft("Body", shape).with_body();
+    let text = refused(with(prism_shape(ell(), vec![], 3.0)));
+    assert!(text.contains("shape.outline[3]"), "{text}");
+    assert!(text.contains("shape.outline[3] is [2,2]"), "{text}");
+    assert!(text.contains("outline is convex"), "{text}");
+    // No holes: the hull of its extrusion would fill a courtyard.
+    let square = vec![[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]];
+    let courtyard = vec![vec![[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0]]];
+    let text = refused(with(prism_shape(square.clone(), courtyard, 3.0)));
+    assert!(text.contains("shape.holes is 1 holes"), "{text}");
+    assert!(text.contains("no holes"), "{text}");
+    // A flat bottom: a prism on the terrain stands still.
+    let mut sloped = prism_shape(vec![[0.0, 0.0], [3.0, 0.0], [3.0, 3.0]], vec![], 2.0);
+    sloped.base = prism::Base::Terrain;
+    let text = refused(with(sloped));
+    assert!(text.contains("shape.base is \"terrain\""), "{text}");
+    assert!(text.contains("flat bottom"), "{text}");
+    // At most 128 points: the hull of the extrusion has twice as many corners.
+    let text = refused(with(prism_shape(on_square(2.0, 129), vec![], 2.0)));
+    assert!(text.contains("shape.outline is 129 points"), "{text}");
+    assert!(text.contains("at most 128 points"), "{text}");
     let mut w = World::new("Test", 1);
-    let with_body = EntityDraft {
-        components: vec![
-            Component::Shape(prism_shape(ell(), vec![], 3.0)),
-            Component::Body(crate::Body::default()),
-        ],
-        ..EntityDraft::default()
+    w.add_entity(with(prism_shape(on_square(2.0, 120), vec![], 2.0)))
+        .expect("120 points are a body");
+    // A wedge (a right triangle of 3 m legs, 2 m high: 9 m3) is a body, tilted or not, and
+    // its default mass is its volume's, from the hull of its extrusion as the physics sums it.
+    let wedge = vec![[0.0, 0.0], [3.0, 0.0], [3.0, 3.0]];
+    let id = w
+        .add_entity(with(prism_shape(wedge.clone(), vec![], 2.0)))
+        .expect("a convex prism is a body");
+    let volume = w.entity(id).unwrap().body_volume_m3().unwrap();
+    assert!((volume - 9.0).abs() < 1e-12, "{volume}");
+    let hull = prism_shape(wedge, vec![], 2.0)
+        .extrusion(crate::Scale::ONE)
+        .unwrap();
+    assert_eq!(
+        hull.volume_m3(),
+        volume,
+        "the document and the physics sum the same hull"
+    );
+    assert_eq!(hull.vertex_count(), 6);
+    let tilted = EntityDraft {
+        pitch_deg: 15.0,
+        ..with(prism_shape(
+            vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]],
+            vec![],
+            0.5,
+        ))
     };
-    let text = match w.add_entity(with_body) {
-        Ok(_) => panic!("a prism with a body is accepted"),
-        Err(e) => e.to_string(),
-    };
-    assert!(text.contains("a prism is a fixed collider"), "{text}");
+    w.add_entity(tilted)
+        .expect("a rigid prism is tilted as it tumbles");
 
     // A box can still be tilted and have a body.
     w.add_entity(EntityDraft {
@@ -473,6 +525,125 @@ fn a_prism_stands_upright_and_is_never_a_body() {
         ..EntityDraft::default()
     })
     .expect("a tilted box with a body");
+}
+
+/// The tangent of 10 degrees, to the last bit.
+const TAN_10_DEG: f64 = 0.17632698070846498;
+
+/// A 10-degree slope rising along x over a square of 64 m: the ground at x is `x * tan 10`.
+fn slope() -> crate::Terrain {
+    let k = TAN_10_DEG;
+    crate::Terrain::new(
+        64.0,
+        2.0,
+        crate::TerrainSource::Grid {
+            cols: 3,
+            rows: 3,
+            heights: vec![
+                -32.0 * k,
+                0.0,
+                32.0 * k,
+                -32.0 * k,
+                0.0,
+                32.0 * k,
+                -32.0 * k,
+                0.0,
+                32.0 * k,
+            ]
+            .into(),
+        },
+    )
+}
+
+#[test]
+fn a_prism_on_the_terrain_needs_a_terrain_and_is_written_only_when_set() {
+    let mut on = prism_shape(
+        vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
+        vec![],
+        3.0,
+    );
+    on.base = prism::Base::Terrain;
+    // Without a terrain the world refuses it, naming the entity and the field (the entity
+    // on its own is fine: it is the world's rule, as a material's name is).
+    let mut bare = World::new("Test", 1);
+    bare.add_entity(draft("On", on.clone()))
+        .expect("the entity on its own");
+    let text = bare.validate().unwrap_err().to_string();
+    assert!(text.contains("entity 1"), "{text}");
+    assert!(text.contains("shape.base is \"terrain\""), "{text}");
+    assert!(text.contains("this world has no terrain"), "{text}");
+    let mut w = World::new("Test", 1);
+    w.add_entity(draft("Flat", prism_shape(ell(), vec![], 3.0)))
+        .expect("a flat prism without a terrain");
+    w.terrain = Some(slope());
+    let id = w
+        .add_entity(draft("On", on.clone()))
+        .expect("a prism on the terrain");
+    w.validate().expect("valid");
+    let json = w.to_json().expect("serialises");
+    assert!(json.contains("\"base\": \"terrain\""), "{json}");
+    assert_eq!(
+        json.matches("\"base\"").count(),
+        1,
+        "a flat prism writes no base"
+    );
+    let back = World::from_json(&json).expect("reads back");
+    assert_eq!(back, w);
+    // The terrain goes: refused, naming the prism that stands on it.
+    let before = w.clone();
+    w.terrain = None;
+    let text = w.validate_change(&before).unwrap_err().to_string();
+    assert!(text.contains("shape.base"), "{text}");
+    w.terrain = before.terrain.clone();
+    // Only a prism has a base.
+    let mut box_ = Shape::default();
+    box_.base = prism::Base::Terrain;
+    let text = refused(draft("Box", box_));
+    assert!(text.contains("shape.base is \"terrain\""), "{text}");
+    assert!(text.contains("only a prism has a base"), "{text}");
+    // Its corners are on the ground, to a millimetre: the ground rises 0.7 m over 4 m.
+    let field = w.terrain.as_ref().unwrap().build().expect("builds");
+    let shape = match w.entity(id).unwrap().shape() {
+        Some(shape) => shape.clone(),
+        None => panic!("no shape"),
+    };
+    let bottoms = shape.bottoms_on(w.entity(id).unwrap(), Some(&field));
+    let k = TAN_10_DEG;
+    assert_eq!(bottoms.len(), 1);
+    assert_eq!(bottoms[0].len(), shape.outline.len());
+    for (p, under) in shape.outline.iter().zip(&bottoms[0]) {
+        assert!((under - p[0] * k).abs() < 0.001, "{p:?} stands at {under}");
+    }
+    // A flat prism asks nothing of the ground.
+    let flat_shape = match w.entity(id).unwrap().shape() {
+        Some(shape) => Shape {
+            base: prism::Base::Flat,
+            ..shape.clone()
+        },
+        None => panic!("no shape"),
+    };
+    assert!(
+        flat_shape
+            .bottoms_on(w.entity(id).unwrap(), Some(&field))
+            .is_empty()
+    );
+    // The mesh the physics and the renderer read: its walls taken down to the ground, its
+    // roof where it was; without the field the base is the ground.
+    let entity = w.entity(id).unwrap();
+    let mesh = shape.surface(entity, Some(&field), true).expect("builds");
+    assert!(
+        mesh.positions
+            .iter()
+            .all(|p| p[1] == 0.0 || p[1] == 3.0 || (p[1] - p[0] * k).abs() < 0.001),
+        "{:?}",
+        mesh.positions
+    );
+    let flat = shape.surface(entity, None, true).expect("builds");
+    assert!(flat.positions.iter().all(|p| p[1] == 0.0 || p[1] == 3.0));
+    assert_eq!(
+        flat,
+        PrismMesh::build(&shape.prism_rings(crate::Scale::ONE), 3.0).unwrap()
+    );
 }
 
 #[test]

@@ -11,13 +11,17 @@
 //! component is a fixed collider; an entity with a `body` is a dynamic body: its shape's, or
 //! without a shape its model's box (or, for a `convex` collider with one hull for it, that
 //! hull: [`Shape::Convex`]), with the attachments' colliders mounted on it ([`Mounted`]),
-//! their mass its mass. A prism is met as the triangles of its surface are ([`Fixed::Prism`]),
-//! a fixed collider only; the hulls of a `convex` collider are met as the convex polyhedra
-//! they are ([`Fixed::Hulls`]).
+//! their mass its mass. A prism that stands still is met as the triangles of its surface are
+//! ([`Fixed::Prism`]), its walls taken down to the ground for one on the terrain; a rigid
+//! prism (a convex outline, no holes) is the hull of its extrusion, as a model's one hull is;
+//! the hulls of a `convex` collider are met as the convex polyhedra they are
+//! ([`Fixed::Hulls`]).
 
 use crate::SimError;
 use crate::physics::{Material, Mounted, Pose, Shape};
-use gamecraft_world::{Attachment, ConvexHull, Entity, ModelPart, ShapeCollider, World};
+use gamecraft_world::{
+    Attachment, ConvexHull, Entity, HeightField, ModelPart, ShapeCollider, World,
+};
 use std::sync::Arc;
 
 /// Coulomb friction of a fixed collider (a solid shape, a solid model's boxes): the physics
@@ -74,8 +78,10 @@ pub(crate) enum Fixed {
         mounted: Vec<(Pose, [f64; 3])>,
     },
     /// A prism: the triangles of its surface in the entity's own frame, standing on the base
-    /// of its `pose`. The library meets them as a fixed triangle mesh: what a wall, a roof
-    /// and a floor are to a ray, a projectile and a body, as a box's faces are.
+    /// of its `pose` (a prism on the terrain with its walls taken down to the ground under
+    /// their corners: [`gamecraft_world::Shape::bottoms_on`]). The library meets them as a
+    /// fixed triangle mesh: what a wall, a roof and a floor are to a ray, a projectile and a
+    /// body, as a box's faces are.
     Prism {
         /// The entity's pose.
         pose: Pose,
@@ -103,19 +109,6 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
     let body = entity
         .body()
         .ok_or_else(|| SimError::BadInput(no_shape(entity)))?;
-    if entity
-        .shape()
-        .is_some_and(|shape| shape.kind == gamecraft_world::ShapeKind::Prism)
-    {
-        // The document refuses one; this is the simulation's own fence.
-        return Err(SimError::BadInput(format!(
-            "entity {} (\"{}\") has a `body` component and a prism for its shape; a prism is \
-             a fixed collider, never a rigid body (the physics meets it as the triangles of \
-             its surface). Take the `body` off, or give the entity a box, a sphere or a \
-             cylinder",
-            entity.id, entity.name
-        )));
-    }
     let (shape, at) = match shaped(entity) {
         Some(found) => found,
         // A `convex` collider with one hull for it: that hull is the body's shape.
@@ -204,8 +197,11 @@ pub(crate) fn bounding_radius(shape: &Shape) -> f64 {
 
 /// The fixed colliders of a solid entity: its solid shape, else its solid model's boxes.
 /// `None` for anything that is not solid, for a character (it keeps the solids the characters
-/// meet) and for a body (its collider moves with it).
-pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
+/// meet) and for a body (its collider moves with it). `ground` is the height field the world
+/// stands on: a prism on the terrain has its walls taken down to it
+/// ([`gamecraft_world::Shape::bottoms_on`]); without one such a prism meets as it stands on
+/// its base.
+pub(crate) fn fixed(world: &World, entity: &Entity, ground: Option<&HeightField>) -> Option<Fixed> {
     if entity.character().is_some() || entity.body().is_some() {
         return None;
     }
@@ -214,9 +210,8 @@ pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
             // The surface of the prism, as the renderer draws it. `Err` only for rings the
             // document refuses; those then meet nothing in the physics (the characters'
             // solids still meet them).
-            let height = shape.height_m.unwrap_or(0.0) * entity.scale.y;
-            let rings = shape.prism_rings(entity.scale);
-            return gamecraft_world::prism::PrismMesh::build(&rings, height)
+            return shape
+                .surface(entity, ground, true)
                 .ok()
                 .map(|mesh| Fixed::Prism {
                     pose: pose_of(entity),
@@ -291,7 +286,9 @@ fn hulled(world: &World, entity: &Entity) -> Option<Shape> {
 
 /// The collider of an entity's `shape` component with the centre of that shape in the
 /// entity's frame (its base is the origin): the document's own collider of the shape
-/// ([`ShapeCollider`], which also gives a body its default mass), as the adapter's shape.
+/// ([`ShapeCollider`], which also gives a body its default mass), as the adapter's shape; a
+/// prism's is the hull of its extrusion ([`gamecraft_world::Shape::extrusion`]), centred
+/// where the entity is.
 fn shaped(entity: &Entity) -> Option<(Shape, [f64; 3])> {
     let shape = entity.shape()?;
     let (collider, at) = ShapeCollider::of(shape, entity.scale);
@@ -306,8 +303,18 @@ fn shaped(entity: &Entity) -> Option<(Shape, [f64; 3])> {
                 half_height,
                 radius,
             },
-            // A prism is no body's shape: the physics meets it as a fixed mesh.
-            ShapeCollider::Prism { .. } => return None,
+            // A rigid prism is the hull of its extrusion, in the entity's own frame with its
+            // base at the origin: there is nothing to offset (the document refuses a prism
+            // whose outline is concave or has holes, and builds this very hull).
+            ShapeCollider::Prism { .. } => {
+                let hull = shape.extrusion(entity.scale).ok()?;
+                return Some((
+                    Shape::Convex {
+                        hull: Arc::new(hull),
+                    },
+                    [0.0; 3],
+                ));
+            }
         },
         at,
     ))

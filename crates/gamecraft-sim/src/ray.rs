@@ -607,15 +607,43 @@ pub fn cut_prism(
     rings: &[Vec<[f64; 2]>],
     height: f64,
 ) -> Option<Cut> {
+    cut_prism_on(origin, direction, rings, &[], height)
+}
+
+/// [`cut_prism`] of a prism on the terrain ([`gamecraft_world::prism::bottoms`]): the
+/// height of the bottom under every corner of every ring, in the prism's own frame, the
+/// roof still at `height`. A wall runs from the bottom under its one end to the bottom
+/// under its other, straight between, and stays vertical; the floor is the ground under
+/// it, which the terrain's own hit answers, so no floor is cut. Empty bottoms are a prism
+/// on its base.
+pub fn cut_prism_on(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    rings: &[Vec<[f64; 2]>],
+    bottoms: &[Vec<f64>],
+    height: f64,
+) -> Option<Cut> {
     let dir = normalize(direction)?;
     if !(height.is_finite() && height > 0.0) {
         return None;
     }
+    // The bottom under ring `r`, point `i`: the base for a prism on its base, and never
+    // above the roof.
+    let under = |r: usize, i: usize| -> f64 {
+        bottoms
+            .get(r)
+            .and_then(|under| under.get(i))
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(f64::MIN, height)
+    };
+    let lowest = bottoms.iter().flatten().fold(0.0_f64, |low, y| low.min(*y));
     let [ox, oy, oz] = origin;
     let mut hits: Vec<RayHit> = Vec::new();
-    // The roof and the floor, where the ray meets their plane within the outline.
-    for (y, sign) in [(0.0, -1.0), (height, 1.0)] {
-        if dir[1] == 0.0 {
+    // The roof, and the floor of a prism on its base, where the ray meets their plane
+    // within the outline.
+    for (y, sign, cut_it) in [(0.0, -1.0, bottoms.is_empty()), (height, 1.0, true)] {
+        if dir[1] == 0.0 || !cut_it {
             continue;
         }
         let t = (y - oy) / dir[1];
@@ -626,9 +654,10 @@ pub fn cut_prism(
             hits.push(hit);
         }
     }
-    // A wall per edge of every ring, from the floor to the roof; its outward normal is the
-    // right-hand one of the way along the edge (the solid is on the left).
-    for ring in rings {
+    // A wall per edge of every ring, from the bottom to the roof; its outward normal is the
+    // right-hand one of the way along the edge (the solid is on the left, and the wall is
+    // vertical wherever its bottom is).
+    for (r, ring) in rings.iter().enumerate() {
         for (i, a) in ring.iter().enumerate() {
             let Some(b) = ring.get((i + 1) % ring.len().max(1)) else {
                 continue;
@@ -647,8 +676,11 @@ pub fn cut_prism(
             let t = ((a[0] - ox) * normal[0] + (a[1] - oz) * normal[2]) / facing;
             let p = along(origin, dir, t);
             let along_edge = ((p[0] - a[0]) * ex + (p[2] - a[1]) * ez) / length_sq;
+            // The bottom of the wall where the ray meets it: between those of its ends.
+            let next = (i + 1) % ring.len().max(1);
+            let bottom = under(r, i) + (under(r, next) - under(r, i)) * along_edge;
             if (0.0..=1.0).contains(&along_edge)
-                && (0.0..=height).contains(&p[1])
+                && (bottom..=height).contains(&p[1])
                 && let Some(hit) = finish(t, normal)
             {
                 hits.push(hit);
@@ -656,7 +688,7 @@ pub fn cut_prism(
         }
     }
     hits.sort_by(|x, y| x.distance_m.total_cmp(&y.distance_m));
-    let starts_inside = (0.0..=height).contains(&oy) && contains(rings, [ox, oz]);
+    let starts_inside = (lowest..=height).contains(&oy) && contains(rings, [ox, oz]);
     // The entry: where the ray is when it starts inside, else the first surface it meets.
     let entry = if starts_inside {
         inside(dir)?
@@ -776,35 +808,72 @@ pub fn ray_prism(
 /// axes, standing on the entity's position and turned as the entity is (by its yaw, and by
 /// its pitch and roll when it is tilted). A sphere or a cylinder, which has one width, takes
 /// the middle of the three scales for it (and the y scale for a cylinder's height). A prism
-/// is its outline's walls and its flat roof and floor.
+/// is its outline's walls and its flat roof and floor ([`cut_shape_on`] gives it its bottom
+/// on the ground), or, tilted, the hull of its extrusion.
 pub fn ray_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> Option<RayHit> {
     cut_shape(origin, dir, e, shape).map(|cut| cut.hit)
 }
 
 /// A ray against one entity's shape ([`ray_shape`]), with where it leaves the solid again.
 pub fn cut_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> Option<Cut> {
+    cut_shape_on(origin, dir, e, shape, None)
+}
+
+/// [`ray_shape`] over the ground `heights` ([`cut_shape_on`]).
+pub fn ray_shape_on(
+    origin: [f64; 3],
+    dir: [f64; 3],
+    e: &Entity,
+    shape: &Shape,
+    heights: Option<&HeightField>,
+) -> Option<RayHit> {
+    cut_shape_on(origin, dir, e, shape, heights).map(|cut| cut.hit)
+}
+
+/// [`cut_shape`] over the ground `heights`: a prism on the terrain (`shape.base`
+/// `terrain`) is cut by the walls the physics and the renderer read, taken down to the
+/// ground under their corners ([`cut_prism_on`]); over no ground, as it stands on its
+/// base.
+pub fn cut_shape_on(
+    origin: [f64; 3],
+    dir: [f64; 3],
+    e: &Entity,
+    shape: &Shape,
+    heights: Option<&HeightField>,
+) -> Option<Cut> {
     let [px, py, pz] = e.position;
     let [sx, sy, sz] = e.scale.times(shape.size);
     let round = e.scale.middle() * shape.size[0];
     let orientation = e.orientation();
     if shape.kind == ShapeKind::Prism {
-        // Upright by the document's rule: the ray in the prism's own frame, the normals back
-        // on the world axes.
+        if !orientation.is_upright() {
+            // A rigid prism that tumbles: the hull of its extrusion, as the physics meets it.
+            let hull = shape.extrusion(e.scale).ok()?;
+            let placed = hull.placed([1.0; 3], &orientation, e.position)?;
+            return cut_convex(origin, dir, placed.points(), placed.faces());
+        }
+        // Upright: the ray in the prism's own frame, the normals back on the world axes.
         let height = shape.height_m.unwrap_or(0.0) * e.scale.y;
         let rings = shape.prism_rings(e.scale);
+        let bottoms = shape.bottoms_on(e, heights);
         let local = |v: [f64; 3]| orientation.unturn(v);
         let back = |normal: [f64; 3]| orientation.turn(normal);
-        return cut_prism(local(sub(origin, e.position)), local(dir), &rings, height).map(|cut| {
-            Cut {
-                hit: RayHit {
-                    distance_m: cut.hit.distance_m,
-                    normal: back(cut.hit.normal),
-                },
-                exit: RayHit {
-                    distance_m: cut.exit.distance_m,
-                    normal: back(cut.exit.normal),
-                },
-            }
+        return cut_prism_on(
+            local(sub(origin, e.position)),
+            local(dir),
+            &rings,
+            &bottoms,
+            height,
+        )
+        .map(|cut| Cut {
+            hit: RayHit {
+                distance_m: cut.hit.distance_m,
+                normal: back(cut.hit.normal),
+            },
+            exit: RayHit {
+                distance_m: cut.exit.distance_m,
+                normal: back(cut.exit.normal),
+            },
         });
     }
     if !orientation.is_upright() {
@@ -823,7 +892,7 @@ pub fn cut_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> 
             ShapeKind::Cylinder => {
                 cut_cylinder_oriented(origin, dir, e.position, round / 2.0, sy, orientation)
             }
-            // The document refuses a tilted prism: an upright one was cut above.
+            // Cut above, in its own frame or as the hull of its extrusion.
             ShapeKind::Prism => None,
         };
     }
@@ -1005,7 +1074,9 @@ fn cast_among<'w>(
         };
         let cut = |cut: Option<Cut>| cut.map(|c| (c.hit, Some(c.exit)));
         consider(
-            cut(e.shape().and_then(|shape| cut_shape(origin, dir, e, shape))),
+            cut(e
+                .shape()
+                .and_then(|shape| cut_shape_on(origin, dir, e, shape, heights))),
             own,
             None,
             &mut best,

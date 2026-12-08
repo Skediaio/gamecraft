@@ -485,8 +485,22 @@ pub struct Solid {
 }
 
 /// The solids of one entity: its solid shape and the boxes of its solid model, as the
-/// simulation collides with them; a character's are left out. Pushed onto `out`, in that order.
+/// simulation collides with them; a character's are left out. Pushed onto `out`, in that
+/// order. Without the ground ([`solids_on`]): a prism on the terrain stands on its base.
 pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<Solid>) {
+    solids_on(world, entity, None, out);
+}
+
+/// [`solids_of`] over the ground `heights`: a prism on the terrain (`shape.base` `terrain`)
+/// has its walls down to the ground under their corners, so its bottom is the lowest of them
+/// ([`gamecraft_world::Shape::bottoms_on`]), as the characters' solids and the colliders read
+/// them.
+pub fn solids_on(
+    world: &World,
+    entity: &gamecraft_world::Entity,
+    ground: Option<&HeightField>,
+    out: &mut Vec<Solid>,
+) {
     let is_character = entity.character().is_some();
     if let Some(shape) = entity.shape()
         && shape.solid
@@ -500,7 +514,25 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
         // corners turned about the entity's position; the raster has prisms, so it is the
         // upright prism around that box ([`tipped_solid`]).
         let orientation = entity.orientation();
-        if !orientation.is_upright() && matches!(shape.kind, ShapeKind::Box | ShapeKind::Cylinder) {
+        // How far the solid reaches below the base: a prism on the terrain, down to the
+        // lowest ground under its corners; nothing else does.
+        let below = match shape.kind {
+            ShapeKind::Prism if orientation.is_upright() => shape
+                .bottoms_on(entity, ground)
+                .iter()
+                .flatten()
+                .fold(0.0, |low, y| low.min(*y)),
+            _ => 0.0,
+        };
+        if shape.kind == ShapeKind::Prism && !orientation.is_upright() {
+            // A rigid prism that tumbles: the hull of its extrusion, turned with it, as the
+            // simulation meets it ([`tumbled_prism`]).
+            if let Some(solid) = tumbled_prism(entity.position, orientation, shape, s) {
+                out.push(solid);
+            }
+        } else if !orientation.is_upright()
+            && matches!(shape.kind, ShapeKind::Box | ShapeKind::Cylinder)
+        {
             let across = if shape.kind == ShapeKind::Box {
                 [sx, sz]
             } else {
@@ -551,8 +583,8 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
                     round,
                     false,
                 ),
-                // A prism stands upright (the document refuses a tilt): its rings in world
-                // axes, and its flat roof a surface to stand on.
+                // A prism that stands still is upright: its rings in world axes, and its
+                // flat roof a surface to stand on.
                 ShapeKind::Prism => {
                     let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
                     let rings = shape
@@ -576,7 +608,7 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
             };
             out.push(Solid {
                 footprint,
-                bottom: py,
+                bottom: py + below,
                 top: py + height,
                 standable,
                 panel: entity.door().is_some(),
@@ -648,6 +680,45 @@ fn box_solid(b: &ModelBox, out: &mut Vec<Solid>) {
         standable: true,
         panel: false,
     });
+}
+
+/// The solid of a rigid prism that is tilted, for the raster: the upright prism around the
+/// corners of the hull of its extrusion ([`gamecraft_world::Shape::extrusion`]), each turned
+/// by `orientation` about `at` (the entity's position), from its lowest to its highest corner;
+/// nothing stands on its top, as on a tipped box's. `None` for a corner that is not finite or
+/// an outline seen edge-on.
+fn tumbled_prism(
+    at: [f64; 3],
+    orientation: gamecraft_math::Orientation,
+    shape: &gamecraft_world::Shape,
+    scale: gamecraft_world::Scale,
+) -> Option<Solid> {
+    let Ok(hull) = shape.extrusion(scale) else {
+        return None;
+    };
+    let mut placed = Vec::with_capacity(hull.points().len());
+    let (mut bottom, mut top) = (f64::INFINITY, f64::NEG_INFINITY);
+    for point in hull.points() {
+        let turned = orientation.turn(*point);
+        let p = [at[0] + turned[0], at[1] + turned[1], at[2] + turned[2]];
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        bottom = bottom.min(p[1]);
+        top = top.max(p[1]);
+        placed.push(p);
+    }
+    let outline = convex_outline(&placed);
+    if outline.len() < 3 {
+        return None;
+    }
+    Some(Solid {
+        footprint: solid::Footprint::prism(outline),
+        bottom,
+        top,
+        standable: false,
+        panel: false,
+    })
 }
 
 /// The outline of the corners of a convex hull on the ground plane (their x and z), counter-

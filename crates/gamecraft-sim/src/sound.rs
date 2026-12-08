@@ -786,7 +786,7 @@ pub(crate) fn solids_between(
         let shape_hit = e
             .shape()
             .filter(|shape| shape.solid)
-            .and_then(|shape| ray::ray_shape(from, dir, e, shape))
+            .and_then(|shape| ray::ray_shape_on(from, dir, e, shape, field.heights))
             .is_some_and(|hit| hit.distance_m <= reach);
         let mut box_hit = false;
         if !shape_hit
