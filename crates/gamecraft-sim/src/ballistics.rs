@@ -692,10 +692,10 @@ mod tests {
             next.position
         );
         assert!(next.velocity[0].abs() < 1e-12 && next.velocity[2].abs() < 1e-12);
-        // In the air the same stretch by Heun loses 2.7 m/s of it (16 m/s in a tick).
+        // In the air the same stretch by Heun loses 2.05 m/s of it (16 m/s in a tick).
         let plain = advance_for(flight([0.0, -922.0, 0.0]), 135.0, &still_air(), SUBSTEP_S);
         assert!(
-            (speed(plain.velocity) - 919.3).abs() < 0.5,
+            (speed(plain.velocity) - 919.95).abs() < 0.1,
             "{:?}",
             plain.velocity
         );
