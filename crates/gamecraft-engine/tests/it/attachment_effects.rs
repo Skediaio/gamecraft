@@ -94,14 +94,13 @@ fn mount_all(s: &mut Session) -> Value {
 /// What `sim.state` says of Scout.
 fn scout_state(s: &mut Session) -> Value {
     let r = run(s, "sim.state", json!({}));
-    let scout = r["characters"]
+    r["characters"]
         .as_array()
         .unwrap()
         .iter()
         .find(|c| c["name"] == "Scout")
         .unwrap()
-        .clone();
-    scout
+        .clone()
 }
 
 #[test]

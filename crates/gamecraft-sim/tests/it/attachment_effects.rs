@@ -81,7 +81,7 @@ fn swaying() -> Character {
 }
 
 /// A weapon's model with `mounts` on it, the rifle of every test here (`models/launcher.glb`,
-/// with the sockets the example measured: `rail_top` and `muzzle`).
+/// with the sockets the example measured: `rail_top` and `rail_left`).
 fn weapon(mounts: Vec<Attachment>) -> Component {
     Component::Model(Model {
         attachments: mounts,
@@ -106,9 +106,9 @@ fn sight(
     }
 }
 
-/// The suppressor on the rifle's muzzle, declaring nothing.
-fn suppressor() -> Attachment {
-    suppressor()
+/// The adapter on the rifle's `rail_left` (a socket holds one attachment), declaring nothing.
+fn left_rail() -> Attachment {
+    Attachment::new("rail_left", "models/adapter.glb")
 }
 
 /// A standing character at the origin facing north with `character`, `launcher` and `extra`.
@@ -191,14 +191,14 @@ fn a_mount_leaves_its_share_of_the_kick_of_every_shot_and_two_mounts_multiply() 
     };
     let (bare, a, bare_alone, bare_burst) = runs(vec![]);
     let (sighted, _, sight_alone, sight_burst) = runs(vec![sight(Some(0.7), None, None, vec![])]);
-    let (twice, _, twice_alone, twice_burst) = runs(vec![
+    let (twice, _, twice_alone, _) = runs(vec![
         sight(
             Some(0.8),
             None,
             None,
             vec![sight(Some(0.5), None, None, vec![])],
         ),
-        suppressor(),
+        left_rail(),
     ]);
     // What the simulation says of each weapon.
     assert_eq!(bare.weapon_factors(a), Factors::NONE);
@@ -215,8 +215,8 @@ fn a_mount_leaves_its_share_of_the_kick_of_every_shot_and_two_mounts_multiply() 
         1.0,
         "a mount that says no zoom magnifies nothing"
     );
-    // The tree: the first mount's 0.8 and, mounted on it, 0.5, in that order; the muzzle's
-    // suppressor, which declares nothing, counts for one.
+    // The tree: the first mount's 0.8 and, mounted on it, 0.5, in that order; the adapter on
+    // the left rail, which declares nothing, counts for one.
     let twice_factors = twice.weapon_factors(a);
     assert_eq!(twice_factors.recoil_scale, (1.0 * 0.8) * 0.5);
     assert_eq!(twice_factors.recoil_scale, 0.4);
@@ -321,7 +321,7 @@ fn a_mount_narrows_the_wander_of_the_sight_line_by_its_factor() {
             None,
             vec![sight(None, Some(0.5), None, vec![])],
         ),
-        suppressor(),
+        left_rail(),
     ]);
     assert!((bare.sway_amplitude_mrad(a) - 3.0).abs() < TOL);
     assert!(
@@ -402,7 +402,7 @@ fn a_mount_narrows_the_wander_of_the_sight_line_by_its_factor() {
     assert!((held - 3.0 * 0.5 * BREATH_STEADY).abs() < TOL, "{held}");
     assert!(sim.sway_mrad(a)[0].abs() <= held);
     // With no such mount the sway is what it was: the engine's own, by stance.
-    let (plain, b) = playing(at_rest(), gun(None), vec![suppressor()]);
+    let (plain, b) = playing(at_rest(), gun(None), vec![left_rail()]);
     assert_eq!(plain.weapon_factors(b), Factors::NONE);
     assert_eq!(plain.sway_mrad(b), [0.0; 2]);
 }
@@ -500,13 +500,13 @@ fn a_weapon_whose_mounts_declare_a_factor_of_one_shoots_as_it_did_bit_for_bit() 
     assert_eq!(bare_trace.len(), one_trace.len());
     for (tick, (bare_tick, one_tick)) in bare_trace.iter().zip(&one_trace).enumerate() {
         assert_eq!(
-            bare_tick.0.0.to_bits(),
-            one_tick.0.0.to_bits(),
+            bare_tick.0[0].to_bits(),
+            one_tick.0[0].to_bits(),
             "kick up, tick {tick}"
         );
         assert_eq!(
-            bare_tick.0.1.to_bits(),
-            one_tick.0.1.to_bits(),
+            bare_tick.0[1].to_bits(),
+            one_tick.0[1].to_bits(),
             "kick side, tick {tick}"
         );
         assert_eq!(
