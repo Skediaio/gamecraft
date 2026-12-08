@@ -180,7 +180,8 @@ fn a_swimmer_dives_with_the_crouch_to_the_bed_and_rises_with_the_jump() {
         "{}",
         diving.eye_depth_m
     );
-    let spent = (300 - went_under) as f64 * DT;
+    // (The tick it went under in counts: 292 of the 300.)
+    let spent = (301 - went_under) as f64 * DT;
     assert!(
         (diving.left_s - (SWIM_BREATH_DEFAULT_S - spent)).abs() < 1e-9,
         "the breath is spent from the tick the eye went under: {}",
