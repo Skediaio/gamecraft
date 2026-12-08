@@ -39,6 +39,8 @@ use glam::Vec3;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// The vest of `common::soldier::vest_item` (its path is the module's own).
+const VEST: &str = "gear/vest.glb";
 const SHIRT: &str = "gear/shirt.glb";
 
 /// A shirt skinned on the mannequin's skeleton, in three primitives of one skin: a chest box
@@ -48,7 +50,7 @@ const SHIRT: &str = "gear/shirt.glb";
 /// arm bound to its `upperarm`. No declaration of its own: what it covers is its item's
 /// `hides`.
 fn shirt() -> Vec<u8> {
-    let bytes = body();
+    let bytes = common::skinned::body();
     let (text, bin) = split_glb(&bytes).unwrap();
     let mut bin = bin.unwrap().to_vec();
     let mut doc: Value = serde_json::from_slice(text).unwrap();
@@ -109,7 +111,7 @@ fn layered(shirt_layer: u32) -> (World, gamecraft_world::HeightField, EntityId) 
     let (mut world, hf) = flat();
     world.set_model_sockets(sockets_of(&[
         (BODY, &read("examples/characters/mannequin.glb")),
-        (VEST, &vest()),
+        (VEST, &common::skinned::vest()),
         (SHIRT, &shirt()),
     ]));
     let mut top = Worn::of(SHIRT);
@@ -166,12 +168,12 @@ fn a_vest_hides_the_shirt_under_it() {
         "the shirt's regions are left out: {problems:?}"
     );
     let standing = picture(&mut r, camera, 0.0);
-    let shirt = row(&standing, SHIRT);
-    assert_eq!(shirt.covered_triangles, 12, "the chest box");
-    assert_eq!(shirt.levels[0].triangles, 24, "the two sleeves");
-    let body = row(&standing, BODY);
+    let shirt_row = row(&standing, SHIRT);
+    assert_eq!(shirt_row.covered_triangles, 12, "the chest box");
+    assert_eq!(shirt_row.levels[0].triangles, 24, "the two sleeves");
+    let body_row = row(&standing, BODY);
     assert_eq!(
-        body.covered_triangles, 0,
+        body_row.covered_triangles, 0,
         "the mannequin's torso is a node of its own: nothing more to leave out"
     );
     r.set_bodies(BTreeMap::from([(id, body(0.55, false, 0.0))]));
@@ -186,10 +188,10 @@ fn a_vest_hides_the_shirt_under_it() {
         "nothing is said of the shirt: {problems:?}"
     );
     let standing_before = picture(&mut r, camera, 0.0);
-    let shirt = row(&standing_before, SHIRT);
-    assert_eq!(shirt.covered_triangles, 0, "equal layers both draw");
+    let shirt_row = row(&standing_before, SHIRT);
+    assert_eq!(shirt_row.covered_triangles, 0, "equal layers both draw");
     assert_eq!(
-        shirt.levels[0].triangles, 36,
+        shirt_row.levels[0].triangles, 36,
         "the chest and the two sleeves"
     );
     r.set_bodies(BTreeMap::from([(id, body(0.55, false, 0.0))]));
