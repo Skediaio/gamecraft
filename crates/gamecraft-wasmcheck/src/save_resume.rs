@@ -21,28 +21,8 @@ fn rewind(session: &mut Session) -> Result<Session, String> {
     // Pass through UTF-8 JSON just like a host loading from storage.
     let bytes = serde_json::to_vec(&save).map_err(|e| e.to_string())?;
     let save: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    // A new session of a host that has the same pack open: no world of its own yet, but
-    // every measurement of the models and the heightmap the first session's host handed
-    // over, which a save does not hold (`design/save.md`).
-    let mut fresh = World::new("fresh session", 0);
-    let measured = session.document();
-    fresh.set_model_bounds(measured.all_model_bounds().clone());
-    fresh.set_model_parts(
-        measured.all_model_parts().clone(),
-        measured.all_model_part_materials().clone(),
-    );
-    fresh.set_model_hulls(measured.all_model_hulls().clone());
-    fresh.set_model_defaults(measured.all_model_defaults().clone());
-    fresh.set_model_sockets(measured.all_model_sockets().clone());
-    fresh.set_model_holds(measured.all_model_held().clone());
-    fresh.set_model_nodes(measured.all_model_nodes().clone());
-    fresh.set_model_clips(measured.all_model_clips().clone());
-    if let Some(tiles) = measured.heightmap() {
-        fresh
-            .set_heightmap(tiles.clone())
-            .map_err(|e| e.to_string())?;
-    }
-    let mut resumed = Session::new(fresh);
+    let mut resumed = Session::new(World::new("fresh session", 0));
+    hand_over(session, &mut resumed)?;
     run(&mut resumed, "sim.load", &json!({"save": save}))?;
     compare(session, &resumed)?;
     let saved_again = run(&mut resumed, "sim.save", &json!({}))?;
@@ -50,6 +30,29 @@ fn rewind(session: &mut Session) -> Result<Session, String> {
         return Err("saving immediately after loading produced different JSON bytes".into());
     }
     Ok(resumed)
+}
+
+/// What a host measured of the models and the ground goes from `from` to `to`, as a host
+/// that opened the pack hands it to every session it starts: a save's document does not
+/// carry it (derived data), so `sim.load` rebuilds the replay with what the session it runs
+/// in holds (`design/save.md`).
+fn hand_over(from: &Session, to: &mut Session) -> Result<(), String> {
+    let host = from.document();
+    to.set_model_bounds(host.all_model_bounds().clone());
+    to.set_model_parts(
+        host.all_model_parts().clone(),
+        host.all_model_part_materials().clone(),
+    );
+    to.set_model_hulls(host.all_model_hulls().clone());
+    to.set_model_defaults(host.all_model_defaults().clone());
+    to.set_model_sockets(host.all_model_sockets().clone());
+    to.set_model_holds(host.all_model_held().clone());
+    to.set_model_nodes(host.all_model_nodes().clone());
+    to.set_model_clips(host.all_model_clips().clone());
+    if let Some(tiles) = host.heightmap() {
+        to.set_heightmap(tiles.clone()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn compare(uninterrupted: &Session, resumed: &Session) -> Result<(u64, u64), String> {

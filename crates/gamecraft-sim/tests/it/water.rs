@@ -1,6 +1,7 @@
 //! Water in the simulation: a character wades, slower by the depth, at the documented numbers;
 //! deep water is refused; a character in deep water gets out; a world without water is
-//! unchanged; hostile outlines never panic.
+//! unchanged; hostile outlines never panic; what meets the surface going down, a round or a
+//! landing, is said once as a `splash` event, where it met it.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -15,9 +16,12 @@ use crate::common;
 
 use common::{add_character, flat_world, pos, settle, walk};
 use gamecraft_sim::{
-    DT, Input, Sim, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, wade_share,
+    DT, Event, EventKind, Input, Sim, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE,
+    wade_share,
 };
-use gamecraft_world::{Component, EntityDraft, EntityId, Water, World};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Health, Launcher, Water, World,
+};
 
 /// A flat world with a pond: water `level` high (so `level` deep over the flat ground at 0)
 /// from x = 2 to x = 12, z from -20 to 20. Its west edge is at x = 2.
@@ -276,4 +280,181 @@ fn hostile_outlines_and_depths_never_panic() {
     let sim = Sim::new(w).unwrap();
     assert!(!sim.has_water(), "a surface beyond the limit is no water");
     assert_eq!(sim.water_depth(EntityId(1)), None);
+}
+
+/// A launcher on a post at `at`, firing an M855 without spread.
+fn add_gun(w: &mut World, at: [f64; 3]) -> EntityId {
+    w.add_entity(EntityDraft {
+        name: "gun".into(),
+        position: at,
+        components: vec![Component::Launcher(Launcher {
+            muzzle_velocity_mps: 922.0,
+            mass_kg: 0.00402,
+            ballistic_coefficient: 135.0,
+            dispersion_mrad: 0.0,
+            rate_s: 0.1,
+            magazine: 30,
+            reload_s: 2.5,
+            damage_per_joule: 0.05,
+            muzzle_height_m: 1.5,
+            max_flight_s: 10.0,
+            diameter_mm: Some(5.7),
+            penetrator: 0.6,
+            ..Launcher::default()
+        })],
+        ..EntityDraft::default()
+    })
+    .unwrap()
+}
+
+/// The events of one shot of `gun` at `yaw`, `pitch`, until the round is gone.
+fn shoot(world: World, gun: EntityId, yaw_deg: f64, pitch_deg: f64) -> (Sim, Vec<Event>) {
+    let mut sim = Sim::new(world).unwrap();
+    sim.fire(gun, Some(yaw_deg), Some(pitch_deg)).unwrap();
+    let mut all = Vec::new();
+    for _ in 0..660 {
+        sim.step(1);
+        all.extend(sim.take_events());
+        if sim.projectiles().is_empty() && sim.tick() > 1 {
+            break;
+        }
+    }
+    (sim, all)
+}
+
+#[test]
+fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on() {
+    // The pond is 1 m deep from x = 2 to 12. A round from the origin, east and 10 degrees
+    // down, leaves the muzzle 1.5 m up and crosses the level 2.84 m along its way.
+    let mut w = pond(1.0);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let (sim, events) = shoot(w, gun, -90.0, -10.0);
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["splash", "hit"], "{events:?}");
+    let EventKind::Splash {
+        projectile,
+        who,
+        target,
+        point,
+        speed_mps,
+    } = &events[0].kind
+    else {
+        panic!("{events:?}")
+    };
+    assert_eq!(*who, gun);
+    assert!(projectile.is_some());
+    assert!(
+        sim.world()
+            .entity(*target)
+            .is_some_and(|e| e.water().is_some())
+    );
+    assert!(
+        (point[1] - 1.0).abs() < 1e-9 && (point[0] - 2.84).abs() < 0.05,
+        "{point:?}"
+    );
+    assert!((point[2]).abs() < 1e-3, "{point:?}");
+    assert!(*speed_mps > 900.0 && *speed_mps < 922.0, "{speed_mps}");
+    // It flew on through the water and stopped in the bed under the pond.
+    let EventKind::Hit { point: bed, .. } = &events[1].kind else {
+        panic!("{events:?}")
+    };
+    assert!((bed[0] - 8.5).abs() < 0.1 && bed[1] < 0.01, "{bed:?}");
+    assert!(sim.projectiles().is_empty());
+
+    // The same shot outside the pond's outline (30 m to the side): no splash, a hit alone.
+    let mut w = pond(1.0);
+    let gun = add_gun(&mut w, [0.0, 0.0, 30.0]);
+    let (_sim, events) = shoot(w, gun, -90.0, -10.0);
+    assert_eq!(
+        events.iter().map(|e| e.kind.name()).collect::<Vec<_>>(),
+        ["hit"]
+    );
+
+    // Water everywhere (no outline) 1 m deep: the same round splashes where it crosses.
+    let mut w = flat_world(0.0);
+    w.add_entity(EntityDraft {
+        name: "Sea".into(),
+        position: [0.0, 1.0, 0.0],
+        components: vec![Component::Water(Water::new(0.0, Vec::new()))],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let (_sim, events) = shoot(w, gun, -90.0, -10.0);
+    let splashes: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.kind.name() == "splash")
+        .collect();
+    assert_eq!(splashes.len(), 1, "{events:?}");
+    // A surface below the ground is no water: nothing is said.
+    let mut w = flat_world(0.0);
+    w.add_entity(EntityDraft {
+        name: "Dry".into(),
+        position: [0.0, -1.0, 0.0],
+        components: vec![Component::Water(Water::new(0.0, Vec::new()))],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let (_sim, events) = shoot(w, gun, -90.0, -10.0);
+    assert_eq!(
+        events.iter().map(|e| e.kind.name()).collect::<Vec<_>>(),
+        ["hit"]
+    );
+}
+
+#[test]
+fn a_character_that_lands_in_water_splashes_where_its_feet_went_in() {
+    // Dropped 3 m over the pond (1 m deep: it lands on the bed, hurt by the fall): one splash
+    // at the surface over its feet, said with the fall.
+    let mut w = pond(1.0);
+    let id = w
+        .add_entity(EntityDraft {
+            name: "hero".into(),
+            position: [7.0, 3.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Health(Health::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(w).unwrap();
+    let mut all = Vec::new();
+    for _ in 0..120 {
+        sim.step(1);
+        all.extend(sim.take_events());
+    }
+    let names: Vec<&str> = all.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["fall", "splash"], "{all:?}");
+    let EventKind::Splash {
+        projectile,
+        who,
+        target,
+        point,
+        speed_mps,
+    } = &all[1].kind
+    else {
+        panic!("{all:?}")
+    };
+    assert_eq!(*who, id);
+    assert_eq!(*projectile, None);
+    assert!(
+        sim.world()
+            .entity(*target)
+            .is_some_and(|e| e.water().is_some())
+    );
+    assert!(
+        (point[0] - 7.0).abs() < 0.01 && (point[1] - 1.0).abs() < 1e-9,
+        "{point:?}"
+    );
+    assert!(*speed_mps > 7.0 && *speed_mps < 7.8, "{speed_mps}");
+
+    // Stepping on the spot on dry land lands nothing and splashes nothing.
+    let mut w = pond(1.0);
+    let id = add_character(&mut w, [-5.0, 0.0, 0.0]);
+    let mut sim = Sim::new(w).unwrap();
+    sim.step(30);
+    let _ = pos(&sim, id);
+    assert!(sim.take_events().iter().all(|e| e.kind.name() != "splash"));
 }

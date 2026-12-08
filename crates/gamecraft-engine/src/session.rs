@@ -1601,6 +1601,25 @@ impl Session {
         }
     }
 
+    /// Hands over the effect presets the document's effects name beside the engine's (a
+    /// project's `effects.json` files, layered by id;
+    /// [`gamecraft_world::World::set_effect_presets`]): they replace the document's, those of
+    /// every world in the history and of the running world, and stand over the engine's own
+    /// of the same id, where the `effect` component, a material's `effect` and `effect.emit`
+    /// and `effect.burst` find them. Data of the packs, not of the document: neither revision
+    /// changes and nothing is undone by it.
+    pub fn set_effect_presets(&mut self, presets: Vec<gamecraft_world::EffectPreset>) {
+        self.document.set_effect_presets(presets.clone());
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            world.set_effect_presets(presets.clone());
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.set_effect_presets(presets);
+            let _ = sim.replace_world(running);
+        }
+    }
+
     /// Changes the document through `change`, as a command of the Play scope does when what
     /// it sets is declared in the document rather than in a running simulation: the change is
     /// validated as a change of the document, becomes one undo step and makes the next view

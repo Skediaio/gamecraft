@@ -11,9 +11,10 @@
 //!
 //! An emitter is written as a **preset and its overrides** ([`Effect`]): the `effect`
 //! component, a material's `effect` and the commands' `emitter` name one of the engine's four
-//! ([`PRESETS`]: `smoke`, `dust`, `sparks`, `splash`) and give any field of the emitter over
-//! it. A field that is left out is the preset's; a file writes an override only when it is
-//! set.
+//! ([`PRESETS`]: `smoke`, `dust`, `sparks`, `splash`) or one a pack gives (`effects.json`,
+//! handed over by the host as [`EffectPreset`]s: a pack's of the same id stands in the
+//! engine's) and give any field of the emitter over it. A field that is left out is the
+//! preset's; a file writes an override only when it is set.
 //!
 //! **The simulation never reads a particle.** A standing emitter is decoration like a `decal`
 //! or a `glow`: no collider, no ray, not hashed beyond the world's text. The runs a world
@@ -27,9 +28,9 @@ use crate::limits::{
     EFFECT_BURST_MAX, EFFECT_COLOR_KEYS_MAX, EFFECT_DIRECTION_MIN, EFFECT_DRAG_DEFAULT_PER_S,
     EFFECT_DRAG_MAX_PER_S, EFFECT_DURATION_MAX_S, EFFECT_GRAVITY_MAX, EFFECT_LIFETIME_DEFAULT_S,
     EFFECT_LIFETIME_MAX_S, EFFECT_LIFETIME_MIN_S, EFFECT_NONE, EFFECT_OFFSET_MAX_M,
-    EFFECT_RADIUS_MAX_M, EFFECT_RATE_MAX_PER_S, EFFECT_SEED_DEFAULT, EFFECT_SIZE_DEFAULT_M,
-    EFFECT_SIZE_MAX_M, EFFECT_SIZE_MIN_M, EFFECT_SPEED_DEFAULT_MPS, EFFECT_SPEED_MAX_MPS,
-    EFFECT_SPIN_MAX_DEGPS, EFFECT_SPREAD_DEFAULT_DEG, EFFECT_SPREAD_MAX_DEG,
+    EFFECT_PRESET_ID_CHARS, EFFECT_RADIUS_MAX_M, EFFECT_RATE_MAX_PER_S, EFFECT_SEED_DEFAULT,
+    EFFECT_SIZE_DEFAULT_M, EFFECT_SIZE_MAX_M, EFFECT_SIZE_MIN_M, EFFECT_SPEED_DEFAULT_MPS,
+    EFFECT_SPEED_MAX_MPS, EFFECT_SPIN_MAX_DEGPS, EFFECT_SPREAD_DEFAULT_DEG, EFFECT_SPREAD_MAX_DEG,
 };
 use serde::{Deserialize, Serialize};
 
@@ -240,6 +241,69 @@ impl Emitter {
     pub fn lifetime_max(&self) -> f64 {
         self.lifetime_s[1].max(self.lifetime_s[0])
     }
+
+    /// Whether every field is a finite number in the range [`Effect::check`] checks an
+    /// override against: a preset handed over by a host is taken only when it is, so a host
+    /// can never make a particle of a size or a speed the commands refuse.
+    pub fn in_range(&self) -> bool {
+        let all = |v: &[f64]| v.iter().all(|c| c.is_finite());
+        let count = match self.emission {
+            Emission::Burst { count } => (1..=EFFECT_BURST_MAX).contains(&count),
+            Emission::Rate { per_s } => {
+                per_s.is_finite() && per_s > 0.0 && per_s <= EFFECT_RATE_MAX_PER_S
+            }
+        };
+        count
+            && all(&self.offset_m)
+            && self.offset_m.iter().all(|c| c.abs() <= EFFECT_OFFSET_MAX_M)
+            && self.radius_m.is_finite()
+            && (0.0..=EFFECT_RADIUS_MAX_M).contains(&self.radius_m)
+            && all(&self.box_m)
+            && self
+                .box_m
+                .iter()
+                .all(|c| (0.0..=EFFECT_BOX_MAX_M).contains(c))
+            && self.angle_deg.is_finite()
+            && (0.0..=EFFECT_ANGLE_MAX_DEG).contains(&self.angle_deg)
+            && all(&self.direction)
+            && all(&self.lifetime_s)
+            && self
+                .lifetime_s
+                .iter()
+                .all(|s| (EFFECT_LIFETIME_MIN_S..=EFFECT_LIFETIME_MAX_S).contains(s))
+            && self.lifetime_s[0] <= self.lifetime_s[1]
+            && all(&self.speed_mps)
+            && self
+                .speed_mps
+                .iter()
+                .all(|s| (0.0..=EFFECT_SPEED_MAX_MPS).contains(s))
+            && self.speed_mps[0] <= self.speed_mps[1]
+            && self.spread_deg.is_finite()
+            && (0.0..=EFFECT_SPREAD_MAX_DEG).contains(&self.spread_deg)
+            && self.gravity.is_finite()
+            && self.gravity.abs() <= EFFECT_GRAVITY_MAX
+            && self.drag.is_finite()
+            && (0.0..=EFFECT_DRAG_MAX_PER_S).contains(&self.drag)
+            && self.wind.is_finite()
+            && (0.0..=1.0).contains(&self.wind)
+            && all(&self.size_m)
+            && self
+                .size_m
+                .iter()
+                .all(|s| (EFFECT_SIZE_MIN_M..=EFFECT_SIZE_MAX_M).contains(s))
+            && !self.color.is_empty()
+            && self.color.len() <= EFFECT_COLOR_KEYS_MAX
+            && self
+                .color
+                .iter()
+                .flatten()
+                .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
+            && self.spin_degps.is_finite()
+            && (0.0..=EFFECT_SPIN_MAX_DEGPS).contains(&self.spin_degps)
+            && self.duration_s.is_none_or(|d| {
+                d.is_finite() && (EFFECT_LIFETIME_MIN_S..=EFFECT_DURATION_MAX_S).contains(&d)
+            })
+    }
 }
 
 /// Smoke: a slow grey column that grows, drifts with the wind and thins out.
@@ -372,13 +436,53 @@ pub fn preset_names() -> [&'static str; 4] {
     PRESETS.map(|(name, _)| name)
 }
 
-/// The preset `name` names; `None` for any other name ([`EFFECT_NONE`] included: it is no
-/// emitter, it is an effect turned off).
+/// The preset `name` names among the engine's; `None` for any other name ([`EFFECT_NONE`]
+/// included: it is no emitter, it is an effect turned off). The presets a pack gives are
+/// found through a world ([`crate::World::effect_preset`]).
 pub fn preset(name: &str) -> Option<Emitter> {
     PRESETS
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, make)| make())
+}
+
+/// A named preset a pack gives, as a host hands it over ([`crate::World::set_effect_presets`]):
+/// an emitter whole under an id of its own, or one of the engine's it stands in for (a pack's
+/// `sparks` is what everything names by "sparks" from then on). Data of the pack, not of the
+/// document: never written to the file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectPreset {
+    /// Its id: 1 to [`EFFECT_PRESET_ID_CHARS`] ASCII letters, digits, `-` and `_`.
+    pub id: String,
+    /// The pack that gives it, by its id: what an answer says of where a preset comes from.
+    pub pack: String,
+    /// The emitter, whole: what anything naming the id starts from, before its own overrides.
+    pub emitter: Emitter,
+}
+
+impl EffectPreset {
+    /// The preset `id` of the pack `pack`, whose emitter is `emitter`.
+    pub fn new(id: &str, pack: &str, emitter: Emitter) -> EffectPreset {
+        EffectPreset {
+            id: id.to_owned(),
+            pack: pack.to_owned(),
+            emitter,
+        }
+    }
+
+    /// Whether its id is a plain name and every field of its emitter is a finite number in
+    /// the range the commands check ([`Emitter::in_range`]): what [`crate::World::set_effect_presets`]
+    /// takes, and what a pack's `effects.json` is checked against when it is read.
+    pub fn is_valid(&self) -> bool {
+        is_preset_id(&self.id) && self.emitter.in_range()
+    }
+}
+
+/// Whether `name` can be the id of an effect preset: 1 to [`EFFECT_PRESET_ID_CHARS`] ASCII
+/// letters, digits, `-` and `_`, and not the name that turns an effect off.
+pub fn is_preset_id(name: &str) -> bool {
+    name != EFFECT_NONE && crate::entity::is_plain_name(name, EFFECT_PRESET_ID_CHARS)
 }
 
 fn default_preset() -> String {
@@ -507,7 +611,7 @@ type Bad = (&'static str, String);
 
 /// Where an [`Effect`] stands in a document or a command, which says what it may hold.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(crate) enum Place {
     /// The `effect` component of an entity: an emitter with a place of its own.
     Component,
     /// A material's: an emitter or none, with no place of its own.
@@ -559,9 +663,9 @@ impl Effect {
         self.preset == EFFECT_NONE
     }
 
-    /// [`Self::resolve`], with an unknown preset as the [`WorldError::Invalid`] that names it
-    /// (`effect.preset is "fire"; it must name a preset: ...`): what a command answers that
-    /// takes an emitter.
+    /// [`Self::resolve`] over the engine's presets, with an unknown preset as the
+    /// [`WorldError::Invalid`] that names it (`effect.preset is "fire"; it must name a preset:
+    /// ...`). A world with a pack's presets resolves through [`crate::World::resolve_effect`].
     pub fn resolve_or_invalid(&self) -> Result<Option<Emitter>, crate::WorldError> {
         self.resolve()
             .map_err(|(field, expected)| crate::WorldError::Invalid {
@@ -572,16 +676,26 @@ impl Effect {
             })
     }
 
-    /// The emitter it names: the preset with its overrides over it. `Ok(None)` for
-    /// [`EFFECT_NONE`]. The error names an unknown preset. Every field is taken as given:
-    /// [`Self::validate`] is what refuses one out of its range; what would not work at all
-    /// is set right here (a direction with no length is the preset's, a from..to range whose
-    /// ends are swapped is ordered), so a host that resolves never fails on a field.
+    /// The emitter it names over the engine's presets: what anything that has no world's
+    /// catalog at hand gets ([`Self::resolve_with`] says where to find a pack's).
     pub fn resolve(&self) -> Result<Option<Emitter>, Bad> {
+        self.resolve_with(preset)
+    }
+
+    /// The emitter it names: the preset `find` gives (the engine's and the packs'; the
+    /// engine's alone for [`Self::resolve`]) with its overrides over it. `Ok(None)` for
+    /// [`EFFECT_NONE`]. The error names a preset `find` has none of. Every field is taken as
+    /// given: [`Self::validate`] is what refuses one out of its range; what would not work at
+    /// all is set right here (a direction with no length is the preset's, a from..to range
+    /// whose ends are swapped is ordered), so a host that resolves never fails on a field.
+    pub fn resolve_with(
+        &self,
+        find: impl FnOnce(&str) -> Option<Emitter>,
+    ) -> Result<Option<Emitter>, Bad> {
         if self.is_none() {
             return Ok(None);
         }
-        let Some(mut emitter) = preset(&self.preset) else {
+        let Some(mut emitter) = find(&self.preset) else {
             return Err((
                 "preset",
                 format!(
@@ -694,7 +808,12 @@ impl Effect {
         self.validate_as(Ctx::WORLD, prefix, Place::Bare)
     }
 
-    fn validate_as(&self, ctx: Ctx, prefix: &str, place: Place) -> Result<(), WorldError> {
+    pub(crate) fn validate_as(
+        &self,
+        ctx: Ctx,
+        prefix: &str,
+        place: Place,
+    ) -> Result<(), WorldError> {
         let field = |name: &str| format!("{prefix}.{name}");
         if place != Place::Material && self.is_none() {
             return Err(ctx.invalid(
@@ -707,19 +826,14 @@ impl Effect {
                 },
             ));
         }
-        if !self.is_none() && preset(&self.preset).is_none() {
+        // A preset that is not one of the engine's may be a pack's, which the world knows and
+        // an entity on its own does not ([`crate::World::check_effect`] decides there): here
+        // only the shape of the name is refused.
+        if !self.is_none() && preset(&self.preset).is_none() && !is_preset_id(&self.preset) {
             return Err(ctx.invalid(
                 field("preset"),
                 format!("{:?}", self.preset),
-                format!(
-                    "it must name a preset: {}",
-                    list(
-                        &preset_names()
-                            .iter()
-                            .map(|n| format!("\"{n}\""))
-                            .collect::<Vec<_>>()
-                    )
-                ),
+                unknown_preset_expected(&[]),
             ));
         }
         for (axis, &v) in self.offset_m.iter().enumerate() {
@@ -820,32 +934,12 @@ impl Effect {
                 "it cannot be given with `count`: an emitter is a burst or a rate, not both",
             ));
         }
-        // A standing emitter is a rate: a burst is a command's or a hit's.
-        if place == Place::Component {
-            if let Some(count) = self.count {
-                return Err(ctx.invalid(
-                    field("count"),
-                    count,
-                    "a standing effect lets particles out at a rate: `count` is for a burst \
-                     (effect.burst, or a material's effect); give `per_s`",
-                ));
-            }
-            if self.per_s.is_none()
-                && let Some(emitter) = preset(&self.preset)
-                && emitter.emission.count() > 0
-            {
-                return Err(ctx.invalid(
-                    field("per_s"),
-                    "left out",
-                    format!(
-                        "a standing effect lets particles out at a rate, and the preset \"{}\" is \
-                         a burst of {} particles: give `per_s` (the particles a second), or use \
-                         a preset that is a rate (\"smoke\")",
-                        self.preset,
-                        emitter.emission.count()
-                    ),
-                ));
-            }
+        // A standing emitter is a rate: a burst is a command's or a hit's. (A preset that is
+        // not one of the engine's is a pack's: the world checks the rule where it knows it.)
+        if place == Place::Component
+            && let Some(base) = preset(&self.preset)
+        {
+            self.check_standing_over(ctx, &field, &base)?;
         }
         if let Some(v) = self.duration_s {
             ctx.range(
@@ -942,6 +1036,54 @@ impl Effect {
         }
         Ok(())
     }
+
+    /// The rule of a standing `effect` component over the preset `base` it names: it lets
+    /// particles out at a rate, so a burst needs `per_s` and `count` is refused.
+    pub(crate) fn check_standing_over(
+        &self,
+        ctx: Ctx,
+        field: &impl Fn(&str) -> String,
+        base: &Emitter,
+    ) -> Result<(), WorldError> {
+        if self.count.is_some() {
+            return Err(ctx.invalid(
+                field("count"),
+                self.count.unwrap_or(0),
+                "a standing effect lets particles out at a rate: `count` is for a burst \
+                 (effect.burst, or a material's effect); give `per_s`",
+            ));
+        }
+        if self.per_s.is_none() && base.emission.count() > 0 {
+            return Err(ctx.invalid(
+                field("per_s"),
+                "left out",
+                format!(
+                    "a standing effect lets particles out at a rate, and the preset \"{}\" is \
+                     a burst of {} particles: give `per_s` (the particles a second), or use \
+                     a preset that is a rate (\"smoke\")",
+                    self.preset,
+                    base.emission.count()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What an answer says of a preset that names none: the engine's, and the `packs`' when there
+/// are any (`effect.presets` lists them all).
+pub(crate) fn unknown_preset_expected(packs: &[String]) -> String {
+    let engine: Vec<String> = preset_names().iter().map(|n| format!("\"{n}\"")).collect();
+    let mut expected = format!("it must name a preset: {} (the engine's)", list(&engine));
+    if packs.is_empty() {
+        expected.push_str("; no pack gives another here (effect.presets lists them)");
+    } else {
+        expected.push_str(&format!(
+            " or one a pack gives ({}) (effect.presets lists them)",
+            list(packs)
+        ));
+    }
+    expected
 }
 
 /// `names` as a list in an error: `a, b or c`.

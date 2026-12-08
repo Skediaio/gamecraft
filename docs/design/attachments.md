@@ -116,8 +116,9 @@ another angle than a right one), there is no such scale: `world_scale` is `null`
 itself is right all the same. The same in the glTF: a socket's turn is the turns of its node
 chain, whatever scales stand above it.
 
-The simulation treats an attachment as part of its root entity: no collider of its own, no
-mass yet. The state hash covers the document, so a world with attachments hashes as it reads.
+The simulation treats an attachment as part of its root entity: what it declares of a collider
+and a mass is the root's (*A mount's collider and mass*). The state hash covers the document, so
+a world with attachments hashes as it reads.
 
 ## Asking and changing
 
@@ -129,7 +130,8 @@ mass yet. The state hash covers the document, so a world with attachments hashes
   declaration), `covers` the other sockets of that model it covers while it is mounted (its
   socket's declaration too), `hidden` of the entity's model and of each attachment's own model
   the nodes hidden on it now.
-- `attachment.add {entity, path?, socket, asset, scale?, draw_distance?}`: mounts a model on
+- `attachment.add {entity, path?, socket, asset, scale?, draw_distance?, collider?, mass_kg?}`:
+  mounts a model on
   `socket` of the attachment at `path` (the entity's own model when empty). The socket must be
   one the parent's model has (the error lists them) and free. A socket is named by the part
   after `socket_` (`rail_top`) or by its node's own name (`socket_rail_top`), in `socket` and in
@@ -144,14 +146,73 @@ mass yet. The state hash covers the document, so a world with attachments hashes
   The answer says where the attachment landed and what it hides (`hides`), as
   `attachment.set` does for the mount it swaps.
   `draw_distance` is `own` (the default) or `root`; anything else is refused, naming the
-  parameter.
-- `attachment.set {entity, path, asset, scale?, draw_distance?}`: swaps the model, and sets the
-  scale and the draw distance when one is given; what it holds stays on its sockets, so the new
-  model must have them. A model without them is refused by name (with the sockets it has); a
+  parameter. `collider` and `mass_kg` give the mount a box and a weight of its own
+  (*A mount's collider and mass*).
+- `attachment.set {entity, path, asset, scale?, draw_distance?, collider?, mass_kg?}`: swaps the
+  model, and sets the scale, the draw distance, the collider and the mass when one is given
+  (`collider: null` and `mass_kg: null` take them off); what it holds stays on its sockets, so the
+  new model must have them. A model without them is refused by name (with the sockets it has); a
   model whose sockets were not measured is refused too. A path has at most 8 names and
   addresses the deepest attachment; nothing mounts on it.
 - `attachment.remove {entity, path, cascade?}`: refused while the attachment holds attachments
   of its own, or takes them along with `cascade: true`.
+
+## A mount's collider and mass (2026-12-06)
+
+An attachment may declare a **collider** and a **mass**: `collider: {size: [x, y, z], offset?}`
+and `mass_kg`, on its `Attachment` in the `model` component, written only when set (so a world
+without them keeps its text and its hash). `attachment.add` and `attachment.set` take both; the
+answers of `attachment.add`, `.set` and `.list` say them when they are there.
+
+- **The box** stands in the attachment's frame, where the socket puts it (*Where it lands*):
+  `size` metres along the attachment's own axes, each scaled by the chain (the entity's scale,
+  the model's, every attachment's of the path), `offset` metres from the socket in the same
+  axes. Each size is 0.001 to 10000 m (`SHAPE_SIZE_MIN_M`, `SHAPE_SIZE_MAX_M`), an offset
+  within 1000000 m of the socket, a mass 0.001 to 1e9 kg (`BODY_MASS_MIN_KG`,
+  `BODY_MASS_MAX_KG`): the world's validation refuses the rest by field name
+  (`collider.size[0]`, `mass_kg`), and so do the commands, naming the parameter.
+  `gamecraft_world::visit_colliders` and `visit_colliders_below` walk them without allocating:
+  the first in the world's frame (a ray, a fixed solid), the second in the entity's own (a
+  rigid body is built from them, as from the entity's `shape`).
+- **The root's collision is the union** of its own collider and its attachments' boxes, own
+  boxes first: `World::model_boxes_described` gives each box with the material it is made of
+  and, for an attachment's, its path. Everything that meets a model's boxes meets them, without
+  a rule of its own: a character stops at a bayonet's tip and not at the rifle's box, a round,
+  `query.raycast` and `query.shape_cast` hit a long suppressor ahead of the muzzle, and the
+  navigation mesh, the sound and the spatial index take them as the model's. What hit an
+  attachment's box names it by its path, the socket names from the entity's model down
+  (`["rail_top", "top"]`): `attachment` in a `query.raycast` and `query.shape_cast` answer and
+  in `blocked_by` of `query.line_of_sight`, and in the `hit` event of a round (a trigger can
+  tell a hit on a can from one on the rifle). A box is a box: a mount that needs another shape
+  declares the box around it.
+- **The mass is the root's.** A rigid body of a model gets one more collider on its rigid body
+  per attachment box, carrying that attachment's `mass_kg`, so the physics sums both: `sim.state`
+  lists the body's `mass_kg` and `centre_of_mass`, and a vehicle tips and grips by where that
+  lies (the oracle below). A mount with a box and no mass only collides. A mount with a mass
+  and no box is weighed only by a character that carries it (next point): a body hangs a mass
+  on a collider. A fixed solid's mounts weigh nothing, as the solid does. A body holds at most
+  64 mounted colliders, as an entity holds at most 64 attachments. What a **character** carries
+  counts the same masses: `Model::carried_mass_kg` sums the mount tree of what it holds, so a
+  loaded rifle sways and tires through the existing load curve (`design/characters.md`).
+- **It moves with its socket, deterministically.** The colliders are part of the root's rigid
+  body, or of the fixed solid rebuilt when a command moves the root; nothing is stepped
+  separately, so there is no second state to keep equal across platforms. The body with its
+  mounted colliders is in the state hash as every body is (`gamecraft-wasmcheck`,
+  `attachment-body`: the same bits natively and as wasm).
+- **While a simulation runs** the commands act on the running world and the root's body is
+  built again at once: `attachment.add`, `attachment.set` and `attachment.remove` on a body
+  change what it weighs and where its centre of mass is in the same step. A body that comes to
+  weigh more than a character can shove (100 kg, `CHARACTER_PUSH_MASS_KG`) with its mounts is
+  one a character leans on rather than pushes.
+- **Oracles** (`gamecraft-sim` `models` and `bodies`, `gamecraft-engine` `attachments`,
+  `gamecraft-wasmcheck` `attachment-body`): a character walking into a rifle with a bayonet
+  stops 0.4 m sooner, at the tip, with the rifle's own collider there or not; a ray and a round
+  at a suppressor hit it 4.8 m away and name `["muzzle"]`, a ray through the rifle's own box
+  names nothing; a 100 kg car with a 200 kg rack weighs 300 kg with its centre of mass at 0.9 m
+  instead of 0.5 m, and tipped 35 degrees it falls onto its back while the bare one lands on
+  its base (a box tips past the angle from its bottom edge to its centre of mass: 45 degrees
+  against 29); the mount taken off, the body is 100 kg about its middle again. `panic_hunt`
+  runs the new parameters with adversarial values.
 
 ## The picture
 
@@ -176,10 +237,20 @@ mounted and drawn). The host hands a renderer the files of the attachments' mode
 entities' own models (`view.render`, the window): with the first picture, and again for every
 entity that changed since the last one, so a mount added, swapped or nested after a picture has its
 file at the next; it names the ones no pack provides in the same sentence, and `asset.list` counts
-an entity as using what is mounted on it. The far levels of a cell (HLOD) merge the entity's model,
-not its attachments: where the merged mesh takes over, the attachment is not drawn either, and it
-is not drawn on towards that take-over: it ends where its own distances say (a root's item whose
-distances are the rule's is drawn on until there).
+an entity as using what is mounted on it.
+
+**A mount in a far level (2026-12-06).** The far levels of a cell (HLOD) merge the entity's
+model and the mounts of it that are still drawn where the merged mesh takes over: one drawn as
+far as its root (`draw_distance: "root"`, or its own distance reaching its root's) is in the
+merged mesh, at its socket, from its coarsest level, with the nodes the mounts on it hide left
+out, merged like the model's own parts. The cell's content says the mounts it merged, so a mount
+added, swapped or taken off makes the level again (`attachment.add`, `.set`, `.remove`). A mount
+with a draw distance of its own that ends before the take-over is not put back far away: the
+merged mesh shows what the picture showed just before, and it is not drawn on towards that
+take-over either, it ends where its own distances say (a root's item whose distances are the
+rule's is drawn on until there). What a character carries is in no far level: a character moves,
+and its items follow it (`gamecraft-render`'s `attachment_far` test, with the still
+`attachment-far.png`).
 
 **Its maps are its asset's.** An attachment draws with its asset's own materials, uploaded once
 per asset: its base colour, normal, metallic-roughness and occlusion maps, from the pack's texture
@@ -285,9 +356,12 @@ frame; the kick of a shot moves it with its model.
 ## Open
 
 - Full orientation of entities (M3), so the simulation can reason about attachments too.
-- Mass, a collider of its own, and what an attachment changes (a suppressor's sound range): when
-  the first pack needs it.
-- Attachments in the merged far levels. What a character carries in the first person is held
+- What an attachment changes besides its collider and mass (built 2026-12-06, *A mount's
+  collider and mass*), such as a suppressor's sound range (`silences_db`, 2026-11-29): when the
+  first pack needs it.
+- Attachments in the merged far levels (built 2026-12-06 for a mount drawn as far as its root,
+  *The picture*): a mount with a draw distance of its own ends there and is not put back far
+  away. What a character carries in the first person is held
   relative to the eye since 2026-11-28 (`held-weapon.md`), so aiming brings the eye within the
   lens and the dot shows; a character's model with several things mounted draws them all on the
   one held frame.

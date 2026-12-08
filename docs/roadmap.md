@@ -52,7 +52,7 @@ follow-up of the same day a seated pose made from the skeleton and the seat's ey
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -87,8 +87,11 @@ found these gaps, now part of the milestones named:
   and wheels raise), `effect.emit`/`burst`/`stop`/`clear` while the world plays and
   `query.particles`; the engine keeps runs and never a particle, nothing of it is in the state
   hash, and a window and an offscreen picture of one tick show the same particles
-  ([design](design/effects.md)). Open in it: a pack's own named presets, splashes on water,
-  ricochets, and the window's old emissive impact puffs over the new bursts.
+  ([design](design/effects.md)). **The rest done 2026-12-07:** a pack's own named presets
+  (`effects.json`, layered by id over the engine's four; `effect.presets`), splashes on water
+  (a `splash` event where a round or a landing meets the surface, the burst raised there),
+  ricochets (a short burst at the glancing point, along the new way) and the window's old
+  emissive impact puffs kept only where no burst draws the hit.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
@@ -338,7 +341,10 @@ it started and stopped, outside the document and outside the state hash; `effect
 run them, the journal replays them), `query.particles` lists them, and the window and
 `view.render` step them into particles on the simulation's clock with VisionCraft's stepper, so
 two pictures of one tick are the same picture. The caps are VisionCraft's (4096 particles in a
-run, 16 384 over all, 64 runs), and a run that finds no room says so. Geodata (2026-12-05): `geodata.import` and
+run, 16 384 over all, 64 runs), and a run that finds no room says so. Since 2026-12-07 a pack
+names its own presets in `effects.json`, layered by id over the engine's four; a `splash` event
+of a round or a landing in a water area and a `ricochet` raise a burst where they happen; the
+window's own puff draws a hit only where the engine raises none. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
 over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
@@ -655,9 +661,14 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     placed by the composed transform and drawn as its own item at the socket's full rotation,
     following its entity between ticks. `attachment.add`, `.set`, `.remove` (refuses while the
     attachment holds any, or `cascade`) and `.list` (`design/attachments.md`). The simulation
-    treats an attachment as part of its root entity. Open: a collider and a mass of its own, what
-    else an attachment changes (a suppressor's `silences_db` is built, 2026-11-29:
-    `design/sound.md`), attachments in the far levels of a cell.
+    treats an attachment as part of its root entity: since 2026-12-06 one may declare a
+    collider and a mass of its own (`attachment.add` and `.set`, `collider` and `mass_kg`), which
+    are the root's: its collision (a character stops at a bayonet's tip; a round and
+    `query.raycast` name the mount they hit, `attachment`), its body's mass and centre of mass
+    (a 200 kg rack tips a car), and what a character carries; merged into its cell's far level
+    with its root when it is drawn as far (`design/attachments.md`, *A mount's collider and
+    mass*). Open: what else an attachment changes (a suppressor's `silences_db` is built,
+    2026-11-29: `design/sound.md`).
     A socket declares the nodes a mount on it hides (2026-11-27, after a game asked for it): its
     glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
     levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)

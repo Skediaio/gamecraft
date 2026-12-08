@@ -1109,6 +1109,7 @@ pub(crate) fn meet(
                         }
                         Met::Stops(Struck {
                             target: Some(id),
+                            attachment: None,
                             point,
                             normal,
                             speed_mps: speed,
@@ -1148,6 +1149,7 @@ pub(crate) fn meet(
                                 entry_energy_j: energy,
                                 speed_mps: speed_out,
                                 energy_j: 0.5 * p.mass_kg * speed_out * speed_out,
+                                direction: turned,
                             });
                             upset(p);
                             return Some(Met::GoesOn {
@@ -1344,6 +1346,7 @@ pub(crate) fn meet(
                         wound.hit(zone, energy, depth, p.tissue_depth_m);
                         Met::Stops(Struck {
                             target: Some(id),
+                            attachment: None,
                             point,
                             normal,
                             speed_mps: speed,

@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A pane's scroll ends where its last row is the last one the pane shows, by one rule for `ui.act`, the wheel and the picture
+
+A game asked (request 100): `ui.act {op: "scroll", pane: "own", by: 1000}` on the inventory
+screen answered `scroll {own: 45}` where the own list had 25 rows and the other 21. The engine
+clamped by the pane's rows less one, counting every slot, the ones a layout draws in boxes
+included, which the list does not show; the wheel and the picture each had a clamp of their
+own. Decisions (`design/ui.md`, *One rule for the end of the scroll*):
+
+- **The end is the scroll that puts the last row at the bottom of the pane**, not the one that
+  makes it the first row drawn (the rule of 2026-12-04): a list that fits does not scroll.
+  Chosen because it is where the wheel already stopped, and a scroll past it leaves the pane
+  blank below its last row for nothing.
+- **The rows are the pane's own, as the picture counts them**, boxes left out: what a person
+  sees is what an agent is answered.
+- **How many rows a pane shows is a property of the text, not of the picture** (the pane's
+  room and a row are both shares of the picture's height): `rows_shown(text_size, ui_scale)`
+  and `scroll_max(total, fits)` live in `gamecraft-project` (`inventory_ui`), the lowest layer
+  both the engine and the renderer reach. The renderer takes the panes' geometry from there
+  too and keeps only a cap in pixels for a picture too small for its text; it works out no
+  limit of its own.
+- **A scroll a shrunken list left behind is kept lazily** (`ScreenView::scroll_kept`): the
+  stored scroll stays as it is and every reader (the answer of `ui.act`, `ui.state`, the view
+  a picture draws, the next scroll) keeps it to the list, so the wheel, which sends `by` from
+  the row it draws, goes on from where the list is now.
+
 ### 2026-12-08: The drag of a round stands: the law is the published one, the launcher's kg/m2 stays the circle's form, and a G1 table joins the engine for the tests only
 
 A note of 2026-12-07 feared the drag about three times too strong (`design/ballistics.md`,
@@ -717,6 +742,39 @@ before 119 draws, 625 instances and 2172166 view triangles; after 68 draws, 13 i
 - **A plant of a cell over the vertex cap** keeps its own items and never ends by distance, as
   no plant did before: a forest never vanishes.
 
+### 2026-12-06: An attachment's collider and mass are its root's, one collider per mount on the root's body, named by its path when hit
+
+Roadmap item 14 left open "a collider and a mass of its own" for an attachment. Decisions:
+
+- **Both are fields of the attachment, written only when set**: `collider: {size, offset?}` and
+  `mass_kg` (`collider.offset` only when it is not zero). Chosen over a separate component and
+  over deriving a collider from the mount's asset: the tree of the `model` component is where an
+  attachment already is, a world without them keeps its text and its hash, and the host measures
+  no second bounds for a mount (a pack declares the box it wants, which is also how a suppressor
+  longer than its model, or a roof rack around a load, is said).
+- **The root's collision is the union**, through the one place every model collider already
+  comes from (`World::model_parts_described`; `World::model_boxes_described` for what meets
+  boxes only): own parts first, then one box per mount with a collider, each with its path.
+  Chosen over a collider of the attachment's own as a thing apart: an attachment is part of
+  its root entity (2026-11-26), it moves as the root moves, and the ray, the navigation mesh,
+  the sound and the index needed no rule of their own. The path is what a hit names
+  (`attachment` in `query.raycast`, `query.shape_cast` and the `hit` event). Since the merge
+  with the `convex` collider (2026-12-07) the own parts are whatever the root's collider is
+  (`box`, `mesh`, `convex`, or what `auto` resolves to): a convex root keeps its hulls, and the
+  mounts' boxes are colliders of the same fixed body, or of the hull body, after them.
+- **The mass rides on a collider of the root's rigid body.** The physics library sums the mass
+  properties of a body's colliders (checked in its source: `RigidBody::insert_collider` adds
+  them), so one extra collider per mounted box gives mass, centre of mass and the vehicle's
+  handling with no bookkeeping of our own and nothing to keep equal across platforms. A mount
+  with a mass and no collider weighs nothing on a body (a mass needs somewhere to hang); what a
+  character carries sums the masses regardless (`Model::carried_mass_kg`), through the load
+  curve that existed.
+- **A mount in a cell's far level is merged with its root only when it is still drawn where the
+  far level takes over.** An attachment keeps its own draw distance near (2026-11-26), so the
+  merged mesh shows what the picture showed just before: a mount that ended earlier is not put
+  back far away, and one drawn as far as its root (`draw_distance: "root"`) is in it. The cell's
+  content hash says the mounts it merged, so `attachment.add`, `.set` and `.remove` build the
+  level again.
 ### 2026-12-06: Sheets are a table of the world, a sprite and a tile map are components, and a flip-book runs on the clock of the picture
 
 The roadmap's *Versatile engine* wants 2D sprites and tile maps, drawn by VisionCraft (rule 13),
@@ -8314,6 +8372,54 @@ model, in the engine the commands, in the window the picture.
 - **A behaviour selects its fire mode by range**, by rules, and fires as the mode asks with a
   shot interval of its own; a launcher starts on its `start_mode`. Chosen over default rules
   for every behaviour: a behaviour without rules fires as it always did and keeps its hash.
+
+### 2026-12-07: A pack names effect presets in `effects.json`, layered by id over the engine's; a splash and a glancing round raise a burst; a hit is drawn once
+
+Roadmap M3, *Effects*, the open items of 2026-12-06 (`design/effects.md`, *A pack's presets*,
+*What starts an effect*, *The window's puffs*).
+
+- **A pack's own presets are a catalog file, as `ammo.json` and `markings.json` are**, at the
+  pack's root: `effects.json`, `{"gamecraft_effects": 1, "presets": [...]}`. An entry builds on
+  a preset that is already there (its `preset`, always written: one of the engine's four, or
+  one before it in the file, in a pack it depends on or in an earlier layer) with the fields of
+  an emitter over it; an entry with the id of an engine preset **stands in for it** wherever it
+  is named from then on (a hit's sparks on steel, a glancing round, a command's `emitter`). A
+  mod's entry replaces a pack's by id, `{"id", "removed": true}` takes an earlier pack's away,
+  and the engine's four are never removed: every default and every file that names them must
+  resolve. Chosen over full emitters on every entity and material (what a pack had to do
+  before): a named preset is written once and changed in one place, the same reason ids layer
+  prefabs, markings and rounds. Chosen over putting presets in `world.json`: a pack that is
+  not a game (a mod, an asset pack) gives them too, to every world of the project.
+- **The presets are the packs' data, outside the document and the state hash.** A host hands
+  them to the session (`session.set_effect_presets`; a project open does), the world resolves
+  `preset` through them (`World::resolve_effect`), and a world file is checked against them:
+  a name that nobody gives is refused, naming the engine's and the packs'. The entity alone
+  cannot know them, so an `effect` that is none of the engine's passes the entity's check and
+  is refused by the world's, where the packs are known. The journal keeps the presets it was
+  given (its `presets` field), so a replay resolves what its entries name; nothing of them is
+  hashed. `effect.presets` lists every preset with its `origin`.
+- **A round or a landing that meets the surface of a water area going down is a `splash`
+  event**, said once where it crossed the level (before the hit below or the fall of the same
+  tick), and the engine raises the water's splash there: the material of the water area's
+  `effect`, else the `splash` preset as a burst of 48 droplets for a round and 160 for a
+  landing. The event is in the simulation because only it knows where the surface was crossed
+  inside a tick (a round flies 15 m a tick); the burst is raised in the engine, as a hit's is,
+  and nothing of it is in the state hash. A surface below the ground is no water and nothing
+  is said.
+- **A glancing round raises a short burst at the glancing point**, along the way it flies on
+  (the `ricochet` event's `direction`, new): what a hit on the same material raises, a third of
+  it (at least 8) with 60 % of its life. A full burst at a bounce read as a hit; a short one
+  along the new way reads as a skip. The burst is turned off the surface until its cone clears
+  it (every particle goes within the spread of the burst's way): the first picture of a skip
+  of 5 degrees showed 4 of its 8 sparks, the rest inside the sheet; the turn is towards the
+  normal, in the vertical plane of the new way, so it still reads as a skip.
+- **A hit is drawn once.** The window drew every `hit` itself as an emissive puff, above the
+  particle burst the engine raises at the same place since 2026-12-06. Its puff now stays out
+  of every hit the engine draws (a projectile's hit on anything but a body, a glancing round, a
+  splash) and is kept for what raises no burst: a hit on a character's body or on a plate over
+  one of its zones, and the contact of a rigid body (`BodyHit`, by `impulse_ns`). Chosen over
+  removing the puff whole: a body's hit has no burst (a wound is another topic) and would
+  otherwise show nothing where it struck.
 
 ### 2026-12-07: A model's `convex` collider is the hull of its mesh, built by the engine itself, and a file says what its models collide as
 

@@ -43,6 +43,16 @@ pub const MAX_SLOT_BOXES: usize = 32;
 pub const TEXT_SIZE_RANGE: [f64; 2] = [0.008, 0.06];
 /// The text size of a screen without a layout, shares of the frame's height.
 pub const DEFAULT_TEXT_SIZE: f64 = 0.018;
+/// The panes on the picture, top and bottom as shares of its height: under each pane's title
+/// is the room of its list ([`rows_shown`]). The renderer lays the panes out with them.
+pub const PANES_Y: [f64; 2] = [0.06, 0.80];
+/// A row of a list over the height of the text's capitals.
+pub const ROW_OVER_CAPS: f64 = 2.0;
+/// The title of a pane, over a row of its list.
+pub const TITLE_ROWS: f64 = 1.3;
+/// Most rows a pane's list shows at once, whatever the text's size; the rest wait for the
+/// scroll.
+pub const MAX_ROWS: usize = 256;
 /// The refusals a layout may word: the reasons of `inventory.move`, `inventory.pickup` and
 /// `inventory.drop` (`docs/design/inventory.md`).
 pub const REASONS: [&str; 12] = [
@@ -59,6 +69,37 @@ pub const REASONS: [&str; 12] = [
     "moving",
     "missing",
 ];
+
+/// How many rows of its list a pane shows at once: the room under its title, in rows of the
+/// text's size. The room and a row are both shares of the picture's height, so the picture's
+/// size plays no part: a window and a headless session show the same rows, and the renderer
+/// counts them with this too. `text_size` is the layout's (the height of the text's capitals, a
+/// share of the picture's height) and `ui_scale` the player's text size; one that is not
+/// finite or not above 0 is the default.
+pub fn rows_shown(text_size: f64, ui_scale: f64) -> usize {
+    let text_size = if text_size.is_finite() && text_size > 0.0 {
+        text_size
+    } else {
+        DEFAULT_TEXT_SIZE
+    };
+    let scale = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale
+    } else {
+        crate::settings::DEFAULT_UI_SCALE
+    };
+    let row = text_size * scale * ROW_OVER_CAPS;
+    let room = PANES_Y[1] - PANES_Y[0] - TITLE_ROWS * row;
+    ((room / row).floor().max(0.0) as usize).min(MAX_ROWS)
+}
+
+/// How far the list of a pane can be scrolled, in rows: the scroll that puts its last row at
+/// the bottom of the pane, where the wheel stops; a list with no more rows than the pane
+/// shows does not scroll (`total`: the rows of the list, `fits`: the rows the pane shows at
+/// once, [`rows_shown`]). One rule for the engine's `ui.act`, the window's wheel and the
+/// picture (2026-12-08).
+pub fn scroll_max(total: usize, fits: usize) -> usize {
+    total.saturating_sub(fits.max(1))
+}
 
 /// A pane of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -500,10 +541,24 @@ pub struct PaneView {
 }
 
 impl PaneView {
-    /// How many rows the pane's list has: one per slot and one per item in it, and one per
-    /// item on the ground; what a scroll of the list counts in.
-    pub fn rows(&self) -> usize {
-        self.slots.iter().map(|s| 1 + s.items.len()).sum::<usize>() + self.ground.len()
+    /// Whether the slot `slot` is a row of the pane's list: every slot is, but one the layout
+    /// draws in a box on the pane's background (`boxed`: the names of the slots of the pane's
+    /// own container that have a box), whose items are drawn in the box instead. The picture
+    /// ([`Self::list_rows`]) and the engine's scroll count the same rows.
+    pub fn in_list(&self, slot: &SlotView, boxed: &[String]) -> bool {
+        !(slot.depth == 0 && boxed.contains(&slot.slot))
+    }
+
+    /// How many rows the pane's list has, as a picture lays it out ([`Self::in_list`]): one
+    /// per slot in the list and one per item in it, and one per item on the ground; what a
+    /// scroll of the list counts in.
+    pub fn list_rows(&self, boxed: &[String]) -> usize {
+        self.slots
+            .iter()
+            .filter(|s| self.in_list(s, boxed))
+            .map(|s| 1 + s.items.len())
+            .sum::<usize>()
+            + self.ground.len()
     }
 }
 
@@ -636,6 +691,33 @@ impl ScreenView {
                 .find(|i| i.id == item)
                 .map(|shown| (pane, shown))
         })
+    }
+
+    /// How many rows the list of `pane` has as a picture draws it with `layout`: the slots of
+    /// the pane's own container that the layout draws in a box are not in it
+    /// ([`PaneView::list_rows`]); without a layout, every slot is.
+    pub fn list_rows(&self, pane: Pane, layout: Option<&Layout>) -> usize {
+        let boxed: Vec<String> = layout
+            .map(|l| l.pane(pane).slot_boxes.keys().cloned().collect())
+            .unwrap_or_default();
+        self.pane(pane).list_rows(&boxed)
+    }
+
+    /// `scroll` with each pane's list kept to what it has and to the rows the pane shows
+    /// ([`scroll_max`]): a list that shrank under its scroll (items moved, a container folded)
+    /// or a text that grew leaves the scroll it had behind. The engine's answer and its state,
+    /// the first row a picture draws and where the window's wheel goes on are all this
+    /// (2026-12-08). `layout` the pack's (its text size; `None`: the engine's) and `ui_scale`
+    /// the player's text size.
+    pub fn scroll_kept(&self, scroll: Scroll, layout: Option<&Layout>, ui_scale: f64) -> Scroll {
+        let fits = rows_shown(layout.map_or(DEFAULT_TEXT_SIZE, |l| l.text_size), ui_scale);
+        let mut kept = scroll;
+        for pane in [Pane::Own, Pane::Other] {
+            let most =
+                u32::try_from(scroll_max(self.list_rows(pane, layout), fits)).unwrap_or(u32::MAX);
+            kept.set(pane, scroll.get(pane).min(most));
+        }
+        kept
     }
 
     /// The items of the other pane that `take_all` takes, in the order shown: what lies on
@@ -806,6 +888,177 @@ mod tests {
             let args: Vec<String> = args.iter().map(|(n, v)| format!("{n}={v}")).collect();
             format!("[{key}: {}]", args.join(" "))
         }
+    }
+
+    /// The screen of the engine's test of the scroll (`gamecraft-engine`, `ui_screen.rs`): the
+    /// own pane as the looting walkthrough's Marine has it with the vest and the pack unfolded
+    /// (30 rows; 25 with `boxed`), and 21 items on the ground.
+    fn scroll_view() -> (ScreenView, Layout) {
+        let mut own = PaneView {
+            kind: PaneKind::Container,
+            entity: Some(7),
+            title: "Marine".into(),
+            slots: Vec::new(),
+            ground: Vec::new(),
+            mass_kg: 0.0,
+        };
+        for (name, depth, items) in [
+            ("armour", 0, 1),
+            ("mag_1", 1, 2),
+            ("grenade_l", 1, 1),
+            ("primary", 0, 1),
+            ("back", 0, 1),
+            ("main", 1, 15),
+            ("uniform", 0, 1),
+            ("hands", 0, 0),
+        ] {
+            own.slots.push(SlotView {
+                container: 7,
+                slot: name.into(),
+                depth,
+                items: (0..items)
+                    .map(|i| ItemView {
+                        id: 100 + i as u64,
+                        ..ItemView::default()
+                    })
+                    .collect(),
+                ..SlotView::default()
+            });
+        }
+        let other = PaneView {
+            kind: PaneKind::Ground,
+            entity: None,
+            title: "Ground".into(),
+            slots: Vec::new(),
+            ground: (0..21)
+                .map(|i| ItemView {
+                    id: 200 + i,
+                    ..ItemView::default()
+                })
+                .collect(),
+            mass_kg: 0.0,
+        };
+        let view = ScreenView {
+            screen: "inventory".into(),
+            who: 1,
+            own,
+            other,
+            scroll: Scroll::default(),
+            moving: Vec::new(),
+            refusal: None,
+            time_s: 0.0,
+        };
+        let layout = Layout {
+            own: PaneLayout {
+                slot_boxes: [
+                    ("primary".to_string(), [0.60, 0.05, 0.18, 0.10]),
+                    ("uniform".to_string(), [0.60, 0.20, 0.18, 0.10]),
+                    ("hands".to_string(), [0.60, 0.35, 0.18, 0.10]),
+                ]
+                .into(),
+                ..PaneLayout::default()
+            },
+            ..Layout::default()
+        };
+        (view, layout)
+    }
+
+    #[test]
+    fn the_rows_a_pane_shows_follow_the_text_not_the_picture() {
+        // The renderer's own count at 1280 x 720 with the default text (its test
+        // `a_full_list_still_ends_in_a_count_with_a_folded_kit_...`): 19 rows; the picture's
+        // size plays no part, the player's text size does.
+        assert_eq!(rows_shown(DEFAULT_TEXT_SIZE, 1.0), 19);
+        assert_eq!(rows_shown(DEFAULT_TEXT_SIZE, 0.75), 26);
+        assert_eq!(rows_shown(DEFAULT_TEXT_SIZE, 1.25), 15);
+        assert_eq!(rows_shown(DEFAULT_TEXT_SIZE, 1.5), 12);
+        assert_eq!(rows_shown(DEFAULT_TEXT_SIZE, 2.0), 8);
+        // The smallest and the largest text of a layout.
+        assert_eq!(rows_shown(TEXT_SIZE_RANGE[0], 1.0), 44);
+        assert_eq!(rows_shown(TEXT_SIZE_RANGE[1], 2.0), 1);
+        // Not a number, zero or below: the default; a row past any room shows nothing.
+        assert_eq!(rows_shown(f64::NAN, 1.0), 19);
+        assert_eq!(rows_shown(DEFAULT_TEXT_SIZE, 0.0), 19);
+        assert_eq!(rows_shown(f64::MAX, f64::MAX), 0);
+    }
+
+    #[test]
+    fn a_scroll_ends_where_the_last_row_is_at_the_bottom_of_the_pane() {
+        assert_eq!(scroll_max(25, 19), 6);
+        assert_eq!(scroll_max(21, 19), 2);
+        assert_eq!(scroll_max(19, 19), 0, "a list that fits does not scroll");
+        assert_eq!(scroll_max(2, 19), 0);
+        assert_eq!(scroll_max(0, 19), 0);
+        assert_eq!(
+            scroll_max(30, 0),
+            29,
+            "a pane that shows no row still reaches its last"
+        );
+    }
+
+    #[test]
+    fn the_list_leaves_out_the_slots_a_layout_draws_in_boxes() {
+        let (mut view, layout) = scroll_view();
+        assert_eq!(view.list_rows(Pane::Own, None), 30);
+        assert_eq!(view.list_rows(Pane::Own, Some(&layout)), 25);
+        assert_eq!(view.list_rows(Pane::Other, Some(&layout)), 21);
+        // A nested slot named like a box stays in the list: only a slot of the pane's own
+        // container leaves it for its box.
+        view.own.slots.push(SlotView {
+            container: 300,
+            slot: "hands".to_string(),
+            depth: 1,
+            items: vec![ItemView::default()],
+            ..SlotView::default()
+        });
+        assert_eq!(view.list_rows(Pane::Own, Some(&layout)), 27);
+        // A box that names no slot changes nothing.
+        let stray = Layout {
+            own: PaneLayout {
+                slot_boxes: [("nobody".to_string(), [0.1, 0.1, 0.2, 0.2])].into(),
+                ..PaneLayout::default()
+            },
+            ..Layout::default()
+        };
+        assert_eq!(view.list_rows(Pane::Own, Some(&stray)), 32);
+    }
+
+    #[test]
+    fn a_scroll_is_kept_to_what_each_panes_list_has_and_the_pane_shows() {
+        let (view, layout) = scroll_view();
+        let asked = Scroll {
+            own: 45,
+            other: 1000,
+        };
+        assert_eq!(
+            view.scroll_kept(asked, Some(&layout), 1.0),
+            Scroll { own: 6, other: 2 },
+            "25 and 21 rows, 19 shown: the own pane's scroll does not count the other's rows"
+        );
+        // A text twice the size shows 8 rows.
+        assert_eq!(
+            view.scroll_kept(asked, Some(&layout), 2.0),
+            Scroll { own: 17, other: 13 }
+        );
+        // Without the layout every slot is in the list.
+        assert_eq!(
+            view.scroll_kept(asked, None, 1.0),
+            Scroll { own: 11, other: 2 }
+        );
+        // The layout's own text size counts: 0.009 shows 39 rows, more than either list has.
+        let small = Layout {
+            text_size: 0.009,
+            ..layout.clone()
+        };
+        assert_eq!(
+            view.scroll_kept(asked, Some(&small), 1.0),
+            Scroll::default()
+        );
+        // A scroll within the lists stays.
+        assert_eq!(
+            view.scroll_kept(Scroll { own: 3, other: 1 }, Some(&layout), 1.0),
+            Scroll { own: 3, other: 1 }
+        );
     }
 
     #[test]

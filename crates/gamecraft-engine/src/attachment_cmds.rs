@@ -26,16 +26,27 @@
 //! covers, and nothing mounts on it while one of them holds an attachment
 //! ([`in_the_way`]): `attachment.add` refuses, naming the mount that is in the way. Every
 //! answer about a mount says what it covers (`covers`).
+//!
+//! A mount may declare what it collides as and what it weighs (`collider`, a box in its own
+//! frame, and `mass_kg`): both are its root entity's. The root's collision is the union of its
+//! own collider and its attachments' (a character stops at a bayonet's tip, a shot and
+//! query.raycast meet the box and name the attachment, `hit.attachment`), the body of the root
+//! weighs it all with the centre of mass where that lies (a vehicle with a heavy rack tips
+//! as it would), and what a character carries counts it.
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use gamecraft_world::attachments::{
-    self, Attachment, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS,
-    Placed, SOCKET_PREFIX, hidden_nodes, in_the_way, is_socket_name, list_sockets, place, walk,
+    self, Attachment, AttachmentCollider, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS,
+    MAX_SOCKET_NAME_CHARS, Placed, SOCKET_PREFIX, hidden_nodes, in_the_way, is_socket_name,
+    list_sockets, place, walk,
 };
 use gamecraft_world::held_view::HeldView;
+use gamecraft_world::limits::{
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
+};
 use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
 use serde_json::{Map, Value, json};
 
@@ -145,6 +156,137 @@ fn held_view_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec 
     param("held_view", if clearing { T::Any } else { T::Object }, doc)
 }
 
+const COLLIDER_DOC: &str = "What the attachment collides as, a box in its own frame: {size: [x, \
+     y, z], offset?: [x, y, z]}. Its origin is where it meets its socket and its axes the \
+     socket's, scaled as its model is; `size` is the box's extent in metres (0.001 to 10000 on \
+     every axis) and `offset` where its centre is, metres in that frame (left out: the socket). \
+     It is part of its root entity's collision, never a body of its own: a solid root blocks \
+     with it, a shot and query.raycast meet it and name the attachment, and the body of a root \
+     with a `body` carries it. Left out: the attachment collides as nothing.";
+const MASS_DOC: &str = "How much the attachment weighs, kilograms (0.001 to 1e9): counted in \
+     what a character carrying the root entity holds (its `load`), and on a root with a \
+     `body` in the body's mass and centre of mass (a rack of 200 kg on a car lifts its centre \
+     of mass). Without a `collider` it weighs where the attachment meets its socket. Left out: \
+     nothing.";
+const COLLIDER_SET_DOC: &str = "Its new collider, as attachment.add takes it; null takes it \
+     off. Unchanged when left out: while a simulation runs the root's collision and its body \
+     are made again with it.";
+const MASS_SET_DOC: &str = "Its new mass, as attachment.add takes it; null takes it off. \
+     Unchanged when left out: while a simulation runs the root's body is made again with it.";
+
+fn collider_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
+    // attachment.set also takes null, which takes the collider off.
+    param("collider", if clearing { T::Any } else { T::Object }, doc)
+}
+
+fn mass_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
+    // attachment.set also takes null, which takes the mass off.
+    param("mass_kg", if clearing { T::Any } else { T::Number }, doc)
+}
+
+/// The three numbers of `value`, an axis each, as the parameter `field` names them: an error
+/// naming the parameter and the axis for what is not a list of three finite numbers.
+fn axes_of(value: &Value, field: &str) -> Result<[f64; 3], CommandError> {
+    let wrong = |had: usize| {
+        bad(format!(
+            "`{field}` has {had} numbers; a box has an x, a y and a z"
+        ))
+    };
+    let Some(list) = value.as_array() else {
+        return Err(bad(format!(
+            "`{field}` must be a list of three numbers, [x, y, z], got {}",
+            kind_of(value)
+        )));
+    };
+    if list.len() != 3 {
+        return Err(wrong(list.len()));
+    }
+    let mut out = [0.0; 3];
+    for (i, axis) in ["x", "y", "z"].into_iter().enumerate() {
+        let wanted = list.get(i).ok_or_else(|| wrong(list.len()))?;
+        let Some(v) = wanted.as_f64().filter(|v| v.is_finite()) else {
+            return Err(bad(format!(
+                "`{field}[{i}]` must be a finite number (the box's {axis} extent in metres), \
+                 got {}",
+                kind_of(wanted)
+            )));
+        };
+        if let Some(slot) = out.get_mut(i) {
+            *slot = v;
+        }
+    }
+    Ok(out)
+}
+
+/// What the commands do with `collider`: `None` when it is left out (nothing changes),
+/// `Some(None)` when it is null (the collider comes off; only attachment.set takes that), and
+/// the box an object gives, its numbers checked against what a world checks.
+fn collider_of(p: Params<'_>) -> Result<Option<Option<AttachmentCollider>>, CommandError> {
+    if p.is_null("collider") {
+        return Ok(Some(None));
+    }
+    let Some(value) = p.value("collider") else {
+        return Ok(None);
+    };
+    let Some(object) = value.as_object() else {
+        return Err(bad(format!(
+            "`collider` must be an object ({{size: [x, y, z], offset?: [x, y, z]}}) or null to \
+             take the collider off, got {}",
+            kind_of(value)
+        )));
+    };
+    for key in object.keys() {
+        if key != "size" && key != "offset" {
+            return Err(bad(format!(
+                "`collider` has no `{key}`: a collider is a box, {{size: [x, y, z], offset?: [x, \
+                 y, z]}}"
+            )));
+        }
+    }
+    let size = object.get("size").ok_or_else(|| {
+        bad("`collider` has no `size`: give the box's extent in metres, {size: [x, y, z]}")
+    })?;
+    let size = axes_of(size, "collider.size")?;
+    for (axis, v) in size.into_iter().enumerate() {
+        if !(SHAPE_SIZE_MIN_M..=SHAPE_SIZE_MAX_M).contains(&v) {
+            return Err(bad(format!(
+                "`collider.size[{axis}]` is {v}; it must be from {SHAPE_SIZE_MIN_M} to \
+                 {SHAPE_SIZE_MAX_M} metres"
+            )));
+        }
+    }
+    let offset = match object.get("offset") {
+        None => [0.0; 3],
+        Some(value) => axes_of(value, "collider.offset")?,
+    };
+    for (axis, v) in offset.into_iter().enumerate() {
+        if v.abs() > MAX_COORDINATE_M {
+            return Err(bad(format!(
+                "`collider.offset[{axis}]` is {v}; it must be within {MAX_COORDINATE_M} metres of \
+                 the socket"
+            )));
+        }
+    }
+    Ok(Some(Some(AttachmentCollider::at(size, offset))))
+}
+
+/// `mass_kg` as the commands take it: left out is nothing to change, null takes it off (only
+/// attachment.set takes that), a number within the range a body has.
+fn mass_of(p: Params<'_>) -> Result<Option<Option<f64>>, CommandError> {
+    if p.is_null("mass_kg") {
+        return Ok(Some(None));
+    }
+    let Some(v) = p.f64("mass_kg")? else {
+        return Ok(None);
+    };
+    if !(BODY_MASS_MIN_KG..=BODY_MASS_MAX_KG).contains(&v) {
+        return Err(bad(format!(
+            "`mass_kg` is {v}; it must be from {BODY_MASS_MIN_KG} to {BODY_MASS_MAX_KG} kilograms"
+        )));
+    }
+    Ok(Some(Some(v)))
+}
+
 /// What the commands do with `held_view`: `None` when it is left out (nothing changes),
 /// `Some(None)` when it is null (the view comes off; only attachment.set takes that), and the
 /// view an object gives. A file's reader refuses what it does not know.
@@ -216,12 +358,28 @@ fn placed_json(
     if let Some(view) = &attachment.held_view {
         object.insert("held_view".into(), json!(view));
     }
+    put_body(&mut object, attachment);
     Value::Object(object)
+}
+
+/// `collider` and `mass_kg` of an attachment that declares them, as every answer about a
+/// mount says them; nothing for one that declares neither.
+fn put_body(object: &mut Map<String, Value>, attachment: &Attachment) {
+    if let Some(collider) = &attachment.collider {
+        object.insert(
+            "collider".into(),
+            json!({"size": collider.size, "offset": collider.offset}),
+        );
+    }
+    if let Some(mass_kg) = attachment.mass_kg {
+        object.insert("mass_kg".into(), json!(mass_kg));
+    }
 }
 
 const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, draw_distance: \"own\" \
      | \"root\", silences_db? (when the mount silences a shot), held_view? (when looking \
-     through it is a view of its own), position, rotation \
+     through it is a view of its own), collider? ({size: [x, y, z], offset: [x, y, z]}, when \
+     it collides as a box of its own), mass_kg? (when it weighs something), position, rotation \
      ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names], covers: [names]}: \
      where the attachment landed (world_scale is null when the entity is scaled per axis and a \
      socket of the chain turns by another angle than a right angle: the frame is skewed then, \
@@ -294,7 +452,9 @@ fn add_spec() -> CommandSpec {
          then on (`hides`), and are drawn again once the attachment comes off. Refused too when \
          the socket is covered: another mount sits on a socket that declares it covers this one, \
          or on one this one covers (a carry handle over the whole top rail: its socket covers the \
-         rail's own); the error names that mount.",
+         rail's own); the error names that mount. With `collider` the mount collides as a box \
+         of its own and with `mass_kg` it weighs something: both for its root entity (its \
+         collision, the body's mass and centre of mass, the load of a character carrying it).",
         vec![
             entity_param(),
             path_param(false),
@@ -304,6 +464,8 @@ fn add_spec() -> CommandSpec {
             draw_distance_param(DRAW_DISTANCE_DOC, true),
             silences_param(SILENCES_DOC),
             held_view_param(HELD_VIEW_DOC, false),
+            collider_param(COLLIDER_DOC, false),
+            mass_param(MASS_DOC, false),
         ],
         PLACED,
         json!({"entity": "Rifle", "socket": "rail_left", "asset": "models/torch.glb"}),
@@ -314,8 +476,9 @@ fn set_spec() -> CommandSpec {
     spec(
         "attachment.set",
         "Swap Attachment",
-        "Swaps the model of the attachment at `path`, and sets its `scale` or its draw distance \
-         (`draw_distance`) when one is given. What it holds on its own sockets stays, on the new \
+        "Swaps the model of the attachment at `path`, and sets its `scale`, its draw distance \
+         (`draw_distance`), its silencing, its collider or its mass when one is given. What it \
+         holds on its own sockets stays, on the new \
          model's sockets: refused when that model lacks one of them (the error names it), or \
          when its sockets are not known. The nodes the mount hides stay hidden, as its socket \
          declares.",
@@ -332,6 +495,8 @@ fn set_spec() -> CommandSpec {
             draw_distance_param(DRAW_DISTANCE_SET_DOC, false),
             silences_param(SILENCES_SET_DOC),
             held_view_param(HELD_VIEW_SET_DOC, true),
+            collider_param(COLLIDER_SET_DOC, true),
+            mass_param(MASS_SET_DOC, true),
         ],
         PLACED,
         json!({"entity": "Rifle", "path": ["rail_top", "top"], "asset": "models/suppressor.glb"}),
@@ -367,8 +532,9 @@ fn list_spec() -> CommandSpec {
         "The mount trees of the world shown: of one entity (an empty tree when nothing is \
          mounted on it), or of every entity with a model and attachments. Each attachment with \
          its path (the chain of socket names from the entity's model), its model, its scale, how \
-         far it is drawn (draw_distance), where it landed (position, rotation as [x, y, z, w], \
-         world scale), the nodes of the model it is mounted on that it hides (`hides`) and the \
+         far it is drawn (draw_distance), what it collides as and what it weighs (collider, \
+         mass_kg; attachment.add) when it declares them, where it landed (position, rotation as \
+         [x, y, z, w], world scale), the nodes of the model it is mounted on that it hides (`hides`) and the \
          sockets of that model it covers (`covers`), as its socket declares, the nodes of its \
          own model hidden by what is mounted on it \
          (`hidden`), the sockets its own model has, what is mounted on those, and the view of \
@@ -383,8 +549,9 @@ fn list_spec() -> CommandSpec {
              empty.",
         )],
         "{entities: [{entity, name, asset, sockets: [names], hidden: [names], under_joint: \
-         {socket: joint}, attachments: [{path, socket, asset, scale, draw_distance, position, \
-         rotation, world_scale, sockets, hidden: [names], under_joint: {socket: joint}, hides: \
+         {socket: joint}, attachments: [{path, socket, asset, scale, draw_distance, collider?, \
+         mass_kg?, position, rotation, world_scale, sockets, hidden: [names], under_joint: \
+         {socket: joint}, hides: \
          [names], covers: [names], held_view? (a view of its own), attachments: [...]}]}]}",
         json!({}),
     )
@@ -580,6 +747,8 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         Some(Some(view)) => Some(view),
         Some(None) | None => None,
     };
+    let collider = collider_of(p)?;
+    let mass_kg = mass_of(p)?;
     let (model, chain) = chain(edit, id, &path)?;
     if path.len() >= MAX_ATTACHMENT_DEPTH {
         return Err(failed(format!(
@@ -637,6 +806,8 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         draw_distance,
         silences_db,
         held_view,
+        collider: collider.flatten(),
+        mass_kg: mass_kg.flatten(),
     };
     let mut edited = model_of(edit, id)?;
     // The list of what is mounted on the attachment at `path`, or the model's own list.
@@ -764,6 +935,8 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let draw_distance = draw_distance_of(p)?;
     let silences_db = silences_of(p)?;
     let held_view = held_view_of(p)?;
+    let collider = collider_of(p)?;
+    let mass_kg = mass_of(p)?;
     let (_, chain) = chain(edit, id, &path)?;
     let socket = chain
         .last()
@@ -833,6 +1006,16 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     match held_view {
         Some(Some(view)) => target.held_view = Some(view),
         Some(None) => target.held_view = None,
+        None => {}
+    }
+    match collider {
+        Some(Some(collider)) => target.collider = Some(collider),
+        Some(None) => target.collider = None,
+        None => {}
+    }
+    match mass_kg {
+        Some(Some(mass_kg)) => target.mass_kg = Some(mass_kg),
+        Some(None) => target.mass_kg = None,
         None => {}
     }
     let entity = edit
@@ -923,6 +1106,7 @@ fn tree(
             if let Some(view) = &a.held_view {
                 entry.insert("held_view".into(), json!(view));
             }
+            put_body(&mut entry, a);
             Value::Object(entry)
         })
         .collect::<Vec<_>>()

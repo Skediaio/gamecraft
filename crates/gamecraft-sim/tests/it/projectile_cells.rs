@@ -209,6 +209,7 @@ fn combat_events(sim: &mut Sim) -> Vec<String> {
                 plate,
                 plate_wear,
                 plate_failed,
+                ..
             } => Some(format!(
                 "{} hit {projectile} {shooter:?} {target:?} {:?} {:?} {:x} {:x} {material:?} \
                  {:?} {zone:?} {plate:?} {plate_wear:?} {plate_failed:?}",

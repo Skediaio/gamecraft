@@ -49,7 +49,7 @@ use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
-use gamecraft_world::attachments::{DrawDistance, Sockets, hidden_nodes, shown};
+use gamecraft_world::attachments::{DrawDistance, Sockets, chain_scale, hidden_nodes, shown};
 use gamecraft_world::{
     Cable, Character, Decal, DecalBlend, Emissive, Entity, EntityId, Environment, Glow,
     HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Sheet, Sprite, Terrain, TerrainLayer,
@@ -744,14 +744,28 @@ fn merge(
     out
 }
 
+/// A mount a far level merges with its root ([`HlodPlan::of`], *A mount in a far level*): one
+/// of the attachments of the model of the entity it is keyed by.
+#[derive(Clone, Debug, PartialEq)]
+struct FarMount {
+    /// Its path: the chain of socket names from the entity's model.
+    path: Vec<String>,
+    /// Its asset.
+    asset: String,
+    /// Its own scale.
+    scale: f64,
+}
+
 /// The static shapes, models and plants among `members` (the entities of a cell, or of a
 /// block of cells), placed; and how many vertices their unit meshes, coarsest levels and
 /// farthest levels hold, which is the work of merging them. A plant's farthest level is
-/// generated here the first time it is asked for (`coarsest`), for its count.
+/// generated here the first time it is asked for (`coarsest`), for its count. The mounts of
+/// `mounts` are merged with their root, each where its own item draws it near.
 fn placed(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    mounts: &IdMap<Vec<FarMount>>,
     coarsest: &mut plants::Coarsest,
 ) -> (Vec<Placed>, usize) {
     let (box_v, sphere_v, cylinder_v) = (
@@ -793,8 +807,9 @@ fn placed(
             // What the mounts on the model hide is part of what a far level shows.
             let hidden = hidden_nodes(m, world.all_model_sockets(), &[]);
             let (_, level, _) = model.shown(&hidden);
+            let own = placement_of(e, model_size(e, m));
             out.push(Placed::Model {
-                at: placement_of(e, model_size(e, m)),
+                at: own,
                 asset: m.asset.clone(),
                 hidden,
                 // The entity's `emissive` override glows in the far level too.
@@ -803,6 +818,28 @@ fn placed(
                     .map(|g| (g.color.map(f32::to_bits), g.strength.to_bits())),
             });
             vertices += level.iter().map(|p| p.positions.len()).sum::<usize>();
+            // The mounts the level merges with it ([`HlodPlan::mounts`]): each where its own
+            // item draws it near (on the entity's frame where a socket of its chain was not
+            // measured), merged as the model's own parts are, with the nodes the mounts on it
+            // hide left out. A mount whose asset is not resident is no part, as its item is
+            // no picture.
+            if let Some(mounts) = mounts.get(&e.id) {
+                let sockets = world.all_model_sockets();
+                for mount in mounts {
+                    let Some(Ok(mounted)) = resident.get(&mount.asset) else {
+                        continue;
+                    };
+                    let hidden = hidden_nodes(m, sockets, &mount.path);
+                    let (_, coarsest, _) = mounted.shown(&hidden);
+                    out.push(Placed::Model {
+                        at: attachments::frame(world, e, m, &mount.path).unwrap_or(own),
+                        asset: mount.asset.clone(),
+                        hidden,
+                        emissive: None,
+                    });
+                    vertices += coarsest.iter().map(|p| p.positions.len()).sum::<usize>();
+                }
+            }
         }
         // Beside the shape or the model, when the entity has both: a planter with a shrub
         // shows its box and its shrub.
@@ -824,9 +861,10 @@ fn cell_meshes(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    mounts: &IdMap<Vec<FarMount>>,
     coarsest: &mut plants::Coarsest,
 ) -> CellMeshes {
-    let (sources, _) = placed(members, world, resident, coarsest);
+    let (sources, _) = placed(members, world, resident, mounts, coarsest);
     merge(&sources, resident, coarsest)
 }
 
@@ -1116,6 +1154,9 @@ struct HlodPlan {
     /// The blocks of the horizon level with merged meshes (those with at least one cell that
     /// has some), and the entities in each.
     blocks: BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
+    /// Per entity, the mounts of its model that its cell's merged mesh shows with it (*A mount
+    /// in a far level*): those still drawn where the merged mesh takes over.
+    mounts: IdMap<Vec<FarMount>>,
 }
 
 /// A cell of the ground while the plan is made: what is gathered about it in one walk of the
@@ -1151,6 +1192,7 @@ impl HlodPlan {
         let sockets = world.all_model_sockets();
         let mut cells: BTreeMap<Cell, CellWork> = BTreeMap::new();
         let mut ends: IdMap<f64> = IdMap::default();
+        let mut pending: IdMap<Vec<(FarMount, f64, usize)>> = IdMap::default();
         for e in world.entities() {
             // Characters move: their items follow them; they take no part.
             if e.character().is_some() {
@@ -1212,6 +1254,41 @@ impl HlodPlan {
                 let hidden = hidden_nodes(m, sockets, &[]);
                 content.hidden(&hidden);
                 let (_, level, _) = model.shown(&hidden);
+                // Its mounts, each with the end of its own item: as its item takes them
+                // ([`WorldRenderer::models`]: the root's levels, its own draw distance and
+                // never beyond its root's, or its root's when it says `root`) and the
+                // vertices of its coarsest level. Which of them the cell's merged mesh shows
+                // is decided where the cell's take-over is known.
+                let mut mounts: Vec<(FarMount, f64, usize)> = Vec::new();
+                for shown in shown(m) {
+                    let Some(Ok(mounted)) = resident.get(&shown.asset) else {
+                        continue;
+                    };
+                    let as_root = m
+                        .attachment(&shown.path)
+                        .is_some_and(|a| a.draw_distance == DrawDistance::Root);
+                    let own = LodDistances::resolve(
+                        mounted.read.levels,
+                        mounted.size_m * scale_bucket(chain_scale(e, m, &shown.path)),
+                        mounted.read.file.as_ref(),
+                        Some(&LodOverride::default()),
+                    )
+                    .0
+                    .draw_m;
+                    let (_, coarsest, _) = mounted.shown(&hidden_nodes(m, sockets, &shown.path));
+                    mounts.push((
+                        FarMount {
+                            path: shown.path.clone(),
+                            asset: shown.asset.clone(),
+                            scale: shown.scale,
+                        },
+                        if as_root { end } else { own.min(end) },
+                        coarsest.iter().map(|p| p.positions.len()).sum(),
+                    ));
+                }
+                if !mounts.is_empty() {
+                    pending.insert(e.id, mounts);
+                }
                 Some((end, level.iter().map(|p| p.positions.len()).sum()))
             } else if let Some(shape) = e.visible_shape() {
                 content.shape(e, shape);
@@ -1257,12 +1334,13 @@ impl HlodPlan {
             ends,
             cells: BTreeMap::new(),
             blocks: BTreeMap::new(),
+            mounts: IdMap::default(),
         };
         let mut counts: BTreeMap<Cell, usize> = BTreeMap::new();
         for (cell, work) in cells {
             let CellWork {
-                content,
-                vertices: count,
+                mut content,
+                vertices: mut count,
                 near,
                 members,
             } = work;
@@ -1271,6 +1349,23 @@ impl HlodPlan {
             }
             // Never under the minimum: a cell's own items never end before it.
             let near_m = near.max(NEAR_MIN_M);
+            // The mounts still drawn at the take-over are merged with their roots and are
+            // part of the cell's content: the merged mesh shows what the picture showed just
+            // before. A mount that ended nearer (its own draw distance) is not put back far
+            // away, as its root's own item is not when a file ends it sooner.
+            let mut merged: IdMap<Vec<FarMount>> = IdMap::default();
+            for &id in &members {
+                let Some(mounts) = pending.get(&id) else {
+                    continue;
+                };
+                for (mount, mount_end, vertices_of) in mounts {
+                    if *mount_end >= near_m {
+                        content.mounted(&mount.path, &mount.asset, mount.scale);
+                        count = count.saturating_add(*vertices_of);
+                        merged.entry(id).or_default().push(mount.clone());
+                    }
+                }
+            }
             if count > hlod::MAX_CELL_VERTICES {
                 problems.push(format!(
                     "Cell ({}, {}) has no far level: its shapes, models and plants hold more than {} \
@@ -1299,6 +1394,9 @@ impl HlodPlan {
                 }
             }
             counts.insert(cell, count);
+            for (id, mounts) in merged {
+                plan.mounts.insert(id, mounts);
+            }
             plan.cells.insert(
                 cell,
                 (
@@ -8544,6 +8642,7 @@ impl WorldRenderer {
             &mut cells,
             world,
             &self.models,
+            &plan.mounts,
             &mut built,
             false,
         );
@@ -8553,6 +8652,7 @@ impl WorldRenderer {
             &mut blocks,
             world,
             &self.models,
+            &plan.mounts,
             &mut built,
             true,
         );
@@ -11444,12 +11544,14 @@ impl Scene<'_> {
     /// counts the cells whose meshes were made. With `horizon` the plan is
     /// the horizon level's blocks: their merged meshes are not made here but the first frame
     /// each takes over, from what is kept for it meanwhile ([`Pending`]).
+    #[allow(clippy::too_many_arguments)]
     fn far_levels(
         &mut self,
         planned: &BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
         kept: &mut BTreeMap<Cell, HlodBuilt>,
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+        mounts: &IdMap<Vec<FarMount>>,
         built: &mut usize,
         horizon: bool,
     ) {
@@ -11494,7 +11596,7 @@ impl Scene<'_> {
                 // A block's merged meshes are made the first frame it takes over
                 // ([`WorldRenderer::place_far_cells`]), not here: its item stays without a
                 // part until then.
-                let (sources, vertices) = placed(members, world, resident, self.coarsest);
+                let (sources, vertices) = placed(members, world, resident, mounts, self.coarsest);
                 let mut waiting = HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells);
                 waiting.pending = Some(Pending {
                     placed: sources,
@@ -11505,7 +11607,7 @@ impl Scene<'_> {
             }
             let meshes = self
                 .cache
-                .cell(*cell, members, world, resident, self.coarsest);
+                .cell(*cell, members, world, resident, mounts, self.coarsest);
             if meshes.over {
                 self.problems.push(format!(
                     "Cell ({}, {}) has no far level: its shapes, models and plants hold more than {} \
@@ -13752,6 +13854,7 @@ mod tests {
             &members,
             &world,
             &resident,
+            &IdMap::default(),
             &mut plants::Coarsest::default(),
         );
         assert!(!meshes.over, "four boxes fit");
@@ -13844,7 +13947,7 @@ mod tests {
         assert_eq!(plan.end_of(odd), None);
         assert_eq!(plan.blocks.len(), 1, "and its block");
         // Merged: the planter's box by colour, the oak and the birch by species and material.
-        let meshes = cell_meshes(members, &world, &resident, &mut coarsest);
+        let meshes = cell_meshes(members, &world, &resident, &IdMap::default(), &mut coarsest);
         assert!(!meshes.over);
         assert_eq!(meshes.colours.len(), 1, "the planter's box");
         assert_eq!(meshes.plant_count, 2);
@@ -13857,7 +13960,7 @@ mod tests {
         assert!(meshes.plants.iter().all(|(_, m)| !m.indices.is_empty()));
         assert!(meshes.plant_triangles > 0 && meshes.plant_triangles < 1_000_000);
         // What the plan counted is what the merge pushed: the box's vertices and the plants'.
-        let (_, vertices) = placed(members, &world, &resident, &mut coarsest);
+        let (_, vertices) = placed(members, &world, &resident, &IdMap::default(), &mut coarsest);
         let pushed = meshes
             .colours
             .values()
@@ -13988,14 +14091,16 @@ mod tests {
             )
         };
         let mut coarsest = plants::Coarsest::default();
-        let (sources, vertices) = placed(members, &world, &resident, &mut coarsest);
+        let (sources, vertices) = placed(members, &world, &resident, &plan.mounts, &mut coarsest);
         assert_eq!((sources.len(), vertices), (15, 15 * 24));
         let whole = merge(&sources, &resident, &mut coarsest);
         // Its cells in the plan's order, merged one by one and put after each other.
         let mut cells: BTreeMap<[u32; 3], Merged> = BTreeMap::new();
         for (cell, (_, members)) in &plan.cells {
             assert_eq!(cell.block(), block);
-            for (color, merged) in cell_meshes(members, &world, &resident, &mut coarsest).colours {
+            for (color, merged) in
+                cell_meshes(members, &world, &resident, &plan.mounts, &mut coarsest).colours
+            {
                 let mine = cells.entry(color).or_default();
                 let base = u32::try_from(mine.positions.len()).unwrap();
                 mine.positions.extend(merged.positions);

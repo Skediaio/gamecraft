@@ -3,6 +3,7 @@
 
 use crate::assets::{License, PackAsset, check_assets, check_font_uses, font_only_error};
 use crate::cells::{Cell, cell_path, check_cell_size};
+use crate::effects::EffectCatalog;
 use crate::fields::{PROJECT_KEYS, WORLD_FORMAT, WORLD_KEYS, diff, world_fields};
 use crate::layer::{Entry, Layer, LayerEntity, LayerFiles};
 use crate::manifest::{Manifest, dependency_order};
@@ -63,6 +64,8 @@ pub struct PackInfo {
     pub ammo_catalog: AmmoCatalog,
     /// The pack's kinds of road marking (`markings.json`).
     pub marking_catalog: crate::marking::MarkingCatalog,
+    /// The pack's effect presets (`effects.json`), in the order of its file.
+    pub effect_presets: EffectCatalog,
     /// The pack's HUD profiles, parsed ([`crate::hud`]).
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
@@ -185,6 +188,8 @@ pub struct Project {
     assets: BTreeMap<String, ProjectAsset>,
     /// The sounds of the packs, layered, and where each of their files is read from.
     sounds: SoundCatalog,
+    /// The effect presets of the packs, layered by id ([`crate::effects::layer`]).
+    presets: Vec<gamecraft_world::EffectPreset>,
     /// The side of the cells the root pack's layers are saved in; `None`: one file per layer.
     cell_size: Option<f64>,
     /// The cells it was loaded with, when only some were: such a project is not saved.
@@ -221,6 +226,9 @@ pub struct PacksLayered {
     /// The sounds of the packs, layered by id, and the pack each of their files is read from
     /// ([`SoundCatalog`]).
     pub sounds: SoundCatalog,
+    /// The effect presets of the packs' `effects.json` files, layered by id
+    /// ([`crate::effects::of_packs`]).
+    pub presets: Vec<gamecraft_world::EffectPreset>,
 }
 
 /// The assets of the project whose root pack is `root`, without loading any world
@@ -274,6 +282,7 @@ pub fn pack_layer(
     Ok(PacksLayered {
         assets,
         sounds: SoundCatalog::layer(&sounds, &paths)?,
+        presets: crate::effects::of_packs(packs, &order)?,
     })
 }
 
@@ -419,9 +428,13 @@ impl Project {
                 })?,
         };
         let all: Vec<&Pack> = parsed.iter().collect();
+        // The effect presets, layered by id: each over what its `preset` names as it stands
+        // in load order (`docs/design/effects.md`). They are the world's before its entities
+        // are checked, so an effect may name its own pack's preset.
+        let presets = presets_of(&all)?;
         let mut resolved = resolve(&all, &chosen)?;
         let default_layer = resolved.default_layer();
-        let world = build_world(&mut resolved, &chosen, &default_layer)?;
+        let world = build_world(&mut resolved, &chosen, &default_layer, &presets)?;
         let Some((_, deps)) = all.split_last() else {
             return Err(ProjectError::new("the project has no packs"));
         };
@@ -450,6 +463,7 @@ impl Project {
                     location: p.location.clone(),
                     ammo_catalog: p.ammo.clone(),
                     marking_catalog: p.markings.clone(),
+                    effect_presets: p.presets.clone(),
                     hud: p.hud.clone(),
                     inventory_ui: p.inventory_ui.clone(),
                     locale: p.locale.clone(),
@@ -475,6 +489,7 @@ impl Project {
                     .map(|p| (p.manifest.id.as_str(), p.location.as_str(), p.assets.iter())),
             ),
             sounds,
+            presets,
         };
         check_map_images(parsed.iter().map(|p| &p.manifest), &project.assets)?;
         let hud = project.hud_catalog();
@@ -571,6 +586,7 @@ impl Project {
                 location: String::new(),
                 ammo_catalog: AmmoCatalog::default(),
                 marking_catalog: crate::marking::MarkingCatalog::default(),
+                effect_presets: EffectCatalog::default(),
                 hud: Vec::new(),
                 inventory_ui: None,
                 locale: BTreeMap::new(),
@@ -589,6 +605,7 @@ impl Project {
             warnings: Vec::new(),
             assets: BTreeMap::new(),
             sounds: SoundCatalog::layer(&[], &[])?,
+            presets: Vec::new(),
             cell_size: cell_size_m,
             partial: None,
         };
@@ -627,6 +644,14 @@ impl Project {
     /// and what an export carries.
     pub fn sound_catalog(&self) -> &SoundCatalog {
         &self.sounds
+    }
+
+    /// The effect presets of every pack, layered by id: a preset of a later pack stands in
+    /// for one of an earlier pack's with the same id, or for one of the engine's own
+    /// (`docs/design/effects.md`, *A pack's own presets*). What a session is handed as the
+    /// world's ([`gamecraft_world::World::set_effect_presets`]).
+    pub fn effect_presets(&self) -> &[gamecraft_world::EffectPreset] {
+        &self.presets
     }
 
     /// The packs, in load order (the root pack last).
@@ -1517,6 +1542,23 @@ fn settled(raw: &LayerEntity, e: &Entity, world: &World) -> bool {
 /// `default_layer` is the default layer of the whole project (`base_of` is given the
 /// dependencies without the root pack, whose `world.json` may name it): the entities of the
 /// dependencies are on the default layer exactly where a save puts them back.
+/// The effect presets of the `effects.json` files of `packs`, in their order, layered by id
+/// ([`crate::effects::layer`]).
+fn presets_of(packs: &[&Pack]) -> Result<Vec<gamecraft_world::EffectPreset>, ProjectError> {
+    crate::effects::layer(
+        &packs
+            .iter()
+            .map(|p| {
+                (
+                    p.manifest.id.clone(),
+                    p.file(crate::effects::EFFECTS_FILE),
+                    p.presets.clone(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, ProjectError> {
     let mut resolved = resolve(deps, world)?;
     let mut base = Base {
@@ -1527,7 +1569,7 @@ fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, Pro
     if !resolved.has_world {
         return Ok(base);
     }
-    let built = build_world(&mut resolved, world, default_layer)?;
+    let built = build_world(&mut resolved, world, default_layer, &presets_of(deps)?)?;
     base.fields = world_fields(&built)?;
     base.edits = built
         .terrain
