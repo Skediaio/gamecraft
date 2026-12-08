@@ -220,14 +220,14 @@ pub fn offsets(formation: Formation, rank: usize, spacing_m: f64) -> (f64, f64) 
     match formation {
         Formation::File => (rank as f64 * spacing, 0.0),
         Formation::Wedge => {
-            let out = ((rank + 1) / 2) as f64 * spacing;
+            let out = rank.div_ceil(2) as f64 * spacing;
             (
                 out * WEDGE_BACK_SHARE,
                 side_of(rank) * out * WEDGE_SIDE_SHARE,
             )
         }
         Formation::Line => {
-            let out = ((rank + 1) / 2) as f64 * spacing;
+            let out = rank.div_ceil(2) as f64 * spacing;
             (0.0, side_of(rank) * out * LINE_SIDE_SHARE)
         }
     }
@@ -507,10 +507,7 @@ impl Contacts {
                 .copied()
                 .filter(|m| !taken_over.contains(m))
                 .collect();
-            let report = self
-                .teams
-                .entry(view.id)
-                .or_insert_with(ContactReport::default);
+            let report = self.teams.entry(view.id).or_default();
             episode(
                 Some(view.id),
                 &deciding,
@@ -527,7 +524,7 @@ impl Contacts {
             .filter(|id| on_its_own(*id, world, brains, taken_over, &in_a_team))
             .collect();
         for id in alone {
-            let report = self.lone.entry(id).or_insert_with(ContactReport::default);
+            let report = self.lone.entry(id).or_default();
             episode(None, &[id], world, brains, report, &mut raised, tick);
         }
         raised

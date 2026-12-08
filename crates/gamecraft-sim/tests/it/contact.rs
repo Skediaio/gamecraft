@@ -185,7 +185,7 @@ fn step_to(sim: &mut Sim, to: u64) {
 }
 
 /// The `contact` and `contact_lost` events among `events`.
-fn contacts(events: &[Event]) -> Vec<(&str, u64, Option<EntityId>, EntityId, EntityId)> {
+fn contacts(events: &[Event]) -> Vec<(&'static str, u64, Option<EntityId>, EntityId, EntityId)> {
     events
         .iter()
         .filter_map(|e| match &e.kind {
@@ -501,7 +501,7 @@ fn the_leader_goes_on_once_the_follower_is_near_its_place() {
 #[test]
 fn a_leader_does_not_wait_for_a_follower_that_is_near_its_place_or_on_a_post_or_driven() {
     // A follower 10 m behind its place: under the 15 m, no waiting.
-    let (w, team, leader, laggard) = behind_a_wall(false);
+    let (w, team, _leader, laggard) = behind_a_wall(false);
     let mut world = w;
     world.entity_mut(laggard).unwrap().position = [0.0, 0.0, 13.0];
     let mut sim = Sim::new(world).unwrap();
