@@ -340,8 +340,8 @@ What a clip is, the file says, beside the `speed_mps` a moving clip has there
 {"loop": true, "blend_s": 0.3}
 ```
 
-- `loop`: whether a play of the clip starts over at its end. Written only when true; a clip
-  without it plays once and holds its last key, as before.
+- `loop`: whether a play of the clip starts over at its end. A file writes it only when
+  true; a clip without it plays once and holds its last key, as before.
 - `blend_s`: over how many seconds a play of the clip blends in over what shows under it on
   the same node. A number from 0 (no blend: the clip takes over at once) cut to 10; absent,
   of another kind or negative: the engine's own 0.15 s
@@ -353,8 +353,8 @@ What a clip is, the file says, beside the `speed_mps` a moving clip has there
 
 `asset.list` says of each animation whether it loops (`loop`), how long it blends (`blend_s`,
 `null` for the engine's own) and which clip the asset autoplays (`autoplay`, `null` for none).
-The host's word outranks the file: `Play::looped` loops a clip the file does not, as a
-`looped` of `anim.play` asks, and the window and the CLI's play of a clip take it.
+The host's word outranks the file: a play given `looped` (`gamecraft_render::Play::looped`)
+loops a clip the file does not.
 
 ### The stack
 

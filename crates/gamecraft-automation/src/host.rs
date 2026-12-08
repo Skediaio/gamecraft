@@ -303,9 +303,9 @@ impl ShotState {
     /// entity as the simulation keeps it: one for each thing it did that a picture plays, in
     /// the order of [`gamecraft_sim::Fired`]; nothing for a report that says no such thing
     /// (a reload alone).
-    pub fn of(
+    pub fn of<'a>(
         shot: &gamecraft_sim::Shots,
-        launcher: impl FnOnce(EntityId) -> Option<&gamecraft_world::Launcher>,
+        launcher: impl FnOnce(EntityId) -> Option<&'a gamecraft_world::Launcher>,
     ) -> Vec<ShotState> {
         let cycle = launcher(shot.entity).map(|l| CycleState {
             rate_s: l.rate_s,
