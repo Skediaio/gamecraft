@@ -259,7 +259,7 @@ fn pennant(a: &Animation, plays: &[Play], t: f64) -> [f32; 3] {
 #[test]
 fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
     let data = read(&file());
-    assert!(data.warnings.is_empty(), "{data.warnings:?}");
+    assert!(data.warnings.is_empty(), "{:?}", data.warnings);
     let a = animation(&data);
     let (spin, wave, brake) = (
         a.clip("spin").unwrap(),
@@ -302,7 +302,7 @@ fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
         ],
         json!({"gamecraft": {"autoplay": 3}}),
     ));
-    assert!(data.warnings.is_empty(), "{data.warnings:?}");
+    assert!(data.warnings.is_empty(), "{:?}", data.warnings);
     let a = animation(&data);
     assert!(!a.play_of(a.clip("spin").unwrap()).looped);
     assert_eq!(a.play_of(a.clip("brake").unwrap()).blend_s, BLEND_S as f32);
@@ -326,7 +326,7 @@ fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
     // An empty name, or no word at all, is as good as none and says nothing.
     for asset in [json!({}), json!({"gamecraft": {"autoplay": "  "}})] {
         let data = read(&windmill(&[], asset));
-        assert!(data.warnings.is_empty(), "{data.warnings:?}");
+        assert!(data.warnings.is_empty(), "{:?}", data.warnings);
         assert_eq!(animation(&data).autoplay, None);
     }
 }
@@ -340,7 +340,8 @@ fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
 /// numbers ends with them whatever the file says.
 #[test]
 fn a_looping_clip_is_at_the_same_pose_a_cycle_later_and_a_played_one_holds_its_last_key() {
-    let a = animation(&read(&file()));
+    let data = read(&file());
+    let a = animation(&data);
     // The autoplay alone: nothing else is played.
     assert!(near(sail(a, &[], 0.0), turn(0.0)));
     assert!(near(sail(a, &[], 0.5), turn(90.0)));
@@ -399,7 +400,8 @@ fn a_looping_clip_is_at_the_same_pose_a_cycle_later_and_a_played_one_holds_its_l
 /// (247.5 degrees, by the short arc: -56.25), and from 5.45 s on where the loop has it.
 #[test]
 fn a_clip_over_a_playing_loop_blends_in_and_the_loop_takes_over_blended() {
-    let a = animation(&read(&file()));
+    let data = read(&file());
+    let a = animation(&data);
     let brake = [by_name("brake", 5.0)];
     assert!(
         near(sail(a, &brake, 4.999), turn(179.82)),
@@ -438,13 +440,14 @@ fn a_clip_over_a_playing_loop_blends_in_and_the_loop_takes_over_blended() {
         "as if nothing played"
     );
     // Without a blend (the clip says 0 s) the clip takes over at once, and the loop again.
-    let a = animation(&read(&windmill(
+    let data = read(&windmill(
         &[
             ("spin", "loop", json!(true)),
             ("brake", "blend_s", json!(0.0)),
         ],
         json!({"gamecraft": {"autoplay": "spin"}}),
-    )));
+    ));
+    let a = animation(&data);
     assert!(near(sail(a, &brake, 5.001), turn(0.0)), "no blend");
     assert!(near(sail(a, &brake, 5.3), turn(0.0)));
     // 1 ms into the sail's blend from still to where the loop is (234.18 degrees, by the
@@ -459,7 +462,8 @@ fn a_clip_over_a_playing_loop_blends_in_and_the_loop_takes_over_blended() {
 /// loop's blend from it is over, and only while they key a node in common.
 #[test]
 fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
-    let a = animation(&read(&file()));
+    let data = read(&file());
+    let a = animation(&data);
     let plays = [by_name("brake", 5.0), by_name("spin", 5.0)];
     // `brake` takes the sail from the loop at once (no blend yet at its first instant), and
     // the named `spin` takes it from `brake`.
@@ -476,7 +480,7 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
 
     // An ended play is kept only for a hand-over.
     let (wave, brake) = (by_name("wave", 7.0), by_name("brake", 5.0));
-    let plays = layers(a, &[wave, brake]);
+    let plays = layers(a, &[wave, brake.clone()]);
     assert_eq!(plays.len(), 3, "the autoplay, then the two plays");
     assert!(
         !playback::wanted(&plays, 1, 8.0),
@@ -496,7 +500,8 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
         "no time: nothing is kept"
     );
     // Without the autoplay, `brake` ending has nothing under it.
-    let b = animation(&read(&windmill(&[], json!({}))));
+    let data = read(&windmill(&[], json!({})));
+    let b = animation(&data);
     let plays = layers(b, &[brake]);
     assert_eq!(plays.len(), 1);
     assert!(!playback::wanted(&plays, 0, 5.3));
@@ -512,13 +517,14 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
 /// blend is cut short where it ends, and the hand-over starts from what it showed then.
 #[test]
 fn a_hostile_clip_or_time_gives_a_finite_pose() {
-    let a = animation(&read(&windmill(
+    let data = read(&windmill(
         &[
             ("tick", "loop", json!(true)),
             ("blip", "blend_s", json!(5.0)),
         ],
         json!({"gamecraft": {"autoplay": "spin"}}),
-    )));
+    ));
+    let a = animation(&data);
     // `tick`: one key at 0.5 s, looping: the sail at 90 degrees whatever the time, from the
     // end of its blend in.
     let tick = [by_name("tick", 4.0)];
@@ -578,7 +584,8 @@ fn a_hostile_clip_or_time_gives_a_finite_pose() {
 /// is; a node no channel of the clip moves keeps its rest transform.
 #[test]
 fn a_node_is_sampled_as_the_whole_rig_samples_it() {
-    let a = animation(&read(&file()));
+    let data = read(&file());
+    let a = animation(&data);
     let spin = &a.clips[a.clip("spin").unwrap()];
     let whole = gamecraft_render::keyframes::sample(&a.rig, spin, 0.75, true);
     assert_eq!(
