@@ -62,6 +62,8 @@ fn session() -> Session {
             },
         )]),
     );
+    // The optic the tree of the example holds, measured too, so a test can mount one.
+    sockets.insert("models/optic.glb".to_string(), BTreeMap::new());
     world.set_model_sockets(sockets);
     Session::new(world)
 }
