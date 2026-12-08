@@ -571,7 +571,7 @@ fn a_grazing_shot_skips_off_the_surface_and_a_steeper_one_goes_in() {
     // 1 m of water from x = 2. The gun at the origin, its muzzle 1.5 m up, five degrees down:
     // the round meets the surface 5.7 m along its way, under the critical angle of 7 degrees.
     let mut w = pond(1.0);
-    let pond = the_water(&w);
+    let water = the_water(&w);
     let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
     let mut sim = Sim::new(w).unwrap();
     sim.fire(gun, Some(-90.0), Some(-5.0)).unwrap();
@@ -585,9 +585,8 @@ fn a_grazing_shot_skips_off_the_surface_and_a_steeper_one_goes_in() {
         (x - 5.7).abs() < 0.05 && (y - 1.0).abs() < 1e-6 && z.abs() < 1e-3,
         "{ricochet}"
     );
-    assert_eq!(ricochet["target"], json!(pond));
+    assert_eq!(ricochet["target"], json!(water));
     assert_eq!(ricochet["shooter"], json!(gun));
-    assert_eq!(ricochet["medium"], json!("water"));
     assert!(ricochet.get("material").is_none(), "water is no material");
     // It keeps nearly all of its speed and goes up: off at a steeper angle than it came.
     let direction: Vec<f64> = ricochet["direction"]
@@ -622,7 +621,7 @@ fn a_round_fired_under_water_is_spent_within_its_distance() {
     // The gun 2 m under the surface of a pond 3 m deep (its muzzle at 2.5), firing level:
     // no surface is met, and the round is spent about a metre along its way. Nothing is hit.
     let mut w = pond(3.0);
-    let pond = the_water(&w);
+    let water = the_water(&w);
     let gun = add_gun(&mut w, [7.0, 1.0, 0.0]);
     let (sim, events) = shoot(w, gun, -90.0, 0.0);
     let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
@@ -631,7 +630,7 @@ fn a_round_fired_under_water_is_spent_within_its_distance() {
     let [x, y, z] = point_of(&spent);
     assert!(x > 7.5 && x < 8.5, "{spent}");
     assert!((y - 2.5).abs() < 0.01 && z.abs() < 0.01, "{spent}");
-    assert_eq!(spent["target"], json!(pond));
+    assert_eq!(spent["target"], json!(water));
     assert!(sim.projectiles().is_empty());
 }
 

@@ -1168,8 +1168,13 @@ fn a_shot_into_water_raises_the_water_s_splash_where_it_meets_the_surface() {
         (up - gamecraft_math::DVec3::Y).length() < 1e-9,
         "up: {up:?}"
     );
-    // The bed under the water is still a hit, with its own burst.
-    assert!(runs.iter().any(|r| r["source"] == "impact"), "{runs:?}");
+    // The round went into the water, which spent it within a metre of the surface: nothing
+    // reached the bed under the pond, so no impact burst is raised (design/ballistics.md,
+    // In water); the splash alone is.
+    assert!(
+        !runs.iter().any(|r| r["source"] == "impact"),
+        "the bed is not hit under water: {runs:?}"
+    );
 
     // A material's `effect` on the water says what it raises instead.
     let with = |effect: Option<Effect>, pack: Option<Vec<gamecraft_world::EffectPreset>>| {
