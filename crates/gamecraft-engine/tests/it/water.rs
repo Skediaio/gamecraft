@@ -551,7 +551,7 @@ fn a_splash_fires_a_trigger_by_who_target_and_speed() {
     let splash = events
         .iter()
         .filter(|e| e["event"] == "splash")
-        .last()
+        .next_back()
         .unwrap_or_else(|| panic!("no splash of the landing: {events:?}"));
     assert_eq!(splash["who"], diver, "{splash}");
     assert!(splash["projectile"].is_null(), "{splash}");
@@ -728,7 +728,8 @@ fn a_splash_is_heard_with_the_level_of_what_went_in_and_the_water_s_material() {
     assert_eq!(listed.len(), 1, "{r}");
     assert_eq!(listed[0]["source"], gun);
     assert_eq!(listed[0]["surface"], json!("lake"));
-    assert!((listed[0]["level_db"].as_f64().unwrap() - round_level).abs() < 1e-9);
+    // Listed to a hundredth of a decibel.
+    assert!((listed[0]["level_db"].as_f64().unwrap() - round_level).abs() < 0.01);
 
     // A landing from 3 m is a splash of the one who landed: 95 dB at 1 m for one of 5 m/s,
     // so louder than the round's at the same ear. The diver hears its own, the gun 7 m off
@@ -737,7 +738,7 @@ fn a_splash_is_heard_with_the_level_of_what_went_in_and_the_water_s_material() {
     let splash = events
         .iter()
         .filter(|e| e["event"] == "splash")
-        .last()
+        .next_back()
         .unwrap_or_else(|| panic!("no splash of the landing: {events:?}"));
     assert_eq!(splash["target"], pond, "{splash}");
     assert_eq!(splash["who"], diver, "{splash}");

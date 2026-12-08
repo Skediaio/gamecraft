@@ -168,6 +168,9 @@ pub const MAX_CONDITION_ITEMS: usize = 64;
 pub const MAX_EXPR_CHARS: usize = 2000;
 /// Latest `at_s` of a `time` event, seconds of simulated time.
 pub const TRIGGER_TIME_MAX_S: f64 = 1e9;
+/// Highest speed a `splash` event waits for (`min_speed_mps`, `max_speed_mps`), metres a
+/// second: no round of a game goes faster.
+pub const TRIGGER_SPEED_MAX_MPS: f64 = 100_000.0;
 /// Most timers in one world.
 pub const MAX_TIMERS: usize = 256;
 /// Longest duration of a timer, seconds.
