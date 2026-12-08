@@ -7642,19 +7642,19 @@ The command spec, the JSON-lines protocol and the MCP server exist three times n
 VisionCraft, GameCraft), ported each time. One shared crate would end that, at the price of a
 dependency between the projects.
 
-### A carried weapon's frame follows the stance (open since 2026-12-03)
+### A carried weapon's frame follows the stance (open since 2026-12-03; decided 2026-12-08)
 
-The simulation stands a character's carried weapon on the entity's frame whatever the stance
+~~The simulation stands a character's carried weapon on the entity's frame whatever the stance
 (`gamecraft_sim::parts::weapon_of`: the entity's own frame, or the attachment's place on it),
 and so throws its cases and drops its magazines from where a body that stands tall carries
 it. A picture of a crouched or lying body draws the weapon lower, on its rig and (in the first
 person) on the eye: for a character with its eyes at 1.65 m and the weapon on a chest socket
 1.5 m up, 0.6 to 1.0 m lower crouched and 1.25 m lying. So those parts leave from the air above
 the drawn weapon, in the third person too, and the first person hands nothing over there
-(2026-12-03, `HANDOVER_MAX_M`). To solve it the simulation's weapon frame would take the
-posture: a hash change for every run with loose parts fired from a crouched or lying body
-(their poses are hashed), so the scenario hashes are re-pinned on purpose. The developer's
-call. `design/clips.md`, *Open*.
+(2026-12-03, `HANDOVER_MAX_M`).~~ Decided 2026-12-08 by the orchestrator, the last entry under
+*Taken*: the simulation's weapon frame takes the posture, the first person hands a crouched or
+lying body's parts over as a standing body's, and a run with loose parts fired from such a body
+ends on another hash than before, on purpose.
 
 ### 2026-12-05: Fonts committed here stay CC0 or CC-BY
 
@@ -8761,3 +8761,71 @@ recordings are a pack's.
 Out, and left to a game that asks for it: a blend of more than one recording per speed by
 the load, a transmission whine, a turbo, brakes and damage heard, the Doppler of a passing
 vehicle, reverb.
+
+### 2026-12-08: A carried weapon's frame follows the stance: where the body carries the weapon, and level with the bore when it lies
+
+Decided by the orchestrator, closing the item open since 2026-12-03; built in `feat/weapon-stance`.
+`design/stance.md`, *What the posture changes*; `design/held-weapon.md`, *Lying*;
+`design/clips.md`, *The first person*. Realism first: the parts leave where the weapon is drawn.
+
+- **The weapon keeps its place relative to a standing body's eyes.** `parts::carried` starts
+  from the frame the entity gives the weapon (`parts::weapon_of`: its own, or the attachment's
+  place on it), where a picture draws a body standing tall, and moves it by how far the
+  posture's eye is from that body's (`Posture::eye`). A body crouched, on a lower notch or
+  leaning carries its sockets as low, or as far sideways, as its eyes; its turn is not changed.
+  The shot's origin already did so (`combat::muzzle`); the ports now agree with it.
+- **A body that lies brings the port level with its bore.** By the share it lies
+  (`Posture::lying`: 1 from prone's highest notch down, 0 from crouch's lowest notch up, by
+  `upright` between), the frame is lifted from the socket's height to the bore's the shot
+  leaves from (`combat::lower_to_bore`: the eye, `sight_height_m` lower with a sight). Chosen
+  over keeping the height under the eye: a lying body rests its weapon with the sight at the
+  eye, as the first person's picture does (`held-weapon.md`, *Lying*), and a port kept at a
+  standing body's height under a lying body's eyes would be under the ground.
+- **The socket the part leaves from, not the model's origin.** A model's origin is where its
+  maker put it (on the grip, on the ground under a stand); the port is a hand's width from the
+  bore of any weapon, so the port is brought to the bore's height.
+- **A body standing tall is bit for bit as it was.** The default posture (standing tall, not
+  leaning, the head straight) gets its frame back untouched, and what is not a character (a
+  launcher on a mount) never moves. The four hashes of a run with loose parts pinned in
+  `crates/gamecraft-sim/tests/it/parts.rs` are of standing bodies and do not move.
+- **One place for the numbers.** No height of the crouch or of lying is written twice: the
+  frame is worked out from `Posture::eye`, `Posture::lying` and the launcher's
+  `sight_height_m`. The window's `rig::lying` (the share its first person lifts a lying body's
+  weapon by) is `Posture::lying` since this day, where it was the same sum written again.
+- **The frame moves continuously.** It is a function of the posture, which moves at its
+  bounded rates, so it never jumps. For the engine's character going from standing tall to
+  prone the port moves at most 5.5 cm a tick while the body is more upright than the highest
+  crouch (its eye at `RISE_FAST_PER_S`), and below that its eye 1.2 cm, its reach 3.6 cm and
+  the lift 1.5 cm a tick.
+  `the_carried_frame_follows_the_body_down_without_a_jump` shoots every few ticks on the way
+  down: the first case leaves from the standing port, the last from a lying body's, and no two
+  cases in a row leave more than half a metre apart.
+- **The handover reaches a body that crouches or lies.** `HANDOVER_MAX_M` stays half a metre
+  and keeps its meaning: one weapon at two places a hand's width apart. With the two frames
+  agreeing, the port of the weapon as the first person draws it and the port where the
+  simulation has it are 14 cm apart for the engine's crouched character and 16 cm for a lying
+  one, against 14 cm at the hip standing (measured on the GPU the tick after the shot); before,
+  0.6 m to 1.25 m. The lying 16: the example weapon declares no sight, so the view rests its
+  default sight line, 7 cm over its origin, level with the eye, and draws its port 9 cm over
+  the simulation's, which is level with the bore; a weapon that declares its sight 18 cm over
+  its origin has its port 2.5 cm under the eye, 14 cm (`held-weapon.md`, *Open*: the held
+  view's sight line). So the case is drawn out of the drawn weapon's port for a crouched or
+  lying body too (`render-fp-loose-crouched.png`, `render-fp-loose-lying.png`, 2.4 as wide as
+  high: beside the eye the weapon hides the case until it is at the edge of a picture 16 by
+  9). Further apart than half a metre is what it always meant: not the weapon as drawn. A
+  pack whose socket sits as low as a real sling carry (half a metre under the eye) puts a
+  crouched body's two ports at that limit; the engine's example puts its chest socket at the
+  eye.
+- **Hashes.** A loose part's pose is in the state hash, so a run that fires from a body that
+  is not standing tall, or drops its magazine there, ends on another hash than before this
+  day: on purpose, and the reason the item was the developer's to settle. No scenario the
+  repository pins fires from such a body, so no pinned hash moves.
+
+Why: the world document is the source of truth and the stance is in it (rule 2); the same
+world and the same inputs give the same parts (rule 3: the frame is a pure function of the
+posture, `f64`, no new map); whatever the engine knows a picture and an agent see the same
+way (rule 4): before this day a third-person picture showed a crouched body's cases leaving
+the air above its weapon; units are not assumed (rule 8): metres, from the document's own
+heights. Out, and left to a game that asks for it: a turn of the weapon with the stance (the
+simulation keeps nothing that says how the hands hold it), and a pose per stance of the third
+person's rig read back into the simulation.
