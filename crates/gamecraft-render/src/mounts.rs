@@ -162,6 +162,10 @@ mod tests {
                 components: vec![
                     serde_json::from_value(serde_json::json!({"type": "body"})).unwrap(),
                     serde_json::from_value(serde_json::json!({
+                        "type": "shape", "kind": "box", "size": [2.0, 1.0, 4.0]
+                    }))
+                    .unwrap(),
+                    serde_json::from_value(serde_json::json!({
                         "type": "vehicle",
                         "wheels": [{"position": [0.8, 0.0, -1.3]}],
                         "seats": [
