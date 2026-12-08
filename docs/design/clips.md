@@ -352,9 +352,9 @@ What a clip is, the file says, beside the `speed_mps` a moving clip has there
   of another kind or negative: the engine's own 0.15 s
   (`gamecraft_render::playback::BLEND_S`).
 - `asset.extras.gamecraft.autoplay`: the name of the clip every entity that shows the model
-  plays from the start of the world (`"autoplay": "idle"`). A name the file has no clip of is
-  said in the model's `warnings` (`asset.list`): nothing plays. The name is as `asset.list`
-  gives it.
+  plays from the start of the world (`"autoplay": "idle"`). A name the file has no clip of
+  plays nothing, and is said where the model is read for a picture
+  (`gamecraft_render::ModelData::warnings`). The name is as the file gives it, trimmed.
 
 `asset.list` says of each animation whether it loops (`loop`), how long it blends (`blend_s`,
 `null` for the engine's own) and which clip the asset autoplays (`autoplay`, `null` for none).

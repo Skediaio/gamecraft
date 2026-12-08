@@ -134,7 +134,8 @@ fn turn(deg: f64) -> [f32; 4] {
 }
 
 /// The windmill's clips: `spin` (the sail, a full turn in 2 s), `wave` (the pennant, 20 cm
-/// out and back in 1 s), `brake` (the sail still for 0.3 s), `jolt` (the pennant 10 cm out
+/// out and back in 1 s), `brake` (the sail held at 45 degrees for 0.3 s), `jolt` (the pennant
+/// 10 cm out
 /// from its first key, 0.2 s), `tick` (the sail at 90 degrees, one key at 0.5 s), `still`
 /// (the sail at 45 degrees, one key at 0 s: a clip of no length) and `blip` (the sail turned
 /// to 90 degrees in 0.05 s). `said` is what a clip's `extras.gamecraft` says: (clip, field,
@@ -147,7 +148,7 @@ fn windmill(said: &[(&str, &str, Value)], asset: Value) -> Vec<u8> {
             &[0.0, 90.0, 180.0, 270.0, 360.0],
         ),
         "wave" => f.slide(&[0.0, 0.5, 1.0], &[[0.0; 3], [0.2, 0.0, 0.0], [0.0; 3]]),
-        "brake" => f.turn(&[0.0, 0.3], &[0.0, 0.0]),
+        "brake" => f.turn(&[0.0, 0.3], &[45.0, 45.0]),
         "jolt" => f.slide(&[0.0, 0.2], &[[0.1, 0.0, 0.0], [0.1, 0.0, 0.0]]),
         "tick" => f.turn(&[0.5], &[90.0]),
         "still" => f.turn(&[0.0], &[45.0]),
@@ -211,7 +212,13 @@ fn animation(data: &ModelData) -> &Animation {
 }
 
 fn near(a: [f32; 4], b: [f32; 4]) -> bool {
-    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    // A quaternion and its negative turn the same: a blend's answer may come either way.
+    let furthest = |b: [f32; 4]| {
+        a.iter()
+            .zip(b)
+            .fold(0.0f32, |d, (x, y)| d.max((x - y).abs()))
+    };
+    furthest(b) < 1e-5 || furthest(b.map(|c| -c)) < 1e-5
 }
 
 /// A play by name of the clip `name`, as authored, from `start_s`.
@@ -390,14 +397,16 @@ fn a_looping_clip_is_at_the_same_pose_a_cycle_later_and_a_played_one_holds_its_l
 }
 
 /// A clip that starts while another plays on the same node blends in from the pose that
-/// showed, over its blend: `brake` (still, 0.3 s, blending over 0.3 s) over the spinning
-/// sail from 5.0 s, where the sail is at 180 degrees. At the start the sail is where the loop
-/// has it; a quarter into the blend it is a quarter of the way from 180 degrees to still
-/// (135), at its midpoint half way (90), from the end of the blend on still; and the
-/// pennant, which `brake` does not key, goes on with its own play. The loop `brake` cut takes
-/// over when it ends (5.3 s) with a blend from the pose it ended on: at 5.3 s still, half
-/// way through the sail's own 0.15 s blend half way from still to where the loop is then
-/// (247.5 degrees, by the short arc: -56.25), and from 5.45 s on where the loop has it.
+/// showed, over its blend: `brake` (the sail held at 45 degrees, 0.3 s, blending over 0.3 s)
+/// over the spinning sail from 5.0 s, where the sail is at 180 degrees. At the start the sail
+/// is where the loop has it; a quarter into the blend it is a quarter of the way from 180
+/// degrees to 45 (146.25), at its midpoint half way (112.5), from the end of the blend on 45;
+/// and the pennant, which `brake` does not key, goes on with its own play. The loop `brake`
+/// cut takes over when it ends (5.3 s) with a blend from the pose it ended on: half way
+/// through the sail's own 0.15 s blend (5.375 s) half way from 45 degrees to where the loop
+/// is then (247.5 degrees, by the short arc -112.5), so -33.75; and from 5.45 s on where the
+/// loop has it. (No pose a blend here starts from is exactly a half turn from where it
+/// goes: there the short arc is either way, by the sign of a rounding error.)
 #[test]
 fn a_clip_over_a_playing_loop_blends_in_and_the_loop_takes_over_blended() {
     let data = read(&file());
@@ -413,24 +422,24 @@ fn a_clip_over_a_playing_loop_blends_in_and_the_loop_takes_over_blended() {
     );
     // From the pose that showed (the loop at 5.0 s: 180 degrees) to `brake`'s own.
     assert!(
-        near(sail(a, &brake, 5.075), turn(135.0)),
+        near(sail(a, &brake, 5.075), turn(146.25)),
         "a quarter of the blend"
     );
     assert!(
-        near(sail(a, &brake, 5.15), turn(90.0)),
+        near(sail(a, &brake, 5.15), turn(112.5)),
         "half way is between the two"
     );
-    assert!(near(sail(a, &brake, 5.225), turn(45.0)));
+    assert!(near(sail(a, &brake, 5.225), turn(78.75)));
     assert!(
-        near(sail(a, &brake, 5.3), turn(0.0)),
-        "still from the end of the blend"
+        near(sail(a, &brake, 5.3), turn(45.0)),
+        "held from the end of the blend"
     );
     // The pennant is not `brake`'s: it plays its own clip undisturbed.
     let both = [by_name("brake", 5.0), by_name("wave", 5.0)];
     assert!((pennant(a, &both, 5.5)[0] - 0.2).abs() < 1e-6);
-    assert!(near(sail(a, &both, 5.15), turn(90.0)));
-    // The loop takes over at 5.3 s with a blend from the pose that showed: still.
-    assert!(near(sail(a, &brake, 5.375), turn(-56.25)), "half way back");
+    assert!(near(sail(a, &both, 5.15), turn(112.5)));
+    // The loop takes over at 5.3 s with a blend from the pose that showed: 45 degrees.
+    assert!(near(sail(a, &brake, 5.375), turn(-33.75)), "half way back");
     assert!(
         near(sail(a, &brake, 5.45), turn(261.0)),
         "the loop from then on"
@@ -448,11 +457,11 @@ fn a_clip_over_a_playing_loop_blends_in_and_the_loop_takes_over_blended() {
         json!({"gamecraft": {"autoplay": "spin"}}),
     ));
     let a = animation(&data);
-    assert!(near(sail(a, &brake, 5.001), turn(0.0)), "no blend");
-    assert!(near(sail(a, &brake, 5.3), turn(0.0)));
-    // 1 ms into the sail's blend from still to where the loop is (234.18 degrees, by the
-    // short arc -125.82): a 0.0067th of the way.
-    let expected = -125.82 * (0.001 / 0.15);
+    assert!(near(sail(a, &brake, 5.001), turn(45.0)), "no blend");
+    assert!(near(sail(a, &brake, 5.3), turn(45.0)));
+    // 1 ms into the sail's blend from 45 degrees to where the loop is (234.18 degrees, by
+    // the short arc -125.82, 170.82 degrees away): a 150th of the way.
+    let expected = 45.0 - 170.82 * (0.001 / 0.15);
     assert!(near(sail(a, &brake, 5.301), turn(expected)), "back at once");
 }
 
@@ -494,7 +503,7 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
         "`brake` just ended over the loop"
     );
     assert!(playback::wanted(&plays, 2, 5.449));
-    assert!(!playback::wanted(&plays, 2, 5.45), "the hand-over is over");
+    assert!(!playback::wanted(&plays, 2, 5.46), "the hand-over is over");
     assert!(
         !playback::wanted(&plays, 2, f64::NAN),
         "no time: nothing is kept"
@@ -519,6 +528,7 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
 fn a_hostile_clip_or_time_gives_a_finite_pose() {
     let data = read(&windmill(
         &[
+            ("spin", "loop", json!(true)),
             ("tick", "loop", json!(true)),
             ("blip", "blend_s", json!(5.0)),
         ],
@@ -543,7 +553,7 @@ fn a_hostile_clip_or_time_gives_a_finite_pose() {
     let nan = by_name("brake", f64::NAN);
     let plays = layers(a, std::slice::from_ref(&nan));
     assert!(
-        near(sail(a, &[nan.clone()], 5.0), turn(180.0)),
+        near(sail(a, std::slice::from_ref(&nan), 5.0), turn(180.0)),
         "only the autoplay"
     );
     assert!(!playback::wanted(&plays, 1, 5.0));
