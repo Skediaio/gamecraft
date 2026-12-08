@@ -94,54 +94,6 @@ jobs:
       - name: Their tests
         if: steps.crates.outputs.pkgs != ''
         run: cargo test --no-fail-fast ${{ steps.crates.outputs.pkgs }}
-      # Temporary, for the pull request of feat/rally-game only: the vehicle epic moved the
-      # simulation, so Ridgeback Run's laps are recorded again with the CLI the tests built
-      # (tools/drive.py, tools/pin.py) and put in an artifact. Gone again with the laps.
-      - name: Ridgeback Run's laps, recorded again (temporary)
-        if: always()
-        run: |
-          mkdir -p /tmp/laps
-          python3 examples/ridgeback-run/tools/drive.py --out examples/ridgeback-run/playthrough.json > /tmp/laps/dry.log 2>&1 || true
-          echo "dry: $?" | tee -a /tmp/laps/status
-          python3 examples/ridgeback-run/tools/drive.py --wet --out examples/ridgeback-run/playthrough-wet.json > /tmp/laps/wet.log 2>&1 || true
-          echo "wet: $?" | tee -a /tmp/laps/status
-          python3 examples/ridgeback-run/tools/pin.py --no-build > /tmp/laps/pin.log 2>&1 || true
-          echo "pin: $?" | tee -a /tmp/laps/status
-          # The reset script, tick by tick, with what the car and its drivetrain say: why a
-          # car put back on a sloped road rolls after the reset (reset.log). Then the same with
-          # the clutch's engagement scaled by the speed's size, as it was before the epic
-          # (reset-abs.log): a try, put back after.
-          python3 examples/ridgeback-run/tools/trace.py reset.json > /tmp/laps/reset.log 2>&1 || true
-          echo "trace: $?" | tee -a /tmp/laps/status
-          cp crates/gamecraft-sim/src/drivetrain.rs /tmp/laps/drivetrain.rs.orig
-          python3 - <<'PY' || true
-          p = "crates/gamecraft-sim/src/drivetrain.rs"
-          s = open(p).read()
-          old = "((rho * case_rad_s).max(0.0) / self.engine.idle_rad_s).clamp(0.0, 1.0))"
-          new = "((rho * case_rad_s).abs() / self.engine.idle_rad_s).clamp(0.0, 1.0))"
-          assert s.count(old) == 1
-          open(p, "w").write(s.replace(old, new))
-          PY
-          cargo build -q -p gamecraft-cli 2>&1 | tail -5
-          python3 examples/ridgeback-run/tools/trace.py reset.json --cli target/debug/gamecraft-cli > /tmp/laps/reset-abs.log 2>&1 || true
-          echo "trace abs: $?" | tee -a /tmp/laps/status
-          cp /tmp/laps/drivetrain.rs.orig crates/gamecraft-sim/src/drivetrain.rs
-          git status --short | tee /tmp/laps/files
-          git diff --stat | tee -a /tmp/laps/files
-      - name: The laps and the pins as an artifact
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ridgeback-laps
-          retention-days: 3
-          if-no-files-found: warn
-          path: |
-            /tmp/laps/
-            examples/ridgeback-run/playthrough.json
-            examples/ridgeback-run/playthrough-wet.json
-            apps/gamecraft-cli/tests/prototypes.rs
-            apps/gamecraft-cli/tests/projects.rs
-            crates/gamecraft-wasmcheck/tests/scenarios.rs
 
   check:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
