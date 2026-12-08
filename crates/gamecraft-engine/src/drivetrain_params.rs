@@ -121,6 +121,10 @@ fn sentence<T: DeserializeOwned>(block: &Value, name: &str, error: &str) -> Stri
                 "the places of its one or two driven wheels in the vehicle's `wheels`, such \
                  as [2, 3]"
             }
+            (Some("engine"), "loops") => {
+                "1 to 16 loops, each recorded at one engine speed, such as [{\"rpm\": 800, \
+                 \"off_load\": \"assets/sounds/veh/800_off.wav\"}]"
+            }
             _ => "a value",
         };
         return format!("`{at}` is missing `{field}`: {what}");

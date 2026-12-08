@@ -171,6 +171,8 @@ pub mod treatment;
 pub mod vault;
 pub mod vehicle;
 pub mod vehicle_nodes;
+/// The `sound` block of the `vehicle` component (`docs/design/sound.md`, *Engines*).
+pub mod vehicle_sound;
 mod view;
 pub mod water;
 mod world;
@@ -270,7 +272,7 @@ pub use marking::{
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
     validate_marking_kinds,
 };
-pub use material::{MadeOf, Material, Wear, is_material_name};
+pub use material::{MadeOf, Material, MaterialUsers, Wear, is_material_name};
 pub use mixer::{
     Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
     DUCK_TIME_MAX_S, Duck, EMPTY_AUDIO, MAX_BUS_DEPTH, MAX_BUSES, MAX_DUCKS, MAX_NAME_CHARS,
@@ -330,6 +332,7 @@ pub use vault::Vault;
 pub use vehicle::{
     AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Vehicle, VehicleZone, Wheel, ZoneBox,
 };
+pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};

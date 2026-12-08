@@ -1612,10 +1612,29 @@ impl Game {
             (session.buses(), session.music(), player)
         };
         let ambience = self.host.session_mut().ambience(at, environment.as_deref());
+        // The vehicles' engines and tyres for the listener: where it is, where it looks,
+        // and the vehicle it sits in (`audio.vehicle.state`).
+        let vehicles = {
+            let session = self.host.session();
+            let seated_in = self
+                .player()
+                .and_then(|id| session.live().and_then(|sim| sim.seated(id)))
+                .map(|seated| seated.vehicle);
+            let listener = self.listener();
+            session.vehicle_sound(
+                gamecraft_engine::VehicleListener {
+                    at: listener.map(|l| l.position),
+                    facing_deg: listener.map_or(0.0, |l| l.yaw_deg),
+                    seated_in,
+                },
+                None,
+            )
+        };
         self.audio.set_buses(&buses);
         self.audio
             .music_follow(&music, self.host.session().current_world());
         self.audio.ambience_follow(&ambience);
+        self.audio.engines_follow(&vehicles);
         for (bus, volume) in player {
             self.audio.set_player_volume(&bus, volume);
         }

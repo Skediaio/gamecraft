@@ -667,6 +667,126 @@ window plays them; the session says which sound at what share. Built 2026-12-05 
   started with: the session then reports the new project's layers and the window tells once
   that it cannot play them.
 
+## Engines
+
+A vehicle is not one sample. Its engine is loops recorded at engine speeds: the two nearest the
+engine's speed sound together, crossfaded with equal power and each pitched by the speed over
+the one it was recorded at; its tyres are loops by the ground under the wheels and the speed;
+around them one-shots: a starter, a shutdown, the clunk of a gear change. The vehicle's
+`sound` block names them (`vehicle.add` and `vehicle.set` take it, as a document writes it);
+the simulation says how fast the engine turns and what it gives (`vehicle.inspect`'s
+`drivetrain`); the session says which loop sounds for the listener, at what share and pitch
+(`audio.vehicle.state`); the window follows it. Built 2026-12-08 (vehicle sprint D), on the
+mixer's decision of 2026-12-04: nothing of it is in any state hash.
+
+```json
+{"type": "vehicle", "wheels": [...], "sound": {
+  "engine": {
+    "loops": [
+      {"rpm": 700, "off_load": "assets/sounds/veh/700_off.wav", "on_load": "assets/sounds/veh/700_on.wav"},
+      {"rpm": 1500, "off_load": "assets/sounds/veh/1500_off.wav", "on_load": "assets/sounds/veh/1500_on.wav"},
+      {"rpm": 2500, "off_load": "assets/sounds/veh/2500_off.wav"},
+      {"rpm": 3500, "on_load": "assets/sounds/veh/3500_on.wav"}
+    ],
+    "starter": "assets/sounds/veh/starter.wav", "shutdown": "assets/sounds/veh/shutdown.wav",
+    "shift": "assets/sounds/veh/shift.wav", "position": [0, 1.1, 0]
+  },
+  "cabin": {"lowpass_hz": 1500, "volume_db": -3},
+  "tyres": [
+    {"file": "assets/sounds/veh/tyres_gravel.wav", "surface": "gravel", "full_mps": 12},
+    {"file": "assets/sounds/veh/tyres.wav"}
+  ]
+}}
+```
+
+- **The block** (`vehicle.sound`): `engine`, `cabin` and `tyres`, each left out as it is not
+  used; `{}` is a vehicle that does not sound. A field that is not the block's is refused
+  with the nearest, a number out of its range by the document's check, naming the field all
+  the way down (`vehicle.sound.engine.loops[1].rpm`). Every file is a path under `assets/` to
+  a `.wav` or an `.ogg`.
+- **The engine** (`engine`): `loops`, 1 to 16, each `{"rpm": 100 to 20000}` rising, with its
+  file on load (`on_load`: the throttle open, the engine working) and off load (`off_load`:
+  idling, overrun), at least one of the two. `level_db` (0 to 12, 100) is the level at 1 m on
+  load and `off_load_level_db` (85) off load; a loop's own stand in for them. `fade_s` (0 to
+  60, 0.2) is how long the crossfades of the speed and of the load take. `starter`,
+  `shutdown` and `shift` are one-shots (`starter_level_db` 95 and `shift_level_db` 88 at 1
+  m; the shutdown's the starter's). `start_s` (0 to 10, 1) is how long the loops rise under
+  the starter. `position` is where the engine sounds from in the entity's own frame, metres
+  from its base (`[0, 1, 0]`): a pack gives it where its model keeps the engine, and the
+  emitter follows the vehicle's pose. `start` says who starts it: `driver` (the default: the engine runs from the moment a
+  driver sits in the driver's seat until the seat is left; without a driver's seat it never
+  starts, and `why` says so) or `run` (from the first tick of a run to its last, whoever
+  sits in it). `bus` is `effects` or a world's own.
+- **By the speed**: of the loops, the two whose recorded speeds are nearest below and above
+  the engine's sound together; the share of each is the cosine and the sine of the quarter
+  circle the speed is along between them, so their squares sum to 1 (equal power: at 2000 rpm
+  between loops of 1500 and 2500 both are at 0.7071). Each is pitched by the engine's speed
+  over its own (1.33 and 0.8 for those two), held within 0.5 and 2. Under the first loop or
+  over the last that loop carries the whole share, at its pitch. A vehicle needs a
+  `drivetrain` block for its engine to have a speed (`design/vehicle-dynamics.md`, *Step 3*).
+- **By the load**: the load is the throttle (0 to 1) while the engine gives a torque or
+  nothing, and nothing while it brakes (a closed throttle, the limiter's cut, the cut of a
+  shift). It crossfades the on-load and the off-load files of each sounding loop the same
+  way, over `fade_s`: off the throttle the off-load loops have taken over within the fade
+  time. A loop recorded for one only carries the whole share there.
+- **The starter and the stop**: as the engine starts, the loops rise from nothing to whole
+  over `start_s` under the starter, which sounds once; as it stops they fall over `fade_s`
+  under the shutdown. The gear change sounds once as a shift begins (`shifting` in
+  `vehicle.inspect`).
+- **The tyres** (`tyres`, up to 16): a loop `file` with the `surface` of the ground under the
+  wheels it is heard on (`WheelState::surface`: `gravel`, `asphalt`, `grass`...), or without
+  one: heard on every surface no other loop names (at most one such). Its share is the wheels
+  on the ground on its surface over all the wheels on the ground, times the speed's share of
+  `full_mps` (above 0, at most 100; 15): silent at a standstill, whole from that speed, on
+  reverse too. `level_db` (85) at 1 m and `bus` as the engine's.
+- **Where it sounds from, and how it reaches the ear**: from `position` at the entity's pose
+  (the tyres from the vehicle's base), as every sound does (*When it reaches the ear*): the
+  level at the ear by the distance, the air and the solids in the way (the vehicle's own and
+  the listener's own are not in the way), from its side by where the listener looks, above
+  the world's `threshold_db` or not at all. What is heard left the engine `distance / 343`
+  seconds ago: the session keeps four seconds of each engine's speed and load, so a listener
+  far away hears the speed and the load of then (the gear and the shift of now).
+- **The cabin** (`cabin`): what a listener in a seat of the vehicle hears its engine and its
+  tyres through: a low-pass at `lowpass_hz` (20 to 20000, 1500) and a volume in decibels
+  (-80 to +12, 0), with no distance and no side between.
+- **The session reports**: `audio.vehicle.state {entity?, at?, facing_deg?, seated_in?}` is
+  `{time_s, listener, vehicles: [{entity, name, point, distance_m, delay_s, solids, inside,
+  cabin, running, rpm, load, gear, shifting, speed_mps, loops: [{kind, file, gain, pitch,
+  level_db, lowpass_hz, pan, bus}], cues: [{id, kind, file, at_s, level_db, lowpass_hz, pan,
+  bus}], why}], why?}` for one listener: every vehicle of the running world whose component
+  has a `sound` block, or `entity` alone. `gain` is a loop's share, 0 to 1 (the crossfades'
+  shares multiplied, and nothing while it is not heard), `pitch` its rate, `level_db` its
+  level at the ear, `lowpass_hz` the cabin's while `inside`, `pan` -1 left to 1 right. `rpm`
+  and `load` are as they reach the ear; `cues` are the one-shots on their way, `at_s` the
+  moment each reaches the ear on the simulation's clock. `at` is where the listener is (the
+  host's ear while that is set), `facing_deg` where it looks, `seated_in` the vehicle it
+  sits in; without a point the shares and the pitches are given and no level, side or filter.
+  `why` says why an engine does not sound (no `drivetrain` block; no driver's seat), and at
+  the top why nothing does (no simulation is running). The clock is the mixer's; the load's
+  fade is counted from the tick the engine's load changed, so an ask that comes late finds it
+  under way or over.
+- **The window plays** every loop the state lists as a loop voice: the file decoded once and
+  looping in memory, its gain the share times the gain of its level at the ear, through the
+  cabin's low-pass, from its side, at its pitch, all moved every frame (a voice that is
+  silent stays, so it does not start over when the engine is heard again); the one-shots are
+  cues when the picture shows them reaching the ear. A file that cannot be read is told once.
+- **The files** are the world's, as a music track's: read from the pack that has them among
+  the project's assets (`Host::sound_files`), and an export with its assets carries them with
+  their licence records; one no pack has is in the export's `missing`, with the vehicle that
+  names it.
+- **Not simulation state.** The crossfades and the one-shots fired are the session's
+  mixer's: no state hash moves (a world with `sound` blocks plays to the hash of one without),
+  no journal holds them, and a query changes nothing.
+- **Proven without a device**: the oracles are the state's (the two loops at 0.7071, pitched
+  1.33 and 0.8, at 2000 rpm between recordings of 1500 and 2500; the off-load takeover within
+  the fade time; the cabin's filter from a seat; the hash), and the window's mixer renders
+  one engine loop for real through the speaker's own path (`backend.rs`). The tests
+  synthesize their loops: no CC0 engine loops are in the repository yet, and a pack's are its
+  own to record, with each file's licence, author and source recorded.
+- Out: a blend of more than one recording per speed by the load (a loop set per gear), a
+  transmission whine, a turbo, brakes, damage to the engine heard, the Doppler of a passing
+  vehicle, and reverb.
+
 ## How it travels
 
 ```text
@@ -749,7 +869,10 @@ raised are too, under their own mark: which round, which listeners, and only whi
 flies on after it passed them, so a world where no round passes near a listener hashes as it
 did (the host's ear's flyby is nobody's). What is audible (what `sound.audible` keeps) is not
 hashed: it follows from what was started, which a journal replays. `sound.set` on a running
-world is a recorded world command, like any other.
+world is a recorded world command, like any other. A vehicle's `sound` block is the document's
+and hashed with it; which of its loops sound, at what share and pitch, is the listener's
+ears' and the session's mixer's, like the ambience: no hash moves and no journal holds it
+(*Engines*).
 
 ## What is left out
 

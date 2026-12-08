@@ -15,6 +15,7 @@
 use crate::drivetrain_params::{
     BRAKES_PARAM_DOC, DRIVETRAIN_PARAM_DOC, block, brakes_of, drivetrain_of,
 };
+use crate::engine_sound::{SOUND_PARAM_DOC, sound_of};
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::seat_cmds::{seats_json, seats_of, seats_param_doc};
@@ -227,9 +228,10 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
             .iter()
             .map(|bar| json!({"wheels": bar.wheels, "n_per_m": bar.n_per_m}))
             .collect::<Vec<_>>(),
-        // The blocks of step 3, as the document writes them: null without one.
+        // The blocks of step 3 and of sound.md, as the document writes them: null without one.
         "drivetrain": block_json(vehicle.drivetrain.as_ref()),
         "brakes": block_json(vehicle.brakes.as_ref()),
+        "sound": block_json(vehicle.sound.as_ref()),
     })
 }
 
@@ -274,7 +276,7 @@ const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffn
      zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
      health?, capacity_l?, leak_l_per_s?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
-     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes}";
+     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, sound}";
 
 /// The parameters every vehicle command takes besides the wheels, with their docs.
 fn seat_params() -> Vec<crate::spec::ParamSpec> {
@@ -507,6 +509,11 @@ fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandE
     if let Some(zones) = zones_of(p)? {
         vehicle.zones = zones;
     }
+    if p.is_null("sound") {
+        vehicle.sound = None;
+    } else if let Some(given) = p.value("sound") {
+        vehicle.sound = Some(sound_of(given)?);
+    }
     Ok(vehicle)
 }
 
@@ -718,6 +725,7 @@ fn add_spec() -> CommandSpec {
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
             param("zones", T::Array, ZONES_PARAM_DOC),
+            param("sound", T::Object, SOUND_PARAM_DOC),
         ]
         .into_iter()
         .chain(seat_params())
@@ -810,6 +818,7 @@ fn set_spec() -> CommandSpec {
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
             param("zones", T::Array, ZONES_PARAM_DOC),
+            param("sound", T::Object, SOUND_PARAM_DOC),
         ]
         .into_iter()
         .chain(seat_params())

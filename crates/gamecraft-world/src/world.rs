@@ -12,7 +12,7 @@ use crate::limits::{
     MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS, MAX_PREFABS,
     MAX_RIGID_BODIES, MAX_SHEETS, MAX_VEHICLES, TILEMAPS_MAX,
 };
-use crate::material::{Material, unknown_material};
+use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, Model, ModelClip,
@@ -921,6 +921,58 @@ impl World {
         self.materials.get(name)
     }
 
+    /// What still names the material `name` ([`MaterialUsers`]): the ground, every entity with
+    /// a `material` component of it, every character that wears a plate of it, and every entity
+    /// whose model collides as its own geometry with a part the asset says is made of it. One
+    /// walk over the entities, in id order. A name the world's `materials` does not have is
+    /// looked for as it is: this says who would be left naming it.
+    pub fn material_users(&self, name: &str) -> MaterialUsers {
+        let mut users = MaterialUsers {
+            ground: self.ground_material_name() == Some(name),
+            ..MaterialUsers::default()
+        };
+        for entity in self.entities() {
+            if entity.made_of().is_some_and(|m| m.material == name) {
+                users.made_of.push(entity.id);
+            }
+            if let Some(plates) = entity.plates() {
+                let zones: Vec<String> = plates
+                    .plates
+                    .iter()
+                    .filter(|plate| plate.material == name)
+                    .map(|plate| plate.zone.clone())
+                    .collect();
+                if !zones.is_empty() {
+                    users.plates.push((entity.id, zones));
+                }
+            }
+            if let Some(model) = entity.model()
+                && model.collider == ModelCollider::Mesh
+                && self.part_is_made_of(&model.asset, name)
+            {
+                users.model_parts.push((entity.id, model.asset.clone()));
+            }
+        }
+        users
+    }
+
+    /// Whether a collision part of the asset `asset` that the world has says it is made of
+    /// `name`: the parts the host handed over, each with what its node named, as a round meets
+    /// them ([`World::model_boxes_with_materials`]).
+    fn part_is_made_of(&self, asset: &str, name: &str) -> bool {
+        let Some(parts) = self.model_parts.get(asset) else {
+            return false;
+        };
+        self.model_part_materials
+            .get(asset)
+            .is_some_and(|materials| {
+                materials
+                    .iter()
+                    .zip(parts)
+                    .any(|(material, _)| material.as_deref() == Some(name))
+            })
+    }
+
     /// The sheet `name` of the world's `sheets` ([`crate::sprite`]); `None` when there is none.
     pub fn sheet(&self, name: &str) -> Option<&Sheet> {
         self.sheets.get(name)
@@ -1807,10 +1859,11 @@ impl World {
     /// chain of parents above them passes through it), found with a walk over the entities per
     /// level of the deepest chain. Every entity is checked as by `validate` when the change
     /// could make an entity it did not touch invalid in any other way: a prefab changed, a
-    /// material came, went or changed, a sheet went or was cut into fewer frames, an entity
-    /// got another parent, `next_entity_id` went down, or the terrain's grid changed and a
-    /// road that flattens the ground may now take more work than is allowed. Returns how many
-    /// entities it checked, a measure of the work (AGENTS.md rule 18).
+    /// material went (one that came or changed its numbers leaves every name where it was), a
+    /// sheet went or was cut into fewer frames, an entity got another parent,
+    /// `next_entity_id` went down, or the terrain's grid changed and a road that flattens the
+    /// ground may now take more work than is allowed. Returns how many entities it checked, a
+    /// measure of the work (AGENTS.md rule 18).
     ///
     /// When `before` is not valid, an error of `validate` may go unreported; the session
     /// calls this only with a world that passed.
@@ -1847,11 +1900,17 @@ impl World {
     /// The keys of the entities that differ from `before`'s, when they are all that needs
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
     fn changed_entities(&self, before: &World) -> Option<Changes> {
-        // A material that came, went or changed can leave any entity's reference dangling.
-        // The layers too: another table gives every named layer another bit. And a sheet that
-        // went or was cut into fewer frames ([`World::sheet_frames_shrank`]).
+        // A material that went can leave any entity's reference dangling; one that came or
+        // changed its numbers cannot (every name is still there, and nothing an entity is
+        // checked against reads a material's fields), so `material.set` on a running world
+        // costs what it changed (2026-12-07). The layers too: another table gives every named
+        // layer another bit. And a sheet that went or was cut into fewer frames
+        // ([`World::sheet_frames_shrank`]).
         if self.prefabs != before.prefabs
-            || self.materials != before.materials
+            || before
+                .materials
+                .keys()
+                .any(|name| !self.materials.contains_key(name))
             || self.sheet_frames_shrank(before)
             || self.physics != before.physics
             || self.next_entity_id < before.next_entity_id
