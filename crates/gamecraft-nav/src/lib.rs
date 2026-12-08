@@ -1306,6 +1306,7 @@ mod tests {
             entity: gamecraft_world::EntityId(1),
             level: 1.0,
             outline: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            flow: [0.0; 2],
         };
         let b = WaterBox::of(area);
         assert!(b.may_cover(5.0, 5.0) && !b.may_cover(11.0, 5.0));
@@ -1313,6 +1314,7 @@ mod tests {
             entity: gamecraft_world::EntityId(2),
             level: 0.0,
             outline: Vec::new(),
+            flow: [0.0; 2],
         });
         assert!(sea.may_cover(1e9, -1e9));
     }

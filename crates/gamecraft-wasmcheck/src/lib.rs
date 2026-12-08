@@ -466,6 +466,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "attachment-body",
         run: scenarios::attachment_body,
     },
+    Scenario {
+        name: "water-flow",
+        run: scenarios::water_flow,
+    },
 ];
 
 /// Plays one scenario.

@@ -551,6 +551,9 @@ pub const WATER_POINTS_MAX: usize = 64;
 /// Shortest distance between two consecutive points of a `water` outline (the last and the
 /// first included), metres: a repeated point has no edge.
 pub const WATER_POINT_GAP_MIN_M: f64 = 0.01;
+/// Fastest a `water` area flows (`water.flow`, on either axis), metres per second: faster than
+/// the strongest tidal race (about 10 m/s), and far below the fastest a body is given.
+pub const WATER_FLOW_MAX_MPS: f64 = 20.0;
 
 /// Largest sag of a `cable`: how far it hangs below the middle of the line between its ends
 /// (before its entity's scale), metres.

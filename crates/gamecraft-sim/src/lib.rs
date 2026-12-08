@@ -146,7 +146,10 @@
 //!    on swims instead ([`water`], *Swimming*): in water deeper than 1.5 m it floats, its
 //!    feet `float_depth_m` under the surface (the water is ground to it: it follows the
 //!    surface, not the bed, lands on it after a fall and stands up as it goes), moves at
-//!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. Rays,
+//!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. A `water`
+//!    that flows (`flow`) carries what is in it ([`water`], *Flow*): a swimmer at the whole
+//!    flow, a wader at a share of it that grows with the depth, and a rigid body in the water
+//!    by drag towards the flow's velocity. Rays,
 //!    lines of sight and projectiles pass through water unchanged.
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
@@ -370,7 +373,8 @@ pub use vehicle_damage::{
 };
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{
-    SPLASH_MIN_MPS, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share,
+    FLOW_DRAG_PER_S, SPLASH_MIN_MPS, WADE_FLOW_SHARE, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M,
+    WADE_SLOWEST_SHARE, refused, wade_flow_share, wade_share,
 };
 pub use weapon::{Breath, Kick, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
@@ -3691,6 +3695,15 @@ impl Sim {
     /// Whether the running world has water ([`water`]).
     pub fn has_water(&self) -> bool {
         !self.water.is_empty()
+    }
+
+    /// The flow of the water the character `id` stands in, `[x, z]` metres per second on the
+    /// world axes: `[0, 0]` in still water, and `None` on dry land (or for no character), as
+    /// [`Sim::water_depth`] is. What the next tick's push reads.
+    pub fn water_flow(&self, id: EntityId) -> Option<[f64; 2]> {
+        self.water_depth(id)?;
+        let e = self.world.entity(id)?;
+        self.water.flow_at(e.position[0], e.position[2])
     }
 
     /// Whether the character `id` is swimming: its feet are in water deeper than it wades and
@@ -7285,6 +7298,29 @@ impl Sim {
         Ok(())
     }
 
+    /// The flow of the water carries every rigid body in it ([`water`] docs, *Flow*): a body
+    /// whose base is under a flowing surface gets the flow as drag towards the flow's velocity
+    /// ([`physics::Physics::drift`]), in id order, before the step. Nothing in a world without
+    /// a flowing area, which takes none of this path.
+    fn carry_rigids(&mut self) {
+        if !self.water.has_flow() {
+            return;
+        }
+        for &id in &self.rigids {
+            let Ok(pose) = self.physics.pose(id) else {
+                continue;
+            };
+            let [x, y, z] = pose.position;
+            let Some(flow) = self.water.flow_over(x, y, z) else {
+                continue;
+            };
+            // A body the physics holds none for has nothing to carry: the step that takes it
+            // out says so. The flow and the drag are the document's and the engine's own
+            // numbers, so nothing else is refused here.
+            let _ = self.physics.drift(id, flow, FLOW_DRAG_PER_S);
+        }
+    }
+
     /// The rigid bodies move: one step of the physics, then every body's pose is written
     /// into its entity ([`Sim::settle_rigids`]).
     fn step_rigids(&mut self) {
@@ -7295,6 +7331,7 @@ impl Sim {
             return;
         }
         let riders = self.place_character_colliders();
+        self.carry_rigids();
         self.physics.step();
         // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
         let drivers = self.driver_inputs();

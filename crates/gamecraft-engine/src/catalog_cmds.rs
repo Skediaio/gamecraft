@@ -1043,6 +1043,15 @@ const WATER_FIELDS: &[Field] = &[
         Some("m"),
         "The outline of the area as offsets from the entity's position (turned by its          rotation_y_deg, times its scale), 3 to 64 points, consecutive points (the last and          the first included) at least 0.01 m apart; left out: water everywhere (the sea).          water.add takes world points and makes the offsets.",
     ),
+    field(
+        "flow",
+        "[x, z]",
+        Some("m/s"),
+        "How the water moves over the ground: its velocity on the world's x and z, each -20 to \
+         20. It carries what is in it: a swimming character at the whole flow, a wading one by \
+         a share that grows with the depth, a loose rigid body by drag. Left out (or [0, 0]): \
+         still water, which carries nothing.",
+    ),
 ];
 
 const CABLE_FIELDS: &[Field] = &[
@@ -2235,11 +2244,12 @@ const KINDS: &[Kind] = &[
         summary: "An area covered by a flat water surface at one level, over an outline of the \
                   ground plane or everywhere (the sea). A character whose feet are under it \
                   wades, slower by the depth, and water deeper than 1.5 m is refused; rays and \
-                  projectiles pass through it. Drawn as the renderer's water: one surface, the \
-                  sea or the largest area.",
+                  projectiles pass through it. A `flow` makes it carry what is in it: a \
+                  swimmer, a wader, a loose body. Drawn as the renderer's water: one surface, \
+                  the sea or the largest area.",
         fields: WATER_FIELDS,
         minimal: || json!({"type": "water"}),
-        example: || json!({"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]]}),
+        example: || json!({"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}),
     },
     Kind {
         kind: "camera",

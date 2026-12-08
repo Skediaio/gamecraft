@@ -140,6 +140,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "save-resume",
             "barrel-velocity",
             "attachment-body",
+            "water-flow",
         ]
     );
 }

@@ -1,21 +1,24 @@
 //! Water: an area of the ground plane covered by a flat surface at one level (the `water`
 //! component), as VisionCraft's sea level with an outline is.
 //!
-//! **The recipe** is a level and an outline: the surface stands `level_m` above the entity's
-//! position, over the polygon `outline` (`[x, z]` offsets from the entity's position, turned by
-//! its `rotation_y_deg` and multiplied by its scale), or everywhere when the outline is empty
-//! (the sea out to the horizon). Nothing else is stored: whether a point is under water follows
-//! from the outline and the level, and its depth from the ground there.
+//! **The recipe** is a level, an outline and a flow: the surface stands `level_m` above the
+//! entity's position, over the polygon `outline` (`[x, z]` offsets from the entity's position,
+//! turned by its `rotation_y_deg` and multiplied by its scale), or everywhere when the outline
+//! is empty (the sea out to the horizon); and the water moves at `flow`, a velocity on the
+//! ground plane. Nothing else is stored: whether a point is under water follows from the
+//! outline and the level, and its depth from the ground there.
 //!
 //! **The surface is derived** ([`Water::outline_in_world`], [`inside_outline`]): the outline in
 //! world axes, and the even-odd rule over it, the rule the renderer's water uses too, so the
 //! picture and the simulation agree on where the water is. A point is under water when an area
 //! covers it and its ground lies below the area's level; of areas that overlap, the highest
-//! surface counts (a lake in a flooded plain is the lake). Everything is `f64` with `+`, `-`,
-//! `*` and `/` only: deterministic on every platform.
+//! surface counts (a lake in a flooded plain is the lake), and so does its flow. Everything is
+//! `f64` with `+`, `-`, `*` and `/` only: deterministic on every platform.
 
 use crate::error::Ctx;
-use crate::limits::{MAX_COORDINATE_M, WATER_POINT_GAP_MIN_M, WATER_POINTS_MAX};
+use crate::limits::{
+    MAX_COORDINATE_M, WATER_FLOW_MAX_MPS, WATER_POINT_GAP_MIN_M, WATER_POINTS_MAX,
+};
 use crate::{Entity, EntityId, World, WorldError};
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
@@ -34,14 +37,22 @@ pub struct Water {
     /// the sea out to the horizon. Written only when it is not empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outline: Vec<[f64; 2]>,
+    /// How the water flows: its velocity on the ground plane, `[x, z]` in metres per second on
+    /// the **world axes** (not the entity's frame: a river goes where it goes, however the
+    /// entity that holds its outline is turned or scaled), each within `WATER_FLOW_MAX_MPS`.
+    /// Default `[0, 0]`: still water, which carries nothing. Written only when it is not 0 on
+    /// both axes, so no file and no hash changes for still water.
+    #[serde(default, skip_serializing_if = "is_still")]
+    pub flow: [f64; 2],
 }
 
 impl Default for Water {
-    /// The sea everywhere at the entity's position.
+    /// The sea everywhere at the entity's position, still.
     fn default() -> Self {
         Water {
             level_m: 0.0,
             outline: Vec::new(),
+            flow: [0.0; 2],
         }
     }
 }
@@ -51,10 +62,26 @@ fn is_zero_level(v: &f64) -> bool {
     v.to_bits() == 0f64.to_bits()
 }
 
+// Still water on both axes: the flow is left out, as the level is when it is 0.
+fn is_still(flow: &[f64; 2]) -> bool {
+    let [x, z] = *flow;
+    is_zero_level(&x) && is_zero_level(&z)
+}
+
 impl Water {
-    /// Water `level_m` above its entity over `outline` (empty: everywhere).
+    /// Still water `level_m` above its entity over `outline` (empty: everywhere).
     pub fn new(level_m: f64, outline: Vec<[f64; 2]>) -> Water {
-        Water { level_m, outline }
+        Water {
+            level_m,
+            outline,
+            flow: [0.0; 2],
+        }
+    }
+
+    /// The same water flowing at `flow` metres per second on the world axes ([`Water::flow`]).
+    pub fn with_flow(mut self, flow: [f64; 2]) -> Water {
+        self.flow = flow;
+        self
     }
 
     /// The height of the surface in the world: the entity's position plus `level_m`; `None`
@@ -113,6 +140,16 @@ impl Water {
                 )?;
             }
         }
+        // The flow: two finite speeds within the named maximum.
+        for (axis, &v) in self.flow.iter().enumerate() {
+            ctx.range(
+                || format!("water.flow[{axis}]"),
+                v,
+                -WATER_FLOW_MAX_MPS,
+                WATER_FLOW_MAX_MPS,
+                " metres per second",
+            )?;
+        }
         // Closed outline: the last point meets the first.
         let pairs = self
             .outline
@@ -156,6 +193,9 @@ pub struct WaterArea {
     pub level: f64,
     /// The outline in world axes; empty: everywhere.
     pub outline: Vec<[f64; 2]>,
+    /// How the water flows, `[x, z]` metres per second on the world axes; `[0, 0]` for still
+    /// water, and for a flow that is not two finite numbers (validation refuses one).
+    pub flow: [f64; 2],
 }
 
 impl WaterArea {
@@ -208,10 +248,17 @@ pub fn water_areas(world: &World) -> Vec<WaterArea> {
 /// axes; `None` without one, or when its surface is not a usable height.
 pub fn water_area(e: &Entity) -> Option<WaterArea> {
     let water = e.water()?;
+    let flow = water.flow;
+    let flow = if flow.iter().all(|v| v.is_finite()) {
+        flow
+    } else {
+        [0.0; 2]
+    };
     Some(WaterArea {
         entity: e.id,
         level: water.surface_y(e)?,
         outline: water.outline_in_world(e),
+        flow,
     })
 }
 
@@ -231,6 +278,14 @@ pub fn surface_at(areas: &[WaterArea], x: f64, z: f64) -> Option<&WaterArea> {
 /// surface that counts there ([`surface_at`]); `None` on dry land.
 pub fn depth_at(areas: &[WaterArea], x: f64, z: f64, feet: f64) -> Option<f64> {
     surface_at(areas, x, z).and_then(|a| a.depth_over(x, z, feet))
+}
+
+/// How the water flows at (`x`, `z`): the flow of the surface that counts there
+/// ([`surface_at`]), `[x, z]` metres per second on the world axes; `None` on dry land. Of
+/// areas that overlap, the highest surface's flow counts, as its level does; of two as high,
+/// the first in id order.
+pub fn flow_at(areas: &[WaterArea], x: f64, z: f64) -> Option<[f64; 2]> {
+    surface_at(areas, x, z).map(|a| a.flow)
 }
 
 /// Whether the point `p` (`[x, z]`) lies inside the closed polygon `outline` (its last point

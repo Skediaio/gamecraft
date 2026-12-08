@@ -10,7 +10,9 @@
 //! follows the surface and not the bed, lands on it after a fall, moves at its swimming
 //! speed ([`swimming_velocity`]), stands up as it goes whatever stance it asks for (as a body
 //! on a vault does: a crouch or a lie is ignored until it is out), jumps not, and is refused
-//! by no water ([`Surroundings::deep_water`]).
+//! by no water ([`Surroundings::deep_water`]). Water that flows carries it along
+//! ([`crate::water`] docs, *Flow*): a swimmer by the whole flow, a wader by a share of it that
+//! grows with the depth; still water leaves the very path it took.
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
@@ -23,7 +25,7 @@ use crate::pace;
 use crate::solid::{Solid, Solids};
 use crate::stance::{self, EYE_CLEARANCE_M, Posture, Stance};
 use crate::vault::{self, Vault, VaultKind};
-use crate::water::{Waters, refused, wade_share};
+use crate::water::{Waters, refused, wade_flow_share, wade_share};
 use crate::{Body, DT, FALL_FLOOR_M, GRAVITY_MPS2, Input, MAX_PUSH_ITERATIONS, STEP_HEIGHT_M};
 
 /// How far above the terrain, metres, a character's feet may be and still count as standing
@@ -1070,6 +1072,14 @@ impl Surroundings<'_> {
                 self.float_level(x0, z0, ground, swim)
             })
             .is_some_and(|float| y0 <= float + STEP_HEIGHT_M);
+        // The flow of the water the character is in ([`crate::water`] docs, *Flow*): looked
+        // for only where an area flows, and `None` in still water, so a world without a flow
+        // takes the very path it did, to the bit.
+        let flow = if self.water.has_flow() {
+            self.water.flow_at(x0, z0).filter(|f| *f != [0.0; 2])
+        } else {
+            None
+        };
         // The posture first: it sets this tick's height, speed and what the character may do.
         // A character without an input (one that is down) keeps the posture it has. The eye
         // the posture puts must stay out of what is solid, from where the body faces this
@@ -1177,6 +1187,21 @@ impl Surroundings<'_> {
             (vx, vz)
         } else {
             self.wading(x0, z0, y0, vx, vz)
+        };
+        // The flow carries it: a swimmer by the whole of it, a wader by a share of it that
+        // grows with the depth at its feet. What it asks of its legs is slowed by the water
+        // first, as before; the push comes on top of that, and is part of its step: deep water
+        // ahead refuses the whole step to a character that does not swim, push included.
+        let (vx, vz) = match flow {
+            Some([fx, fz]) => {
+                let carried = if afloat {
+                    1.0
+                } else {
+                    wade_flow_share(self.water.depth_at(x0, z0, y0))
+                };
+                (vx + fx * carried, vz + fz * carried)
+            }
+            None => (vx, vz),
         };
         let mut grounded = state.body.grounded;
         let mut vy = state.body.velocity[1];

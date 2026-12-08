@@ -3819,6 +3819,122 @@ pub fn hurting_fall(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Water with a flow carries what is in it (`docs/design/water.md`, *Flow*): a river 60 m
+/// wide and 2 m deep flows east at 2 m/s, a still pool of the same depth lies west of it and
+/// a shelf 1 m deep lies south of it, flowing too. Nobody gives input: the water does the
+/// moving. Hashes: the flow the ground reports at four places, every second for 10 s, then
+/// where the three characters and a ball dropped in the river ended.
+pub fn water_flow(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("flow", 48));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    for water in [
+        json!({"name": "Pool", "level_m": 2, "outline": [[-62, -20], [-40, -20], [-40, 20], [-62, 20]]}),
+        json!({"name": "River", "level_m": 2, "outline": [[-30, -20], [30, -20], [30, 20], [-30, 20]], "flow": [2, 0]}),
+        json!({"name": "Shelf", "level_m": 1, "outline": [[-30, 22], [30, 22], [30, 40], [-30, 40]], "flow": [2, 0]}),
+    ] {
+        run(&mut session, "water.add", &water)?;
+    }
+    for (name, position, swims) in [
+        ("Stiller", [-51, 0, -5], true),
+        ("Carrier", [-20, 0, 5], true),
+        ("Wader", [-10, 0, 30], false),
+    ] {
+        let character = if swims {
+            json!({"type": "character", "swim": {"enabled": true}})
+        } else {
+            json!({"type": "character"})
+        };
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": position, "components": [character]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ball",
+            "position": [-15, 1.5, -10],
+            "components": [
+                {"type": "shape", "kind": "sphere", "size": [0.2, 0.2, 0.2]},
+                {"type": "body", "mass_kg": 1},
+            ],
+        }),
+    )?;
+    // What the ground says at four places: no flow in the still pool, the river's and the
+    // shelf's where they are, nothing on the bank.
+    let mut said = Vec::new();
+    for (x, z) in [(-51.0, -5.0), (-20.0, 5.0), (-10.0, 30.0), (40.0, 0.0)] {
+        let ground = run(
+            &mut session,
+            "query.ground_height",
+            &json!({"x": x, "z": z}),
+        )?;
+        said.push(json!([
+            ground.get("surface"),
+            ground.get("water_depth_m"),
+            ground.get("water_flow_mps")
+        ]));
+    }
+    let flows = Value::Array(said);
+    if flows
+        != json!([
+            ["water", 2.0, [0.0, 0.0]],
+            ["water", 2.0, [2.0, 0.0]],
+            ["water", 1.0, [2.0, 0.0]],
+            ["ground", null, null],
+        ])
+    {
+        return Err(format!("the ground does not tell the flows apart: {flows}"));
+    }
+    hashes.push(("the flows".to_owned(), hash_text(&flows.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..10 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // Where they ended after 10 s: the one in the still pool where it began, the carrier
+    // 20 m downstream, the wader 6.67 m (a third of the flow: 1 m of water is a third of the
+    // way from nothing to 1.5 m), the ball downstream too and never faster than the water.
+    let mut ended = Vec::new();
+    for name in ["Stiller", "Carrier", "Wader", "Ball"] {
+        let e = run(&mut play, "entity.get", &json!({"id": name}))?;
+        ended.push(json!([name, e.get("position")]));
+    }
+    let x_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {ended:?}"))
+    };
+    let [still_x, carrier_x, wader_x, ball_x] = [x_of(0)?, x_of(1)?, x_of(2)?, x_of(3)?];
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+    let where_they_ended = Value::Array(ended);
+    if !close(still_x, -51.0)
+        || !close(carrier_x, 0.0)
+        || !close(wader_x, -10.0 + 20.0 / 3.0)
+        || !(-14.5..=5.0).contains(&ball_x)
+    {
+        return Err(format!(
+            "the water did not carry them as designed: {where_they_ended}"
+        ));
+    }
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&where_they_ended.to_string()),
+    ));
+    Ok(())
+}
+
 /// Swimming (`docs/design/water.md`, *Swimming*): a character whose `swim` block is on and one
 /// without it walk east into a 3 m deep pond for 20 s, hashed every second (the frogman
 /// floats, crosses at 1 m/s and climbs out; the walker is refused at the edge); then where
