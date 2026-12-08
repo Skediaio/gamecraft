@@ -535,8 +535,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         if !shown {
             return Err(failed(format!(
-                "entity {id} has no shape, model or character to show or hide with `visible`, \
-                 and no sprite, tile map or glow either (a plant or a light has none)"
+                "entity {id} has no shape or model to show or hide with `visible`, no \
+                 character either, and no sprite, tile map or glow (a plant or a light has \
+                 none)"
             )));
         }
     }
