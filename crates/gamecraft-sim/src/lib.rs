@@ -153,7 +153,11 @@
 //!    lines of sight and projectiles pass through water unchanged.
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
-//!    its entity. A model whose asset has no bounds does not collide. A solid box, sphere or
+//!    its entity. A model whose asset has no bounds does not collide. With the `trimesh`
+//!    collider a model is the triangles of its collision meshes (`solid::Mesh`), where their
+//!    nodes place them: surfaces to stand on, to be roofed by and to be stopped at. They have
+//!    no inside: a wall pushes a circle off it, and nothing is pushed out of a corner or from
+//!    under a deck. A solid box, sphere or
 //!    cylinder (turned by its entity's yaw, and tipped by its pitch and roll where it has
 //!    them: a tipped box by its corners; sized by `size * scale`, standing on its entity's
 //!    position) whose
@@ -6582,6 +6586,7 @@ impl Sim {
         let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
             && world.all_model_parts() == self.world.all_model_parts()
             && world.all_model_hulls() == self.world.all_model_hulls()
+            && world.all_model_meshes() == self.world.all_model_meshes()
             && world.all_model_defaults() == self.world.all_model_defaults();
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
@@ -8052,8 +8057,9 @@ impl Sim {
     }
 
     /// Whether the model of `entity` has the collider data now that it had in `before`: the
-    /// default collider of its file when it says `auto`, and the hulls of its asset when its
-    /// collider is `convex` (a comparison of the hulls themselves, so only where it is one).
+    /// default collider of its file when it says `auto`, the hulls of its asset when its
+    /// collider is `convex` and the meshes of its asset when it is `trimesh` (a comparison of
+    /// the hulls and the meshes themselves, so only where each is one).
     fn same_model_collider(&self, before: &World, entity: &Entity) -> bool {
         let Some(model) = entity.model() else {
             return true;
@@ -8070,8 +8076,19 @@ impl Sim {
                 Some(gamecraft_world::ModelCollider::Convex { .. })
             )
         };
-        !((convex(&self.world) || convex(before))
-            && before.model_hulls(asset) != self.world.model_hulls(asset))
+        let trimesh =
+            |w: &World| w.model_collider(entity) == Some(&gamecraft_world::ModelCollider::Trimesh);
+        if (convex(&self.world) || convex(before))
+            && before.model_hulls(asset) != self.world.model_hulls(asset)
+        {
+            return false;
+        }
+        if (trimesh(&self.world) || trimesh(before))
+            && before.model_meshes(asset) != self.world.model_meshes(asset)
+        {
+            return false;
+        }
+        true
     }
 
     /// The terrain collider, made again when the ground is another height field than the one
@@ -8251,12 +8268,19 @@ impl Sim {
         if sorted_has(&self.statics, id) {
             return Ok(());
         }
-        // A `convex` collider whose hulls are not there meets as the box: said once, naming
-        // the entity and the mesh.
+        // A `convex` collider whose hulls are not there, or a `trimesh` collider whose
+        // meshes are not, meets as the box: said once, naming the entity and the mesh.
         if let Some(trouble) = self
             .world
             .entity(id)
             .and_then(|entity| self.world.model_hull_trouble(entity))
+        {
+            self.problem(trouble);
+        }
+        if let Some(trouble) = self
+            .world
+            .entity(id)
+            .and_then(|entity| self.world.model_mesh_trouble(entity))
         {
             self.problem(trouble);
         }
@@ -8289,6 +8313,9 @@ impl Sim {
             colliders::Fixed::Hulls { hulls, mounted } => {
                 self.physics.add_fixed_hulls(id, &hulls, &mounted, material)
             }
+            colliders::Fixed::Meshes { meshes, mounted } => self
+                .physics
+                .add_fixed_meshes(id, &meshes, &mounted, material),
             colliders::Fixed::Prism { pose, mesh } => {
                 self.physics.add_fixed_prism(id, pose, &mesh, material)
             }

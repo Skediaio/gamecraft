@@ -35,5 +35,6 @@ mod sound_settings;
 mod sounds;
 mod terrain;
 mod textures;
+mod trimesh;
 mod vehicle_check;
 mod view;

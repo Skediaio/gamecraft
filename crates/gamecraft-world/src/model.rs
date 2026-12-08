@@ -17,6 +17,7 @@ use crate::component::{default_true, is_true};
 use crate::error::Ctx;
 use crate::hull::ConvexHull;
 use crate::limits::{SCALE_MAX, SCALE_MIN};
+use crate::trimesh::TriMesh;
 use crate::{Entity, WorldError};
 use gamecraft_math::Orientation;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -95,12 +96,23 @@ pub enum ModelCollider {
         /// every collision part of the file.
         from: Option<String>,
     },
+    /// The triangles of each collision mesh of its file ([`crate::trimesh`]): every collision
+    /// part the `mesh` collider has (a `*_collider` node, else a mesh of the finest level that
+    /// draws), as the triangles they are, placed where the node places them. A ruin, an arch,
+    /// a cave mouth or an L-shaped wall is met at its own triangles, and the corner of the L
+    /// stays free where a hull or a box filled it. A fixed collider only: a model with a
+    /// `body` and this collider is refused, as its triangles have no inside for a body to be
+    /// (`convex` gives a body the hull of its mesh). Until the host hands the meshes over (or
+    /// when the asset has none) the model collides as its bounding box, and the simulation
+    /// says why. Written `"trimesh"`.
+    Trimesh,
     /// Nothing: rays pass and characters walk through, solid or not.
     None,
     /// The asset's own default, as its file says it in `asset.extras.gamecraft.collider` (the
     /// host hands it over with [`crate::World::set_model_defaults`]); [`ModelCollider::Box`]
     /// when the file says nothing. The default of a model: what a component written without a
-    /// `collider` takes. The file may say `box`, `mesh`, `convex` or `none`, not `auto`.
+    /// `collider` takes. The file may say `box`, `mesh`, `convex`, `trimesh` or `none`, not
+    /// `auto`.
     Auto,
 }
 
@@ -121,6 +133,7 @@ impl ModelCollider {
             ModelCollider::Box => "box",
             ModelCollider::Mesh => "mesh",
             ModelCollider::Convex { .. } => "convex",
+            ModelCollider::Trimesh => "trimesh",
             ModelCollider::None => "none",
             ModelCollider::Auto => "auto",
         }
@@ -147,6 +160,7 @@ impl Serialize for ModelCollider {
         match self {
             ModelCollider::Box => serializer.serialize_str("box"),
             ModelCollider::Mesh => serializer.serialize_str("mesh"),
+            ModelCollider::Trimesh => serializer.serialize_str("trimesh"),
             ModelCollider::None => serializer.serialize_str("none"),
             ModelCollider::Auto => serializer.serialize_str("auto"),
             ModelCollider::Convex { from: None } => serializer.serialize_str("convex"),
@@ -209,7 +223,7 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "a collider: \"box\", \"mesh\", \"convex\", \"none\" or \"auto\", or \
+            "a collider: \"box\", \"mesh\", \"convex\", \"trimesh\", \"none\" or \"auto\", or \
              {{\"shape\": \"convex\", \"from\": \"<a mesh of the asset>\"}}"
         )
     }
@@ -219,11 +233,12 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
             "box" => Ok(ModelCollider::Box),
             "mesh" => Ok(ModelCollider::Mesh),
             "convex" => Ok(ModelCollider::Convex { from: None }),
+            "trimesh" => Ok(ModelCollider::Trimesh),
             "none" => Ok(ModelCollider::None),
             "auto" => Ok(ModelCollider::Auto),
             other => Err(E::unknown_variant(
                 other,
-                &["box", "mesh", "convex", "none", "auto"],
+                &["box", "mesh", "convex", "trimesh", "none", "auto"],
             )),
         }
     }
@@ -271,8 +286,8 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
                 from: from.flatten(),
             }),
             other => Err(<A::Error as serde::de::Error>::custom(format!(
-                "unknown shape `{other}` in the collider, expected `convex`; a box, a mesh, \
-                 `none` or `auto` is written as a string, as `\"collider\": \"box\"`"
+                "unknown shape `{other}` in the collider, expected `convex`; a box, a mesh, a \
+                 trimesh, `none` or `auto` is written as a string, as `\"collider\": \"box\"`"
             ))),
         }
     }
@@ -321,7 +336,9 @@ pub struct Model {
     pub solid: bool,
     /// `box` (the asset's bounding box), `mesh` (the asset's own geometry, a box per
     /// `*_collider` node or per mesh of the file), `convex` (the convex hull of a mesh:
-    /// `"convex"`, or `{"shape": "convex", "from": "<mesh>"}` for one mesh by name), `none`,
+    /// `"convex"`, or `{"shape": "convex", "from": "<mesh>"}` for one mesh by name),
+    /// `trimesh` (the triangles of each collision mesh: a ruin, an arch or an L-shaped wall;
+    /// a fixed model only), `none`,
     /// or `auto` (the asset's own default, as its file says in `asset.extras.gamecraft.collider`;
     /// `box` when the file says nothing). Default `auto`.
     #[serde(default)]
@@ -587,58 +604,65 @@ pub enum ModelPart {
     /// The convex hull of a collision mesh of the asset, its corners on the world axes
     /// ([`ConvexHull::placed`]).
     Hull(ConvexHull),
+    /// The triangles of a collision mesh of the asset on the world axes ([`TriMesh::placed`]).
+    Mesh(TriMesh),
 }
 
 impl ModelPart {
-    /// The box as it is, or for a hull the box around it in the entity's frame (turned as the
-    /// entity is): a conservative box, for what only meets boxes. `None` when the entity has
-    /// no model or a number is not finite.
+    /// The box as it is, or for a hull or a mesh the box around it in the entity's frame
+    /// (turned as the entity is): a conservative box, for what only meets boxes. `None` when
+    /// the entity has no model or a number is not finite.
     pub fn box_around(&self, entity: &Entity) -> Option<ModelBox> {
         match self {
             ModelPart::Box(b) => Some(*b),
-            ModelPart::Hull(hull) => {
-                let model = entity.model()?;
-                let _ = model;
-                let orientation = entity.orientation();
-                let mut lo = [f64::INFINITY; 3];
-                let mut hi = [f64::NEG_INFINITY; 3];
-                for point in hull.points() {
-                    let [px, py, pz] = entity.position;
-                    let local = orientation.unturn([point[0] - px, point[1] - py, point[2] - pz]);
-                    for k in 0..3 {
-                        if let (Some(low), Some(high), Some(value)) =
-                            (lo.get_mut(k), hi.get_mut(k), local.get(k).copied())
-                        {
-                            *low = low.min(value);
-                            *high = high.max(value);
-                        }
-                    }
-                }
-                let mut center = [0.0; 3];
-                let mut half = [0.0; 3];
-                for k in 0..3 {
-                    if let (Some(c), Some(h), Some(l), Some(hi_k)) =
-                        (center.get_mut(k), half.get_mut(k), lo.get(k), hi.get(k))
-                    {
-                        *c = (l + hi_k) / 2.0;
-                        *h = (hi_k - l) / 2.0;
-                    }
-                }
-                let [cx, cy, cz] = center;
-                let [wx, wy, wz] = orientation.turn([cx, cy, cz]);
-                let [px, py, pz] = entity.position;
-                let out = ModelBox {
-                    center: [px + wx, py + wy, pz + wz],
-                    half,
-                    yaw_deg: entity.rotation_y_deg,
-                    pitch_deg: entity.pitch_deg,
-                    roll_deg: entity.roll_deg,
-                };
-                let finite = out.center.iter().chain(&out.half).all(|v| v.is_finite());
-                finite.then_some(out)
+            ModelPart::Hull(hull) => box_around_points(entity, hull.points().iter().copied()),
+            ModelPart::Mesh(mesh) => box_around_points(entity, mesh.positions.iter().copied()),
+        }
+    }
+}
+
+/// The box around `points` on the world axes, in the frame of `entity` (turned as it is),
+/// placed back for it: what a hull or a mesh is to what only meets boxes. `None` when the
+/// entity has no model or a number is not finite.
+fn box_around_points(entity: &Entity, points: impl Iterator<Item = [f64; 3]>) -> Option<ModelBox> {
+    entity.model()?;
+    let orientation = entity.orientation();
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for point in points {
+        let [px, py, pz] = entity.position;
+        let local = orientation.unturn([point[0] - px, point[1] - py, point[2] - pz]);
+        for k in 0..3 {
+            if let (Some(low), Some(high), Some(value)) =
+                (lo.get_mut(k), hi.get_mut(k), local.get(k).copied())
+            {
+                *low = low.min(value);
+                *high = high.max(value);
             }
         }
     }
+    let mut center = [0.0; 3];
+    let mut half = [0.0; 3];
+    for k in 0..3 {
+        if let (Some(c), Some(h), Some(l), Some(hi_k)) =
+            (center.get_mut(k), half.get_mut(k), lo.get(k), hi.get(k))
+        {
+            *c = (l + hi_k) / 2.0;
+            *h = (hi_k - l) / 2.0;
+        }
+    }
+    let [cx, cy, cz] = center;
+    let [wx, wy, wz] = orientation.turn([cx, cy, cz]);
+    let [px, py, pz] = entity.position;
+    let out = ModelBox {
+        center: [px + wx, py + wy, pz + wz],
+        half,
+        yaw_deg: entity.rotation_y_deg,
+        pitch_deg: entity.pitch_deg,
+        roll_deg: entity.roll_deg,
+    };
+    let finite = out.center.iter().chain(&out.half).all(|v| v.is_finite());
+    finite.then_some(out)
 }
 
 /// [`ModelCollider::Box`], as a place to point at when a model has no default of its own.
@@ -679,6 +703,44 @@ pub struct ModelHulls {
     pub hulls: Vec<ModelHull>,
     /// Why a collision mesh has no hull, one sentence each, naming the mesh (it is flat, on a
     /// line, or its hull has too many corners). Empty when nothing is wrong.
+    pub notes: Vec<String>,
+}
+
+/// The triangles of one collision mesh of a model asset, in the asset's own axes (Y up; the
+/// origin is the entity's base): what the `trimesh` collider collides as
+/// ([`ModelCollider::Trimesh`]). Derived from the asset by the host
+/// ([`gamecraft_project::inspect`]), handed over with [`crate::World::set_model_meshes`],
+/// never written to the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelMesh {
+    /// The name of the mesh: its node's name, else its mesh's (as a `convex` collider's `from`
+    /// would name it).
+    pub name: String,
+    /// What it is made of: the name its node declares in `extras.gamecraft.material` (an
+    /// entry of a world's `materials`); `None` where it declares none.
+    pub material: Option<String>,
+    /// The triangles, where the node places them.
+    pub mesh: TriMesh,
+}
+
+impl ModelMesh {
+    /// Whether it can be used: a name of 1 to [`MAX_COLLIDER_NAME_CHARS`] characters and a
+    /// valid mesh ([`TriMesh::is_valid`]).
+    pub fn is_valid(&self) -> bool {
+        let name = self.name.trim();
+        !name.is_empty() && name.chars().count() <= MAX_COLLIDER_NAME_CHARS && self.mesh.is_valid()
+    }
+}
+
+/// What the host measured of a model asset for the `trimesh` collider: the triangles of each
+/// collision mesh, and why a mesh has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelMeshes {
+    /// The meshes, in the file's node order; at most [`MAX_MODEL_PARTS`], and
+    /// [`crate::trimesh::MAX_MODEL_TRIANGLES`] triangles together.
+    pub meshes: Vec<ModelMesh>,
+    /// Why a collision mesh is left out, one sentence each naming the mesh (it has no
+    /// triangle, or more than a collision mesh may hold). Empty when nothing is wrong.
     pub notes: Vec<String>,
 }
 

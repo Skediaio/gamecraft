@@ -3,7 +3,8 @@
 //! turned any way an entity is, a sphere, a capped cylinder and a capsule, upright or turned
 //! with a tilted entity, and [`cast`] and
 //! [`line_of_sight`] against the terrain, every entity's `shape`, every model's collider boxes
-//! and the surface of every `road` ([`gamecraft_world::raycast_roads`]); a plant only where the
+//! (and the triangles of a `trimesh` collider, [`cut_mesh`]) and the surface of every `road`
+//! ([`gamecraft_world::raycast_roads`]); a plant only where the
 //! caller says what to hit ([`PlantCylinder`], the engine's queries with `plants: true`). The
 //! leaves are no wall to a ray: what they take away from a line of sight is
 //! [`crate::vegetation::visibility`], beside the hit. Pure
@@ -21,8 +22,8 @@
 use crate::index::SpatialIndex;
 use gamecraft_math::Orientation;
 use gamecraft_world::{
-    Entity, EntityId, HeightField, ModelPart, Road, Shape, ShapeKind, World, prism::contains,
-    raycast_roads,
+    Entity, EntityId, HeightField, ModelPart, Road, Shape, ShapeKind, TriMesh, World,
+    prism::contains, raycast_roads,
 };
 
 /// Where a ray meets a shape.
@@ -762,6 +763,91 @@ pub fn ray_convex(
 /// wall's corner met by its two walls is one.
 const CUT_SAME_POINT_M: f64 = 1e-7;
 
+/// The thickness a surface of a `trimesh` collider has to what goes through it when the mesh
+/// gives it no far side (a wall drawn as one side, a lone floor): [`cut_mesh`] then takes the
+/// exit this far past the entry, so a round that enters is not through it for free.
+pub const MESH_SURFACE_M: f64 = 0.1;
+
+/// How far outside a triangle, as a share of the way between its corners, a ray still counts
+/// as crossing it: a ray on an edge two triangles share crosses both.
+const MESH_EDGE_TOLERANCE: f64 = 1e-9;
+
+/// A ray against a triangle mesh on the world axes ([`gamecraft_world::TriMesh`], a model's
+/// `trimesh` collider): every triangle it crosses, from whichever side. The entry is the
+/// nearest crossing ahead, with the triangle's normal turned to face the ray; the exit is the
+/// next crossing past it (the far side of a wall drawn with two, or the next surface of the
+/// mesh: a prism's roof and floor measure a room as solid, and so does this), or
+/// [`MESH_SURFACE_M`] on when the mesh gives the surface no far side. A mesh has no inside
+/// for a ray to start in: one that starts on a triangle hits it at 0. `None` for a ray
+/// without a direction or one that crosses no triangle. A triangle that is not finite or has
+/// no area is skipped.
+pub fn cut_mesh(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option<Cut> {
+    let dir = normalize(direction)?;
+    let mut hits: Vec<RayHit> = Vec::new();
+    for triangle in mesh.triangles() {
+        // Möller–Trumbore: the ray against the triangle's plane and where it lands in it.
+        let [a, b, c] = triangle;
+        let e1 = sub(b, a);
+        let e2 = sub(c, a);
+        let scale = (dot(e1, e1) * dot(e2, e2)).sqrt();
+        let p = cross3(dir, e2);
+        let det = dot(e1, p);
+        if !scale.is_finite() || scale <= 0.0 || !det.is_finite() || det.abs() <= 1e-12 * scale {
+            continue;
+        }
+        let t = sub(origin, a);
+        let u = dot(t, p) / det;
+        let q = cross3(t, e1);
+        let v = dot(dir, q) / det;
+        let (low, high) = (-MESH_EDGE_TOLERANCE, 1.0 + MESH_EDGE_TOLERANCE);
+        if !(low..=high).contains(&u) || !(low..=high).contains(&v) || u + v > high {
+            continue;
+        }
+        let distance = dot(e2, q) / det;
+        if !distance.is_finite() || distance < 0.0 {
+            continue;
+        }
+        let normal = cross3(e1, e2);
+        let length = dot(normal, normal).sqrt();
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        // The face's normal as it is wound, kept for the crossing: a mesh is met from either
+        // side, and each crossing is turned to its own side of the cut below.
+        let normal = [normal[0] / length, normal[1] / length, normal[2] / length];
+        if let Some(hit) = finish(distance, normal) {
+            hits.push(hit);
+        }
+    }
+    hits.sort_by(|x, y| x.distance_m.total_cmp(&y.distance_m));
+    let turned = |hit: RayHit, along: bool| RayHit {
+        distance_m: hit.distance_m,
+        normal: if (dot(hit.normal, dir) > 0.0) == along {
+            hit.normal
+        } else {
+            [-hit.normal[0], -hit.normal[1], -hit.normal[2]]
+        },
+    };
+    // In with the normal facing the ray, as out of every solid; out with the normal on
+    // along it, as the outward normal of the face a ray leaves a box through.
+    let entry = turned(*hits.first()?, false);
+    let exit = hits
+        .iter()
+        .copied()
+        .find(|hit| hit.distance_m > entry.distance_m + CUT_SAME_POINT_M)
+        .map(|hit| turned(hit, true))
+        .unwrap_or_else(|| RayHit {
+            distance_m: entry.distance_m + MESH_SURFACE_M,
+            normal: [-entry.normal[0], -entry.normal[1], -entry.normal[2]],
+        });
+    Some(Cut::new(entry, exit))
+}
+
+/// A ray against a triangle mesh ([`cut_mesh`]) without the exit.
+pub fn ray_mesh(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option<RayHit> {
+    cut_mesh(origin, direction, mesh).map(|cut| cut.hit)
+}
+
 /// A ray against a prism ([`cut_prism`]) without the exit.
 pub fn ray_prism(
     origin: [f64; 3],
@@ -1011,8 +1097,9 @@ fn cast_among<'w>(
             &mut best,
         );
         consider(plant.map(|hit| (hit, None)), None, None, &mut best);
-        // The model's collider: its bounding box, each part of its own geometry, or the hull
-        // of a convex collider, each with what it is made of (else what the entity is); then
+        // The model's collider: its bounding box, each part of its own geometry, the hull
+        // of a convex collider or the triangles of a trimesh collider, each with what it is
+        // made of (else what the entity is); then
         // the collider of each of its attachments that declares one, where it lands (named by
         // its path), made of what the entity is.
         world.model_parts_described(e, &mut |part, material, attachment| {
@@ -1021,6 +1108,7 @@ fn cast_among<'w>(
                     cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
                 }
                 ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
+                ModelPart::Mesh(mesh) => cut_mesh(origin, dir, &mesh),
             };
             consider(cut(met), material.or(own), attachment, &mut best);
         });
@@ -1528,6 +1616,92 @@ mod tests {
         assert_eq!((h.distance_m, h.normal), (0.0, [-0.0, -1.0, -0.0]));
         let h = ray_cylinder([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3], 1.0, 2.0).unwrap();
         assert_eq!(h.distance_m, 0.0);
+    }
+
+    #[test]
+    fn a_mesh_is_cut_by_its_triangles_from_either_side() {
+        use gamecraft_world::TriMesh;
+        // Two walls across x, each 2 m high and 4 m wide along z: a lone quad at x = 0
+        // (facing -x) and one at x = 2 drawn with both sides, 0.2 m apart.
+        let quad = |x: f64| vec![[x, 0.0, -2.0], [x, 0.0, 2.0], [x, 2.0, 2.0], [x, 2.0, -2.0]];
+        let mut positions = quad(0.0);
+        positions.extend(quad(2.0));
+        positions.extend(quad(2.2));
+        let mesh = TriMesh::new(
+            positions,
+            vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11],
+        );
+        // East from x = -5: in at the first triangle met, the lone wall at x = 0, its normal
+        // facing the ray; out at the next crossing, the double wall's near side at x = 2,
+        // its normal on along the ray: what a round goes through runs from the first
+        // triangle to the next, whatever drew them.
+        let cut = cut_mesh([-5.0, 1.0, 0.3], [1.0, 0.0, 0.0], &mesh).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 5.0) && close3(cut.hit.normal, [-1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 7.0) && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        // A wall drawn once has no far side: out a surface's thickness on, the normal turned.
+        let lone = TriMesh::new(quad(0.0), vec![0, 1, 2, 0, 2, 3]);
+        let cut = cut_mesh([-5.0, 1.0, 0.3], [1.0, 0.0, 0.0], &lone).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 5.0) && close3(cut.hit.normal, [-1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 5.0 + MESH_SURFACE_M)
+                && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        // West from x = 5: in at the double wall's near side (x = 2.2), facing the ray; out
+        // at its far side (x = 2), along it.
+        let cut = cut_mesh([5.0, 1.0, -0.3], [-1.0, 0.0, 0.0], &mesh).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 2.8) && close3(cut.hit.normal, [1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 3.0) && close3(cut.exit.normal, [-1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert_eq!(
+            ray_mesh([5.0, 1.0, -0.3], [-1.0, 0.0, 0.0], &mesh),
+            Some(cut.hit)
+        );
+        // Over the top, past a wall's end, without a direction, or not finite: a miss.
+        assert!(cut_mesh([-5.0, 2.5, 0.0], [1.0, 0.0, 0.0], &mesh).is_none());
+        assert!(cut_mesh([-5.0, 1.0, 2.5], [1.0, 0.0, 0.0], &mesh).is_none());
+        assert!(cut_mesh([0.0; 3], [0.0; 3], &mesh).is_none());
+        assert!(cut_mesh([f64::NAN, 1.0, 0.0], [1.0, 0.0, 0.0], &mesh).is_none());
+        // From on a wall: distance 0. Along the diagonal two triangles share: a hit.
+        assert!(close(
+            cut_mesh([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], &mesh)
+                .unwrap()
+                .hit
+                .distance_m,
+            0.0
+        ));
+        let on_the_diagonal = cut_mesh([-5.0, 1.0, 0.0], [1.0, 0.0, 0.0], &mesh).unwrap();
+        assert!(close(on_the_diagonal.hit.distance_m, 5.0));
+        // A triangle that is not one (a corner that is not finite, no area, an index past
+        // the corners) is skipped, not a crash.
+        let junk = TriMesh::new(
+            vec![
+                [f64::NAN, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 0.0, 5.0],
+            ],
+            vec![0, 1, 2, 3, 4, 5, 0, 4, 6],
+        );
+        assert!(cut_mesh([0.2, 0.0, -5.0], [0.0, 0.0, 1.0], &junk).is_none());
+        assert!(cut_mesh([0.0; 3], [0.0, 1.0, 0.0], &TriMesh::default()).is_none());
     }
 
     #[test]
