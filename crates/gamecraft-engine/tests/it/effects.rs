@@ -11,6 +11,7 @@
 )]
 
 use gamecraft_engine::{Session, effects::document_effects};
+use gamecraft_math::Portable;
 use gamecraft_world::{Component, Effect, Material, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
 
@@ -1352,7 +1353,9 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
         sparks.lifetime_s[1] * 0.6,
         "60 % of the sparks' life"
     );
-    // Its up is the way the round flies on.
+    // Its up is the way the round flies on, turned off the surface until the burst's cone
+    // (the sparks' spread, 40 degrees) clears it: a skip of 5 degrees would else send the
+    // better part of its sparks into the sheet.
     let full = s.effect_runs();
     let ours = full
         .iter()
@@ -1363,12 +1366,28 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
         })
         .expect("the run");
     let up = gamecraft_math::DQuat::from_array(ours.origins[0].rotation) * gamecraft_math::DVec3::Y;
-    let want = gamecraft_math::DVec3::new(
+    let new_way = gamecraft_math::DVec3::new(
         direction[0].as_f64().unwrap(),
         direction[1].as_f64().unwrap(),
         direction[2].as_f64().unwrap(),
     );
-    assert!((up - want).length() < 1e-9, "{up:?} vs {want:?}");
+    // The sheet faces south: the burst is at least the sine of 40 degrees off it, eastwards,
+    // in the vertical plane of the round's new way.
+    let sheet = event["normal"].as_array().unwrap();
+    let normal = gamecraft_math::DVec3::new(
+        sheet[0].as_f64().unwrap(),
+        sheet[1].as_f64().unwrap(),
+        sheet[2].as_f64().unwrap(),
+    );
+    assert!(
+        up.dot(normal) >= gamecraft_math::deg_to_rad(40.0).psin() - 1e-9 && up.x > 0.0,
+        "{up:?} off {normal:?}, the round's new way {new_way:?}"
+    );
+    let across = |v: gamecraft_math::DVec3| (v - normal * v.dot(normal)).normalize();
+    assert!(
+        (across(up) - across(new_way)).length() < 1e-9,
+        "{up:?} is not over the round's new way {new_way:?}"
+    );
     assert!(
         (ours.origins[0].position[2] + 10.0).abs() < 0.02,
         "at the glancing point"

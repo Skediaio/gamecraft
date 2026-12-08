@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use gamecraft_math::{DQuat, DVec3};
+use gamecraft_math::{DQuat, DVec3, Portable};
 use gamecraft_sim::{DT, Event, EventKind, Sim};
 use gamecraft_world::{Effect, Emission, Emitter, EntityId, World};
 
@@ -451,6 +451,44 @@ fn frame_up(normal: [f64; 3]) -> [f64; 4] {
         DQuat::IDENTITY
     };
     rotation.to_array()
+}
+
+/// A vector of length 1 when `v` is finite and has a direction.
+fn unit(v: [f64; 3]) -> Option<DVec3> {
+    let d = DVec3::from_array(v);
+    (v.iter().all(|c| c.is_finite()) && d.length() > 1e-6).then(|| d.normalize())
+}
+
+/// The way the sparks of a glancing round go: the way it flies on (`direction`), turned
+/// towards the surface's outward `normal` as far as it takes for the burst's cone to clear
+/// the surface. Every particle's direction lies within `spread_deg` of the burst's
+/// (`docs/design/effects.md`), so a round that skips off at a shallow angle would else send
+/// the better part of its sparks into what it bounced off, where they are not seen. A spread
+/// of 90 degrees or more cannot be kept off the surface: the burst then goes straight up. A
+/// way or a normal without a direction gives up (the way, when the normal alone is lost).
+fn spray(direction: [f64; 3], normal: [f64; 3], spread_deg: f64) -> [f64; 3] {
+    let Some(d) = unit(direction) else {
+        return DVec3::Y.to_array();
+    };
+    let Some(n) = unit(normal) else {
+        return d.to_array();
+    };
+    if !spread_deg.is_finite() || spread_deg <= 0.0 {
+        return d.to_array();
+    }
+    if spread_deg >= 90.0 {
+        return n.to_array();
+    }
+    // The sine of the way's elevation above the surface, and the one it needs.
+    let out = d.dot(n);
+    let need = gamecraft_math::deg_to_rad(spread_deg).psin();
+    if out >= need {
+        return d.to_array();
+    }
+    // Of the ways `d + k n`, the one with the elevation needed has this `k`: turning towards
+    // the normal keeps the side of the surface the round flies off to.
+    let k = -out + need * ((1.0 - out * out).max(0.0) / (1.0 - need * need)).sqrt();
+    (d + n * k).normalize().to_array()
 }
 
 /// Notes where a run is at `now`, when it moved.
@@ -897,15 +935,18 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
                 );
             }
             // A round that glanced off: a short burst at the glancing point, along the way it
-            // flies on (a direction that is not usable is up).
+            // flies on, turned off the surface until the burst clears it (a direction that
+            // is not usable is up).
             EventKind::Ricochet {
                 point,
                 material,
                 direction,
+                normal,
                 ..
             } => {
                 if let Some(emitter) = ricochet(world, Some(material.as_str())) {
-                    bursts.push((emitter, *point, frame(*direction, 0.0), Source::Ricochet));
+                    let way = spray(*direction, *normal, emitter.spread_deg);
+                    bursts.push((emitter, *point, frame(way, 0.0), Source::Ricochet));
                 }
             }
             // A round or a landing met the surface of a water area: its splash there, up.
@@ -1011,4 +1052,65 @@ pub(crate) fn note(session: &mut Session, events: &[Event]) {
         return;
     };
     impacts(session, tick, events);
+}
+
+#[cfg(test)]
+mod spray_tests {
+    use super::spray;
+    use gamecraft_math::{DVec3, Portable, deg_to_rad};
+
+    fn way(elevation_deg: f64) -> [f64; 3] {
+        // East and `elevation_deg` above a surface that faces south.
+        let (sin, cos) = deg_to_rad(elevation_deg).psin_cos();
+        [cos, 0.0, sin]
+    }
+
+    /// The same vector to within a rounding of the sine and the cosine.
+    fn same(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
+    }
+
+    #[test]
+    fn a_shallow_skip_is_turned_off_the_surface_as_far_as_its_spread() {
+        let up = DVec3::from_array(spray(way(5.0), [0.0, 0.0, 1.0], 40.0));
+        let n = DVec3::Z;
+        assert!((up.length() - 1.0).abs() < 1e-12, "{up:?}");
+        let sine = deg_to_rad(40.0).psin();
+        assert!((up.dot(n) - sine).abs() < 1e-12, "{up:?}");
+        // Over the same side of the surface as the round flies off to.
+        let d = DVec3::from_array(way(5.0));
+        let (across, across_d) = (up - n * up.dot(n), d - n * d.dot(n));
+        assert!(
+            across.x > 0.0 && across.z.abs() < 1e-12 && across_d.x > 0.0,
+            "{up:?}"
+        );
+        assert!(
+            (across.normalize() - across_d.normalize()).length() < 1e-12,
+            "{up:?}"
+        );
+    }
+
+    #[test]
+    fn a_way_that_clears_the_surface_already_is_left_alone() {
+        // On the line itself: a way of exactly the spread is not turned (to a rounding).
+        let up = spray(way(40.0), [0.0, 0.0, 1.0], 40.0);
+        assert!(same(up, way(40.0)), "{up:?}");
+        let up = spray(way(70.0), [0.0, 0.0, 1.0], 40.0);
+        assert_eq!(up, way(70.0));
+    }
+
+    #[test]
+    fn what_cannot_be_kept_off_the_surface_goes_up_and_what_is_lost_falls_back() {
+        assert_eq!(spray(way(5.0), [0.0, 0.0, 1.0], 90.0), [0.0, 0.0, 1.0]);
+        assert_eq!(spray(way(5.0), [0.0, 0.0, 1.0], 180.0), [0.0, 0.0, 1.0]);
+        assert_eq!(spray(way(5.0), [0.0, 0.0, 1.0], f64::NAN), way(5.0));
+        // No normal: the way it flies on; no way: up.
+        let up = spray(way(5.0), [0.0; 3], 40.0);
+        assert!(same(up, way(5.0)), "{up:?}");
+        assert_eq!(spray([0.0; 3], [0.0, 0.0, 1.0], 40.0), [0.0, 1.0, 0.0]);
+        assert_eq!(
+            spray([f64::NAN, 0.0, 1.0], [0.0, 0.0, 1.0], 40.0),
+            [0.0, 1.0, 0.0]
+        );
+    }
 }

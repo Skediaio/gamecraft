@@ -7996,7 +7996,10 @@ Roadmap M3, *Effects*, the open items of 2026-12-06 (`design/effects.md`, *A pac
 - **A glancing round raises a short burst at the glancing point**, along the way it flies on
   (the `ricochet` event's `direction`, new): what a hit on the same material raises, a third of
   it (at least 8) with 60 % of its life. A full burst at a bounce read as a hit; a short one
-  along the new way reads as a skip.
+  along the new way reads as a skip. The burst is turned off the surface until its cone clears
+  it (every particle goes within the spread of the burst's way): the first picture of a skip
+  of 5 degrees showed 4 of its 8 sparks, the rest inside the sheet; the turn is towards the
+  normal, in the vertical plane of the new way, so it still reads as a skip.
 - **A hit is drawn once.** The window drew every `hit` itself as an emissive puff, above the
   particle burst the engine raises at the same place since 2026-12-06. Its puff now stays out
   of every hit the engine draws (a projectile's hit on anything but a body, a glancing round, a

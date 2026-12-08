@@ -85,7 +85,13 @@ whole.
   plate over one of its zones, raises nothing.
 - **A glancing round** (`ricochet` event; since 2026-12-07). A round that bounces off a
   surface raises a **short burst at the glancing point**, turned along the way it flies on
-  (its `direction`; a direction that is not usable is up): what a hit on the same material
+  (its `direction`; a direction that is not usable is up), turned further off the surface as
+  far as it takes for the burst's cone to clear it: every particle goes within `spread_deg`
+  of the burst's way (40 degrees for the sparks), so a skip of a few degrees would else send
+  the better part of its sparks into what it bounced off, where they are not seen (the first
+  picture of it showed 4 of 8). The turn is towards the surface's `normal`, in the vertical
+  plane of the round's new way, so the sparks still skip off to the side the round flies off
+  to; a spread of 90 degrees or more goes straight up. What a hit on the same material
   raises, with a third of its particles (at least 8: `RICOCHET_SHARE`,
   `RICOCHET_COUNT_MIN`) and 60 % of their life (`RICOCHET_LIFETIME_SHARE`). A material whose
   `effect` is `"none"` raises nothing here either.
