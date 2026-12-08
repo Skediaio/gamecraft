@@ -34,9 +34,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// Why a character went down later than the hit that caused it ([`EventKind::Down`]): so far
-/// only that it bled out ([`crate::bleed`]). A clock of a zone (`down_after_s`) is said by
-/// `delayed` alone, as it was before there was a cause.
+/// Why a character went down otherwise than by a hit itself ([`EventKind::Down`]): that it
+/// bled out ([`crate::bleed`]) or that it ran out of breath under water ([`crate::dive`]).
+/// The clock of a zone (`down_after_s`) is said by `delayed` alone, as it was before there
+/// was a cause; `Clock` is what a wound's countdown counts ([`crate::PendingDown`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
@@ -44,6 +45,9 @@ pub enum Cause {
     Clock,
     /// The character bled out: it lost `bleed_down_share` of its blood.
     Bleed,
+    /// The character ran out of breath under water until its health was used up
+    /// (`docs/design/water.md`, *Diving and breath*); the character is its own `who`.
+    Drowning,
 }
 
 /// Where an item is in a container: the container, the slot by its name and the item's index
@@ -371,8 +375,9 @@ pub enum EventKind {
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
     /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
-    /// ([`EventKind::Wounded`]), or the character bled out ([`EventKind::Bleeding`]); `who`
-    /// fired the round that caused it.
+    /// ([`EventKind::Wounded`]), the character bled out ([`EventKind::Bleeding`]) or it ran
+    /// out of breath under water until its health was used up ([`crate::dive`]); `who` fired
+    /// the round that caused it, or is the character itself for a drowning.
     Down {
         /// The shooter (`$who`).
         who: EntityId,
@@ -384,11 +389,12 @@ pub enum EventKind {
         zone: Option<String>,
         /// True when a wound's clock ran out: the hit that started it came
         /// `down_after_s` seconds earlier, and until this tick the character fought on. True
-        /// too when the character bled out. Left out when the hit itself downed it.
+        /// too when the character bled out or drowned. Left out when the hit itself downed
+        /// it.
         #[serde(skip_serializing_if = "is_false")]
         delayed: bool,
-        /// `bleed` when the character bled out; left out for every other down, so their JSON
-        /// is as it was.
+        /// `bleed` when the character bled out and `drowning` when it ran out of breath under
+        /// water; left out for every other down, so their JSON is as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
     },
@@ -889,6 +895,28 @@ pub enum EventKind {
         /// The health it came back with.
         health: f64,
     },
+    /// The character `who` went under the surface of the water area `target`: its eye is
+    /// below the surface (`docs/design/water.md`, *Diving and breath*), and from this tick it
+    /// spends its breath. Said once a dive, the tick the eye went under; the `surfaced` of the
+    /// same water says when it is over. A trigger waits for it with `{"event": "dived",
+    /// "who"?, "target"?}`.
+    Dived {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The entity with the `water` component (`$target`).
+        target: EntityId,
+    },
+    /// The character `who` came out of the water area `target`: its eye was under its surface
+    /// and no longer is (it rose, walked ashore from under, or the water went), and from this
+    /// tick its breath comes back (`docs/design/water.md`, *Diving and breath*). Said once a
+    /// dive, the tick the eye came out. A trigger waits for it with `{"event": "surfaced",
+    /// "who"?, "target"?}`.
+    Surfaced {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The entity with the `water` component it was under (`$target`).
+        target: EntityId,
+    },
     /// The character `who` took the seat `seat` (its id) of the vehicle `target`
     /// ([`crate::seats`]): by `vehicle.enter`, or by a press of `interact` beside it. A
     /// trigger waits for it with `{"event": "entered", "who"?, "target"?}`.
@@ -1041,6 +1069,8 @@ impl EventKind {
             EventKind::InventoryFailed { .. } => "inventory_failed",
             EventKind::Died { .. } => "died",
             EventKind::Revived { .. } => "revived",
+            EventKind::Dived { .. } => "dived",
+            EventKind::Surfaced { .. } => "surfaced",
             EventKind::Entered { .. } => "entered",
             EventKind::Exited { .. } => "exited",
             EventKind::NavHeld { .. } => "nav.held",
@@ -1082,6 +1112,8 @@ impl EventKind {
             | EventKind::InventoryFailed { who, .. }
             | EventKind::Died { who, .. }
             | EventKind::Revived { who, .. }
+            | EventKind::Dived { who, .. }
+            | EventKind::Surfaced { who, .. }
             | EventKind::Entered { who, .. }
             | EventKind::Exited { who, .. }
             | EventKind::ClipEnded { who, .. }
@@ -1154,6 +1186,8 @@ impl EventKind {
             | EventKind::InventoryFailed { item, .. } => Some(*item),
             EventKind::Died { target, .. }
             | EventKind::Revived { target, .. }
+            | EventKind::Dived { target, .. }
+            | EventKind::Surfaced { target, .. }
             | EventKind::Entered { target, .. }
             | EventKind::Exited { target, .. } => Some(*target),
             EventKind::VehicleHit { target, .. } | EventKind::VehicleDisabled { target, .. } => {

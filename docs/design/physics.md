@@ -408,10 +408,46 @@ ticks (the test of `take_over` with bodies).
   `convex-hulls` of `gamecraft-wasmcheck`: two walkers stopped a radius from a face of a
   wedge, a ball rolled off a ramp, three rays, hashed every second for ten seconds, its
   native checkpoints pinned.
-  box per `*_collider` node or per mesh part, as today. M4 adds `trimesh`: the host hands over
-  the triangles of the `*_collider` nodes as derived data (`World::set_model_meshes`), as it
-  hands over boxes now, and a fixed model collides as its geometry. A dynamic model takes the
-  convex hull of those parts instead: a triangle mesh has no volume to give a mass.
+- A `model` component with the `trimesh` collider (2026-12-08) is the triangles of each of its
+  asset's collision meshes (the meshes of the finest level, or of the `*_collider` nodes when
+  the file has them), placed where the entity places them: the host reads them from the file
+  (`gamecraft-project`) and hands them over as derived data (`World::set_model_meshes`, with
+  what each mesh is made of), as it hands over the boxes and the hulls. It is a collider for
+  models that never move: the document refuses `body` together with `trimesh`, naming
+  `model.collider` and the `convex` collider to take instead, and the simulation keeps the
+  same fence (`decisions.md`, 2026-12-08). The library meets it as one fixed `TriMesh` collider
+  per mesh, met from both sides, with the edges its triangles share mended (the library's
+  `FIX_INTERNAL_EDGES_TWO_SIDED`; a prism's surface has none of that): the contact at such an
+  edge takes both faces into account, as the terrain's does. A rigid body and a swept shape
+  meet the triangles there.
+  The rest is the engine's own maths on the triangles, as for a prism. A ray, a line of sight
+  and a sound's way are cut by every triangle (Möller–Trumbore) from either side; the entry's
+  normal faces the ray, and the exit is the next crossing past it, its normal on along the ray
+  (as the outward normal of the face a box is left through), or a tenth of a metre on
+  (`MESH_SURFACE_M`) where the mesh gives a surface no far side. A character's circle is pushed off the shadow a wall throws on the ground plane, from
+  the wall's foot up to its top; a floor, a ramp or a deck is the ground under the point it
+  covers, however it slopes; a surface between a step above the feet and the head pushes the
+  circle out, as a low roof does, and one over the head as it stands stops a rise. The mesh has
+  no inside: nothing is carried out of a courtyard, off the far side of a wall drawn once or
+  from under a bridge, and an L-shaped wall leaves its inner corner free where its box filled
+  it. The triangles of the assets a world collides as are in the state hash, only when there
+  are any, so a world without a `trimesh` model hashes as it did. Caps, with a sentence that
+  names the entity and the mesh: 65 536 triangles a mesh, 262 144 an asset; a mesh with no
+  triangles, a vertex that is not finite or a triangle naming a vertex that does not exist is
+  refused before anything is inserted, and a triangle without area is skipped. A model with
+  the collider whose meshes were not handed over collides as its bounding box, and
+  `sim.state`'s `problems` say which entity and why. Not yet: a character does not vault over
+  a mesh wall.
+- What a mesh costs is the count of its triangles (AGENTS.md rule 18). A ray meets every
+  triangle of a mesh until the nearest crossing is known (Möller–Trumbore: 65 536 for the most
+  a mesh may hold, once per ray, never per tick of a body). A character is looked at through
+  a grid of at most 64 by 64 cells over the box around the mesh, cells of a quarter of a metre
+  at the least, so a walk stops where a wall is whether it is drawn with two triangles or
+  sixty-five thousand (`the_cost_of_a_mesh_next_to_a_box` of `gamecraft-sim`). The oracle
+  across targets is `trimesh-walls` of `gamecraft-wasmcheck`: three walkers (one resting in the
+  inner corner of an L, one through an arch's opening), a ball driven at the wall of a second
+  L and held a radius from it, two rounds and four rays, hashed every second for ten seconds,
+  its native checkpoints pinned.
 - **The colliders of a model's attachments are the model's (2026-12-06).** An attachment may
   declare a box and a mass (`design/attachments.md`, *A mount's collider and mass*). A fixed
   model is one fixed cuboid per box, its own first and then one per attachment that declares

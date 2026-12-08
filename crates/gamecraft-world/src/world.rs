@@ -16,7 +16,8 @@ use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, Model, ModelClip,
-    ModelClips, ModelCollider, ModelHull, ModelHulls, ModelPart, NodePart, Nodes,
+    ModelClips, ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodePart,
+    Nodes,
 };
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
@@ -164,6 +165,10 @@ pub struct World {
     /// collider uses), by asset path, with why a mesh has none: derived from the assets by
     /// the host, never written to the file ([[`World::set_model_hulls`]]).
     model_hulls: BTreeMap<String, ModelHulls>,
+    /// The triangles of the collision meshes of the model assets (what the `trimesh` collider
+    /// uses), by asset path, with why a mesh is left out: derived from the assets by the
+    /// host, never written to the file ([[`World::set_model_meshes`]]).
+    model_meshes: BTreeMap<String, ModelMeshes>,
     /// The collider each model asset's file says is its default (`asset.extras.gamecraft.collider`),
     /// by asset path: what a model written with `auto` takes. Derived from the assets by the
     /// host, never written to the file ([[`World::set_model_defaults`]]).
@@ -525,6 +530,7 @@ impl World {
             model_parts: BTreeMap::new(),
             model_part_materials: BTreeMap::new(),
             model_hulls: BTreeMap::new(),
+            model_meshes: BTreeMap::new(),
             model_defaults: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
@@ -616,7 +622,8 @@ impl World {
 
     /// The boxes the collider of `entity`'s model meets: its own (the bounding box for `box`;
     /// every part placed for the entity for `mesh`, its bounding box until the host handed
-    /// the parts over; the box around each hull for `convex`; none for `none`), then one per
+    /// the parts over; the box around each hull for `convex` and each mesh for `trimesh`;
+    /// none for `none`), then one per
     /// attachment of it that declares a collider, where the attachment lands
     /// ([`crate::attachments::collider`]), in the order the file lists them, whatever the
     /// model's own collider is: the root's collision is the union of its own and its
@@ -629,8 +636,9 @@ impl World {
     /// [`World::model_boxes`], and with each box the material its part is made of: the name
     /// the part's node declares in `extras.gamecraft.material` ([`World::set_model_parts`]),
     /// `None` for the bounding box, for a part that declares none and for an attachment's
-    /// box. A name the world's `materials` does not have is given as it is. A convex hull is
-    /// given as the box around it; [`World::model_parts_placed`] gives the hull itself.
+    /// box. A name the world's `materials` does not have is given as it is. A convex hull and
+    /// a mesh are given as the box around them; [`World::model_parts_placed`] gives the hull
+    /// and the mesh themselves.
     pub fn model_boxes_with_materials<'m>(
         &'m self,
         entity: &'m Entity,
@@ -678,7 +686,9 @@ impl World {
     /// part that declares no material): the bounding box for `box`; for `mesh` every part
     /// the host handed over, else the bounding box; for `convex` the hull of every collision
     /// mesh of the asset, or of the one `from` names, else the bounding box
-    /// ([`World::model_hull_trouble`] says why); nothing for `none` or without a model; then
+    /// ([`World::model_hull_trouble`] says why); for `trimesh` the triangles of every
+    /// collision mesh of the asset, else the bounding box ([`World::model_mesh_trouble`] says
+    /// why); nothing for `none` or without a model; then
     /// one box per attachment of it that declares a collider, where the attachment lands, of
     /// what the entity is made. How many were given is returned.
     pub fn model_parts_placed<'m>(
@@ -776,6 +786,27 @@ impl World {
                 }
                 given
             }
+            ModelCollider::Trimesh => {
+                let meshes = self.model_meshes_of(&model.asset);
+                if meshes.is_empty() {
+                    return self.give_the_box(entity, visit);
+                }
+                let scale = entity.scale.times([model.scale; 3]);
+                let orientation = entity.orientation();
+                let mut given = 0;
+                for mesh in meshes {
+                    let Some(placed) = mesh.mesh.placed(scale, &orientation, entity.position)
+                    else {
+                        continue;
+                    };
+                    visit(ModelPart::Mesh(placed), mesh.material.as_deref());
+                    given += 1;
+                }
+                if given == 0 {
+                    return self.give_the_box(entity, visit);
+                }
+                given
+            }
             _ => self.give_the_box(entity, visit),
         }
     }
@@ -855,6 +886,68 @@ impl World {
              bounding box",
             entity.id, entity.name
         ))
+    }
+
+    /// The triangles of the collision meshes of the asset `asset` that the `trimesh` collider
+    /// takes; none until the host hands them over ([`World::set_model_meshes`]).
+    pub fn model_meshes_of(&self, asset: &str) -> &[ModelMesh] {
+        self.model_meshes
+            .get(asset)
+            .map(|measured| measured.meshes.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Why the `trimesh` collider of `entity`'s model meets as the bounding box, when it does:
+    /// a sentence naming the entity and the mesh. `None` for anything else.
+    pub fn model_mesh_trouble(&self, entity: &Entity) -> Option<String> {
+        let model = entity.model()?;
+        if self.model_collider(entity) != Some(&ModelCollider::Trimesh) {
+            return None;
+        }
+        if !self.model_meshes_of(&model.asset).is_empty() {
+            return None;
+        }
+        let why = match self.model_meshes.get(&model.asset) {
+            None => "the host has not handed over the meshes of its asset".to_string(),
+            Some(measured) => measured.notes.join("; "),
+        };
+        Some(format!(
+            "entity {} (\"{}\") has the `trimesh` collider, but {why}; it collides as its \
+             bounding box",
+            entity.id, entity.name
+        ))
+    }
+
+    /// The triangles of the collision meshes of the model asset `asset`, as the host derived
+    /// them for the `trimesh` collider; `None` when the host gave none.
+    pub fn model_meshes(&self, asset: &str) -> Option<&ModelMeshes> {
+        self.model_meshes.get(asset)
+    }
+
+    /// Every asset's meshes the host gave, by path.
+    pub fn all_model_meshes(&self) -> &BTreeMap<String, ModelMeshes> {
+        &self.model_meshes
+    }
+
+    /// Hands over the triangles of the collision meshes of the model assets (by asset path),
+    /// with what each is made of and why a mesh is left out
+    /// ([`gamecraft_project::inspect`]). Derived data: none of it is written to the file
+    /// and none of it changes the document's text. A mesh that is not valid (a vertex that is
+    /// not finite, a triangle naming a vertex that does not exist, more triangles than
+    /// [`crate::trimesh::MAX_MESH_TRIANGLES`]) or named too long is left out (the model then
+    /// collides as the meshes it has, or as its bounding box), and at most
+    /// [`MAX_MODEL_PARTS`] are kept per asset. The meshes replace those the world had.
+    pub fn set_model_meshes(&mut self, meshes: BTreeMap<String, ModelMeshes>) {
+        self.model_meshes = meshes
+            .into_iter()
+            .map(|(asset, mut measured)| {
+                measured.meshes.retain(ModelMesh::is_valid);
+                measured.meshes.truncate(MAX_MODEL_PARTS);
+                measured.notes.truncate(MAX_MODEL_PARTS);
+                (asset, measured)
+            })
+            .filter(|(_, measured)| !measured.meshes.is_empty() || !measured.notes.is_empty())
+            .collect();
     }
 
     /// The convex hulls of the collision meshes of the model asset `asset`, as the host
@@ -976,8 +1069,10 @@ impl World {
                 }
             }
             if let Some(model) = entity.model()
-                && model.collider == ModelCollider::Mesh
-                && self.part_is_made_of(&model.asset, name)
+                && ((model.collider == ModelCollider::Mesh
+                    && self.part_is_made_of(&model.asset, name))
+                    || (self.model_collider(entity) == Some(&ModelCollider::Trimesh)
+                        && self.mesh_is_made_of(&model.asset, name)))
             {
                 users.model_parts.push((entity.id, model.asset.clone()));
             }
@@ -1000,6 +1095,14 @@ impl World {
                     .zip(parts)
                     .any(|(material, _)| material.as_deref() == Some(name))
             })
+    }
+
+    /// Whether a collision mesh of the asset `asset` that the world has says it is made of
+    /// `name`, as the `trimesh` collider takes it ([`World::set_model_meshes`]).
+    fn mesh_is_made_of(&self, asset: &str, name: &str) -> bool {
+        self.model_meshes_of(asset)
+            .iter()
+            .any(|mesh| mesh.material.as_deref() == Some(name))
     }
 
     /// The sheet `name` of the world's `sheets` ([`crate::sprite`]); `None` when there is none.
@@ -3273,6 +3376,7 @@ impl World {
             model_parts: BTreeMap::new(),
             model_part_materials: BTreeMap::new(),
             model_hulls: BTreeMap::new(),
+            model_meshes: BTreeMap::new(),
             model_defaults: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),

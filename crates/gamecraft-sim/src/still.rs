@@ -33,6 +33,9 @@ const HASH_MARK_HULLS: u64 = 0x20CC_0BCC_20CC_0BCC;
 /// Marks the collider defaults the assets' files declare, for the models that follow them,
 /// in the static hash.
 const HASH_MARK_DEFAULTS: u64 = 0xDEFA_0175_DEFA_0175;
+/// Marks the triangles of the assets that collide as the triangles of their meshes in the
+/// static hash.
+const HASH_MARK_TRIANGLES: u64 = 0x711A_091E_711A_091E;
 
 /// The entity as the static hash sees it: a character at the origin (wherever it stands: its
 /// position is hashed per tick), a rigid body at the origin and unturned (its pose is hashed
@@ -86,14 +89,16 @@ fn collider_of<'a>(world: &'a World, e: &'a Entity) -> Option<&'a ModelCollider>
 }
 
 /// Enters what the model of `e` makes the hash read: the asset it collides by the bounds of
-/// (counted per asset), the entity when it collides as its own geometry, and the entity when
-/// it collides as the hulls of its asset (with the mesh its collider names, if any).
+/// (counted per asset), the entity when it collides as its own geometry, the entity when it
+/// collides as the hulls of its asset (with the mesh its collider names, if any), as the
+/// triangles of its asset, and the entity whose collider follows its asset's file.
 fn enter(
     world: &World,
     used: &mut BTreeMap<String, usize>,
     meshed: &mut Vec<(EntityId, String)>,
     hulled: &mut Vec<(EntityId, String, Option<String>)>,
     auto: &mut Vec<(EntityId, String)>,
+    triangled: &mut Vec<(EntityId, String)>,
     e: &Entity,
 ) {
     let Some(model) = e.model() else {
@@ -116,6 +121,12 @@ fn enter(
             hulled.insert(at, (e.id, model.asset.clone(), from.clone()));
         }
     }
+    if collider == Some(&ModelCollider::Trimesh) {
+        let at = triangled.partition_point(|(id, _)| *id < e.id);
+        if triangled.get(at).is_none_or(|(id, _)| *id != e.id) {
+            triangled.insert(at, (e.id, model.asset.clone()));
+        }
+    }
     if model.collider == ModelCollider::Auto {
         let at = auto.partition_point(|(id, _)| *id < e.id);
         if auto.get(at).is_none_or(|(id, _)| *id != e.id) {
@@ -131,6 +142,7 @@ fn leave(
     meshed: &mut Vec<(EntityId, String)>,
     hulled: &mut Vec<(EntityId, String, Option<String>)>,
     auto: &mut Vec<(EntityId, String)>,
+    triangled: &mut Vec<(EntityId, String)>,
     e: &Entity,
 ) {
     let Some(model) = e.model() else {
@@ -157,6 +169,10 @@ fn leave(
     if auto.get(at).is_some_and(|(id, _)| *id == e.id) {
         auto.remove(at);
     }
+    let at = triangled.partition_point(|(id, _)| *id < e.id);
+    if triangled.get(at).is_some_and(|(id, _)| *id == e.id) {
+        triangled.remove(at);
+    }
 }
 
 /// What the static hash is taken of: the running world's text in pieces, with its characters
@@ -180,6 +196,9 @@ pub(crate) struct Still {
     /// The entities whose model says `auto`, with the asset of each, in id order: what the
     /// file of that asset declares as its collider moves them.
     auto: Vec<(EntityId, String)>,
+    /// The entities whose model collides as the triangles of its asset, with the asset of
+    /// each, in id order: what the host handed over as its meshes moves them.
+    triangled: Vec<(EntityId, String)>,
     /// The hash of it all, taken again whenever the text or the assets change.
     hash: u64,
 }
@@ -192,6 +211,7 @@ impl Still {
         let mut meshed = Vec::new();
         let mut hulled = Vec::new();
         let mut auto = Vec::new();
+        let mut triangled = Vec::new();
         for entity in world.entities() {
             enter(
                 world,
@@ -199,6 +219,7 @@ impl Still {
                 &mut meshed,
                 &mut hulled,
                 &mut auto,
+                &mut triangled,
                 entity,
             );
         }
@@ -209,6 +230,7 @@ impl Still {
             meshed,
             hulled,
             auto,
+            triangled,
             hash: 0,
         };
         still.hash = still.hashed(world);
@@ -243,6 +265,7 @@ impl Still {
                     &mut self.meshed,
                     &mut self.hulled,
                     &mut self.auto,
+                    &mut self.triangled,
                     old,
                 );
             }
@@ -253,6 +276,7 @@ impl Still {
                     &mut self.meshed,
                     &mut self.hulled,
                     &mut self.auto,
+                    &mut self.triangled,
                     now,
                 );
             }
@@ -275,8 +299,8 @@ impl Still {
 
     /// The static hash ([`Sim::state_hash`](crate::Sim::state_hash)): of the text, then of
     /// the bounds of the assets that collide and of the parts of those that collide as their
-    /// own geometry, each written only when there are any, so a world without models hashes
-    /// as before.
+    /// own geometry, of the hulls and of the triangles, each written only when there are
+    /// any, so a world without models hashes as before.
     pub(crate) fn hash(&self) -> u64 {
         self.hash
     }
@@ -380,6 +404,39 @@ impl Still {
                         for vertex in face {
                             hasher.write_u32(*vertex);
                         }
+                    }
+                }
+            }
+        }
+        // The triangles the `trimesh` colliders meet: written only when the host handed
+        // any over, so a world without them hashes as it did before.
+        let triangled: Vec<(&str, &[gamecraft_world::ModelMesh])> = self
+            .triangled
+            .iter()
+            .filter_map(|(_, asset)| {
+                let meshes = world.model_meshes_of(asset);
+                (!meshes.is_empty()).then_some((asset.as_str(), meshes))
+            })
+            .collect();
+        if !triangled.is_empty() {
+            hasher.write_u64(HASH_MARK_TRIANGLES);
+            for (asset, meshes) in triangled {
+                hasher.write_str(asset);
+                for mesh in meshes {
+                    match &mesh.material {
+                        Some(name) => {
+                            hasher.write_bool(true);
+                            hasher.write_str(name);
+                        }
+                        None => hasher.write_bool(false),
+                    }
+                    for point in &mesh.mesh.positions {
+                        for v in point {
+                            hasher.write_f64(*v);
+                        }
+                    }
+                    for index in &mesh.mesh.indices {
+                        hasher.write_u32(*index);
                     }
                 }
             }

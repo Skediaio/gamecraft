@@ -794,7 +794,8 @@ pub(crate) fn solids_between(
             && model.solid
             && world.model_collider(e).is_some_and(|c| c.collides())
         {
-            // The model's collider: each box, or the hull of a `convex` collider by its faces.
+            // The model's collider: each box, the hull of a `convex` collider by its faces,
+            // or the triangles of a `trimesh` collider.
             world.model_parts_placed(e, &mut |part, _| {
                 if box_hit {
                     return;
@@ -806,6 +807,7 @@ pub(crate) fn solids_between(
                     ModelPart::Hull(hull) => {
                         ray::ray_convex(from, dir, hull.points(), hull.faces())
                     }
+                    ModelPart::Mesh(mesh) => ray::ray_mesh(from, dir, &mesh),
                 };
                 box_hit = met.is_some_and(|hit| hit.distance_m <= reach);
             });

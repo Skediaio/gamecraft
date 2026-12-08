@@ -1,7 +1,7 @@
 //! Water through the commands: `water.add` and `water.set` keep the level as a world height
 //! and the outline in the entity's frame; `query.ground` and `query.ground_height` say where
-//! it is water and how deep; a walker wades while playing, and the game master can add water
-//! ahead of one; hostile parameters change nothing.
+//! it is water, how deep and how it flows; a walker wades while playing and is pushed by a
+//! flow, and the game master can add water ahead of one; hostile parameters change nothing.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -822,4 +822,229 @@ fn without_sound_settings_a_splash_is_silent_and_water_without_a_material_names_
         events.iter().all(|e| e["kind"] != "splash"),
         "nothing sounds without settings: {events:?}"
     );
+}
+
+#[test]
+fn water_add_and_water_set_take_a_flow_and_say_it() {
+    let mut s = flat();
+    // Left out: still water. No flow is written, and the answer says [0, 0].
+    let still = s.run("water.add", &pond(0.4)).unwrap();
+    assert_eq!(still["flow_mps"], json!([0.0, 0.0]), "{still}");
+    let e = s.run("entity.get", &json!({"id": "Pond"})).unwrap();
+    assert!(e["components"][0].get("flow").is_none(), "{e}");
+    // A river 2 m deep flowing east at 1.5 m/s: the flow is written, on the world's axes.
+    let mut river = pond(2.0);
+    river["name"] = json!("River");
+    river["flow"] = json!([1.5, 0]);
+    let added = s.run("water.add", &river).unwrap();
+    assert_eq!(added["flow_mps"], json!([1.5, 0.0]), "{added}");
+    assert_eq!(added["position"], json!([7.0, 2.0, 0.0]), "{added}");
+    let flow_of = |s: &mut Session| {
+        let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
+        e["components"][0]["flow"].clone()
+    };
+    assert_eq!(flow_of(&mut s), json!([1.5, 0.0]));
+    // `water.set` changes the flow and nothing else: the level and the outline stay.
+    let edited = s
+        .run("water.set", &json!({"id": "River", "flow": [0, -2]}))
+        .unwrap();
+    assert_eq!(edited["flow_mps"], json!([0.0, -2.0]), "{edited}");
+    assert_eq!(edited["level_m"], 2.0, "{edited}");
+    assert_eq!(flow_of(&mut s), json!([0.0, -2.0]));
+    let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
+    assert_eq!(
+        e["components"][0]["outline"],
+        json!([[-5.0, -20.0], [5.0, -20.0], [5.0, 20.0], [-5.0, 20.0]])
+    );
+    // A flow of 0 on both axes is still water again: none is written.
+    let edited = s
+        .run("water.set", &json!({"id": "River", "flow": [0, 0]}))
+        .unwrap();
+    assert_eq!(edited["flow_mps"], json!([0.0, 0.0]), "{edited}");
+    let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
+    assert!(e["components"][0].get("flow").is_none(), "{e}");
+    // Left out of `water.set`, the water keeps its flow.
+    s.run("water.set", &json!({"id": "River", "flow": [-0.5, 0.25]}))
+        .unwrap();
+    let edited = s
+        .run("water.set", &json!({"id": "River", "level_m": 1.2}))
+        .unwrap();
+    assert_eq!(edited["flow_mps"], json!([-0.5, 0.25]), "{edited}");
+    assert_eq!(edited["level_m"], 1.2);
+    // The document round-trips with it, and a changed flow is one undo step.
+    let text = s.document().to_json().unwrap();
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(&back, s.document());
+    assert!(text.contains(r#""flow""#), "{text}");
+    s.run("water.set", &json!({"id": "River", "flow": [0, 3]}))
+        .unwrap();
+    assert_eq!(flow_of(&mut s), json!([0.0, 3.0]));
+    s.undo().unwrap();
+    assert_eq!(flow_of(&mut s), json!([-0.5, 0.25]));
+}
+
+#[test]
+fn a_bad_flow_is_refused_by_name_and_changes_nothing() {
+    let mut s = flat();
+    s.run("water.add", &pond(0.4)).unwrap();
+    s.run(
+        "entity.add",
+        &json!({"name": "Rock", "position": [40, 2, 40]}),
+    )
+    .unwrap();
+    let shape: &[&str] = &["`flow` must be [x, z]"];
+    let beyond: &[&str] = &["`flow` must be [x, z]", "±20"];
+    let any: &[&str] = &["`flow`"];
+    for (flow, needles) in [
+        (json!([1, 25]), beyond),
+        (json!([-20.5, 0]), beyond),
+        (json!([1]), shape),
+        (json!([1, 2, 3]), shape),
+        (json!([1, "north"]), shape),
+        (json!([null, 0]), shape),
+        (json!([[1], 0]), shape),
+        (json!([]), shape),
+        (json!(2.5), any),
+        (json!("fast"), any),
+    ] {
+        for (command, mut params) in [
+            ("water.add", pond(0.4)),
+            ("water.set", json!({"id": "Pond"})),
+        ] {
+            params["flow"] = flow.clone();
+            refuse(&mut s, command, params, needles);
+        }
+    }
+    // The named maximum is a flash flood, not an error.
+    let added = s
+        .run("water.add", &json!({"name": "Flood", "flow": [0, -20]}))
+        .unwrap();
+    assert_eq!(added["flow_mps"], json!([0.0, -20.0]), "{added}");
+    // A flow alone makes no water, as a level alone makes none.
+    refuse(
+        &mut s,
+        "water.set",
+        json!({"id": "Rock", "flow": [1, 0]}),
+        &["has no water"],
+    );
+    // A water component given to `entity.add` is checked by the document, naming the axis.
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water", "flow": [0, 1e9]}]}),
+        &["water.flow[1]"],
+    );
+}
+
+#[test]
+fn the_ground_queries_say_how_the_water_there_flows() {
+    let mut s = flat();
+    let dry = s
+        .run("query.ground_height", &json!({"x": 7, "z": 0}))
+        .unwrap();
+    assert_eq!(dry["water_flow_mps"], Value::Null, "{dry}");
+    // Still water flows at [0, 0].
+    s.run("water.add", &pond(0.8)).unwrap();
+    let still = s
+        .run("query.ground_height", &json!({"x": 7, "z": 0}))
+        .unwrap();
+    assert_eq!(still["water_flow_mps"], json!([0.0, 0.0]), "{still}");
+    // A river flows north-east over the pond's east half and on past it. Where the two overlap
+    // the pond's surface is the higher one, so its stillness counts; past the pond the
+    // river's flow does.
+    s.run(
+        "water.add",
+        &json!({"name": "River", "level_m": 0.5, "outline": [[7, -20], [17, -20], [17, 20], [7, 20]], "flow": [1.5, -0.5]}),
+    )
+    .unwrap();
+    let asked = s
+        .run(
+            "query.ground",
+            &json!({"points": [[0, 0], [5, 0], [9, 0], [15, 0], [20, 0]]}),
+        )
+        .unwrap();
+    let flows: Vec<Value> = asked["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["water_flow_mps"].clone())
+        .collect();
+    assert_eq!(
+        flows,
+        [
+            Value::Null,
+            json!([0.0, 0.0]),
+            json!([0.0, 0.0]),
+            json!([1.5, -0.5]),
+            Value::Null,
+        ],
+        "{asked}"
+    );
+    // The river made still: the same point says [0, 0].
+    s.run("water.set", &json!({"id": "River", "flow": [0, 0]}))
+        .unwrap();
+    let one = s
+        .run("query.ground_height", &json!({"x": 15, "z": 0}))
+        .unwrap();
+    assert_eq!(one["water_flow_mps"], json!([0.0, 0.0]), "{one}");
+}
+
+#[test]
+fn while_playing_a_wader_is_pushed_by_the_flow_and_the_state_says_it() {
+    // Nobody moves: the water does. A pond 1 m deep flows east at 2 m/s: a character
+    // standing in it is pushed by a third of the flow (1 m of water is a third of the way
+    // from nothing to 1.5 m), 0.67 m/s, and a loose ball drifts with it.
+    let mut s = flat();
+    let mut river = pond(1.0);
+    river["flow"] = json!([2, 0]);
+    s.run("water.add", &river).unwrap();
+    for (name, x) in [("Wader", 3.0), ("Dry", 20.0)] {
+        s.run(
+            "entity.add",
+            &json!({"name": name, "position": [x, 0, 0], "components": [{"type": "character"}]}),
+        )
+        .unwrap();
+    }
+    s.run(
+        "entity.add",
+        &json!({"name": "Ball", "position": [5, 1.5, 5], "components": [
+            {"type": "shape", "kind": "sphere", "size": [0.2, 0.2, 0.2]},
+            {"type": "body", "mass_kg": 1},
+        ]}),
+    )
+    .unwrap();
+    let character = |state: &Value, who: &str| -> Value {
+        state["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == who)
+            .unwrap_or_else(|| panic!("no {who} in {state}"))
+            .clone()
+    };
+    s.run("sim.start", &json!({})).unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let wader = character(&state, "Wader");
+    assert_eq!(wader["water_flow_mps"], json!([2.0, 0.0]), "{wader}");
+    assert_eq!(wader["water_depth_m"], 1.0);
+    assert!(character(&state, "Dry").get("water_flow_mps").is_none());
+    // 5 s: 3.33 m downstream, to within a pushed step; the dry one has not moved and the
+    // ball has drifted with the water, no faster than it.
+    s.run("sim.step", &json!({"seconds": 5})).unwrap();
+    let x = x_of(&mut s, "Wader");
+    assert!((x - 3.0 - 10.0 / 3.0).abs() < 1e-6, "x {x}");
+    assert_eq!(x_of(&mut s, "Dry"), 20.0);
+    let ball = x_of(&mut s, "Ball");
+    assert!((5.5..=15.0).contains(&ball), "the ball: x {ball}");
+    // The game master stills the water under the wader's feet: from then on nothing pushes
+    // it, and the state says so.
+    s.run("water.set", &json!({"id": "Pond", "flow": [0, 0]}))
+        .unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert!(
+        character(&state, "Wader").get("water_flow_mps").is_none(),
+        "still water carries nothing"
+    );
+    s.run("sim.step", &json!({"seconds": 5})).unwrap();
+    assert_eq!(x_of(&mut s, "Wader"), x, "still water carries nothing");
 }

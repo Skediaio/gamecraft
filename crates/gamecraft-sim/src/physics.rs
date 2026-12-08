@@ -48,6 +48,9 @@
 //!   for that step so that it comes out where the copy did ([`crate::vehicle_dynamics::landing`]).
 //!   The adapter adds the rolling resistance and the drag of the air, and keeps a body on its
 //!   springs awake.
+//! - **Water** ([`Physics::drift`]): the flow of a water area carries a rigid body in it, as a
+//!   drag towards the flow's velocity: an impulse before the step, in the simulation's order
+//!   ([`crate::water`] docs, *Flow*). Nothing floats a body: the water pushes, the bed holds.
 //! - **The work** ([`Work`], [`Physics::last_work`]): what the last step did, counted where a
 //!   clock cannot be read (AGENTS.md rule 18): the dynamic bodies awake and asleep, the contact
 //!   pairs the narrow phase holds and those that touch, the joints solved and the wheel casts
@@ -83,6 +86,7 @@ use gamecraft_world::Deformation;
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
 use gamecraft_world::Surface;
+use gamecraft_world::TriMesh;
 use gamecraft_world::World;
 use gamecraft_world::limits::{
     BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M, VEHICLE_DRAG_MAX,
@@ -90,6 +94,8 @@ use gamecraft_world::limits::{
     WHEEL_FRICTION_SLIP_MAX, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_STIFFNESS_MAX,
     WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
+use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
+use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
 use rapier::dynamics::{
     GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
     RigidBodyBuilder, RigidBodyHandle,
@@ -98,6 +104,7 @@ use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
     Array2, Collider, ColliderBuilder, ColliderHandle, Group, HeightField as LibraryHeightField,
     HeightFieldCellStatus, HeightFieldFlags, InteractionGroups, Ray, RayCast, SharedShape,
+    TriMeshFlags,
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
@@ -470,10 +477,10 @@ pub(crate) enum Standing {
         /// Where it stands.
         at: LibraryPose,
     },
-    /// Shapes, each with the place it stands at: the cuboids of a model's collider, or the
-    /// convex hulls of one with the `convex` collider, on the world axes at the origin of the
-    /// fixed body they share; the first `own` are the entity's own and the rest those
-    /// mounted on it ([`Mounted`]).
+    /// Shapes, each with the place it stands at: the cuboids of a model's collider, the
+    /// convex hulls of one with the `convex` collider, or the triangle meshes of one with the
+    /// `trimesh` collider, on the world axes at the origin of the fixed body they share; the
+    /// first `own` are the entity's own and the rest those mounted on it ([`Mounted`]).
     Boxes {
         /// The shapes and where they stand.
         boxes: Vec<(SharedShape, LibraryPose)>,
@@ -517,6 +524,25 @@ impl Standing {
                 }))
                 .collect(),
             own: hulls.len(),
+        }
+    }
+
+    /// The triangles of a model's `trimesh` collider, each where it is on the world axes, and
+    /// after them the boxes mounted on it, each where its pose puts it: as
+    /// [`Physics::add_fixed_meshes`] inserts them.
+    pub(crate) fn meshes(meshes: &[TriMesh], mounted: &[(Pose, [f64; 3])]) -> Standing {
+        Standing::Boxes {
+            boxes: meshes
+                .iter()
+                .map(|mesh| (mesh_shared_of(mesh), LibraryPose::identity()))
+                .chain(mounted.iter().map(|(pose, half)| {
+                    (
+                        SharedShape::cuboid(half[0], half[1], half[2]),
+                        library_pose(*pose),
+                    )
+                }))
+                .collect(),
+            own: meshes.len(),
         }
     }
 
@@ -565,17 +591,108 @@ fn mesh_shared(mesh: &gamecraft_world::prism::PrismMesh) -> SharedShape {
         .unwrap_or_else(|_| SharedShape::ball(0.0))
 }
 
+/// The library's shape of a model's collision mesh (a `trimesh` collider), at its own
+/// origin; one the library refuses is a ball of no radius, which meets nothing (the checks
+/// before an insertion let none such get here).
+fn mesh_shared_of(mesh: &TriMesh) -> SharedShape {
+    mended_collider(&mesh.positions, &mesh.indices, "the mesh")
+        .map(|collider| collider.shared_shape().clone())
+        .unwrap_or_else(|_| SharedShape::ball(0.0))
+}
+
+/// How the library takes a model's collision mesh (a `trimesh` collider): met from both sides,
+/// and with the edges its triangles share mended (its `FIX_INTERNAL_EDGES_TWO_SIDED`). The
+/// contact at such an edge takes both faces into account, so a ball thrown at a wall near the
+/// seam of two of its triangles is not deflected up it, and one rolling over a floor of
+/// triangles does not catch on their seams. To find those edges the library merges corners at
+/// the same place, the first of each in the order of the triangles: the same mesh gives the
+/// same collider on every run.
+const MODEL_MESH_FLAGS: TriMeshFlags = TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED;
+
+/// The library's collider of the triangles `indices` join in `positions` as a model's
+/// collision mesh ([`MODEL_MESH_FLAGS`]); `Err` with the sentence, naming `what` it is, when
+/// the library refuses them.
+fn mended_collider(
+    positions: &[[f64; 3]],
+    indices: &[u32],
+    what: &str,
+) -> Result<Collider, SimError> {
+    let points: Vec<Vector> = positions.iter().map(|v| vector(*v)).collect();
+    let mut triangles = Vec::with_capacity(indices.len() / 3);
+    for [a, b, c] in indices.as_chunks::<3>().0 {
+        triangles.push([*a, *b, *c]);
+    }
+    ColliderBuilder::trimesh_with_flags(points, triangles, MODEL_MESH_FLAGS)
+        .map(|collider| collider.build())
+        .map_err(|e| SimError::BadInput(format!("{what} was refused: {e}")))
+}
+
 /// The library's collider of a prism's surface, at its own origin; `Err` with the sentence
 /// when the library refuses it.
 fn mesh_collider(mesh: &gamecraft_world::prism::PrismMesh) -> Result<Collider, SimError> {
-    let points: Vec<Vector> = mesh.positions.iter().map(|v| vector(*v)).collect();
-    let mut triangles = Vec::with_capacity(mesh.indices.len() / 3);
-    for [a, b, c] in mesh.indices.as_chunks::<3>().0 {
+    triangles_collider(&mesh.positions, &mesh.indices, "the surface")
+}
+
+/// The library's collider of the triangles `indices` join in `positions`, three per
+/// triangle, at their own origin, as the library's own default triangle mesh (as a prism's
+/// surface and the physics spike's ground are: met from both sides); `Err` with the
+/// sentence, naming `what` it is, when the library refuses them.
+fn triangles_collider(
+    positions: &[[f64; 3]],
+    indices: &[u32],
+    what: &str,
+) -> Result<Collider, SimError> {
+    let points: Vec<Vector> = positions.iter().map(|v| vector(*v)).collect();
+    let mut triangles = Vec::with_capacity(indices.len() / 3);
+    for [a, b, c] in indices.as_chunks::<3>().0 {
         triangles.push([*a, *b, *c]);
     }
     ColliderBuilder::trimesh(points, triangles)
         .map(|collider| collider.build())
-        .map_err(|e| SimError::BadInput(format!("the surface was refused: {e}")))
+        .map_err(|e| SimError::BadInput(format!("{what} was refused: {e}")))
+}
+
+/// Checks the collision mesh `n` of entity `id` as a fixed collider: at least one triangle and
+/// no more than [`gamecraft_world::trimesh::MAX_MESH_TRIANGLES`], every vertex a finite
+/// number and every triangle naming three vertices that exist; `Err` with the sentence, naming
+/// the entity and the mesh.
+fn check_mesh(id: EntityId, n: usize, mesh: &TriMesh) -> Result<(), SimError> {
+    let at = |what: String| SimError::BadInput(format!("collision mesh {n} of entity {id} {what}"));
+    if mesh.triangle_count() == 0 {
+        return Err(at(
+            "has no triangles; a fixed collider needs at least one".to_string()
+        ));
+    }
+    if mesh.triangle_count() > MAX_FIXED_MESH_TRIANGLES {
+        return Err(at(format!(
+            "has {} triangles, and the most is {MAX_FIXED_MESH_TRIANGLES}; give the model \
+             a file with fewer triangles in that collision mesh",
+            mesh.triangle_count()
+        )));
+    }
+    for (v, vertex) in mesh.positions.iter().enumerate() {
+        for (component, value) in COMPONENTS.into_iter().zip(*vertex) {
+            if !value.is_finite() {
+                return Err(at(format!(
+                    "has a vertex {v} that is not a finite number ({component} is {value}); \
+                     give metres"
+                )));
+            }
+        }
+    }
+    let last = mesh.positions.len().saturating_sub(1);
+    for (t, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        for vertex in triangle {
+            if (*vertex as usize) > last {
+                return Err(at(format!(
+                    "names a vertex {vertex} in triangle {t}, which does not exist: the mesh \
+                     has {} vertices, 0 to {last}",
+                    mesh.positions.len()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Where a ray or a swept shape first meets a collider.
@@ -2328,6 +2445,83 @@ impl Physics {
         Ok(())
     }
 
+    /// Fixed triangle meshes for entity `id`, each where it is on the world axes (the
+    /// collision meshes of a model's `trimesh` collider), and after them the colliders
+    /// mounted on it ([`Mounted`]), one box each where its pose puts it: together they never
+    /// move, and a body, a ray and a swept shape meet their triangles as they meet a prism's
+    /// surface. A query that meets a mounted box says which ([`Strike::mounted`], counted
+    /// from 0). Nothing is inserted until every mesh and every box checked out; a mesh is
+    /// checked as [`check_mesh`] says.
+    pub fn add_fixed_meshes(
+        &mut self,
+        id: EntityId,
+        meshes: &[TriMesh],
+        mounted: &[(Pose, [f64; 3])],
+        material: Material,
+    ) -> Result<(), SimError> {
+        self.check_new(id)?;
+        if meshes.is_empty() {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has no collision meshes; a fixed collider needs at least one"
+            )));
+        }
+        if mounted.len() > MAX_MOUNTED {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has {} colliders mounted on it, and an entity carries at most \
+                 {MAX_MOUNTED}; give the entity a model with fewer attachments that declare a \
+                 collider",
+                mounted.len()
+            )));
+        }
+        let material = check_material(id, material)?;
+        let mut triangles = 0usize;
+        for (n, mesh) in meshes.iter().enumerate() {
+            check_mesh(id, n, mesh)?;
+            triangles = triangles.saturating_add(mesh.triangle_count());
+        }
+        if triangles > MAX_FIXED_MODEL_TRIANGLES {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has {} triangles in {} collision meshes, and the most one model \
+                 has is {MAX_FIXED_MODEL_TRIANGLES}; give the model a file with fewer or \
+                 smaller collision meshes",
+                triangles,
+                meshes.len()
+            )));
+        }
+        let mut colliders = Vec::with_capacity(meshes.len() + mounted.len());
+        for (n, mesh) in meshes.iter().enumerate() {
+            let mut collider = mended_collider(
+                &mesh.positions,
+                &mesh.indices,
+                &format!("the collision mesh {n} of entity {id}"),
+            )?;
+            collider.set_friction(material.friction);
+            collider.set_restitution(material.restitution);
+            colliders.push(collider);
+        }
+        for (n, (pose, half)) in mounted.iter().enumerate() {
+            let half = check_half_extents(id, *half).map_err(|e| mounted_box(n, e))?;
+            let pose = check_pose(id, *pose).map_err(|e| mounted_box(n, e))?;
+            let [hx, hy, hz] = half;
+            let mut collider = ColliderBuilder::cuboid(hx, hy, hz)
+                .translation(vector(pose.position))
+                .friction(material.friction)
+                .restitution(material.restitution)
+                .build();
+            collider.set_rotation(rotation(pose.rotation));
+            colliders.push(collider);
+        }
+        // One fixed body at the origin of the world: each mesh is where the world axes put
+        // it, each box where its pose does.
+        let handle = self.world.insert_body(fixed_body(rest()));
+        for collider in colliders {
+            self.world.insert_collider(collider, Some(handle));
+        }
+        self.bodies.insert(id, handle);
+        self.own_colliders.insert(id, meshes.len());
+        Ok(())
+    }
+
     /// A fixed triangle mesh for entity `id` in the frame `pose` puts: the surface of a
     /// prism, its walls, roof and floor, standing on the base of the pose. Never moves; a
     /// body, a ray and a swept shape meet its triangles as they meet a box's faces. Nothing
@@ -3537,6 +3731,54 @@ impl Physics {
                 body.apply_torque_impulse(vector(torque), true);
             }
         }
+        Ok(())
+    }
+
+    /// Carries the dynamic body of `id` towards the horizontal velocity `flow` (metres per
+    /// second on the world axes, x and z: the flow of the water it is in) with a drag of `per_s`
+    /// per second: an impulse at its centre of mass that closes `per_s * DT` of what is left
+    /// between the body's own horizontal velocity and the flow's, never more than all of it, so
+    /// the body never overshoots the flow. Its vertical velocity and its spin are not touched,
+    /// and a sleeping body is woken: flowing water does not let what is in it lie still. A
+    /// flow that is not two finite numbers, or a drag that is not a finite number above 0, is
+    /// refused before anything changes; a body is given no speed beyond [`MAX_SPEED_MPS`], so
+    /// the impulse that would give one is left out (the body goes faster than any water could
+    /// carry it).
+    pub fn drift(&mut self, id: EntityId, flow: [f64; 2], per_s: f64) -> Result<(), SimError> {
+        for (axis, v) in ["x", "z"].into_iter().zip(flow) {
+            if !v.is_finite() {
+                return Err(SimError::BadInput(format!(
+                    "the flow of the water on entity {id}: {axis} is not a finite number ({v}); \
+                     give [x, z] in metres per second"
+                )));
+            }
+        }
+        if !(per_s.is_finite() && per_s > 0.0) {
+            return Err(SimError::BadInput(format!(
+                "the drag of the water on entity {id} is {per_s} per second; it must be a finite \
+                 number above 0"
+            )));
+        }
+        let share = (per_s * DT).min(1.0);
+        let [fx, fz] = flow;
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        let v = body.linvel();
+        let mass = body.mass();
+        // The impulse that closes `share` of the difference: the mass times the velocity it
+        // adds.
+        let impulse = vector([mass * (fx - v.x) * share, 0.0, mass * (fz - v.z) * share]);
+        let after = [v.x + impulse.x / mass, v.y, v.z + impulse.z / mass];
+        let speed = (after[0] * after[0] + after[1] * after[1] + after[2] * after[2]).sqrt();
+        if !(mass.is_finite() && mass > 0.0) || speed > MAX_SPEED_MPS {
+            return Ok(());
+        }
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        body.apply_impulse(impulse, true);
         Ok(())
     }
 

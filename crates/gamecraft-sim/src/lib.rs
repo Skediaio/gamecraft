@@ -92,7 +92,8 @@
 //! a while. Water is [`water`]: a character whose feet are under
 //! the surface wades, slower by depth, and water deeper than [`water::WADE_MAX_DEPTH_M`] is
 //! refused, unless its `character` has a `swim` block on: then it floats at the surface and
-//! swims across ([`water`], *Swimming*).
+//! swims across ([`water`], *Swimming*), dives by its input and holds its breath under water
+//! ([`dive`]).
 //!
 //! A behaviour whose `path` is `nav` walks the corners of a route over the navigation mesh
 //! that the engine hands the simulation ([`walk`]: [`Sim::set_walk`]); one without a walk goes
@@ -146,11 +147,20 @@
 //!    on swims instead ([`water`], *Swimming*): in water deeper than 1.5 m it floats, its
 //!    feet `float_depth_m` under the surface (the water is ground to it: it follows the
 //!    surface, not the bed, lands on it after a fall and stands up as it goes), moves at
-//!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. Rays,
-//!    lines of sight and projectiles pass through water unchanged.
+//!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. A `water`
+//!    that flows (`flow`) carries what is in it ([`water`], *Flow*): a swimmer at the whole
+//!    flow, a wader at a share of it that grows with the depth, and a rigid body in the water
+//!    by drag towards the flow's velocity. The crouch input takes a swimmer under and the jump
+//!    brings it up, and under water it spends its breath and drowns when it is spent
+//!    ([`dive`]). Rays and lines of sight pass through water unchanged; projectiles do not
+//!    since 2026-12-08 ([`ballistics`], *In water*).
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
-//!    its entity. A model whose asset has no bounds does not collide. A solid box, sphere or
+//!    its entity. A model whose asset has no bounds does not collide. With the `trimesh`
+//!    collider a model is the triangles of its collision meshes (`solid::Mesh`), where their
+//!    nodes place them: surfaces to stand on, to be roofed by and to be stopped at. They have
+//!    no inside: a wall pushes a circle off it, and nothing is pushed out of a corner or from
+//!    under a deck. A solid box, sphere or
 //!    cylinder (turned by its entity's yaw, and tipped by its pitch and roll where it has
 //!    them: a tipped box by its corners; sized by `size * scale`, standing on its entity's
 //!    position) whose
@@ -260,6 +270,7 @@ mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+mod dive;
 mod doors;
 pub mod drive;
 pub mod drivetrain;
@@ -323,6 +334,7 @@ pub use clips::{
 };
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use dive::{BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, Diving};
 pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
@@ -373,7 +385,8 @@ pub use vehicle_damage::{
 };
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{
-    SPLASH_MIN_MPS, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share,
+    FLOW_DRAG_PER_S, SPLASH_MIN_MPS, WADE_FLOW_SHARE, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M,
+    WADE_SLOWEST_SHARE, refused, wade_flow_share, wade_share,
 };
 pub use weapon::{Breath, Kick, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
@@ -1374,6 +1387,10 @@ pub struct Sim {
     /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
     /// characters with any.
     breaths: BTreeMap<EntityId, Breath>,
+    /// The breath of a diver, from the tick its eye went under water until it is whole again
+    /// ([`dive`]): only the characters with any, so every world where nobody goes under
+    /// hashes as it did.
+    divers: BTreeMap<EntityId, dive::Diver>,
     /// The kick the shots of a launcher with `recoil` gave a character's aim
     /// ([`weapon::Kick`]): only the characters with any left.
     kicks: BTreeMap<EntityId, Kick>,
@@ -1860,6 +1877,7 @@ impl Sim {
             went_on: BTreeSet::new(),
             settings: BTreeMap::new(),
             breaths: BTreeMap::new(),
+            divers: BTreeMap::new(),
             kicks: BTreeMap::new(),
             wind: BTreeMap::new(),
             loads: BTreeMap::new(),
@@ -3703,6 +3721,15 @@ impl Sim {
         !self.water.is_empty()
     }
 
+    /// The flow of the water the character `id` stands in, `[x, z]` metres per second on the
+    /// world axes: `[0, 0]` in still water, and `None` on dry land (or for no character), as
+    /// [`Sim::water_depth`] is. What the next tick's push reads.
+    pub fn water_flow(&self, id: EntityId) -> Option<[f64; 2]> {
+        self.water_depth(id)?;
+        let e = self.world.entity(id)?;
+        self.water.flow_at(e.position[0], e.position[2])
+    }
+
     /// Whether the character `id` is swimming: its feet are in water deeper than it wades and
     /// it floats at the surface ([`water`] docs, *Swimming*). `None` for a character whose
     /// `character` has no `swim` block (it never swims) and for anything that is not one.
@@ -5437,6 +5464,9 @@ impl Sim {
                     input.as_ref(),
                     course,
                     &discs,
+                    // A diver: its eye was under water at the end of the last tick
+                    // ([`dive`]).
+                    self.divers.get(&id).is_some_and(|diver| diver.under),
                 );
                 // What it set out to do and what came of it, for who is held back
                 // ([`held_back`]): read before its place moves, after every character did.
@@ -5615,13 +5645,18 @@ impl Sim {
             // The tick is over: what bleeds has bled a tick's worth, and the plates that
             // wear are brought in line with the world (a character gone, a plate swapped).
             self.bleed_a_tick();
+            // Who went under water and who came out, and what a spent breath cost
+            // ([`dive`], *Diving and breath*), after the characters moved.
+            let tick = self.tick;
+            for kind in self.dive_tick(tick) {
+                self.push_event(tick, kind);
+            }
             self.sync_wear();
             // The clock stands at its end (a world without one keeps its time).
             if let Some(clock) = &self.clock {
                 clock.write(&mut self.world.environment, self.tick);
             }
             self.detect(&ids);
-            let tick = self.tick;
             for kind in transfers {
                 self.push_event(tick, kind);
             }
@@ -6600,6 +6635,7 @@ impl Sim {
         let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
             && world.all_model_parts() == self.world.all_model_parts()
             && world.all_model_hulls() == self.world.all_model_hulls()
+            && world.all_model_meshes() == self.world.all_model_meshes()
             && world.all_model_defaults() == self.world.all_model_defaults();
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
@@ -6980,6 +7016,10 @@ impl Sim {
             .retain(|id, on| !on.is_empty() && self.bodies.contains_key(id));
         self.breaths
             .retain(|id, b| !b.is_default() && self.bodies.contains_key(id));
+        // The breath of a diver belongs to a character that still has its `swim` block
+        // ([`dive`]).
+        self.divers
+            .retain(|id, _| self.bodies.contains_key(id) && self.swimmers.contains(id));
         self.wind.retain(|id, _| self.bodies.contains_key(id));
         self.settings.retain(|id, _| {
             world
@@ -7312,6 +7352,29 @@ impl Sim {
         Ok(())
     }
 
+    /// The flow of the water carries every rigid body in it ([`water`] docs, *Flow*): a body
+    /// whose base is under a flowing surface gets the flow as drag towards the flow's velocity
+    /// ([`physics::Physics::drift`]), in id order, before the step. Nothing in a world without
+    /// a flowing area, which takes none of this path.
+    fn carry_rigids(&mut self) {
+        if !self.water.has_flow() {
+            return;
+        }
+        for &id in &self.rigids {
+            let Ok(pose) = self.physics.pose(id) else {
+                continue;
+            };
+            let [x, y, z] = pose.position;
+            let Some(flow) = self.water.flow_over(x, y, z) else {
+                continue;
+            };
+            // A body the physics holds none for has nothing to carry: the step that takes it
+            // out says so. The flow and the drag are the document's and the engine's own
+            // numbers, so nothing else is refused here.
+            let _ = self.physics.drift(id, flow, FLOW_DRAG_PER_S);
+        }
+    }
+
     /// The rigid bodies move: one step of the physics, then every body's pose is written
     /// into its entity ([`Sim::settle_rigids`]).
     fn step_rigids(&mut self) {
@@ -7322,6 +7385,7 @@ impl Sim {
             return;
         }
         let riders = self.place_character_colliders();
+        self.carry_rigids();
         self.physics.step();
         // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
         let drivers = self.driver_inputs();
@@ -8046,8 +8110,9 @@ impl Sim {
     }
 
     /// Whether the model of `entity` has the collider data now that it had in `before`: the
-    /// default collider of its file when it says `auto`, and the hulls of its asset when its
-    /// collider is `convex` (a comparison of the hulls themselves, so only where it is one).
+    /// default collider of its file when it says `auto`, the hulls of its asset when its
+    /// collider is `convex` and the meshes of its asset when it is `trimesh` (a comparison of
+    /// the hulls and the meshes themselves, so only where each is one).
     fn same_model_collider(&self, before: &World, entity: &Entity) -> bool {
         let Some(model) = entity.model() else {
             return true;
@@ -8064,8 +8129,19 @@ impl Sim {
                 Some(gamecraft_world::ModelCollider::Convex { .. })
             )
         };
-        !((convex(&self.world) || convex(before))
-            && before.model_hulls(asset) != self.world.model_hulls(asset))
+        let trimesh =
+            |w: &World| w.model_collider(entity) == Some(&gamecraft_world::ModelCollider::Trimesh);
+        if (convex(&self.world) || convex(before))
+            && before.model_hulls(asset) != self.world.model_hulls(asset)
+        {
+            return false;
+        }
+        if (trimesh(&self.world) || trimesh(before))
+            && before.model_meshes(asset) != self.world.model_meshes(asset)
+        {
+            return false;
+        }
+        true
     }
 
     /// The terrain collider, made again when the ground is another height field than the one
@@ -8245,12 +8321,19 @@ impl Sim {
         if sorted_has(&self.statics, id) {
             return Ok(());
         }
-        // A `convex` collider whose hulls are not there meets as the box: said once, naming
-        // the entity and the mesh.
+        // A `convex` collider whose hulls are not there, or a `trimesh` collider whose
+        // meshes are not, meets as the box: said once, naming the entity and the mesh.
         if let Some(trouble) = self
             .world
             .entity(id)
             .and_then(|entity| self.world.model_hull_trouble(entity))
+        {
+            self.problem(trouble);
+        }
+        if let Some(trouble) = self
+            .world
+            .entity(id)
+            .and_then(|entity| self.world.model_mesh_trouble(entity))
         {
             self.problem(trouble);
         }
@@ -8283,6 +8366,9 @@ impl Sim {
             colliders::Fixed::Hulls { hulls, mounted } => {
                 self.physics.add_fixed_hulls(id, &hulls, &mounted, material)
             }
+            colliders::Fixed::Meshes { meshes, mounted } => self
+                .physics
+                .add_fixed_meshes(id, &meshes, &mounted, material),
             colliders::Fixed::Prism { pose, mesh } => {
                 self.physics.add_fixed_prism(id, pose, &mesh, material)
             }
@@ -8494,6 +8580,7 @@ impl Sim {
         self.hash_vault(&mut hasher);
         self.hash_climb(&mut hasher);
         self.hash_swim(&mut hasher);
+        self.hash_divers(&mut hasher);
         self.hash_doors(&mut hasher);
         self.hash_carried(&mut hasher);
         self.lower.write_hash(&mut hasher);

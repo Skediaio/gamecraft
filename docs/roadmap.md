@@ -381,8 +381,10 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
 - Terrain: sculpting as edits over the source, painted material layers, tiles streamed and
   refined by distance, positions relative to the camera.
 - Water: sea level, lakes, rivers, through VisionCraft's water: the sea and lakes as `water`
-  entities since 2026-11-26 (`design/water.md`); rivers with a flow, and several surfaces in one
-  picture, are open.
+  entities since 2026-11-26, a `flow` that carries swimmers, waders and loose bodies along since
+  2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
+  and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
+  a line, and several surfaces in one picture, are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -629,7 +631,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     `sim.state` saying where it is water and how deep, a character wading by depth and refused
     beyond 1.5 m, and the renderer's water for one surface (`design/water.md`). Rounds in water
     since 2026-12-08 (`design/water.md`, *Rounds in water*: slowed, spent, a grazing one skips
-    off). Open: swimming, several surfaces in one picture, rivers with a flow.
+    off). A `flow` on the water that carries what is in it along, a swimmer at the whole flow, a
+    wader by a share of it, a loose body by drag, with `water_flow_mps` in the ground queries and
+    `sim.state`: done 2026-12-08. Swimming 2026-12-05 and diving, breath under water and drowning
+    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). Open: several surfaces in
+    one picture, a river along a line.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
@@ -642,9 +648,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     around it), for a character's circle, rays, projectiles, swept shapes and rigid bodies; a
     model with `body` and one hull is a body of that hull. A collider left out is `auto`: the
     default its file declares in `asset.extras.gamecraft.collider`, else `box`
-    (`decisions.md`). Open: convex decomposition (an L-shaped wall still fills its corner: use
-    the `mesh` collider with `*_collider` nodes for it), trimesh colliders for a model (a prism
-    is one since 2026-12-06, item 22).
+    (`decisions.md`). The `trimesh` collider (2026-12-08): every triangle of each collision
+    mesh, placed where the entity places it, for models that never move (with `body` it is
+    refused, naming `convex`): a character's circle, rays, lines of sight, projectiles, swept
+    shapes and rigid bodies meet the triangles from either side, and an L-shaped wall leaves
+    its inner corner free (`decisions.md`, `design/physics.md`; the oracle across targets is
+    `trimesh-walls` of `gamecraft-wasmcheck`). A file may declare it for its models. Open:
+    convex decomposition for a *moving* body (a model with `body` that is not convex takes the
+    `convex` hull of its mesh), vaulting over a mesh wall, and a slope of a mesh as a walkable
+    way to the navigation mesh (today it is a block, as a tipped box is).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
@@ -699,8 +711,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     and `view.render`'s `stats.water` says of every surface in view how it was reflected
     (`planar`, `screen_space`, `environment`), by entity and level. An outline is cut into
     triangles by ear clipping (a bow tie into its two lobes, as the simulation's even-odd rule
-    covers it). Open: a coastline for the sea, the ground dropping under the water, rivers with
-    a flow.
+    covers it). The sea's `flow` is passed to VisionCraft since 2026-12-08 (a flowing sea is
+    drawn as a river). Open: a coastline for the sea, the ground dropping under the water, a
+    flowing outlined area drawn flowing (a pond's material has no flow).
 16. ~~**The time to open a large project, measured per phase:**~~ done 2026-11-26.
     `project.open` answers `timings_ms` (`packs`: the files read, `cells`: the cells resolved
     into one world, `assets`: the models measured, `heightmap`, `terrain`: the tile cache,

@@ -5,7 +5,7 @@ use crate::limits::{
     SWIM_BREATH_MAX_S, SWIM_FLOAT_DEPTH_MAX_M, SWIM_SPEED_MAX_MPS, SWIM_SPEED_MIN_MPS,
 };
 use crate::tests::example_world;
-use crate::{Character, Component, EntityDraft, EntityId, Swim, World};
+use crate::{Character, Component, EntityDraft, EntityId, SWIM_BREATH_DEFAULT_S, Swim, World};
 use serde_json::{Value, json};
 
 fn swimmer(swim: Option<Swim>) -> World {
@@ -174,4 +174,39 @@ fn a_number_that_is_not_allowed_names_the_field_and_the_range() {
         },
     );
     w.validate().unwrap();
+}
+
+#[test]
+fn the_breath_is_the_blocks_number_or_the_engines() {
+    // Left out: the engine's half a minute.
+    assert_eq!(Swim::default().breath_capacity(), SWIM_BREATH_DEFAULT_S);
+    assert_eq!(Swim::on().breath_capacity(), SWIM_BREATH_DEFAULT_S);
+    // Given: that number, whatever it is, on or off.
+    let given = Swim {
+        breath_s: Some(40.0),
+        ..Swim::default()
+    };
+    assert_eq!(given.breath_capacity(), 40.0);
+    assert_eq!(
+        Swim {
+            breath_s: Some(0.1),
+            ..Swim::on()
+        }
+        .breath_capacity(),
+        0.1
+    );
+    // Nothing sensible (which the document refuses, but a world built in code may hold): the
+    // engine's number, never 0 and never a number that is not one, so a tick of it is a
+    // number too.
+    for odd in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            Swim {
+                breath_s: Some(odd),
+                ..Swim::on()
+            }
+            .breath_capacity(),
+            SWIM_BREATH_DEFAULT_S,
+            "{odd}"
+        );
+    }
 }

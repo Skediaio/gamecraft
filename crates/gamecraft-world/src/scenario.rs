@@ -530,6 +530,29 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_speed_mps: Option<f64>,
     },
+    /// A character's eye went under the surface of water while it swims
+    /// (`docs/design/water.md`, *Diving and breath*): from this tick it spends its breath.
+    /// `who` is the character, `target` the water area. Said once a dive; `surfaced` says it
+    /// is over.
+    Dived {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this water area, or water areas with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A character's eye came out of the water it was under while it swims
+    /// (`docs/design/water.md`, *Diving and breath*): from this tick its breath comes back.
+    /// `who` is the character, `target` the water area it was under.
+    Surfaced {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this water area, or water areas with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A character started a vault over or onto a solid. `who` is the character, `target`
     /// the entity the obstacle is on.
     Vault {
@@ -783,6 +806,8 @@ impl When {
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
             When::Splash { .. } => "splash",
+            When::Dived { .. } => "dived",
+            When::Surfaced { .. } => "surfaced",
             When::Vault { .. } => "vault",
             When::PickedUp { .. } => "picked_up",
             When::PutDown { .. } => "put_down",
@@ -829,6 +854,8 @@ impl When {
                 | When::Ricochet { .. }
                 | When::Fragment { .. }
                 | When::Splash { .. }
+                | When::Dived { .. }
+                | When::Surfaced { .. }
                 | When::Vault { .. }
                 | When::PickedUp { .. }
                 | When::PutDown { .. }
@@ -895,6 +922,8 @@ impl When {
             | When::Penetrate { who, target }
             | When::Ricochet { who, target }
             | When::Fragment { who, target }
+            | When::Dived { who, target }
+            | When::Surfaced { who, target }
             | When::Vault { who, target }
             | When::PickedUp { who, target }
             | When::PutDown { who, target }
