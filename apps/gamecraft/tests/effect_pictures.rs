@@ -285,7 +285,7 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     // Over the water, from the south and above, round the point the round meets the surface:
     // a metre and a half up, 10 degrees down, is 2.8 m on; from the eye, 3.7.
     let aim = DVec3::new(3.3, 1.0, 0.0);
-    free_camera(&mut game, aim, DVec3::new(-1.5, 3.5, 9.0));
+    free_camera(&mut game, aim, DVec3::new(-1.2, 1.6, 4.2));
     let draw = |game: &mut Game, view: &mut gamecraft::view::GameView| {
         let mut encoder = device.create_command_encoder(&Default::default());
         for problem in view.draw(game, &surface, &mut encoder).unwrap() {
@@ -298,8 +298,12 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     save("effects-splash-before.png", &before);
     // East and 10 degrees down.
     let splash = shoot(&mut game, -90.0, -10.0, "splash").expect("the round met the surface");
-    // Two frames on: the droplets have left the surface.
-    frames(&mut game, 2);
+    // Six frames on, a tenth of a second: the droplets have risen from the surface. The
+    // window's notices are taken first, so none is drawn over the water.
+    frames(&mut game, 6);
+    for line in game.take_notices() {
+        println!("told: {line}");
+    }
     assert!(
         splash.x > 2.2 && splash.x < 4.5 && (splash.y - 1.0).abs() < 1e-9 && splash.z.abs() < 0.3,
         "{splash:?}"
@@ -361,13 +365,24 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     let mut game = Game::new(world);
     frames(&mut game, 3);
     let aim = DVec3::new(2.4, 1.65, -10.0);
-    free_camera(&mut game, aim, DVec3::new(0.5, 2.5, 7.0));
+    free_camera(&mut game, aim, DVec3::new(0.6, 1.2, 3.2));
     draw(&mut game, &mut view);
     let before = read_back(&device, &queue, &texture);
     save("effects-ricochet-before.png", &before);
     // East and 5 degrees into the sheet, level: it meets the sheet at x some 2.4 m on.
     let glancing = shoot(&mut game, -85.0, 0.0, "ricochet").expect("the round glanced off");
-    frames(&mut game, 2);
+    // The round flies on along the sheet, drawn as a streak until it is gone from the field:
+    // it is let go, so the short burst stands on its own (its sparks live from 0.18 to 0.66 s).
+    for _ in 0..60 {
+        frames(&mut game, 1);
+        let effects = game.effects();
+        if effects.tracers.is_empty() && effects.own_tracers.is_empty() {
+            break;
+        }
+    }
+    for line in game.take_notices() {
+        println!("told: {line}");
+    }
     assert!(
         (glancing.z + 10.0).abs() < 0.02 && glancing.x > -8.0,
         "{glancing:?}"
@@ -393,7 +408,4 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
         "{:?}",
         game.effects().impacts
     );
-    for line in game.take_notices() {
-        println!("told: {line}");
-    }
 }
