@@ -11,44 +11,21 @@
 //! Nothing is written unless the variable is set, and then it cannot fail: a file that cannot
 //! be written is said once on stderr and nothing more is counted.
 
-use std::time::Instant;
-
-/// The environment variable that names the log: a path that is appended to.
-pub const ENV: &str = "GAMECRAFT_PICTURE_LOG";
-
 /// One piece of work, timed from [`scope`] until dropped: the line is written when it ends,
-/// however the function it times returns.
-pub(crate) struct Scope {
-    kind: &'static str,
-    size: Option<(u32, u32)>,
-    started: Option<Instant>,
-}
+/// however the function it times returns. A page (wasm) counts nothing: its scope is empty.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native::Scope;
 
-impl Scope {
-    /// `None` while nothing is logged.
-    #[cfg(test)]
-    pub(crate) fn timing(&self) -> bool {
-        self.started.is_some()
-    }
-}
-
-impl Drop for Scope {
-    fn drop(&mut self) {
-        if let Some(started) = self.started {
-            write(self.kind, self.size, started.elapsed());
-        }
-    }
-}
+/// The scope of a page, where nothing is counted.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Scope;
 
 /// Times a piece of work of `kind`, a picture or a frame of `size`.
 pub(crate) fn scope(kind: &'static str, size: Option<(u32, u32)>) -> Scope {
     #[cfg(target_arch = "wasm32")]
     {
-        Scope {
-            kind,
-            size,
-            started: None,
-        }
+        let _ = (kind, size);
+        Scope
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -56,21 +33,37 @@ pub(crate) fn scope(kind: &'static str, size: Option<(u32, u32)>) -> Scope {
     }
 }
 
-/// Writes the line of a piece of work that took `elapsed`.
-#[cfg(target_arch = "wasm32")]
-fn write(_kind: &str, _size: Option<(u32, u32)>, _elapsed: std::time::Duration) {}
-
-#[cfg(not(target_arch = "wasm32"))]
-use native::write;
-
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::{ENV, Scope};
+    use super::ENV;
     use std::fs::{File, OpenOptions};
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
+
+    /// One piece of work, timed from [`scope`] until dropped.
+    pub(crate) struct Scope {
+        kind: &'static str,
+        size: Option<(u32, u32)>,
+        started: Option<Instant>,
+    }
+
+    impl Scope {
+        /// `None` while nothing is logged.
+        #[cfg(test)]
+        pub(crate) fn timing(&self) -> bool {
+            self.started.is_some()
+        }
+    }
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            if let Some(started) = self.started {
+                write(self.kind, self.size, started.elapsed());
+            }
+        }
+    }
 
     /// Where the lines go.
     enum Sink {
