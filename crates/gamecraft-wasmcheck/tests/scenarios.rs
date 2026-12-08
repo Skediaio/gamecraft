@@ -9,6 +9,7 @@
 
 use gamecraft_wasmcheck::{Outcome, SCENARIOS, report, report_json, run_scenario};
 use serde_json::Value;
+use std::fmt::Write as _;
 
 fn outcome(name: &str) -> Outcome {
     let scenario = SCENARIOS
@@ -136,6 +137,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "behaviour-graph",
             "prism-footprint",
             "convex-hulls",
+            "trimesh-walls",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
@@ -254,6 +256,49 @@ fn the_convex_scenario_hashes_each_second_the_stops_the_ball_and_the_rays() {
     assert_eq!(labels, expected);
     let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(got, CONVEX_HASHES, "golden hash changed");
+}
+
+/// The native checkpoints of `trimesh-walls`: an L-shaped wall and an arch met at the
+/// triangles of their meshes, three walkers, a ball held by the wall of a second L, two rounds
+/// and four rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm.
+/// Pinned from the native run in CI on 2026-12-08 (the draft's `quick-tests`, job 147809578007
+/// of run 48159973227; a test that finds other values prints the pins to paste here).
+const TRIMESH_HASHES: [&str; 11] = [
+    "3a88eb6c9de6bd10",
+    "802989a611ac7ada",
+    "6429f3894ae2d5c7",
+    "1c2d695e53f6e552",
+    "2b433f6ee2a7d370",
+    "12b07561a757795a",
+    "00782f58bca93696",
+    "e1a2b7b9a31f8f32",
+    "8308a98c62530932",
+    "a8c50b7fb445a43b",
+    "2b060158c95ee0df",
+];
+
+/// The triangles (`trimesh-walls`) hash every second for ten seconds, then where its three
+/// walkers stopped, the ball, the rounds and the rays, each checked against the triangles by
+/// the scenario.
+#[test]
+fn the_trimesh_scenario_hashes_each_second_the_stops_the_ball_the_rounds_and_the_rays() {
+    let o = outcome("trimesh-walls");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        ["where they stopped", "the ball", "the rounds", "the rays"],
+        "{labels:?}"
+    );
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    if got != TRIMESH_HASHES {
+        let mut pins = String::new();
+        for h in got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
 }
 
 /// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance

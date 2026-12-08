@@ -1083,3 +1083,138 @@ fn a_straight_street_between_two_houses_is_not_swapped_for_a_detour() {
         );
     }
 }
+
+/// A solid model with the `trimesh` collider whose one collision mesh is `triangles`, named
+/// `name`, standing on `at`: its asset's bounds and meshes handed over as a host does.
+fn mesh_model(
+    world: &mut World,
+    name: &str,
+    at: [f64; 3],
+    triangles: &[[[f64; 3]; 3]],
+) -> EntityId {
+    use gamecraft_world::{Model, ModelBounds, ModelCollider, ModelMesh, ModelMeshes, TriMesh};
+    use std::collections::BTreeMap;
+    const ASSET: &str = "models/ruin.glb";
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for c in triangles.iter().flatten() {
+        for k in 0..3 {
+            lo[k] = lo[k].min(c[k]);
+            hi[k] = hi[k].max(c[k]);
+        }
+    }
+    world.set_model_bounds(BTreeMap::from([(
+        ASSET.to_string(),
+        ModelBounds { min: lo, max: hi },
+    )]));
+    world.set_model_meshes(BTreeMap::from([(
+        ASSET.to_string(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "ruin_collider".into(),
+                material: None,
+                mesh: TriMesh::new(
+                    triangles.iter().flatten().copied().collect(),
+                    (0..triangles.len() * 3).map(|i| i as u32).collect(),
+                ),
+            }],
+            notes: Vec::new(),
+        },
+    )]));
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: at,
+            components: vec![Component::Model(Model {
+                collider: ModelCollider::Trimesh,
+                solid: true,
+                ..Model::of(ASSET)
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_trimesh_collider_is_a_panel_a_surface_and_a_block_to_the_mesh() {
+    let (mut world, field) = flat(64.0);
+    // A wall along x at z = 0 from x = -8 to 8, 3 m high (one quad, two triangles), a flat
+    // deck 0.5 m up over x and z from 10 to 14 (two triangles), and a ramp rising from z =
+    // -14 to z = -10 at x from -2 to 2 (two triangles).
+    let quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| vec![[a, b, c], [a, c, d]];
+    let mut triangles = quad(
+        [-8.0, 0.0, 0.0],
+        [8.0, 0.0, 0.0],
+        [8.0, 3.0, 0.0],
+        [-8.0, 3.0, 0.0],
+    );
+    triangles.extend(quad(
+        [10.0, 0.5, 10.0],
+        [14.0, 0.5, 10.0],
+        [14.0, 0.5, 14.0],
+        [10.0, 0.5, 14.0],
+    ));
+    triangles.extend(quad(
+        [-2.0, 0.0, -14.0],
+        [2.0, 0.0, -14.0],
+        [2.0, 2.0, -10.0],
+        [-2.0, 2.0, -10.0],
+    ));
+    let id = mesh_model(&mut world, "Ruin", [0.0; 3], &triangles);
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    assert_eq!(solids.len(), 6, "{solids:?}");
+    // The wall: two panels a wall's thickness wide, from the ground to its top.
+    for s in solids.iter().take(2) {
+        assert!(s.panel && !s.standable, "{s:?}");
+        assert!(
+            (s.bottom - 0.0).abs() < 1e-9 && (s.top - 3.0).abs() < 1e-9,
+            "{s:?}"
+        );
+        let (lo, hi) = gamecraft_nav::solid_bounds(s);
+        assert!(
+            (lo[1] + 0.02).abs() < 1e-9 && (hi[1] - 0.02).abs() < 1e-9,
+            "{lo:?} {hi:?}"
+        );
+    }
+    // The deck: a surface to stand on at its height, a span two centimetres thick.
+    for s in solids.iter().skip(2).take(2) {
+        assert!(s.standable && !s.panel, "{s:?}");
+        assert!(
+            (s.bottom - 0.48).abs() < 1e-9 && (s.top - 0.5).abs() < 1e-9,
+            "{s:?}"
+        );
+    }
+    let (lo, hi) = gamecraft_nav::solid_bounds(solids.first().unwrap());
+    assert!(
+        (lo[0] + 8.0).abs() < 1e-9 && (hi[0] - 8.0).abs() < 1e-9,
+        "{lo:?} {hi:?}"
+    );
+    // The ramp: a block over its shadow, as a tipped box is.
+    for s in solids.iter().skip(4) {
+        assert!(!s.standable && !s.panel, "{s:?}");
+        assert!(
+            (s.bottom - 0.0).abs() < 1e-9 && (s.top - 2.0).abs() < 1e-9,
+            "{s:?}"
+        );
+    }
+    // A way across the wall goes round its end; the mesh is cut where the wall stands.
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let round = path(&mut set, agent, place(0.0, -4.0), place(0.0, 4.0));
+    assert!(
+        round.length_m > 17.0,
+        "{} {:?}",
+        round.length_m,
+        corners(&round)
+    );
+    for p in corners(&round) {
+        assert!(
+            !(p[0].abs() < 7.5 && p[2].abs() < 0.5),
+            "{p:?} through the wall"
+        );
+    }
+    let along = path(&mut set, agent, place(3.0, -4.0), place(3.0, -1.0));
+    assert!(along.length_m < 3.5, "{}", along.length_m);
+}

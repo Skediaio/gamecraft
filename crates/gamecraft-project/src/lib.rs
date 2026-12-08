@@ -31,7 +31,9 @@
 //! at) are found there by the same walk for the host and the renderer. The images the models share are the pack's
 //! **texture store** ([`textures`]): an import extracts them into `assets/textures/<hash>.<ext>`.
 //! A model's **collision parts** ([`model::Collider`]): the boxes a `mesh` collider collides as,
-//! from the file's `*_collider` nodes or from its meshes, measured by the same walk. Its
+//! from the file's `*_collider` nodes or from its meshes, measured by the same walk, and the
+//! triangles the `trimesh` collider takes from the same meshes, placed where their nodes place
+//! them. Its
 //! **skins** ([`skin`]): the joints of every skin with their inverse bind matrices, read by the
 //! same function for the host and the renderer; a skinned primitive is measured in the bind
 //! pose.
