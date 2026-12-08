@@ -16,7 +16,11 @@
 //!   along the surface and [`RICOCHET_RESTITUTION`] of its speed into it, turned by a seeded
 //!   cone of [`RICOCHET_SCATTER_MRAD`], and its energy follows its speed: a `ricochet` event.
 //!   The scatter never turns it back into the surface it just left: the half of the cone that
-//!   would point into it is mirrored, so a round does not rattle on one spot.
+//!   would point into it is mirrored, so a round does not rattle on one spot. The surface of
+//!   water skips a round that meets it under
+//!   [`gamecraft_sim::ballistics::WATER_RICOCHET_DEG`] the same way, by [`skip`]: off at twice
+//!   the angle it came in at, with its speed, turned by the same cone, and upset like any
+//!   bounced round (`crate::combat`).
 //! - **Deflection and upset.** A round that goes through a layer is turned by a seeded cone of
 //!   `deflect_mrad_per_m * s` (at most [`MAX_DEFLECTION_MRAD`]). The first surface that turns it
 //!   also takes its stability: from then on it flies with [`TUMBLED_BC_SHARE`] of its ballistic
@@ -148,6 +152,26 @@ pub fn bounce(dir: [f64; 3], normal: [f64; 3]) -> ([f64; 3], f64) {
     match ray::normalize(out) {
         Some(unit) if share.is_finite() => (unit, share.clamp(0.0, 1.0)),
         _ => (dir, 0.0),
+    }
+}
+
+/// A round along `dir` that skips off the surface of water, whose outward normal is the unit
+/// `normal`: the way it flies on in (a unit vector) and the share of its speed it keeps. The
+/// surface throws it back at [`crate::ballistics::WATER_RICOCHET_TURN`] times the angle it
+/// came in at, and it keeps its speed: what the splash it throws costs is not a number the
+/// sources give, and is left out. A share of 0, with `dir` back, when the way out cannot be
+/// measured. ([`bounce`] is the ricochet off a hard surface, with its restitution.)
+pub fn skip(dir: [f64; 3], normal: [f64; 3]) -> ([f64; 3], f64) {
+    let vn = dot(dir, normal);
+    let back = -vn * (1.0 + crate::ballistics::WATER_RICOCHET_TURN);
+    let out = [
+        dir[0] + normal[0] * back,
+        dir[1] + normal[1] * back,
+        dir[2] + normal[2] * back,
+    ];
+    match ray::normalize(out) {
+        Some(unit) => (unit, 1.0),
+        None => (dir, 0.0),
     }
 }
 
@@ -461,7 +485,7 @@ pub(crate) fn segment<'c>(
                 target: strike.found.entity,
                 point,
                 normal,
-                material: name.to_owned(),
+                material: Some(name.to_owned()),
                 entry_speed_mps: speed,
                 entry_energy_j: energy_j,
                 speed_mps: speed_out,

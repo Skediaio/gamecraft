@@ -305,6 +305,10 @@ pub mod wear;
 pub mod zones;
 
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
+pub use ballistics::{
+    Medium, WATER_DENSITY_KG_M3, WATER_RICOCHET_DEG, WATER_RICOCHET_TURN, WATER_SPENT_MPS,
+    WATER_TUMBLE_DRAG,
+};
 pub use behaviour::{
     Brain, BrainState, DOINGS, Doing, GRAPH_ID as BEHAVIOUR_GRAPH_ID, GraphRun, Graphs,
     HASH_MARK_GRAPHS, Rhythm,
@@ -3592,6 +3596,16 @@ impl Sim {
         e.character()?;
         self.water
             .depth_at(e.position[0], e.position[2], e.position[1])
+    }
+
+    /// The medium the projectile `p` of [`Sim::projectiles`] flies through at its position:
+    /// [`Medium::Water`] under the surface of a water area that lies over the ground there
+    /// ([`water::Waters::submerged`]), `None` in the air. Derived, not stored: what
+    /// `sim.state` says of a round as `medium` (`docs/design/ballistics.md`, *In water*).
+    pub fn projectile_medium(&self, p: &Projectile) -> Option<Medium> {
+        self.water
+            .submerged(p.position, self.heights.as_deref())
+            .map(|_| Medium::Water)
     }
 
     /// Whether the running world has water ([`water`]).

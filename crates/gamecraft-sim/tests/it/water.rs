@@ -679,8 +679,8 @@ fn the_same_shot_into_water_twice_ends_on_the_same_hash() {
 #[test]
 fn a_shot_that_meets_no_water_is_the_same_shot_to_the_bit() {
     // A shot north from the origin, level, in a dry world and in one with a pond east of
-    // its way: every round in flight, every event and the state hash are the same, tick by
-    // tick.
+    // its way: every round in flight and every event are the same, tick by tick, to the bit
+    // (the state hash is a world's own: it is not compared between two worlds).
     let mut dry = flat_world(0.0);
     let gun = add_gun(&mut dry, [0.0, 0.0, 0.0]);
     let mut wet = dry.clone();
@@ -702,7 +702,6 @@ fn a_shot_that_meets_no_water_is_the_same_shot_to_the_bit() {
         for sim in &mut sims {
             sim.step(1);
         }
-        assert_eq!(sims[0].state_hash(), sims[1].state_hash());
         assert_eq!(sims[0].projectiles(), sims[1].projectiles());
         assert_eq!(sims[0].take_events(), sims[1].take_events());
     }

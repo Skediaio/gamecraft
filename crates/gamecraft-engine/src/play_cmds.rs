@@ -763,8 +763,8 @@ fn step_spec() -> CommandSpec {
              shots: [{{entity, tick, at_s, point, shot: [fire?, reload?, dry?, selector?], \
              mode?, round?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
              timer?, projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
-             depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?, script?, \
-             error?}}], fired: [{{trigger or script, tick, event, ok, error?, turn?}}]}}"
+             depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?, medium?, \
+             script?, error?}}], fired: [{{trigger or script, tick, event, ok, error?, turn?}}]}}"
         ),
         json!({"seconds": 0.5}),
     )

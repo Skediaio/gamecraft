@@ -420,7 +420,7 @@ fn a_shallow_angle_on_sheet_steel_bounces_and_a_steep_one_goes_in() {
     };
     assert_eq!(target, Some(plate));
     assert_eq!(normal, [0.0, 0.0, 1.0]);
-    assert_eq!(material, "sheet_steel");
+    assert_eq!(material.as_deref(), Some("sheet_steel"));
     // Along the plate whole, a fifth of the rest: 97 % of the energy.
     assert!(energy_j / entry_energy_j > 0.95 && energy_j / entry_energy_j < 0.99);
     assert!(
@@ -748,7 +748,7 @@ fn the_ground_stops_a_round_names_its_material_and_bounces_one_off_at_a_grazing_
         panic!("{:?}", names(&grazing))
     };
     assert_eq!(target, None);
-    assert_eq!(material, "earth");
+    assert_eq!(material.as_deref(), Some("earth"));
     assert_eq!(normal, [0.0, 1.0, 0.0]);
     // The way it flies on: a unit vector, on over the ground (north, as it came) and off the
     // surface, turned by no more than its scatter from the mirror of its way in.
