@@ -239,6 +239,35 @@ pub struct ModelData {
     pub warnings: Vec<String>,
 }
 
+/// How a clip plays, from what the file says of it in `extras.gamecraft`
+/// (`docs/design/clips.md`, *Looping clips and blends*). A value of another kind than the
+/// format asks, or a number that is not a positive one, is as good as one that is absent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipPlay {
+    /// `loop`: the clip starts over at its end, in every play that is as authored. A play
+    /// fitted to the simulation's numbers ends with them, whatever the file says.
+    pub looped: bool,
+    /// `blend_s`: over how many seconds a play of the clip blends in over what shows under it
+    /// on the same node ([`crate::playback::nodes`]); [`crate::playback::BLEND_S`] where the
+    /// file says nothing, and never more than [`crate::playback::MAX_BLEND_S`].
+    pub blend_s: f32,
+}
+
+impl ClipPlay {
+    /// What a clip the file says nothing of does: it plays once, and blends over the engine's
+    /// own time.
+    pub const DEFAULT: Self = Self {
+        looped: false,
+        blend_s: crate::playback::BLEND_S as f32,
+    };
+}
+
+impl Default for ClipPlay {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// A model's keyframe animation as its file stores it: every node with its rest transform and
 /// parent, the clips that move them, and for every primitive the animated node it moves with
 /// ([`Prim::mover`]).
@@ -260,9 +289,28 @@ pub struct Animation {
     /// For each node of the file, the node it is drawn under: its parent in the file, or the
     /// finest node of its level-of-detail group when the walk draws it in that node's place.
     drawn_under: Vec<Option<usize>>,
+    /// What the file says of each clip of `clips`, in its place ([`ClipPlay`]): whether it
+    /// loops and over how long it blends. A clip with no entry plays as [`ClipPlay::DEFAULT`].
+    pub plays: Vec<ClipPlay>,
+    /// The clip the asset names in `asset.extras.gamecraft.autoplay` ([`Self::AUTOPLAY_KEY`]):
+    /// an index into `clips`; it plays from the start of the clock on every entity that shows
+    /// the model, under whatever else plays ([`crate::playback::NodePlay::autoplay`]). `None`
+    /// for a file that names none, names one of another kind than a string, or names a clip it
+    /// has not (said in [`ModelData::warnings`]).
+    pub autoplay: Option<usize>,
 }
 
 impl Animation {
+    /// The key of `asset.extras.gamecraft` that names the clip a model plays from the start of
+    /// the world.
+    pub const AUTOPLAY_KEY: &'static str = "autoplay";
+
+    /// What the file says of the clip `clip` (an index into [`Self::clips`]) of how it plays:
+    /// [`ClipPlay::DEFAULT`] for a clip the file says nothing of, and for one that is not.
+    pub fn play_of(&self, clip: usize) -> ClipPlay {
+        self.plays.get(clip).copied().unwrap_or_default()
+    }
+
     /// The animated node a primitive of node `node` moves with: the first one up from the node
     /// it is drawn under, or `None` when no clip moves anything above it and no separable part
     /// is there either.
@@ -397,6 +445,8 @@ where
         separable: BTreeSet::new(),
         names,
         drawn_under: Vec::new(),
+        plays: Vec::new(),
+        autoplay: None,
     };
     for (index, a) in doc.animations().enumerate() {
         let name = a.name().unwrap_or_default().trim();

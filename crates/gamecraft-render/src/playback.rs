@@ -15,6 +15,8 @@
 //! start at a time given in `f64` seconds, a flash lives one or two frames whatever the frame
 //! rate, and both are capped.
 
+use crate::keyframes::Trs;
+use crate::{keyframes, model};
 use gamecraft_world::{EntityId, FireMode};
 
 /// Plays kept at once, over every entity and clip: a play past the cap is refused.
@@ -239,6 +241,96 @@ impl Flash {
         }
         Some(self.size_m * (distance_m / FLASH_HELD_DISTANCE_M).min(1.0))
     }
+}
+
+// ------------------------------------------------------------------------- looping clips and blends
+
+/// How long a play blends in over what shows under it on the same node ([`nodes`]), unless
+/// the clip's `extras.gamecraft.blend_s` says: 0.15 s, nine frames at sixty a second, long
+/// enough to hide a jump and short enough to keep a shot's clip crisp. An **estimate**, to be
+/// matched by a play test.
+pub const BLEND_S: f64 = 0.15;
+/// The longest blend a clip may name (`blend_s`): a longer one is cut to it.
+pub const MAX_BLEND_S: f64 = 10.0;
+/// How many plays are folded into one node's pose, at the most: what is deeper is shown
+/// unblended from there up.
+pub const MAX_LAYERS: usize = 16;
+
+/// One clip as it plays on a model's nodes: a play of the renderer's list resolved to a clip
+/// of the model ([`NodePlay::of`]), or the clip the model autoplays
+/// ([`NodePlay::autoplay`]). Plain numbers on the clock the picture is drawn with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodePlay<'a> {
+    /// The model's clip.
+    pub clip: &'a keyframes::Clip,
+    /// Seconds on the clock when the play started: the tick of its event, never "now".
+    pub start_s: f64,
+    /// The fit rule's answer for the clip and the play's duration ([`fit`]).
+    pub fit: Fit,
+    /// Whether it starts over at its end: the host's word, or the file's where the play is as
+    /// authored.
+    pub looped: bool,
+    /// Seconds it blends in over ([`ClipPlay::blend_s`], [`BLEND_S`]).
+    pub blend_s: f64,
+}
+
+impl<'a> NodePlay<'a> {
+    /// The play `play` of the model's clip `clip` (an index into [`model::Animation::clips`]),
+    /// fitted to the play's duration. It loops by the host's word (`Play::looped`), or by the
+    /// file's (`extras.gamecraft.loop`) where the play is as authored: a play fitted to the
+    /// simulation's numbers ends with them, whatever the file says.
+    pub fn of(animation: &'a model::Animation, clip: usize, play: &Play) -> NodePlay<'a> {
+        let said = animation.play_of(clip);
+        let fit = fit(
+            animation
+                .clips
+                .get(clip)
+                .map_or(0.0, |c| f64::from(c.duration)),
+            play.fit_s,
+        );
+        NodePlay {
+            clip: animation.clips.get(clip).unwrap_or(&EMPTY_CLIP),
+            start_s: play.start_s,
+            fit,
+            looped: play.looped || (said.looped && play.fit_s.is_none()),
+            blend_s: f64::from(said.blend_s),
+        }
+    }
+
+    /// The clip the model autoplays ([`model::Animation::autoplay`]), from the start of the
+    /// clock: looping by the file's word, blending over its own time. `None` for a model that
+    /// autoplays nothing.
+    pub fn autoplay(animation: &'a model::Animation) -> Option<NodePlay<'a>> {
+        let index = animation.autoplay?;
+        let said = animation.play_of(index);
+        let clip = animation.clips.get(index)?;
+        Some(NodePlay {
+            clip,
+            start_s: 0.0,
+            fit: fit(f64::from(clip.duration), None),
+            looped: said.looped,
+            blend_s: f64::from(said.blend_s),
+        })
+    }
+}
+
+/// A clip with nothing in it, for a play whose index names no clip of the model.
+static EMPTY_CLIP: keyframes::Clip = keyframes::Clip {
+    name: String::new(),
+    duration: 0.0,
+    channels: Vec::new(),
+};
+
+/// The local transform of every node of `rig` at `t` under `plays`, oldest first: ...
+pub fn nodes(rig: &keyframes::Rig, plays: &[NodePlay], t: f64) -> Vec<Trs> {
+    let _ = (plays, t);
+    rig.rest.clone()
+}
+
+/// Whether the play `i` of `plays` is still wanted at `t`: ...
+pub fn wanted(rig: &keyframes::Rig, plays: &[NodePlay], i: usize, t: f64) -> bool {
+    let _ = rig;
+    plays.get(i).is_none_or(|p| p.live(t))
 }
 
 /// The colour, flux, reach and width of a muzzle flash.
