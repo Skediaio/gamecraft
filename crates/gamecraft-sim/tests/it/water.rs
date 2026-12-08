@@ -607,12 +607,12 @@ fn a_splash_is_a_sound_by_what_went_in_and_how_fast() {
         )
         .unwrap(),
     );
-    let pond = w
+    let water = w
         .entities()
         .find(|e| e.water().is_some())
         .map(|e| e.id)
         .unwrap();
-    w.entity_mut(pond)
+    w.entity_mut(water)
         .unwrap()
         .set_component(Component::Material(MadeOf {
             material: "lake".into(),
@@ -634,7 +634,7 @@ fn a_splash_is_a_sound_by_what_went_in_and_how_fast() {
     // Without `sound` settings nothing of it sounds, as for an impact.
     let mut w = pond(1.0);
     let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
-    let _listener = add_character(&mut w, [2.84, 0.0, -25.0]);
+    let listener = add_character(&mut w, [2.84, 0.0, -25.0]);
     let mut sim = Sim::new(w).unwrap();
     settle(&mut sim);
     sim.take_events();

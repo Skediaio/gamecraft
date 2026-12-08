@@ -444,6 +444,11 @@ fn step_events(s: &mut Session, max: u32) -> (Vec<Value>, Vec<Value>) {
     (events, fired)
 }
 
+/// The value of the variable `name` of the world being played.
+fn var(s: &Session, name: &str) -> gamecraft_world::VarValue {
+    s.current_world().vars[name].clone()
+}
+
 /// Aims the gun east and 10 degrees down into the pond.
 fn aim(s: &mut Session, gun: &Value) {
     s.run(
@@ -521,12 +526,11 @@ fn a_splash_fires_a_trigger_by_who_target_and_speed() {
     names.sort();
     assert_eq!(names, ["any", "fast", "gun", "named", "pond"], "{fired:?}");
     assert!(fired_now.iter().all(|f| f["ok"] == true), "{fired_now:?}");
-    let var = |name: &str| s.current_world().vars[name].clone();
     for id in [
         "any", "pond", "gun", "tagged", "fast", "slow", "mid", "none", "sea", "diver",
     ] {
         assert_eq!(
-            var(id),
+            var(&s, id),
             gamecraft_world::VarValue::Number(if matches!(id, "any" | "pond" | "gun" | "fast") {
                 1.0
             } else {
@@ -580,7 +584,11 @@ fn a_splash_fires_a_trigger_by_who_target_and_speed() {
         ("none", 0.0),
         ("sea", 0.0),
     ] {
-        assert_eq!(var(id), gamecraft_world::VarValue::Number(count), "{id}");
+        assert_eq!(
+            var(&s, id),
+            gamecraft_world::VarValue::Number(count),
+            "{id}"
+        );
     }
     let state = s.run("sim.state", &json!({})).unwrap();
     let messages: Vec<&Value> = state["messages"].as_array().unwrap().iter().collect();
