@@ -1872,6 +1872,25 @@ between its path and the surface it bounces off. A round that goes in takes `hea
 a round: the round meets its zones and passes where there is none. Left out: none. Not \
 written while empty.",
     ),
+    field(
+        "sound",
+        "{engine?: {loops: [{rpm, on_load?, off_load?}], level_db?, off_load_level_db?, \
+        fade_s?, starter?, starter_level_db?, start_s?, shutdown?, shift?, shift_level_db?, \
+        position?, start?, bus?}, cabin?: {lowpass_hz?, volume_db?}, tyres?: [{file, surface?, \
+        full_mps?, level_db?, bus?}]}",
+        None,
+        "How it sounds (design/sound.md, *Engines*): the engine as loops recorded at engine \
+        speeds (`rpm`, rising), the two nearest the engine's speed crossfaded with equal \
+        power and each pitched by the speed over its own, on load and off load by the load, \
+        over `fade_s` (0.2); a `starter`, a `shutdown` and a gear change's `shift` as \
+        one-shots; the loops rising under the starter over `start_s` (1); where it sounds \
+        from (`position`, metres in the vehicle; [0, 1, 0]); who starts it (`start`: `driver`, \
+        the default, or `run`); its `bus` (effects). The `cabin` is what a seat inside hears \
+        it through: a low-pass (`lowpass_hz`, 1500) and a volume in decibels (0). The `tyres` \
+        are loops by the ground under the wheels (`surface`) and the speed, whole at \
+        `full_mps` (15). Every file is a path under assets/ to a .wav or an .ogg. Left out: \
+        it does not sound. Written only when given.",
+    ),
 ];
 
 const JOINT_FIELDS: &[Field] = &[
@@ -2442,7 +2461,16 @@ const KINDS: &[Kind] = &[
                 {"name": "cabin", "box": {"at": [0.0, 1.2, -0.5], "size": [1.8, 0.9, 1.8]},
                  "part": "crew", "armour_mm": 10.0, "faces_mm": {"front": 12.0},
                  "ricochet_deg": 25.0}
-            ]})
+            ],
+            "sound": {"engine": {"loops": [
+                {"rpm": 800, "off_load": "assets/sounds/veh/idle_off.wav",
+                 "on_load": "assets/sounds/veh/idle_on.wav"},
+                {"rpm": 3000, "on_load": "assets/sounds/veh/3000_on.wav"}],
+            "starter": "assets/sounds/veh/starter.wav", "shutdown": "assets/sounds/veh/shutdown.wav",
+            "shift": "assets/sounds/veh/shift.wav", "position": [0, 1.1, 0]},
+            "cabin": {"lowpass_hz": 1500, "volume_db": -3},
+            "tyres": [{"file": "assets/sounds/veh/tyres.wav"},
+                      {"file": "assets/sounds/veh/tyres_gravel.wav", "surface": "gravel", "full_mps": 12}]}})
         },
     },
     Kind {

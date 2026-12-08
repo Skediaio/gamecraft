@@ -171,6 +171,8 @@ pub mod treatment;
 pub mod vault;
 pub mod vehicle;
 pub mod vehicle_nodes;
+/// The `sound` block of the `vehicle` component (`docs/design/sound.md`, *Engines*).
+pub mod vehicle_sound;
 mod view;
 pub mod water;
 mod world;
@@ -328,6 +330,7 @@ pub use vault::Vault;
 pub use vehicle::{
     AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Vehicle, VehicleZone, Wheel, ZoneBox,
 };
+pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};

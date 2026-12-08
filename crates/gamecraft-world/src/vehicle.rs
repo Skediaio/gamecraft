@@ -38,6 +38,7 @@ use crate::limits::{
     ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS, ZONE_PART_MAX_CHARS,
     ZONE_PART_WHEEL, ZONE_PARTS, ZONE_RICOCHET_DEFAULT_DEG,
 };
+use crate::vehicle_sound::VehicleSound;
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
 use serde::{Deserialize, Serialize};
 
@@ -1342,6 +1343,11 @@ pub struct Vehicle {
     /// what a round meets, as before. Written only when not empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<VehicleZone>,
+    /// How it sounds: its engine by its speed and load, the cabin from a seat inside it and
+    /// its tyres by the ground and the speed (`docs/design/sound.md`, *Engines*). Left out:
+    /// it does not sound. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<VehicleSound>,
 }
 
 impl Default for Vehicle {
@@ -1362,6 +1368,7 @@ impl Default for Vehicle {
             drivetrain: None,
             brakes: None,
             zones: Vec::new(),
+            sound: None,
         }
     }
 }
@@ -1564,6 +1571,9 @@ impl Vehicle {
                     ),
                 ));
             }
+        }
+        if let Some(sound) = &self.sound {
+            sound.validate(ctx)?;
         }
         Ok(())
     }

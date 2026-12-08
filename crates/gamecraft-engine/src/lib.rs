@@ -57,6 +57,8 @@ mod door_cmds;
 mod drivetrain_params;
 mod effect_cmds;
 pub mod effects;
+mod engine_sound;
+mod engine_sound_cmds;
 mod entity_cmds;
 mod error;
 mod example;
@@ -120,6 +122,7 @@ pub use effects::{
     EFFECT_DEFAULT_BURST, IMPACT_DUST_COUNT, IMPACT_SPARKS_COUNT, ORIGINS_KEEP_S,
     PARTICLES_PER_RUN, PARTICLES_TOTAL, RUNS_MAX, WHEEL_DUST_PER_S, WHEEL_DUST_START_MPS,
 };
+pub use engine_sound::VehicleListener;
 pub use error::CommandError;
 pub use example::{EXAMPLE_SPECIES, example_world};
 pub use inspect_cmds::MAX_INSPECT_LIMIT;

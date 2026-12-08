@@ -649,6 +649,8 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
     let rigid: Vec<u64> = sim.rigid_bodies().map(|b| b.id.0).collect();
     session.start_live(sim, world);
+    // The vehicles' engines at tick 0: one running from the first tick starts here.
+    session.engines_tick();
     triggers::begin_report(session);
     triggers::happen(session, 0, Happening::Start);
     let report = triggers::take_report(session);
@@ -701,6 +703,7 @@ fn stop_spec() -> CommandSpec {
 fn stop(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let keep = p.bool("keep")?.unwrap_or(false);
     let sim = session.take_live().ok_or_else(not_playing)?;
+    session.mixer_mut().engines.clear();
     let tick = sim.tick();
     if keep {
         let world = session.rearm_once_triggers(sim.into_world());
@@ -887,6 +890,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let fired = sim.take_fired();
         session.debug.get_mut().step();
         session.mixer_mut().tick();
+        session.engines_tick();
         note_marks(session, &events, &calibres);
         crate::effects::note(session, &events);
         crate::effects::tick(session, tick);

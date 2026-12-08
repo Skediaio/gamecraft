@@ -1119,6 +1119,48 @@ pub const MOUNT_ELEVATION_DEG: f64 = 89.0;
 /// Largest distance of an end of a ring mount's sector from its rest, and the widest the
 /// sector may be, degrees: a turn.
 pub const MOUNT_SECTOR_DEG: f64 = 360.0;
+/// Most engine loops the `sound` block of a vehicle names, each recorded at one engine speed
+/// (`docs/design/sound.md`, *Engines*).
+pub const ENGINE_LOOPS_MAX: usize = 16;
+/// The level at 1 m of a vehicle's engine while it works, when its sound gives none, decibels:
+/// a six-litre diesel under load, a metre from its bonnet.
+pub const ENGINE_LEVEL_DEFAULT_DB: f64 = 100.0;
+/// The level at 1 m of a vehicle's engine while it is overrun or idles, when its sound gives
+/// none: about 15 dB under its work.
+pub const ENGINE_OFF_LOAD_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// The starter's level at 1 m when the sound gives none, decibels.
+pub const STARTER_LEVEL_DEFAULT_DB: f64 = 95.0;
+/// The level at 1 m of the clunk of a gear change when the sound gives none, decibels.
+pub const SHIFT_LEVEL_DEFAULT_DB: f64 = 88.0;
+/// How long a vehicle's engine takes from one loop to the next and from its on-load loops to
+/// its off-load ones, seconds, when its sound gives none.
+pub const ENGINE_FADE_DEFAULT_S: f64 = 0.2;
+/// Longest an engine's crossfade takes, seconds.
+pub const ENGINE_FADE_MAX_S: f64 = 60.0;
+/// How long the starter turns an engine before its loops sound whole, seconds, when the sound
+/// gives none.
+pub const ENGINE_START_DEFAULT_S: f64 = 1.0;
+/// Longest a start takes, seconds.
+pub const ENGINE_START_MAX_S: f64 = 10.0;
+/// Where an engine sounds from, in the entity's own frame, when its sound gives no `position`:
+/// a metre above the base, at the centre.
+pub const ENGINE_POSITION_DEFAULT_M: [f64; 3] = [0.0, 1.0, 0.0];
+/// The cutoff of a cabin's low-pass when the vehicle's sound gives none, hertz: a closed cab
+/// keeps the lows of the engine and the road.
+pub const CABIN_LOWPASS_DEFAULT_HZ: f64 = 1500.0;
+/// Least cutoff of a cabin's low-pass, hertz.
+pub const CABIN_LOWPASS_MIN_HZ: f64 = 20.0;
+/// Largest cutoff of a cabin's low-pass, hertz.
+pub const CABIN_LOWPASS_MAX_HZ: f64 = 20_000.0;
+/// Most tyre loops the `sound` block of a vehicle names.
+pub const TYRE_LOOPS_MAX: usize = 16;
+/// The speed a tyre loop is whole at, metres per second, when the sound gives none: a car
+/// on a country road.
+pub const TYRE_FULL_DEFAULT_MPS: f64 = 15.0;
+/// Largest speed a tyre loop names, metres per second.
+pub const TYRE_FULL_MAX_MPS: f64 = 100.0;
+/// The level at 1 m of a tyre loop at its whole speed when the sound gives none, decibels.
+pub const TYRE_LEVEL_DEFAULT_DB: f64 = 85.0;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).

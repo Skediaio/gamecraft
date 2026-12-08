@@ -110,6 +110,7 @@ mod ui_fold;
 mod ui_screen;
 mod vault;
 mod vehicle_damage;
+mod vehicle_sound;
 mod vehicles;
 mod view_cmds;
 mod walk;

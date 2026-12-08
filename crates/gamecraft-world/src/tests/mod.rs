@@ -54,6 +54,7 @@ mod terrain;
 mod text;
 mod validation;
 mod vehicle;
+mod vehicle_sound;
 mod view;
 mod water;
 
