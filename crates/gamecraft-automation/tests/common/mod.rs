@@ -10,6 +10,11 @@ pub mod models;
 #[path = "../../../gamecraft-engine/tests/common/mounts.rs"]
 pub mod mounts;
 
+/// The world of a camera that follows a vehicle: a car with seats and a drivetrain, and three
+/// characters, as the engine's own tests have it.
+#[path = "../../../gamecraft-engine/tests/common/vehicle_hud.rs"]
+pub mod vehicle_hud;
+
 use gamecraft_automation::{
     Access, Frame, Host, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered, mcp, rpc,
 };
