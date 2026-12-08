@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Renders the pictures of the example over its project (so the pack's HUD, menus and language
-are used): the start screen in English and in Flemish Dutch, five moments of the race with
-the dashboard, the won screen, the two lost screens and the pause menu. Needs a built CLI and
-something that draws.
+are used): the start screen in English and in Flemish Dutch, five moments of the race, the
+won screen, the two lost screens and the pause menu. Needs a built CLI and something that
+draws.
 
     python3 examples/ridgeback-run/tools/shots.py [OUT_DIR] [GAMECRAFT_CLI] [--file PROJECT]
 
