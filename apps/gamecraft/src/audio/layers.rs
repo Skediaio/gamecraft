@@ -48,6 +48,8 @@ pub enum Kind {
     /// What such a sound's echo gives back from a surface (`sound.emit` with echoes): heard
     /// at the level the simulation gives it, whatever the event's.
     Echo,
+    /// Something met the surface of water: a round, or a body that fell in.
+    Splash,
 }
 
 /// The files of one layer as the bank resolved them: the sample, and the gain that undoes

@@ -368,7 +368,10 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     {\"event\": \"interact\", \"target\"?, \"who\"?}, {\"event\": \"time\", \"at_s\"}, \
     {\"event\": \"timer\", \"timer\"} (the timer's id), {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, or {\"event\": \"hit\"|\"down\", \
     \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"heard\", \
-    \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"nav.held\", \"who\"? (a character held \
+    \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"splash\", \"who\"? (the shooter of \
+    the round or the one who landed), \"target\"? (the water area), \"min_speed_mps\"?, \
+    \"max_speed_mps\"?} (something met the surface of water: by its speed, in metres a second, a \
+    landing is told from a round; design/water.md), {\"event\": \"nav.held\", \"who\"? (a character held \
     back on its way over the navigation mesh), \"target\"? (what holds it, when it is known; \
     design/navigation.md, *Held back by what the mesh does not know*)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
     {\"event\": \"picked_up\"|\"put_down\"|\"thrown\", \"who\"? (the character), \"target\"? (the rigid \
@@ -392,8 +395,8 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     parameter takes a number, a boolean or any value, {\"expr\": \"...\"} is the text of an \
     expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
-    for hit, down, heard, vault, picked_up, put_down, thrown, door_opened, door_closed, \
-    door_unlocked, door_locked_refused, task_started, task_done and lamp the \
+    for hit, down, heard, splash, vault, picked_up, put_down, thrown, door_opened, \
+    door_closed, door_unlocked, door_locked_refused, task_started, task_done and lamp the \
     event's `target`; for item_moved, item_picked, \
     item_dropped, item_thrown, item_landed and inventory_failed the item).";
 
@@ -563,8 +566,8 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
             if !has {
                 return Err(bad(format!(
                     "{at}: `{placeholder}` has no value: a `{}` event has no entity for it; \
-                     `{WHO}` and `{TARGET}` belong to enter, leave, interact, hit, down, heard and vault, \
-                     picked_up, put_down and thrown",
+                     `{WHO}` and `{TARGET}` belong to enter, leave, interact, hit, down, heard, splash \
+                     and vault, picked_up, put_down and thrown",
                     when.event()
                 )));
             }
