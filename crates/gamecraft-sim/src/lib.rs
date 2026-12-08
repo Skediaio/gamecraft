@@ -9602,9 +9602,10 @@ mod tests {
         let crate_ = world
             .add_entity(EntityDraft {
                 name: "Crate".into(),
-                // At z = 31 the slope is 11.3 m high: the crate stands on the held ground
-                // beside the road (its half width is 2.5), its weight past the edge.
-                position: [2.2, 31.0 * TAN_20 + 0.5, 31.0],
+                // At z = 31 the slope is 11.3 m high: the wall stands at x = 3, a cell
+                // beyond the road's edge (its half width is 2.5), and the crate stands on the
+                // held ground behind it, its weight past the wall.
+                position: [2.9, 31.0 * TAN_20 + 0.5, 31.0],
                 components: vec![
                     Component::Shape(Shape {
                         kind: gamecraft_world::ShapeKind::Box,
