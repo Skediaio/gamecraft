@@ -1788,6 +1788,23 @@ Pulled forward in part (2026-11-28, play tests):
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
   its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
   not kept out of a wall.
+- ~~**The magnified picture of an optic draws the shooter's own front sight**~~ (a game's
+  request 101): done 2026-12-08 (`design/held-weapon.md`, *Magnification*;
+  `decisions.md`). Since the held model was built, aiming through a 4x prism sight drew the
+  rifle's front sight post sharp and magnified in front of the objective, over the lower
+  half of the lens, where the release before the held model had shown the lens alone. A lens
+  that magnifies (its `magnification` over the aimed view above 1,
+  `gamecraft_render::held::lens_magnifies`) leaves the viewer's whole held model out of its
+  picture: the weapon and its attachments, the hands, the body and what it wears, each drawn
+  into a point at the eye; a red dot or a 1x tube keeps them, its picture being the eye's
+  own. Checked on the GPU (`crates/gamecraft-render/tests/held.rs`,
+  `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`, pictures
+  `render-held-scope-own-*.png`): red before green, the rifle's grey over the lower half of
+  the lens view before, the world to empty hands now; the window's frame and the still
+  agree. The same with the mannequin, the gloves and the example weapon, a 4x optic on the
+  weapon's sight, in an id picture (`crates/gamecraft-render/tests/first_person_body.rs`,
+  stills `fp-scope-4x.png` and `fp-scope-dot.png`). Open: a faint, defocused silhouette of
+  the weapon in its place, as data on the optic (off by default).
 - ~~**Focus zoom: a click of the aim button toggles the aim, holding it focuses the view**~~:
   done 2026-12-01, from a play test (`design/controls.md`, *A click and a hold on one button*;
   `design/held-weapon.md`, *Focus*). A `click` trigger beside the `hold` on one button: the
@@ -1923,6 +1940,15 @@ length. A card or a launcher without the fields flies and hashes as it did. Bad 
 refused naming the card and the field, and a round that would leave a barrel at nothing is
 refused naming the round and the barrel. Open: the zero of a launcher that names a round of
 another card is still its own round's; a table for a card whose speed curves with the barrel.
+
+Checked 2026-12-08: **the drag of a round is the published one** (`design/ballistics.md`, *As
+checked: the drag*; `decisions.md`, 2026-12-08). A note of the day before feared it three
+times too strong; every link was checked against published tables and none was wrong: the
+law, the launcher's form of the coefficient, the air, the Mach column and the step stand, and
+no hash moved. The oracles are literals now, in G7 and in G1 (a round of measured drag from a
+textbook, an open solver's table, a public calculator's charts), within 2 %, and a G1 table
+is in the engine for them; no document field chooses it yet (open). The `zeroed-shot`
+scenario's screens stand on the ground, so its hits are on them (re-pinned).
 
 Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
 done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,

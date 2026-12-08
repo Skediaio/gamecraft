@@ -1,9 +1,10 @@
 //! A telescopic sight as the eye sees it through its eyepiece
 //! (`docs/design/held-weapon.md`, *Magnification*; built 2026-12-04 for a game's request). A
 //! lens whose reticle declares a `reticle_image` or an `eyepiece_diameter_m`
-//! ([`gamecraft_world::held::Lens::is_telescopic`]) is looked through, not looked at: while
-//! the eye is on its sight line ([`crate::held::eye_at_the_eyepiece`]) the optic's own model
-//! is left out of the first person, and this draws what the eye would see:
+//! ([`gamecraft_world::held::Lens::is_telescopic`]), or that magnifies
+//! ([`crate::held::lens_magnifies`]), is looked through, not looked at: while the eye is on
+//! its sight line ([`crate::held::eye_at_the_eyepiece`]) the optic's own model is left out
+//! of the first person, and this draws what the eye would see:
 //!
 //! - the image of its reticle, fixed in the sight: its centre on the sight line, its height
 //!   the true field of the lens ([`crate::held::lens_field_of_view_deg`]) seen against the
@@ -14,20 +15,40 @@
 //!
 //! Both are quads of the sprites ([`crate::sprites`]), composited like a held view's: a still
 //! and a window show the same thing. A number that is not finite draws nothing.
+//!
+//! Through a lens that magnifies ([`ScopeFrame::magnified`], 2026-12-08) the picture is the
+//! lens's alone: the held model of the one looking through it is left out of it, with its
+//! attachments, the hands, the body and what it wears, each drawn as nothing
+//! ([`left_out`], [`crate::pose::Skeleton::palette_left_out`]): a real eye focused at range
+//! behind a magnified optic sees none of them, where the first person drew the rifle's own
+//! front sight sharp and magnified in front of the objective. An unmagnified sight (a red dot,
+//! a telescope at 1x) keeps drawing them: its picture is the eye's own view.
 
 use crate::camera::Camera;
 use crate::held_view::Quad;
+use crate::pose::LEFT_OUT_SCALE;
 use crate::sprites::WHITE;
 use gamecraft_math::{DVec3, deg_to_rad, rad_to_deg};
 use gamecraft_world::held::{EYE_RELIEF_MIN_M, Lens};
+use glam::{Mat4, Vec3};
 
 /// How many straight edges the dark edge of the eyepiece is drawn with: a polygon of 48
 /// sides differs from the circle by 0.2 % of its radius.
 pub const EYEPIECE_EDGES: usize = 48;
 
+/// The matrix that draws a model as nothing in a view from the eye at `eye`, world space: the
+/// model shrunk into a point at the eye ([`LEFT_OUT_SCALE`]), where the near plane of every
+/// view through the eyes (1 cm at the least, [`crate::camera::NEAR_EYE_M`]) clips it, in the
+/// shadow passes too small for a texel. What a magnified sight leaves out of its picture is
+/// drawn with it ([`ScopeFrame::magnified`]); a pose of the model's parts on top of it (a
+/// clip, a kick, a node that is out) multiplies it on the right and stays a point there.
+pub fn left_out(eye: Vec3) -> Mat4 {
+    Mat4::from_translation(eye) * Mat4::from_scale(Vec3::splat(LEFT_OUT_SCALE))
+}
+
 /// The eyepiece the eye is at, as the last placing of the held weapon left it: set by
-/// [`crate::WorldRenderer`] while the eye looks through a telescopic lens, cleared when it
-/// does not.
+/// [`crate::WorldRenderer`] while the eye looks through a telescopic or a magnified lens,
+/// cleared when it does not.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScopeFrame {
     /// The lens looked through: its reticle image and its eyepiece.
@@ -42,6 +63,13 @@ pub struct ScopeFrame {
     /// The sight line, a unit vector in the world, from the eye through the centre of the
     /// lens.
     pub sight: DVec3,
+    /// Whether the lens magnifies the view aimed through it
+    /// ([`crate::held::lens_magnifies`]: its magnification over the aimed view is above 1).
+    /// Then the picture is the lens's alone: the held model of the one looking through it
+    /// is left out of it, with its attachments, the hands, the body and what it wears
+    /// (`docs/design/held-weapon.md`, *Magnification*). An unmagnified sight (a red dot, a
+    /// telescope at 1x) draws them: its picture is the eye's own view.
+    pub magnified: bool,
 }
 
 impl ScopeFrame {
@@ -199,7 +227,55 @@ mod tests {
             eye_relief_m: relief,
             camera: Camera::first_person_from(DVec3::ZERO, 0.0),
             sight: DVec3::NEG_Z,
+            magnified: false,
         }
+    }
+
+    /// What is left out of a magnified sight's picture is drawn into a point at the eye:
+    /// whatever its own frame (the weapon held at the hip: turned and moved), a point metres
+    /// from the model's origin lands within a tenth of a millimetre of the eye, nearer than
+    /// the near plane of a view through the eyes ([`crate::camera::NEAR_EYE_M`]) by two
+    /// orders; the matrix is finite and affine, as the renderer wants; far from the origin
+    /// of the world too (a character 20 km away, where a float's own step is 2 mm).
+    #[test]
+    fn what_a_magnified_sight_leaves_out_is_a_point_at_the_eye() {
+        let eye = Vec3::new(0.25, 1.65, -3.5);
+        let out = left_out(eye);
+        assert!(out.is_finite());
+        assert_eq!((out.y_axis.w, out.z_axis.w, out.w_axis.w), (0.0, 0.0, 1.0));
+        let weapon = Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_y(0.7),
+            Vec3::new(0.14, -0.2, -0.4),
+        );
+        for v in [
+            Vec3::new(2.0, -2.0, 1.5),
+            Vec3::new(-1.0, 2.0, -2.0),
+            Vec3::new(0.0, 0.07, -0.75),
+            Vec3::ZERO,
+        ] {
+            // The model's own frame (held at the hip: turned, moved half a metre), and a
+            // part's pose on top of that: a tenth of a millimetre from the eye at most.
+            let p = (out * weapon).transform_point3(v);
+            assert!(
+                f64::from((p - eye).length()) <= f64::from(LEFT_OUT_SCALE) * 10.0,
+                "{v:?} lands at {p:?}, not at {eye:?}"
+            );
+            let part = out * weapon * Mat4::from_translation(Vec3::new(0.0, 0.02, -0.3));
+            let p = part.transform_point3(v);
+            assert!(
+                f64::from((p - eye).length()) <= f64::from(LEFT_OUT_SCALE) * 10.0,
+                "{v:?}: {p:?}"
+            );
+        }
+        assert!(f64::from(LEFT_OUT_SCALE) * 20.0 < crate::camera::NEAR_EYE_M);
+        // Twenty kilometres from the origin: the point is the eye to within a float's step
+        // there (2 mm), and a millimetre more.
+        let far = Vec3::new(20_000.0, 1.65, -12_000.0);
+        let p = left_out(far).transform_point3(Vec3::new(1.0, -1.0, 1.0));
+        assert!(
+            f64::from((p - far).length()) < 4e-3,
+            "{p:?} against {far:?}"
+        );
     }
 
     fn lens(image: Option<&str>, eyepiece: Option<f64>) -> Lens {

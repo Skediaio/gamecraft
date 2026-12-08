@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: The drag of a round stands: the law is the published one, the launcher's kg/m2 stays the circle's form, and a G1 table joins the engine for the tests only
+
+A note of 2026-12-07 feared the drag about three times too strong (`design/ballistics.md`,
+*As checked: the drag*). Checked link by link against published tables before anything was
+touched: the law, the conversion, the air, the Mach column, the step and the path of the
+coefficient into the flight are right, and the figure the note compared with (0.35 s to 300 m)
+is the time to 300 yards. Decisions:
+
+- **Nothing is tuned.** A fix would have been a law that matches published tables; the law
+  does: the M80 of a textbook table integrated with its measured drag (speed within 0.5 %), a
+  G1 table of py-ballisticcalc's test suite (0.9 %), two charts of a public calculator
+  (1.6 %), beside the oracles that stood. A fitted factor would have made it wrong.
+- **The launcher's form of the coefficient stays** (mass over the form factor times the circle
+  of the calibre: 895.2 kg/m2 to one lb/in2), as every world since 2026-11-18 carries it, and
+  its doc says where it comes from. The handbooks' form (703.07) in the engine's law is 27 %
+  of drag: a test says so, so the two forms are never mixed unnoticed.
+- **A drag function is a table, and G1 is in the engine** (`ballistics::G1`,
+  `drag_coefficient`, `advance_by`): the oracles need it, since the most published figures are
+  G1 and the engine's substep flies by it. No document field chooses a table: every
+  projectile flies by G7 as before, bit for bit, and no hash moved. A launcher or a card that
+  says which standard projectile its figure is of is *Open* in `design/ballistics.md`, for
+  when a pack needs it.
+- **An oracle is a literal.** The tests hold the rows of the public tables and compute nothing
+  they compare against; each says its source and what was seen when written.
+- **The `zeroed-shot` scenario's screens stand on the ground.** They stood 15 m up, above
+  every shot, and its `hit at N m` checkpoints held the guard's hits on the enemy. Now the
+  screens come one at a time while the world is played, the farthest first (a level look
+  always flies the same path), each shot's own hit is told by its projectile and checked to be
+  on its screen. Its `tick 0`, its four hit hashes, its three state hashes and its `guard's
+  first hit` (the guard's first hit now, not its first after the shots) moved and were
+  re-pinned natively (2026-12-08); no hash of any other scenario or example did.
+
 ### 2026-12-07: A ring mount is data of a seat, the gunner's look turns it at its rates, an agent aims it with `vehicle.aim`, and its round carries the vehicle's velocity
 
 Vehicle sprint B (`design/physics.md`, *A ring mount*; `design/camera.md`, *A gunner's
@@ -135,6 +167,72 @@ test's four soldiers are shared out over the three, by `helmet_follows_the_head`
 `tests/common/gear.rs`; every assertion stays, each run once. Each is listed with a third of
 the weight until the gate weighs it by its own hosted time (by pictures counted they are about
 equal: 19, 24 and 26, with four, one and three renderers).
+
+### 2026-12-08: Through a magnified sight the viewer's own weapon is out of the picture, drawn into a point at the eye
+
+A game's request (its number 101): since the first-person held model was built, the lens view
+of a magnified optic (a 4x prism sight) drew the rifle's own front sight post sharp and
+magnified in front of the objective, over the lower half of the picture, where the release
+before the held model had shown the lens alone (`design/held-weapon.md`, *Magnification*).
+Decisions:
+
+- **"Magnified" is the lens's magnification over the aimed view**: `magnification` with
+  `field_of_view_deg` as the field of view is computed from them
+  (`gamecraft_render::held::lens_magnifies`, the magnification the picture is drawn at being
+  above 1). Not `is_telescopic` (a `reticle_image` or an `eyepiece_diameter_m` declared): that
+  says the optic is looked through and gets an eyepiece drawn, and a telescope at 1x is
+  looked through with both eyes open and shows the weapon as the eye does. So a red dot and a
+  1x tube keep the held model; anything above 1x leaves it out.
+- **The whole first-person held model of the viewer goes, not the front sight alone**: the
+  weapon with its attachments, the hands, the body and what it wears. What the eye sees
+  behind a magnified optic focused at range is the lens's picture; which part of the weapon
+  would still show depends on the mount, the eye relief and the sight's height, none of which
+  the engine knows for a game's models. (A real prism sight shows a blurred shadow of the
+  housing at the edge; open, below.)
+- **Left out means drawn as nothing, by its list, not removed from the scene.** Each rigid
+  item keeps its instance and its dot's frame; its matrix becomes `left_out(eye)`, a
+  translation to the eye times a scale of `LEFT_OUT_SCALE` (1e-5), and a skinned body's
+  palette becomes that of every joint (`Skeleton::palette_left_out`), in the axes of the
+  instance that draws the body. The model lands in a point at the eye: nearer than the near
+  plane of every view through the eyes (1 cm) and too small for a shadow's texel, so it draws
+  nowhere. Why not taken out of the lists (a `drawn` flag, or an empty instance buffer): the
+  frame after puts back, item by index, what a play or a kick moved, the held pass reports
+  the weapon's frame from them for the muzzle flash and the loose parts, and the reticle
+  dots are placed from them. Why not moved far away, as the optic's own model was (10 km below
+  the world until today): `set_instance` marks the item moved and the scene's bounds grow to
+  include it, and the bottom of those bounds is the floor the shadow maps are cast down to.
+- **A body the instance cannot place is drawn as the viewer's body always was** (without its
+  head and neck): the palette shrinks the body into a point at the eye in the instance's own
+  axes, so it needs the instance's matrix to be invertible; a zero scale has none. Gear
+  skinned on that body goes with its palette; a rigid item worn on a bone socket gets the
+  point's matrix too.
+- **Left out, like the hidden head, is per character, not per model.** Characters drawn
+  with one model share its character group and its palette list; the viewer's own row is
+  the one changed. Until today the row was chosen for the whole group when the hidden
+  character was in it: the character the camera follows has a group of its own, so the
+  window's first person never showed it, but a character hidden without being followed had
+  every other character of its model in its group, and those stood headless; and left out
+  per group would have emptied the lens of the viewer's squad mates too. Measured on a
+  squad mate (`first_person_body.rs`, followed and not followed), a second bug of the same
+  picture came out and is fixed with it: the renderer keeps the instances of a skinned
+  item sorted by ground cell, and a palette sent on its own went to the list's place, not
+  the sorted one, so two characters of one group in different cells took each other's pose
+  from the second frame on.
+- **The same in a window and in a still**: both paths place the held weapon, skin the bodies
+  and draw the eyepiece from one `ScopeFrame`, which now says whether the lens magnifies.
+  Measured (`crates/gamecraft-render/tests/held.rs`,
+  `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`): before, 4 995
+  pixels of the rifle's grey in the 4x picture; now none where it stood, and the world there
+  is the picture to empty hands, pixel for pixel; through the red dot the rifle is still
+  drawn; the window's own frame shows the same. With the mannequin, the gloves and the
+  example weapon, a 4x optic on the weapon's sight (`first_person_body.rs`): before, 3 177
+  pixels of the gear and 1 602 of the weapon inside the eyepiece (the front sight post
+  over the lower half, the receiver, a glove); now none, and through the optic as a red
+  dot all of them are drawn.
+
+Open: a faint, defocused silhouette of the weapon instead of nothing, as data on the optic
+(off by default). It is a blur of the model over the lens's edge, a pass of its own; nothing
+asks for it yet.
 
 ### 2026-12-07: A test runs the renderer's clock without drawing
 

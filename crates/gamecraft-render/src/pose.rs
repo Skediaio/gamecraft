@@ -58,6 +58,11 @@ pub const POSE_PRONE_FLAT: &str = "pose_prone_flat";
 pub const POSE_STAND_UPRIGHT: f32 = 1.0;
 /// How much a hidden joint's skin shrinks ([`Skeleton::palette_hiding`]): a point wide.
 pub const HIDDEN_SCALE: f32 = 1e-3;
+/// How much a model shrinks that a picture leaves out whole
+/// ([`Skeleton::palette_left_out`], [`crate::scope::left_out`]): into a point a hundredth of a
+/// millimetre wide at a place no view through the eyes can see (the eye itself, where the near
+/// plane, 1 cm at the least, clips it). The renderer wants an affine matrix, so not zero.
+pub const LEFT_OUT_SCALE: f32 = 1e-5;
 pub const POSE_CROUCH_UPRIGHT: f32 = 0.55;
 pub const POSE_PRONE_UPRIGHT: f32 = 0.2;
 pub const POSE_PRONE_FLAT_UPRIGHT: f32 = 0.1;
@@ -531,6 +536,16 @@ impl Skeleton {
                 }
             })
             .collect()
+    }
+
+    /// The palette that draws the body as nothing: every joint's row is the same, and shrinks
+    /// the model into a point at `at` ([`LEFT_OUT_SCALE`]), so every vertex lands there,
+    /// whatever joint it is bound to. `at` is in the axes of the instance that draws the body
+    /// (its matrix times `at` is the point in the world). For a body a picture leaves out whole,
+    /// as the viewer's own in the magnified picture of a sight ([`crate::scope`]).
+    pub fn palette_left_out(&self, at: Vec3) -> Vec<Mat4> {
+        let point = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(LEFT_OUT_SCALE));
+        vec![point; self.joints.len()]
     }
 
     /// The joints of the subtree `root` is the top of, `root` the first: every joint whose
@@ -1945,5 +1960,40 @@ mod tests {
         assert_eq!(stance.fit, Mat4::IDENTITY);
         assert_eq!(stance.pose.locals, rig.rest);
         assert_eq!(sk.stance_report(&none, &[Motion::default()]).len(), 3);
+    }
+
+    /// The palette that leaves a body out of a picture draws every vertex into one point,
+    /// whatever joint it is bound to: the rows are the same, a vertex metres away lands a
+    /// hundredth of a millimetre from the point, nearer to an eye there than the near plane of
+    /// a view through the eyes ([`crate::camera::NEAR_EYE_M`]), and each row is finite and
+    /// affine, as the renderer wants.
+    #[test]
+    fn a_body_left_out_is_a_point_at_the_place_given() {
+        let sk = plank();
+        let at = Vec3::new(0.3, 1.65, -0.2);
+        let palette = sk.palette_left_out(at);
+        assert_eq!(palette.len(), sk.joints.len());
+        for row in &palette {
+            for v in [
+                Vec3::new(2.0, -2.0, 1.5),
+                Vec3::new(-1.0, 2.0, -2.0),
+                Vec3::ZERO,
+            ] {
+                let p = row.transform_point3(v);
+                // The vertex's own length, times the scale, and f32's rounding of the sum.
+                assert!(
+                    (p - at).length() as f64
+                        <= f64::from(LEFT_OUT_SCALE) * f64::from(v.length()) * 1.01,
+                    "{v:?} lands at {p:?}, not at {at:?}"
+                );
+            }
+            assert!(row.is_finite());
+            assert!((row.y_axis.w, row.z_axis.w, row.w_axis.w) == (0.0, 0.0, 1.0));
+        }
+        assert!(
+            palette.windows(2).all(|w| w[0] == w[1]),
+            "the rows are the same"
+        );
+        assert!(LEFT_OUT_SCALE * 3.0 < crate::camera::NEAR_EYE_M as f32);
     }
 }

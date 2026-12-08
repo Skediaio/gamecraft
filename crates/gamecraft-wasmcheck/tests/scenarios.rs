@@ -446,7 +446,14 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// same thirteen), and in the zeroed-shot play every hit is at another place of its screen
 /// (the elevation and `query.aim` are the look's, as they were). Re-pinned 2026-12-07: only
 /// the zeroed-shot `query.aim` moved, its answer saying `muzzle_velocity_mps` since the
-/// barrel (`decisions.md`, 2026-12-07); every state hash and every hit stands. The table
+/// barrel (`decisions.md`, 2026-12-07); every state hash and every hit stands. Re-pinned
+/// 2026-12-08: the zeroed-shot play builds its screens on the ground, one at a time while it
+/// plays (`docs/design/ballistics.md`, *As checked: the drag*), so its `tick 0` (no screen in
+/// the world yet), its four hits (each shot's own, on its screen, the farthest first) and its
+/// three state hashes (80 ticks of flight: `tick 140`, `tick 200`, `tick 260`) moved, and its
+/// `guard's first hit` is the guard's first hit now, where before the checkpoint held the
+/// first hit on the enemy after the shots. Its elevation and `query.aim` stand, no hash of
+/// `hit-zones` or `penetration-burst` moved, and no law, drag or step changed. The table
 /// while the world plays (`material-live`) is pinned on 2026-12-07, natively: the hash moves
 /// with each change of the table and comes back when a material that came goes again.
 #[test]
@@ -488,27 +495,27 @@ fn materials_without_wear_hash_as_they_did() {
             "zeroed-shot",
             &[
                 "tick 0",
-                "a1e3b95e73a7fcfa",
+                "e5e78b7e6837c3b6",
                 "elevation",
                 "69659aa12c4cd51b",
                 "query.aim",
                 "2db393ebd35cc198",
-                "hit at 100 m",
-                "38eebf8c79a4fcc9",
-                "hit at 200 m",
-                "73f98874e8eecfaf",
-                "hit at 300 m",
-                "8803ae179d3ac309",
                 "hit at 400 m",
-                "c0656d92cbb41cbd",
-                "tick 116",
-                "64763a3e9a572800",
-                "tick 176",
-                "267313bccf5eeaa5",
-                "tick 236",
-                "0399d717825303dd",
+                "2e7ae42a0867ec9a",
+                "hit at 300 m",
+                "856c750bddede42b",
+                "hit at 200 m",
+                "c1f0e27938f8651e",
+                "hit at 100 m",
+                "280c7b14d53c7633",
+                "tick 140",
+                "b38182991f6d0d25",
+                "tick 200",
+                "aad88b5ea6bdb0eb",
+                "tick 260",
+                "e829303242ca1f29",
                 "guard's first hit",
-                "06f35e52bfcc2083",
+                "4ba2a3e6f7e25722",
             ],
         ),
         (
@@ -902,14 +909,16 @@ fn the_zeroed_shot_scenario_hashes_its_elevation_its_hits_and_its_ticks() {
             "tick 0",
             "elevation",
             "query.aim",
-            "hit at 100 m",
-            "hit at 200 m",
-            "hit at 300 m",
+            // The farthest screen first: a level look always flies the same path.
             "hit at 400 m",
-            // 56 ticks after the start: the four shots flew to their screens first.
-            "tick 116",
-            "tick 176",
-            "tick 236",
+            "hit at 300 m",
+            "hit at 200 m",
+            "hit at 100 m",
+            // 80 ticks after the start: the four shots flew to their screens first (34, 24,
+            // 15 and 7).
+            "tick 140",
+            "tick 200",
+            "tick 260",
             "guard's first hit",
         ]
     );
