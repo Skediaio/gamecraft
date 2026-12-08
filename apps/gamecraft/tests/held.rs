@@ -429,10 +429,10 @@ fn aimed(game: &mut Game) {
 fn a_mount_that_declares_an_aim_zoom_magnifies_the_aimed_view_through_the_tangent() {
     let aspect = 16.0 / 9.0;
     let aimed_field = FOV_DEG * AIM_FOV_SHARE;
-    // A 4x mount leaves a quarter of the tangent of half the aimed field: 16.96 degrees, so an
+    // A 4x mount leaves a quarter of the tangent of half the aimed field: 16.95 degrees, so an
     // object is four times as many pixels, where a quarter of the degrees would be 15.4.
     let four = gamecraft_render::held::fov_zoomed_deg(aimed_field, 1.0, 4.0);
-    assert!((four - 16.958).abs() < 1e-3, "{four}");
+    assert!((four - 16.9528).abs() < 1e-3, "{four}");
     let mut game = first_person_of(walker_zooming(4.0));
     assert!(
         near(game.camera(aspect).fov_y_deg, FOV_DEG),

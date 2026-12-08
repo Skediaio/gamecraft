@@ -440,7 +440,7 @@ fn the_aim_zoom_of_every_mount_of_the_weapon_multiplies_and_is_one_without_one()
     assert_eq!(steadied.aim_zoom(a), 1.0);
     // The window's field of view through it, the tangent of half the aimed field divided by
     // the zoom (the formula `gamecraft_render::held::fov_zoomed_deg` applies): a quarter of the
-    // tangent of half of 61.6 degrees, which is 16.96 degrees, not a quarter of the degrees.
+    // tangent of half of 61.6 degrees, which is 16.95 degrees, not a quarter of the degrees.
     let aimed = 70.0f64 * 0.88;
     let tangent = |field: f64| (field / 2.0).to_radians().ptan();
     let narrowed = 2.0 * (tangent(aimed) / 4.0).patan().to_degrees();
@@ -448,7 +448,7 @@ fn the_aim_zoom_of_every_mount_of_the_weapon_multiplies_and_is_one_without_one()
         (tangent(narrowed) - tangent(aimed) / 4.0).abs() < 1e-12,
         "{narrowed}"
     );
-    assert!((narrowed - 16.958).abs() < 1e-3, "{narrowed}");
+    assert!((narrowed - 16.9528).abs() < 1e-3, "{narrowed}");
     assert!(
         narrowed > aimed / 4.0,
         "an object is four times as many pixels, not more"

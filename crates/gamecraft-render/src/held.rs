@@ -2510,13 +2510,13 @@ mod tests {
         let tangent = |field: f64| deg_to_rad(field / 2.0).tan();
         let aimed = fov_deg(BASE, 1.0);
         // On the sights through a 4x mount: a quarter of the tangent of half the aimed field,
-        // 16.96 degrees, where a quarter of the degrees would be 15.4.
+        // 16.95 degrees (16.9528), where a quarter of the degrees would be 15.4.
         let four = fov_zoomed_deg(aimed, 1.0, 4.0);
         assert!(
             (tangent(four) - tangent(aimed) / 4.0).abs() < 1e-12,
             "{four}"
         );
-        assert!((four - 16.958).abs() < 1e-3, "{four}");
+        assert!((four - 16.9528).abs() < 1e-3, "{four}");
         assert!(four > aimed / 4.0, "four times the pixels, not more");
         // At the hip nothing; half way to the sights met along the way: 1 + 3 x 0.5.
         assert_eq!(fov_zoomed_deg(aimed, 0.0, 4.0), aimed);
