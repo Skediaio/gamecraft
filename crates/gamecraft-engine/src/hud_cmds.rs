@@ -268,9 +268,7 @@ impl Session {
             return Some(entity);
         };
         // While nothing plays nobody sits anywhere.
-        let Some(sim) = self.live() else {
-            return None;
-        };
+        let sim = self.live()?;
         let occupants = sim.seat_occupants(entity);
         let is_character =
             |who: EntityId| world.entity(who).is_some_and(|e| e.character().is_some());
