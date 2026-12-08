@@ -111,8 +111,8 @@ Per voxel column, in the order of height:
   `mesh` collider each part of its own geometry; with the `convex` collider the upright span
   around the corners of each hull; with the `trimesh` collider (2026-12-08) one per triangle:
   a wall (a triangle seen edge-on from above) is a panel 4 cm wide (`WALL_PANEL_M`) over its
-  line, from its foot to its top, a flat triangle is a surface to stand on at its height, and
-  a slope is a block over its shadow, as a tipped box is.
+  line, from its foot to its top, a flat triangle is a surface to stand on at its height (a
+  span 2 cm thick, `FLAT_SPAN_M`), and a slope is a block over its shadow, as a tipped box is.
 - **A tipped box** (a shape's or a model's, with a `pitch_deg` or a `roll_deg`): the upright span
   around its eight corners, turned as the simulation turns them. It contains the box everywhere,
   so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which

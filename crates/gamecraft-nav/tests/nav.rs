@@ -1175,11 +1175,11 @@ fn a_trimesh_collider_is_a_panel_a_surface_and_a_block_to_the_mesh() {
             "{lo:?} {hi:?}"
         );
     }
-    // The deck: a surface to stand on at its height.
+    // The deck: a surface to stand on at its height, a span two centimetres thick.
     for s in solids.iter().skip(2).take(2) {
         assert!(s.standable && !s.panel, "{s:?}");
         assert!(
-            (s.bottom - 0.5).abs() < 1e-9 && (s.top - 0.5).abs() < 1e-9,
+            (s.bottom - 0.48).abs() < 1e-9 && (s.top - 0.5).abs() < 1e-9,
             "{s:?}"
         );
     }

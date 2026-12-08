@@ -828,6 +828,180 @@ fn a_round_through_an_arch_s_opening_passes_and_one_at_its_pier_strikes_it_as_br
     assert!((found.hit.distance_m - 5.0).abs() < 1e-9, "{found:?}");
 }
 
+/// A launcher of an M855 round, as the penetration tests fire it (`penetration.rs`).
+fn m855() -> gamecraft_world::Launcher {
+    gamecraft_world::Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        reload_s: 2.5,
+        damage_per_joule: 0.05,
+        muzzle_height_m: 1.5,
+        max_flight_s: 10.0,
+        sound_range_m: 0.0,
+        sight_height_m: None,
+        zero_m: None,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: None,
+        parts: None,
+        ejects: None,
+        drops: None,
+        sound_db: None,
+        fragmentation: None,
+        sound_event: None,
+        ..gamecraft_world::Launcher::default()
+    }
+}
+
+/// The materials a round goes through wood and stops in a concrete block
+/// (`docs/design/ballistics.md`), without the densities.
+fn with_two_materials(w: &mut World) {
+    for (name, resistance_mpa, hard, ricochet_deg, deflect_mrad_per_m) in [
+        ("wood", 60.0, false, 5.0, 400.0),
+        ("concrete_block", 450.0, true, 20.0, 250.0),
+    ] {
+        w.materials.insert(
+            name.into(),
+            gamecraft_world::Material {
+                effect: None,
+                resistance_mpa,
+                hard,
+                ricochet_deg,
+                deflect_mrad_per_m,
+                density_kg_m3: None,
+                wear: None,
+            },
+        );
+    }
+}
+
+#[test]
+fn a_round_meets_the_triangles_as_what_their_mesh_is_made_of_and_goes_through_as_a_wall() {
+    let mut world = flat_world(0.0);
+    world.environment.wind_speed_mps = 0.0;
+    with_two_materials(&mut world);
+    const HOUSE: &str = "models/house.glb";
+    world.set_model_bounds(BTreeMap::from([(
+        HOUSE.to_string(),
+        ModelBounds {
+            min: [-2.0, 0.0, 0.0],
+            max: [2.0, 3.0, 0.0],
+        },
+    )]));
+    // A house of two meshes, each one side 3 m high and 2 m wide: a wall of concrete block
+    // and a door of wood.
+    world.set_model_meshes(BTreeMap::from([(
+        HOUSE.to_string(),
+        ModelMeshes {
+            meshes: vec![
+                ModelMesh {
+                    name: "wall".into(),
+                    material: Some("concrete_block".into()),
+                    mesh: mesh_of(&quad(
+                        [-2.0, 0.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        [0.0, 3.0, 0.0],
+                        [-2.0, 3.0, 0.0],
+                    )),
+                },
+                ModelMesh {
+                    name: "door".into(),
+                    material: Some("wood".into()),
+                    mesh: mesh_of(&quad(
+                        [0.0, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [2.0, 3.0, 0.0],
+                        [0.0, 3.0, 0.0],
+                    )),
+                },
+            ],
+            notes: Vec::new(),
+        },
+    )]));
+    let house_at = [10.0, 0.0, 10.0];
+    let mut fired = world.clone();
+    let house = with_model(
+        &mut fired,
+        HOUSE,
+        house_at,
+        0.0,
+        ModelCollider::Trimesh,
+        Vec::new(),
+    );
+    let gun = |w: &mut World, x: f64| {
+        w.add_entity(EntityDraft {
+            name: "gun".into(),
+            position: [x, 0.0, house_at[2] + 6.0],
+            components: vec![Component::Launcher(m855())],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+    };
+    // At the wall (concrete block, hard): the round stops, and it is said to be that.
+    let gun_at_the_wall = gun(&mut fired, house_at[0] - 1.0);
+    let mut sim = Sim::new(fired).unwrap();
+    sim.fire(gun_at_the_wall, Some(0.0), Some(0.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..30 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let Some(hit) = events.iter().find(|e| e.kind.name() == "hit") else {
+        panic!("the round at the wall struck nothing: {events:?}")
+    };
+    let EventKind::Hit {
+        target,
+        material,
+        point,
+        ..
+    } = &hit.kind
+    else {
+        panic!("not a hit: {hit:?}")
+    };
+    assert_eq!(*target, Some(house));
+    assert_eq!(material.as_deref(), Some("concrete_block"), "{hit:?}");
+    for (got, want) in point.iter().zip([house_at[0] - 1.0, 1.5, house_at[2]]) {
+        assert!((got - want).abs() < 2e-3, "{hit:?}");
+    }
+    // Through the door (wood, as thick as a side of the mesh is to a round): it goes
+    // through, and it is said to be wood.
+    let mut through = world.clone();
+    with_model(
+        &mut through,
+        HOUSE,
+        house_at,
+        0.0,
+        ModelCollider::Trimesh,
+        Vec::new(),
+    );
+    let gun_at_the_door = gun(&mut through, house_at[0] + 1.0);
+    let mut sim = Sim::new(through).unwrap();
+    sim.fire(gun_at_the_door, Some(0.0), Some(0.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..60 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let Some(through) = events.iter().find(|e| e.kind.name() == "penetrate") else {
+        panic!(
+            "the round at the door went through nothing: {:?}",
+            events.iter().map(|e| e.kind.name()).collect::<Vec<_>>()
+        )
+    };
+    let EventKind::Penetrate {
+        target, material, ..
+    } = &through.kind
+    else {
+        panic!("not a penetrate: {through:?}")
+    };
+    assert_eq!(*target, house, "{through:?}");
+    assert_eq!(material.as_deref(), Some("wood"), "{through:?}");
+}
+
 #[test]
 fn a_trimesh_model_without_meshes_is_its_box_and_says_why() {
     let mut world = flat_world(0.0);

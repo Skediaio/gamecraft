@@ -489,6 +489,11 @@ pub struct Solid {
 /// it crosses.
 pub const WALL_PANEL_M: f64 = 0.04;
 
+/// How thick a flat triangle of a `trimesh` collider is to the navigation mesh, metres: a span
+/// with a top to stand on is a hair thicker than its surface, and one without thickness is
+/// nothing to the raster.
+pub const FLAT_SPAN_M: f64 = 0.02;
+
 /// The solids of one entity: its solid shape and the parts of its solid model (boxes, hulls,
 /// the triangles of a `trimesh` collider), as the simulation collides with them; a
 /// character's are left out. Pushed onto `out`, in that order.
@@ -623,8 +628,9 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
 /// The solids of the triangles of a collision mesh (a `trimesh` collider), as the navigation
 /// mesh sees them: a wall (a triangle seen edge-on from above) is a panel [`WALL_PANEL_M`]
 /// wide over its line, from its foot to its top; a flat triangle is a surface to stand on at
-/// its height; a slope is a block over its shadow from its lowest to its highest corner, as a
-/// tipped box is ([`tipped_solid`]). A triangle that is not finite or has no area is left out.
+/// its height, a span [`FLAT_SPAN_M`] thick under it; a slope is a block over its shadow from
+/// its lowest to its highest corner, as a tipped box is ([`tipped_solid`]). A triangle that is
+/// not finite or has no area is left out.
 fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
     for triangle in mesh.triangles() {
         let [a, b, c] = triangle;
@@ -679,7 +685,11 @@ fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
         let flat_triangle = flat == 0.0;
         out.push(Solid {
             footprint: solid::Footprint::prism(vec![outline]),
-            bottom,
+            bottom: if flat_triangle {
+                bottom - FLAT_SPAN_M
+            } else {
+                bottom
+            },
             top,
             // A flat triangle is walked on at its height; a slope is planned round.
             standable: flat_triangle,
