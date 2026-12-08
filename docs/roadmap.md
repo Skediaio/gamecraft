@@ -45,11 +45,11 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05), saves by slot from a data menu with the list of the saved games, and one save root for slots and relative paths (2026-12-06) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 5: a game that shows it; the rest of step 8 as the example games ask for it |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 5: a game that shows it; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06) built | |
-| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
+| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
@@ -153,7 +153,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07; since that evening the picture tests draw only what they look at and their renderers are made for stills, a picture having been a pipeline compile, and their weights are counted with `GAMECRAFT_PICTURE_LOG`: the total went from 46 037 s to 14 873 s, `decisions.md`) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -314,9 +314,16 @@ pack in tiles*). Flattening under a road (2026-11-28): a road with `flatten` lev
 across its width and blends back over a shoulder, a layer derived over the terrain's own field
 and rebuilt tile by tile, bit for bit the whole build (`road.add`, `road.set {flatten}`;
 `decisions.md`, *A road can level the ground under it*). Open: streaming cells near the player in
-the renderer and the simulation, derived children in layer files, cooking projects. Open after
-the flattening: junction patches where three or more roads meet, cut and fill balanced along a
-road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
+the renderer and the simulation, derived children in layer files, cooking projects. After the
+flattening (2026-12-07), done: junction patches where three or more roads meet, cut and fill
+balanced along a road, a retaining wall at a deep cut, and the shoulder painted as dirt by the
+flattening itself. Where three or more flattening roads meet the ground is one level patch,
+found from the roads and drawn with the look of the road on top; `flatten.profile = "balanced"`
+gives a road the window mean of the ground under `max_grade`, as much cut as filled;
+`flatten.wall` keeps the ground beside a deep cut or a high fill with a wall, solid in the
+simulation; `flatten.shoulder_layer` paints the shoulder (`query.road_junctions`,
+`query.road_walls`, `query.road_profile`; done 2026-12-07, the wall set back from the road's
+edge 2026-12-08; `design/roads.md`; `decisions.md`, 2026-12-07).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
@@ -1015,12 +1022,24 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   centre of mass, and a top speed (**done 2026-12-05**, the mass and the centre of mass being
   the body's and the top speed what the forces give);
 - seats with roles (driver, gunner, passenger), entering and leaving by an action, a seated
-  character carried with the vehicle and hit inside it;
+  character carried with the vehicle and hit inside it (**hit inside it done 2026-12-08**: a
+  round through the cabin goes on into the seated characters);
+- hit zones with armour from data (**done 2026-12-08**): each wheel, the engine, the fuel tank
+  and the cabin, a round's penetration card against the armour along its path, a flat tyre that
+  pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events
+  `vehicle_hit` and `vehicle_disabled` (`design/physics.md`, *Vehicle damage*; fire is open);
 - `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
   the controls for them in the controls file;
 - a camera for each seat: the driver's view, a gunner's optic, a view from behind where the
   world's `view` rule allows it;
 - AI and game-master orders that drive (`gm.order` with a vehicle), after M7's steering;
+- the sound of a vehicle (**done 2026-12-08**, vehicle sprint D): a `sound` block of its
+  `vehicle` component with engine loops recorded at engine speeds (the two nearest the rpm
+  crossfaded with equal power, each pitched by the rpm over its own, on load and off load by
+  the throttle and the torque), tyre loops by the ground under the wheels and the speed, a
+  starter, a shutdown and a gear change as one-shots, a cabin's low-pass from a seat; the
+  session reports what sounds for a listener (`audio.vehicle.state`) and the window follows
+  it; in no state hash (`design/sound.md`, *Engines*);
 - oracles: a straight line at a known speed, a turn of a computed radius, a stop within a
   braking distance (**done 2026-12-05**), a vehicle that climbs a stated slope and not a
   steeper one.
@@ -1059,7 +1078,7 @@ the journal (`design/scenarios.md`, *Scripts*; the `tick-scripts` scenario of
 
 **Inventories, asked for on 2026-12-03** (the sandbox game's contract *Inventory, looting and a
 HUD as data*, its engine requests 33 to 37; the owner wants them fast): the engine holds the
-mechanisms, a pack the things. In five slices, each a showcase release:
+mechanisms, a pack the things. In six slices, each a showcase release:
 
 1. **Items and containers**, done 2026-12-03 (`design/inventory.md`): the `item`, `magazine`
    and `container` components, item prefabs, named slots with accept rules on tags and
@@ -1078,9 +1097,17 @@ mechanisms, a pack the things. In five slices, each a showcase release:
    carried load as a curve on speed, sway and fatigue.
 4. **The HUD as data** (M10): see there.
 5. **The inventory screen** (M10): see there.
+6. **A dropped item falls**, done 2026-12-07 (`design/inventory.md`, *A dropped item falls*):
+   a dropped or thrown item is a rigid body at the hand's pose, of its mass, a cube of its
+   volume, that falls, tumbles, slides off a slope, rests on a table and sleeps; asleep it is
+   an item on the ground again, the same id. `inventory.throw`, `item_thrown` and
+   `item_landed`, `sim.state` lists the loose items, a character passes what weighs less than
+   `physics.loose_items.pass_over_kg` and meets the rest; the `item-tumble` scenario of
+   `cargo xtask wasm-hash`.
 
 Open: bleeding, which a HUD binding can read once wounds exist (a binding reads null until
-then); a dropped item rests on the ground where it lands, without tumbling, in these slices.
+then); ~~a dropped item rests on the ground where it lands, without tumbling, in these
+slices~~: it falls, tumbles and rests as a rigid body since 2026-12-07 (slice 6).
 
 Pulled forward on 2026-11-29 for the play tests (realism first; the ballistics research of that
 day):
@@ -1093,10 +1120,13 @@ day):
   component, the ground's `material` and `extras.gamecraft.material` on a model's collider nodes;
   a launcher's `diameter_mm` and `penetrator`; a round goes through a layer by its energy per
   front, stops in it with a depth, bounces off a grazing surface, is turned and tumbles after a
-  layer; `penetrate` and `ricochet` events and triggers on them; a wasmcheck scenario. **Open:**
-  `material.set` and `material.remove` while playing; ~~a hole and dust in the renderer where a
-  round went through~~ (done 2026-12-03: `design/ballistics.md`, *As built: a hole and dust where
-  a round hit or went through*).
+  layer; `penetrate` and `ricochet` events and triggers on them; a wasmcheck scenario.
+  ~~`material.set` and `material.remove` while playing~~ (done 2026-12-07: `material.set` adds or
+  changes a material, `material.remove` takes one out and is refused while a surface names it,
+  both on the document and on a running world; `design/ballistics.md`, *As built: the table while
+  the world plays*; the wasmcheck scenario `material-live`); ~~a hole and dust in the renderer
+  where a round went through~~ (done 2026-12-03: `design/ballistics.md`, *As built: a hole and
+  dust where a round hit or went through*).
 - ~~**Step 3, bodies**~~: done 2026-11-29 (`design/ballistics.md`, *Bodies*). A `hit_zones`
   component (eight default zones as capsules in the body's frame, where the posture puts them; a
   pack replaces by name or adds), a `plates` component (a material of the table with a thickness
@@ -1214,7 +1244,8 @@ helmet floating over a head that aims low, and a second of the player's helmet o
 walking head in a third-person picture of a headless session). Its frame is the joint's row of
 the palette over the socket's rest frame, the one a vertex of the head bound to the joint
 gets, in the frame that drew the picture and in the picture itself: `gamecraft-render`'s
-`gear_worn` asks it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
+`gear_worn`, `helmet_look` and `gear_poses` (one file, `gear_worn`, split by subject on
+2026-12-07) ask it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
 degrees down, level and up, of a squad of four sharing one item, and of one walking under
 gear whose own file carries a rig; the CLI's `gpu` tests ask it through the protocol
 (`sim.input`, `sim.step`, `attachment.posed`, `view.render`), through an aim and a look, and

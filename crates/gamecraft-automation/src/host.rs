@@ -318,6 +318,11 @@ pub struct RenderRequest {
     /// The animation clock, seconds: wind and water move with it. The simulation's time while
     /// playing unless the request gives one, else 0.
     pub time_s: f64,
+    /// The terrain's own height field under the levelled ground of `heights`
+    /// ([`gamecraft_world::Ground::natural`]), `None` when no road flattens the ground. A
+    /// renderer applies it as `gamecraft_render::WorldRenderer::set_natural_heights` before it
+    /// syncs its scene: the retaining walls of roads stand between the two fields.
+    pub natural: Option<std::sync::Arc<HeightField>>,
     /// The character whose body the picture leaves out: the one the camera follows in first
     /// person ([`hidden_body`]), `None` otherwise. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hidden_character` before it syncs its scene.
@@ -386,6 +391,12 @@ pub struct RenderRequest {
     /// them as `gamecraft_render::WorldRenderer::set_wheels`; a vehicle left out shows its
     /// wheels as the document has them, at rest.
     pub wheels: Vec<(EntityId, Vec<gamecraft_sim::WheelState>)>,
+    /// What the simulation has of each vehicle's ring mounts ([`gamecraft_sim::MountState`]),
+    /// one per seat of its `vehicle` component that has a `mount`, in the seats' order; empty
+    /// when nothing plays. A renderer applies them as
+    /// `gamecraft_render::WorldRenderer::set_mounts`; a vehicle left out shows its mounts as
+    /// the document has them, at rest.
+    pub mounts: Vec<(EntityId, Vec<gamecraft_sim::MountState>)>,
     /// Each character's selected weapon and its current switch, if any.
     pub hands: BTreeMap<EntityId, HandsState>,
     /// The lamps the running simulation switched on or off against the document's word, by
@@ -981,7 +992,13 @@ impl Host {
     /// (the page fetches its sounds itself).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn sound_files(&self) -> Option<crate::assets::SoundFiles> {
-        self.sounds.clone().map(crate::assets::SoundFiles::new)
+        self.sounds.clone().map(|catalog| {
+            crate::assets::SoundFiles::new(catalog).with_assets(
+                self.assets
+                    .iter()
+                    .map(|(path, asset)| (path.clone(), asset.dir.clone())),
+            )
+        })
     }
 
     /// The open project and its folder, if the document came from one on a native host.

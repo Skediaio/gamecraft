@@ -2,7 +2,7 @@
 
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
-use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad, rad_to_deg};
+use gamecraft_math::{DVec3, Orientation, Portable, Rng, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
@@ -11,8 +11,8 @@ use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Body, Character, Component, ConvexHull, EntityDraft, EntityId, Joint, JointKind, Launcher,
-    MadeOf, ModelBounds, ModelHull, ModelHulls, Seat, Shape, ShapeKind, Terrain, TerrainSource,
-    Vehicle, Wheel, World,
+    MadeOf, ModelBounds, ModelHull, ModelHulls, RingMount, Seat, Shape, ShapeKind, Terrain,
+    TerrainSource, Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -141,6 +141,11 @@ impl<'a> Play<'a> {
         run(&mut play.session, "sim.start", &json!({}))?;
         play.checkpoint()?;
         Ok(play)
+    }
+
+    /// The session, to run a command on.
+    fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
     }
 
     /// The tick and state hash of the running simulation.
@@ -700,6 +705,144 @@ pub fn road_flatten(hashes: &mut Hashes) -> Result<(), String> {
     hashes.push((
         "walker on the bed, tick 60".to_owned(),
         hex(walker.finish()),
+    ));
+    Ok(())
+}
+
+/// Three roads that flatten the ground meet where two of them cross and a third begins
+/// (`road.add` with `flatten`, `docs/decisions.md`, 2026-12-07): the junction patch, a road
+/// that balances its cut and fill under a grade and keeps a wall. The whole ground is hashed
+/// as it stands after the edits and as the saved document builds it in one go (the two must
+/// be the same bits), then the answers of the three road queries and, with a crate tipped
+/// over the wall into the cut, a second of play in both sessions.
+pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
+    const TAN_20: f64 = 0.363_970_234_266_202_34;
+    let h = 256.0 * TAN_20;
+    let mut session = Session::new(World::new("junctions", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "grid", "cols": 2, "rows": 2, "heights": [-h, -h, h, h],
+                "size_m": 512, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "main", "points": [[-200, 0], [200, 0]], "width_m": 6,
+                "flatten": {"shoulder_m": 4}}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "north", "points": [[0, 0], [0, 200]], "width_m": 5, "ends": "flat",
+                "flatten": {"shoulder_m": 3, "profile": "balanced", "max_grade": 8,
+                            "balance_window_m": 60, "wall": {"above_m": 0.5}}}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "south", "points": [[0, 0], [0, -200]], "width_m": 4,
+                "flatten": {"shoulder_m": 4, "profile": "balanced", "max_grade": 6}}),
+    )?;
+    let ground = |session: &Session| -> Result<[u64; 2], String> {
+        let field = session
+            .document_heights()
+            .ok_or_else(|| "the slope has no ground".to_owned())?;
+        let mut all = StateHasher::new();
+        for v in field.heights() {
+            all.write_f32(*v);
+        }
+        let mut points = StateHasher::new();
+        for x in [-6.0, -3.0, -1.0, 0.0, 1.0, 3.0, 6.0] {
+            for z in [-6.0, -3.0, -1.0, 0.0, 1.0, 3.0, 6.0, 60.0, 120.0] {
+                let g = field
+                    .height_at(x, z)
+                    .ok_or_else(|| format!("no ground at [{x}, {z}]"))?;
+                points.write_f64(g);
+            }
+        }
+        Ok([all.finish(), points.finish()])
+    };
+    let [edited, points] = ground(&session)?;
+    hashes.push(("ground after the edits".to_owned(), hex(edited)));
+    hashes.push((
+        "height_at in and around the junction".to_owned(),
+        hex(points),
+    ));
+    for (command, params) in [
+        ("query.road_junctions", json!({})),
+        ("query.road_walls", json!({})),
+        ("query.road_profile", json!({"id": "north"})),
+        ("query.road_profile", json!({"id": "main"})),
+    ] {
+        let answer = run(&mut session, command, &params)?;
+        hashes.push((
+            format!("{command} {}", params),
+            hash_text(&answer.to_string()),
+        ));
+    }
+    // A crate on the held ground behind the wall of the north road's cut (the wall stands at
+    // x = 4, two metres of cells; the upper half of that road is cut, its lower half filled),
+    // its weight over the wall: it tips into the cut. Three seconds: it hangs a moment on the
+    // crest of the wall first.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Crate", "position": [3.9, 150.0 * TAN_20 + 0.5, 150.0], "components": [
+            {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+            {"type": "body", "mass_kg": 50}
+        ]}),
+    )?;
+    let text = session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the document does not serialise: {e}"))?;
+    let [whole, _] = ground(&Session::new(
+        World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
+    ))?;
+    hashes.push(("ground built in one go".to_owned(), hex(whole)));
+    let place = |play: &Play<'_>| -> Result<[f64; 3], String> {
+        play.session
+            .live()
+            .and_then(|sim| sim.world().entities().find(|e| e.name == "Crate"))
+            .map(|e| e.position)
+            .ok_or_else(|| "the crate is gone".to_owned())
+    };
+    let (ta, ha, pa) = {
+        let mut edited = Play::start(session.document().clone(), hashes)?;
+        edited.step(180)?;
+        let (tick, hash) = edited.state()?;
+        (tick, hash, place(&edited)?)
+    };
+    let (tb, hb, pb) = {
+        let mut built = Play::start(
+            World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
+            hashes,
+        )?;
+        built.step(180)?;
+        let (tick, hash) = built.state()?;
+        (tick, hash, place(&built)?)
+    };
+    if (ta, ha) != (tb, hb) {
+        return Err(format!(
+            "the two sessions part: tick {ta} hash {ha:x} against tick {tb} hash {hb:x}"
+        ));
+    }
+    if pa != pb {
+        return Err("the crates stand apart".to_owned());
+    }
+    if ta != 180 || pa.get(1).copied().unwrap_or(f64::NAN) > 150.0 * TAN_20 - 1.0 {
+        return Err(format!(
+            "the crate did not fall into the cut: tick {ta}, {pa:?}"
+        ));
+    }
+    let mut crate_at = StateHasher::new();
+    for v in pa {
+        crate_at.write_f64(v);
+    }
+    hashes.push((
+        "crate over the wall, tick 180".to_owned(),
+        hex(crate_at.finish()),
     ));
     Ok(())
 }
@@ -1308,6 +1451,257 @@ pub fn looting(hashes: &mut Hashes) -> Result<(), String> {
         &json!({"who": "Marine", "item": pack_id}),
     )?;
     play.step(5 * CHECKPOINT_TICKS)?;
+    Ok(())
+}
+
+/// A dropped or thrown item falls, tumbles and lies still as a rigid body
+/// (`docs/design/inventory.md`, *A dropped item falls*): a character drops a magazine onto a
+/// table and throws one over it across the room, and a porter beside a ramp drops a crate on
+/// it that slides off; the state hash every second, the events, where each lies still and
+/// that nothing is loose at the end, the same natively and in the browser.
+pub fn item_tumble(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("item tumble", 3));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    for prefab in [
+        json!({"id": "mag", "name": "Magazine", "components": [
+            {"type": "item", "mass_kg": 0.5, "volume_l": 0.25}]}),
+        json!({"id": "crate", "name": "Crate", "components": [
+            {"type": "item", "mass_kg": 12.0, "volume_l": 20.0}]}),
+    ] {
+        run(&mut session, "prefab.add", &prefab)?;
+    }
+    let slots = json!([
+        {"name": "hands", "access_s": 0.2},
+        {"name": "pouch", "access_s": 0.2, "max_count": 8, "max_volume_l": 40, "max_mass_kg": 40}]);
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Marine", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health"}, {"type": "container", "slots": slots}]}),
+    )?;
+    // Facing west, beside the middle of the ramp: the crate leaves the hand over it.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Porter", "at": [5.65, 0], "rotation_y_deg": 90, "components": [
+            {"type": "character"}, {"type": "health"}, {"type": "container", "slots": slots}]}),
+    )?;
+    // A table 0.8 m ahead of the Marine, where a drop goes. A ramp steep enough to slide off
+    // (35 degrees over a friction of 0.5): 3 m long from north to south, pitched with its
+    // north end on the ground and its middle 0.86 m up, east of the table's way.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Table", "position": [0, 0, -0.8], "components": [
+            {"type": "shape", "kind": "box", "size": [1, 0.8, 1]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Ramp", "position": [4.7, 0.86, 0], "pitch_deg": -35, "components": [
+            {"type": "shape", "kind": "box", "size": [1, 0.1, 3]}]}),
+    )?;
+    for (prefab, who) in [("mag", "Marine"), ("mag", "Marine"), ("crate", "Porter")] {
+        run(
+            &mut session,
+            "inventory.spawn",
+            &json!({"prefab": prefab, "into": {"container": who, "slot": "pouch"}}),
+        )?;
+    }
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    let items = |play: &mut Play<'_>, who: &str| -> Result<Vec<Value>, String> {
+        Ok(
+            run(play.session_mut(), "inventory.get", &json!({"entity": who}))?
+                .pointer("/slots/1/items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        )
+    };
+    let marine = items(&mut play, "Marine")?;
+    let porter = items(&mut play, "Porter")?;
+    let (Some(dropped), Some(thrown), Some(crate_)) =
+        (marine.first(), marine.get(1), porter.first())
+    else {
+        return Err("the pouches do not hold what was spawned".to_owned());
+    };
+    let id = |item: &Value| {
+        item.get("id")
+            .cloned()
+            .ok_or_else(|| "an item has no id".to_owned())
+    };
+    let (dropped, thrown, crate_) = (id(dropped)?, id(thrown)?, id(crate_)?);
+    let mut events: Vec<Value> = Vec::new();
+    /// Steps whole seconds, recording the hash at each and keeping the events.
+    fn seconds(play: &mut Play<'_>, count: u64, events: &mut Vec<Value>) -> Result<(), String> {
+        for _ in 0..count {
+            let answer = run(
+                play.session_mut(),
+                "sim.step",
+                &json!({"ticks": CHECKPOINT_TICKS}),
+            )?;
+            events.extend(
+                answer
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            play.checkpoint()?;
+        }
+        Ok(())
+    }
+    // Dropped: onto the table.
+    run(
+        play.session_mut(),
+        "inventory.drop",
+        &json!({"who": "Marine", "item": dropped}),
+    )?;
+    seconds(&mut play, 5, &mut events)?;
+    // Thrown over the table, level at 10 m/s.
+    run(
+        play.session_mut(),
+        "inventory.throw",
+        &json!({"who": "Marine", "item": thrown, "speed_mps": 10,
+                "toward": [0, 1.2, -10]}),
+    )?;
+    seconds(&mut play, 7, &mut events)?;
+    // Dropped: onto the ramp, off its north end.
+    run(
+        play.session_mut(),
+        "inventory.drop",
+        &json!({"who": "Porter", "item": crate_}),
+    )?;
+    seconds(&mut play, 9, &mut events)?;
+    play.hashes.push((
+        "events".to_owned(),
+        hash_text(&Value::Array(events.clone()).to_string()),
+    ));
+    // Nothing is loose at the end, and every item has landed.
+    let state = run(play.session_mut(), "sim.state", &json!({}))?;
+    let loose = state
+        .pointer("/loose_items")
+        .and_then(Value::as_array)
+        .map_or(0, |list| list.len());
+    play.hashes
+        .push(("loose items at the end".to_owned(), loose.to_string()));
+    let count = |kind: &str| {
+        events
+            .iter()
+            .filter(|e| e.get("event").and_then(Value::as_str) == Some(kind))
+            .count()
+    };
+    for kind in ["item_dropped", "item_thrown", "item_landed"] {
+        play.hashes
+            .push((format!("{kind} events"), count(kind).to_string()));
+    }
+    // Where each lies still: its base, how far it is off one of its faces and whether it is
+    // still a body, hashed.
+    let read = |play: &mut Play<'_>, id: &Value| -> Result<([f64; 3], f64, bool), String> {
+        let entity = run(play.session_mut(), "entity.get", &json!({"id": id}))?;
+        let number = |field: &str| entity.get(field).and_then(Value::as_f64);
+        let position =
+            entity
+                .get("position")
+                .and_then(Value::as_array)
+                .map_or([f64::NAN; 3], |p| {
+                    [
+                        p.first().and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(2).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                    ]
+                });
+        let turned = Orientation {
+            yaw_deg: number("rotation_y_deg").unwrap_or(f64::NAN),
+            pitch_deg: number("pitch_deg").unwrap_or(f64::NAN),
+            roll_deg: number("roll_deg").unwrap_or(f64::NAN),
+        }
+        .quaternion();
+        // Of the item's three axes, the one nearest to standing upright: how far it is off.
+        let steepest = [DVec3::X, DVec3::Y, DVec3::Z]
+            .iter()
+            .map(|axis| (turned * *axis).y.abs())
+            .fold(0.0_f64, f64::max);
+        let off_face = rad_to_deg(steepest.clamp(0.0, 1.0).pacos());
+        let is_body = entity
+            .pointer("/components")
+            .and_then(Value::as_array)
+            .is_some_and(|list| {
+                list.iter()
+                    .any(|c| c.get("type").and_then(Value::as_str) == Some("body"))
+            });
+        Ok((position, off_face, is_body))
+    };
+    let on_table = read(&mut play, &dropped)?;
+    let flew = read(&mut play, &thrown)?;
+    let off_ramp = read(&mut play, &crate_)?;
+    let where_still: Vec<Value> = [on_table, flew, off_ramp]
+        .iter()
+        .map(|(position, off_face, is_body)| json!([position, off_face, is_body]))
+        .collect();
+    play.hashes.push((
+        "at rest".to_owned(),
+        hash_text(&Value::Array(where_still).to_string()),
+    ));
+    // What an agent can read: numbers in thousandths.
+    let [_, on_table_y, _] = on_table.0;
+    play.hashes.push((
+        "height of the dropped magazine at rest, thousandths of a metre".to_owned(),
+        thousandths(on_table_y),
+    ));
+    play.hashes.push((
+        "tilt of the dropped magazine at rest, thousandths of a degree".to_owned(),
+        thousandths(on_table.1),
+    ));
+    let release = events
+        .iter()
+        .find(|e| e.get("event").and_then(Value::as_str) == Some("item_thrown"))
+        .and_then(|e| e.get("from"))
+        .map_or([f64::NAN; 3], |from| {
+            [
+                from.get(0).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                from.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                from.get(2).and_then(Value::as_f64).unwrap_or(f64::NAN),
+            ]
+        });
+    let [flew_x, _, flew_z] = flew.0;
+    let [from_x, _, from_z] = release;
+    let dx = flew_x - from_x;
+    let dz = flew_z - from_z;
+    play.hashes.push((
+        "distance the thrown magazine flew, thousandths of a metre".to_owned(),
+        thousandths((dx * dx + dz * dz).sqrt()),
+    ));
+    play.hashes.push((
+        "tilt of the thrown magazine at rest, thousandths of a degree".to_owned(),
+        thousandths(flew.1),
+    ));
+    // The ramp's north end is 1.5 m times the cosine of 35 degrees north of its middle.
+    let [_, crate_y, crate_z] = off_ramp.0;
+    play.hashes.push((
+        "height of the crate at rest, thousandths of a metre".to_owned(),
+        thousandths(crate_y),
+    ));
+    play.hashes.push((
+        "crate past the ramp's north end at rest, thousandths of a metre".to_owned(),
+        thousandths(-1.5 * deg_to_rad(35.0).pcos() - crate_z),
+    ));
+    play.hashes.push((
+        "tilt of the crate at rest, thousandths of a degree".to_owned(),
+        thousandths(off_ramp.1),
+    ));
+    let problems = state
+        .pointer("/problems")
+        .and_then(Value::as_array)
+        .map_or(0, |list| list.len());
+    play.hashes
+        .push(("problems".to_owned(), problems.to_string()));
     Ok(())
 }
 
@@ -5008,6 +5402,319 @@ pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// One round from the gun called `gun` of `play` (`pitch_deg` when given), then `ticks` on
+/// without a hash per step; the step's events go to `events`, the state hash to `hashes` under
+/// `label`, and the step's answer is given back.
+fn shoot(
+    play: &mut Play<'_>,
+    gun: &str,
+    pitch_deg: Option<f64>,
+    ticks: u64,
+    label: &str,
+    events: &mut Vec<String>,
+) -> Result<Value, String> {
+    let fire = match pitch_deg {
+        Some(pitch) => json!({"entity": gun, "pitch_deg": pitch}),
+        None => json!({"entity": gun}),
+    };
+    run(&mut play.session, "sim.fire", &fire)?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": ticks, "hash": false}),
+    )?;
+    for event in answer
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        events.push(event.to_string());
+    }
+    play.mark(label)?;
+    Ok(answer)
+}
+
+/// The first event of a shot's answer, as text.
+fn first_event(answer: &Value) -> Result<String, String> {
+    answer
+        .get("events")
+        .and_then(Value::as_array)
+        .and_then(|events| events.first())
+        .map(Value::to_string)
+        .ok_or_else(|| format!("no event in {answer}"))
+}
+
+/// The materials table while the world plays (`docs/design/ballistics.md`, *As built: the
+/// table while the world plays*, 2026-12-07): the range of the burst, with ground of earth
+/// and a soldier in a plate of ceramic beside the board. Three guns put a round each into the
+/// board, the plate and the ground; `material.set` changes each material between two shots
+/// (the board stops its round, the plate lets its round into the thorax, the ground bounces
+/// one), `material.remove` is refused while the board names its material and takes a material
+/// nothing names. The state hash after every shot and command, the refusal's text, then every
+/// event's text and the table as `world.inspect` lists it at the end: the table is in the
+/// running world's text, so the hash moves with each change.
+pub fn material_live(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("material-live", 47);
+    world.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        material: Some("earth".to_string()),
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
+        gamecraft_world::Material {
+            effect: None,
+            resistance_mpa,
+            hard,
+            ricochet_deg,
+            deflect_mrad_per_m,
+            density_kg_m3: None,
+            wear: None,
+        }
+    };
+    for (name, m) in [
+        ("drywall", material(270.0, false, 0.0, 300.0)),
+        ("ceramic", material(5000.0, true, 25.0, 60.0)),
+        ("earth", material(100.0, false, 0.0, 500.0)),
+    ] {
+        world.materials.insert(name.to_string(), m);
+    }
+    let launcher = Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule: 0.05,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.25),
+        muzzle_height_m: 1.4,
+        ..Launcher::default()
+    };
+    let mut placed = |name: &str, draft: EntityDraft| -> Result<(), String> {
+        world
+            .add_entity(draft)
+            .map(|_| ())
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    for (name, at) in [
+        ("At the board", [0.0, 0.0, 0.0]),
+        ("At the plate", [5.0, 0.0, 0.0]),
+        ("At the ground", [-5.0, 0.0, 0.0]),
+    ] {
+        placed(
+            name,
+            EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(launcher.clone())],
+                ..EntityDraft::default()
+            },
+        )?;
+    }
+    // A board of drywall 12 mm thick in front of the first gun.
+    placed(
+        "Board",
+        EntityDraft {
+            name: "Board".to_string(),
+            position: [0.0, 0.0, -10.006],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [4.0, 3.0, 0.012],
+                    ..Shape::default()
+                }),
+                Component::Material(MadeOf {
+                    material: "drywall".to_string(),
+                }),
+            ],
+            ..EntityDraft::default()
+        },
+    )?;
+    // A soldier in front of the second, a plate of ceramic over the front of the thorax.
+    placed(
+        "Target",
+        EntityDraft {
+            name: "Target".to_string(),
+            position: [5.0, 0.0, -10.0],
+            rotation_y_deg: 180.0,
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health::default()),
+                Component::HitZones(gamecraft_world::HitZones::default()),
+                Component::Plates(gamecraft_world::Plates {
+                    plates: vec![gamecraft_world::Plate {
+                        zone: "thorax".to_string(),
+                        facing: gamecraft_world::PlateFacing::Front.into(),
+                        material: "ceramic".to_string(),
+                        thickness_m: 0.02,
+                        ..gamecraft_world::Plate::default()
+                    }],
+                }),
+            ],
+            ..EntityDraft::default()
+        },
+    )?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    // The board lets its round through, and stops the next one once its material is harder.
+    let answer = shoot(
+        &mut play,
+        "At the board",
+        None,
+        30,
+        "board through",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"penetrate\"") || !first.contains("\"material\":\"drywall\"") {
+        return Err(format!(
+            "the first round did not go through the board: {first}"
+        ));
+    }
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "drywall", "resistance_mpa": 5400, "hard": true}),
+    )?;
+    play.mark("board set")?;
+    let answer = shoot(
+        &mut play,
+        "At the board",
+        None,
+        30,
+        "board stopped",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"hit\"") || !first.contains("\"depth_m\"") {
+        return Err(format!("the board did not stop the second round: {first}"));
+    }
+    // The plate stops its round, and lets the next one into the thorax at a weaker ceramic.
+    let answer = shoot(
+        &mut play,
+        "At the plate",
+        None,
+        30,
+        "plate stopped",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"plate\":\"ceramic\"") {
+        return Err(format!("the plate did not stop the first round: {first}"));
+    }
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "ceramic", "resistance_mpa": 1500}),
+    )?;
+    play.mark("plate set")?;
+    let answer = shoot(
+        &mut play,
+        "At the plate",
+        None,
+        30,
+        "plate through",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"penetrate\"") || !first.contains("\"zone\":\"thorax\"") {
+        return Err(format!(
+            "the plate did not let the second round through: {first}"
+        ));
+    }
+    // The ground takes its round, and bounces the next one once its material says so.
+    let answer = shoot(
+        &mut play,
+        "At the ground",
+        Some(-5.0),
+        60,
+        "ground hit",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"hit\"") || !first.contains("\"material\":\"earth\"") {
+        return Err(format!("the ground did not take the first round: {first}"));
+    }
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "earth", "ricochet_deg": 20}),
+    )?;
+    play.mark("ground set")?;
+    let answer = shoot(
+        &mut play,
+        "At the ground",
+        Some(-5.0),
+        60,
+        "ground ricochet",
+        &mut events,
+    )?;
+    let first = first_event(&answer)?;
+    if !first.contains("\"event\":\"ricochet\"") {
+        return Err(format!(
+            "the ground did not bounce the second round: {first}"
+        ));
+    }
+    // The board still names drywall: the removal is refused, and its sentence is hashed.
+    let refused = match play
+        .session
+        .run("material.remove", &json!({"name": "drywall"}))
+    {
+        Ok(_) => {
+            return Err(
+                "material.remove took the board's material while the board names it".to_string(),
+            );
+        }
+        Err(e) => e.to_string(),
+    };
+    play.hashes
+        .push(("removal refused".to_owned(), hash_text(&refused)));
+    // A material nothing names goes, and the hash comes back to what it was.
+    run(
+        &mut play.session,
+        "material.set",
+        &json!({"name": "wood", "resistance_mpa": 60,
+                "wear": {"radius_m": 0.025, "loss_m_per_j": 1e-5}}),
+    )?;
+    play.mark("wood added")?;
+    run(
+        &mut play.session,
+        "material.remove",
+        &json!({"name": "wood"}),
+    )?;
+    play.mark("wood removed")?;
+    let inspect = run(
+        &mut play.session,
+        "world.inspect",
+        &json!({"entities": false}),
+    )?;
+    let materials = inspect
+        .get("materials")
+        .ok_or("world.inspect does not list the materials")?;
+    if materials.to_string().contains("wood") {
+        return Err(format!("wood is still in the table: {materials}"));
+    }
+    play.hashes
+        .push(("materials".to_owned(), hash_text(&materials.to_string())));
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    play.hashes
+        .push((format!("{} events", events.len()), hex(all.finish())));
+    Ok(())
+}
+
 /// A plate that wears (`docs/design/ballistics.md`, *Plates wear*): a ceramic tile over a
 /// soldier's thorax, of a material that loses a hundredth of a millimetre of effective
 /// thickness per joule within 25 mm of a hit and fails after 2500 J in all. A gun 10 m away
@@ -7722,6 +8429,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             exit: [-1.6, 0.0, -0.5],
             yaw_deg: 0.0,
             camera: None,
+            mount: None,
         },
         Seat {
             id: "passenger".to_owned(),
@@ -7730,6 +8438,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             exit: [1.6, 0.0, -0.5],
             yaw_deg: 0.0,
             camera: None,
+            mount: None,
         },
     ];
     let car = world
@@ -9563,5 +10272,578 @@ pub fn convex_hulls(hashes: &mut Hashes) -> Result<(), String> {
     ));
     hashes.push(("the ball".to_owned(), hash_text(&json!(ball).to_string())));
     hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
+    Ok(())
+}
+
+/// The seed of the ring mount scene.
+const RING_SEED: u64 = 0x41a6_2a17_0001_c0de;
+
+/// The ring mount (`ring-mount`, 2026-12-07): a car on flat ground with a driver's seat and a
+/// gunner's that has a mount (the ring over the roof, a launcher without spread, the front
+/// arc of the ring [-120, 120], the cradle from -10 to 60 degrees at 30 and 20 degrees a
+/// second) and a character 100 m ahead of it. The gunner sits, looks 90 degrees to the left:
+/// the ring turns half a degree a tick (the bearing checked after one tick and after one
+/// second), and is there in three seconds; an order beyond the sector is refused by name with
+/// its nearest end; an order at the character brings the ring back in three seconds, the
+/// cradle a hair down; 80 degrees up is refused by name with 60; and a burst of a second,
+/// fired as `query.aim` says, hits the character. The hash at every second and after each
+/// order.
+///
+/// This is the oracle that a ring mount gives the same bits on every target: the mount is in
+/// the state hash from the tick its gunner sits, the ring and the cradle step at fixed rates
+/// by the same turns the picture draws, and the round flies the ballistics of every round with
+/// the vehicle's velocity added. `cargo xtask wasm-hash` and CI compare these hashes natively
+/// and in wasm; the native ones are pinned by the test of this crate.
+pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("ring", RING_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mount: RingMount = serde_json::from_value(json!({
+        "ring": "ring", "cradle": "cradle",
+        "trunnion": [0.0, 1.1, 0.2], "muzzle": [0.0, 1.2, -0.8],
+        "launcher": {"muzzle_velocity_mps": 800, "ballistic_coefficient": 199.6,
+                     "dispersion_mrad": 0, "magazine": 100},
+        "traverse": [-120, 120]
+    }))
+    .map_err(|e| format!("the mount is not valid: {e}"))?;
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    vehicle.seats = vec![
+        Seat {
+            id: "driver".to_owned(),
+            role: "driver".to_owned(),
+            position: [-0.4, 0.1, -0.5],
+            exit: [-1.6, 0.0, -0.5],
+            yaw_deg: 0.0,
+            camera: None,
+            mount: None,
+        },
+        Seat {
+            id: "gunner".to_owned(),
+            role: "gunner".to_owned(),
+            position: [0.4, 0.1, 0.2],
+            exit: [1.6, 0.0, 0.2],
+            yaw_deg: 0.0,
+            camera: None,
+            mount: Some(mount),
+        },
+    ];
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    let mut character = |name: &str, at: [f64; 3]| {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: at,
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not a valid entity: {e}"))
+    };
+    let _driver = character("Driver", [-1.6, 0.0, 99.5])?;
+    let gunner = character("Gunner", [1.6, 0.0, 100.2])?;
+    let health: Component =
+        serde_json::from_value(json!({"type": "health", "max": 100, "current": 100}))
+            .map_err(|e| format!("the health of the target is not valid: {e}"))?;
+    let target = world
+        .add_entity(EntityDraft {
+            name: "Target".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![Component::Character(Character::default()), health],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the target is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the ring mount scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    // The mount of the gunner's seat as `vehicle.inspect` shows it.
+    let mount = |play: &mut Play<'_>| -> Result<Value, String> {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": car}),
+        )?;
+        answer
+            .get("seats")
+            .and_then(Value::as_array)
+            .and_then(|seats| seats.get(1))
+            .and_then(|seat| seat.get("mount"))
+            .cloned()
+            .ok_or_else(|| format!("the gunner's seat shows no mount: {answer}"))
+    };
+    let bearing = |play: &mut Play<'_>| number(&mount(play)?, "bearing_deg");
+    let close = |got: f64, want: f64, what: &str| {
+        if (got - want).abs() > 1e-6 {
+            return Err(format!("{what}: the bearing is {got}, not {want}"));
+        }
+        Ok(())
+    };
+    let refused = |play: &mut Play<'_>, params: &Value| {
+        play.session
+            .run("vehicle.aim", params)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    };
+    play.step(30)?;
+    run(
+        &mut play.session,
+        "vehicle.enter",
+        &json!({"entity": gunner, "vehicle": car, "seat": "gunner"}),
+    )?;
+    play.mark("gunner seated")?;
+    close(bearing(&mut play)?, 0.0, "at rest")?;
+    // 90 degrees to the left: half a degree a tick, and there in three seconds.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": gunner, "yaw_deg": 90, "pitch_deg": 0}),
+    )?;
+    play.mark("look 90 left")?;
+    play.step(1)?;
+    close(bearing(&mut play)?, 0.5, "after one tick")?;
+    play.step(59)?;
+    close(bearing(&mut play)?, 30.0, "after one second")?;
+    play.step(120)?;
+    close(bearing(&mut play)?, 90.0, "after three seconds")?;
+    play.mark("ring at 90")?;
+    // Beyond the sector: refused by name, with the nearest end.
+    let said = refused(
+        &mut play,
+        &json!({"vehicle": car, "yaw_deg": 150, "pitch_deg": 0}),
+    );
+    if !said.contains("120") || !said.contains("sector") {
+        return Err(format!("150 was not refused with the sector's end: {said}"));
+    }
+    play.mark("150 refused")?;
+    // An order at the character ahead: the ring comes back in three seconds, the cradle a
+    // hair down.
+    run(
+        &mut play.session,
+        "vehicle.aim",
+        &json!({"vehicle": car, "at": [0.0, 1.17, 0.0]}),
+    )?;
+    play.mark("order at the target")?;
+    play.step(180)?;
+    let m = mount(&mut play)?;
+    close(number(&m, "bearing_deg")?, 0.0, "aimed: the bearing")?;
+    let elevation = number(&m, "elevation_deg")?;
+    if !(-1.0..-0.1).contains(&elevation) {
+        return Err(format!(
+            "aimed: the elevation is {elevation}, not a hair down"
+        ));
+    }
+    play.mark("aimed")?;
+    // The cradle's limit: refused by name, with 60.
+    let said = refused(
+        &mut play,
+        &json!({"vehicle": car, "yaw_deg": 0, "pitch_deg": 80}),
+    );
+    if !said.contains("60") {
+        return Err(format!("80 degrees up was not refused with 60: {said}"));
+    }
+    play.mark("80 up refused")?;
+    // A burst of a second, fired as `query.aim` says: the character ahead is hit.
+    let aim = run(
+        &mut play.session,
+        "query.aim",
+        &json!({"from": gunner, "to": target}),
+    )?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": gunner, "yaw_deg": number(&aim, "yaw_deg")?,
+                "pitch_deg": number(&aim, "pitch_deg")?, "fire": true}),
+    )?;
+    play.mark("trigger held")?;
+    play.step(60)?;
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let hurt = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(Value::as_u64) == Some(target.0))
+        })
+        .and_then(|row| row.get("health"))
+        .and_then(|health| health.get("current"))
+        .and_then(Value::as_f64);
+    match hurt {
+        Some(health) if health < 100.0 => {}
+        _ => {
+            return Err(format!(
+                "the burst did not hit the target (health {hurt:?}, {:?})",
+                mount(&mut play)?
+            ));
+        }
+    }
+    let left = mount(&mut play)?
+        .get("magazine")
+        .and_then(|magazine| magazine.get("left"))
+        .and_then(Value::as_u64);
+    if left.is_none_or(|left| left >= 100) {
+        return Err(format!("the burst fired nothing: {left:?} left"));
+    }
+    play.mark("after the burst")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": gunner, "fire": false}),
+    )?;
+    play.step(60)?;
+    Ok(())
+}
+
+/// The seed of the vehicle damage scene.
+const VEHICLE_DAMAGE_SEED: u64 = 0x5645_4844_414D_4731;
+
+/// The vehicle damage scene (`docs/design/physics.md`, *Vehicle damage*): the car of the
+/// seats scene with hit zones, its driver seated and the throttle held open. A heavy round
+/// head-on into the engine kills it: the car stays. A pistol-class round into the rear-left
+/// tyre from behind flattens it. The engine mended by `vehicle.repair`, the car drives on the
+/// flat tyre and pulls to its side; every zone mended, it is whole again. The state hash at
+/// tick 0, after each command and every second; the readings at the end, with the text of
+/// every event.
+///
+/// This is the oracle that the rule of the armour, the flat tyre and the repair give the same
+/// bits on every target: the round's seeded turn in armour and the drag of a flat tyre are
+/// sums and portable powers stepped in a fixed order. `cargo xtask wasm-hash` and CI compare
+/// these hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("vehicle-damage", VEHICLE_DAMAGE_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let boxed = |name: &str, part: &str, at: [f64; 3], size: [f64; 3], armour: f64, health: f64| {
+        VehicleZone {
+            armour_mm: armour,
+            health,
+            ..VehicleZone::boxed(name, at, size).with_part(part)
+        }
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    vehicle.zones = vec![
+        VehicleZone::of_wheel("front_left", 0),
+        VehicleZone::of_wheel("front_right", 1),
+        VehicleZone::of_wheel("rear_left", 2),
+        VehicleZone::of_wheel("rear_right", 3),
+        boxed(
+            "engine",
+            "engine",
+            [0.0, 0.45, -1.5],
+            [1.4, 0.5, 1.0],
+            10.0,
+            800.0,
+        ),
+        VehicleZone {
+            capacity_l: Some(80.0),
+            leak_l_per_s: Some(0.2),
+            ..boxed(
+                "tank",
+                "fuel",
+                [-0.35, 0.45, 1.5],
+                [0.6, 0.5, 0.8],
+                6.0,
+                300.0,
+            )
+        },
+        boxed(
+            "crew",
+            "crew",
+            [0.0, 0.45, -0.2],
+            [1.6, 0.5, 1.6],
+            6.0,
+            400.0,
+        ),
+    ];
+    vehicle.seats = vec![Seat {
+        id: "driver".to_owned(),
+        role: "driver".to_owned(),
+        position: [-0.4, 0.1, -0.5],
+        exit: [-1.6, 0.0, -0.5],
+        yaw_deg: 0.0,
+        camera: None,
+        mount: None,
+    }];
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    let driver = world
+        .add_entity(EntityDraft {
+            name: "Driver".into(),
+            position: [-1.6, 0.0, 99.5],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the driver is not a valid entity: {e}"))?;
+    // A heavy machine gun's ball round (a card of 20 mm at 800 m/s) and a pistol-class round
+    // (10 mm at 360 m/s), each on a post: the first 40 m in front of the car, into its engine;
+    // the second behind it, into the rear-left tyre.
+    let gun = |world: &mut World, name: &str, at: [f64; 3], launcher: Launcher| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_owned(),
+                position: at,
+                components: vec![Component::Launcher(launcher)],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    let heavy = gun(
+        &mut world,
+        "Heavy",
+        [0.0, 0.0, 60.0],
+        Launcher {
+            muzzle_velocity_mps: 820.0,
+            mass_kg: 0.04,
+            ballistic_coefficient: 500.0,
+            dispersion_mrad: 0.0,
+            rate_s: 0.1,
+            magazine: 30,
+            damage_per_joule: 0.1,
+            muzzle_height_m: 1.1,
+            sound_range_m: 0.0,
+            diameter_mm: Some(12.7),
+            penetrator: 1.9,
+            penetration_mm: Some(20.0),
+            penetration_ref_mps: Some(800.0),
+            ..Launcher::default()
+        },
+    )?;
+    let pistol = gun(
+        &mut world,
+        "Pistol",
+        [-0.8, 0.0, 112.0],
+        Launcher {
+            muzzle_velocity_mps: 360.0,
+            mass_kg: 0.008,
+            ballistic_coefficient: 70.0,
+            dispersion_mrad: 0.0,
+            rate_s: 0.1,
+            magazine: 17,
+            damage_per_joule: 1.0,
+            muzzle_height_m: 0.35,
+            sound_range_m: 0.0,
+            diameter_mm: Some(9.0),
+            penetrator: 1.0,
+            penetration_mm: Some(10.0),
+            penetration_ref_mps: Some(360.0),
+            ..Launcher::default()
+        },
+    )?;
+    world
+        .validate()
+        .map_err(|e| format!("the vehicle damage scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    // The car's base in the world.
+    let base = |play: &mut Play<'_>| -> Result<[f64; 3], String> {
+        play.session
+            .live()
+            .and_then(|sim| sim.world().entity(car).map(|entity| entity.position))
+            .ok_or_else(|| "the car is not in the running world".to_owned())
+    };
+    let mut events: Vec<String> = Vec::new();
+    let mut step = |play: &mut Play<'_>, to: u64| -> Result<(), String> {
+        let (mut tick, _) = play.state()?;
+        while tick < to {
+            let next = ((tick / CHECKPOINT_TICKS) + 1) * CHECKPOINT_TICKS;
+            let answer = run(
+                play.session_mut(),
+                "sim.step",
+                &json!({"ticks": next - tick, "hash": false}),
+            )?;
+            for event in answer
+                .get("events")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                events.push(event.to_string());
+            }
+            tick = play.state()?.0;
+            play.checkpoint()?;
+        }
+        Ok(())
+    };
+    run(
+        &mut play.session,
+        "vehicle.enter",
+        &json!({"entity": driver, "vehicle": car, "seat": "driver"}),
+    )?;
+    play.mark("driver seated")?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    play.mark("tick 1")?;
+    run(
+        &mut play.session,
+        "sim.fire",
+        &json!({"entity": heavy, "yaw_deg": 180, "pitch_deg": 0}),
+    )?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": driver, "throttle": 1.0}),
+    )?;
+    play.mark("the heavy round fired, the throttle open")?;
+    step(&mut play, 60)?;
+    let after_dead = base(&mut play)?;
+    run(
+        &mut play.session,
+        "sim.fire",
+        &json!({"entity": pistol, "yaw_deg": 0, "pitch_deg": 0}),
+    )?;
+    play.mark("the pistol round fired")?;
+    step(&mut play, 120)?;
+    run(
+        &mut play.session,
+        "vehicle.repair",
+        &json!({"entity": car, "zone": "engine"}),
+    )?;
+    play.mark("engine mended")?;
+    let before_drive = base(&mut play)?;
+    step(&mut play, 360)?;
+    let after_drive = base(&mut play)?;
+    let inspect = run(
+        &mut play.session,
+        "vehicle.inspect",
+        &json!({"entity": car}),
+    )?;
+    let engine_runs = inspect
+        .get("engine_runs")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            format!("vehicle.inspect does not say whether the engine runs: {inspect}")
+        })?;
+    let speed_mps = inspect
+        .get("speed_mps")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("vehicle.inspect does not say how fast the car goes: {inspect}"))?;
+    run(&mut play.session, "vehicle.repair", &json!({"entity": car}))?;
+    play.mark("every zone mended")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": driver, "throttle": 0.0, "brake": 1.0}),
+    )?;
+    step(&mut play, 420)?;
+    // What the scene promises, or the hashes say nothing: the engine died and stayed dead
+    // until it was mended, the tyre went flat, the car stayed with a dead engine, drove once
+    // the engine was mended and pulled to the side of its flat tyre.
+    let disabled = |zone: &str| {
+        events.iter().any(|e| {
+            e.contains("\"event\":\"vehicle_disabled\"")
+                && e.contains(&format!("\"zone\":\"{zone}\""))
+        })
+    };
+    if !disabled("engine") || !disabled("rear_left") {
+        return Err(format!(
+            "the engine or the rear-left tyre was not disabled: {:?}",
+            events
+        ));
+    }
+    if !events
+        .iter()
+        .any(|e| e.contains("\"event\":\"vehicle_hit\"") && e.contains("\"penetrated\":true"))
+    {
+        return Err(format!("no round went through a zone: {:?}", events));
+    }
+    let dead_m = after_dead[2] - 100.0;
+    let left_m = after_drive[0] - before_drive[0];
+    let went_m = after_drive[2] - before_drive[2];
+    hashes.push((
+        "the metres the base went with a dead engine under an open throttle, thousandths"
+            .to_owned(),
+        thousandths(dead_m),
+    ));
+    hashes.push((
+        "the metres the base went left in four seconds on a flat rear-left tyre, thousandths"
+            .to_owned(),
+        thousandths(left_m),
+    ));
+    hashes.push((
+        "the metres the base went in four seconds on a flat rear-left tyre, thousandths".to_owned(),
+        thousandths(went_m),
+    ));
+    hashes.push((
+        "whether the engine ran again once mended, with the tyre still flat".to_owned(),
+        engine_runs.to_string(),
+    ));
+    hashes.push((
+        "the speed at the end of the drive, thousandths of a metre per second".to_owned(),
+        thousandths(speed_mps),
+    ));
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    if dead_m.abs() > 0.1 {
+        return Err(format!(
+            "the car went {dead_m} m with a dead engine under an open throttle"
+        ));
+    }
+    if !engine_runs || went_m > -1.0 || left_m.abs() < 0.005 {
+        return Err(format!(
+            "engine mended on a flat rear-left tyre: runs {engine_runs}, went {went_m} m, \
+             {left_m} m to the side"
+        ));
+    }
     Ok(())
 }

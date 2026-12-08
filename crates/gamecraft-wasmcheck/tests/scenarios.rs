@@ -82,12 +82,14 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "terrain-4km",
             "scatter",
             "road-flatten",
+            "road-junctions",
             "navigation",
             "walk-the-mesh",
             "held-back",
             "steer-the-mesh",
             "steer-offmesh",
             "loot-and-load",
+            "item-tumble",
             "physics-600-ticks",
             "physics-pile",
             "scatter-slope",
@@ -101,8 +103,10 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-suspension-drop",
             "vehicle-seats",
             "vehicle-slope",
+            "ring-mount",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
+            "vehicle-damage",
             "character-body-lanes",
             "vault-wall",
             "recoil-and-sway",
@@ -119,6 +123,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "weapon-kit-chamber",
             "weapon-downed",
             "plate-worn",
+            "material-live",
             "ai-skill",
             "treat-wounds",
             "ai-teams",
@@ -448,10 +453,12 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// three state hashes (80 ticks of flight: `tick 140`, `tick 200`, `tick 260`) moved, and its
 /// `guard's first hit` is the guard's first hit now, where before the checkpoint held the
 /// first hit on the enemy after the shots. Its elevation and `query.aim` stand, no hash of
-/// `hit-zones` or `penetration-burst` moved, and no law, drag or step changed.
+/// `hit-zones` or `penetration-burst` moved, and no law, drag or step changed. The table
+/// while the world plays (`material-live`) is pinned on 2026-12-07, natively: the hash moves
+/// with each change of the table and comes back when a material that came goes again.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
-    let pinned: [(&str, &[&str]); 3] = [
+    let pinned: [(&str, &[&str]); 4] = [
         (
             "hit-zones",
             &[
@@ -509,6 +516,41 @@ fn materials_without_wear_hash_as_they_did() {
                 "e829303242ca1f29",
                 "guard's first hit",
                 "4ba2a3e6f7e25722",
+            ],
+        ),
+        (
+            "material-live",
+            &[
+                "tick 0",
+                "11c5431b71a18432",
+                "board through",
+                "2f52ed289f0dced5",
+                "board set",
+                "434969e07231412b",
+                "board stopped",
+                "fc5b0fe61d0e8314",
+                "plate stopped",
+                "804dfc8bfde8b62b",
+                "plate set",
+                "cdc335c28d308457",
+                "plate through",
+                "cd4d77f73834c327",
+                "ground hit",
+                "390a9750aea84693",
+                "ground set",
+                "2cabf708778ceedd",
+                "ground ricochet",
+                "90775fdbdf43ce44",
+                "removal refused",
+                "6890d422f8428898",
+                "wood added",
+                "edda00954b44dd6b",
+                "wood removed",
+                "90775fdbdf43ce44",
+                "materials",
+                "1b5b4c920a8a0dea",
+                "7 events",
+                "f70ddfef92381898",
             ],
         ),
     ];
@@ -1289,10 +1331,12 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
+/// Repinned 2026-12-08: since the first body of a running world meets every fixed solid (the
+/// item-tumble merge), the crate is held by every wall, and the scout arrives a little otherwise.
 /// The state hash when the scout is got round the crate and has arrived, and when the second
 /// one's order failed at the gate: the finding, the tries and the failure are the same on
 /// every target (the browser's half is `cargo xtask wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "e5ada036144df9f5";
+const HELD_BACK_ARRIVED: &str = "a6f884ea9449d5c3";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]
@@ -1366,6 +1410,48 @@ fn a_flattening_road_is_levelled_the_same_way_in_two_sessions() {
 }
 
 #[test]
+fn roads_that_meet_are_levelled_the_same_way_in_two_sessions_and_the_wall_holds() {
+    let o = outcome("road-junctions");
+    assert_eq!(
+        labels(&o),
+        [
+            "ground after the edits",
+            "height_at in and around the junction",
+            "query.road_junctions {}",
+            "query.road_walls {}",
+            "query.road_profile {\"id\":\"north\"}",
+            "query.road_profile {\"id\":\"main\"}",
+            "ground built in one go",
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "crate over the wall, tick 180",
+        ]
+    );
+    // Ground rebuilt edit by edit, and built in one go from the saved document: the same
+    // bits; the two sessions play the same (the scenario says so, or it would have been an
+    // error, as it says that the crate lies in the cut).
+    assert_eq!(
+        o.hashes[0].1, o.hashes[6].1,
+        "a rebuild in place is not the whole build"
+    );
+    for tick in 0..4 {
+        assert_eq!(
+            o.hashes[7 + tick].1,
+            o.hashes[11 + tick].1,
+            "the two sessions part at tick {}",
+            60 * tick
+        );
+    }
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+#[test]
 fn the_scatter_on_a_slope_tilts_its_copies_and_flat_ground_does_not() {
     let o = outcome("scatter-slope");
     assert_eq!(
@@ -1406,6 +1492,110 @@ fn the_hit_zones_are_hashed_every_second_and_their_events_are_listed() {
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
+/// The golden hashes of `item-tumble` while three items fall, tumble and lie still: its
+/// checkpoint at tick 0 and every second to 21 s.
+const ITEM_TUMBLE_TICKS: [&str; 22] = [
+    "0a7be2a9b81da0bc",
+    "e9cecb8aeecbae04",
+    "9041781ae37e7c79",
+    "2bb761000726f0cd",
+    "3cbc969136b63531",
+    "47ee92fe94e38356",
+    "5c2356a15e264512",
+    "937bd9dbc79472b3",
+    "9dd27346ce4b3ae9",
+    "781c1a3b648af1a4",
+    "005fa1f46953f228",
+    "fad826f561c4f98c",
+    "d8564392ea00e2b0",
+    "0ac2565a0e22a23c",
+    "3f53e722b11523a6",
+    "abd749db607f85e8",
+    "ce7fe9b182837d44",
+    "dcbd0f151f089610",
+    "cd71207525461ec5",
+    "e99a9dcd4d012f79",
+    "afb15992adf6b4cd",
+    "b961dd5601ba2ea1",
+];
+/// The hash of its events, and of where each item lies still.
+const ITEM_TUMBLE_EVENTS: &str = "4e14a43d998d2227";
+const ITEM_TUMBLE_AT_REST: &str = "f23bf0e6b27c3b3b";
+
+/// The dropped, thrown and sliding items of `item-tumble` tell their story in order: a hash
+/// every second for 21 seconds, the events and where each lies still, then readings in
+/// thousandths an agent can check: the dropped magazine on the table (0.800 m), the thrown one
+/// 10.677 m over it, the crate off the ramp on the ground past its end, everything flat on a
+/// face and asleep, nothing loose and nothing gone wrong.
+#[test]
+fn the_item_tumble_scenario_hashes_as_pinned_and_every_item_lies_still() {
+    let o = outcome("item-tumble");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(22),
+        [
+            "events",
+            "loose items at the end",
+            "item_dropped events",
+            "item_thrown events",
+            "item_landed events",
+            "at rest",
+            "height of the dropped magazine at rest, thousandths of a metre",
+            "tilt of the dropped magazine at rest, thousandths of a degree",
+            "distance the thrown magazine flew, thousandths of a metre",
+            "tilt of the thrown magazine at rest, thousandths of a degree",
+            "height of the crate at rest, thousandths of a metre",
+            "crate past the ramp's north end at rest, thousandths of a metre",
+            "tilt of the crate at rest, thousandths of a degree",
+            "problems",
+        ],
+        "{labels:?}"
+    );
+    assert_eq!(labels, TICK_LABELS[..22], "{labels:?}");
+    let got: Vec<&str> = o.hashes[..22].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(
+        got, ITEM_TUMBLE_TICKS,
+        "golden hash changed: {:#?}",
+        o.hashes
+    );
+    assert_eq!(o.hashes[22].1, ITEM_TUMBLE_EVENTS, "golden hash changed");
+    assert_eq!(o.hashes[27].1, ITEM_TUMBLE_AT_REST, "golden hash changed");
+    let read = |i: usize| o.hashes[i].1.parse::<i64>().unwrap();
+    // Nothing is loose at the end: two drops, one throw, three landings.
+    assert_eq!(read(23), 0);
+    assert_eq!(read(24), 2);
+    assert_eq!(read(25), 1);
+    assert_eq!(read(26), 3);
+    // On the table (its top at 0.8 m), flat on a face.
+    let height = read(28);
+    assert!((785..=815).contains(&height), "{height}");
+    assert!(
+        read(29) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(29)
+    );
+    // Level at 10 m/s from the hand: 5 m of flight (10.677 m with the slide after it), flat
+    // on the ground.
+    let flew = read(30);
+    assert!((4_000..=20_000).contains(&flew), "{flew}");
+    assert!(
+        read(31) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(31)
+    );
+    // Off the ramp: on the ground, past its north end (0.25 m: it tumbled over the edge),
+    // flat. A cube on a side has its centre where its base was: 0.136 m.
+    let height = read(32);
+    assert!((-15..=150).contains(&height), "{height}");
+    assert!(read(33) >= 100, "{} past the end of the ramp", read(33));
+    assert!(
+        read(34) < 1_000,
+        "{} thousandths of a degree off a face",
+        read(34)
+    );
+    assert_eq!(read(35), 0, "problems");
+}
+
 #[test]
 fn two_runs_give_the_same_report_and_its_json_lists_every_scenario() {
     let first = report();
@@ -1435,6 +1625,45 @@ fn the_plate_worn_scenario_stops_wears_fails_and_leaves_the_zone_open() {
             "fourth unprotected",
             "7 events",
             "plates",
+        ]
+    );
+}
+
+/// The materials table while the world plays (`material-live`): a hash after each shot and
+/// each change of the table and at the end, the refusal in between; the story is the one told
+/// above, and the hashes are the pinned ones (`materials_without_wear_hash_as_they_did`).
+#[test]
+fn the_material_live_scenario_changes_what_a_round_meets_between_two_shots() {
+    let o = outcome("material-live");
+    let mut all: Vec<&str> = o
+        .hashes
+        .iter()
+        .flat_map(|(l, h)| [l.as_str(), h.as_str()])
+        .collect();
+    let events = all.split_off(all.len() - 2).to_vec();
+    assert_eq!(
+        events,
+        ["7 events", "f70ddfef92381898"],
+        "seven events: through, stopped, stopped, through, hit, hit and bounced"
+    );
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "board through",
+            "board set",
+            "board stopped",
+            "plate stopped",
+            "plate set",
+            "plate through",
+            "ground hit",
+            "ground set",
+            "ground ricochet",
+            "removal refused",
+            "wood added",
+            "wood removed",
+            "materials",
+            "7 events",
         ]
     );
 }
@@ -1731,6 +1960,67 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
     assert!(left <= 2_000, "{left}");
     let exit_err: i64 = o.hashes[SEATS_HASHES.len() + 4].1.parse().unwrap();
     assert!(exit_err <= 50, "{exit_err}");
+}
+
+/// The native checkpoints of `ring-mount`, pinned on 2026-12-07: a gunner seated at a mount,
+/// the ring turned 90 degrees to the left at half a degree a tick, an order beyond the sector
+/// refused by name, an order at a character 100 m ahead that brings the ring back, the
+/// cradle's limit refused by name, and a burst that hits the character. They move only when
+/// the Rapier version moves (the root `Cargo.toml`) or when the mount, the tick or the
+/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const RING_HASHES: [&str; 18] = [
+    "c49a7f7f5af0b258",
+    "beb04643c36070fc",
+    "a4cada694bbda7a2",
+    "38ad770446ae1dba",
+    "238123913556c3ee",
+    "2df98dc387840d8a",
+    "24b59b45145a2af8",
+    "24b59b45145a2af8",
+    "98a744285552852f",
+    "df61b0a3be2bbc29",
+    "73e259e44957ad74",
+    "70846406e735ef10",
+    "71b40f4e538ab606",
+    "71b40f4e538ab606",
+    "951980f095b860d7",
+    "1ba1117d2a9e0ec7",
+    "db5112009d42bb81",
+    "5b5e2a7164eeaaa2",
+];
+
+/// The ring mount (`ring-mount`) hashes tick 0, the tick the gunner sat and the tick it
+/// looked, every second while the ring turns, its arrival, each refusal, each order, and the
+/// tick after the burst; the scenario itself checks the bearing after each step, the two
+/// refusals and the hit.
+#[test]
+fn the_ring_mount_scenario_hashes_are_pinned_and_the_mount_did_what_it_says() {
+    let o = outcome("ring-mount");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "gunner seated",
+            "look 90 left",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "ring at 90",
+            "150 refused",
+            "order at the target",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "aimed",
+            "80 up refused",
+            "trigger held",
+            "tick 420",
+            "after the burst",
+            "tick 480",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, RING_HASHES, "golden hash changed");
 }
 
 /// The suspension scene's checkpoints: tick 0 and every 60 for fourteen seconds, and after each
@@ -2319,4 +2609,88 @@ fn recoil_and_sway_hashes_as_pinned() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// The vehicle damage scene's (`vehicle-damage`) checkpoints: tick 0, after each command and
+/// every second to the seventh.
+const VEHICLE_DAMAGE_HASHES: usize = 14;
+
+/// The native hashes of the vehicle damage scene (`vehicle-damage`).
+const VEHICLE_DAMAGE_PINS: [&str; VEHICLE_DAMAGE_HASHES] = [
+    "dbae0def9ccbce03",
+    "2838ab726925b9a0",
+    "171ab64725ecfefa",
+    "8e01f2e38d0bbe7b",
+    "6f8347ada86c00ba",
+    "c0159a10df275775",
+    "6f7e90042e26f85e",
+    "2efe530b12edd791",
+    "446dd06c58bdbd8c",
+    "1e68f5d3bdf869a3",
+    "88184441d4b6c85e",
+    "aec0d8e715cc07ec",
+    "2c5061c3b737728e",
+    "0b23f3e58e185e37",
+];
+
+/// The vehicle damage scene (`vehicle-damage`, `docs/design/physics.md`, *Vehicle damage*):
+/// a heavy round kills the engine and the car stays under an open throttle, a pistol-class
+/// round flattens the rear-left tyre, the engine mended the car drives and pulls to the left,
+/// and every zone mended it brakes.
+#[test]
+fn the_vehicle_damage_scene_hashes_are_pinned_a_dead_engine_stays_and_a_flat_tyre_pulls() {
+    let o = outcome("vehicle-damage");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(VEHICLE_DAMAGE_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "the metres the base went with a dead engine under an open throttle, thousandths",
+            "the metres the base went left in four seconds on a flat rear-left tyre, thousandths",
+            "the metres the base went in four seconds on a flat rear-left tyre, thousandths",
+            "whether the engine ran again once mended, with the tyre still flat",
+            "the speed at the end of the drive, thousandths of a metre per second",
+            "6 events",
+        ],
+        "{readings:?}"
+    );
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "driver seated",
+            "tick 1",
+            "the heavy round fired, the throttle open",
+            "tick 60",
+            "the pistol round fired",
+            "tick 120",
+            "engine mended",
+            "tick 180",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "every zone mended",
+            "tick 420",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..VEHICLE_DAMAGE_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, VEHICLE_DAMAGE_PINS, "golden hash changed: {got:#?}");
+    let values: Vec<&str> = o.hashes[VEHICLE_DAMAGE_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let dead: i64 = values[0].parse().unwrap();
+    assert!(
+        dead.abs() < 100,
+        "a dead engine: {dead} thousandths of a metre"
+    );
+    let left: i64 = values[1].parse().unwrap();
+    assert!(left < -5, "a flat rear-left tyre pulls to the left: {left}");
+    let went: i64 = values[2].parse().unwrap();
+    assert!(went < -1000, "it drives once the engine is mended: {went}");
+    assert_eq!(values[3], "true", "{}", values[3]);
 }

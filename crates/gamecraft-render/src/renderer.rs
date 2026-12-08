@@ -21,6 +21,7 @@ use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
 use crate::marks;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
+use crate::mounts::MountPose;
 use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
@@ -62,6 +63,8 @@ use std::sync::Arc;
 use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
+
+use crate::picture_log;
 
 /// The output format: sRGB-encoded RGBA8.
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -141,6 +144,7 @@ const HELD_LENS_BELOW_M: f32 = 10_000.0;
 /// A device without a window (native), or an error that says why there is none.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let _timer = picture_log::scope("adapter", None);
     pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
 }
 
@@ -2738,6 +2742,10 @@ pub struct WorldRenderer {
     /// ([`WorldRenderer::set_wheels`]); a vehicle not in it shows its wheels as the document
     /// has them, at rest.
     wheels: BTreeMap<EntityId, Vec<WheelPose>>,
+    /// What the simulation says of the ring mounts of each vehicle, set by the host
+    /// ([`WorldRenderer::set_mounts`]); a vehicle not in it shows its mounts as the document
+    /// has them, at rest.
+    mounts: BTreeMap<EntityId, Vec<MountPose>>,
     /// The ruts the wheels of the run left in soft ground, as the host last handed them
     /// ([`WorldRenderer::set_ruts`]) and as they are drawn.
     ruts: RutDrawn,
@@ -2955,6 +2963,9 @@ pub struct WorldRenderer {
     /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
     /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
     decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// The terrain's own height field under the ground of the last sync
+    /// ([`Self::set_natural_heights`]): what the retaining walls of the roads are read from.
+    natural: Option<std::sync::Arc<HeightField>>,
     /// The images the world's sheets show, by path, kept from one rebuild to the next; or why
     /// one cannot be drawn ([`Scene::sheets`]).
     sheet_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
@@ -3250,20 +3261,52 @@ impl ResidentModel {
     }
 }
 
+/// A live frame's camera and clock are as a frame needs them: the camera is one the
+/// renderer can look through, and `time_s` a finite number of seconds.
+fn check_frame(camera_view: &CameraView, time_s: f64) -> Result<(), RenderError> {
+    camera_view.camera.validate()?;
+    if !time_s.is_finite() {
+        return Err(RenderError::BadRequest(format!(
+            "time_s {time_s} is not a finite number of seconds; use for example 0"
+        )));
+    }
+    Ok(())
+}
+
 impl WorldRenderer {
     /// A renderer on `device`, with the physical sky, the three terrain layers and the unit
     /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
     /// takes a moment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        Self::start(device, queue, vc::Quality::LOW)
+    }
+
+    /// A renderer that only makes pictures, as the CLI's `serve` and the picture tests: the
+    /// same as [`WorldRenderer::new`], with the scene's pipelines made for the quality a
+    /// picture is drawn at. A picture is always drawn at the highest quality, and a renderer
+    /// that lives at another quality (one made with `new`, before or without a live frame)
+    /// compiles the still's pipelines again at every picture: VisionCraft builds them when a
+    /// still's quality differs from the renderer's and keeps none, which is 45 to 100 s per
+    /// picture on a software adapter, nearly all of what a picture test cost (2026-12-07).
+    /// Here a picture is about a second. A live frame at another quality compiles its own set
+    /// then, as the first frame of a window does for a renderer that started at another
+    /// quality; two sets then, close to 700 MB more for as long as the renderer lives
+    /// (`docs/decisions.md`, 2026-12-03).
+    pub fn new_for_stills(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        Self::start(device, queue, vc::Quality::HIGH)
+    }
+
+    /// [`WorldRenderer::new`] with the scene's pipelines made for `start`.
+    fn start(device: wgpu::Device, queue: wgpu::Queue, start: vc::Quality) -> WorldRenderer {
+        let _timer = picture_log::scope("renderer", None);
         // The scene's pipelines are made for the quality the renderer starts with. Made for
-        // another one, the `set_quality` below makes this set beside it and keeps that one for
-        // a change back: every pipeline twice, for as long as the renderer lives (close to
+        // another one, a change of quality makes that set beside it and keeps this one for a
+        // change back: every pipeline twice, for as long as the renderer lives (close to
         // 700 MB a set on the software adapter; `docs/decisions.md`, 2026-12-03).
-        let mut renderer =
-            vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, vc::Quality::LOW);
+        let mut renderer = vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start);
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
         let blit = Blit::new(&device);
-        renderer.set_quality(vc::Quality::LOW);
+        renderer.set_quality(start);
         let mut setup_problems = Vec::new();
         if let Err(e) = renderer.set_sky(&vc::Sky::Physical) {
             setup_problems.push(format!("The physical sky could not be set up: {e}."));
@@ -3426,6 +3469,7 @@ impl WorldRenderer {
             units,
             wheel_meshes,
             wheels: BTreeMap::new(),
+            mounts: BTreeMap::new(),
             ruts: RutDrawn::default(),
             own_field: None,
             terrain_material,
@@ -3507,6 +3551,7 @@ impl WorldRenderer {
             water_problems: Vec::new(),
             cable_problems: Vec::new(),
             decal_images: BTreeMap::new(),
+            natural: None,
             sheet_images: BTreeMap::new(),
             sprite_problem: None,
             room_atlases: RoomAtlases::default(),
@@ -3535,6 +3580,7 @@ impl WorldRenderer {
     /// a character that only walks or turns moves its instance, cheap enough for every frame,
     /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
+        let _timer = picture_log::scope("sync", None);
         // An item in a slot has no place in the world: it is not drawn. The scene is made of
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
@@ -4312,6 +4358,32 @@ impl WorldRenderer {
         &self.wheels
     }
 
+    /// Says how the simulation has each vehicle's ring mounts, for the next frame or
+    /// picture: per entity, one [`MountPose`] per seat of its `vehicle` component that has a
+    /// `mount`, in the seats' order (`vehicle.inspect` gives them). A vehicle left out, or a
+    /// mount beyond what was given for it, shows as the document has it: the ring at its
+    /// rest, the cradle level. Nothing is rebuilt: the mounts follow between syncs, as the
+    /// wheels do ([`Self::place_wheels`]).
+    pub fn set_mounts(&mut self, mounts: BTreeMap<EntityId, Vec<MountPose>>) {
+        if self.mounts != mounts {
+            self.mounts = mounts;
+        }
+    }
+
+    /// What was last said of the vehicles' ring mounts ([`Self::set_mounts`]); empty before a
+    /// host said anything.
+    pub fn mount_poses(&self) -> &BTreeMap<EntityId, Vec<MountPose>> {
+        &self.mounts
+    }
+
+    /// The terrain's own height field under the ground handed to [`Self::sync`]: while roads
+    /// with a `wall` flatten the ground, their retaining walls stand between that field and
+    /// the levelled one, so the host that has both hands the terrain's own over here before
+    /// every sync ([`gamecraft_world::Ground::natural`]). Without it no wall is drawn.
+    pub fn set_natural_heights(&mut self, natural: Option<&std::sync::Arc<HeightField>>) {
+        self.natural = natural.cloned();
+    }
+
     /// Says where the wheels of the run left ruts in soft ground, for the next frame or
     /// picture: the simulation's deformation layer ([`gamecraft_sim::Sim::ruts`]) as it
     /// stands at `tick`, or `None` when nothing plays. The cells are read again only when the
@@ -4986,34 +5058,10 @@ impl WorldRenderer {
         target: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), RenderError> {
-        let camera = &camera_view.camera;
-        camera.validate()?;
-        if !time_s.is_finite() {
-            return Err(RenderError::BadRequest(format!(
-                "time_s {time_s} is not a finite number of seconds; use for example 0"
-            )));
-        }
+        let _timer = picture_log::scope("frame", Some(self.size));
+        check_frame(camera_view, time_s)?;
         let format = Blit::check_target(&self.device, target)?;
-        let aspect = f64::from(self.size.0) / f64::from(self.size.1);
-        let cascades =
-            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
-        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
-        let field = Self::view_field_scale(camera_view);
-        self.renderer.set_view_distance(field);
-        let lod_scale = self.lod_scale * field;
-        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
-        self.restore_poses();
-        self.place_held(camera, time_s);
-        self.place_tracers();
-        let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
-        self.pose(time_s);
-        self.restore_bone_frames(bone_frames);
-        self.show_flashes(time_s, view, eye);
-        self.place_far_cells(lod_distance, lod_scale, false);
-        self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
-        self.set_stars();
-        self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        let (view, proj, eye) = self.step_view(camera_view, time_s)?;
         self.renderer.set_camera(view, proj, eye);
         let sights = if self.crosshair {
             effects::crosshair_segments_view(camera_view, self.size.1)
@@ -5035,6 +5083,57 @@ impl WorldRenderer {
             forward_triangles: forward_triangles(&stats),
         });
         Ok(())
+    }
+
+    /// Runs a live frame of `camera_view` at `time_s` without drawing it: everything
+    /// [`Self::draw_view`] does before it draws is done, so the frame drawn after it is the
+    /// one that would have followed the frames not drawn. The characters' clips, poses and
+    /// what they hold are where a frame would show them ([`Self::character_palette`],
+    /// [`Self::locomotion_of_all`]), the eye has adapted to the light over the clock since
+    /// the frame before, and the far cells a frame settles over several are as far on. For a
+    /// host that plays a world before it looks (a walk of a hundred frames, then a picture)
+    /// and for a test that reads the state of the last frame alone: on a software adapter a
+    /// frame costs seconds, this costs the scene's work alone. Unlike [`Self::advance`], the
+    /// clock of a picture, which leaves the eye's adaptation as it was.
+    pub fn advance_view(
+        &mut self,
+        camera_view: &CameraView,
+        time_s: f64,
+    ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("advance", Some(self.size));
+        self.step_view(camera_view, time_s).map(|_| ())
+    }
+
+    /// What a live frame does before it draws: poses the scene at `time_s` from
+    /// `camera_view` and returns its view, projection and eye for the drawing.
+    fn step_view(
+        &mut self,
+        camera_view: &CameraView,
+        time_s: f64,
+    ) -> Result<(Mat4, Mat4, Vec3), RenderError> {
+        check_frame(camera_view, time_s)?;
+        let camera = &camera_view.camera;
+        let aspect = f64::from(self.size.0) / f64::from(self.size.1);
+        let cascades =
+            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
+        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
+        let field = Self::view_field_scale(camera_view);
+        self.renderer.set_view_distance(field);
+        let lod_scale = self.lod_scale * field;
+        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
+        self.restore_poses();
+        self.place_held(camera, time_s);
+        self.place_tracers();
+        let lod_distance = LodDistance::for_projection(proj, eye);
+        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
+        self.pose(time_s);
+        self.restore_bone_frames(bone_frames);
+        self.show_flashes(time_s, view, eye);
+        self.place_far_cells(lod_distance, lod_scale, false);
+        self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
+        self.set_stars();
+        self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        Ok((view, proj, eye))
     }
 
     /// The environment of the last sync with whether lamps shone, or the defaults before one.
@@ -5507,6 +5606,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("pose", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let aspect = f64::from(request.width) / f64::from(request.height);
@@ -6670,6 +6770,7 @@ impl WorldRenderer {
             built,
             models,
             wheels,
+            mounts,
             posed,
             hands,
             ..
@@ -6736,6 +6837,68 @@ impl WorldRenderer {
                 }
                 if !drawn && !stuck {
                     cylinders.push(crate::wheels::cylinder_frame(e, wheel, &pose).as_mat4());
+                }
+            }
+            if !hidden.is_empty() {
+                left_out.push((vehicle.entity, hidden));
+            }
+        }
+        // The ring mounts of the seats: their `ring` and `cradle` nodes where the file has
+        // them, turned as the simulation has them (`crate::mounts`); a mount at its rest
+        // draws its nodes as the row would. The node's triangles and those of every node
+        // under it that no other part moves are its mover's (`model::Animation::mover_of`).
+        for vehicle in crate::mounts::vehicles_of(&world) {
+            let Some(e) = world.entity(vehicle.entity) else {
+                continue;
+            };
+            let Some(model) = vehicle.model.as_ref().and_then(|m| {
+                models
+                    .get(&m.asset)
+                    .and_then(|m| m.as_ref().ok())
+                    .map(|resident| (m, resident))
+            }) else {
+                continue;
+            };
+            let mut hidden = Vec::new();
+            for (index, mount) in vehicle.mounts.iter().enumerate() {
+                let pose = mounts
+                    .get(&vehicle.entity)
+                    .and_then(|p| p.get(index).copied())
+                    .unwrap_or(MountPose::AT_REST)
+                    .sane();
+                for (turn, node) in [
+                    (crate::mounts::ring_frame(mount, &pose), mount.ring.as_str()),
+                    (
+                        crate::mounts::cradle_frame(mount, &pose),
+                        mount.cradle.as_str(),
+                    ),
+                ] {
+                    if let Some(item) = built
+                        .wheel_nodes
+                        .iter()
+                        .find(|i| i.asset == model.0.asset && i.node == node)
+                    {
+                        // The node's parts are in model space, brought into the node's own
+                        // frame by `from_node`: the node's origin, turned about the trunnion,
+                        // puts them back where the file has them at rest, and turned with the
+                        // ring and the cradle otherwise, whatever the node's origin is.
+                        let origin = item.from_node.inverse().transform_point3(DVec3::ZERO);
+                        let frame = turn * DMat4::from_translation(origin);
+                        groups
+                            .entry((model.0.asset.clone(), node.to_owned()))
+                            .or_default()
+                            .push(
+                                crate::wheels::node_frame(
+                                    e,
+                                    frame,
+                                    model_size(e, model.0),
+                                    item.from_node,
+                                    item.axes,
+                                )
+                                .as_mat4(),
+                            );
+                        hidden.push(node.to_owned());
+                    }
                 }
             }
             if !hidden.is_empty() {
@@ -7600,6 +7763,7 @@ impl WorldRenderer {
     /// adapter a picture costs seconds, this costs the posing alone.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn advance(&mut self, camera: Camera, time_s: f64) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("advance", None);
         let camera = CameraView::from(camera);
         camera.validate()?;
         if !time_s.is_finite() {
@@ -7632,6 +7796,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<Picture, RenderError> {
+        let _timer = picture_log::scope("picture", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let (width, height) = (request.width, request.height);
@@ -8211,7 +8376,14 @@ impl WorldRenderer {
             cascades: self.cascades,
             cache: &mut self.far_cache,
         };
-        scene.roads(world, field.as_deref(), &self.surfaces, &self.decal_images);
+        let natural = self.natural.clone();
+        scene.roads(
+            world,
+            field.as_deref(),
+            natural.as_deref(),
+            &self.surfaces,
+            &self.decal_images,
+        );
         match field.as_deref() {
             Some(h) => {
                 let plane = border_mean(h);
@@ -8363,8 +8535,19 @@ impl WorldRenderer {
     /// ([`Self::place_wheels`]): for every wheel of every vehicle with a model, the item of
     /// its `wheel_<i>` and of its `hub_<i>` where the file has the node (a part of the model
     /// since the upload read it so, [`separable_of`]), each made once. A wheel without its
-    /// node is drawn as a plain cylinder.
+    /// node is drawn as a plain cylinder. The ring mounts of the seats' `ring` and `cradle`
+    /// nodes are made here too (`crate::mounts`).
     fn wheel_nodes(&mut self, world: &World) {
+        let want = |this: &mut Self, asset: &str, node: &str| {
+            let had = this
+                .built
+                .wheel_nodes
+                .iter()
+                .any(|i| i.asset == asset && i.node == node);
+            if !had && let Some(item) = this.node_item(asset, node) {
+                this.built.wheel_nodes.push(item);
+            }
+        };
         for vehicle in crate::wheels::vehicles_of(world) {
             let Some(model) = &vehicle.model else {
                 continue;
@@ -8374,15 +8557,17 @@ impl WorldRenderer {
                     gamecraft_world::vehicle_nodes::wheel_node(index),
                     gamecraft_world::vehicle_nodes::hub_node(index),
                 ] {
-                    let had = self
-                        .built
-                        .wheel_nodes
-                        .iter()
-                        .any(|i| i.asset == model.asset && i.node == node);
-                    if !had && let Some(item) = self.node_item(&model.asset, &node) {
-                        self.built.wheel_nodes.push(item);
-                    }
+                    want(self, &model.asset, &node);
                 }
+            }
+        }
+        for vehicle in crate::mounts::vehicles_of(world) {
+            let Some(model) = &vehicle.model else {
+                continue;
+            };
+            for mount in &vehicle.mounts {
+                want(self, &model.asset, &mount.ring);
+                want(self, &model.asset, &mount.cradle);
             }
         }
     }
@@ -8687,6 +8872,14 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
             for index in 0..vehicle.wheels.len() {
                 nodes.push(gamecraft_world::vehicle_nodes::wheel_node(index));
                 nodes.push(gamecraft_world::vehicle_nodes::hub_node(index));
+            }
+            // The ring and the cradle of a seat's mount turn as the simulation has them
+            // (`crate::mounts`): they are parts too.
+            for seat in &vehicle.seats {
+                if let Some(mount) = &seat.mount {
+                    nodes.push(mount.ring.clone());
+                    nodes.push(mount.cradle.clone());
+                }
             }
         }
         if let Some(launcher) = e.launcher() {
@@ -8999,10 +9192,15 @@ fn upload_surfaces(
 ) {
     let mut wanted: BTreeSet<crate::roads::RoadSurface> = BTreeSet::new();
     for e in world.entities() {
-        if let Some(road) = e.road()
-            && let RoadLook::Textured(surface) = RoadLook::of(road)
-        {
-            wanted.insert(surface);
+        if let Some(road) = e.road() {
+            if let RoadLook::Textured(surface) = RoadLook::of(road) {
+                wanted.insert(surface);
+            }
+            if let Some(wall) = road.flatten.as_ref().and_then(|f| f.wall.as_ref())
+                && let RoadLook::Textured(surface) = RoadLook::of_wall(wall)
+            {
+                wanted.insert(surface);
+            }
         }
     }
     for surface in wanted {
@@ -10780,13 +10978,15 @@ impl Scene<'_> {
         &mut self,
         world: &World,
         field: Option<&HeightField>,
+        natural: Option<&HeightField>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
         images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
     ) {
-        let built = crate::roads::road_meshes(world, field);
+        let built = crate::roads::road_meshes_over(world, field, natural);
         self.problems.extend(built.problems);
         let mut materials: BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId> =
             BTreeMap::new();
+        self.walls(built.walls, surfaces, &mut materials);
         for chunk in built.chunks {
             let what = format!("the roads of chunk {:?}", chunk.chunk);
             let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
@@ -10804,6 +11004,32 @@ impl Scene<'_> {
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
         }
         self.markings(built.markings, images);
+    }
+
+    /// The wall chunks of [`Scene::roads`]: one item each, the material of their look, as a
+    /// road's (a colour, or its uploaded surface).
+    fn walls(
+        &mut self,
+        chunks: Vec<crate::roads::WallChunk>,
+        surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+        materials: &mut BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId>,
+    ) {
+        for chunk in chunks {
+            let what = format!("the retaining walls of chunk {:?}", chunk.chunk);
+            let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
+                continue;
+            };
+            let key = (chunk.look.clone(), None);
+            let material = match materials.get(&key) {
+                Some(&m) => m,
+                None => {
+                    let m = self.road_material(&chunk.look, None, surfaces);
+                    materials.insert(key, m);
+                    m
+                }
+            };
+            self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+        }
     }
 
     /// The marking chunks of [`Scene::roads`]: one item each, a material per look.

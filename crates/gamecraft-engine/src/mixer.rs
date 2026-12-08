@@ -45,6 +45,8 @@ pub(crate) struct Mixer {
     player_revision: u64,
     /// The ambience layers the host handed over, each with its crossfade.
     ambience: Vec<Ambience>,
+    /// The engines and tyres of the vehicles of the running world (`engine_sound`).
+    pub(crate) engines: crate::engine_sound::Engines,
 }
 
 /// An ambience layer the host handed over, and how far and how it sounds: its share moves
@@ -311,6 +313,7 @@ impl Mixer {
         self.outgoing = None;
         self.crossfade = None;
         self.bus_fades.clear();
+        self.engines.clear();
     }
 
     /// The ambience layers the host's pack names (`sounds.ambience`): what

@@ -113,6 +113,31 @@ cost 5.5 GB a test and, four at a time, the 16.3 GB that shut a hosted runner do
 on the test executable, with `LP_NUM_THREADS=4` and `MESA_SHADER_CACHE_DISABLE=true` for a
 hosted runner's four cores and empty cache.
 
+What a test binary draws is counted, not guessed: `GAMECRAFT_PICTURE_LOG=<file>` makes every
+process write one line per adapter opened, renderer made, world sync, clock advance, pose read
+and picture or live frame drawn, with its size, the time it took in microseconds and the
+process (`crates/gamecraft-render/src/picture_log.rs`). It is off unless the variable is set.
+The picture tests are nearly all of the time of the gate (`docs/releasing.md`), so a test draws
+only the pictures it looks at and runs the clock with `WorldRenderer::advance`; before and after
+such a change, count:
+
+```sh
+GAMECRAFT_REQUIRE_GPU=1 GAMECRAFT_PICTURE_LOG=out/picture.log \
+  cargo test -p gamecraft-render --test <file> -- --test-threads=1
+```
+
+What a line says of a software adapter (2026-12-07, counted on the picture tests): a clock
+advance is under 2 ms, and a picture is about a second when the renderer lives at the quality
+a picture is drawn at. A renderer that lives at another quality, as one made with
+`WorldRenderer::new` does before a live frame, compiles the still's whole family of pipelines
+again at every picture: VisionCraft's `render_still` builds them when the still's quality
+differs from the renderer's (`offscreen_pipelines`, `still.rs`) and keeps none. That was 45 to
+100 s per picture on the software adapter and 13.5 to 17.8 s on a hosted runner, whatever the
+picture's size, and nearly all of the time of the picture tests. So a renderer that only makes
+pictures is made with `WorldRenderer::new_for_stills` (the picture tests and the command
+line's `serve`), and a test that needs a pose, not pixels, reads it after
+`WorldRenderer::advance`. Until VisionCraft keeps a still's pipelines, every `view.render` of
+a window's renderer still pays that compile.
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`

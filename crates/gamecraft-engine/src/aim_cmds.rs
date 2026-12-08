@@ -6,7 +6,7 @@ use crate::params::Params;
 use crate::play_cmds::posture_of;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_sim::aim::{AIM_TOLERANCE_M, Zero, aim_point_at, solve};
+use gamecraft_sim::aim::{AIM_TOLERANCE_M, Zero, aim_point_at, solve_moving};
 use gamecraft_sim::ballistics::{air_at, flight_table};
 use gamecraft_sim::combat::muzzle;
 use gamecraft_world::{Component, EntityId, Environment, Weapons, World};
@@ -152,7 +152,11 @@ fn aim_spec() -> CommandSpec {
              or the round its magazine names next out of the ammunition catalog, each at the \
              launcher's barrel, and `muzzle_velocity_mps` is the speed it leaves at; a round \
              that would leave at nothing is refused, naming the round and the barrel. \
-             `reachable` is false when the target is beyond the projectile's flight. \
+             `reachable` is false when the target is beyond the projectile's flight. A gunner \
+             serving a ring mount fires from the mount's muzzle along its bore with the \
+             vehicle's velocity added to the round, and the solution is solved with it; the \
+             answer then also says the look in the vehicle's own frame, as `bearing_deg` and \
+             `elevation_deg`, and the `mount` (design/physics.md, *A ring mount*). \
              Obstacles, the dispersion, the sway of the sight line and the target's motion are \
              not considered: lead a moving target yourself, and ask query.line_of_sight whether \
              the way is clear. While the world plays and a shot of a launcher with `recoil` \
@@ -264,7 +268,27 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         })?,
     };
     let to = target(session, &p, world, from_id)?;
-    let muzzle = muzzle(from, launcher, &posture_of(session, from_id));
+    // A gunner serving a ring mount fires the mount's launcher from the mount's muzzle along
+    // its bore, with the vehicle's velocity added to the round (`design/physics.md`, *A ring
+    // mount*): the solution is solved from there, with that.
+    let mount = session
+        .live()
+        .and_then(|sim| sim.mount_at(from_id))
+        .and_then(|at| {
+            session
+                .live()
+                .and_then(|sim| sim.mount_world(at.vehicle, at.seat))
+                .map(|aim| (at, aim))
+        });
+    let (muzzle, inherit) = mount.as_ref().map_or_else(
+        || {
+            (
+                muzzle(from, launcher, &posture_of(session, from_id)),
+                [0.0; 3],
+            )
+        },
+        |(_, aim)| (aim.muzzle, aim.velocity),
+    );
     // The shot is the launcher's next: its own round, or the one its magazine names next,
     // each at its barrel (`docs/design/ballistics.md`, *The barrel*). While the world plays
     // the simulation says which round that is; on the document it is the first of a full
@@ -298,7 +322,7 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             from.name
         )));
     }
-    let s = solve(world, session.current_heights(), muzzle, &gun, to);
+    let s = solve_moving(world, session.current_heights(), muzzle, &gun, to, inherit);
     // The kick a shot left on the shooter's aim: the next round leaves along the kicked
     // aim, so it comes off the look, unless the caller says to leave it out.
     let (kick_up_deg, kick_side_deg) = match (p.bool("recoil")?, session.live()) {
@@ -313,9 +337,11 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         Some(sim) => sim.zero_elevation_deg(from_id, launcher),
         None => Zero::of(launcher).map_or(0.0, Zero::elevation_deg),
     };
-    Ok(json!({
-        "yaw_deg": s.yaw_deg - kick_side_deg,
-        "pitch_deg": s.pitch_deg - elevation - kick_up_deg,
+    let yaw_deg = s.yaw_deg - kick_side_deg;
+    let pitch_deg = s.pitch_deg - elevation - kick_up_deg;
+    let mut answer = json!({
+        "yaw_deg": yaw_deg,
+        "pitch_deg": pitch_deg,
         "muzzle_velocity_mps": speed,
         "time_of_flight_s": s.time_of_flight_s,
         "drop_m": s.drop_m,
@@ -324,5 +350,39 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "miss_m": s.miss_m,
         "from": muzzle,
         "target": to,
-    }))
+    });
+    // For a mount the look is also said in the vehicle's own frame, the bearing and the
+    // elevation its ring and cradle turn to (`sim.state` names them so), and the mount.
+    if let Some((at, aim)) = mount {
+        let own = gamecraft_world::RingMount::angles_towards(
+            aim.orientation
+                .unturn(gamecraft_sim::combat::aim_direction(yaw_deg, pitch_deg)),
+        );
+        let seat = session
+            .live()
+            .and_then(|sim| {
+                sim.world()
+                    .entity(at.vehicle)?
+                    .vehicle()?
+                    .seats
+                    .get(at.seat)
+            })
+            .map_or(String::new(), |seat| seat.id.clone());
+        let Some(object) = answer.as_object_mut() else {
+            return Ok(answer);
+        };
+        object.insert(
+            "bearing_deg".into(),
+            json!(own.map_or(Value::Null, |o| json!(o.0))),
+        );
+        object.insert(
+            "elevation_deg".into(),
+            json!(own.map_or(Value::Null, |o| json!(o.1))),
+        );
+        object.insert(
+            "mount".into(),
+            json!({"vehicle": at.vehicle.0, "seat": seat, "velocity": aim.velocity}),
+        );
+    }
+    Ok(answer)
 }

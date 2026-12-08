@@ -255,6 +255,34 @@ impl Item {
     }
 }
 
+/// The least side of the box an item is as a rigid body, metres: an item without a volume
+/// falls and lands as a small cube, never as nothing.
+pub const ITEM_BOX_MIN_M: f64 = 0.01;
+/// The most side of the box an item is as a rigid body, metres: an item of a huge volume
+/// falls as a crate-sized box.
+pub const ITEM_BOX_MAX_M: f64 = 2.0;
+
+/// The collider of an item without a `shape` and without a `model`, as a rigid body takes it
+/// (`docs/design/inventory.md`, *A dropped item falls*): a cube of the item's volume
+/// ([`Item::volume_l`], per unit), its side from [`ITEM_BOX_MIN_M`] to [`ITEM_BOX_MAX_M`],
+/// sized by the entity's `scale` and standing on the entity's base, in metres in the entity's
+/// frame. One place for what the simulation builds the body from and for the volume the
+/// document checks a body's default mass against.
+pub fn item_collider(item: &Item, scale: crate::Scale) -> (crate::ShapeCollider, [f64; 3]) {
+    use gamecraft_math::Portable;
+    let litres = if item.volume_l.is_finite() && item.volume_l > 0.0 {
+        item.volume_l
+    } else {
+        0.0
+    };
+    let side = (litres / 1000.0)
+        .pcbrt()
+        .clamp(ITEM_BOX_MIN_M, ITEM_BOX_MAX_M);
+    let [sx, sy, sz] = scale.times([side; 3]);
+    let half = [sx / 2.0, sy / 2.0, sz / 2.0];
+    (crate::ShapeCollider::Cuboid { half }, [0.0, half[1], 0.0])
+}
+
 /// How a magazine feeds its rounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

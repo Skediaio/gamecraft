@@ -242,6 +242,7 @@ pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
+use crate::physics::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, TERRAIN_FRICTION};
 use crate::treat::Treatment;
 pub mod actions;
 pub mod ai;
@@ -267,8 +268,10 @@ pub mod held_back;
 mod incapacity;
 pub mod index;
 mod kit;
+pub mod loose;
 mod lower;
 mod motion;
+pub mod mounts;
 pub mod pace;
 mod parts;
 pub mod patrol;
@@ -292,6 +295,7 @@ mod transfer;
 pub mod treat;
 pub mod vault;
 pub mod vegetation;
+pub mod vehicle_damage;
 pub mod vehicle_dynamics;
 pub mod walk;
 pub mod water;
@@ -317,7 +321,7 @@ pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };
-pub use events::{Cause, Event, EventKind, ItemPlace};
+pub use events::{Cause, Event, EventKind, ItemPlace, VehicleOutcome};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use held_back::{
     Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
@@ -325,7 +329,11 @@ pub use held_back::{
 };
 pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
+pub use loose::{
+    HASH_MARK_LOOSE_ITEMS, LooseItem, is_loose_item, item_mass_kg, loose_item_passed_over,
+};
 pub use lower::{DownBy, WeaponDown};
+pub use mounts::{HASH_MARK_MOUNTS, MountAim, MountAt, MountState};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
@@ -349,6 +357,10 @@ pub use throw::{
 pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatSite, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
+pub use vehicle_damage::{
+    ARMOUR_DEFLECT_MRAD_PER_MM, FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, ZoneCard,
+    ZoneRead,
+};
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 pub use weapon::{Breath, Kick, Settings};
@@ -373,11 +385,13 @@ pub fn is_solid(world: &World, entity: &Entity) -> bool {
 /// feet, a held weapon's ray), so the two cannot disagree. Passed over: the character itself,
 /// another character (characters do not collide with each other), anything that is no
 /// collider at all (a `shape` that is not solid, a `nav_link`, a trigger, a zone, a model
-/// without boxes), a body whose `collision` component and the character's do not let each
-/// other through ([`physics::meet`], by the `layers` of the world), and an entity that is
-/// not in the world. Met: a fixed solid, whatever its layer (the walk's circle stops at it
-/// whatever the capsule's pairs), and a body on a layer they share. `character` not being
-/// in the world passes over everything.
+/// without boxes), a loose item light enough to be passed over
+/// ([`loose_item_passed_over`], by its mass and the world's `physics.loose_items`), a body
+/// whose `collision` component and the character's do not let each other through
+/// ([`physics::meet`], by the `layers` of the world), and an entity that is not in the world.
+/// Met: a fixed solid, whatever its layer (the walk's circle stops at it whatever the
+/// capsule's pairs), a heavier loose item, and a body on a layer they share. `character` not
+/// being in the world passes over everything.
 pub fn collisions_pass_over(
     world: &World,
     layers: &LayerTable,
@@ -395,6 +409,11 @@ pub fn collisions_pass_over(
     }
     if other.body().is_none() {
         return !is_solid(world, other);
+    }
+    // A loose item light enough to be passed over is no obstacle, whatever the layers say
+    // (`loose` docs); its body is kept from the capsules too.
+    if loose_item_passed_over(world, other) {
+        return true;
     }
     !physics::meet(
         groups_of_masks(layers.masks(me.collision())),
@@ -569,6 +588,10 @@ const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
 const HASH_MARK_VEHICLES: u64 = 0xFE11_1C1E_FE11_1C1E;
 /// The mark of the pedals and the buttons a vehicle's input gained with step 3.
 const HASH_MARK_VEHICLE_PEDALS: u64 = 0xFE11_1C1E_0000_0003;
+/// The mark of what the hit zones of the vehicles keep (vehicle damage), written only while
+/// any zone is hurt or any tank is not full, so every world without a hurt vehicle hashes as
+/// it did before.
+const HASH_MARK_VEHICLE_DAMAGE: u64 = 0xFE11_1C1E_0DA4_A6E0;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 
@@ -1195,6 +1218,11 @@ pub struct Sim {
     heights: Option<Arc<HeightField>>,
     /// The terrain's own field while roads flatten the ground (what a rebuild levels again).
     natural: Option<Arc<HeightField>>,
+    /// The two fields the retaining walls' colliders were made from, if any
+    /// ([`Sim::sync_walls`]): made again when either is another field.
+    walls_of: Option<(Arc<HeightField>, Arc<HeightField>)>,
+    /// The roads whose walls stand as a collider in the physics.
+    wall_roads: Vec<EntityId>,
     /// The ruts the wheels left in soft ground ([`ruts`]): state of the running world, hashed
     /// with it and written into the document only by [`Sim::into_world`]. Made from the
     /// document's layer when the simulation starts, kept as it is by a take-over between
@@ -1315,6 +1343,9 @@ pub struct Sim {
     next_projectile: u64,
     /// The state of every launcher of the running world.
     magazines: BTreeMap<EntityId, Magazine>,
+    /// The ring mounts a gunner has sat at ([`mounts`]): where each stands and is going, and
+    /// its launcher's state.
+    mounts: BTreeMap<MountAt, MountState>,
     /// The slot in the hands of the characters that carry `weapons`, and the switch under
     /// way: only where the slot is not the document's `active` or a switch runs
     /// ([`weapons`] docs).
@@ -1522,6 +1553,9 @@ pub struct Sim {
     /// The rigid body in the hands of each character that holds one, by character
     /// ([`throw`] docs): part of the state hash while there is any.
     holding: BTreeMap<EntityId, throw::Holding>,
+    /// The items a character dropped or threw and that are still moving, by item ([`loose`]
+    /// docs): part of the state hash while there is any.
+    loose_items: BTreeMap<EntityId, loose::Loose>,
     /// The bodies in somebody's hands that a take-over made again, in id order: let go of
     /// once the physics is brought up to date ([`Sim::take_over`]).
     unheld: Vec<EntityId>,
@@ -1700,6 +1734,8 @@ impl Sim {
             world: World::new("", 0),
             heights: None,
             natural: None,
+            walls_of: None,
+            wall_roads: Vec::new(),
             ruts: Ruts::EMPTY,
             ruts_view: None,
             tick: 0,
@@ -1749,6 +1785,7 @@ impl Sim {
             carried: BTreeMap::new(),
             slot_magazines: BTreeMap::new(),
             slot_settings: BTreeMap::new(),
+            mounts: BTreeMap::new(),
             kit_ids: Vec::new(),
             kits: BTreeMap::new(),
             item_magazines: BTreeMap::new(),
@@ -1809,6 +1846,7 @@ impl Sim {
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
+            loose_items: BTreeMap::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
@@ -2702,6 +2740,15 @@ impl Sim {
     /// in its hands ([`Sim::carried`]); `None` when it has neither. What its shots, its
     /// magazine, its fire mode, its zero and `query.aim` are those of.
     pub fn launcher_of(&self, id: EntityId) -> Option<&Launcher> {
+        if let Some(at) = self.mount_at(id) {
+            return self
+                .world
+                .entity(at.vehicle)
+                .and_then(|e| e.vehicle())
+                .and_then(|v| v.seats.get(at.seat))
+                .and_then(|seat| seat.mount.as_ref())
+                .map(|mount| &mount.launcher);
+        }
         launcher_in(&self.world, self.slot_in_hands(id), id)
     }
 
@@ -2763,6 +2810,9 @@ impl Sim {
     /// starts. `None` without a launcher to act.
     pub fn magazine_of(&self, id: EntityId) -> Option<Magazine> {
         let entity = self.world.entity(id)?;
+        if let Some(at) = self.mount_at(id) {
+            return self.mounts.get(&at).map(|state| state.magazine);
+        }
         if let Some(weapon) = self.weapon_for(id) {
             return self.weapon_magazine(weapon, id);
         }
@@ -3296,6 +3346,9 @@ impl Sim {
     /// character chose ([`weapon::Settings`]), else `zero_m`; `None` when it has neither or
     /// when what the character chose is past the list.
     fn zero_in_use_with(&self, id: EntityId, launcher: &Launcher) -> Option<aim::Zero> {
+        if let Some(at) = self.mount_at(id) {
+            return self.mount_zero(at, launcher);
+        }
         // Without kept settings the character is on the ones it starts on: the launcher's own
         // zero, else the first of its list.
         let kept = self
@@ -3345,6 +3398,8 @@ impl Sim {
             index: &self.index,
             characters: &self.characters,
             bodies: &self.bodies,
+            // Only a round in flight meets the zones: nothing is met while a shot is made.
+            zoned: &[],
         }
     }
 
@@ -3555,6 +3610,40 @@ impl Sim {
         self.audible_in(at, radius_m, None)
     }
 
+    /// The level at `ear` of a continuous sound of `level_db` at 1 m that sounds from `point`,
+    /// and how many solids the way from there to the ear crosses: the rule every sound
+    /// follows ([`sound`]: 20 dB less per tenfold distance, the air's and the solids' loss),
+    /// by the world's settings or, in a world without any, by their defaults. The entities
+    /// `skip` names are not solids in the way (the source's own and the listener's own, as
+    /// for a `heard` event). What a vehicle's engine sounds like to a listener is asked of
+    /// it; nothing of that is a `heard` event or in any state hash.
+    pub fn sound_level_at(
+        &self,
+        point: [f64; 3],
+        ear: [f64; 3],
+        level_db: f64,
+        skip: impl Fn(EntityId) -> bool,
+    ) -> (f64, usize) {
+        if !point.iter().chain(ear.iter()).all(|c| c.is_finite()) {
+            return (f64::NEG_INFINITY, 0);
+        }
+        let settings = self.world.sound.clone().unwrap_or_default();
+        let source = sound::SoundSource {
+            kind: sound::SoundKind::Signal,
+            source: EntityId(0),
+            point,
+            level_db,
+            tick: self.tick,
+            start_tick: self.tick,
+            until_tick: self.tick,
+            round: None,
+            surface: None,
+            event: None,
+            own_hears: true,
+        };
+        sound::level_at_ear(&self.field(), &source, &settings, ear, skip)
+    }
+
     /// [`Sim::audible`], and with `window` the sounds that reach `at` within it, in the order
     /// they arrive, from all it keeps ([`sound::audible_until`]): what arrives around a tick,
     /// not only what started in the last second.
@@ -3613,6 +3702,22 @@ impl Sim {
             return Err(SimError::NotReady(format!(
                 "entity {id} carries its weapons as items: the weapon fires while a character \
                  holds it and its input holds `fire`, not by sim.fire"
+            )));
+        }
+        // A gunner serving a ring mount fires the mount from its input, whatever launcher it
+        // carries of its own (`docs/design/physics.md`, *A ring mount*).
+        if let Some(at) = self.mount_at(id) {
+            return Err(SimError::NotReady(format!(
+                "entity {id} serves the ring mount of the seat {} of entity {}: it fires while \
+                 the character's input holds `fire` (sim.input), from the mount's muzzle along \
+                 its bore, and its own launcher stays quiet until it leaves the seat; \
+                 vehicle.aim turns the mount",
+                self.world
+                    .entity(at.vehicle)
+                    .and_then(|e| e.vehicle())
+                    .and_then(|v| v.seats.get(at.seat))
+                    .map_or("", |seat| seat.id.as_str()),
+                at.vehicle
             )));
         }
         let keeping = self.acting_slot(id);
@@ -3698,6 +3803,8 @@ impl Sim {
                 elevation_deg,
                 kick_mrad: kick,
                 sway_mrad: sway,
+                // A character on foot: its own motion is not added.
+                inherit: [0.0; 3],
             },
             0.0,
         ) {
@@ -4285,7 +4392,9 @@ impl Sim {
     /// The entity's own launchers first, in id order, then the slot in the hands of each
     /// character that carries `weapons` ([`weapons`] docs): a switch under way fires nothing.
     fn shoot(&mut self) -> Vec<EventKind> {
-        let mut events = Vec::new();
+        // The ring mounts fire first; the launchers of their gunners stay quiet (`live`
+        // below).
+        let mut events = self.shoot_mounts();
         let mut thrown = Vec::new();
         let mut acted_on: Vec<(EntityId, combat::Fired)> = Vec::new();
         // The weapons of characters with weapon slots that fired or ran dry: settled after the
@@ -4391,9 +4500,11 @@ impl Sim {
                     .is_some_and(|kept| kept.switching.is_some());
             // A switch or a reload of a character with weapon slots fires nothing.
             let busy = self.kit_busy(id);
+            // A gunner serving a ring mount fires the mount's launcher, not its own.
             let live = entity.character().is_some()
                 && !entity.is_down()
                 && !off_hands
+                && self.mount_at(id).is_none()
                 && !switching
                 && !busy
                 && !transferring
@@ -4448,6 +4559,8 @@ impl Sim {
                         elevation_deg,
                         kick_mrad: kick,
                         sway_mrad: sway,
+                        // A character on foot: its own motion is not added.
+                        inherit: [0.0; 3],
                     },
                     overshoot_s,
                 )
@@ -4638,6 +4751,8 @@ impl Sim {
         let heights = self.heights.clone();
         let mut flying = std::mem::take(&mut self.projectiles);
         let mut tests = 0u64;
+        // The vehicles with hit zones, once for every round of the tick.
+        let zoned: Vec<EntityId> = self.physics.zoned().collect();
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
         let listening = self.world.sound.is_some() || self.any_feels();
@@ -4655,6 +4770,8 @@ impl Sim {
                 &mut self.pending_downs,
                 &mut self.bleeds,
                 &mut self.wear,
+                &mut self.physics,
+                &zoned,
                 &mut self.downs,
                 &cast,
                 &mut tests,
@@ -4740,6 +4857,9 @@ impl Sim {
     /// trigger counts ([`weapon::Settings`]): `None` while none is kept (nothing was pressed
     /// and `fire` was never held with modes declared).
     pub fn settings(&self, id: EntityId) -> Option<Settings> {
+        if let Some(settings) = self.mount_settings_of(id) {
+            return Some(settings);
+        }
         self.acting_slot(id)
             .and_then(|keeping| self.settings_kept(id, keeping))
     }
@@ -4751,8 +4871,11 @@ impl Sim {
         let launcher = self.launcher_of(id)?;
         launcher.fire_modes.as_ref()?;
         let settings = self
-            .acting_slot(id)
-            .and_then(|keeping| self.settings_kept(id, keeping))
+            .mount_settings_of(id)
+            .or_else(|| {
+                self.acting_slot(id)
+                    .and_then(|keeping| self.settings_kept(id, keeping))
+            })
             .unwrap_or_else(|| Settings::new(launcher));
         Some(settings.mode(launcher))
     }
@@ -4958,6 +5081,9 @@ impl Sim {
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
             let mut pushes = Vec::new();
+            // The loose items every character passes over are no obstacle for any walk in
+            // this loop, and nothing anybody stands on: out of the solids until it stepped.
+            let loose = self.take_out_loose();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -5250,6 +5376,7 @@ impl Sim {
                     self.solids.update_body(&self.world, *body);
                 }
             }
+            self.put_back_loose(&loose);
             // What the presses of the loop asked of a character's slots: the fire mode of the
             // one in the hands, then the switches, in id order of the characters.
             for id in modes {
@@ -5303,6 +5430,8 @@ impl Sim {
             let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
             self.step_rigids();
             self.contact_hits();
+            // The loose items that came to rest in the step lie still from now on.
+            let landed = self.settle_loose();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
             for (id, speed_mps) in landings {
@@ -5313,6 +5442,8 @@ impl Sim {
             // the impacts before them).
             let steps = self.footsteps();
             let actions = self.sync_actions();
+            // The mounts turn towards where their gunners look, now the vehicles moved.
+            self.step_mounts();
             let shots = self.shoot();
             let hits = self.fly();
             // Who a round hit or a fall hurt in this tick, before the events go their way:
@@ -5337,6 +5468,9 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in held_events {
+                self.push_event(tick, kind);
+            }
+            for kind in landed {
                 self.push_event(tick, kind);
             }
             for kind in downs.drain(..) {
@@ -6704,6 +6838,8 @@ impl Sim {
             self.re_layer();
             // The bodies in the hands meet nothing, whatever layers were given again.
             self.rehold();
+            // A loose item is passed over by its mass against the limit as it stands now.
+            self.reloose();
         }
         // What cannot hold any longer lets go.
         for kind in self.keep_holdings() {
@@ -6767,10 +6903,43 @@ impl Sim {
         self.physics.vehicle_ids()
     }
 
+    /// The hit zones of the vehicle `id` as they are ([`vehicle_damage`]): each zone's health
+    /// and each tank's litres, in the component's order; `None` where the physics holds no
+    /// vehicle with zones for it.
+    pub fn vehicle_zones(&self, id: EntityId) -> Option<Vec<ZoneRead>> {
+        self.physics.vehicle_zones(id)
+    }
+
+    /// Whether the engine of the vehicle `id` gives torque: `None` where the physics holds no
+    /// vehicle with zones for it.
+    pub fn engine_runs(&self, id: EntityId) -> Option<bool> {
+        self.physics.engine_runs(id)
+    }
+
+    /// The names of the hit zones of the vehicle `id`, in the component's order; empty where
+    /// the physics holds no vehicle with zones for it.
+    pub fn vehicle_zone_names(&self, id: EntityId) -> Vec<&str> {
+        self.physics.zone_names(id)
+    }
+
+    /// Mends the hit zones of the vehicle `id` ([`vehicle_damage`]): the zone at `zone` of
+    /// its list, or every zone; the names of the ones it mended. A mended zone is whole
+    /// again and a tank full. [`SimError::NoVehicle`] where the physics holds no vehicle with
+    /// zones for it, or no zone at `zone`.
+    pub fn repair_vehicle(
+        &mut self,
+        id: EntityId,
+        zone: Option<usize>,
+    ) -> Result<Vec<String>, SimError> {
+        self.physics.repair_vehicle(id, zone)
+    }
+
     /// The vehicle of entity `id` as the last step left it ([`VehicleState`]): its speed,
     /// how fast it turns and its wheels. [`SimError::NoVehicle`] when the physics holds none.
     pub fn vehicle(&self, id: EntityId) -> Result<VehicleState, SimError> {
-        self.physics.vehicle(id)
+        let mut state = self.physics.vehicle(id)?;
+        state.mounts = self.mount_states(id);
+        Ok(state)
     }
 
     /// Stores the input of a vehicle; it holds until replaced, and every tick reads it.
@@ -6986,8 +7155,27 @@ impl Sim {
         merged
     }
 
+    /// Takes the loose items every character passes over out of the solids, for the whole
+    /// pass over the characters that follows: no obstacle for anybody's walk, and nothing
+    /// anybody stands on. [`Sim::put_back_loose`] makes them solids again when it is done.
+    fn take_out_loose(&mut self) -> Vec<EntityId> {
+        let passed = loose_passed_over(&self.world, &self.rigids, &self.solids);
+        for body in &passed {
+            self.solids.remove_body(*body);
+        }
+        passed
+    }
+
+    /// Makes the loose items [`Sim::take_out_loose`] took out solids again.
+    fn put_back_loose(&mut self, passed: &[EntityId]) {
+        for body in passed {
+            self.solids.update_body(&self.world, *body);
+        }
+    }
+
     /// Place the kinematic capsules and record the supports before the bodies move.
     fn place_character_colliders(&mut self) -> BTreeMap<EntityId, (EntityId, [f64; 3])> {
+        let loose = self.take_out_loose();
         let world = &self.world;
         // A seated character has no capsule of its own: it neither collides with its
         // vehicle nor stands on anything ([`seats`] docs).
@@ -7042,6 +7230,7 @@ impl Sim {
                 self.solids.update_body(&self.world, *body);
             }
         }
+        self.put_back_loose(&loose);
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
         riders
     }
@@ -7049,6 +7238,7 @@ impl Sim {
     /// Carry grounded characters by their support's translation, then make room for a
     /// solid that moved into anyone's movement footprint during the rigid-body step.
     fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
+        let loose = self.take_out_loose();
         let tests = Cell::new(0);
         for (&id, body) in &mut self.bodies {
             if body.seated.is_some() {
@@ -7103,6 +7293,7 @@ impl Sim {
                 self.solids.update_body(&self.world, *body);
             }
         }
+        self.put_back_loose(&loose);
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
     }
 
@@ -7249,6 +7440,7 @@ impl Sim {
         self.sync_joints(before, touched);
         self.sync_vehicles(touched);
         self.keep_seats(before);
+        self.keep_mounts(before);
         self.solids.clear_bodies();
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
@@ -7262,7 +7454,103 @@ impl Sim {
         }
         self.spare_terrain = None;
         self.sync_terrain();
+        self.sync_walls();
         self.sync_statics(before, touched);
+    }
+
+    /// The colliders of the retaining walls of the roads with a `wall`
+    /// (`gamecraft_world::World::retaining_walls_over`), one fixed triangle mesh per road,
+    /// made again when the ground or the terrain's own field is another one than the ones
+    /// they were made from; without either, none. The walls are nobody's collider: they are
+    /// not bodies, so they are not in the state the hash writes. A refusal leaves the walls
+    /// there were and says why once; the next change tries again.
+    fn sync_walls(&mut self) {
+        let (Some(field), Some(natural)) = (self.heights.clone(), self.natural.clone()) else {
+            self.remove_walls();
+            return;
+        };
+        if let Some((made_of, made_from)) = &self.walls_of
+            && Arc::ptr_eq(made_of, &field)
+            && Arc::ptr_eq(made_from, &natural)
+        {
+            return;
+        }
+        self.remove_walls();
+        let walls = match self.world.retaining_walls_over(&natural, &field) {
+            Ok(walls) => walls,
+            Err(why) => {
+                self.problem(format!(
+                    "the retaining walls of the roads are not solid: {why}"
+                ));
+                return;
+            }
+        };
+        if walls.is_empty() {
+            self.walls_of = Some((field, natural));
+            return;
+        }
+        // Every wall of a road as one mesh: a few thousand triangles a side, as one collider.
+        let mut meshes: BTreeMap<EntityId, WallMesh> = BTreeMap::new();
+        for wall in &walls {
+            let mesh = match wall.surface() {
+                Ok(mesh) => mesh,
+                Err(why) => {
+                    self.problem(format!("a retaining wall is not solid: {why}"));
+                    continue;
+                }
+            };
+            let Some(entry) = meshes.get_mut(&wall.road) else {
+                meshes.insert(wall.road, (mesh.positions, triangles_of(&mesh.indices)));
+                continue;
+            };
+            let Ok(base) = u32::try_from(entry.0.len()) else {
+                continue;
+            };
+            for position in &mesh.positions {
+                if entry.0.len() >= MAX_MESH_VERTICES {
+                    break;
+                }
+                entry.0.push(*position);
+            }
+            for triangle in triangles_of(&mesh.indices) {
+                if entry.1.len() >= MAX_MESH_TRIANGLES {
+                    break;
+                }
+                if let Some([a, b, c]) = triangle
+                    .iter()
+                    .map(|&i| i.checked_add(base))
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|v| <[u32; 3]>::try_from(v).ok())
+                {
+                    entry.1.push([a, b, c]);
+                }
+            }
+        }
+        for (road, (positions, triangles)) in meshes {
+            match self.physics.add_fixed_trimesh(
+                road,
+                &positions,
+                &triangles,
+                crate::physics::Material {
+                    friction: TERRAIN_FRICTION,
+                    restitution: 0.0,
+                },
+            ) {
+                Ok(()) => self.wall_roads.push(road),
+                Err(why) => self.problem(format!(
+                    "the retaining walls of entity {road} are not solid: {why}"
+                )),
+            }
+        }
+        self.walls_of = Some((field, natural));
+    }
+
+    /// Takes every wall collider out of the physics.
+    fn remove_walls(&mut self) {
+        for road in self.wall_roads.drain(..) {
+            self.physics.remove_ground(road);
+        }
+        self.walls_of = None;
     }
 
     /// The dynamic bodies of the world: in id order, each kept when it goes on flying and
@@ -7327,6 +7615,8 @@ impl Sim {
                 Ok(pose) => {
                     self.written.insert(id, pose);
                     kept.push(id);
+                    // A loose item light enough is kept from the characters (`loose` docs).
+                    self.item_layers(id);
                     // A body in somebody's hands that the change made again starts where the
                     // world puts it: out of the hands, once the take-over is done.
                     if self.holder_of(id).is_some() {
@@ -7611,7 +7901,11 @@ impl Sim {
         }
         self.statics.retain(|id| !sorted_has(&renewed, *id));
         self.collider_reads = 0;
-        if !self.statics_made || touched.is_none() || self.physics.has_room() {
+        // Whether the fixed colliders are kept at all: a world without a dynamic body keeps
+        // none ([`Sim::drop_statics`]), so the change that gives it its first one makes every
+        // entity's again, in id order, as a whole take-over would.
+        let none_kept = !self.statics_made;
+        if none_kept || touched.is_none() || self.physics.has_room() {
             self.statics_made = true;
             // Every entity the first time and after a whole take-over; a change joins the
             // entities it touched and those that waited when the physics has room for one.
@@ -7619,9 +7913,10 @@ impl Sim {
             self.collider_reads = self.collider_reads.saturating_add(waited.len());
             let order = match touched {
                 None => self.world.entities().map(|e| e.id).collect(),
-                Some(touched) => {
+                Some(touched) if !none_kept => {
                     merged_ids(touched.to_vec(), waited.iter().map(|w| w.id).collect())
                 }
+                Some(_) => self.world.entities().map(|e| e.id).collect(),
             };
             self.make_statics(&order, true, waited);
         } else {
@@ -7851,10 +8146,25 @@ impl Sim {
                 }
             }
         }
+        // Written only while a zone of a vehicle is hurt or a tank is not full, so a world
+        // without a hurt vehicle hashes as before: the vehicle's body is in the bodies' mark.
+        let damaged: Vec<(EntityId, &crate::vehicle_damage::VehicleDamage, &[ZoneCard])> =
+            self.physics.damaged().collect();
+        if !damaged.is_empty() {
+            hasher.write_u64(HASH_MARK_VEHICLE_DAMAGE);
+            for (id, damage, _) in damaged {
+                hasher.write_u64(id.0);
+                damage.write(&mut hasher);
+            }
+        }
         // Written only while anybody sits in a seat, so a world where nobody does hashes as
         // before: the vehicle's body is in the bodies' mark.
         self.hash_seats(&mut hasher);
         self.hash_drives(&mut hasher);
+        // Written only while any item a character let go of is still moving, so a world where
+        // nobody drops anything hashes as it did before the mechanism existed (`loose` docs):
+        // the item's own pose is in the bodies' mark.
+        self.hash_loose(&mut hasher);
         // Written only while anybody holds a body in its hands, so a world where nobody does
         // hashes as it did before the mechanism existed: the body's own pose is in the
         // bodies' mark.
@@ -7927,6 +8237,7 @@ impl Sim {
         self.hash_wind(&mut hasher);
         self.hash_rhythms(&mut hasher);
         self.hash_lamps(&mut hasher);
+        self.hash_mounts(&mut hasher);
         self.hash_weapons(&mut hasher);
         self.hash_kits(&mut hasher);
         self.hash_limbs(&mut hasher);
@@ -9308,6 +9619,11 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
             given: given.clone(),
         }),
         brakes: vehicle.brakes.clone(),
+        zones: vehicle
+            .zones
+            .iter()
+            .map(crate::vehicle_damage::ZoneCard::of)
+            .collect(),
     }
 }
 
@@ -9385,10 +9701,14 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
     }
 }
 
-/// The bodies a character's walk takes no notice of, by the collision layers
-/// ([`collisions_pass_over`]): the rigid bodies it passes over. They are no obstacles for
-/// its circle: it neither stops at them nor pushes them, and the physics gives its capsule
-/// no pair with them either. Only bodies that are among the solids; in id order.
+/// The bodies a character's walk takes no notice of by the collision layers
+/// ([`collisions_pass_over`]): the rigid bodies the layers keep from it. They are no
+/// obstacles for its circle: it neither stops at them nor pushes them, and the physics gives
+/// its capsule no pair with them either. Only bodies that are among the solids; in id order.
+/// The loose items every character passes over are not among them: those are taken out of
+/// the solids once around a whole pass ([`Sim::take_out_loose`]), never once a character, or
+/// a world of many characters and many dropped items would make and unmake every item's
+/// solid for every character.
 fn walked_through(
     world: &World,
     layers: &LayerTable,
@@ -9404,8 +9724,25 @@ fn walked_through(
         .copied()
         .filter(|id| {
             solids.moving(*id).is_some()
-                && world.entity(*id).is_some()
+                && world
+                    .entity(*id)
+                    .is_some_and(|entity| !loose_item_passed_over(world, entity))
                 && collisions_pass_over(world, layers, character, *id)
+        })
+        .collect()
+}
+
+/// The loose items every character passes over, whatever the layers
+/// ([`loose_item_passed_over`]): among the solids, in id order.
+fn loose_passed_over(world: &World, rigids: &[EntityId], solids: &solid::Solids) -> Vec<EntityId> {
+    rigids
+        .iter()
+        .copied()
+        .filter(|id| {
+            solids.moving(*id).is_some()
+                && world
+                    .entity(*id)
+                    .is_some_and(|entity| loose_item_passed_over(world, entity))
         })
         .collect()
 }
@@ -9473,6 +9810,14 @@ fn degrees_per_second(radians: [f64; 3]) -> [f64; 3] {
 /// Whether `target` is a door of `world`: the entity has a `door` component.
 fn is_door(world: &World, target: EntityId) -> bool {
     world.entity(target).is_some_and(|e| e.door().is_some())
+}
+
+/// The vertices and triangles of one wall collider.
+type WallMesh = (Vec<[f64; 3]>, Vec<[u32; 3]>);
+
+/// The indices of a mesh, three by three, as triangles; a rest of one or two is left out.
+fn triangles_of(indices: &[u32]) -> Vec<[u32; 3]> {
+    indices.as_chunks::<3>().0.to_vec()
 }
 
 #[cfg(test)]
@@ -9635,6 +9980,100 @@ mod tests {
         );
         // The world is a document again.
         sim.world().validate().expect("a valid document");
+    }
+
+    /// A 20 degree slope (128 m at 1 m cells) with a road cut into it under a grade, a wall
+    /// holding the ground beside the cut, and a crate on the held ground with its weight over
+    /// the edge.
+    fn with_walled_cut() -> (Sim, EntityId, EntityId) {
+        const TAN_20: f64 = 0.363_970_234_266_202_34;
+        let h = 64.0 * TAN_20;
+        let mut world = World::new("cut", 7);
+        world.terrain = Some(Terrain::new(
+            128.0,
+            1.0,
+            TerrainSource::Grid {
+                cols: 2,
+                rows: 2,
+                heights: gamecraft_world::GridHeights::from(vec![-h, -h, h, h]),
+            },
+        ));
+        let mut road = gamecraft_world::Road::new(vec![[0.0, -40.0], [0.0, 40.0]]);
+        road.width_m = 5.0;
+        road.flatten = Some(
+            serde_json::from_value(serde_json::json!({
+                "shoulder_m": 3,
+                "profile": "balanced",
+                "max_grade": 8,
+                "wall": {"above_m": 0.5}
+            }))
+            .expect("a valid flatten"),
+        );
+        let cut = world
+            .add_entity(EntityDraft {
+                name: "Cut".into(),
+                components: vec![Component::Road(road)],
+                ..EntityDraft::default()
+            })
+            .expect("a valid road");
+        let crate_ = world
+            .add_entity(EntityDraft {
+                name: "Crate".into(),
+                // At z = 31 the slope is 11.3 m high: the wall stands at x = 3, a cell
+                // beyond the road's edge (its half width is 2.5), and the crate stands on the
+                // held ground behind it, its weight past the wall.
+                position: [2.9, 31.0 * TAN_20 + 0.5, 31.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [1.0; 3],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(50.0)),
+                ],
+                ..EntityDraft::default()
+            })
+            .expect("a valid crate");
+        let sim = Sim::new(world).expect("a valid world");
+        (sim, cut, crate_)
+    }
+
+    #[test]
+    fn the_walls_of_a_road_are_colliders_made_again_with_the_ground() {
+        let (mut sim, cut, crate_) = with_walled_cut();
+        assert!(
+            sim.natural.is_some(),
+            "the road flattens the ground, so the terrain keeps its own field"
+        );
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        assert!(sim.physics.has_ground(cut), "the walls are one collider");
+        assert!(!sim.physics.has_ground(crate_), "a body is no ground");
+        // The crate tips over the wall into the cut: it ends lower than it started, on
+        // the bed, and inside the cut still.
+        sim.step(120);
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        let at = sim
+            .world()
+            .entity(crate_)
+            .expect("the crate stays")
+            .position;
+        assert!(at[1] < 31.0 * 0.363_970_234_266_202_34, "{at:?}");
+        assert!(at[0].abs() < 10.0 && (at[2] - 31.0).abs() < 10.0, "{at:?}");
+        // The ground changes: the walls are made again, not added twice.
+        let made = sim.walls_of.clone();
+        assert!(made.is_some());
+        assert!(
+            sim.walls_of.as_ref().is_some_and(|(f, n)| {
+                made.as_ref()
+                    .is_some_and(|(mf, mn)| Arc::ptr_eq(f, mf) && Arc::ptr_eq(n, mn))
+            }),
+            "the same two fields keep the colliders"
+        );
+        // Without the terrain's own field there is no wall to stand in the physics.
+        sim.natural = None;
+        sim.sync_walls();
+        assert!(!sim.physics.has_ground(cut), "the wall collider went");
+        assert!(sim.wall_roads.is_empty());
     }
 
     #[test]

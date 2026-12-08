@@ -67,24 +67,6 @@ fn inspect_spec() -> CommandSpec {
     .query()
 }
 
-/// A material with every field, as `world.inspect` lists it.
-fn material_json(m: &gamecraft_world::Material) -> Value {
-    let mut json = json!({
-        "resistance_mpa": m.resistance_mpa,
-        "hard": m.hard,
-        "ricochet_deg": m.ricochet_deg,
-        "deflect_mrad_per_m": m.deflect_mrad_per_m,
-        "density_kg_m3": m.density_kg_m3,
-    });
-    // Only a material that declares how it wears says so, as the file does.
-    if let Some(wear) = &m.wear
-        && let Value::Object(fields) = &mut json
-    {
-        fields.insert("wear".to_owned(), json!(wear));
-    }
-    json
-}
-
 fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let list = p.bool("entities")?.unwrap_or(true);
     let limit = p.u64("limit")?.unwrap_or(DEFAULT_INSPECT_LIMIT);
@@ -161,7 +143,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let mut materials = Map::new();
         for (name, m) in &world.materials {
             // Every field, whatever the file leaves out as the default: an agent reads this.
-            materials.insert(name.clone(), material_json(m));
+            materials.insert(name.clone(), crate::material_cmds::material_json(m));
         }
         out.insert("materials".into(), Value::Object(materials));
     }

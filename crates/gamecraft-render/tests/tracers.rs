@@ -43,7 +43,10 @@ fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
     static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
-        Ok((device, queue)) => Some((guard, WorldRenderer::new(device.clone(), queue.clone()))),
+        Ok((device, queue)) => Some((
+            guard,
+            WorldRenderer::new_for_stills(device.clone(), queue.clone()),
+        )),
         Err(e) => {
             if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
                 panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
@@ -139,6 +142,7 @@ fn round(flown_m: f64, tracer: Option<gamecraft_world::Tracer>) -> Projectile {
         round: Some("tracer".into()),
         muzzle: MUZZLE,
         tracer,
+        penetration: None,
     }
 }
 

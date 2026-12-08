@@ -485,7 +485,7 @@ fn a_shots_clip_is_fitted_to_the_launchers_cycle_and_shown_in_the_picture() {
     let Some((_guard, device, queue)) = gpu() else {
         return;
     };
-    let mut r = WorldRenderer::new(device, queue);
+    let mut r = WorldRenderer::new_for_stills(device, queue);
     r.provide_asset(ASSET, weapon());
     let (w, id) = world();
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
