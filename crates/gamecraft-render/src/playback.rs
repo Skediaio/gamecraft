@@ -1208,52 +1208,54 @@ mod tests {
             fit_s: None,
             looped: false,
         });
-        let drawn = |t: f64| p.shots_drawn(t);
-        assert_eq!(drawn(9.0), ShotsDrawn::default(), "before the shot");
+        fn drawn(p: &Playback, t: f64) -> ShotsDrawn {
+            p.shots_drawn(t)
+        }
+        assert_eq!(drawn(&p, 9.0), ShotsDrawn::default(), "before the shot");
         // The shot's own time: the flash's first frame and both clips; the kick is nothing
         // yet (the spring starts at rest).
         assert_eq!(
-            drawn(10.0),
+            drawn(&p, 10.0),
             ShotsDrawn {
                 flashes: 1,
                 kicks: 0,
                 clips: 2
             }
         );
-        let frame = drawn(10.0 + 1.0 / 60.0);
+        let frame = drawn(&p, 10.0 + 1.0 / 60.0);
         assert_eq!((frame.flashes, frame.kicks), (1, 1), "a frame in");
         // The flash is over, the kick and the dry clip stay; the fitted fire clip is over at
         // its duration.
-        let after_flash = drawn(10.05);
+        let after_flash = drawn(&p, 10.05);
         assert_eq!(
             (after_flash.flashes, after_flash.kicks, after_flash.clips),
             (0, 1, 2)
         );
-        assert_eq!(drawn(10.08).clips, 1, "the fire clip ended at 0.075 s");
+        assert_eq!(drawn(&p, 10.08).clips, 1, "the fire clip ended at 0.075 s");
         // The spring is past its dip and holds the weapon still a little: a share under a
         // thousandth is nothing, and from half a second on the kick is exactly nothing.
-        assert_eq!(drawn(10.2).kicks, 1, "held at 0.2 s");
+        assert_eq!(drawn(&p, 10.2).kicks, 1, "held at 0.2 s");
         assert_eq!(
-            drawn(10.3).kicks,
+            drawn(&p, 10.3).kicks,
             0,
             "at rest from 0.3 s: a share under a thousandth"
         );
         assert_eq!(
-            (drawn(10.5).kicks, drawn(10.5).clips),
+            (drawn(&p, 10.5).kicks, drawn(&p, 10.5).clips),
             (0, 1),
             "the dry clip plays as authored until the pose forgets it"
         );
-        assert_eq!(drawn(f64::NAN), ShotsDrawn::default());
+        assert_eq!(drawn(&p, f64::NAN), ShotsDrawn::default());
         // The same shots handed over again change nothing (a host hands them with every
         // picture), so they are not counted twice.
         p.recoil(E, 10.0);
         assert!(p.flash(Flash::muzzle(10.0, [0.0, 1.2, 0.0])));
-        assert_eq!(drawn(10.05).kicks, 1);
+        assert_eq!(drawn(&p, 10.05).kicks, 1);
         // What the pose forgot (the clip of a pull that ended, the kick half a second on) is
         // not counted.
         let ended = |p: &Play| p.clip == Clip::of(Shot::Dry);
         p.forget(10.6, ended);
-        assert_eq!(drawn(10.61), ShotsDrawn::default());
+        assert_eq!(drawn(&p, 10.61), ShotsDrawn::default());
         assert_eq!(
             p.plays().len(),
             2,
