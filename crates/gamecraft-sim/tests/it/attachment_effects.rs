@@ -488,7 +488,7 @@ fn a_weapon_whose_mounts_declare_a_factor_of_one_shoots_as_it_did_bit_for_bit() 
         sim.step(60);
         (sim, a, trace)
     };
-    let (bare, a, bare_trace) = runs(vec![]);
+    let (_, a, bare_trace) = runs(vec![]);
     let (ones, _, one_trace) = runs(vec![sight(
         Some(1.0),
         Some(1.0),
