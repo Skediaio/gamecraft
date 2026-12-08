@@ -41,8 +41,8 @@ const VEHICLE_FIELDS: [&str; 17] = [
     "zones",
     "sound",
 ];
-const SEAT_FIELDS: [&str; 9] = [
-    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "mount",
+const SEAT_FIELDS: [&str; 10] = [
+    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "weapons", "mount",
 ];
 
 /// The command's id.
@@ -638,7 +638,7 @@ fn side(p: &Fields, key: &str, default: u32) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fields, VEHICLE_FIELDS, vehicle_shape};
+    use super::{Fields, SEAT_FIELDS, VEHICLE_FIELDS, vehicle_shape};
     use serde_json::{Value, json};
 
     #[test]
@@ -695,5 +695,49 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    /// Every field a seat has is one `model.check`'s and `asset.import`'s `vehicle` takes, and
+    /// nothing more is: a seat written with all of them goes through the check, not refused as
+    /// unknown.
+    #[test]
+    fn every_field_of_a_seat_is_a_field_of_the_vehicle_parameter() {
+        let seat = json!({
+            "id": "gunner", "role": "gunner", "position": [0.4, 0.1, 0.2], "exit": [1.6, 0.0, 0.2],
+            "yaw_deg": 180.0,
+            "camera": {"mode": "fixed", "position": [0.0, 2.0, 3.0], "look_at": [0.0, 0.5, -8.0]},
+            "eye": [0.0, 1.2, 0.0], "door": false, "weapons": false,
+            "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.1, 0.2],
+                      "muzzle": [0.0, 1.2, -0.8], "launcher": {}}
+        });
+        let read = serde_json::from_value::<gamecraft_world::Seat>(seat.clone()).unwrap();
+        let Value::Object(written) = serde_json::to_value(&read).unwrap() else {
+            panic!("a seat is written as an object")
+        };
+        let unknown: Vec<&str> = SEAT_FIELDS
+            .iter()
+            .copied()
+            .filter(|field| !written.contains_key(*field))
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "`SEAT_FIELDS` lists {unknown:?}, which a seat does not have"
+        );
+        let unchecked: Vec<&str> = written
+            .keys()
+            .map(String::as_str)
+            .filter(|field| !SEAT_FIELDS.contains(field))
+            .collect();
+        assert!(
+            unchecked.is_empty(),
+            "a seat has {unchecked:?}, and `model.check`'s and `asset.import`'s `vehicle` \
+             would refuse them as unknown: add them to `SEAT_FIELDS`"
+        );
+        // The seat, with everything, goes through the check.
+        let params =
+            json!({"vehicle": {"wheels": [{"position": [0.8, 0, -1.3]}], "seats": [seat]}});
+        let p = Fields::new("model.check", "parameter", Some(&params), &["vehicle"]).unwrap();
+        let shape = vehicle_shape("model.check", &p).unwrap().unwrap();
+        assert_eq!(shape.seats, vec!["gunner".to_string()]);
     }
 }

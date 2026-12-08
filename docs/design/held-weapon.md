@@ -576,8 +576,11 @@ first shot goes 15 ticks after the run stops.) The simulation
 keeps who is down, who is coming up and who asked for a shot (`gamecraft_sim::lower`),
 hashed after its own mark and only while any of them is, so a world and a script that never
 lower a weapon keep every hash. `sim.state` lists it under the character as
-`weapon_down: {by, raising_s, raise_s}` (`by` is `"lowered"` or `"run"`, *The run pose*;
-`raising_s` is 0 while it stays down), only while it is; `Sim::weapon_down` is what the
+`weapon_down: {by, raising_s, raise_s}` (`by` is `"lowered"`, `"run"` (*The run pose*) or,
+since 2026-12-09, `"seat"`: a seat whose `weapons` is false keeps the weapon of the one in it
+down while it sits there, in the toggle's pose, up the moment it stands and nothing kept in
+the simulation (`physics.md`, *Seats*); `raising_s` is 0 while it stays down), only while it
+is; `Sim::weapon_down` is what the
 window and `view.render` read each frame (`WorldRenderer::set_down`, and `RenderRequest.down`
 for the first person), as the reload is read (*A visible reload*). The key is the held view's
 too (*Held view*): with a view item in the hands it raises the view; with a weapon it lowers

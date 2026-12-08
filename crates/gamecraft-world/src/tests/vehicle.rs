@@ -477,6 +477,72 @@ fn a_seat_with_an_unknown_field_or_a_wrong_type_is_refused() {
     }
 }
 
+#[test]
+fn a_seat_s_weapons_are_read_with_a_default_written_only_when_false_and_checked_by_name() {
+    let text = |weapons: &str| {
+        format!(
+            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0.0,-1.3]}}],"seats":[{{"id":"driver","position":[0.0,0.1,0.0],"exit":[1.0,0.0,0.0]{weapons}}}]}}"#
+        )
+    };
+    let vehicle = |text: &str| match serde_json::from_str::<Component>(text).unwrap() {
+        Component::Vehicle(vehicle) => vehicle,
+        _ => panic!("a vehicle"),
+    };
+    // Left out: the one seated there may use its own weapon, as it always could, and the
+    // text of a seat is as it was before the field existed.
+    let plain = text("");
+    let read = vehicle(&plain);
+    assert!(read.seats[0].own_weapons());
+    assert_eq!(
+        serde_json::to_string(&Component::Vehicle(read)).unwrap(),
+        plain
+    );
+    // False: written after `door`, between it and the mount, and read back the same.
+    let quiet = text(r#", "door": false, "weapons": false"#);
+    let read = vehicle(&quiet);
+    assert!(!read.seats[0].own_weapons());
+    assert!(!read.seats[0].has_door());
+    assert_eq!(
+        serde_json::to_string(&Component::Vehicle(read.clone())).unwrap(),
+        quiet
+    );
+    // Built in code: true unless a pack says else, and a world that says so is well-formed.
+    assert!(Seat::at("driver", [0.0; 3], [1.0, 0.0, 0.0]).own_weapons());
+    assert!(
+        !Seat::at("driver", [0.0; 3], [1.0, 0.0, 0.0])
+            .with_weapons(false)
+            .own_weapons()
+    );
+    let (mut w, car_id, _) = world_with_car();
+    let mut changed = seated_car();
+    changed.seats[0].weapons = false;
+    w.entity_mut(car_id)
+        .unwrap()
+        .set_component(Component::Vehicle(changed));
+    w.validate().unwrap();
+    // Anything but true or false is refused naming the field, from a file and from a
+    // command's value, saying what a boolean's refusal says.
+    for bad in ["\"no\"", "0", "null", "[false]"] {
+        let e = serde_json::from_str::<Component>(&text(&format!(", \"weapons\": {bad}")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("`weapons` of a seat must be true or false")
+                && e.contains("expected a boolean"),
+            "{bad}: {e}"
+        );
+    }
+    let e = serde_json::from_value::<Seat>(serde_json::json!({
+        "id": "driver", "position": [0, 0.1, 0], "exit": [1, 0, 0], "weapons": "no"
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("`weapons` of a seat must be true or false"),
+        "{e}"
+    );
+}
+
 /// A wheel with a tyre: every field of step 1 given.
 fn tyred() -> Wheel {
     Wheel {
