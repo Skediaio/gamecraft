@@ -30,10 +30,7 @@
 
 use gamecraft_math::{Orientation, Rng, StateHasher};
 use gamecraft_world::limits::{ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL};
-use gamecraft_world::{
-    Component, EntityDraft, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes,
-};
-use gamecraft_world::{Entity, EntityId, Penetration, Vehicle, VehicleZone, Wheel, World};
+use gamecraft_world::{Entity, EntityId, Penetration, VehicleZone, World};
 
 use crate::combat::{Field, Projectile};
 use crate::events::{EventKind, VehicleOutcome};
@@ -681,6 +678,10 @@ pub(crate) fn meet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_world::{
+        Component, EntityDraft, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes, Vehicle,
+        Wheel,
+    };
 
     fn close(a: f64, b: f64, within: f64) -> bool {
         (a - b).abs() <= within

@@ -12,7 +12,7 @@ use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Body, Character, Component, ConvexHull, EntityDraft, EntityId, Joint, JointKind, Launcher,
     MadeOf, ModelBounds, ModelHull, ModelHulls, Seat, Shape, ShapeKind, Terrain, TerrainSource,
-    Vehicle, Wheel, World,
+    Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -9773,5 +9773,328 @@ pub fn convex_hulls(hashes: &mut Hashes) -> Result<(), String> {
     ));
     hashes.push(("the ball".to_owned(), hash_text(&json!(ball).to_string())));
     hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
+    Ok(())
+}
+
+/// The seed of the vehicle damage scene.
+const VEHICLE_DAMAGE_SEED: u64 = 0x5645_4844_414D_4731;
+
+/// The vehicle damage scene (`docs/design/physics.md`, *Vehicle damage*): the car of the
+/// seats scene with hit zones, its driver seated and the throttle held open. A heavy round
+/// head-on into the engine kills it: the car stays. A pistol-class round into the rear-left
+/// tyre from behind flattens it. The engine mended by `vehicle.repair`, the car drives on the
+/// flat tyre and pulls to its side; every zone mended, it is whole again. The state hash at
+/// tick 0, after each command and every second; the readings at the end, with the text of
+/// every event.
+///
+/// This is the oracle that the rule of the armour, the flat tyre and the repair give the same
+/// bits on every target: the round's seeded turn in armour and the drag of a flat tyre are
+/// sums and portable powers stepped in a fixed order. `cargo xtask wasm-hash` and CI compare
+/// these hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("vehicle-damage", VEHICLE_DAMAGE_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let boxed = |name: &str, part: &str, at: [f64; 3], size: [f64; 3], armour: f64, health: f64| {
+        VehicleZone {
+            armour_mm: armour,
+            health,
+            ..VehicleZone::boxed(name, at, size).with_part(part)
+        }
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    vehicle.zones = vec![
+        VehicleZone::of_wheel("front_left", 0),
+        VehicleZone::of_wheel("front_right", 1),
+        VehicleZone::of_wheel("rear_left", 2),
+        VehicleZone::of_wheel("rear_right", 3),
+        boxed(
+            "engine",
+            "engine",
+            [0.0, 0.45, -1.5],
+            [1.4, 0.5, 1.0],
+            10.0,
+            800.0,
+        ),
+        VehicleZone {
+            capacity_l: Some(80.0),
+            leak_l_per_s: Some(0.2),
+            ..boxed(
+                "tank",
+                "fuel",
+                [-0.35, 0.45, 1.5],
+                [0.6, 0.5, 0.8],
+                6.0,
+                300.0,
+            )
+        },
+        boxed(
+            "crew",
+            "crew",
+            [0.0, 0.45, -0.2],
+            [1.6, 0.5, 1.6],
+            6.0,
+            400.0,
+        ),
+    ];
+    vehicle.seats = vec![Seat {
+        id: "driver".to_owned(),
+        role: "driver".to_owned(),
+        position: [-0.4, 0.1, -0.5],
+        exit: [-1.6, 0.0, -0.5],
+        yaw_deg: 0.0,
+        camera: None,
+    }];
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    let driver = world
+        .add_entity(EntityDraft {
+            name: "Driver".into(),
+            position: [-1.6, 0.0, 99.5],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the driver is not a valid entity: {e}"))?;
+    // A heavy machine gun's ball round (a card of 20 mm at 800 m/s) and a pistol-class round
+    // (10 mm at 360 m/s), each on a post: the first 40 m in front of the car, into its engine;
+    // the second behind it, into the rear-left tyre.
+    let gun = |world: &mut World, name: &str, at: [f64; 3], launcher: Launcher| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_owned(),
+                position: at,
+                components: vec![Component::Launcher(launcher)],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    let heavy = gun(
+        &mut world,
+        "Heavy",
+        [0.0, 0.0, 60.0],
+        Launcher {
+            muzzle_velocity_mps: 820.0,
+            mass_kg: 0.04,
+            ballistic_coefficient: 500.0,
+            dispersion_mrad: 0.0,
+            rate_s: 0.1,
+            magazine: 30,
+            damage_per_joule: 0.1,
+            muzzle_height_m: 1.1,
+            sound_range_m: 0.0,
+            diameter_mm: Some(12.7),
+            penetrator: 1.9,
+            penetration_mm: Some(20.0),
+            penetration_ref_mps: Some(800.0),
+            ..Launcher::default()
+        },
+    )?;
+    let pistol = gun(
+        &mut world,
+        "Pistol",
+        [-0.8, 0.0, 112.0],
+        Launcher {
+            muzzle_velocity_mps: 360.0,
+            mass_kg: 0.008,
+            ballistic_coefficient: 70.0,
+            dispersion_mrad: 0.0,
+            rate_s: 0.1,
+            magazine: 17,
+            damage_per_joule: 1.0,
+            muzzle_height_m: 0.35,
+            sound_range_m: 0.0,
+            diameter_mm: Some(9.0),
+            penetrator: 1.0,
+            penetration_mm: Some(10.0),
+            penetration_ref_mps: Some(360.0),
+            ..Launcher::default()
+        },
+    )?;
+    world
+        .validate()
+        .map_err(|e| format!("the vehicle damage scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    // The car's base in the world.
+    let base = |play: &mut Play<'_>| -> Result<[f64; 3], String> {
+        play.session
+            .live()
+            .and_then(|sim| sim.world().entity(car).map(|entity| entity.position))
+            .ok_or_else(|| "the car is not in the running world".to_owned())
+    };
+    let mut events: Vec<String> = Vec::new();
+    let mut step = |play: &mut Play<'_>, to: u64| -> Result<(), String> {
+        let (mut tick, _) = play.state()?;
+        while tick < to {
+            let next = ((tick / CHECKPOINT_TICKS) + 1) * CHECKPOINT_TICKS;
+            let answer = run(
+                play.session_mut(),
+                "sim.step",
+                &json!({"ticks": next - tick, "hash": false}),
+            )?;
+            for event in answer
+                .get("events")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                events.push(event.to_string());
+            }
+            tick = play.state()?.0;
+            play.checkpoint()?;
+        }
+        Ok(())
+    };
+    run(
+        &mut play.session,
+        "vehicle.enter",
+        &json!({"entity": driver, "vehicle": car, "seat": "driver"}),
+    )?;
+    play.mark("driver seated")?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    play.mark("tick 1")?;
+    run(
+        &mut play.session,
+        "sim.fire",
+        &json!({"entity": heavy, "yaw_deg": 180, "pitch_deg": 0}),
+    )?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": driver, "throttle": 1.0}),
+    )?;
+    play.mark("the heavy round fired, the throttle open")?;
+    step(&mut play, 60)?;
+    let after_dead = base(&mut play)?;
+    run(
+        &mut play.session,
+        "sim.fire",
+        &json!({"entity": pistol, "yaw_deg": 0, "pitch_deg": 0}),
+    )?;
+    play.mark("the pistol round fired")?;
+    step(&mut play, 120)?;
+    run(
+        &mut play.session,
+        "vehicle.repair",
+        &json!({"entity": car, "zone": "engine"}),
+    )?;
+    play.mark("engine mended")?;
+    let before_drive = base(&mut play)?;
+    step(&mut play, 360)?;
+    let after_drive = base(&mut play)?;
+    let inspect = run(
+        &mut play.session,
+        "vehicle.inspect",
+        &json!({"entity": car}),
+    )?;
+    let engine_runs = inspect
+        .get("engine_runs")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            format!("vehicle.inspect does not say whether the engine runs: {inspect}")
+        })?;
+    let speed_mps = inspect
+        .get("speed_mps")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("vehicle.inspect does not say how fast the car goes: {inspect}"))?;
+    run(&mut play.session, "vehicle.repair", &json!({"entity": car}))?;
+    play.mark("every zone mended")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": driver, "throttle": 0.0, "brake": 1.0}),
+    )?;
+    step(&mut play, 420)?;
+    // What the scene promises, or the hashes say nothing: the engine died and stayed dead
+    // until it was mended, the tyre went flat, the car stayed with a dead engine, drove once
+    // the engine was mended and pulled to the side of its flat tyre.
+    let disabled = |zone: &str| {
+        events.iter().any(|e| {
+            e.contains("\"event\":\"vehicle_disabled\"")
+                && e.contains(&format!("\"zone\":\"{zone}\""))
+        })
+    };
+    if !disabled("engine") || !disabled("rear_left") {
+        return Err(format!(
+            "the engine or the rear-left tyre was not disabled: {:?}",
+            events
+        ));
+    }
+    if !events
+        .iter()
+        .any(|e| e.contains("\"event\":\"vehicle_hit\"") && e.contains("\"penetrated\":true"))
+    {
+        return Err(format!("no round went through a zone: {:?}", events));
+    }
+    let dead_m = after_dead[2] - 100.0;
+    let left_m = after_drive[0] - before_drive[0];
+    let went_m = after_drive[2] - before_drive[2];
+    hashes.push((
+        "the metres the base went with a dead engine under an open throttle, thousandths"
+            .to_owned(),
+        thousandths(dead_m),
+    ));
+    hashes.push((
+        "the metres the base went left in four seconds on a flat rear-left tyre, thousandths"
+            .to_owned(),
+        thousandths(left_m),
+    ));
+    hashes.push((
+        "the metres the base went in four seconds on a flat rear-left tyre, thousandths".to_owned(),
+        thousandths(went_m),
+    ));
+    hashes.push((
+        "whether the engine ran again once mended, with the tyre still flat".to_owned(),
+        engine_runs.to_string(),
+    ));
+    hashes.push((
+        "the speed at the end of the drive, thousandths of a metre per second".to_owned(),
+        thousandths(speed_mps),
+    ));
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    if dead_m.abs() > 0.1 {
+        return Err(format!(
+            "the car went {dead_m} m with a dead engine under an open throttle"
+        ));
+    }
+    if !engine_runs || went_m > -1.0 || left_m.abs() < 0.005 {
+        return Err(format!(
+            "engine mended on a flat rear-left tyre: runs {engine_runs}, went {went_m} m, \
+             {left_m} m to the side"
+        ));
+    }
     Ok(())
 }
