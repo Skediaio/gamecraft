@@ -203,7 +203,8 @@ check('the walk changed the picture', first !== second);
 
 // Save after the walk so the HUD does not affect the walk's screenshot comparison. Chromium
 // starts with a fresh profile: the first F5 must create exactly one world-scoped slot. The
-// world's index of its slots (`gamecraft.saves.<world>.slots`) is kept beside them and is not one.
+// world's index of its slots (`gamecraft.saves.<world>.slots`) is kept beside them and is not one;
+// F5 writes the slot `quick`.
 const saveSlot = () => evaluate(`(() => {
   const keys = Object.keys(localStorage)
     .filter(key => key.startsWith('gamecraft.saves.') && !key.endsWith('.slots'));
@@ -224,7 +225,7 @@ const waitFor = async (probe, seconds = 30) => {
 };
 await pressFunctionKey('F5', 116);
 const slot = await waitFor(saveSlot);
-const saved = !!slot && /^gamecraft\.saves\.[0-9a-f]{16}$/.test(slot.key)
+const saved = !!slot && /^gamecraft\.saves\.[0-9a-f]{16}\.quick$/.test(slot.key)
   && slot.version === 1 && Number.isSafeInteger(slot.tick) && slot.tick > 0
   && /^[0-9a-f]{16}$/.test(slot.hash);
 check('F5 creates a world-scoped checkpoint in local storage', saved, JSON.stringify(slot));

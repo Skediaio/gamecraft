@@ -297,8 +297,9 @@ Actions:
                 touched are rewritten. Prints what both answer.
   import-geodata  Make the project DIR (new or empty) from a digital elevation model, a
                 GeoTIFF in WGS 84 / UTM (EPSG 32601-32660, 32701-32760; any other CRS is an
-                error that names its EPSG code), and an OpenStreetMap extract in XML (.osm;
-                PBF: convert it with osmium export): the terrain is the DEM (x east, z south,
+                error that names its EPSG code), and an OpenStreetMap extract, .osm (XML) or
+                .osm.pbf (PBF, ten times smaller; a PBF compressed with anything but zlib:
+                convert it with osmium cat --pbf-compression=none): the terrain is the DEM (x east, z south,
                 the world's origin its centre sample, or the centre of a window --window-m
                 metres wide around --origin longitude,latitude or --origin-utm easting,northing),
                 roads from highway ways (a width by class, --road-width CLASS=M for one),

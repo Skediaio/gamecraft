@@ -21,7 +21,28 @@ fn rewind(session: &mut Session) -> Result<Session, String> {
     // Pass through UTF-8 JSON just like a host loading from storage.
     let bytes = serde_json::to_vec(&save).map_err(|e| e.to_string())?;
     let save: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let mut resumed = Session::new(World::new("fresh session", 0));
+    // A new session of a host that has the same pack open: no world of its own yet, but
+    // every measurement of the models and the heightmap the first session's host handed
+    // over, which a save does not hold (`design/save.md`).
+    let mut fresh = World::new("fresh session", 0);
+    let measured = session.document();
+    fresh.set_model_bounds(measured.all_model_bounds().clone());
+    fresh.set_model_parts(
+        measured.all_model_parts().clone(),
+        measured.all_model_part_materials().clone(),
+    );
+    fresh.set_model_hulls(measured.all_model_hulls().clone());
+    fresh.set_model_defaults(measured.all_model_defaults().clone());
+    fresh.set_model_sockets(measured.all_model_sockets().clone());
+    fresh.set_model_holds(measured.all_model_held().clone());
+    fresh.set_model_nodes(measured.all_model_nodes().clone());
+    fresh.set_model_clips(measured.all_model_clips().clone());
+    if let Some(tiles) = measured.heightmap() {
+        fresh
+            .set_heightmap(tiles.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    let mut resumed = Session::new(fresh);
     run(&mut resumed, "sim.load", &json!({"save": save}))?;
     compare(session, &resumed)?;
     let saved_again = run(&mut resumed, "sim.save", &json!({}))?;

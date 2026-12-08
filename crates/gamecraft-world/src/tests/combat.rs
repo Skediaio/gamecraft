@@ -1520,3 +1520,313 @@ fn a_behaviour_names_its_graph_only_when_set() {
     let msg = invalid(&with_behaviour(long));
     assert!(msg.contains("behaviour.graph"), "{msg}");
 }
+
+/// A round's card and a launcher say at which barrel a speed holds and how it changes with the
+/// barrel; a launcher says how long its barrel is (`docs/design/ballistics.md`, *The barrel*).
+/// The three are written only when set, and a card or a launcher without them is the text it
+/// always was.
+#[test]
+fn the_barrel_fields_round_trip_and_are_written_only_when_set() {
+    let card: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "ball", "name": "a round", "calibre": "standard",
+        "muzzle_velocity_mps": 922, "mass_kg": 0.004, "ballistic_coefficient": 135,
+        "reference_barrel_m": 0.51, "velocity_per_barrel_m": 300.0
+    }))
+    .unwrap();
+    card.validate().unwrap();
+    assert_eq!(card.reference_barrel_m, Some(0.51));
+    assert_eq!(card.velocity_per_barrel_m, Some(300.0));
+    let json = serde_json::to_value(&card).unwrap();
+    assert_eq!(json["reference_barrel_m"], serde_json::json!(0.51));
+    assert_eq!(json["velocity_per_barrel_m"], serde_json::json!(300.0));
+    assert_eq!(serde_json::from_value::<Ammo>(json.clone()).unwrap(), card);
+    // The card of before: none of it is written.
+    let old = serde_json::to_value(ammo("ball")).unwrap();
+    assert!(old.get("reference_barrel_m").is_none());
+    assert!(old.get("velocity_per_barrel_m").is_none());
+    assert_eq!(
+        serde_json::to_value(ammo("ball")).unwrap(),
+        serde_json::json!({
+            "id": "ball", "name": "a round", "calibre": "standard",
+            "muzzle_velocity_mps": 800.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0
+        })
+    );
+    let launcher: Launcher = serde_json::from_value(serde_json::json!({
+        "muzzle_velocity_mps": 922, "barrel_m": 0.37, "reference_barrel_m": 0.51,
+        "velocity_per_barrel_m": 300.0
+    }))
+    .unwrap();
+    launcher.validate(crate::error::Ctx::WORLD).unwrap();
+    assert_eq!(launcher.barrel_m, Some(0.37));
+    let json = serde_json::to_value(&launcher).unwrap();
+    assert_eq!(json["barrel_m"], serde_json::json!(0.37));
+    assert_eq!(json["reference_barrel_m"], serde_json::json!(0.51));
+    assert_eq!(json["velocity_per_barrel_m"], serde_json::json!(300.0));
+    assert_eq!(serde_json::from_value::<Launcher>(json).unwrap(), launcher);
+    let old = serde_json::to_value(Launcher::default()).unwrap();
+    for field in ["barrel_m", "reference_barrel_m", "velocity_per_barrel_m"] {
+        assert!(old.get(field).is_none(), "{field}: {old}");
+    }
+    // `null` is absent, as every optional number's null is.
+    let nulls: Launcher = serde_json::from_value(serde_json::json!({
+        "barrel_m": null, "reference_barrel_m": null, "velocity_per_barrel_m": null
+    }))
+    .unwrap();
+    assert_eq!(
+        (
+            nulls.barrel_m,
+            nulls.reference_barrel_m,
+            nulls.velocity_per_barrel_m
+        ),
+        (None, None, None)
+    );
+    let nulls: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "ball", "name": "a round", "calibre": "standard",
+        "muzzle_velocity_mps": 800, "mass_kg": 0.01, "ballistic_coefficient": 200,
+        "reference_barrel_m": null, "velocity_per_barrel_m": null
+    }))
+    .unwrap();
+    assert_eq!(
+        (nulls.reference_barrel_m, nulls.velocity_per_barrel_m),
+        (None, None)
+    );
+}
+
+/// The speed of a round at a barrel is the card's number at the reference barrel and the
+/// slope's change from there: in closed form, and the card's own bits wherever nothing
+/// changes.
+#[test]
+fn a_rounds_speed_at_a_barrel_is_the_cards_and_the_slopes() {
+    let card: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "ball", "name": "a round", "calibre": "standard",
+        "muzzle_velocity_mps": 922, "mass_kg": 0.004, "ballistic_coefficient": 135,
+        "reference_barrel_m": 0.51, "velocity_per_barrel_m": 300.0
+    }))
+    .unwrap();
+    // The same round from a 0.51 m and a 0.37 m barrel: 922 m/s and 922 - 300 * 0.14 = 880.
+    assert_eq!(card.muzzle_velocity_at(Some(0.51)), 922.0);
+    let short = card.muzzle_velocity_at(Some(0.37));
+    assert!((short - 880.0).abs() < 1e-9, "{short}");
+    assert_eq!(short, 922.0 + 300.0 * (0.37 - 0.51));
+    // A longer barrel than the reference goes faster; a signed slope the other way.
+    assert_eq!(card.muzzle_velocity_at(Some(0.61)), 952.0);
+    // Without a barrel the speed is the card's number, bit for bit.
+    assert_eq!(card.muzzle_velocity_at(None).to_bits(), 922.0f64.to_bits());
+    // A card that says where its number holds but not how it changes: the same at any barrel.
+    let flat: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "flat", "name": "a round", "calibre": "standard",
+        "muzzle_velocity_mps": 922, "mass_kg": 0.004, "ballistic_coefficient": 135,
+        "reference_barrel_m": 0.51
+    }))
+    .unwrap();
+    assert_eq!(
+        flat.muzzle_velocity_at(Some(0.37)).to_bits(),
+        922.0f64.to_bits()
+    );
+    assert_eq!(flat.muzzle_velocity_at(None).to_bits(), 922.0f64.to_bits());
+    // The launcher's: its own round at its barrel, and the round it names at its barrel.
+    let rifle: Launcher = serde_json::from_value(serde_json::json!({
+        "muzzle_velocity_mps": 922, "ammo": "ball", "barrel_m": 0.51
+    }))
+    .unwrap();
+    let carbine: Launcher = serde_json::from_value(serde_json::json!({
+        "muzzle_velocity_mps": 790, "ammo": "ball", "barrel_m": 0.37
+    }))
+    .unwrap();
+    assert_eq!(rifle.shot_velocity_mps(Some(&card)), 922.0);
+    assert_eq!(carbine.shot_velocity_mps(Some(&card)), short);
+    // The launcher's own round: at its barrel where its card says how the speed changes.
+    let own: Launcher = serde_json::from_value(serde_json::json!({
+        "muzzle_velocity_mps": 922, "barrel_m": 0.37, "reference_barrel_m": 0.51,
+        "velocity_per_barrel_m": 300.0
+    }))
+    .unwrap();
+    assert_eq!(own.own_muzzle_velocity_mps(), short);
+    assert_eq!(own.shot_velocity_mps(None), short);
+    // Without the fields, the launcher's own number, bit for bit: the launcher of before.
+    let before = Launcher::default();
+    assert_eq!(
+        before.own_muzzle_velocity_mps().to_bits(),
+        before.muzzle_velocity_mps.to_bits()
+    );
+    // A barrel without a slope changes nothing; a slope at its reference barrel neither.
+    let barrel_only: Launcher =
+        serde_json::from_value(serde_json::json!({"barrel_m": 0.2})).unwrap();
+    assert_eq!(
+        barrel_only.own_muzzle_velocity_mps().to_bits(),
+        800.0f64.to_bits()
+    );
+    let at_reference: Launcher = serde_json::from_value(serde_json::json!({
+        "muzzle_velocity_mps": 922, "barrel_m": 0.51, "reference_barrel_m": 0.51,
+        "velocity_per_barrel_m": 300.0
+    }))
+    .unwrap();
+    assert_eq!(
+        at_reference.own_muzzle_velocity_mps().to_bits(),
+        922.0f64.to_bits()
+    );
+    // The function itself.
+    // 100 + 200 * half a metre more, and nothing at all from a metre and a half.
+    assert_eq!(
+        crate::velocity_at_barrel(100.0, Some(1.0), Some(-200.0), Some(0.5)),
+        200.0
+    );
+    assert_eq!(
+        crate::velocity_at_barrel(100.0, Some(1.0), Some(-200.0), Some(1.5)),
+        0.0
+    );
+    assert_eq!(
+        crate::velocity_at_barrel(100.0, None, Some(-200.0), Some(0.5)),
+        100.0
+    );
+    assert_eq!(
+        crate::velocity_at_barrel(100.0, Some(1.0), None, Some(0.5)),
+        100.0
+    );
+}
+
+/// Bad barrel values are refused naming the card and the field: a negative barrel, a change
+/// without the barrel it counts from, a barrel the round would leave at nothing.
+#[test]
+fn bad_barrel_values_name_the_card_and_the_field() {
+    let with = |fields: serde_json::Value| -> Ammo {
+        let mut json = serde_json::json!({
+            "id": "ball", "name": "a round", "calibre": "standard",
+            "muzzle_velocity_mps": 922, "mass_kg": 0.004, "ballistic_coefficient": 135
+        });
+        for (key, value) in fields.as_object().unwrap() {
+            json[key] = value.clone();
+        }
+        serde_json::from_value(json).unwrap()
+    };
+    for (fields, needles) in [
+        (
+            serde_json::json!({"reference_barrel_m": -1.0}),
+            vec![r#"ammo "ball".reference_barrel_m"#, "-1"],
+        ),
+        (
+            serde_json::json!({"reference_barrel_m": 0.0}),
+            vec![r#"ammo "ball".reference_barrel_m is 0"#],
+        ),
+        (
+            serde_json::json!({"reference_barrel_m": 21.0}),
+            vec![r#"ammo "ball".reference_barrel_m"#, "20"],
+        ),
+        (
+            serde_json::json!({"velocity_per_barrel_m": 300.0}),
+            vec![
+                r#"ammo "ball".velocity_per_barrel_m"#,
+                r#"ammo "ball".reference_barrel_m"#,
+                r#"ammo "ball".muzzle_velocity_mps"#,
+            ],
+        ),
+        (
+            serde_json::json!({"velocity_per_barrel_m": 20000.0}),
+            vec![r#"ammo "ball".velocity_per_barrel_m"#, "10000"],
+        ),
+    ] {
+        let error = with(fields.clone()).validate().unwrap_err().to_string();
+        for needle in needles {
+            assert!(error.contains(needle), "{error} does not contain {needle}");
+        }
+    }
+    // A valid one passes.
+    with(serde_json::json!({"reference_barrel_m": 0.51, "velocity_per_barrel_m": -300.0}))
+        .validate()
+        .unwrap();
+    // A blank or an inert round is checked the same way: its card is kept, not flown.
+    let blank = || -> Ammo {
+        let mut json = with(serde_json::json!({"velocity_per_barrel_m": 300.0}));
+        json.fires = crate::Fires::Blank;
+        json
+    };
+    let error = blank().validate().unwrap_err().to_string();
+    assert!(
+        error.contains(r#"ammo "ball".velocity_per_barrel_m"#)
+            && error.contains(r#"ammo "ball".reference_barrel_m"#),
+        "{error}"
+    );
+    // The world drops a round that does not validate, so the launcher names a round nobody
+    // handed a card of.
+    let mut world = World::new("barrel", 7);
+    world.set_ammo_catalog(vec![with(serde_json::json!({"reference_barrel_m": 0.51}))]);
+    assert!(world.ammo("ball").is_some());
+    world.set_ammo_catalog(vec![with(
+        serde_json::json!({"velocity_per_barrel_m": 300.0}),
+    )]);
+    assert!(world.ammo("ball").is_none());
+
+    // A launcher's own.
+    let launcher = |fields: serde_json::Value| -> Launcher {
+        let mut json = serde_json::json!({"muzzle_velocity_mps": 100.0});
+        for (key, value) in fields.as_object().unwrap() {
+            json[key] = value.clone();
+        }
+        serde_json::from_value(json).unwrap()
+    };
+    for (fields, needles) in [
+        (
+            serde_json::json!({"barrel_m": -0.5}),
+            vec!["launcher.barrel_m is -0.5"],
+        ),
+        (
+            serde_json::json!({"barrel_m": 0.0}),
+            vec!["launcher.barrel_m is 0"],
+        ),
+        (
+            serde_json::json!({"barrel_m": 25.0}),
+            vec!["launcher.barrel_m", "20"],
+        ),
+        (
+            serde_json::json!({"velocity_per_barrel_m": 300.0}),
+            vec![
+                "launcher.velocity_per_barrel_m",
+                "launcher.reference_barrel_m",
+                "launcher.muzzle_velocity_mps",
+            ],
+        ),
+        // 100 m/s at 1 m, 200 m/s less per metre of barrel: a barrel of 1.5 m leaves at
+        // nothing, one of 1.4 m at 20 m/s.
+        (
+            serde_json::json!({
+                "barrel_m": 1.5, "reference_barrel_m": 1.0, "velocity_per_barrel_m": -200.0
+            }),
+            vec![
+                "launcher.barrel_m is 1.5",
+                "at 0 m/s",
+                "launcher.muzzle_velocity_mps",
+                "-200 m/s per metre",
+            ],
+        ),
+    ] {
+        let error = launcher(fields.clone())
+            .validate(crate::error::Ctx::WORLD)
+            .unwrap_err()
+            .to_string();
+        for needle in needles {
+            assert!(error.contains(needle), "{error} does not contain {needle}");
+        }
+    }
+    launcher(serde_json::json!({"barrel_m": 1.4, "reference_barrel_m": 1.0, "velocity_per_barrel_m": -200.0}))
+        .validate(crate::error::Ctx::WORLD)
+        .unwrap();
+    // A weapon slot's launcher names the slot.
+    let bad: Component = serde_json::from_value(serde_json::json!({
+        "type": "weapons",
+        "slots": [{"name": "rifle", "launcher": {"barrel_m": -1}}]
+    }))
+    .unwrap();
+    let mut world = World::new("slots", 1);
+    // Refused as it is added.
+    let error = world
+        .add_entity(EntityDraft {
+            components: vec![bad, Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("weapons.slots[0].launcher.barrel_m") && error.contains("entity 1"),
+        "{error}"
+    );
+}

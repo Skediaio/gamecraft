@@ -78,6 +78,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
+use gamecraft_world::ConvexHull;
 use gamecraft_world::Deformation;
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
@@ -100,11 +101,13 @@ use rapier::geometry::{
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
+use rapier::parry::shape::ConvexPolyhedron;
 use rapier::parry::shape::Shape as LibraryShape;
 use rapier::pipeline::QueryPipeline;
 use rapier::pipeline::{PhysicsWorld, QueryFilter};
 use rapier3d_f64 as rapier;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 use crate::drivetrain::DrivetrainTick;
 use crate::ruts::Ruts;
@@ -407,7 +410,9 @@ pub(crate) enum Standing {
         /// Where it stands.
         at: LibraryPose,
     },
-    /// Cuboids, each with the place it stands at.
+    /// Shapes, each with the place it stands at: the cuboids of a model's collider, or the
+    /// convex hulls of one with the `convex` collider, on the world axes at the origin of the
+    /// fixed body they share.
     Boxes(Vec<(SharedShape, LibraryPose)>),
 }
 
@@ -428,6 +433,16 @@ impl Standing {
             shape: mesh_shared(mesh),
             at: library_pose(pose),
         }
+    }
+
+    /// The hulls of a model's `convex` collider, each where it is on the world axes.
+    pub(crate) fn hulls(hulls: &[ConvexHull]) -> Standing {
+        Standing::Boxes(
+            hulls
+                .iter()
+                .map(|hull| (hull_shared(hull), LibraryPose::identity()))
+                .collect(),
+        )
     }
 
     /// The cuboids of a model's collider, each with its centre at its `pose` and its half
@@ -511,12 +526,19 @@ pub struct Touch {
 }
 
 /// What a collider is shaped like.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     /// A box: half its extents along its own x, y and z, metres.
     Cuboid {
         /// Half the extents, metres, each above 0.
         half: [f64; 3],
+    },
+    /// The convex hull of a model's mesh ([`gamecraft_world::ConvexHull`]): its corners in the
+    /// body's frame, its base at the origin, joined by its triangles each facing out. A
+    /// body's shape only (a fixed model's hulls are met through [`Physics::add_fixed_hulls`]).
+    Convex {
+        /// The hull.
+        hull: Arc<ConvexHull>,
     },
     /// A ball of this radius.
     Ball {
@@ -535,51 +557,62 @@ pub enum Shape {
 impl Shape {
     /// Its volume, cubic metres: the sums of [`gamecraft_world::ShapeCollider`], in its
     /// order (the library's own), the one place a body's default mass comes from: the
-    /// document's check of that mass takes it from there too, so they agree to the bit.
+    /// document's check of that mass takes it from there too, so they agree to the bit. A
+    /// hull's is its own ([`ConvexHull::volume_m3`]).
     pub fn volume_m3(&self) -> f64 {
-        match *self {
-            Shape::Cuboid { half } => gamecraft_world::ShapeCollider::Cuboid { half }.volume_m3(),
-            Shape::Ball { radius } => gamecraft_world::ShapeCollider::Ball { radius }.volume_m3(),
+        match self {
+            Shape::Convex { hull } => hull.volume_m3(),
+            Shape::Cuboid { half } => {
+                gamecraft_world::ShapeCollider::Cuboid { half: *half }.volume_m3()
+            }
+            Shape::Ball { radius } => {
+                gamecraft_world::ShapeCollider::Ball { radius: *radius }.volume_m3()
+            }
             Shape::Cylinder {
                 half_height,
                 radius,
             } => gamecraft_world::ShapeCollider::Cylinder {
-                half_height,
-                radius,
+                half_height: *half_height,
+                radius: *radius,
             }
             .volume_m3(),
         }
     }
 
-    /// The library's shape, at its own origin.
+    /// The library's shape, at its own origin. A hull the library refuses is a ball of no
+    /// radius: [`Self::check`] lets none such get here, so this meets nothing only in a
+    /// world that was not checked.
     fn shared(&self) -> SharedShape {
-        match *self {
-            Shape::Cuboid { half: [hx, hy, hz] } => SharedShape::cuboid(hx, hy, hz),
-            Shape::Ball { radius } => SharedShape::ball(radius),
+        match self {
+            Shape::Convex { hull } => hull_shared(hull),
+            Shape::Cuboid { half: [hx, hy, hz] } => SharedShape::cuboid(*hx, *hy, *hz),
+            Shape::Ball { radius } => SharedShape::ball(*radius),
             Shape::Cylinder {
                 half_height,
                 radius,
-            } => SharedShape::cylinder(half_height, radius),
+            } => SharedShape::cylinder(*half_height, *radius),
         }
     }
 
     /// The library's collider of this shape, at its own origin.
     fn collider(&self) -> ColliderBuilder {
-        match *self {
-            Shape::Cuboid { half: [hx, hy, hz] } => ColliderBuilder::cuboid(hx, hy, hz),
-            Shape::Ball { radius } => ColliderBuilder::ball(radius),
+        match self {
+            Shape::Convex { hull } => hull_collider(hull),
+            Shape::Cuboid { half: [hx, hy, hz] } => ColliderBuilder::cuboid(*hx, *hy, *hz),
+            Shape::Ball { radius } => ColliderBuilder::ball(*radius),
             Shape::Cylinder {
                 half_height,
                 radius,
-            } => ColliderBuilder::cylinder(half_height, radius),
+            } => ColliderBuilder::cylinder(*half_height, *radius),
         }
     }
 
     /// The sizes of the shape, each checked: finite, within its range and above 0.
     fn check(&self, id: EntityId) -> Result<(), SimError> {
-        match *self {
-            Shape::Cuboid { half } => check_half_extents(id, half).map(|_| ()),
-            Shape::Ball { radius } => check_radius(id, radius).map(|_| ()),
+        match self {
+            Shape::Convex { hull } => check_hull(id, hull),
+            Shape::Cuboid { half } => check_half_extents(id, *half).map(|_| ()),
+            Shape::Ball { radius } => check_radius(id, *radius).map(|_| ()),
             Shape::Cylinder {
                 half_height,
                 radius,
@@ -587,13 +620,65 @@ impl Shape {
                 check_length(
                     id,
                     "half height",
-                    half_height,
+                    *half_height,
                     "half the cylinder's height in metres",
                 )?;
-                check_radius(id, radius).map(|_| ())
+                check_radius(id, *radius).map(|_| ())
             }
         }
     }
+}
+
+/// Whether a hull can be the collider of entity `id` ([`Shape::Convex`],
+/// [`Physics::add_fixed_hulls`]): valid ([`ConvexHull::is_valid`]), of a volume, and with
+/// every corner within [`MAX_COORDINATE_M`] of where it stands. The sentence says which.
+fn check_hull(id: EntityId, hull: &ConvexHull) -> Result<(), SimError> {
+    if !hull.is_valid() {
+        return Err(SimError::BadInput(format!(
+            "entity {id} has a convex hull for its collider that is not one: it needs four \
+             corners or more and triangles that close around them; give the model another \
+             collider, or give the asset a mesh with a volume"
+        )));
+    }
+    if !hull.volume_m3().is_finite() || hull.volume_m3() <= 0.0 {
+        return Err(SimError::BadInput(format!(
+            "entity {id} has a convex hull for its collider without a volume ({} m3); give \
+             the model another collider, or give the asset a mesh with a volume",
+            hull.volume_m3()
+        )));
+    }
+    for (n, point) in hull.points().iter().enumerate() {
+        for (component, value) in COMPONENTS.into_iter().zip(*point) {
+            if value.abs() > MAX_COORDINATE_M {
+                return Err(SimError::BadInput(format!(
+                    "corner {n} of the convex hull of entity {id} is at {component} = {value} \
+                     m, and the most is {MAX_COORDINATE_M} m from where it stands; give a \
+                     smaller mesh"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The library's convex polyhedron of a hull, at its own origin: its corners and its
+/// triangles (which are convex and closed, by [`ConvexHull::is_valid`]). The library refuses
+/// a mesh it cannot close (a t-junction, two corners of a triangle the same); the hulls here
+/// come from one builder that never makes those, so a refusal is a ball of no radius meeting
+/// nothing, as [`mesh_shared`] has it.
+fn hull_polyhedron(hull: &ConvexHull) -> Option<ConvexPolyhedron> {
+    let points: Vec<Vector> = hull.points().iter().map(|v| vector(*v)).collect();
+    ConvexPolyhedron::from_convex_mesh(points, hull.faces())
+}
+
+/// The library's shape of a hull, at its own origin ([`hull_polyhedron`]).
+fn hull_shared(hull: &ConvexHull) -> SharedShape {
+    hull_polyhedron(hull).map_or_else(|| SharedShape::ball(0.0), SharedShape::new)
+}
+
+/// The library's collider of a hull, at its own origin ([`hull_polyhedron`]).
+fn hull_collider(hull: &ConvexHull) -> ColliderBuilder {
+    ColliderBuilder::new(hull_shared(hull))
 }
 
 /// What an entity has in the physics world: a fixed collider or a dynamic body.
@@ -1936,6 +2021,41 @@ impl Physics {
             colliders.push(collider);
         }
         // One fixed body at the origin of the world: each box is where its pose puts it.
+        let handle = self.world.insert_body(fixed_body(rest()));
+        for collider in colliders {
+            self.world.insert_collider(collider, Some(handle));
+        }
+        self.bodies.insert(id, handle);
+        Ok(())
+    }
+
+    /// Fixed convex hulls for entity `id`, each where it is on the world axes (the hulls of a
+    /// model's `convex` collider): together they never move, and a body, a ray and a swept
+    /// shape meet their faces as they meet a box's. Nothing is inserted until every hull
+    /// checked out.
+    pub fn add_fixed_hulls(
+        &mut self,
+        id: EntityId,
+        hulls: &[ConvexHull],
+        material: Material,
+    ) -> Result<(), SimError> {
+        self.check_new(id)?;
+        if hulls.is_empty() {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has no convex hulls; a fixed collider needs at least one"
+            )));
+        }
+        let material = check_material(id, material)?;
+        let mut colliders = Vec::with_capacity(hulls.len());
+        for (n, hull) in hulls.iter().enumerate() {
+            check_hull(id, hull).map_err(|e| at_hull(n, e))?;
+            let collider = hull_collider(hull)
+                .friction(material.friction)
+                .restitution(material.restitution)
+                .build();
+            colliders.push(collider);
+        }
+        // One fixed body at the origin of the world: each hull is where the world axes put it.
         let handle = self.world.insert_body(fixed_body(rest()));
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
@@ -4670,6 +4790,14 @@ fn not_dynamic(id: EntityId) -> SimError {
     ))
 }
 
+/// `e`, saying it is about hull `n` of the entity.
+fn at_hull(n: usize, e: SimError) -> SimError {
+    match e {
+        SimError::BadInput(why) => SimError::BadInput(format!("collider hull {n}: {why}")),
+        other => other,
+    }
+}
+
 /// `e`, saying it is about box `n` of the entity.
 fn at_box(n: usize, e: SimError) -> SimError {
     match e {
@@ -6087,7 +6215,7 @@ mod tests {
             let e = sentence(physics.add_dynamic(
                 BOX,
                 above,
-                cuboid,
+                cuboid.clone(),
                 [0.0; 3],
                 Dynamic {
                     mass_kg: mass,
@@ -6100,7 +6228,7 @@ mod tests {
         let e = sentence(physics.add_dynamic(
             BOX,
             above,
-            cuboid,
+            cuboid.clone(),
             [0.0, f64::MAX, 0.0],
             Dynamic {
                 mass_kg: 1.0,
@@ -6114,7 +6242,7 @@ mod tests {
             .add_dynamic(
                 BOX,
                 above,
-                cuboid,
+                cuboid.clone(),
                 [0.0; 3],
                 Dynamic {
                     mass_kg: gamecraft_world::limits::BODY_MASS_MIN_KG,

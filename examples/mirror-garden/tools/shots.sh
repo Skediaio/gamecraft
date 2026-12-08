@@ -2,8 +2,9 @@
 # Renders the stills of Mirror Garden over its project (so the pack's HUD, menus and language
 # are used): the start screen in English and in Flemish Dutch, a level as it opens, it after two
 # presses (under the default and the deuteranopia palette), the won screen, the solved board with
-# every crystal lit, the second level after two of its presses, and it after a move is taken
-# back. They need a GPU (or a software adapter). Run from anywhere, on a machine that may build:
+# every crystal lit, the second level right after its Next level button (lit, no key pressed),
+# after two of its presses, and it after a move is taken back. They need a GPU (or a software
+# adapter). Run from anywhere, on a machine that may build:
 #
 #   bash examples/mirror-garden/tools/shots.sh [OUT_DIR]   (default: examples/mirror-garden/shots)
 #
@@ -41,7 +42,7 @@ for line in (out / "shots.log").read_text().splitlines():
         bad += 1
         print("FAILED:", json.dumps(reply)[:300])
 for name in ["title", "title-nl-BE", "start", "mid-game", "mid-game-deuteranopia", "won", "solved",
-             "level-2", "undo"]:
+             "next-level", "level-2", "undo"]:
     path = out / f"mirror-garden-{name}.png"
     print(path, path.stat().st_size if path.exists() else "MISSING")
 sys.exit(1 if bad else 0)

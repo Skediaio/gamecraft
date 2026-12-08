@@ -276,6 +276,8 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     }
     world.set_model_bounds(loaded.bounds);
     world.set_model_parts(loaded.parts, loaded.materials);
+    world.set_model_hulls(loaded.hulls);
+    world.set_model_defaults(loaded.defaults);
     world.set_model_sockets(loaded.sockets);
     world.set_model_holds(loaded.held);
     world.set_model_nodes(loaded.nodes);

@@ -21,7 +21,8 @@
 use crate::index::SpatialIndex;
 use gamecraft_math::Orientation;
 use gamecraft_world::{
-    Entity, EntityId, HeightField, Road, Shape, ShapeKind, World, prism::contains, raycast_roads,
+    Entity, EntityId, HeightField, ModelPart, Road, Shape, ShapeKind, World, prism::contains,
+    raycast_roads,
 };
 
 /// Where a ray meets a shape.
@@ -672,6 +673,91 @@ pub fn cut_prism(
     Some(Cut::new(entry, exit))
 }
 
+/// A ray against a convex hull on the world axes ([`gamecraft_world::ConvexHull`]): its
+/// corners and its triangles, each facing out. The ray is cut by the planes of the triangles:
+/// the last plane it enters is the entry, with that triangle's outward normal; the first it
+/// leaves is the exit. A hull is the intersection of its faces' half-spaces, so a point past
+/// every entering plane and before every leaving one is inside. A ray that starts inside (or
+/// on the surface) enters at distance 0; one that runs parallel to a face from outside it
+/// misses. `None` for a ray without a direction or a hull without faces.
+pub fn cut_convex(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    points: &[[f64; 3]],
+    faces: &[[u32; 3]],
+) -> Option<Cut> {
+    let dir = normalize(direction)?;
+    let [ox, oy, oz] = origin;
+    let mut t_near = f64::NEG_INFINITY;
+    let mut t_far = f64::INFINITY;
+    let mut entry: Option<[f64; 3]> = None;
+    let mut leaving: Option<[f64; 3]> = None;
+    for face in faces {
+        let corner = |i: u32| points.get(i as usize).copied();
+        let (a, b, c) = (corner(face[0])?, corner(face[1])?, corner(face[2])?);
+        let normal = cross3(sub(b, a), sub(c, a));
+        let length = dot(normal, normal).sqrt();
+        if length.is_nan() || length <= 0.0 {
+            // A sliver with no plane of its own: the faces around it hold the hull.
+            continue;
+        }
+        let facing = dot(normal, dir);
+        // The plane's distance from the origin along the ray, and on which side it starts.
+        let offset = normal[0] * (a[0] - ox) + normal[1] * (a[1] - oy) + normal[2] * (a[2] - oz);
+        if facing == 0.0 {
+            if offset < 0.0 {
+                // Along the face's plane, outside it: never in.
+                return None;
+            }
+            continue;
+        }
+        let t = offset / facing;
+        let outward = [normal[0] / length, normal[1] / length, normal[2] / length];
+        if facing < 0.0 {
+            if t > t_near {
+                t_near = t;
+                entry = Some(outward);
+            }
+        } else if t < t_far {
+            t_far = t;
+            leaving = Some(outward);
+        }
+    }
+    if t_near.is_nan() || t_far.is_nan() || t_near > t_far || t_far < 0.0 {
+        return None;
+    }
+    let exit = leaving.and_then(|normal| finish(t_far, normal));
+    let Some(normal) = entry else {
+        // No face turned towards the ray: it is inside them all.
+        let hit = inside(dir)?;
+        return Some(Cut::new(hit, exit.unwrap_or(hit)));
+    };
+    if t_near <= 0.0 {
+        let hit = inside(dir)?;
+        return Some(Cut::new(hit, exit.unwrap_or(hit)));
+    }
+    Some(Cut::new(finish(t_near, normal)?, exit?))
+}
+
+/// The cross product of two vectors.
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// A ray against a convex hull ([`cut_convex`]) without the exit.
+pub fn ray_convex(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    points: &[[f64; 3]],
+    faces: &[[u32; 3]],
+) -> Option<RayHit> {
+    cut_convex(origin, direction, points, faces).map(|cut| cut.hit)
+}
+
 /// Two surface points of a prism further apart than this along a ray are two surfaces: a
 /// wall's corner met by its two walls is one.
 const CUT_SAME_POINT_M: f64 = 1e-7;
@@ -903,20 +989,16 @@ fn cast_among<'w>(
             &mut best,
         );
         consider(plant.map(|hit| (hit, None)), None, &mut best);
-        // The model's collider: its bounding box, or each part of its own geometry with what
-        // the part is made of (else what the entity is).
-        world.model_boxes_with_materials(e, &mut |b, part| {
-            consider(
-                cut(cut_box_oriented(
-                    origin,
-                    dir,
-                    b.center,
-                    b.half,
-                    b.orientation(),
-                )),
-                part.or(own),
-                &mut best,
-            )
+        // The model's collider: its bounding box, each part of its own geometry, or the hull
+        // of a convex collider, each with what it is made of (else what the entity is).
+        world.model_parts_placed(e, &mut |part, material| {
+            let met = match part {
+                ModelPart::Box(b) => {
+                    cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
+                }
+                ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
+            };
+            consider(cut(met), material.or(own), &mut best);
         });
     }
     if let Some(field) = heights

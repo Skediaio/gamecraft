@@ -232,6 +232,14 @@ pub const FLYBY_MAX_M: f64 = 1000.0;
 pub const SIGHT_HEIGHT_MAX_M: f64 = 1.0;
 /// Largest far zero of a launcher (`zero_m`), metres.
 pub const ZERO_RANGE_MAX_M: f64 = 2000.0;
+/// Longest barrel of a launcher (`barrel_m`) and longest barrel a round's `muzzle_velocity_mps`
+/// is given at (`reference_barrel_m`), metres: the longest gun a game carries on a vehicle is
+/// about this long (a battleship's).
+pub const BARREL_LENGTH_MAX_M: f64 = 20.0;
+/// Steepest change of a round's speed with its barrel (`velocity_per_barrel_m`), metres per
+/// second per metre either way: a rifle's round changes by about 300 (a 5.56 mm round loses
+/// some 40 m/s from a 0.51 m barrel to a 0.37 m one).
+pub const VELOCITY_PER_BARREL_MAX_MPS_PER_M: f64 = 10_000.0;
 /// Widest projectile of a `launcher` (`diameter_mm`), millimetres.
 pub const PROJECTILE_DIAMETER_MAX_MM: f64 = 1000.0;
 /// Largest penetrator of a `launcher`.
@@ -516,6 +524,10 @@ pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
 /// Shortest length of a `decal`'s `normal`: it is normalised when drawn, so only its direction
 /// counts.
 pub const DECAL_NORMAL_MIN: f64 = 1e-6;
+/// Most times a `decal`'s image repeats along a side (its `size_m` over its `tile_m`): beyond
+/// it the texture coordinates the GPU interpolates as `f32` no longer tell the image's texels
+/// apart close up.
+pub const DECAL_REPEATS_MAX: f64 = 4096.0;
 /// Shortest side of a `glow` (width or height), metres, before the entity's scale: an
 /// indicator light, a lamp's filament.
 pub const GLOW_SIZE_MIN_M: f64 = 0.01;
@@ -661,6 +673,13 @@ pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
 pub const SWIM_BREATH_MAX_S: f64 = 3600.0;
 /// Shortest `character.swim.breath_s`, seconds.
 pub const SWIM_BREATH_MIN_S: f64 = 0.1;
+/// Longest a character that walks the mesh is held back before it says so
+/// (`behaviour.held.after_s`), seconds: a minute.
+pub const HELD_AFTER_S_MAX: f64 = 60.0;
+/// Shortest `behaviour.held.after_s`, seconds.
+pub const HELD_AFTER_S_MIN: f64 = 0.1;
+/// Most tries to get round what holds a character (`behaviour.held.tries`).
+pub const HELD_TRIES_MAX: u8 = 10;
 /// Longest grace after walking off an edge in which `jump` still jumps
 /// (`character.jump.coyote_ticks`), ticks: a second, far more than a player means.
 pub const JUMP_COYOTE_MAX_TICKS: u32 = 60;

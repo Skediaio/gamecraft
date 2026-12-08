@@ -471,16 +471,17 @@ fn the_phase_is_the_simulation_s() {
         sim.step(1);
         let _ = sim.take_events();
         if let Some(reload) = sim.reload_of(id) {
-            // A plain launcher reloads over `reload_s` (2 s), chamber and magazine together.
-            assert!(reload.empty && reload.total_s == 2.0, "{reload:?}");
+            // A plain launcher emptied by its last round reloads over `reload_empty_s` (3 s),
+            // chamber and magazine together (`Sim::reload_of`).
+            assert!(reload.empty && reload.total_s == 3.0, "{reload:?}");
             phases.push(reload.done);
         } else if !phases.is_empty() {
             break;
         }
     }
-    assert_eq!(phases.len(), 120, "2 s of 60 ticks");
+    assert_eq!(phases.len(), 180, "3 s of 60 ticks");
     assert!(
-        (phases[0] - 0.0).abs() < 1e-9 && (phases[119] - 119.0 / 120.0).abs() < 1e-9,
+        (phases[0] - 0.0).abs() < 1e-9 && (phases[179] - 179.0 / 180.0).abs() < 1e-9,
         "{:?}",
         &phases[..2]
     );

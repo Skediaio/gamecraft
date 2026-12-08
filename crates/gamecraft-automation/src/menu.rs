@@ -204,11 +204,27 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         MenuOp::Open { menu, screen } => {
             host.session_mut().ui_open_menu(&menu, screen.as_deref())?;
         }
-        // A button of a pack's menu: the command as an agent would send it.
-        MenuOp::Command { command, params } => {
+        // A button of a pack's menu: the command as an agent would send it. A button whose
+        // `act` says `move: true` makes a move of a world played in turns (`design/turns.md`):
+        // once its command went through, the step a host sends for a move that is no player's
+        // control follows, `sim.step {ticks: 1, move: true}`. It runs the rules of what the
+        // command changed (so a rule may end the screen the button was on) and gives the tick.
+        // A refused command is the menu's refusal and moves nothing; in a world that steps by
+        // the clock the step is one tick, as any.
+        MenuOp::Command {
+            command,
+            params,
+            makes_move,
+        } => {
             let (entry, error) = sent(host, &command, params);
+            let went_through = error.is_none();
             sent_out.push(entry);
             host.session_mut().menu_refusal(error);
+            if makes_move && went_through {
+                let (entry, error) = sent(host, "sim.step", json!({"ticks": 1, "move": true}));
+                sent_out.push(entry);
+                host.session_mut().menu_refusal(error);
+            }
         }
         MenuOp::Back => host.session_mut().menu_back(),
     }

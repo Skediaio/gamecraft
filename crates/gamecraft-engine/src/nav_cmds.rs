@@ -273,6 +273,11 @@ pub(crate) struct NavSlot {
     /// The entities of the base world with a `door` component, in id order: the way through
     /// each is placed on the tile of its panel.
     pub door_ids: Vec<EntityId>,
+    /// The links whose two points may lie in the tile last read ([`Source`]'s `Tiles`), and
+    /// the doors near it: read for one tile, kept for the builds of that tile.
+    pub tile_links: Vec<EntityId>,
+    /// The doors whose panel lies near the tile last read.
+    pub tile_doors: Vec<EntityId>,
     /// Whether `door_ids` must be read again. Read when the next tile is built, not before.
     pub doors_stale: bool,
     /// How many changes of the world marked tiles since the slot was made
@@ -306,6 +311,8 @@ impl NavSlot {
             links_stale: true,
             door_ids: Vec::new(),
             doors_stale: true,
+            tile_links: Vec::new(),
+            tile_doors: Vec::new(),
             edits: 0,
             planned: BTreeMap::new(),
             steer_planned: BTreeMap::new(),
@@ -571,6 +578,12 @@ pub(crate) struct Source<'a> {
     pub started: f64,
     /// How many tiles this command built.
     pub built: usize,
+    /// Solids kept out of every tile besides the world's own, for a search against what held
+    /// a character back (`held`): the footprints of the blockers of the plan in hand. The
+    /// tiles that meet them are built once per command, not cached.
+    pub extra: Vec<Solid>,
+    /// The tiles built with [`Source::extra`] kept out, this command: by tile. Starts empty.
+    pub rebuilt: BTreeMap<[i64; 2], TileMesh>,
 }
 
 /// How far beyond a tile its entities are looked for: the padding of the raster for the
@@ -580,13 +593,28 @@ fn reach_m(tile_m: f64, key: AgentKey) -> f64 {
     tile_m / 2.0 + pad * VOXEL_M + VOXEL_M
 }
 
-impl Tiles for Source<'_> {
-    fn tile_m(&self) -> f64 {
-        self.slot.cache.tile_m()
-    }
+/// How far around a solid kept out of the tiles ([`Source::extra`]) a tile is rebuilt with
+/// it kept out: the agent stands a clearance from what it keeps out.
+fn extra_grow_m(key: AgentKey) -> f64 {
+    let pad = key.erode_need.saturating_div(2).saturating_add(2).max(4) as f64;
+    (pad + 1.0) * VOXEL_M
+}
 
-    fn tile(&mut self, tile: [i64; 2]) -> Option<&TileMesh> {
-        let key = self.key?;
+/// Whether the tile `tile` (a square of `tile_m` metres at its least corner) meets the square
+/// of `solid` grown by `grow` metres.
+fn tile_meets_solid(tile: [i64; 2], tile_m: f64, solid: &Solid, grow: f64) -> bool {
+    let (lo, hi) = solid_bounds(solid);
+    let (x0, z0) = (tile[0] as f64 * tile_m, tile[1] as f64 * tile_m);
+    hi[0] >= x0 - grow
+        && lo[0] <= x0 + tile_m + grow
+        && hi[1] >= z0 - grow
+        && lo[1] <= z0 + tile_m + grow
+}
+
+impl Source<'_> {
+    /// The lists a tile's build reads (the water is refreshed with them): the links whose two
+    /// points may lie in the tile, and the doors whose panel lies near it.
+    fn refresh_lists(&mut self, tile: [i64; 2]) {
         if self.slot.water_stale {
             self.slot.water = water_boxes(&water_areas(self.world));
             self.slot.water_stale = false;
@@ -605,7 +633,7 @@ impl Tiles for Source<'_> {
         let tile_m = self.slot.cache.tile_m();
         let (x0, z0) = (tile[0] as f64 * tile_m, tile[1] as f64 * tile_m);
         let grow = VOXEL_M;
-        let links: Vec<EntityId> = self
+        self.slot.tile_links = self
             .slot
             .link_ids
             .iter()
@@ -643,7 +671,7 @@ impl Tiles for Source<'_> {
         }
         // The doors whose panel lies in the tile, grown by the furthest side point.
         let reach = grow + DOOR_SIDE_REACH_M;
-        let doors: Vec<EntityId> = self
+        self.slot.tile_doors = self
             .slot
             .door_ids
             .iter()
@@ -658,10 +686,80 @@ impl Tiles for Source<'_> {
                 })
             })
             .collect();
+    }
+
+    /// The tile `tile` built now with [`Source::extra`] kept out besides the world's solids;
+    /// `None` when it cannot be.
+    fn build_with_extra(&self, tile: [i64; 2]) -> Option<TileMesh> {
+        let key = self.key?;
+        let tile_m = self.slot.cache.tile_m();
+        let n = self.slot.cache.tile_voxels();
+        let centre = [
+            (tile[0] as f64 + 0.5) * tile_m,
+            (tile[1] as f64 + 0.5) * tile_m,
+        ];
+        let reach = reach_m(tile_m, key);
+        let candidates = self.index.near(centre, reach);
+        let started = self.clock.map_or(0.0, |c| c());
+        let mut mesh = TileMesh::build_without(
+            &TileInput {
+                tile,
+                n,
+                key,
+                world: self.world,
+                heights: self.heights,
+                candidates: &candidates,
+                water: &self.slot.water,
+                links: &self.slot.tile_links,
+                doors: &self.slot.tile_doors,
+            },
+            &self.extra,
+        )
+        .ok()?;
+        mesh.micros = self
+            .clock
+            .map_or(0, |c| ((c() - started) * 1000.0).round().max(0.0) as u64);
+        Some(mesh)
+    }
+
+    /// The tile of the cache for the agent, or the one built with [`Source::extra`] kept out.
+    fn mesh_at(&self, tile: [i64; 2]) -> Option<&TileMesh> {
+        let key = self.key?;
+        self.rebuilt
+            .get(&tile)
+            .or_else(|| self.slot.cache.get(tile, key))
+    }
+}
+
+impl Tiles for Source<'_> {
+    fn tile_m(&self) -> f64 {
+        self.slot.cache.tile_m()
+    }
+
+    fn tile(&mut self, tile: [i64; 2]) -> Option<&TileMesh> {
+        let key = self.key?;
+        self.refresh_lists(tile);
+        if !self.extra.is_empty()
+            && self.extra.iter().any(|solid| {
+                tile_meets_solid(tile, self.slot.cache.tile_m(), solid, extra_grow_m(key))
+            })
+        {
+            if !self.rebuilt.contains_key(&tile) {
+                let mesh = self.build_with_extra(tile)?;
+                self.rebuilt.insert(tile, mesh);
+                self.built += 1;
+            }
+            return self.rebuilt.get(&tile);
+        }
         let n = self.slot.cache.tile_voxels();
         let was = self.slot.cache.is_current(tile, key);
         let (world, heights, index, clock) = (self.world, self.heights, self.index, self.clock);
-        let water = &self.slot.water;
+        let tile_m = self.slot.cache.tile_m();
+        let (water, links, doors) = (
+            &self.slot.water,
+            &self.slot.tile_links,
+            &self.slot.tile_doors,
+        );
         let started = clock.map_or(0.0, |c| c());
         let mesh = self.slot.cache.tile_or_build(tile, key, || {
             let centre = [
@@ -678,8 +776,8 @@ impl Tiles for Source<'_> {
                 heights,
                 candidates: &candidates,
                 water,
-                links: &links,
-                doors: &doors,
+                links,
+                doors,
             })
             .ok()?;
             mesh.micros = clock.map_or(0, |c| ((c() - started) * 1000.0).round().max(0.0) as u64);
@@ -692,11 +790,9 @@ impl Tiles for Source<'_> {
     }
 
     fn pair(&self, a: [i64; 2], b: [i64; 2]) -> Option<(&TileMesh, &TileMesh)> {
-        let key = self.key?;
-        Some((self.slot.cache.get(a, key)?, self.slot.cache.get(b, key)?))
+        Some((self.mesh_at(a)?, self.mesh_at(b)?))
     }
 }
-
 /// Whether a path may go through door `door` of `world`: when it is not locked, or when
 /// `who` (a character the path is for; `None` for an agent without one) holds its key, as
 /// [`gamecraft_world::check_move`] lets it open it at the door (`design/navigation.md`,

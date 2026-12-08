@@ -24,7 +24,15 @@
 //! **The start menu.** A window opens on the engine's `start` menu and the simulation waits
 //! for Play ([`super::Start::menu`], `gamecraft --play` to start at once): Play is `resume`, which
 //! closes the menu and starts the simulation; Escape and the keys of the other screens leave
-//! the start menu where it is while nothing plays; Quit closes the window. F5 plays too.
+//! the start menu where it is while nothing plays; Quit closes the window. F5 plays too. A
+//! pack's own start menu closes by the condition it opens on once its Play's command changed
+//! the world: the game begins when the menu is gone and nothing plays ([`Game::menu_act`]).
+//!
+//! **A button's move.** A `command` button whose `act` says `move: true` is the move of a
+//! world played in turns (`docs/design/turns.md`): the host sends `sim.step {ticks: 1, move:
+//! true}` after the command, even while a menu that pauses the game is open, so the rules of
+//! the command run (one may end the screen) and the tick comes without a key. The window
+//! keeps that tick as it keeps its own.
 
 use super::Game;
 use gamecraft_engine::controls::Input;
@@ -252,8 +260,7 @@ impl Game {
         // A row's command may load a save (a Load button, a saved game of the list): the
         // presentation is the loaded world's, as after a quick load.
         let resume = self.session().resume_revision();
-        // The start menu as it was before the act (below).
-        let at_start = self.showing_start();
+        let at_start = self.at_start_menu();
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
@@ -262,15 +269,33 @@ impl Game {
         if let Err(why) = &answer {
             self.told.push(format!("The menu: {why}"));
         }
-        // Play on the start menu is `resume`: the menu closes and the game begins. A pack's
-        // Play is a command (`var.set phase 1`, as every example's is) that closes the menu
-        // by its `opens` condition: the game begins then too, as nothing else would start it
-        // (2026-12-07: until then the window sat stopped behind the closed menu).
-        if (act.get("op").and_then(Value::as_str) == Some("resume") || at_start)
-            && !self.menu_open()
-            && !self.session().is_playing()
-        {
+        // Play on the start menu starts the simulation once the menu closed and nothing
+        // plays: `resume` closes the engine's, and a pack's own start menu closes by the
+        // condition it opens on once its Play's command changed the world (`var.set`), as
+        // `game/menu.rs` of the engine says; until then nothing plays.
+        if at_start && !self.menu_open() && !self.session().is_playing() {
             self.start();
+        }
+        // A button whose command is a move of a world played in turns (`move: true` in its
+        // `act`): the host sent the step, so its tick is kept as the window keeps its own
+        // (`Game::note_step`), and what it sounded and told is played and read now.
+        let step = answer
+            .as_ref()
+            .ok()
+            .and_then(|a| a.get("sent"))
+            .and_then(Value::as_array)
+            .and_then(|sent| {
+                sent.iter()
+                    .rev()
+                    .find(|e| e["command"] == "sim.step" && e["ok"].as_bool() == Some(true))
+            })
+            .and_then(|e| e.get("result"))
+            .cloned();
+        if let Some(step) = step {
+            self.note_step(&step);
+            self.ticked();
+            self.play_heard();
+            self.read_notices();
         }
         self.refresh_controls();
         self.player_stale = true;

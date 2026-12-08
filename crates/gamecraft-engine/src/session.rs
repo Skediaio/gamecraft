@@ -21,7 +21,8 @@ use gamecraft_sim::PlantSpecies;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
-    Ground, HeightField, Heightmap, ModelBounds, ModelBox, Socket, World, WorldError,
+    Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider, ModelHulls, Socket,
+    World, WorldError,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -504,6 +505,8 @@ impl Session {
                 clock: self.clock,
                 started,
                 built: 0,
+                extra: Vec::new(),
+                rebuilt: BTreeMap::new(),
             };
             f(&mut source)
         })
@@ -1422,6 +1425,43 @@ impl Session {
             running.set_model_parts(parts, materials);
             // The running world was valid and only its derived data changed, so this cannot
             // fail; if it did, the simulation would keep the parts it had.
+            let _ = sim.replace_world(running);
+        }
+        self.nav_stale();
+        self.sync_walks();
+    }
+
+    /// Hands over the convex hulls of the model assets (by asset path), which the host derived
+    /// from the assets' bytes for the `convex` collider ([`gamecraft_world::World::set_model_hulls`]):
+    /// they replace those of the document, of every world in the history and of the running
+    /// world, where a solid model with a `convex` collider stops meeting as its bounding box
+    /// from the next tick. Derived data: neither revision changes and nothing is undone by it.
+    pub fn set_model_hulls(&mut self, hulls: BTreeMap<String, ModelHulls>) {
+        self.hand_over(|world| world.set_model_hulls(hulls.clone()));
+    }
+
+    /// Hands over the collider each model asset's file declares for a model that says `auto`
+    /// (by asset path, from `asset.extras.gamecraft.collider`;
+    /// [`gamecraft_world::World::set_model_defaults`]): they replace those of the document, of
+    /// every world in the history and of the running world, where such a model takes its
+    /// file's collider from the next tick. Derived data: neither revision changes and nothing
+    /// is undone by it.
+    pub fn set_model_defaults(&mut self, defaults: BTreeMap<String, ModelCollider>) {
+        self.hand_over(|world| world.set_model_defaults(defaults.clone()));
+    }
+
+    /// Gives derived data of the model assets to the document, to every world in the history
+    /// and to the running world (a running world that only changed its derived data is valid,
+    /// so replacing it cannot fail; if it did, the simulation would keep what it had), and
+    /// marks what was derived from the solids again.
+    fn hand_over(&mut self, give: impl Fn(&mut World)) {
+        give(&mut self.document);
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            give(world);
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            give(&mut running);
             let _ = sim.replace_world(running);
         }
         self.nav_stale();

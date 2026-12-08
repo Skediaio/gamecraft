@@ -61,6 +61,9 @@ pub struct Steer {
     pub kinds: Vec<Option<LinkStart>>,
     /// The link being crossed, while the character is between its start and its landing.
     pub(crate) crossing: Option<Crossing>,
+    /// What was tried against what held the character back, for this way
+    /// ([`crate::held_back`]): empty for a way planned for any other reason.
+    pub(crate) chain: crate::held_back::Chain,
 }
 
 impl Steer {
@@ -74,7 +77,14 @@ impl Steer {
             next: 0,
             kinds: Vec::new(),
             crossing: None,
+            chain: crate::held_back::Chain::default(),
         }
+    }
+
+    /// What was tried against what held the character back, for this way
+    /// ([`crate::held_back`]): empty until the engine planned a way round a blocker.
+    pub fn chain(&self) -> &crate::held_back::Chain {
+        &self.chain
     }
 
     /// A way of `corners` to `goal` where corner `i` starts the link `kinds[i]` (`None` for
@@ -212,6 +222,17 @@ impl Sim {
     /// [`crate::MAX_WALK_REASON_CHARS`] characters, and there are at most
     /// [`crate::MAX_WALK_CORNERS`] corners. On an error nothing changes.
     pub fn set_steer(&mut self, id: EntityId, steer: Steer) -> Result<(), SimError> {
+        self.set_steer_inner(id, steer, crate::held_back::Chain::default())
+    }
+
+    /// [`Sim::set_steer`] with the chain of tries against what held the character
+    /// ([`Sim::set_steer_chained`]).
+    pub(crate) fn set_steer_inner(
+        &mut self,
+        id: EntityId,
+        steer: Steer,
+        chain: crate::held_back::Chain,
+    ) -> Result<(), SimError> {
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if entity.character().is_none() {
             return Err(SimError::NotACharacter(id));
@@ -267,6 +288,7 @@ impl Sim {
         }
         let mut steer = steer;
         steer.next = 0;
+        steer.chain = chain;
         self.steers.insert(id, steer);
         Ok(())
     }

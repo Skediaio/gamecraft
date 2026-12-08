@@ -2573,14 +2573,20 @@ impl Game {
         self.send_input();
         self.place_ear();
         // A world that steps on its input does not step by the clock (`docs/design/turns.md`):
-        // the session gives a tick when the player's input record changed and none otherwise,
-        // so it is asked once a frame, and the rules of what a menu changed still run.
+        // the session gives a tick when a move is pending (the player's input record changed
+        // into one with a control on, or a rule asked for a turn with `request_turn()`) and
+        // none otherwise, so it is asked once a frame, and the rules of what a menu changed
+        // still run.
         let turns = self
             .session()
             .live()
             .is_some_and(|sim| sim.world().view.turn_based);
         let ticks = if turns { 1 } else { self.step.advance(frame_s) };
-        let mut ran = 0;
+        let mut ran: u32 = 0;
+        // The tick the simulation stands on: a step's answer says whether it moved (a world
+        // that steps on its input gives no tick for a step without a move, and the frame's
+        // count is of ticks, not of steps).
+        let mut at = self.session().live().map_or(0, |sim| sim.tick());
         for _ in 0..ticks {
             // `hash: false`: the answer's hash would walk every entity that has health, and
             // the window never reads it.
@@ -2589,17 +2595,12 @@ impl Game {
                 .run("sim.step", &json!({"ticks": 1, "hash": false}))
             {
                 Ok(answer) => {
-                    self.inventory_note(&answer);
-                    self.note_hits(&answer);
-                    self.note_shots(&answer);
-                    self.note_heard(&answer);
-                    // A trigger's action is a command: it may have changed who the player is.
-                    if answer
-                        .get("fired")
-                        .and_then(Value::as_array)
-                        .is_some_and(|f| !f.is_empty())
-                    {
-                        self.player_stale = true;
+                    self.note_step(&answer);
+                    let now = answer.get("tick").and_then(Value::as_u64).unwrap_or(at);
+                    if now > at {
+                        ran = ran.saturating_add(u32::try_from(now - at).unwrap_or(u32::MAX));
+                        at = now;
+                        self.ticked();
                     }
                 }
                 Err(e) => {
@@ -2607,12 +2608,6 @@ impl Game {
                     break;
                 }
             }
-            ran += 1;
-            let ids = self.character_ids();
-            let world = self.host.session().current_world();
-            self.poses
-                .ticked(world, ids, &postures(self.host.session().live()));
-            self.controls.ticked();
             self.send_input();
         }
         if ran == 0 {
@@ -2626,10 +2621,43 @@ impl Game {
         if ran > 0 {
             self.play_heard();
         }
-        if ran > 0 || !self.noticed {
+        // What a frame without a tick may have told (a game master's message between two
+        // moves) is read in a world that steps on its input, where the next tick waits for a
+        // move.
+        if ran > 0 || !self.noticed || turns {
             self.read_notices();
         }
         ran
+    }
+
+    /// Keeps what the answer of a `sim.step` says of its tick for the picture and the sound:
+    /// the inventory screen's events, the puffs, the launchers' doings, what was heard, and
+    /// whether a rule changed who the player is. The window's own steps come through here, and
+    /// so does the tick of a menu button's move, which the host sends while the menu handles
+    /// the click ([`Game::menu_act`](crate::game::menu)).
+    fn note_step(&mut self, answer: &Value) {
+        self.inventory_note(answer);
+        self.note_hits(answer);
+        self.note_shots(answer);
+        self.note_heard(answer);
+        // A trigger's action is a command: it may have changed who the player is.
+        if answer
+            .get("fired")
+            .and_then(Value::as_array)
+            .is_some_and(|f| !f.is_empty())
+        {
+            self.player_stale = true;
+        }
+    }
+
+    /// A tick ran (the window's own, or the one of a menu button's move): the poses move on
+    /// with it, and the controls that act once a tick saw them are spent.
+    fn ticked(&mut self) {
+        let ids = self.character_ids();
+        let world = self.host.session().current_world();
+        self.poses
+            .ticked(world, ids, &postures(self.host.session().live()));
+        self.controls.ticked();
     }
 
     /// The window's sound ([`audio`]): the samples, the output and the volume. The game's own

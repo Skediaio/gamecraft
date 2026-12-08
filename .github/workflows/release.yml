@@ -97,7 +97,10 @@ jobs:
   build:
     # Beside the gate: this job needs the verified tag only, and publish needs the gate too.
     needs: [verify]
-    runs-on: ubuntu-latest
+    # The oldest hosted image, not ubuntu-latest: a program needs the glibc it was linked
+    # against or newer, so the image's glibc is the floor of every Linux binary and AppImage of
+    # the release, the games' too (docs/decisions.md, 2026-12-07: glibc 2.35).
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -112,6 +115,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
       - name: Build
         run: cargo build --locked --release -p gamecraft-cli -p gamecraft --features gamecraft/native-audio
+      - name: The glibc the binaries need
+        # The newest GLIBC_ symbol version each binary asks for, against the floor: a newer one
+        # would leave the program unable to start on a system the release says it runs on.
+        run: |
+          floor=2.35
+          for binary in target/release/gamecraft target/release/gamecraft-cli; do
+            need=$(objdump -T "$binary" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -V | tail -n 1)
+            echo "$binary needs glibc $need (the floor is $floor)"
+            if [ "$(printf '%s\n%s\n' "$floor" "$need" | sort -V | tail -n 1)" != "$floor" ]; then
+              echo "::error::$binary needs glibc $need, newer than the floor $floor"
+              exit 1
+            fi
+          done
       - name: Package
         run: |
           mkdir dist

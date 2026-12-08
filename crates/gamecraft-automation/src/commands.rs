@@ -2155,10 +2155,7 @@ impl Host {
                 let count = catalog.len();
                 world.set_ammo_catalog(ammo);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
-                world.set_model_parts(
-                    crate::assets::parts(&catalog),
-                    crate::assets::part_materials(&catalog),
-                );
+                crate::assets::give_colliders(&mut world, &catalog);
                 world.set_model_sockets(crate::assets::sockets(&catalog));
                 world.set_model_holds(crate::assets::held(&catalog));
                 world.set_model_nodes(crate::assets::nodes(&catalog));

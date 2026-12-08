@@ -7,7 +7,12 @@
 //!   held; a trigger still held then goes on at its rate as ever. A lowered weapon never eats
 //!   a shot the player asked for, but a run that starts before the weapon is up puts it back
 //!   down and the shot asked for is dropped with the raise: it fires when the weapon comes up,
-//!   not at the end of a run nobody aimed.
+//!   not at the end of a run nobody aimed. That is for a player, and for a character whose
+//!   input a script or the network writes. A character whose behaviour decides its input
+//!   (not taken over) fires only when its behaviour pulls the trigger in that tick and the
+//!   weapon is up: a shot it asked for while the weapon was down is dropped with the raise
+//!   (2026-12-07: a soldier that held its fire for a team mate beside it still fired, when
+//!   its weapon came up, the shot it had asked for while it ran to its cover).
 //! - **A press of `raise_held`** lowers the weapon in the hands at once, or raises it over
 //!   `raise_s` when it is lowered; one while it comes up puts it back down.
 //! - **A run** (the input's `run`, a standing body that asks to move) keeps the weapon down
