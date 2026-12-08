@@ -532,7 +532,11 @@ the default sight line there and draws its port 9 cm over the simulation's (16 c
 for a weapon that declares its sight). The muzzle stays
 `GROUND_CLEARANCE_M` 0.02 m over the ground under it (the heightmap's height at the muzzle's
 place): lacking that, the whole weapon is lifted straight up. The crouch carries the weapon as
-standing does; its eye is high enough.
+standing does; its eye is high enough. The share is the simulation's own
+(`gamecraft_sim::Posture::lying`, which `Posture::reach` grows by): the window's rig and
+`view.render` both take it from there, a picture through `RenderRequest.lying`, so a still of
+a lying character rests the weapon exactly where the window does (2026-12-08: until then only
+the window worked the share out, and a picture drew the weapon 20 cm under the eye).
 
 Nothing is cast while nothing plays (the index is the simulation's): in a stopped world the
 weapon is held as the picture's pose says.

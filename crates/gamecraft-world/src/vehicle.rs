@@ -19,13 +19,15 @@ use crate::error::Ctx;
 use crate::limits::{
     ANTI_ROLL_MAX_N_PER_M, FUEL_CAPACITY_MAX_L, FUEL_LEAK_DEFAULT_L_PER_S, FUEL_LEAK_MAX_L_PER_S,
     MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT, SEAT_ROLE_MAX_CHARS,
-    TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD, TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD,
-    TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN, TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LOAD_SENSITIVITY_MAX,
-    TYRE_PEAK_FRICTION_MAX, TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_MAX_KPA,
-    TYRE_REFERENCE_LOAD_MAX_N, TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_MAX_M,
-    TYRE_RELAXATION_LENGTH_MIN_M, TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_MAX_M,
-    TYRE_SIDEWALL_MIN_M, TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_MAX_M,
-    TYRE_WIDTH_MIN_M, VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
+    STEER_HALF_RATE_DEFAULT_MPS, STEER_HALF_RATE_MAX_MPS, STEER_HALF_RATE_MIN_MPS,
+    STEER_RATE_MAX_DPS, STEER_RATE_MIN_DPS, TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD,
+    TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN,
+    TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LOAD_SENSITIVITY_MAX, TYRE_PEAK_FRICTION_MAX,
+    TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_MAX_N,
+    TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_MAX_M, TYRE_RELAXATION_LENGTH_MIN_M,
+    TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_MAX_M, TYRE_SIDEWALL_MIN_M,
+    TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M,
+    VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
     VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M,
     VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG,
     VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX,
@@ -1083,11 +1085,30 @@ pub struct Seat {
     /// out: the player's usual camera at the seat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<WorldCamera>,
+    /// Where the eyes of the player seated here are, in the entity's own frame: the model's
+    /// camera socket (`socket_camera_<id>`, `docs/design/physics.md`, *The model of a
+    /// vehicle*). The first-person camera of the seat stands there; left out, a standing eye
+    /// over `position`, as before. Not simulation state: nothing of it is hashed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eye: Option<[f64; 3]>,
+    /// Whether the seat is entered from outside, through its door at `exit`: the nearest free
+    /// seat with one is taken by `vehicle.enter` without a `seat`, and by a character's
+    /// `interact` beside the vehicle. A seat without a door (a gunner's on the roof) is
+    /// reached from inside, by `seat_next` and `seat_previous`. Left out: true. Written only
+    /// when false.
+    #[serde(default = "is_true")]
+    #[serde(skip_serializing_if = "is_true")]
+    pub door: bool,
     /// The ring mount a gunner seated here traverses and fires (`docs/design/physics.md`,
     /// *A ring mount*): the nodes of the model that turn, the launcher, the limits and the
     /// rates. Left out: nobody seated here serves a weapon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mount: Option<crate::RingMount>,
+}
+
+/// Whether a flag is on: the default of a seat's `door`.
+fn is_true(flag: &bool) -> bool {
+    *flag
 }
 
 /// The fields of a seat as a file names them, before they are checked: the camera is read as
@@ -1102,8 +1123,16 @@ struct SeatFields {
     exit: [f64; 3],
     yaw_deg: Option<f64>,
     camera: Option<serde_json::Value>,
+    eye: Option<[f64; 3]>,
+    #[serde(default = "seat_door_default")]
+    door: bool,
     #[serde(default)]
     mount: Option<crate::RingMount>,
+}
+
+/// A seat's `door` when a file leaves it out.
+fn seat_door_default() -> bool {
+    true
 }
 
 impl<'de> Deserialize<'de> for Seat {
@@ -1121,6 +1150,8 @@ impl<'de> Deserialize<'de> for Seat {
             exit: fields.exit,
             yaw_deg: fields.yaw_deg.unwrap_or(0.0),
             camera,
+            eye: fields.eye,
+            door: fields.door,
             mount: fields.mount,
         })
     }
@@ -1136,6 +1167,8 @@ impl Seat {
             exit,
             yaw_deg: 0.0,
             camera: None,
+            eye: None,
+            door: true,
             mount: None,
         }
     }
@@ -1144,6 +1177,11 @@ impl Seat {
     pub fn with_role(mut self, role: &str) -> Seat {
         self.role = role.to_owned();
         self
+    }
+
+    /// Whether the seat is entered from outside, through its door.
+    pub fn has_door(&self) -> bool {
+        self.door
     }
 
     /// Whether the seat is a driver's: a character in it drives the vehicle with its input.
@@ -1178,6 +1216,17 @@ impl Seat {
             for (axis, &v) in point.iter().enumerate() {
                 ctx.range(
                     || at(&format!("{field}[{axis}]")),
+                    v,
+                    -MAX_COORDINATE_M,
+                    MAX_COORDINATE_M,
+                    " metres",
+                )?;
+            }
+        }
+        if let Some(eye) = &self.eye {
+            for (axis, &v) in eye.iter().enumerate() {
+                ctx.range(
+                    || at(&format!("eye[{axis}]")),
                     v,
                     -MAX_COORDINATE_M,
                     MAX_COORDINATE_M,
@@ -1336,6 +1385,12 @@ pub struct Vehicle {
     /// when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brakes: Option<Brakes>,
+    /// How fast the steering wheels move towards the angle asked of them, falling with the
+    /// speed, and back to the centre when nothing is asked (`docs/design/physics.md`,
+    /// *Vehicles*). Left out: the wheels take the asked angle at once, as before. Written only
+    /// when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<Steering>,
     /// Its hit zones, at most [`VEHICLE_ZONES_MAX`], in the order they are listed and
     /// inspected: the parts a round can meet, each with its armour and its health
     /// (`docs/design/physics.md`, *Vehicle damage*). A vehicle with zones is not a wall to a
@@ -1367,6 +1422,7 @@ impl Default for Vehicle {
             anti_roll: Vec::new(),
             drivetrain: None,
             brakes: None,
+            steering: None,
             zones: Vec::new(),
             sound: None,
         }
@@ -1545,6 +1601,17 @@ impl Vehicle {
         if let Some(brakes) = &self.brakes {
             brakes.validate(ctx, &self.wheels)?;
         }
+        if let Some(steering) = &self.steering {
+            steering.validate(ctx)?;
+            if !self.wheels.iter().any(|wheel| wheel.steer) {
+                return Err(ctx.invalid(
+                    "vehicle.steering",
+                    "a steering block",
+                    "a steering block turns the wheels that steer, and no wheel of this vehicle has \
+                     steer true; give at least one wheel steer true, or leave the steering out",
+                ));
+            }
+        }
         if self.zones.len() > VEHICLE_ZONES_MAX {
             return Err(ctx.invalid(
                 "vehicle.zones",
@@ -1649,4 +1716,65 @@ fn is_default_rolling_resistance(v: &f64) -> bool {
 
 fn is_default_drag(v: &f64) -> bool {
     *v == VEHICLE_DRAG_DEFAULT
+}
+
+/// How the steering wheels of a vehicle move towards the angle asked of them
+/// (`docs/design/physics.md`, *Vehicles*): a rate that falls with the speed, so a driver
+/// cannot swing the wheels from lock to lock at pace, and the same rate back to the centre
+/// when nothing is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Steering {
+    /// How fast a steering wheel turns towards the angle asked of it at a standstill:
+    /// degrees of road wheel per second, [`STEER_RATE_MIN_DPS`] to [`STEER_RATE_MAX_DPS`] (50
+    /// takes a 25-degree lock from the centre to full lock in half a second). Required.
+    pub rate_dps: f64,
+    /// The speed at which the wheels turn half as fast as at a standstill, metres per second,
+    /// [`STEER_HALF_RATE_MIN_MPS`] to [`STEER_HALF_RATE_MAX_MPS`]. Left out:
+    /// [`STEER_HALF_RATE_DEFAULT_MPS`]. Written only when not the default.
+    #[serde(
+        default = "default_half_rate",
+        skip_serializing_if = "is_default_half_rate"
+    )]
+    pub half_rate_mps: f64,
+}
+
+impl Steering {
+    /// How fast the steering wheels turn, degrees per second, at `speed_mps`: the rate at a
+    /// standstill over `1 + (speed / half_rate_mps)^2`, so half of it at `half_rate_mps` and
+    /// a fifth at twice it. A speed that is not finite counts as a standstill.
+    pub fn rate_dps_at(&self, speed_mps: f64) -> f64 {
+        let speed = if speed_mps.is_finite() {
+            speed_mps.abs()
+        } else {
+            0.0
+        };
+        let over = speed / self.half_rate_mps;
+        self.rate_dps / (1.0 + over * over)
+    }
+
+    fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        ctx.range(
+            "vehicle.steering.rate_dps",
+            self.rate_dps,
+            STEER_RATE_MIN_DPS,
+            STEER_RATE_MAX_DPS,
+            " degrees per second",
+        )?;
+        ctx.range(
+            "vehicle.steering.half_rate_mps",
+            self.half_rate_mps,
+            STEER_HALF_RATE_MIN_MPS,
+            STEER_HALF_RATE_MAX_MPS,
+            " metres per second",
+        )
+    }
+}
+
+fn default_half_rate() -> f64 {
+    STEER_HALF_RATE_DEFAULT_MPS
+}
+
+fn is_default_half_rate(v: &f64) -> bool {
+    *v == STEER_HALF_RATE_DEFAULT_MPS
 }

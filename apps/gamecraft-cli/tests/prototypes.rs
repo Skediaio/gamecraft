@@ -987,3 +987,331 @@ fn lamplighter_drift_is_lost_when_the_night_falls() {
     assert_eq!(state["trigger_errors"], json!([]), "{state}");
     assert_eq!(state["hash"], LAMPLIGHTER_NIGHT_HASH, "golden hash changed");
 }
+
+/// The state hash after the Ridgeback Run playthrough (the course driven dry: eight gates, the
+/// jump, no penalty, the race won) and 97 s in all. A change means the simulation, the vehicle
+/// model, the rules or the course of the example changed.
+const RIDGEBACK_WON_HASH: &str = "4fcd89f63040e207";
+/// After the playthrough in the rain (`wet` set, the rain at its fullest: 0.7 of the grip)
+/// and 117 s in all.
+const RIDGEBACK_WET_HASH: &str = "77ce42f0aef41993";
+/// After the script that starts the race and drives nothing, and 242 s in all: the clock
+/// ran out.
+const RIDGEBACK_SLOW_HASH: &str = "8be312f98be6c4cc";
+/// After the script that puts the car on its roof and leaves it there, and 13 s in all.
+const RIDGEBACK_ROOFED_HASH: &str = "aa19e8a704a23350";
+
+#[test]
+fn ridgeback_run_world_is_what_its_build_script_builds() {
+    assert_build_matches("ridgeback-run", r#"{"name": "Ridgeback Run", "seed": 12}"#);
+}
+
+/// A server on the example's committed world, its folder as the read root.
+fn ridgeback_server(tag: &str) -> Server {
+    let dir = game("ridgeback-run");
+    let temp = Temp::new(tag);
+    let mut server = Server::start(
+        "serve",
+        &[
+            "--file",
+            &text(&dir.join("world.gamecraft")),
+            "--automation-read-root",
+            &text(&dir),
+        ],
+        &temp.0,
+    );
+    server.ok("sim.start", json!({}));
+    server
+}
+
+/// Sends a script of the example, line by line.
+fn ridgeback_script(server: &mut Server, file: &str) {
+    let script: Value =
+        serde_json::from_str(&std::fs::read_to_string(game("ridgeback-run").join(file)).unwrap())
+            .unwrap();
+    for step in script.as_array().unwrap() {
+        server.ok(step[0].as_str().unwrap(), step[1].clone());
+    }
+}
+
+/// The car's rigid body, as `sim.state` lists it.
+fn ridgeback_car(server: &mut Server) -> Value {
+    server.ok("sim.state", json!({"for": "Driver", "hash": false}))["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "Car")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn ridgeback_run_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("ridgeback-run").join("playthrough.json"));
+    let first = play("ridgeback-run", Some(&script), "97");
+    assert_eq!(status(&first, "course"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["problems"], json!([]), "{first}");
+    assert_eq!(first["hash"], RIDGEBACK_WON_HASH, "golden hash changed");
+    assert_eq!(first["timers"][0]["state"], json!("idle"), "{first}");
+    let second = play("ridgeback-run", Some(&script), "97");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn ridgeback_run_is_won_in_the_rain_by_its_own_playthrough() {
+    let script = text(&game("ridgeback-run").join("playthrough-wet.json"));
+    let first = play("ridgeback-run", Some(&script), "117");
+    assert_eq!(status(&first, "course"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["problems"], json!([]), "{first}");
+    assert_eq!(first["hash"], RIDGEBACK_WET_HASH, "golden hash changed");
+    assert_ne!(
+        first["hash"], RIDGEBACK_WON_HASH,
+        "the rain changes the race"
+    );
+    let second = play("ridgeback-run", Some(&script), "117");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn ridgeback_run_is_lost_by_a_driver_who_does_nothing() {
+    let script = text(&game("ridgeback-run").join("lose-clock.json"));
+    let state = play("ridgeback-run", Some(&script), "242");
+    assert_eq!(status(&state, "course"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["hash"], RIDGEBACK_SLOW_HASH, "golden hash changed");
+    assert_eq!(state["timers"][0]["state"], json!("idle"), "{state}");
+}
+
+#[test]
+fn ridgeback_run_is_lost_when_the_car_stays_on_its_roof() {
+    let script = text(&game("ridgeback-run").join("lose-rolled.json"));
+    let state = play("ridgeback-run", Some(&script), "13");
+    assert_eq!(status(&state, "course"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["hash"], RIDGEBACK_ROOFED_HASH, "golden hash changed");
+}
+
+/// The rules of the race over the control protocol: a gate missed costs ten seconds, the
+/// reset key puts the car back on the road before the last gate it took, at rest and facing
+/// the course, for ten seconds more; a race in the rain takes longer than the same driving
+/// on a dry day, and each keeps a record of its own.
+#[test]
+fn ridgeback_run_s_rules_are_a_penalty_a_reset_and_a_time_per_weather() {
+    // The car is put on the second gate without having passed the first.
+    let mut s = ridgeback_server("ridgeback-missed-gate");
+    ridgeback_script(&mut s, "miss-gate.json");
+    // A world variable of the running world.
+    let vars = |s: &mut Server, name: &str| {
+        s.ok("world.inspect", json!({}))["vars"][name]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(
+        s.ok("sim.state", json!({"hash": false}))["trigger_errors"],
+        json!([])
+    );
+    assert_eq!(vars(&mut s, "penalty_s"), 10.0);
+    assert_eq!(vars(&mut s, "next"), 3.0, "the second gate counts as taken");
+    assert_eq!(vars(&mut s, "phase"), 1.0, "the race goes on");
+    assert!(s.finish());
+
+    // R: back on the road before that gate. The reset rule stands the car on `Reset 1` (14 m
+    // down the road of that gate) with a hand's width of air under its wheels, facing the way
+    // the course runs and level with the road as the world measured it (`yaw1`, `pitch1`,
+    // `roll1`), at rest; it must settle onto the road, not be thrown up by it. Put on its
+    // side, it comes back on its wheels the same way.
+    let mut s = ridgeback_server("ridgeback-reset");
+    let script: Value = serde_json::from_str(
+        &std::fs::read_to_string(game("ridgeback-run").join("reset.json")).unwrap(),
+    )
+    .unwrap();
+    let lines = script.as_array().unwrap();
+    for step in lines.iter().take(6) {
+        s.ok(step[0].as_str().unwrap(), step[1].clone());
+    }
+    assert_eq!(
+        s.ok("sim.state", json!({"hash": false}))["trigger_errors"],
+        json!([])
+    );
+    assert_eq!(vars(&mut s, "penalty_s"), 20.0, "the miss and the reset");
+    let spot = |s: &mut Server| {
+        s.ok("world.inspect", json!({"limit": 1000}))["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "Reset 1")
+            .unwrap_or_else(|| panic!("no entity named Reset 1"))["position"]
+            .clone()
+    };
+    let spot = spot(&mut s);
+    let road = |s: &mut Server, angle: &str| vars(s, &format!("{angle}1"));
+    let car_y = |car: &Value| car["position"][1].as_f64().unwrap();
+    // How far the car is from the spot on the ground plane.
+    let away = |car: &Value| {
+        let (dx, dz) = (
+            car["position"][0].as_f64().unwrap() - spot[0].as_f64().unwrap(),
+            car["position"][2].as_f64().unwrap() - spot[2].as_f64().unwrap(),
+        );
+        (dx * dx + dz * dz).sqrt()
+    };
+    let speed = |v: &Value| {
+        let (x, y, z) = (
+            v[0].as_f64().unwrap(),
+            v[1].as_f64().unwrap(),
+            v[2].as_f64().unwrap(),
+        );
+        (x * x + y * y + z * z).sqrt()
+    };
+    let car = ridgeback_car(&mut s);
+    assert!(away(&car) < 0.05, "not at the spot: {car}");
+    let over = car_y(&car) - spot[1].as_f64().unwrap();
+    assert!(
+        (0.3..0.5).contains(&over),
+        "not just above the road: {over} m: {car}"
+    );
+    assert!(
+        (car["rotation_y_deg"].as_f64().unwrap() - road(&mut s, "yaw")).abs() < 0.05,
+        "not facing the course: {car}"
+    );
+    for angle in ["pitch", "roll"] {
+        let measured = road(&mut s, angle);
+        assert!(
+            (car[format!("{angle}_deg")].as_f64().unwrap() - measured).abs() < 0.05,
+            "not level with the road ({angle}): {car}"
+        );
+    }
+    assert!(
+        speed(&car["velocity_mps"]) < 0.5,
+        "not at rest: {}",
+        car["velocity_mps"]
+    );
+    // The rest of the script, with the half second after each reset tick by tick.
+    let mut resets = 0;
+    let mut upright = Value::Null;
+    for step in lines.iter().skip(6) {
+        let command = step[0].as_str().unwrap();
+        if command == "sim.step" && step[1]["ticks"].as_u64() == Some(30) {
+            let mut highest = car_y(&ridgeback_car(&mut s));
+            for _ in 0..30 {
+                s.ok("sim.step", json!({"ticks": 1}));
+                highest = highest.max(car_y(&ridgeback_car(&mut s)));
+            }
+            resets += 1;
+            let rise = highest - spot[1].as_f64().unwrap();
+            assert!(
+                rise < 0.5,
+                "reset {resets}: thrown off the road: {rise} m over the spot"
+            );
+            assert!(
+                rise > 0.1,
+                "reset {resets}: into the road: {rise} m over the spot"
+            );
+            continue;
+        }
+        s.ok(command, step[1].clone());
+        if command == "sim.step" && step[1]["ticks"].as_u64() == Some(5) {
+            // Lying on its side, the race still on.
+            let side = ridgeback_car(&mut s);
+            let tilt = side["pitch_deg"]
+                .as_f64()
+                .unwrap()
+                .abs()
+                .max(side["roll_deg"].as_f64().unwrap().abs());
+            assert!(tilt > 60.0, "not on its side: {side}");
+        }
+        if command == "sim.step" && step[1]["ticks"].as_u64() == Some(1) {
+            upright = ridgeback_car(&mut s);
+        }
+    }
+    assert_eq!(resets, 2, "the script presses R twice");
+    // On its wheels: an angle as the road's, within `within` degrees.
+    let up = |s: &mut Server, car: &Value, angle: &str, within: f64| {
+        let measured = road(s, angle);
+        assert!(
+            (car[format!("{angle}_deg")].as_f64().unwrap() - measured).abs() < within,
+            "not on its wheels ({angle}): {car}"
+        );
+    };
+    assert!(away(&upright) < 0.05, "not back at the spot: {upright}");
+    up(&mut s, &upright, "pitch", 0.05);
+    up(&mut s, &upright, "roll", 0.05);
+    assert_eq!(vars(&mut s, "penalty_s"), 30.0, "two resets and a miss");
+    assert_eq!(vars(&mut s, "phase"), 1.0, "the race goes on");
+    assert_eq!(
+        vars(&mut s, "rolled_since"),
+        0.0,
+        "lying on its side is forgotten"
+    );
+    // Two more seconds: it has settled onto its wheels. The road there is a track with
+    // ruts, not the plane the heights under four wheels describe, so the car stands a few
+    // degrees off that plane's roll: on its wheels, nearly level. It does not stand still:
+    // the reset leaves it in first gear at the idle, where the engine's drivetrain gives
+    // neither creep nor drag (the clutch passes nothing until the engine is asked or the
+    // wheels turn as fast as the idle in the gear), so on this slope it rolls forward down
+    // the road, slowly: 2.8 m in two seconds, 1.8 m/s. The driver's first input catches it
+    // (`tools/trace.py reset.json` shows it tick by tick).
+    s.ok("sim.step", json!({"ticks": 120}));
+    let car = ridgeback_car(&mut s);
+    assert!(
+        away(&car) < 4.0,
+        "it rolled further than the slope explains: {car}"
+    );
+    up(&mut s, &car, "pitch", 3.0);
+    up(&mut s, &car, "roll", 6.0);
+    let over = car_y(&car) - spot[1].as_f64().unwrap();
+    assert!(
+        (0.1..0.6).contains(&over),
+        "not standing on the road: {over} m over the spot"
+    );
+    assert!(
+        speed(&car["velocity_mps"]) < 2.5,
+        "rolling away faster than the slope explains: {}",
+        car["velocity_mps"]
+    );
+    assert!(s.finish());
+
+    // Dry, then in the rain, by the same driver: two records, the wet one the slower.
+    let mut s = ridgeback_server("ridgeback-records");
+    let world_text = |s: &mut Server, name: &str| {
+        s.ok("world.inspect", json!({}))["vars"][name]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let race_time = |s: &mut Server| world_text(s, "time_text");
+    let record = |s: &mut Server, name: &str| {
+        s.ok("record.get", json!({"name": name}))["value"]
+            .as_f64()
+            .unwrap()
+    };
+    ridgeback_script(&mut s, "playthrough.json");
+    // The clock script writes the best time on its next round.
+    s.ok("sim.step", json!({"ticks": 6}));
+    let dry = race_time(&mut s);
+    assert_eq!(vars(&mut s, "phase"), 3.0, "won");
+    assert_eq!(
+        s.ok("sim.state", json!({"hash": false}))["trigger_errors"],
+        json!([])
+    );
+    s.ok("sim.stop", json!({}));
+    s.ok("sim.start", json!({}));
+    ridgeback_script(&mut s, "playthrough-wet.json");
+    s.ok("sim.step", json!({"ticks": 6}));
+    assert_eq!(vars(&mut s, "phase"), 3.0, "won in the rain");
+    assert_eq!(
+        s.ok("sim.state", json!({"hash": false}))["trigger_errors"],
+        json!([])
+    );
+    let wet = race_time(&mut s);
+    let (dry_s, wet_s) = (record(&mut s, "best_dry_s"), record(&mut s, "best_wet_s"));
+    assert!((dry_s - 95.0).abs() < 0.2, "{dry_s} ({dry})");
+    assert!(
+        wet_s > dry_s + 5.0,
+        "{wet_s} ({wet}) is not slower than {dry_s} ({dry})"
+    );
+    let best = |s: &mut Server| world_text(s, "best_text");
+    assert_eq!(best(&mut s), wet, "the HUD shows the best in this weather");
+    assert!(s.finish());
+}

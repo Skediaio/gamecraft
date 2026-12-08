@@ -52,10 +52,13 @@ pub(crate) const MAX_MESSAGES: usize = 100;
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
-/// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
-/// again, orders a driver to drive, or mends a vehicle's hit zones (simulation state, as a
-/// world command is).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 16] = [
+/// alarm music, AGENTS.md rule 6); what seats a character in a vehicle, takes it out again,
+/// orders a driver to drive, or mends a vehicle's hit zones (simulation state, as a world
+/// command is); what offers a value to a record of the player's runs or takes one away
+/// (`record_cmds.rs`: outside the world, the hash and the journal, since 2026-12-07); and what
+/// puts a body somewhere else between two ticks, at rest or not: the reset of a car that
+/// rolled (`body.teleport`, since 2026-12-07).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 19] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -72,11 +75,28 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 16] = [
     "vehicle.exit",
     "vehicle.repair",
     "ai.drive",
+    "record.set",
+    "record.remove",
+    "body.teleport",
 ];
 
 /// Whether a command of any scope may run inside a trigger's `do`.
 pub(crate) fn runs_in_a_trigger(command: &str) -> bool {
     TRIGGER_PLAY_COMMANDS.contains(&command)
+}
+
+/// The commands a rule may run besides world commands, as a list for a refusal.
+pub(crate) fn rule_commands() -> String {
+    let mut names: Vec<String> = TRIGGER_PLAY_COMMANDS
+        .iter()
+        .map(|command| format!("`{command}`"))
+        .collect();
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() {
+        last
+    } else {
+        format!("{} or {last}", names.join(", "))
+    }
 }
 /// The placeholder for the entity that caused the event.
 pub(crate) const WHO: &str = "$who";
@@ -755,10 +775,9 @@ fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String>
             Some(_) if runs_in_a_trigger(&step.command) => {}
             Some(_) => {
                 return Err(format!(
-                    "step {}: a script cannot run `{command}`; use a world command, message.show, \
-                     timer.start, timer.stop, music.play, music.stop, sound.emit, effect.emit, \
-                     effect.burst, effect.stop or effect.clear",
-                    index + 1
+                    "step {}: a script cannot run `{command}`; a rule runs world commands, {}",
+                    index + 1,
+                    rule_commands()
                 ));
             }
         }

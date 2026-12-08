@@ -40,7 +40,8 @@ it is, and a screen operation on it is refused naming `item`, as for anything no
 An item shows its icon (the item's `icon`, a pack image), its name, its count and its mass. A
 magazine's rounds are **never** shown unless the HUD profile in use sets `inventory_rounds`;
 otherwise the screen shows the words of the profile's magazine bands, by feel (the builtin
-profile: "MAGAZINE FULL", "MAGAZINE LIGHT", ...). A profile without bands shows nothing.
+profile: "MAGAZINE FULL" of a full magazine only, "MAGAZINE NEARLY FULL", "MAGAZINE LOW",
+...). A profile without bands shows nothing.
 
 `ui.state` reports all of this as JSON; the renderer draws exactly that (`view.render` with
 `ui: "inventory"`).

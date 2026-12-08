@@ -1,0 +1,76 @@
+{
+  "gamecraft_menu": 1,
+  "id": "lost-time",
+  "pause": true,
+  "opens": {
+    "all": [
+      {
+        "var": "phase",
+        "op": "==",
+        "value": 4
+      },
+      {
+        "var": "lost_reason",
+        "op": "==",
+        "value": 2
+      }
+    ]
+  },
+  "screens": [
+    {
+      "id": "lost-time",
+      "title": {
+        "key": "rr.lost_time"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "why",
+              "text": {
+                "key": "rr.lost_why_time",
+                "args": {
+                  "minutes": 4
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "gates",
+              "text": {
+                "key": "rr.lost_gates",
+                "args": {
+                  "n": {
+                    "bind": "var.gate"
+                  },
+                  "count": 8
+                }
+              }
+            },
+            {
+              "kind": "button",
+              "id": "again",
+              "text": {
+                "key": "rr.again"
+              },
+              "act": {
+                "op": "restart"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "quit",
+              "text": {
+                "key": "menu.quit"
+              },
+              "act": {
+                "op": "quit"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

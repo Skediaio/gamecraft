@@ -161,6 +161,52 @@ prefab's children included (`gamecraft_world::prefab_box`).
 Format version 1 is kept: `prefabs`, `prefab`, `parent` and `overrides` are optional, and a
 document without them is written exactly as before (the same text, so the same static hash).
 
+### Any entity's parent
+
+**Any entity can belong to another, and moves with it while the world is played**
+(2026-12-08; `decisions.md`, *Any entity can belong to another*). `parent` is no longer a
+prefab's alone. `entity.add` takes a `parent`: its `position` and turn are then where the
+entity stands in the parent's frame, as a child's `offset` and `rotation_y_deg` are, and
+`at`, `span` and `offset_m` are errors. `entity.attach {id, parent, keep_world? = true}`
+makes an entity that exists belong to another: it keeps its world pose (its place in the
+parent's frame follows from where both stand), or with `keep_world: false` takes its
+`position` and turn as that place and moves to where the parent puts it. `entity.detach
+{id}` makes it stand on its own, where it is. The rules of a prefab's child apply to any
+child: it moves with `entity.set`, is removed with its parent, a chain of parents is at
+most 16 deep, an entity is never below itself, and an entity that sits in a slot is not
+attached (`inventory.move` it out first). A child of a prefab attached elsewhere is an
+entity of its own from then on.
+
+**While a simulation runs, the tick carries them** (`gamecraft-sim/src/hierarchy.rs`). A
+mover is an entity with a `body` or a `character`. After the characters, the bodies, the
+riders and the mounts stepped, and before the launchers fire, every child of a mover is
+placed where it stands in the parent's frame, level by level (the children of the movers
+first, then theirs) and in id order, with the document's own maths
+(`gamecraft_world::hierarchy::{place_child, relative}`): what the tick writes and what
+`entity.set` writes agree to the bit. When the parent moved and the child did not, it goes
+to its place in the parent's new frame. When the child moved itself (a character walking on
+a character), it keeps what it walked and its place is measured again. When both moved,
+what the child did itself is taken from the parent's frame of the tick before to the frame
+now: walking on a platform. A prefab's child that stands exactly where its prefab puts it
+is carried as that child, with the prefab's own `offset` and turn: it stays derived data,
+and the document of a vehicle prefab with children does not grow a child edit per tick. A
+carried child has no solid and no fixed collider to bring along (below): its entity's pose
+is written and its cell in the spatial index. The poses are in the state hash under a mark
+of their own, so a world without a child below a mover hashes as before. The document is
+untouched until the result is kept. What the simulation met earlier in the tick (a ray, a
+round in flight) sees a carried child one tick late. A door is no mover: its children stay
+where they are, as before.
+
+**What a child of a mover may be** (`World::check_child`). A rigid body is never a child:
+the physics moves it, not a parent (as before). Below a rigid body or a character a child
+holds no collider, a solid `shape` or a solid `model`: it would be a collider where the
+mover is moved, and shove the body or stop the character (the finding of the review of
+2026-11-29, kept). Below a rigid body a child is no character: it rides in a seat or stands
+on the body. So a body above children that hold nothing it meets is a valid document since
+2026-12-08, where before a body could have no children at all. The rules are checked on the
+entity a command changes, and the sentence names the mover and the child and says what to
+take off.
+
 ### Materialised, not resolved on read
 
 The effective components are **materialised** in `gamecraft-world`: in memory an instance's
@@ -243,5 +289,6 @@ A 6-child prefab costs 220 bytes per instance in the pretty-printed file instead
 At most 1000 prefabs, 64 children per prefab, and 16 levels of parents (a loop in a bad file is
 an error that names the entity); prefabs nest 8 levels deep and one instance places at most 4096
 entities. Children follow
-`entity.set`, not the simulation: a character that walks leaves its children where they were
-(hierarchies that move with simulated bodies come with full orientation, M3).
+`entity.set`, and below a mover the tick (*Any entity's parent*): a character that walks
+carries its children along. Full orientation of a character's children (pitch and roll of the
+parent) is not taken along: a character stands upright.

@@ -1476,14 +1476,21 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[Binding::press(Input::F1), Binding::press(Input::PadSelect)],
     ),
+    // `interact` is also the way into a vehicle and out of it (`docs/design/controls.md`,
+    // *Driving*): beside a vehicle with seats it takes the nearest free seat with a door,
+    // and seated it leaves the seat. F is bound beside E for that, in every mode.
     action(
         "interact",
-        "Interact",
+        "Interact: work a door or an interactable in reach; get into the nearest vehicle; get out of the seat",
         Group::Interface,
         Kind::Button,
         Output::Input,
         true,
-        &[Binding::press(Input::KeyE), Binding::press(Input::PadWest)],
+        &[
+            Binding::press(Input::KeyE),
+            Binding::press(Input::KeyF),
+            Binding::press(Input::PadWest),
+        ],
     ),
     action(
         "pause",
@@ -1569,6 +1576,27 @@ pub const ACTIONS: &[Action] = &[
     action(
         "diff_lock",
         "Drive: lock or unlock the differentials marked lockable, once a press",
+        Group::Vehicles,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    // Changing seats inside a vehicle, on the press (`docs/design/physics.md`, *Seats*): the
+    // next seat with a place free, round the list, and the one before. They go with a record
+    // while the character sits in any seat, a driver's or not.
+    action(
+        "seat_next",
+        "Drive: the next free seat of the vehicle, once a press",
+        Group::Vehicles,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "seat_previous",
+        "Drive: the free seat before this one, once a press",
         Group::Vehicles,
         Kind::Button,
         Output::Input,
@@ -2583,15 +2611,19 @@ impl Default for ActionMap {
 /// *Driving*).
 pub const DRIVING_MODE: &str = "driving";
 
-/// The driving mode's layer: the walking keys drive there. W and S the engine (reverse), A
-/// and D the steering (left is +1, as `steer` counts), Space the brakes; the pad's left stick
-/// and its south button the same. H the handbrake (the pad's right stick pressed), X the
-/// clutch pedal, the arrow keys up and down the gears (the pad's cross up and down), G the
-/// differential lock: what a car with a drivetrain makes something of
-/// (`docs/design/vehicle-dynamics.md`, *Step 3*); the clutch and the lock have no pad button
-/// by default, so a pack or a player binds them where its cars need them. The layer's
-/// bindings sit under a pack's and the user's, so a game and a player rebind them like any
-/// other.
+/// The driving mode's layer: the walking keys drive there, as a car's pedals and its wheel
+/// (`docs/design/controls.md`, *Driving*). W the engine; S the brakes and, once the vehicle
+/// is all but stopped, the engine in reverse (S is bound to both pedals, and the simulation
+/// keeps the brake above [`gamecraft_sim::PEDAL_STOP_MPS`] and lets the throttle have its way
+/// under it); A and D the steering, left +1 as `steer` counts, turned at the vehicle's
+/// steering rate; Space the handbrake. The pad's left stick is the engine (back: the brakes,
+/// then reverse) and the steering, its south button the brakes and then reverse, the right
+/// stick pressed the handbrake. R the next seat and T the one before. X the clutch pedal, the
+/// arrow keys up and down the gears (the pad's cross up and down), G the differential lock:
+/// what a car with a drivetrain makes something of (`docs/design/vehicle-dynamics.md`,
+/// *Step 3*); the clutch and the lock have no pad button by default, so a pack or a player
+/// binds them where its cars need them. The layer's bindings sit under a pack's and the
+/// user's, so a game and a player rebind them like any other.
 pub fn driving_layer() -> Layer {
     let mut layer = Layer::new();
     layer.set(
@@ -2600,6 +2632,7 @@ pub fn driving_layer() -> Layer {
             Binding::scaled(Input::KeyW, 1.0),
             Binding::scaled(Input::KeyS, -1.0),
             Binding::scaled(Input::PadLeftStickY, 1.0),
+            Binding::scaled(Input::PadSouth, -1.0),
         ],
     );
     layer.set(
@@ -2613,17 +2646,20 @@ pub fn driving_layer() -> Layer {
     layer.set(
         "brake",
         vec![
-            Binding::scaled(Input::Space, 1.0),
+            Binding::scaled(Input::KeyS, 1.0),
+            Binding::scaled(Input::PadLeftStickY, -1.0),
             Binding::scaled(Input::PadSouth, 1.0),
         ],
     );
     layer.set(
         "handbrake",
         vec![
-            Binding::scaled(Input::KeyH, 1.0),
+            Binding::scaled(Input::Space, 1.0),
             Binding::scaled(Input::PadRightThumb, 1.0),
         ],
     );
+    layer.set("seat_next", vec![Binding::press(Input::KeyR)]);
+    layer.set("seat_previous", vec![Binding::press(Input::KeyT)]);
     layer.set("clutch", vec![Binding::scaled(Input::KeyX, 1.0)]);
     layer.set(
         "gear_up",
@@ -4502,6 +4538,7 @@ mod tests {
             ("jump", Input::Space),
             ("vault", Input::KeyV),
             ("interact", Input::KeyE),
+            ("interact", Input::KeyF),
             ("fire", Input::MouseLeft),
             ("toggle_view", Input::F1),
             ("quick_save", Input::F5),

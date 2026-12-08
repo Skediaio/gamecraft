@@ -40,7 +40,8 @@
 //! input of their characters), the characters move (a character that is down takes no input; a
 //! landing from a fall costs health: [`falls`]), the rigid bodies move (one step of the
 //! physics, then each body's pose is written into its entity; [`physics`], *Rigid bodies*
-//! below), the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles
+//! below), the children of what moved are carried at their place in its frame (`hierarchy`),
+//! the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles
 //! fly ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`; the characters a
 //! segment may hit are found through the cells of the tick, [`cells`]). Then the events
 //! above are detected. The events of a tick are the scenario events above, then the `down` of
@@ -265,6 +266,7 @@ pub mod drivetrain;
 mod events;
 pub mod falls;
 pub mod held_back;
+mod hierarchy;
 mod incapacity;
 pub mod index;
 mod kit;
@@ -305,6 +307,10 @@ pub mod wear;
 pub mod zones;
 
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
+pub use ballistics::{
+    Medium, WATER_DENSITY_KG_M3, WATER_RICOCHET_DEG, WATER_RICOCHET_TURN, WATER_SPENT_MPS,
+    WATER_TUMBLE_DRAG,
+};
 pub use behaviour::{
     Brain, BrainState, DOINGS, Doing, GRAPH_ID as BEHAVIOUR_GRAPH_ID, GraphRun, Graphs,
     HASH_MARK_GRAPHS, Rhythm,
@@ -338,8 +344,9 @@ pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
     AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse, JointSpec,
-    JointState, Kind, Link, Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec,
-    VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
+    JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
+    VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
+    pedals,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
@@ -472,6 +479,8 @@ const HASH_MARK_INSIDE: u64 = 0x5A0E_5A0E_5A0E_5A0E;
 const HASH_MARK_HELD: u64 = 0x1A7E_1A7E_1A7E_1A7E;
 /// Marks the held facings in the state hash.
 const HASH_MARK_FACE: u64 = 0xFACE_FACE_FACE_FACE;
+/// Marks the seat buttons held at the end of a tick in the state hash (only while any is).
+const HASH_MARK_SEAT_BUTTONS: u64 = 0x5EA7_5EA7_0000_0005;
 /// Marks the timers that were started in the state hash.
 const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
 /// Marks the stance, the lean and the free look of characters that are not at the default
@@ -796,6 +805,14 @@ pub struct Input {
     /// Of a seated driver: the differential lock button, a toggle on the press.
     #[serde(default, skip_serializing_if = "is_off")]
     pub diff_lock: bool,
+    /// Of a character seated in a vehicle: the button that moves it to the next seat of the
+    /// vehicle, once, when it turns true ([`seats`], *Changing seats*).
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub seat_next: bool,
+    /// Of a character seated in a vehicle: the button that moves it to the previous seat,
+    /// once, when it turns true.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub seat_previous: bool,
 }
 
 impl Input {
@@ -855,6 +872,8 @@ impl Input {
             && self.throttle == 0.0
             && self.steer == 0.0
             && self.brake == 0.0
+            && !self.seat_next
+            && !self.seat_previous
     }
 }
 
@@ -966,6 +985,8 @@ impl Default for Input {
             gear_up: false,
             gear_down: false,
             diff_lock: false,
+            seat_next: false,
+            seat_previous: false,
         }
     }
 }
@@ -1374,6 +1395,9 @@ pub struct Sim {
     inside: BTreeSet<(EntityId, EntityId)>,
     /// Characters whose input held `interact` at the end of the last tick.
     held: BTreeSet<EntityId>,
+    /// For each character whose input held a seat button at the end of the last tick, which:
+    /// [`Input::seat_next`], [`Input::seat_previous`]. A button acts when it turns true, once.
+    seat_held: BTreeMap<EntityId, [bool; 2]>,
     /// The weapons that are lowered on a toggle or down by a run, coming up, or have a shot
     /// asked for while down ([`lower`] docs).
     pub(crate) lower: lower::State,
@@ -1577,6 +1601,18 @@ pub struct Sim {
     physics: physics::Physics,
     /// The entities of the running world with a `body` component, in id order.
     rigids: Vec<EntityId>,
+    /// The entities of the running world that have a parent, by parent: the children of
+    /// each, in id order ([`hierarchy`]). Brought up to date for the entities a take-over
+    /// touched, made again by a whole one.
+    children: BTreeMap<EntityId, Vec<EntityId>>,
+    /// The children the ticks carry ([`hierarchy`]): the children of the movers first, then
+    /// theirs, at most [`gamecraft_world::limits::MAX_HIERARCHY_DEPTH`] levels, each level
+    /// in id order. Made again at every take-over, from the movers and `children`.
+    carried_levels: Vec<Vec<EntityId>>,
+    /// How each carried child stands in its parent's frame, and where it and its parent
+    /// stood at the last pass ([`hierarchy`]): by entity. In the state hash under a mark,
+    /// through where each child stands.
+    carries: BTreeMap<EntityId, hierarchy::Carry>,
     /// The entities with a joint, in id order ([`Sim::sync_joints`]).
     joints: Vec<EntityId>,
     /// What each joint measures from: the frames it was made with, kept from one take-over
@@ -1807,6 +1843,7 @@ impl Sim {
             watch: events::Watch::default(),
             inside: BTreeSet::new(),
             held: BTreeSet::new(),
+            seat_held: BTreeMap::new(),
             lower: lower::State::default(),
             events: Vec::new(),
             dropped_events: 0,
@@ -1884,6 +1921,9 @@ impl Sim {
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Vec::new(),
+            children: BTreeMap::new(),
+            carried_levels: Vec::new(),
+            carries: BTreeMap::new(),
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
@@ -3334,10 +3374,15 @@ impl Sim {
     /// Where the eyes of the character `id` are, world metres: over its feet by its stance,
     /// ahead of them when it lies, and sideways with its lean ([`Posture::eye`]). Its
     /// launcher's sight line passes through them; its bore is the same point, `sight_height_m`
-    /// lower with a sight. `None` when it is not a character.
+    /// lower with a sight. `None` when it is not a character. In a seat with an `eye`
+    /// ([`Seat::eye`], since 2026-12-08) the eyes are there, where the vehicle stands and as
+    /// it is turned ([`Sim::seat_eye`]).
     pub fn eye(&self, id: EntityId) -> Option<[f64; 3]> {
         let entity = self.world.entity(id)?;
         let character = entity.character()?;
+        if let Some(at) = self.seat_eye(id) {
+            return Some(at);
+        }
         Some(
             self.posture_or_default(id)
                 .eye(entity.position, entity.rotation_y_deg, character),
@@ -3627,6 +3672,16 @@ impl Sim {
         e.character()?;
         self.water
             .depth_at(e.position[0], e.position[2], e.position[1])
+    }
+
+    /// The medium the projectile `p` of [`Sim::projectiles`] flies through at its position:
+    /// [`Medium::Water`] under the surface of a water area that lies over the ground there
+    /// (`Waters::submerged` of `water`), `None` in the air. Derived, not stored: what
+    /// `sim.state` says of a round as `medium` (`docs/design/ballistics.md`, *In water*).
+    pub fn projectile_medium(&self, p: &Projectile) -> Option<Medium> {
+        self.water
+            .submerged(p.position, self.heights.as_deref())
+            .map(|_| Medium::Water)
     }
 
     /// Whether the running world has water ([`water`]).
@@ -5570,6 +5625,8 @@ impl Sim {
             let actions = self.sync_actions();
             // The mounts turn towards where their gunners look, now the vehicles moved.
             self.step_mounts();
+            // Now that every mover has stepped, the children of what moved are carried.
+            self.carry_children();
             let shots = self.shoot();
             let hits = self.fly();
             // Who a round hit or a fall hurt in this tick, before the events go their way:
@@ -6388,6 +6445,7 @@ impl Sim {
         found.extend(self.advance_clips());
         let now = events::memberships(&self.world, characters, &self.watch.zones);
         let mut held = BTreeSet::new();
+        let mut seat_held = BTreeMap::new();
         for &id in characters {
             let mut mine: Vec<(EntityId, u8, EventKind)> = Vec::new();
             for &(who, zone) in self
@@ -6402,6 +6460,26 @@ impl Sim {
                 if !self.inside.contains(&(who, zone)) {
                     mine.push((zone, 1, EventKind::Enter { who, zone }));
                 }
+            }
+            // The seat buttons act when they turn true: a seated character moves to the
+            // next or the previous seat of its vehicle ([`Sim::change_seat`]), or the problem
+            // says why not. Both at once is the next.
+            let buttons = self
+                .inputs
+                .get(&id)
+                .map_or([false; 2], |i| [i.seat_next, i.seat_previous]);
+            let before = self.seat_held.get(&id).copied().unwrap_or([false; 2]);
+            if buttons != [false; 2] {
+                seat_held.insert(id, buttons);
+            }
+            if (buttons[0] && !before[0] || buttons[1] && !before[1])
+                && self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some())
+                && let Err(why) = self.change_seat(id, buttons[0] && !before[0])
+            {
+                self.problem(why.to_string());
             }
             let pressing = self.inputs.get(&id).is_some_and(|i| i.interact);
             if pressing {
@@ -6473,6 +6551,7 @@ impl Sim {
         }
         self.inside = now;
         self.held = held;
+        self.seat_held = seat_held;
         let tick = self.tick;
         for kind in found {
             self.push_event(tick, kind);
@@ -6948,6 +7027,8 @@ impl Sim {
                 .is_some_and(|before| before.on != light.on)
         });
         self.held.retain(|who| self.bodies.contains_key(who));
+        self.seat_held
+            .retain(|who, _| self.bodies.contains_key(who));
         self.lower
             .retain(|who| self.bodies.contains_key(&who) && world.entity(who).is_some());
         // The damage of a plate goes with the character that still wears that plate: a plate
@@ -6982,6 +7063,8 @@ impl Sim {
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
         self.move_door_colliders();
+        // The children the ticks carry, below the movers of the world taken over.
+        self.sync_carries(&running, touched.as_deref());
         // A body in somebody's hands that the change made again is where the world puts it
         // now: it leaves the hands, said as the tick that just ended.
         for body in std::mem::take(&mut self.unheld) {
@@ -7212,6 +7295,19 @@ impl Sim {
         position: Option<[f64; 3]>,
         orientation: Option<Orientation>,
     ) -> Result<(), SimError> {
+        self.teleport_body_still(id, position, orientation, false)
+    }
+
+    /// [`Sim::teleport_body`]; with `still`, the body arrives at rest: its velocity and its
+    /// turn are nought, and a vehicle's wheels stop spinning and forget the slip each tyre
+    /// stored and the ground they sank in (a reset after a roll, 2026-12-07).
+    pub fn teleport_body_still(
+        &mut self,
+        id: EntityId,
+        position: Option<[f64; 3]>,
+        orientation: Option<Orientation>,
+        still: bool,
+    ) -> Result<(), SimError> {
         self.check_not_held(id)?;
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         let position = position.unwrap_or(entity.position);
@@ -7228,7 +7324,7 @@ impl Sim {
             position,
             rotation: [q.x, q.y, q.z, q.w],
         };
-        self.physics.teleport(id, pose)?;
+        self.physics.teleport_still(id, pose, still)?;
         // The entity gets the angles as they were given, not read back from the quaternion.
         if let Some(entity) = self.world.entity_mut(id) {
             entity.position = position;
@@ -7281,8 +7377,13 @@ impl Sim {
             }
             &folded
         };
-        self.physics
-            .step_vehicles(inputs, &self.world, &mut self.ruts, self.tick);
+        self.physics.step_vehicles(
+            inputs,
+            &self.world,
+            self.heights.as_deref(),
+            &mut self.ruts,
+            self.tick,
+        );
         // The ruts that sprang back whole leave the layer.
         self.ruts.recover(self.tick);
         // The bodies in the hands go back in front of their holders, where they are written.
@@ -8235,7 +8336,8 @@ impl Sim {
     /// ([`treat`]), the slot in the hands of the characters that carry `weapons` where it is
     /// not the document's, their switches under way and what each slot keeps
     /// ([`weapons`] docs), and what the behaviours that set a skill number know and feel
-    /// ([`ai`]). Events waiting to be
+    /// ([`ai`]), and the children the ticks carry, each with its parent and where it stands
+    /// ([`hierarchy`]). Events waiting to be
     /// taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
@@ -8418,8 +8520,18 @@ impl Sim {
         self.hash_climb(&mut hasher);
         self.hash_swim(&mut hasher);
         self.hash_doors(&mut hasher);
+        self.hash_carried(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
+        // Last, and only while a seat button is held, so that every other world hashes as
+        // before the buttons existed.
+        if !self.seat_held.is_empty() {
+            hasher.write_u64(HASH_MARK_SEAT_BUTTONS);
+            for (id, buttons) in &self.seat_held {
+                hasher.write_u64(id.0);
+                hasher.write_u8(u8::from(buttons[0]) | (u8::from(buttons[1]) << 1));
+            }
+        }
         hasher.finish()
     }
 
@@ -9785,6 +9897,7 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
             given: given.clone(),
         }),
         brakes: vehicle.brakes.clone(),
+        steering: vehicle.steering,
         zones: vehicle
             .zones
             .iter()

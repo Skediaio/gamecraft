@@ -16,7 +16,11 @@
 //!   along the surface and [`RICOCHET_RESTITUTION`] of its speed into it, turned by a seeded
 //!   cone of [`RICOCHET_SCATTER_MRAD`], and its energy follows its speed: a `ricochet` event.
 //!   The scatter never turns it back into the surface it just left: the half of the cone that
-//!   would point into it is mirrored, so a round does not rattle on one spot.
+//!   would point into it is mirrored, so a round does not rattle on one spot. The surface of
+//!   water skips a round that meets it under
+//!   [`gamecraft_sim::ballistics::WATER_RICOCHET_DEG`] the same way, by [`skip`]: off at twice
+//!   the angle it came in at, with its speed, turned by the same cone, and upset like any
+//!   bounced round (`crate::combat`).
 //! - **Deflection and upset.** A round that goes through a layer is turned by a seeded cone of
 //!   `deflect_mrad_per_m * s` (at most [`MAX_DEFLECTION_MRAD`]). The first surface that turns it
 //!   also takes its stability: from then on it flies with [`TUMBLED_BC_SHARE`] of its ballistic
@@ -38,6 +42,7 @@
 //! and a round's casts are bounded whatever a pack makes its layers.
 
 use std::collections::BTreeMap;
+use std::f64::consts::FRAC_PI_2;
 
 use gamecraft_math::{Portable, Rng, deg_to_rad};
 use gamecraft_world::{EntityId, Material};
@@ -149,6 +154,41 @@ pub fn bounce(dir: [f64; 3], normal: [f64; 3]) -> ([f64; 3], f64) {
         Some(unit) if share.is_finite() => (unit, share.clamp(0.0, 1.0)),
         _ => (dir, 0.0),
     }
+}
+
+/// A round along the unit `dir` that skips off the surface of water, whose outward normal is
+/// the unit `normal`: the way it flies on in (a unit vector) and the share of its speed it
+/// keeps. Measured in the vertical plane of its way, it comes in at an angle of the surface
+/// and leaves at [`crate::ballistics::WATER_RICOCHET_TURN`] times that, and it keeps its
+/// speed: what the splash it throws costs is not a number the sources give, and is left out.
+/// A share of 0, with `dir` back, for a way that does not come in through the surface or
+/// cannot be measured. ([`bounce`] is the ricochet off a hard surface, with its
+/// restitution.)
+pub fn skip(dir: [f64; 3], normal: [f64; 3]) -> ([f64; 3], f64) {
+    let into = -dot(dir, normal);
+    // The way it came, taken along the surface: the plane it is turned in.
+    let along = [
+        dir[0] - normal[0] * dot(dir, normal),
+        dir[1] - normal[1] * dot(dir, normal),
+        dir[2] - normal[2] * dot(dir, normal),
+    ];
+    // A round that does not come in, or comes straight in (no way along to turn in), is not
+    // one this is for: it keeps its way and nothing of the rule here is measured.
+    let Some(along) = ray::normalize(along).filter(|_| into > 0.0 && into < 1.0) else {
+        return (dir, 0.0);
+    };
+    // The angle it came in at, and the angle it leaves at: the same way along the surface,
+    // turned up out of it.
+    let leaves_at = (into.pasin() * crate::ballistics::WATER_RICOCHET_TURN).min(FRAC_PI_2);
+    let (up, on) = leaves_at.psin_cos();
+    (
+        [
+            along[0] * on + normal[0] * up,
+            along[1] * on + normal[1] * up,
+            along[2] * on + normal[2] * up,
+        ],
+        1.0,
+    )
 }
 
 /// Two unit vectors that with the unit `d` span a frame perpendicular to it: `None` for a `d`
@@ -461,7 +501,7 @@ pub(crate) fn segment<'c>(
                 target: strike.found.entity,
                 point,
                 normal,
-                material: name.to_owned(),
+                material: Some(name.to_owned()),
                 entry_speed_mps: speed,
                 entry_energy_j: energy_j,
                 speed_mps: speed_out,

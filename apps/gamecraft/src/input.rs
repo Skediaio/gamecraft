@@ -26,12 +26,14 @@
 //! and Space held on stays without a jump until it is let go.
 //!
 //! Driving is a mode of its own (`docs/design/controls.md`, *Driving*): while the character
-//! the window plays sits in a driver's seat, the window says so
-//! ([`Controls::set_driving`]), the three actions of the driving mode's layer
-//! (`throttle`, `steer`, `brake`: the walking keys there) go into the record and are sent with
-//! it, zeros included, and nothing of them is sent on foot. The view turns with the seat: the
-//! mouse turns the head apart from the body, as far round as it likes, and the body's facing
-//! follows the seat ([`Controls::face`] each frame).
+//! the window plays sits in a seat, a driver's or not, the window says so
+//! ([`Controls::set_seated`]) and the seat buttons of the driving mode's layer (`seat_next`,
+//! `seat_previous`) go into the record and are sent with it, off or on; in a driver's seat
+//! the window says so too ([`Controls::set_driving`]) and the three actions of the layer
+//! (`throttle`, `steer`, `brake`: the walking keys there) go with every record, zeros
+//! included: W the engine, S the brake and the reverse together. Nothing of them is sent on
+//! foot. The view turns with the seat: the mouse turns the head apart from the body, as far
+//! round as it likes, and the body's facing follows the seat ([`Controls::face`] each frame).
 //!
 //! How much of the look is taken is the camera's to say ([`Controls::set_look`],
 //! `docs/design/camera.md`, *Look*): a player camera takes it all; a camera the world places
@@ -87,6 +89,11 @@ const OWN_FIELDS: [&str; 25] = [
 /// 3*): two pedals and three buttons. They go into a record only while the character drives,
 /// as the three above do, off or on, each a button's level or an axis's value.
 const DRIVING_FIELDS: [&str; 5] = ["handbrake", "clutch", "gear_up", "gear_down", "diff_lock"];
+
+/// Changing seats inside a vehicle (`docs/design/physics.md`, *Seats*). They go into a record
+/// while the character sits in any seat, a driver's or not: R is the next free seat, T the one
+/// before, in the driving mode's layer.
+const SEAT_FIELDS: [&str; 2] = ["seat_next", "seat_previous"];
 
 /// The window's actions the window reads as a level from frame to frame, so their turning on
 /// is nothing that fires: `focus` ([`Controls::focusing`]).
@@ -485,6 +492,7 @@ impl InputRecord {
                 a.output == Output::Input
                     && !OWN_FIELDS.contains(&a.id.as_ref())
                     && !DRIVING_FIELDS.contains(&a.id.as_ref())
+                    && !SEAT_FIELDS.contains(&a.id.as_ref())
                     && WeaponAsk::of(a.id.as_ref()).is_none()
             })
             .map(|a: &'static gamecraft_engine::controls::Action| {
@@ -589,6 +597,8 @@ pub struct Controls {
     jump_muted: bool,
     /// The character sits in a driver's seat ([`Controls::set_driving`]).
     driving: bool,
+    /// The character sits in a seat, a driver's or not ([`Controls::set_seated`]).
+    seated: bool,
     /// The window actions that fired and were not taken yet.
     actions: VecDeque<Action>,
     /// The modes' actions that fired and were not taken yet
@@ -687,6 +697,7 @@ impl Controls {
             cycle_synced: false,
             jump_muted: false,
             driving: false,
+            seated: false,
             actions: VecDeque::new(),
             mode_fired: VecDeque::new(),
             declared,
@@ -728,6 +739,18 @@ impl Controls {
     /// Whether the character sits in a driver's seat ([`Controls::set_driving`]).
     pub fn driving(&self) -> bool {
         self.driving
+    }
+
+    /// Whether the character sits in a seat, a driver's or not: the window says so each time
+    /// it changes, and from then on the seat buttons go with every record, off or on, so that
+    /// a passenger changes seats too.
+    pub fn set_seated(&mut self, seated: bool) {
+        self.seated = seated;
+    }
+
+    /// Whether the character sits in a seat ([`Controls::set_seated`]).
+    pub fn seated(&self) -> bool {
+        self.seated
     }
 
     /// How much of the look the camera in use takes, from now on
@@ -1112,6 +1135,15 @@ impl Controls {
         // off or on, as the three pedals are.
         if self.driving {
             for id in DRIVING_FIELDS {
+                if let Some(kind) = gamecraft_engine::controls::action_of(id).map(|a| a.kind) {
+                    extra.insert(id, value_of(id, kind));
+                }
+            }
+        }
+        // The seat buttons while the character sits in any seat: off or on, so that the
+        // simulation sees the press.
+        if self.seated {
+            for id in SEAT_FIELDS {
                 if let Some(kind) = gamecraft_engine::controls::action_of(id).map(|a| a.kind) {
                     extra.insert(id, value_of(id, kind));
                 }

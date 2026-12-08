@@ -21,6 +21,7 @@ mod format;
 mod fuzz;
 mod glow;
 mod held_view;
+mod hierarchy;
 mod hit_zones;
 mod instance;
 mod joint;

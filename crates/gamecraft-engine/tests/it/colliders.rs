@@ -354,11 +354,20 @@ fn a_hidden_shape_collides_rays_and_is_written_only_when_hidden() {
         json!({"id": "Walker", "visible": "no"}),
         &["`visible` must be boolean"],
     );
+    // A character is shown or hidden too (the unseen driver of a car, 2026-12-07); an
+    // entity with none of what `visible` shows is refused, and says so.
+    s.run("entity.set", &json!({"id": "Walker", "visible": true}))
+        .unwrap();
+    s.run(
+        "entity.add",
+        &json!({"name": "Note", "position": [0, 0, 0]}),
+    )
+    .unwrap();
     refuse(
         &mut s,
         "entity.set",
-        json!({"id": "Walker", "visible": true}),
-        &["no shape"],
+        json!({"id": "Note", "visible": true}),
+        &["no shape or model", "no character either"],
     );
     let _ = snapshot(&s);
 }

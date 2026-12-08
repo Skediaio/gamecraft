@@ -303,6 +303,10 @@ pub struct Dynamics {
     pub wheels: Vec<WheelDynamic>,
     /// What the drivetrain keeps, when the vehicle has one ([`crate::drivetrain`]).
     pub drivetrain: Option<DrivetrainState>,
+    /// How far the steering wheels are turned, radians, positive to the left: what the
+    /// steering keeps when the vehicle has a `steering` block, as the angle asked of it is
+    /// approached at the block's rate ([`crate::physics::Vehicle::feed`]); 0 without one.
+    pub steer_rad: f64,
 }
 
 /// What one wheel did in a tick. The forces are means over the tick; the places are the end
@@ -1857,6 +1861,7 @@ impl VehicleModel {
                 })
                 .collect(),
             drivetrain: self.drivetrain.as_ref().map(DrivetrainModel::new_state),
+            steer_rad: 0.0,
         }
     }
 
@@ -3279,6 +3284,7 @@ mod tests {
             drag: 0.5,
             drivetrain: None,
             brakes: None,
+            steering: None,
             zones: Vec::new(),
         }
     }
@@ -4398,6 +4404,7 @@ mod grip_tests {
             drag: 0.5,
             drivetrain: None,
             brakes: None,
+            steering: None,
             zones: Vec::new(),
         }
     }
