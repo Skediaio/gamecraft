@@ -22,6 +22,7 @@ mod convex;
 mod cover;
 mod cover_plants;
 mod determinism;
+mod dive;
 mod doors;
 mod down_after;
 mod drive;

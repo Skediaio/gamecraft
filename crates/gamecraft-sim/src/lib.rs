@@ -92,7 +92,8 @@
 //! a while. Water is [`water`]: a character whose feet are under
 //! the surface wades, slower by depth, and water deeper than [`water::WADE_MAX_DEPTH_M`] is
 //! refused, unless its `character` has a `swim` block on: then it floats at the surface and
-//! swims across ([`water`], *Swimming*).
+//! swims across ([`water`], *Swimming*), dives by its input and holds its breath under water
+//! ([`dive`]).
 //!
 //! A behaviour whose `path` is `nav` walks the corners of a route over the navigation mesh
 //! that the engine hands the simulation ([`walk`]: [`Sim::set_walk`]); one without a walk goes
@@ -149,8 +150,10 @@
 //!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. A `water`
 //!    that flows (`flow`) carries what is in it ([`water`], *Flow*): a swimmer at the whole
 //!    flow, a wader at a share of it that grows with the depth, and a rigid body in the water
-//!    by drag towards the flow's velocity. Rays,
-//!    lines of sight and projectiles pass through water unchanged.
+//!    by drag towards the flow's velocity. The crouch input takes a swimmer under and the jump
+//!    brings it up, and under water it spends its breath and drowns when it is spent
+//!    ([`dive`]). Rays and lines of sight pass through water unchanged; projectiles do not
+//!    since 2026-12-08 ([`ballistics`], *In water*).
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
 //!    its entity. A model whose asset has no bounds does not collide. With the `trimesh`
@@ -267,6 +270,7 @@ mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+mod dive;
 mod doors;
 pub mod drive;
 pub mod drivetrain;
@@ -330,6 +334,7 @@ pub use clips::{
 };
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use dive::{BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, Diving};
 pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
@@ -1379,6 +1384,10 @@ pub struct Sim {
     /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
     /// characters with any.
     breaths: BTreeMap<EntityId, Breath>,
+    /// The breath of a diver, from the tick its eye went under water until it is whole again
+    /// ([`dive`]): only the characters with any, so every world where nobody goes under
+    /// hashes as it did.
+    divers: BTreeMap<EntityId, dive::Diver>,
     /// The kick the shots of a launcher with `recoil` gave a character's aim
     /// ([`weapon::Kick`]): only the characters with any left.
     kicks: BTreeMap<EntityId, Kick>,
@@ -1862,6 +1871,7 @@ impl Sim {
             went_on: BTreeSet::new(),
             settings: BTreeMap::new(),
             breaths: BTreeMap::new(),
+            divers: BTreeMap::new(),
             kicks: BTreeMap::new(),
             wind: BTreeMap::new(),
             loads: BTreeMap::new(),
@@ -5479,6 +5489,9 @@ impl Sim {
                     input.as_ref(),
                     course,
                     &discs,
+                    // A diver: its eye was under water at the end of the last tick
+                    // ([`dive`]).
+                    self.divers.get(&id).is_some_and(|diver| diver.under),
                 );
                 // What it set out to do and what came of it, for who is held back
                 // ([`held_back`]): read before its place moves, after every character did.
@@ -5657,13 +5670,18 @@ impl Sim {
             // The tick is over: what bleeds has bled a tick's worth, and the plates that
             // wear are brought in line with the world (a character gone, a plate swapped).
             self.bleed_a_tick();
+            // Who went under water and who came out, and what a spent breath cost
+            // ([`dive`], *Diving and breath*), after the characters moved.
+            let tick = self.tick;
+            for kind in self.dive_tick(tick) {
+                self.push_event(tick, kind);
+            }
             self.sync_wear();
             // The clock stands at its end (a world without one keeps its time).
             if let Some(clock) = &self.clock {
                 clock.write(&mut self.world.environment, self.tick);
             }
             self.detect(&ids);
-            let tick = self.tick;
             for kind in transfers {
                 self.push_event(tick, kind);
             }
@@ -7023,6 +7041,10 @@ impl Sim {
             .retain(|id, on| !on.is_empty() && self.bodies.contains_key(id));
         self.breaths
             .retain(|id, b| !b.is_default() && self.bodies.contains_key(id));
+        // The breath of a diver belongs to a character that still has its `swim` block
+        // ([`dive`]).
+        self.divers
+            .retain(|id, _| self.bodies.contains_key(id) && self.swimmers.contains(id));
         self.wind.retain(|id, _| self.bodies.contains_key(id));
         self.settings.retain(|id, _| {
             world
@@ -8583,6 +8605,7 @@ impl Sim {
         self.hash_vault(&mut hasher);
         self.hash_climb(&mut hasher);
         self.hash_swim(&mut hasher);
+        self.hash_divers(&mut hasher);
         self.hash_doors(&mut hasher);
         self.hash_carried(&mut hasher);
         self.lower.write_hash(&mut hasher);

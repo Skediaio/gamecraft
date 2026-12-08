@@ -16,8 +16,8 @@ use crate::common;
 
 use common::{flat_world, pos, settle, walk};
 use gamecraft_sim::{
-    DT, EventKind, FALL_DAMAGE_PER_MPS, FALL_SAFE_MPS, GRAVITY_MPS2, Input, Sim, Stance,
-    WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE,
+    DIVE_SPEED_MPS, DT, EventKind, FALL_DAMAGE_PER_MPS, FALL_SAFE_MPS, GRAVITY_MPS2, Input, Sim,
+    Stance, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE,
 };
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, GridHeights, Health, Launcher, Swim, Terrain,
@@ -371,9 +371,10 @@ fn the_wading_limit_decides_where_it_floats_and_the_float_depth_how_deep_it_hang
 }
 
 #[test]
-fn it_does_not_crouch_lie_down_sprint_or_jump_while_it_swims() {
-    // In the middle of the pond. A crouch and a sprint: it swims on, standing, at its
-    // swimming speed; the ask stays, and counts again on the shore.
+fn it_does_not_lie_down_sprint_or_jump_while_it_swims_and_a_crouch_is_a_dive() {
+    // In the middle of the pond. A sprint: it swims on, standing, at its swimming speed; the
+    // ask stays, and counts again on the shore. (A crouch is a dive since 2026-12-08, and
+    // lies where the diving is: `dive.rs`.)
     let mut world = pond(2.0);
     let id = swimmer_at(&mut world, [7.0, 0.0, 0.0], Some(Swim::on()));
     let mut sim = Sim::new(world).unwrap();
@@ -382,7 +383,6 @@ fn it_does_not_crouch_lie_down_sprint_or_jump_while_it_swims() {
     sim.set_input(
         id,
         Input {
-            stance: Stance::Crouch,
             forward: 1.0,
             yaw_deg: -90.0,
             run: true,
@@ -403,11 +403,7 @@ fn it_does_not_crouch_lie_down_sprint_or_jump_while_it_swims() {
         Stance::Stand,
         "ignored: it stands as it swims"
     );
-    assert_eq!(
-        sim.input(id).unwrap().stance,
-        Stance::Crouch,
-        "the ask stays"
-    );
+    assert!(sim.input(id).unwrap().run, "the ask stays");
     // Prone: the same.
     sim.set_input(
         id,
@@ -420,7 +416,25 @@ fn it_does_not_crouch_lie_down_sprint_or_jump_while_it_swims() {
     sim.step(10);
     assert_eq!(sim.posture(id).unwrap().stance(), Stance::Stand);
     assert!((pos(&sim, id)[1] - 0.5).abs() < 1e-9);
-    // A jump: refused, as for a body that crouches. It stays at the surface.
+    // A crouch: it goes under, a third of a metre in a third of a second, standing as ever
+    // (the stance is the dive's to refuse or take).
+    sim.set_input(
+        id,
+        Input {
+            stance: Stance::Crouch,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(20);
+    assert!(
+        (pos(&sim, id)[1] - 0.5 + 20.0 * DT * DIVE_SPEED_MPS).abs() < 1e-9,
+        "a dive: {}",
+        pos(&sim, id)[1]
+    );
+    assert_eq!(sim.posture(id).unwrap().stance(), Stance::Stand);
+    // A jump from under: it rises at its diving speed and comes no higher than the surface.
+    // No jump out of the water.
     sim.set_input(
         id,
         Input {
