@@ -224,8 +224,12 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      `builtin` is the engine's own): what the profile shows for the character \
                      the picture follows (the first character of the world without `follow`), \
                      as hud.state reports it, drawn in the window's way, and the answer's `hud` \
-                     says {profile, drawn}. A screen (`ui`) is drawn in its place: the two are \
-                     not asked together. Left out: no HUD (design/hud.md).",
+                     says {profile, for, drawn}. A camera that follows a vehicle shows the HUD \
+                     of the character seated in it that the view belongs to, as the window \
+                     does: the player's character (the world's first) when it sits in it, else \
+                     the driver's, else the first occupied seat's; a vehicle nobody sits in, the \
+                     player's on foot (no dashboard). A screen (`ui`) is drawn in its place: \
+                     the two are not asked together. Left out: no HUD (design/hud.md).",
                 ),
                 param(
                     "ui",
@@ -1153,6 +1157,7 @@ impl Host {
                                 grounded: body.grounded,
                                 run: sim.input(id).is_some_and(|i| i.run),
                                 aiming: sim.input(id).is_some_and(|i| i.aiming),
+                                seat: crate::host::SeatState::of(sim.seated_as_driver(id)),
                             },
                         ))
                     })
@@ -1427,8 +1432,9 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default();
-        // The HUD over the picture: what the profile shows for the followed character, in the
-        // camera's view.
+        // The HUD over the picture: what the profile shows for the character the camera
+        // follows, in the camera's view; a vehicle's camera, the character seated in it that
+        // the view belongs to (the engine's one rule, which the window draws by too).
         let hud = match p.str("hud").map_err(strip_owner)? {
             Some(id) => {
                 self.sync_hud_keys();
@@ -1547,6 +1553,7 @@ impl Host {
         let hud_info = hud.as_ref().map(|h| {
             json!({
                 "profile": h.shown.profile.id,
+                "for": h.shown.who.map(|id| id.0),
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });

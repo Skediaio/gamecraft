@@ -74,6 +74,7 @@ fn earth() -> World {
             color: [0.34, 0.26, 0.16],
             roughness: 0.9,
             material: None,
+            made_of: None,
         }]
         .into(),
         ..Terrain::default()

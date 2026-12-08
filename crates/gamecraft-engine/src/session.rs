@@ -197,6 +197,7 @@ pub struct Registration {
 const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
     crate::clock_cmds::SPECS,
+    crate::record_cmds::SPECS,
     crate::view_cmds::SPECS,
     crate::camera_cmds::SPECS,
     crate::entity_cmds::SPECS,
@@ -411,6 +412,9 @@ pub struct Session {
     /// The language files, the language in use and the player's settings: the player's own,
     /// outside the world, the hash and the journal (`locale_cmds`).
     pub(crate) locale: crate::locale_cmds::Locale,
+    /// The records of the player's runs beside the world: the player's own, outside the
+    /// document, the hash and the journal (`record_cmds`).
+    pub(crate) records: crate::record_cmds::Records,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -465,6 +469,7 @@ impl Session {
             mixer: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),
             locale: crate::locale_cmds::Locale::default(),
+            records: crate::record_cmds::Records::default(),
         }
     }
 
@@ -1165,6 +1170,34 @@ impl Session {
             self.debug.get_mut().advance(seconds);
             self.mixer.get_mut().advance_wall(seconds);
         }
+    }
+
+    /// Every record of the player's runs beside the world (`record.set`), by name: what a
+    /// host keeps between sessions, beside the saves of the world (`docs/design/records.md`).
+    pub fn records(&self) -> &BTreeMap<String, f64> {
+        self.records.values()
+    }
+
+    /// The record `name`, `None` when there is none.
+    pub fn record_value(&self, name: &str) -> Option<f64> {
+        self.records.get(name)
+    }
+
+    /// How many times a record changed since the session began or a host handed records
+    /// over: a host compares it to know whether to keep them.
+    pub fn records_revision(&self) -> u64 {
+        self.records.revision()
+    }
+
+    /// Takes the records a host kept, in place of everything there was (`record.set` says
+    /// what is dropped). How many were taken.
+    pub fn set_records(&mut self, values: BTreeMap<String, f64>) -> usize {
+        self.records.replace(values)
+    }
+
+    /// The records, to change.
+    pub(crate) fn records_mut(&mut self) -> &mut crate::record_cmds::Records {
+        &mut self.records
     }
 
     /// The mixer, to change (the music and the fades).

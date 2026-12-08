@@ -29,12 +29,14 @@ fn slope(size: f64, cell: f64) -> Terrain {
     );
     terrain.layers = vec![
         TerrainLayer {
+            made_of: None,
             name: "grass".into(),
             color: [0.1, 0.4, 0.1],
             roughness: 0.9,
             material: None,
         },
         TerrainLayer {
+            made_of: None,
             name: "rock".into(),
             color: [0.4, 0.4, 0.4],
             roughness: 0.8,

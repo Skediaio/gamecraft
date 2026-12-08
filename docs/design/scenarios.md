@@ -52,8 +52,8 @@ name no theme (AGENTS.md rule 16):
     `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
     text of an expression (*Expressions*).
   - `do` is a list of **commands**, exactly as an agent sends them (`environment.set`,
-    `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`, ...), and
-    `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
+    `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`,
+    `body.teleport`, ...), and `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
     caused the event and the entity it was about.
 - **Messages**: `message.show {text, to?, seconds?, role?}` puts a line on the players' screens
   (a notice of the HUD, `design/hud.md`, *Notices*) and in `sim.state`; it is how a scenario, a
@@ -117,7 +117,13 @@ moves in the air the picture shows), `count("tag")` (the characters with the tag
   0; `controls.md`, *A pack's own actions*) and `held(e)` (since 2026-12-05: the id of the
   rigid body the character holds in its hands, 0 for empty hands; `physics.md`, *Pick up and
   throw*), `id(e)` (the entity's id, to compare with `held(e)`; an error names an entity there
-is not) read the running
+  is not), `speed(e)` (since 2026-12-07: how fast the entity's rigid body moves, in m/s; 0 for
+  an entity without a body and while nobody plays), `tilt(e)` (how far it leans from upright, in
+  degrees: 0 upright, 90 on its side, 180 upside down), `facing(e)` (the way its front
+  points as `[x, y, z]`, a vector of length 1: `[0, 0, -1]` points north, `[1, 0, 0]` east),
+  `record("name")` (since 2026-12-07: the value of a record of the player's runs beside the
+  world, `design/records.md`; an error when there is none) and `has_record("name")` (1 when
+  it is there, 0 when it is not) read the running
   world, read-only, as it is when the expression is evaluated: the condition when the event is
   handled, a parameter when its step runs. An entity is given by its id or its name, resolved
   as the commands resolve it. An expression writes nothing: it answers with a value, and the
@@ -177,12 +183,15 @@ menu's choice, a `var.set`) waits on that event instead, because no tick follows
 script asks for one: `request_turn()`, below). Scripts can also subscribe to the event patterns available to triggers.
 For each event the triggers run in document order, then the matching scripts run in id order.
 Call `emit(command, params)` to queue world commands, `message.show`, `anim.play`,
-`anim.stop`, `timer.start` or `timer.stop`. In a world played in turns a script may also call
-`request_turn()` (2026-12-07, `turns.md`): when the script ran whole and its commands were
-applied, the next tick that has not begun is a move, so a build that needs another tick asks
-for it and no key is pressed; the script's entry under `fired` says `turn: true`. It is a
-statement, not a function of an expression. The script reads the world before its queued
-commands execute. After the script
+`anim.stop`, `timer.start` or `timer.stop`, and the other commands of play a rule may run, as a
+trigger's `do` may (`control-protocol.md`, `trigger.add`): music, sound, effects,
+`vehicle.enter`, `vehicle.exit`, `ai.drive`, `record.set`, `record.remove` and `body.teleport`
+(the reset of a car that rolled, `examples/ridgeback-run`, with `still: true`). In a world
+played in turns a script may also call `request_turn()` (2026-12-07, `turns.md`): when the
+script ran whole and its commands were applied, the next tick that has not begun is a move, so
+a build that needs another tick asks for it and no key is pressed; the script's entry under
+`fired` says `turn: true`. It is a statement, not a function of an expression. The script reads
+the world before its queued
 returns successfully, the session runs the queued commands in order as one transaction.
 The journal records the command or tick that caused the script to run, so replay derives
 the emitted commands in the same order.

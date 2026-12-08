@@ -8,7 +8,7 @@
 use crate::error::{CommandError, bad};
 use crate::spec::nearest;
 use crate::vehicle_cmds::kind;
-use gamecraft_world::{Brakes, Drivetrain};
+use gamecraft_world::{Brakes, Drivetrain, Steering};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -55,6 +55,17 @@ pub(crate) const BRAKES_PARAM_DOC: &str = "The brakes as a torque on each wheel 
     to 1e5 what it holds each with at full `handbrake` (left out, twice the brake's \
     `torque_nm`). null takes the block away: the brake is `brake_force_n` again.";
 
+/// The `steering` parameter of the vehicle commands.
+pub(crate) const STEERING_PARAM_DOC: &str = "How fast the steering wheels move towards the \
+    angle asked of them (design/physics.md, *Vehicles*): {rate_dps, half_rate_mps?}. `rate_dps` \
+    (required) 1 to 720, degrees of road wheel per second at a standstill: 50 takes a \
+    25-degree lock from the centre to full lock in half a second. The rate falls with the \
+    forward speed, over 1 + (speed / half_rate_mps)^2: half at `half_rate_mps` (0.5 to 100, \
+    left out 10 m/s) and a fifth at twice it. Nothing asked takes the wheels back to the \
+    centre at the same rate. Left out or null, the wheels take the asked angle at once. A \
+    vehicle needs a wheel that steers to have it; a field that is not the block's is refused \
+    with the nearest, and a number out of its range by the document's check, by name.";
+
 /// The `drivetrain` block the parameter's value gives.
 pub(crate) fn drivetrain_of(value: &Value) -> Result<Drivetrain, CommandError> {
     block(
@@ -73,6 +84,11 @@ pub(crate) fn brakes_of(value: &Value) -> Result<Brakes, CommandError> {
         "brakes",
         "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?}",
     )
+}
+
+/// The `steering` block the parameter's value gives.
+pub(crate) fn steering_of(value: &Value) -> Result<Steering, CommandError> {
+    block(value, "steering", "{rate_dps, half_rate_mps?}")
 }
 
 /// The block `value` gives, read as a document reads it. `name` is the parameter, `notation`

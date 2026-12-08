@@ -351,8 +351,10 @@ fn teleport_spec() -> CommandSpec {
         "Puts the rigid body of the entity somewhere else at once, between two ticks: at \
          `position`, its base in metres, turned by `yaw_deg`, `pitch_deg` and `roll_deg` (the \
          entity's angles: yaw about +Y, then pitch about its own +X, then roll about its own \
-         +Z); each left out stays as it is. Its velocity stays and it wakes. The entity's \
-         pose is written now. Give at least one of the four.",
+         +Z); each left out stays as it is. Its velocity stays and it wakes, unless `still` is \
+         true: then it arrives at rest (its velocity and turn nought; a vehicle's wheels stop \
+         spinning and forget the slip they stored and the ground they sank in: the reset of a \
+         rolled car). The entity's pose is written now. Give at least one of the five.",
         vec![
             param("entity", T::Entity, "The body: its id or name.").required(),
             param(
@@ -381,6 +383,13 @@ fn teleport_spec() -> CommandSpec {
                  towards its left.",
             )
             .unit("deg"),
+            param(
+                "still",
+                T::Boolean,
+                "true: the body arrives at rest, whatever it did: a reset (2026-12-07). false \
+                 (default): its velocity stays.",
+            )
+            .default(json!(false)),
         ],
         &format!("{{entity, body: {BODY_DOC}}}"),
         json!({"entity": "Crate", "position": [-6, 3, 4]}),
@@ -392,6 +401,7 @@ fn teleport(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError>
     let sim = running(session)?;
     let id = entity_of(&p, sim.world())?;
     let position = p.point3("position")?;
+    let still = p.bool("still")?.unwrap_or(false);
     let (yaw, pitch, roll) = (p.f64("yaw_deg")?, p.f64("pitch_deg")?, p.f64("roll_deg")?);
     for (name, value) in [("pitch_deg", pitch), ("roll_deg", roll)] {
         if let Some(value) = value
@@ -402,9 +412,10 @@ fn teleport(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError>
             )));
         }
     }
-    if position.is_none() && yaw.is_none() && pitch.is_none() && roll.is_none() {
+    if position.is_none() && yaw.is_none() && pitch.is_none() && roll.is_none() && !still {
         return Err(bad(
-            "give `position`, `yaw_deg`, `pitch_deg` or `roll_deg`; all left out change nothing",
+            "give `position`, `yaw_deg`, `pitch_deg`, `roll_deg` or `still: true`; all left out \
+             change nothing",
         ));
     }
     // What is left out stays: the entity's pose as it is.
@@ -421,7 +432,7 @@ fn teleport(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError>
             roll_deg: roll.unwrap_or(now.1.roll_deg),
         }),
     };
-    sim.teleport_body(id, position, orientation)
+    sim.teleport_body_still(id, position, orientation, still)
         .map_err(failed)?;
     session.bump_view();
     let sim = running(session)?;

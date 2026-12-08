@@ -2032,6 +2032,7 @@ mod tests {
                 })
                 .collect(),
             volumes: Default::default(),
+            records: Default::default(),
             words: words("en"),
             rebinding: None,
             refusal: Some("refused".into()),

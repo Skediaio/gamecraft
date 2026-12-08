@@ -8758,6 +8758,48 @@ Out, and left to a game that asks for it: a blend of more than one recording per
 the load, a transmission whine, a turbo, brakes and damage heard, the Doppler of a passing
 vehicle, reverb.
 
+### 2026-12-07: A rule may run `body.teleport`: the reset key of a pack's game is a script
+
+Ridgeback Run (`examples/ridgeback-run`, the game of M4 vehicle dynamics step 5) puts the car
+back on the road when the player presses R: at the spot before its last gate, standing still,
+for ten seconds of penalty. That is a rule of the game, so it is a trigger on the `reset`
+action whose script does it, and the script needed one command no rule could run:
+`body.teleport {still: true}`.
+
+- **`body.teleport` joins the commands a rule may run** beside world commands
+  (`TRIGGER_PLAY_COMMANDS` of `triggers.rs`: messages, timers, animations, music, sounds,
+  effects, `vehicle.enter`, `vehicle.exit`, `ai.drive`, the records). Chosen over a command of
+  its own for a reset (`vehicle.reset`): where the car goes, how it faces and what it costs are
+  the pack's to say, and the teleport already did what is needed between two ticks. What stays
+  out is the flow of the session itself: starting and stopping the simulation, saving and the
+  files.
+- **One list names them twice.** The same list says what a trigger's `do` may run at run time
+  and writes the sentence with which `script.add` refuses a step (`rule_commands()`). Before,
+  the sentence was written by hand (`scenario_cmds.rs`), so it could name other commands than
+  the check allowed: a command added to the list was still refused by the sentence meant to say
+  what a rule may run.
+- **A document keeps its text.** Nothing changes for a world that runs no teleport from a
+  rule: no hash moves.
+
+### 2026-12-07: A character can be hidden: the unseen driver of a car
+
+A character without a model is drawn as a capsule. The driver of Ridgeback Run sits in a car,
+and the engine has no pose for a seated character (`design/physics.md`, *Seats*): a capsule
+standing in the car where a head should be was worse than no driver in the picture.
+
+- **`visible` on the character** (`Character.visible`, true by default and written only when
+  false, as the other `visible` flags are), and `entity.set {visible}` sets it for an entity
+  that has neither a model nor a shape. Before, the command refused such an entity: it had
+  nothing to show or hide. Chosen over a model for the driver (it needs the seated pose the
+  engine lacks) and over a tag or a layer for "not drawn" (a flag of the component is what the
+  other pictures have, and the renderer asks one place).
+- **Hidden is not gone.** A hidden character walks, collides, sits in its vehicle, is followed
+  by the camera and is the HUD's player: only the picture leaves it out. A character with a
+  model is not touched: its model's `visible` is what hides it, as before, and no capsule takes
+  the model's place.
+- **No hash moves**: a document that hides nobody keeps its text, and the flag is not state the
+  simulation hashes.
+
 
 ### 2026-12-08: Any entity can belong to another; a body and a character carry their children, and below them a child holds no collider
 

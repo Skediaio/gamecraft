@@ -209,6 +209,29 @@ impl Sim {
         Some((entity, seat))
     }
 
+    /// Where the eyes of the player seated in a seat with an `eye` are, world metres: the
+    /// seat's eye in the vehicle's own frame, turned and moved as the running world has the
+    /// vehicle ([`Sim::eye`]). `None` on foot and in a seat without one, whose player's eyes
+    /// are a standing body's over the seat's base. Asking leaves the state hash as it was.
+    pub fn seat_eye(&self, id: EntityId) -> Option<[f64; 3]> {
+        let (vehicle, seat) = self.seat_of(self.seated(id)?)?;
+        let eye = seat.eye?;
+        let turn: gamecraft_math::DQuat = vehicle.orientation().quaternion();
+        Some(
+            (gamecraft_math::DVec3::from_array(vehicle.position)
+                + turn * gamecraft_math::DVec3::from_array(eye))
+            .to_array(),
+        )
+    }
+
+    /// Where the character `id` sits, for a host that poses it
+    /// (`docs/design/animation.md`, *Sitting*): `Some(true)` in a seat whose role is a
+    /// driver's, `Some(false)` in any other, `None` on foot. Asking changes nothing.
+    pub fn seated_as_driver(&self, id: EntityId) -> Option<bool> {
+        self.seat_of(self.seated(id)?)
+            .map(|(_, seat)| seat.is_driver())
+    }
+
     /// Who sits in each seat of the `vehicle`: one entity per seat, `None` for a free one.
     pub fn seat_occupants(&self, vehicle: EntityId) -> Vec<Option<EntityId>> {
         let seats = self
@@ -238,7 +261,9 @@ impl Sim {
     }
 
     /// Puts the character `who` in a seat of `vehicle`: the seat of id `seat`, or the nearest
-    /// free one within the vehicle's `enter_reach_m` when it is left out. The seat's index.
+    /// free one with a door within the vehicle's `enter_reach_m` when it is left out (a seat
+    /// without a door, as a gunner's on the roof, is reached from inside by [`Sim::change_seat``]).
+    /// The seat's index.
     pub fn enter(
         &mut self,
         who: EntityId,
@@ -273,6 +298,22 @@ impl Sim {
                         quoted(component.seats.iter().map(|s| &s.id))
                     )));
                 };
+                if !place.door {
+                    let doors: Vec<&str> = component
+                        .seats
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, seat)| {
+                            seat.door && occupants.get(*index).copied().flatten().is_none()
+                        })
+                        .map(|(_, seat)| seat.id.as_str())
+                        .collect();
+                    return Err(SimError::BadInput(format!(
+                        "seat {id:?} of entity {vehicle} has no door: it is reached from inside, by \
+                         seat_next or seat_previous; the free seats with a door are {}",
+                        quoted(doors.iter().copied())
+                    )));
+                }
                 if let Some(other) = occupants.get(index).copied().flatten() {
                     return Err(SimError::BadInput(format!(
                         "seat {id:?} of entity {vehicle} is taken by entity {other}; the free seats are {}",
@@ -303,7 +344,9 @@ impl Sim {
                     .seats
                     .iter()
                     .enumerate()
-                    .filter(|(index, _)| occupants.get(*index).copied().flatten().is_none())
+                    .filter(|(index, seat)| {
+                        seat.door && occupants.get(*index).copied().flatten().is_none()
+                    })
                     .map(|(index, seat)| (index, distance(seat)))
                     .collect();
                 if free.is_empty() {
@@ -312,11 +355,30 @@ impl Sim {
                         .flatten()
                         .map(|id| format!("{id}"))
                         .collect();
-                    return Err(SimError::BadInput(format!(
-                        "entity {vehicle} has {} seats and all are taken (by entities {})",
-                        component.seats.len(),
-                        taken.join(", ")
-                    )));
+                    let doorless: Vec<&str> = component
+                        .seats
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, seat)| {
+                            !seat.door && occupants.get(*index).copied().flatten().is_none()
+                        })
+                        .map(|(_, seat)| seat.id.as_str())
+                        .collect();
+                    return Err(SimError::BadInput(if doorless.is_empty() {
+                        format!(
+                            "entity {vehicle} has {} seats and all are taken (by entities {})",
+                            component.seats.len(),
+                            taken.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "entity {vehicle} has {} seats and every seat with a door is taken (by \
+                             entities {}); its seats without one, {}, are reached from inside",
+                            component.seats.len(),
+                            taken.join(", "),
+                            quoted(doorless.iter().copied())
+                        )
+                    }));
                 }
                 free.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
                 let Some((index, d)) = free.first().copied() else {
@@ -378,6 +440,63 @@ impl Sim {
             },
         );
         Ok(())
+    }
+
+    /// Moves the character `who`, seated in a vehicle, to the next seat of the vehicle
+    /// (`forward`) or the one before, round the list from the seat it is in: the first free
+    /// one met, as a press of `seat_next` or `seat_previous` in its input asks. It keeps the
+    /// vehicle's speed and faces the new seat's way, as entering a seat does. The id of the
+    /// seat it sits in now. Refused for a character on foot or down, for a vehicle of one
+    /// seat, and when every other seat is taken.
+    pub fn change_seat(&mut self, who: EntityId, forward: bool) -> Result<String, SimError> {
+        let seated = self
+            .bodies
+            .get(&who)
+            .and_then(|b| b.seated)
+            .ok_or_else(|| {
+                SimError::BadInput(format!(
+                    "entity {who} sits in no seat; there is no other seat to take"
+                ))
+            })?;
+        let vehicle = seated.vehicle;
+        let entity = self
+            .world
+            .entity(vehicle)
+            .ok_or(SimError::NoVehicle(vehicle))?;
+        let component = entity.vehicle().ok_or(SimError::NotAVehicle(vehicle))?;
+        let count = component.seats.len();
+        if count < 2 {
+            return Err(SimError::BadInput(format!(
+                "entity {vehicle} has one seat, {:?}; there is no other to take",
+                component.seats.first().map_or("", |seat| &seat.id)
+            )));
+        }
+        if let Some(me) = self.world.entity(who)
+            && me.is_down()
+        {
+            return Err(SimError::BadInput(format!(
+                "entity {who} is down and takes no other seat; revive it first"
+            )));
+        }
+        let occupants = self.seat_occupants(vehicle);
+        // Backwards by one is forwards by one less than the list.
+        let step = if forward { 1 } else { count - 1 };
+        let mut index = seated.index;
+        for _ in 1..count {
+            index = (index + step) % count;
+            if occupants.get(index).copied().flatten().is_none() {
+                let id = component
+                    .seats
+                    .get(index)
+                    .map_or(String::new(), |seat| seat.id.clone());
+                self.sit(who, vehicle, index)?;
+                return Ok(id);
+            }
+        }
+        Err(SimError::BadInput(format!(
+            "entity {vehicle} has {count} seats and every other is taken; vehicle.exit lets it \
+             leave"
+        )))
     }
 
     /// Takes the character `who` out of its seat: onto its seat's exit point when the
@@ -634,6 +753,14 @@ impl Sim {
     /// Whether the input may carry `throttle`, `steer` and `brake`: only a character seated
     /// in a driver's seat may, each finite and within its range.
     pub(crate) fn check_seat_input(&self, id: EntityId, input: &Input) -> Result<(), SimError> {
+        if (input.seat_next || input.seat_previous)
+            && self.bodies.get(&id).and_then(|b| b.seated).is_none()
+        {
+            return Err(SimError::BadInput(format!(
+                "`seat_next` and `seat_previous` of the input move a character to another seat \
+                 of the vehicle it sits in; entity {id} sits in no seat"
+            )));
+        }
         if input.throttle == 0.0
             && input.steer == 0.0
             && input.brake == 0.0

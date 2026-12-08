@@ -1,0 +1,16 @@
+{
+  "gamecraft_pack": 1,
+  "id": "ridgeback-run",
+  "name": "Ridgeback Run",
+  "version": "0.1.0",
+  "worlds": [
+    "course"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/ridgeback.json"
+    ],
+    "default": "ridgeback"
+  }
+}

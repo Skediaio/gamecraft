@@ -260,11 +260,10 @@ fn the_stills_show_the_start_screen_a_level_in_play_and_the_win() {
         s.ok(command, params.clone());
     }
     let play = s.ok("view.render", still("play.png", None));
-    assert_eq!(
-        play["hud"],
-        json!({"profile": "mirror-garden", "drawn": 7}),
-        "{play}"
-    );
+    // The profile and how many widgets it drew; `for`, the entity the HUD was worked out for,
+    // is an id of the example's world and not pinned here.
+    assert_eq!(play["hud"]["profile"], json!("mirror-garden"), "{play}");
+    assert_eq!(play["hud"]["drawn"], json!(7), "{play}");
     assert_eq!(play["problems"], json!([]), "{play}");
     let state = s.ok("hud.state", json!({"profile": "mirror-garden"}));
     assert_eq!(widget(&state, "var.level"), json!(1.0), "{state}");

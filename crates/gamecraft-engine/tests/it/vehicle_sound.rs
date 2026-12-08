@@ -471,13 +471,15 @@ fn an_idling_engine_sounds_its_two_nearest_loops_with_equal_power_each_at_its_pi
             .all(|l| l["kind"] == "engine"),
         "{read}"
     );
-    // Full throttle: the clutch engages and the engine gathers way; it works, and only its
-    // on-load loops sound, whatever its speed.
+    // Full throttle: the clutch engages and the engine gathers way, held at its launch speed
+    // while the clutch slips under it (the vehicle sprint, 2026-12-08: 2.5 times the idle,
+    // 2000 rpm); it works, and only its on-load loops sound, whatever its speed.
     run(&mut s, "sim.input", json!({"entity": "Car", "throttle": 1}));
     ticks(&mut s, 60);
     let read = car(state(&mut s, json!({})));
     let rpm = read["rpm"].as_f64().unwrap();
-    assert!(rpm > 800.0 && rpm < 2000.0, "{read}");
+    let launch = gamecraft_sim::drivetrain::LAUNCH_SPEED_OVER_IDLE * 800.0;
+    assert!((rpm - launch).abs() < 1.0, "{read}");
     assert_eq!(read["load"], 1.0, "{read}");
     assert_eq!(
         engine_files(&read),
@@ -491,11 +493,13 @@ fn an_idling_engine_sounds_its_two_nearest_loops_with_equal_power_each_at_its_pi
             "{file}: {read}"
         );
     }
-    // The nearer loop is the louder.
+    // At the launch speed the loop recorded there sounds whole, and the one below it, still
+    // listed as it fades out, at nothing.
     assert!(
-        gain(&read, "assets/s/veh/1000_on.wav") > gain(&read, "assets/s/veh/2000_on.wav"),
+        (gain(&read, "assets/s/veh/2000_on.wav") - 1.0).abs() < 1.0e-3,
         "{read}"
     );
+    assert!(gain(&read, "assets/s/veh/1000_on.wav") < 1.0e-3, "{read}");
     // The tyres roll: whole at 15 m/s, by the speed's share of it.
     let tyres = loop_(&read, "assets/s/veh/tyres.wav");
     assert_eq!(tyres["kind"], "tyres");
@@ -677,8 +681,9 @@ fn an_engine_that_runs_from_the_first_tick_sounds_its_starter_and_each_gear_chan
     let read = car(state(&mut s, json!({})));
     let rpm = read["rpm"].as_f64().unwrap();
     assert!(rpm > 800.0, "{read}");
-    // The loops recorded nearest below and above that speed, the last twice when it is
-    // past it.
+    // The loops recorded nearest below and above that speed, the last twice when it is past
+    // it and once when the speed is its own (the launch speed): those still sounding, a loop
+    // listed at nothing as it fades out left out.
     let recorded = [600.0, 1000.0, 2000.0, 4000.0];
     let file_of = |r: f64| format!("assets/s/veh/{}_on.wav", r as u32);
     let mut bracket = vec![
@@ -686,8 +691,10 @@ fn an_engine_that_runs_from_the_first_tick_sounds_its_starter_and_each_gear_chan
         file_of(recorded.iter().copied().find(|r| *r >= rpm).unwrap()),
     ];
     bracket.sort();
+    bracket.dedup();
     let mut sounding: Vec<String> = engine_files(&read)
         .iter()
+        .filter(|f| gain(&read, f) > 0.0)
         .map(|f| (*f).to_owned())
         .collect();
     sounding.sort();

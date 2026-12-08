@@ -28,12 +28,14 @@ fn flat(size: f64, cell: f64) -> Terrain {
             color: [0.1, 0.4, 0.1],
             roughness: 0.9,
             material: None,
+            made_of: None,
         },
         TerrainLayer {
             name: "dirt".into(),
             color: [0.4, 0.3, 0.2],
             roughness: 0.95,
             material: None,
+            made_of: None,
         },
     ]
     .into();
