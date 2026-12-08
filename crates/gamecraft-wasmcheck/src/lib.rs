@@ -105,8 +105,8 @@
 //! The triangles (`trimesh-walls`, 2026-12-08): two models with the `trimesh` collider whose
 //! triangles the host hands over, an L-shaped wall and an arch; a character rests in the L's
 //! inner corner, where the box around it had no room, and one walks through the arch's
-//! opening; a ball comes to rest in the corner of a second L; two rounds, one through the
-//! opening and one at the pier; and four rays. The hash every second for ten seconds, then
+//! opening; a ball is driven at the wall of a second L and held by it; two rounds, one
+//! through the opening and one at the pier; and four rays. The hash every second for ten seconds, then
 //! the stops, the ball, the rounds and the rays. So the way the physics and the simulation's
 //! own maths meet a mesh is the same on every target.
 //!

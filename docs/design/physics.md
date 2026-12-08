@@ -445,9 +445,9 @@ ticks (the test of `take_over` with bodies).
   at the least, so a walk stops where a wall is whether it is drawn with two triangles or
   sixty-five thousand (`the_cost_of_a_mesh_next_to_a_box` of `gamecraft-sim`). The oracle
   across targets is `trimesh-walls` of `gamecraft-wasmcheck`: three walkers (one resting in the
-  inner corner of an L, one through an arch's opening), a ball at rest in the corner of a
-  second L, two rounds and four rays, hashed every second for ten seconds, its native
-  checkpoints pinned.
+  inner corner of an L, one through an arch's opening), a ball driven at the wall of a second
+  L and held a radius from it, two rounds and four rays, hashed every second for ten seconds,
+  its native checkpoints pinned.
 - **The colliders of a model's attachments are the model's (2026-12-06).** An attachment may
   declare a box and a mass (`design/attachments.md`, *A mount's collider and mass*). A fixed
   model is one fixed cuboid per box, its own first and then one per attachment that declares

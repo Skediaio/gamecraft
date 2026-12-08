@@ -618,6 +618,10 @@ fn a_facade_s_collider_nodes_are_a_trimesh_that_meets_a_character_and_a_ray() {
         (wall - (AT[2] + 0.45)).abs() < 2e-3,
         "stopped at the wall: z {wall}"
     );
+    // The walkers out of the rays' way: the one through the doorway stands past the house.
+    for name in ["Through", "Wall"] {
+        ok(&mut h, "entity.remove", json!({"id": name}));
+    }
     // The wall is a surface, not a solid: a ray from behind it meets its back face where
     // that is drawn, a ray down the doorway under the lintel meets nothing.
     let hit = ok(

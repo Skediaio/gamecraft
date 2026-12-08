@@ -10397,9 +10397,10 @@ fn arch_triangles() -> Vec<[[f64; 3]; 3]> {
 /// arch, two models with the `trimesh` collider whose triangles the host hands over from
 /// their files. A character walks into the inner corner of the L and stops a radius from both
 /// of its walls, where the box around the L had no room; another walks at the L from outside
-/// and stops a radius from its wall; a third walks through the arch's opening. A ball sent
-/// into a second L comes to rest in its corner, against both walls. Two rounds, one through
-/// the arch's opening and one at its pier. The hash every second for ten seconds; where each
+/// and stops a radius from its wall; a third walks through the arch's opening. A ball is
+/// driven at the wall of a second L, tick after tick, and the triangles hold it a radius from
+/// it, where it stays once let go. Two rounds, one through the arch's opening and one at its
+/// pier. The hash every second for ten seconds; where each
 /// one stopped, the ball, the rounds and four rays, each checked against what the triangles
 /// say, and hashed. So the way a platform's physics and its own maths meet a mesh is the
 /// same on every target.
@@ -10468,15 +10469,14 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
             }),
         )?;
     }
-    // A ball a fifth of a metre in radius, its base a fifth of a metre up (so it drops the
-    // last of the way onto the ground), a metre and a fifth from both walls of the second L's
-    // inner corner.
+    // A ball a fifth of a metre in radius, on the ground a metre north of the second L's
+    // north wall (z = 12).
     run(
         &mut session,
         "entity.add",
         &json!({
             "name": "Ball",
-            "position": [1.2, 0.2, 13.2],
+            "position": [3.0, 0.0, 11.0],
             "components": [
                 {"type": "shape", "kind": "sphere", "size": [0.4, 0.4, 0.4]},
                 {"type": "body", "mass_kg": 1},
@@ -10527,12 +10527,26 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
             &json!({"entity": name, "forward": 1, "yaw_deg": yaw}),
         )?;
     }
-    // The ball rolls north-west into the corner of the second L, a metre a second each way.
-    run(
-        &mut play.session,
-        "body.set_velocity",
-        &json!({"entity": "Ball", "velocity_mps": [-1.0, 0.0, -1.0]}),
-    )?;
+    let position_of = |play: &mut Play, name: &str| -> Result<[f64; 3], String> {
+        let entity = run(play, "entity.get", &json!({"id": name}))?;
+        serde_json::from_value(
+            entity
+                .get("position")
+                .cloned()
+                .ok_or_else(|| format!("{name} has no position"))?,
+        )
+        .map_err(|_| format!("{name} has no position"))
+    };
+    // The ball is driven south at a metre a second, its turn taken with it (it slides, as a
+    // brakeless ball would not): straight at the wall, never along it.
+    let drive = |play: &mut Play| -> Result<(), String> {
+        run(
+            &mut play.session,
+            "body.set_velocity",
+            &json!({"entity": "Ball", "velocity_mps": [0.0, 0.0, 1.0]}),
+        )
+        .map(|_| ())
+    };
     let fired = |play: &mut Play, gun: &str| -> Result<Value, String> {
         run(
             &mut play.session,
@@ -10551,6 +10565,7 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
     let mut sight_hits = Vec::new();
     let mut pier_hit = None;
     for _ in 0..60 {
+        drive(&mut play)?;
         let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
         for event in answer
             .get("events")
@@ -10570,6 +10585,27 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         }
     }
     play.checkpoint()?;
+    // A second second of the drive: the wall's triangles hold the ball on its side the whole
+    // time, a radius from the wall, never through it.
+    for _ in 0..60 {
+        drive(&mut play)?;
+        run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        let at = position_of(&mut play, "Ball")?;
+        if at[2] > 11.81 {
+            return Err(format!(
+                "driven at the wall, the ball went through it: it is at {at:?}, past a radius \
+                 from it at z = 11.8"
+            ));
+        }
+    }
+    play.checkpoint()?;
+    let held = position_of(&mut play, "Ball")?;
+    if (held[0] - 3.0).abs() > 1e-3 || held[1].abs() > 0.01 || (held[2] - 11.8).abs() > 0.01 {
+        return Err(format!(
+            "driven at the wall for two seconds, the ball is at {held:?}, not a radius from it \
+             at (3, 0, 11.8)"
+        ));
+    }
     if sight_hits.contains(&Some(arch)) {
         return Err("the round through the arch's opening struck the arch".to_owned());
     }
@@ -10594,17 +10630,7 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
     if pier_hit.get("material").and_then(Value::as_str) != Some("brick") {
         return Err(format!("the hit at the pier is not brick: {pier_hit}"));
     }
-    play.step(9 * CHECKPOINT_TICKS)?;
-    let position_of = |play: &mut Play, name: &str| -> Result<[f64; 3], String> {
-        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
-        serde_json::from_value(
-            entity
-                .get("position")
-                .cloned()
-                .ok_or_else(|| format!("{name} has no position"))?,
-        )
-        .map_err(|_| format!("{name} has no position"))
-    };
+    play.step(8 * CHECKPOINT_TICKS)?;
     let mut stopped = Vec::new();
     for (name, _, _) in walkers {
         let at = position_of(&mut play, name)?;
@@ -10624,12 +10650,12 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         }
         stopped.push(json!([name, at]));
     }
-    // The ball came to rest in the corner of the second L: against both walls, a radius from
-    // each, on the ground.
+    // Let go eight seconds ago, the ball is where the wall held it: on the ground, a radius
+    // from the wall, on its north side.
     let ball = position_of(&mut play, "Ball")?;
-    if (ball[0] - 0.2).abs() > 0.02 || (ball[2] - 12.2).abs() > 0.02 || ball[1] >= 0.01 {
+    if (ball[0] - 3.0).abs() > 1e-3 || (ball[2] - 11.8).abs() > 0.01 || ball[1].abs() > 0.01 {
         return Err(format!(
-            "the ball came to rest at {ball:?}, not in the corner of the L at (0.2, 0, 12.2)"
+            "let go, the ball is at {ball:?}, not a radius from the L's wall at (3, 0, 11.8)"
         ));
     }
     // Four rays a metre up: east through the free quadrant of the L's box, which meets

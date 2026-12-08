@@ -659,7 +659,7 @@ fn a_body_lands_on_a_deck_and_a_model_with_a_body_is_refused_the_collider() {
 }
 
 #[test]
-fn a_ball_sent_into_the_l_comes_to_rest_in_its_corner_and_a_swept_ball_meets_its_wall() {
+fn a_ball_driven_at_the_wall_of_an_l_is_held_a_radius_from_it_and_a_swept_ball_meets_it() {
     let ruin_at = [10.0, 0.0, 10.0];
     let mut world = measured();
     let ruin = with_model(
@@ -670,25 +670,32 @@ fn a_ball_sent_into_the_l_comes_to_rest_in_its_corner_and_a_swept_ball_meets_its
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    // A fifth of a metre in radius, a radius up over the ground a metre from both walls of
-    // the inner corner, sent a metre a second along each of them: it meets both at once and
-    // stays, a radius from each, asleep. (With
-    // the seam of each wall's two triangles unmended, it was pushed up that seam.) Where the
-    // box around the L was solid, so nothing could lie.
-    let ball = ball(&mut world, [11.2, 0.0, 11.2], 0.2);
+    // A ball a fifth of a metre in radius, on the ground a metre south of the L's north
+    // wall, driven north at a metre a second, its turn taken with it each tick (it slides):
+    // the wall's triangles hold it on its side, a radius from the wall, for as long as it is
+    // pushed. Let go, it stays there and goes to sleep. Where the box around the L was solid,
+    // so nothing could lie. (A ball sent into the L's corner at an angle is no oracle: the
+    // turn the walls leave in it rolls it away along one of them, and nothing stops a roll.)
+    let ball = ball(&mut world, [13.0, 0.0, 11.0], 0.2);
     let mut sim = Sim::new(world).unwrap();
-    sim.set_body_velocity(ball, [-1.0, 0.0, -1.0], [0.0; 3])
-        .unwrap();
-    for _ in 0..300 {
+    for _ in 0..120 {
+        sim.set_body_velocity(ball, [0.0, 0.0, -1.0], [0.0; 3])
+            .unwrap();
         sim.step(1);
+        let now = sim.rigid_body(ball).expect("the ball is a body");
+        assert!(
+            now.centre_of_mass[2] >= 10.2 - 0.01,
+            "through the wall: {now:?}"
+        );
     }
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    sim.step(120);
     let rest = sim.rigid_body(ball).expect("the ball is a body");
     assert!(
-        (rest.position[0] - 10.2).abs() <= 0.02
-            && (rest.position[2] - 10.2).abs() <= 0.02
-            && rest.position[1] <= 0.01,
-        "not in the corner: {rest:?}"
+        (rest.centre_of_mass[0] - 13.0).abs() <= 1e-3
+            && (rest.centre_of_mass[1] - 0.2).abs() <= 0.01
+            && (rest.centre_of_mass[2] - 10.2).abs() <= 0.01,
+        "not held a radius from the wall: {rest:?}"
     );
     assert!(rest.sleeping, "{rest:?}");
     // A ball swept from 5 m north of the north wall to 5 m south of it, a metre up, meets

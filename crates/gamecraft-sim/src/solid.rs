@@ -2721,7 +2721,8 @@ mod tests {
         assert_eq!(distance_to_triangle([-1.0, 0.0, 0.0], tri), Some(1.0));
         assert_eq!(distance_to_triangle([3.0, 1.0, 0.0], tri), Some(2.0));
         assert_eq!(distance_to_triangle([1.0, 4.0, 1.0], tri), Some(16.0));
-        assert_eq!(distance_to_triangle([1.0, 1.0, 3.0], tri), Some(5.0));
+        // By its corner at (0, 0, 2), two up and aside, one up: 2 + 1.
+        assert_eq!(distance_to_triangle([1.0, 1.0, 3.0], tri), Some(3.0));
         assert_eq!(distance_to_triangle([0.0, 0.0, -2.0], tri), Some(4.0));
         assert_eq!(distance_to_triangle([f64::NAN, 0.0, 0.0], tri), None);
         let line = [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
