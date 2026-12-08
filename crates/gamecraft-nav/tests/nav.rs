@@ -449,6 +449,7 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
         entity: EntityId(1),
         level,
         outline: vec![[-2.0, -20.0], [2.0, -20.0], [2.0, 20.0], [-2.0, 20.0]],
+        flow: [0.0; 2],
     };
     let build_with = |level: f64| {
         let water = vec![WaterBox::of(area(level))];
@@ -492,6 +493,7 @@ fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
         entity: EntityId(1),
         level: 2.0,
         outline: vec![[-8.0, -14.0], [8.0, -14.0], [8.0, 14.0], [-8.0, 14.0]],
+        flow: [0.0; 2],
     };
     let build_for = |agent: Agent| {
         let key = agent.key().unwrap();
@@ -657,6 +659,7 @@ fn a_swimmer_gets_out_of_the_water_onto_a_low_bank_and_not_a_high_one() {
         entity: EntityId(3),
         level: 2.0,
         outline: vec![[-10.0, -15.0], [10.0, -15.0], [10.0, 15.0], [-10.0, 15.0]],
+        flow: [0.0; 2],
     };
     let swimmer = Agent {
         swim: Some(Swim::default()),
