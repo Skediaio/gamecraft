@@ -264,46 +264,40 @@ fn walked(world: World, from: [f64; 3], yaw: f64, ticks: u32) -> ([f64; 3], Vec<
 
 #[test]
 fn a_character_stops_at_the_triangles_of_an_l_and_its_inner_corner_is_free() {
-    // Walking north at the south wall from 5 m out: it stops a radius from the wall, at
-    // z = -0.3, a place inside nothing but 6.3 m from where the box would have stopped it.
+    // North is -z. The L at (10, 0, 10): its north wall along x from 10 to 16 at z = 10,
+    // its west wall along z from 10 to 16 at x = 10, and its free corner to the south-east
+    // of (10, 10). Walking south at the north wall from 5 m away (a yaw of 180): the
+    // character stops a radius from the wall, at z = 9.7, where the box around the L has
+    // its north face too.
+    let at = [10.0, 0.0, 10.0];
     let mut world = measured();
     with_model(
         &mut world,
         RUIN,
-        [10.0, 0.0, 10.0],
+        at,
         0.0,
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    let (end, _) = walked(world, [13.0, 0.0, 5.0], 0.0, 600);
+    let (end, _) = walked(world, [13.0, 0.0, 5.0], 180.0, 600);
     assert!(
         (end[0] - 13.0).abs() < 2e-3 && (end[2] - 9.7).abs() < 2e-3,
         "stopped at {end:?}"
     );
     assert!(end[1].abs() < TOL, "{end:?}");
-    // The same walk against the box: stopped at the box's south face, z = 16.3.
+    let mut world = measured();
+    with_model(&mut world, RUIN, at, 0.0, ModelCollider::Box, Vec::new());
+    let (end, _) = walked(world, [13.0, 0.0, 5.0], 180.0, 600);
+    assert!((end[2] - 9.7).abs() < 2e-3, "the box stopped it at {end:?}");
+    // Walking north-west into the inner corner from inside the L: the character goes on
+    // until its circle rests against both walls, a radius from each; every step of the way
+    // is in the quadrant the box called solid, where nothing could stand. With the box the
+    // character is put out of that quadrant before it takes a step.
     let mut world = measured();
     with_model(
         &mut world,
         RUIN,
-        [10.0, 0.0, 10.0],
-        0.0,
-        ModelCollider::Box,
-        Vec::new(),
-    );
-    let (end, _) = walked(world, [13.0, 0.0, 5.0], 0.0, 600);
-    assert!(
-        (end[2] - 16.3).abs() < 2e-3,
-        "the box stopped it at {end:?}"
-    );
-    // Walking south-west into the inner corner from inside the L: it goes on until its
-    // circle rests against both walls, a radius from each; every step of the way is in the
-    // quadrant the box called solid, where nothing could stand.
-    let mut world = measured();
-    with_model(
-        &mut world,
-        RUIN,
-        [10.0, 0.0, 10.0],
+        at,
         0.0,
         ModelCollider::Trimesh,
         Vec::new(),
@@ -317,13 +311,26 @@ fn a_character_stops_at_the_triangles_of_an_l_and_its_inner_corner_is_free() {
     for p in &path {
         assert!(p[0] > 10.0 && p[2] > 10.0, "left the free corner: {p:?}");
     }
+    let mut boxed = measured();
+    with_model(&mut boxed, RUIN, at, 0.0, ModelCollider::Box, Vec::new());
+    let id = add_character(&mut boxed, [10.5, 0.0, 10.5]);
+    let mut sim = Sim::new(boxed).unwrap();
+    sim.set_input(id, walk(45.0)).unwrap();
+    for _ in 0..240 {
+        sim.step(1);
+    }
+    let end = pos(&sim, id);
+    assert!(
+        end[0] < 10.05 || end[2] < 10.05,
+        "with the box the character stood inside the L's corner: {end:?}"
+    );
     // Turned by a quarter, the L's walls lie along z at x = 10 (from z = 4 to 10) and along
-    // x at z = 10: walking east at the first stops at x = 10.3.
+    // x at z = 10: walking east (yaw 270) at the first stops at x = 9.7.
     let mut world = measured();
     with_model(
         &mut world,
         RUIN,
-        [10.0, 0.0, 10.0],
+        at,
         90.0,
         ModelCollider::Trimesh,
         Vec::new(),
@@ -347,7 +354,7 @@ fn a_shot_through_the_free_quadrant_passes_and_one_at_a_wall_strikes_it_as_what_
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    // North at the south wall, a metre up: 5 m along, out of the wall and towards the ray.
+    // South at the north wall, a metre up: 5 m along, out of the wall and towards the ray.
     let found = ray::cast(
         &world,
         None,
@@ -364,7 +371,7 @@ fn a_shot_through_the_free_quadrant_passes_and_one_at_a_wall_strikes_it_as_what_
         "{found:?}"
     );
     // North from behind the L, through 6 m of the free quadrant of the box: the first
-    // triangle it meets is the south wall, 7 m along, and the ray reports how thick the
+    // triangle it meets is the north wall seen from behind, 7 m along, and the ray reports how thick the
     // L is there.
     let found = ray::cast(
         &world,
@@ -400,7 +407,7 @@ fn a_shot_through_the_free_quadrant_passes_and_one_at_a_wall_strikes_it_as_what_
     )
     .expect("the ray meets the west wall");
     assert!((found.hit.distance_m - 3.0).abs() < 1e-9, "{found:?}");
-    // The same rays against the box: the one from behind is stopped at the box's north
+    // The same rays against the box: the one from behind is stopped at the box's south
     // face, a metre along, and the one inside starts in it.
     let mut boxed = measured();
     with_model(&mut boxed, RUIN, at, 0.0, ModelCollider::Box, Vec::new());
@@ -464,8 +471,9 @@ fn a_round_at_a_wall_strikes_it_as_stone_and_one_through_the_free_quadrant_passe
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    // A gun 6 m south of the south wall, its muzzle a metre up, firing north.
-    let events = shoot(world, [13.0, 0.0, 4.0], 1.0, 0.0, 4);
+    // A gun 6 m north of the north wall, its muzzle a metre up, firing south at it (a
+    // yaw of 180).
+    let events = shoot(world, [13.0, 0.0, 4.0], 1.0, 180.0, 4);
     let Some(hit) = events.iter().find(|e| e.kind.name() == "hit") else {
         panic!("the round struck nothing: {events:?}")
     };
@@ -519,7 +527,7 @@ fn a_round_at_a_wall_strikes_it_as_stone_and_one_through_the_free_quadrant_passe
         ModelCollider::Box,
         Vec::new(),
     );
-    let events = shoot(boxed, [13.0, 0.0, 4.0], 1.0, 0.0, 60);
+    let events = shoot(boxed, [13.0, 0.0, 4.0], 1.0, 180.0, 60);
     let hit = events
         .iter()
         .find(|e| e.kind.name() == "hit" && e.kind.target() == Some(ruin))
@@ -681,7 +689,7 @@ fn a_ball_sent_into_the_l_comes_to_rest_in_its_corner_and_a_swept_ball_meets_its
         "not in the corner: {rest:?}"
     );
     assert!(rest.sleeping, "{rest:?}");
-    // A ball swept from 5 m south of the south wall to 5 m north of it, a metre up, meets
+    // A ball swept from 5 m north of the north wall to 5 m south of it, a metre up, meets
     // the wall where its triangles are: its surface on the wall a fifth of the way in from
     // its far end, out of the wall and towards it.
     let probe = Probe::Ball { radius: 0.2 };
@@ -796,7 +804,7 @@ fn a_round_through_an_arch_s_opening_passes_and_one_at_its_pier_strikes_it_as_br
     for (got, want) in point.iter().zip([at[0] + 1.0, 1.0, at[2]]) {
         assert!((got - want).abs() < 2e-3, "{hit:?}");
     }
-    for (got, want) in normal.iter().zip([0.0, 0.0, -1.0]) {
+    for (got, want) in normal.iter().zip([0.0, 0.0, 1.0]) {
         assert!((got - want).abs() < 1e-6, "{hit:?}");
     }
     assert_eq!(material.as_deref(), Some("brick"), "{hit:?}");

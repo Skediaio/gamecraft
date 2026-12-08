@@ -10456,13 +10456,14 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         )?;
     }
     // Who walks, from where, along which yaw, and where the triangles leave them: a default
-    // character's circle has a radius of 0.3 m. One walks south-west into the inner corner
-    // of the L and its circle rests against both walls, 0.3 m from each; one walks north at
-    // the L's south wall from outside and stops 0.3 m from it; one walks north through the
-    // arch's opening, 3 m of it either side of the wall, and goes on.
+    // character's circle has a radius of 0.3 m, and at yaw 0 it walks north, towards -z.
+    // One walks north-west into the inner corner of the L and its circle rests against both
+    // walls, 0.3 m from each; one walks north at the L's north wall (z = 0) from 4 m south
+    // of it and stops 0.3 m from it; one walks north through the arch's opening, and goes
+    // on.
     let walkers = [
         ("Corner", [1.0, 0.0, 1.0], 45.0),
-        ("Outside", [3.0, 0.0, -4.0], 0.0),
+        ("Outside", [3.0, 0.0, 4.0], 0.0),
         ("Through", [13.2, 0.0, 4.0], 0.0),
     ];
     for (name, position, _) in walkers {
@@ -10480,7 +10481,7 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
             &json!({"entity": name, "forward": 1, "yaw_deg": yaw}),
         )?;
     }
-    // The ball rolls south-west into the corner of the second L, a metre a second each way.
+    // The ball rolls north-west into the corner of the second L, a metre a second each way.
     run(
         &mut play.session,
         "body.set_velocity",
@@ -10565,7 +10566,7 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
                 (at[0] - 0.3).abs() <= 1e-6 && (at[2] - 0.3).abs() <= 1e-6 && at[1].abs() <= 1e-6
             }
             "Outside" => {
-                (at[0] - 3.0).abs() <= 1e-6 && (at[2] + 0.3).abs() <= 1e-6 && at[1].abs() <= 1e-6
+                (at[0] - 3.0).abs() <= 1e-6 && (at[2] - 0.3).abs() <= 1e-6 && at[1].abs() <= 1e-6
             }
             _ => (at[0] - 13.2).abs() <= 1e-6 && at[2] < -1.0 && at[1].abs() <= 1e-6,
         };
@@ -10585,13 +10586,14 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         ));
     }
     // Four rays a metre up: east through the free quadrant of the L's box, which meets
-    // nothing; north at the L's south wall from outside, 5 m along; north through the arch's
-    // opening, which meets nothing; north at its left pier, 5 m along.
+    // nothing; north at the L's north wall from outside, 5 m along; north through the arch's
+    // opening, which meets nothing; north at its left pier, 5 m along. Each normal faces
+    // its ray.
     let mut rays = Vec::new();
     for (origin, direction, wanted) in [
         ([3.0, 1.0, 3.0], [1.0, 0.0, 0.0], None),
         (
-            [5.0, 1.0, -5.0],
+            [5.0, 1.0, 5.0],
             [0.0, 0.0, -1.0],
             Some((5.0, [0.0, 0.0, 1.0])),
         ),
