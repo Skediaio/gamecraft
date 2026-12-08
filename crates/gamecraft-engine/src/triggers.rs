@@ -311,9 +311,8 @@ impl PlayLog {
     pub(crate) fn note_shots(&mut self, fired: &[gamecraft_sim::Shots], now_s: f64) {
         self.shots.extend(fired.iter().cloned());
         self.shots_fresh.extend(fired.iter().cloned());
-        let kept = |s: &gamecraft_sim::Shots| {
-            now_s.saturating_sub(s.tick as f64 * gamecraft_sim::DT) < SHOTS_KEPT_S
-        };
+        let kept =
+            |s: &gamecraft_sim::Shots| now_s - s.tick as f64 * gamecraft_sim::DT < SHOTS_KEPT_S;
         self.shots.retain(kept);
         self.shots_fresh.retain(kept);
         if self.shots.len() > SHOTS_MAX {
