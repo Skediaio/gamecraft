@@ -882,28 +882,26 @@ pub struct VehicleInput {
 /// automatic changes between reverse and a forward gear.
 pub const PEDAL_STOP_MPS: f64 = crate::drivetrain::REVERSE_MPS;
 
-/// What a vehicle asked to brake and to drive the other way at once does while it goes
-/// `speed_mps` along its facing (negative in reverse): the back pedal of a window's driving
-/// keys, sent as a brake and a reverse throttle together. While the vehicle goes forward
-/// faster than [`PEDAL_STOP_MPS`] the brake holds and the engine gives nothing; once it is
-/// all but stopped the throttle has its way and the brake lets go, so it reverses. The
-/// forward pedal while it backs is the same. A throttle asked alone keeps its meaning (the
+/// What a vehicle asked to brake and to drive at once does while it goes `speed_mps` along
+/// its facing (negative in reverse). The back pedal of a window's driving keys is sent as a
+/// brake and a reverse throttle together: while the vehicle goes forward faster than
+/// [`PEDAL_STOP_MPS`] the brake holds and the engine gives nothing; once it is all but
+/// stopped the throttle has its way and the brake lets go, so it reverses, and while it backs
+/// the reverse throttle goes on. A forward throttle with the brake is the brake alone,
+/// whatever the way it goes and however fast: a brake held is held (2026-12-08; the rule of
+/// the sprint let the throttle go under the brake near a standstill, and so a car asked to
+/// drive and to brake from speed did not brake). A throttle asked alone keeps its meaning (the
 /// engine's drag, then the other way under [`PEDAL_STOP_MPS`]), and the brake alone only
 /// brakes.
 pub fn pedals(input: VehicleInput, speed_mps: f64) -> VehicleInput {
-    let (same_way, other_way) = match (
-        input.brake > 0.0 && input.throttle < 0.0,
-        input.brake > 0.0 && input.throttle > 0.0,
-    ) {
-        (true, _) => (speed_mps <= PEDAL_STOP_MPS, speed_mps > PEDAL_STOP_MPS),
-        (_, true) => (speed_mps >= -PEDAL_STOP_MPS, speed_mps < -PEDAL_STOP_MPS),
-        _ => return input,
-    };
     let mut out = input;
-    if other_way {
-        out.throttle = 0.0;
-    } else if same_way {
+    if input.brake <= 0.0 || input.throttle == 0.0 {
+        return out;
+    }
+    if input.throttle < 0.0 && speed_mps <= PEDAL_STOP_MPS {
         out.brake = 0.0;
+    } else {
+        out.throttle = 0.0;
     }
     out
 }

@@ -925,6 +925,24 @@ fn the_pedals_of_the_keys_are_a_function_of_speed_alone() {
             ..VehicleInput::ZERO
         }
     );
+    // A forward throttle with the brake is the brake alone, going forward, standing still or
+    // backing: a car asked to drive and to brake from speed brakes (the engine seats test of
+    // the commands found the opposite on 2026-12-08), and a brake held at a standstill holds.
+    let forward_with_brake = VehicleInput {
+        throttle: 0.5,
+        brake: 0.25,
+        ..VehicleInput::ZERO
+    };
+    for speed in [10.0, 0.3, 0.0, -0.3] {
+        assert_eq!(
+            gamecraft_sim::pedals(forward_with_brake, speed),
+            VehicleInput {
+                brake: 0.25,
+                ..VehicleInput::ZERO
+            },
+            "at {speed} m/s"
+        );
+    }
     assert_eq!(
         gamecraft_sim::pedals(
             VehicleInput {
