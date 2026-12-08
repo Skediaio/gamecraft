@@ -53,6 +53,9 @@ pub enum Reason {
     /// The item is held by a joint in the physics world (a lantern on a rope), so it cannot
     /// be taken out of the world into a slot.
     Attached,
+    /// A copy of the item out of a container with endless stock would be more entities than
+    /// one copy may be (`crate::STOCK_COPY_MAX_ENTITIES`).
+    TooLarge,
 }
 
 impl Reason {
@@ -72,6 +75,7 @@ impl Reason {
             Reason::Moving => "moving",
             Reason::Missing => "missing",
             Reason::Attached => "attached",
+            Reason::TooLarge => "too_large",
         }
     }
 }
@@ -266,6 +270,15 @@ impl World {
                 total += f64::from(run.n) * self.cartridge_mass_kg(&run.ammo, notes);
             }
         }
+        // What is mounted on the entity's model weighs too, each attachment what its `mass_kg`
+        // says (`Model::carried_mass_kg`): a suppressor on a rifle. Added only when there is
+        // any, so a world without such a mass counts as it did, to the bit.
+        if let Some(model) = e.model() {
+            let mounted = model.carried_mass_kg();
+            if mounted != 0.0 {
+                total += mounted;
+            }
+        }
         if depth < WALK_CAP
             && let Some(container) = e.container()
         {
@@ -346,7 +359,7 @@ impl World {
         true
     }
 
-    fn describe_item(id: EntityId, e: &Entity) -> String {
+    pub(crate) fn describe_item(id: EntityId, e: &Entity) -> String {
         format!("item {id} ({}, {})", label(e), tags_of(e))
     }
 
@@ -361,6 +374,22 @@ impl World {
     pub fn check_stow(
         &self,
         item: EntityId,
+        container: EntityId,
+        slot: &str,
+        units: u32,
+    ) -> Result<(), StowError> {
+        // The item itself is about to leave its slot: what it holds there goes free.
+        self.check_stow_of(item, Some(item), container, slot, units)
+    }
+
+    /// [`World::check_stow`] for `units` of `item` going into slot `slot` of `container`
+    /// while `stays` stays where it is in that slot and goes on counting (`None`: nothing
+    /// does). Checked with the item's own numbers, as a copy of it is checked too: the copy
+    /// out of a container with endless stock leaves its original where it was (`stock.rs`).
+    pub(crate) fn check_stow_of(
+        &self,
+        item: EntityId,
+        stays: Option<EntityId>,
         container: EntityId,
         slot: &str,
         units: u32,
@@ -434,7 +463,7 @@ impl World {
             ));
         }
         let mut notes = MassNotes::default();
-        let used = self.slot_use(target, Some(item), &mut notes);
+        let used = self.slot_use(target, stays, &mut notes);
         let adds = u64::from(units);
         if let Some(max) = target.max_count
             && used.count.saturating_add(adds) > u64::from(max)
@@ -525,7 +554,7 @@ impl World {
     }
 
     /// Lists `item` at the end of `slot` of `container`, which the caller has checked.
-    fn list(
+    pub(crate) fn list(
         &mut self,
         item: EntityId,
         container: EntityId,

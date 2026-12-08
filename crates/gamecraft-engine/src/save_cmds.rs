@@ -155,6 +155,7 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
     world.set_model_nodes(host.all_model_nodes().clone());
     world.set_model_clips(host.all_model_clips().clone());
     world.set_ammo_catalog(prefix.ammo.clone());
+    world.set_effect_presets(prefix.presets.clone());
     if let Some(tiles) = host.heightmap()
         && world
             .terrain

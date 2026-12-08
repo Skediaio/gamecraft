@@ -4,7 +4,7 @@ Status: slice 1 of the inventory built 2026-12-03 (M5). What a game world carrie
 `item`, `magazine` and `container` components, named slots with accept rules and capacities,
 and four commands for a game master. Weapons and switching, moves by a character with reach and
 time, carried weight and the screens are later slices; a dropped item as a rigid body is slice
-6 (2026-12-07).
+6 (2026-12-07); a container whose stock does not run out is slice 7 (2026-12-08).
 
 ## Components (`gamecraft-world/src/inventory.rs`)
 
@@ -19,9 +19,10 @@ time, carried weight and the screens are later slices; a dropped item as a rigid
   first entry fires first. `pattern` is repeated to `capacity` and written into `rounds` by
   `inventory.spawn`. Put into the `well` slot of a weapon item it is what the launcher fires from
   (*Weapons*).
-- `container {slots, lootable?}`: each slot has a name, an accept rule `{all, any, none}` over
-  tags, limits `max_count`, `max_volume_l`, `max_mass_kg`, `access_s`, `worn`, `weapon_key`,
-  `hidden`, and `items`, the ordered ids of what is in it.
+- `container {slots, lootable?, stock?}`: each slot has a name, an accept rule `{all, any, none}`
+  over tags, limits `max_count`, `max_volume_l`, `max_mass_kg`, `access_s`, `worn`, `weapon_key`,
+  `hidden`, and `items`, the ordered ids of what is in it. `stock` is `limited` (the default) or
+  `endless` (*Endless stock*).
 - An ammunition card may give `cartridge_mass_kg` (0 to 1 kg).
 
 Every number and string is validated when read; errors name the field and the nearest valid
@@ -213,6 +214,57 @@ items still moving, in id order. In the state hash the loose items follow a mark
 each its id, who let go, the tick and its fastest speed, only while any is loose: a world
 without one hashes as before. The `item-tumble` scenario of `gamecraft-wasmcheck` drops a
 magazine onto a table, throws one over it and slides a crate off a ramp, natively and as wasm.
+
+## Endless stock (slice 7)
+
+**A container whose stock does not run out.** `stock` on a `container` component is `limited`
+(the default: taking an item out moves it) or `endless`: a supply crate, a shop, an arsenal the
+game master places with every weapon and magazine to try in play. It is a capability, not a
+thing, so it is the engine's (`AGENTS.md`, rule 16). Decided 2026-12-08 (`decisions.md`).
+
+**Copy on take.** A transfer that takes an item out of a slot of an endless container does not
+move it, by whoever asks and however it lands (`inventory.move` with or without `who`, a drop,
+a throw, a reload's magazine out of an endless pouch): a copy of the item lands where the item
+was going, and the original stays in its slot with all its units. So the crate's contents and
+their order never change, and a screen that lists the crate shows the same thing before and
+after. The original never leaves its slot, so there is nothing to put back when the target
+refuses the move as it lands. `crates/gamecraft-world/src/stock.rs`.
+
+**The copy** is the item entity with all its components, and everything it holds: a weapon's
+magazine with its rounds, its attachments, a pouch's contents, a box inside with what the box
+holds. What belongs to an entity is copied with it (a prefab's children). Every entity gets a
+fresh id from the world's allocator, in a fixed order: the item, then its children in id order
+with everything under each, then what it holds, in slot order and by index, with everything
+under each. A copy of `count` units of a stack gets that many units; the stack keeps them all.
+A slot of a copy lists the copies of what the original's slot listed. A child of a copy is a
+child of the copy of its parent when that is copied too, and belongs to nothing otherwise (then
+it is no prefab child either). A copy is in no slot and lies where the original does until the
+transfer puts it where it goes. From then on it is an item like any other: taking it out of a
+container with limited stock moves it, and its id is what the events and the answers name.
+
+**The container decides, not the item.** A container nested inside an endless one (a box in the
+crate) is endless only if its own `stock` says so: what sits in the box's slot is taken out of
+the box, and moves.
+
+**Putting in** stores the item as any container does: the rules of the slot hold, and the item
+leaves where it was. The crate then holds one more thing, which is copied from then on.
+
+**Caps.** A copy is at most `STOCK_COPY_MAX_ENTITIES` entities (256), the item and everything
+under it counted; the nesting caps hold as for any move. A larger copy is refused with
+`too_large`, a sentence that names the item, and nothing changes: not the crate, not the
+target, not the world's ids. The check runs when a transfer is planned (so a character's move
+is refused at once) and again when it lands. The world must have room for the copy
+(`MAX_ENTITIES`) and the ids to give.
+
+**Shown.** `inventory.get` and `entity.get` give a container's `stock`, and an item that is a
+container says its own. The file writes `stock` only where it is `endless`, so a world without
+it is byte for byte as before and keeps its hash (*Hashes*). `component.list` names the field.
+
+**Never panic.** An endless container inside itself (a document that lists it in its own slot,
+or a loop of containers) is refused when the document is read and by every move, with `cycle`;
+an item that is gone while its transfer is under way lands nothing (`missing`) and no copy is
+left behind; a target that is full, does not accept the item or lies inside the item is refused
+as for any move, and no copy is made.
 
 ## Hashes
 

@@ -2169,11 +2169,13 @@ impl Host {
                     warnings,
                     ammo,
                     sounds,
+                    presets,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
                 world.set_ammo_catalog(ammo);
+                world.set_effect_presets(presets);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 crate::assets::give_colliders(&mut world, &catalog);
                 world.set_model_sockets(crate::assets::sockets(&catalog));

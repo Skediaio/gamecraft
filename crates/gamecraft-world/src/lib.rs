@@ -156,6 +156,7 @@ pub mod sky;
 pub mod sound;
 mod sprite;
 pub mod statemachine;
+mod stock;
 mod store;
 mod stowage;
 mod surface;
@@ -185,9 +186,11 @@ mod tests;
 
 pub use ammo::{Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, Tracer, round_at, validate_ammo_refs};
 pub use attachments::{
-    Attachment, LocalFrame, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES,
-    MAX_NODE_NAME_CHARS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,
-    is_node_name, is_socket_name, list_sockets, place, socket_name_of, walk,
+    Attachment, AttachmentCollider, BOX_ANGLE_NOISE_DEG, ColliderBox, LocalFrame,
+    MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS,
+    MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, collider, collider_below, hidden_nodes,
+    is_node_name, is_socket_name, list_sockets, place, socket_name_of, visit_colliders,
+    visit_colliders_below, walk,
 };
 pub use audio::{
     AudioEnvironment, AudioZone, AudioZoneShape, ENVIRONMENT_DEFAULT, HDR_RELEASE_DEFAULT_S,
@@ -224,7 +227,8 @@ pub use drivetrain::{
     TORQUE_CURVE_DEFAULT, TorquePoint,
 };
 pub use effect::{
-    Blend, Effect, Emission, Emitter, EmitterShape, PRESETS, ParticleSprite, preset, preset_names,
+    Blend, Effect, EffectPreset, Emission, Emitter, EmitterShape, PRESETS, ParticleSprite,
+    is_preset_id, preset, preset_names,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
@@ -257,7 +261,7 @@ pub use hull::{
 pub use instance::ChildEdit;
 pub use inventory::{
     AcceptRule, Container, Feed, ITEM_BOX_MAX_M, ITEM_BOX_MIN_M, Item, ItemHold, Lootable,
-    Magazine, NESTING_MAX, ReloadEmpty, Slot, expand_pattern, is_tag, item_collider,
+    Magazine, NESTING_MAX, ReloadEmpty, Slot, Stock, expand_pattern, is_tag, item_collider,
 };
 pub use joint::{Joint, JointKind, JointMotor};
 pub use jump::Jump;
@@ -308,6 +312,7 @@ pub use sky::Date;
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
 pub use statemachine::{GRAPH_FORMAT, Machine};
+pub use stock::{Landed, STOCK_COPY_MAX_ENTITIES, Taken};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
 pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};

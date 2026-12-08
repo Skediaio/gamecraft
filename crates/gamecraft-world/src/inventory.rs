@@ -525,6 +525,33 @@ pub enum Lootable {
     Always,
 }
 
+/// Whether a container's stock runs out ([`Container::stock`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stock {
+    /// Taking an item out moves it: there is what there is. The default.
+    #[default]
+    Limited,
+    /// Taking an item out lands a copy of it and of everything it holds, and the original
+    /// stays in its slot: a supply crate, a shop (`docs/design/inventory.md`, *Endless
+    /// stock*).
+    Endless,
+}
+
+impl Stock {
+    fn is_limited(&self) -> bool {
+        matches!(self, Stock::Limited)
+    }
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stock::Limited => "limited",
+            Stock::Endless => "endless",
+        }
+    }
+}
+
 /// One named place in a container.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -600,6 +627,13 @@ pub struct Container {
     /// a character is `down`, which the transfer commands of a later slice read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lootable: Option<Lootable>,
+    /// Whether its stock runs out ([`Stock`]): `limited` (the default: taking an item out
+    /// moves it) or `endless` (taking one out lands a copy of it and of everything it holds,
+    /// and the original stays in its slot; `docs/design/inventory.md`, *Endless stock*).
+    /// Written only when it is not `limited`, so a world without it keeps its text and its
+    /// hash.
+    #[serde(skip_serializing_if = "Stock::is_limited")]
+    pub stock: Stock,
     /// The weapon slot whose item is in the hands, by name: held is a state, not a place, the
     /// item stays in its slot. Left out: empty hands. The simulation moves it when a switch
     /// ends. Names a slot with a `weapon_key`.

@@ -85,6 +85,16 @@ pub(crate) fn inside_json(world: &World, inside: Inside) -> Value {
     json!({"container": inside.container.0, "slot": name, "index": inside.index})
 }
 
+/// The answer of a transfer with `copied: true` when the item comes out of a container with
+/// endless stock (`design/inventory.md`, *Endless stock*): a copy of it lands and the item
+/// stays. Left out otherwise, so the answer of a move out of limited stock is as it was.
+fn with_copied(mut value: Value, copied: bool) -> Value {
+    if copied && let Value::Object(fields) = &mut value {
+        fields.insert("copied".to_owned(), json!(true));
+    }
+    value
+}
+
 fn warnings(notes: &MassNotes) -> Vec<String> {
     let mut out = Vec::new();
     for ammo in &notes.unknown_ammo {
@@ -129,8 +139,11 @@ fn item_json(world: &World, id: EntityId, depth: usize, notes: &mut MassNotes) -
         out.insert("round_top".into(), json!(magazine.round_top()));
         out.insert("capacity".into(), json!(magazine.capacity));
     }
-    if depth > 1 && e.container().is_some() {
-        out.insert("slots".into(), slots_json(world, e, depth - 1, notes));
+    if let Some(container) = e.container() {
+        out.insert("stock".into(), json!(container.stock));
+        if depth > 1 {
+            out.insert("slots".into(), slots_json(world, e, depth - 1, notes));
+        }
     }
     Value::Object(out)
 }
@@ -274,6 +287,7 @@ pub(crate) fn inventory_view(
         "slots": slots,
         "moving": moving,
         "lootable": lootable,
+        "stock": container.stock,
         "warnings": warnings(&notes),
     });
     if let (Some(access), Value::Object(fields)) = (access, &mut answer) {
@@ -346,7 +360,10 @@ fn get_spec() -> CommandSpec {
          character) it is what that character may see and reach now: `reachable` says whether \
          the container is its own or within its reach and lootable (else `reason` says why and \
          no slot is listed), and the worn slots of another's body that are not `lootable_slot` \
-         are left out.",
+         are left out. `stock` says whether the container's stock runs out: `limited`, or \
+         `endless`, when taking an item out lands a copy of it and of everything it holds and \
+         the item stays (`design/inventory.md`, *Endless stock*); an item that is a container \
+         says its own.",
         vec![
             param(
                 "entity",
@@ -371,8 +388,8 @@ fn get_spec() -> CommandSpec {
         "{entity, mass_kg, slots: [{name, accepts: {all, any, none}, max_count, max_volume_l, \
          max_mass_kg, access_s, worn, weapon_key, hidden, used: {count, volume_l, mass_kg}, \
          items: [{id, prefab, name, count, mass_kg, tags, rounds? (a magazine's, firing order: \
-         [{ammo, n}]), round_top?, capacity?, slots? (a container item's)}]}], moving: [{id, ..., \
-         moving: true, by, kind, to, done_at_s}], lootable, warnings: [sentences], reachable? and \
+         [{ammo, n}]), round_top?, capacity?, stock? and slots? (a container item's)}]}], moving: [{id, ..., \
+         moving: true, by, kind, to, done_at_s}], lootable, stock (limited or endless), warnings: [sentences], reachable? and \
          reason? (with `as`)}",
         json!({"entity": "Locker"}),
     )
@@ -636,7 +653,14 @@ fn move_spec() -> CommandSpec {
          (at most 8 under way, else `busy`; an item already under way is `moving`), is checked \
          again when it lands and then emits `item_moved`, or `inventory_failed` with the reason \
          and leaves the item where it was; the character fires, aims and reloads nothing \
-         meanwhile. On a document that is not playing no time passes: it lands at once.",
+         meanwhile. On a document that is not playing no time passes: it lands at once. Out of \
+         a slot of a container with endless stock (`stock: endless`, `design/inventory.md`, \
+         *Endless stock*) the item is not moved, by whoever asks: a copy of it and of \
+         everything it holds lands in the slot, every entity under a fresh id, and the item \
+         stays where it was; the answer says `copied: true`, its `item` is the copy once it has \
+         landed (the item's own id while it is queued), and `item_moved` names the copy. A copy \
+         is at most 256 entities, the item and everything under it counted; a larger one is \
+         refused with `too_large`, naming the item.",
         vec![
             param(
                 "who",
@@ -659,14 +683,17 @@ fn move_spec() -> CommandSpec {
             param(
                 "count",
                 T::Integer,
-                "Units of a stack to move (a new item holds them); left out, the whole item \
+                "Units of a stack to move (a new item holds them; out of endless stock a copy \
+                 of that many units, and the stack keeps them all); left out, the whole item \
                  moves.",
             ),
         ],
-        "{item (the id that moved: a new one for a split), from: null | {container, slot, \
-         index}, to: {container, slot, index (null until a move by `who` has landed)}, \
-         done_at_s (the time of the running world, 0 otherwise; for `who` the time it lands), \
-         moving? (true: queued, `who` while playing), queued? (moves ahead of it)}",
+        "{item (the id that moved: a new one for a split, the copy out of endless stock once it \
+         has landed), from: null | {container, slot, index}, to: {container, slot, index (null \
+         until a move by `who` has landed)}, done_at_s (the time of the running world, 0 otherwise; \
+         for `who` the time it lands), moving? (true: queued, `who` while playing), queued? (moves \
+         ahead of it), copied? (true: the item comes out of a container with endless stock, a \
+         copy lands and the item stays)}",
         json!({"item": "Spare Magazine", "to": {"container": "Locker", "slot": "box"}}),
     )
 }
@@ -699,53 +726,70 @@ fn transfer_by(
             .apply_transfer(request.who, &planned)
             .map_err(stow_error)?;
         return Ok(match kind {
-            TransferKind::Drop => json!({
-                "item": applied.item.0,
-                "from": from,
-                "position": applied.position,
-                "done_at_s": 0.0,
-            }),
-            _ => json!({
-                "item": applied.item.0,
-                "from": from,
-                "to": applied.to.map(|i| inside_json(&edit.world, i)),
-                "done_at_s": 0.0,
-            }),
+            TransferKind::Drop => with_copied(
+                json!({
+                    "item": applied.item.0,
+                    "from": from,
+                    "position": applied.position,
+                    "done_at_s": 0.0,
+                }),
+                applied.copy_of.is_some(),
+            ),
+            _ => with_copied(
+                json!({
+                    "item": applied.item.0,
+                    "from": from,
+                    "to": applied.to.map(|i| inside_json(&edit.world, i)),
+                    "done_at_s": 0.0,
+                }),
+                applied.copy_of.is_some(),
+            ),
         });
     }
+    // Out of a container with endless stock a copy lands and the item stays.
+    let copied = edit.world.is_endless_stock(request.item);
     let queued = edit.world.transfers_of(request.who).len();
     let done_at_s = planned.done_tick as f64 * DT;
     edit.world
         .push_transfer(request.who, planned.clone())
         .map_err(stow_error)?;
     Ok(match kind {
-        TransferKind::Throw => json!({
-            "item": request.item.0,
-            "from": from,
-            "done_at_s": done_at_s,
-            "speed_mps": planned.speed_mps,
-            "toward": planned.toward,
-            "moving": true,
-            "queued": queued,
-        }),
-        TransferKind::Drop => json!({
-            "item": request.item.0,
-            "from": from,
-            "position": planned.at,
-            "done_at_s": done_at_s,
-            "moving": true,
-            "queued": queued,
-        }),
-        _ => json!({
-            "item": request.item.0,
-            "from": from,
-            "to": planned.to.as_ref().map(|to| {
-                json!({"container": to.container.0, "slot": to.slot, "index": Value::Null})
+        TransferKind::Throw => with_copied(
+            json!({
+                "item": request.item.0,
+                "from": from,
+                "done_at_s": done_at_s,
+                "speed_mps": planned.speed_mps,
+                "toward": planned.toward,
+                "moving": true,
+                "queued": queued,
             }),
-            "done_at_s": done_at_s,
-            "moving": true,
-            "queued": queued,
-        }),
+            copied,
+        ),
+        TransferKind::Drop => with_copied(
+            json!({
+                "item": request.item.0,
+                "from": from,
+                "position": planned.at,
+                "done_at_s": done_at_s,
+                "moving": true,
+                "queued": queued,
+            }),
+            copied,
+        ),
+        _ => with_copied(
+            json!({
+                "item": request.item.0,
+                "from": from,
+                "to": planned.to.as_ref().map(|to| {
+                    json!({"container": to.container.0, "slot": to.slot, "index": Value::Null})
+                }),
+                "done_at_s": done_at_s,
+                "moving": true,
+                "queued": queued,
+            }),
+            copied,
+        ),
     })
 }
 
@@ -786,40 +830,33 @@ fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
             ))
         })?;
     let from = edit.world.inside(item).map(|i| inside_json(&edit.world, i));
-    let (moved, inside) =
-        match p.u64("count")? {
-            None => (
-                item,
-                edit.world
-                    .stow(item, container, &slot)
-                    .map_err(stow_error)?,
-            ),
-            Some(n) if n == u64::from(units) => (
-                item,
-                edit.world
-                    .stow(item, container, &slot)
-                    .map_err(stow_error)?,
-            ),
-            Some(n) => {
-                let n = u32::try_from(n).ok().filter(|n| (1..units).contains(n)).ok_or_else(|| {
-                bad(format!(
-                    "`count` is {n}; item {item} is a stack of {units}: it must be from 1 to \
-                     {units}"
-                ))
-            })?;
-                edit.world
-                    .split_stack(item, n, container, &slot)
-                    .map_err(stow_error)?
-            }
-        };
-    let to = inside_json(&edit.world, inside);
+    let count = p.u64("count")?.unwrap_or(u64::from(units));
+    let Some(count) = u32::try_from(count)
+        .ok()
+        .filter(|n| (1..=units).contains(n))
+    else {
+        return Err(bad(format!(
+            "`count` is {count}; item {item} is a stack of {units}: it must be from 1 to \
+             {units}"
+        )));
+    };
+    // The item, `count` units of it as a new item, or a copy out of endless stock.
+    let landed = edit
+        .world
+        .move_into(item, count, container, &slot)
+        .map_err(stow_error)?;
+    let to = inside_json(&edit.world, landed.inside);
+    let answer = with_copied(
+        json!({"item": landed.item.0, "from": from, "to": to, "done_at_s": 0.0}),
+        landed.copy_of.is_some(),
+    );
     edit.after(|result, session| {
         let now = session.live().map_or(0.0, |sim| sim.time_s());
         if let Value::Object(fields) = result {
             fields.insert("done_at_s".into(), json!(now));
         }
     });
-    Ok(json!({"item": moved.0, "from": from, "to": to, "done_at_s": 0.0}))
+    Ok(answer)
 }
 
 // -------------------------------------------------------------------------------- remove
@@ -933,7 +970,9 @@ fn drop_spec() -> CommandSpec {
          it leaves where the hand is with the hand's motion plus what brings it down at `at` on \
          flat clear ground, falls, tumbles, slides and lies still where it comes to rest (then \
          `item_landed`); a character steps over it unless it weighs more than the world's \
-         `physics.loose_items.pass_over_kg`, and may pick it up out of the air. Without `who` it \
+         `physics.loose_items.pass_over_kg`, and may pick it up out of the air. Out of a slot of \
+         a container with endless stock (`design/inventory.md`, *Endless stock*) a copy of the \
+         item is dropped, `copied: true`, and the item stays in its slot. Without `who` it \
          is the game master's: `at` is required, no reach and no time, and the item is placed at \
          rest.",
         vec![
@@ -958,7 +997,7 @@ fn drop_spec() -> CommandSpec {
         ],
         "{item, from: {container, slot, index}, position: [x, y, z] (where it is aimed to come \
          down), done_at_s (the time it leaves the hand; 0 on a document), moving? and queued? \
-         while playing}",
+         while playing, copied? (true: out of a container with endless stock; the item stays)}",
         json!({"who": "Scout", "item": "Carried Magazine"}),
     )
 }
@@ -975,7 +1014,9 @@ fn throw_spec() -> CommandSpec {
          line to `toward` (left out: the character's look), the character's own motion added. \
          From there it is a rigid body until it lies still: it falls, tumbles, slides, and may \
          be picked up out of the air or once it lies still; `item_thrown` says where it left \
-         and how fast, `item_landed` where it came to rest. Only while a simulation runs (there \
+         and how fast, `item_landed` where it came to rest. Out of a slot of a container with \
+         endless stock (`design/inventory.md`, *Endless stock*) a copy of the item is thrown, \
+         `copied: true`, and the item stays in its slot. Only while a simulation runs (there \
          is nothing to fall on a document), as a command on the running world; a character \
          steps over the thrown item unless it weighs more than the world's \
          `physics.loose_items.pass_over_kg`.",
@@ -1003,7 +1044,8 @@ fn throw_spec() -> CommandSpec {
             .unit("m"),
         ],
         "{item, from: {container, slot, index}, done_at_s (the time it leaves the hand), \
-         speed_mps, toward: [x, y, z] | null, moving: true, queued}",
+         speed_mps, toward: [x, y, z] | null, moving: true, queued, copied? (true: out of a \
+         container with endless stock; the item stays)}",
         json!({"who": "Scout", "item": "Carried Magazine", "speed_mps": 12, "toward": [0, 0.5, -8]}),
     )
 }
@@ -1130,8 +1172,16 @@ fn drop_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
         )));
     };
     let from = inside_json(&edit.world, inside);
-    edit.world.unstow(item);
-    if let Some(e) = edit.world.entity_mut(item) {
+    let units = edit
+        .world
+        .entity(item)
+        .and_then(Entity::item)
+        .map_or(1, |i| i.count);
+    // The item, or a copy out of a container with endless stock, which leaves it in its slot.
+    let taken = edit.world.take_out(item, units).map_err(stow_error)?;
+    let dropped = taken.id();
+    edit.world.unstow(dropped);
+    if let Some(e) = edit.world.entity_mut(dropped) {
         e.position = position;
         e.pitch_deg = 0.0;
         e.roll_deg = 0.0;
@@ -1142,7 +1192,10 @@ fn drop_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
             fields.insert("done_at_s".into(), json!(now));
         }
     });
-    Ok(json!({"item": item.0, "from": from, "position": position, "done_at_s": 0.0}))
+    Ok(with_copied(
+        json!({"item": dropped.0, "from": from, "position": position, "done_at_s": 0.0}),
+        taken.is_copy(),
+    ))
 }
 
 // ---------------------------------------------------------------------------------- find

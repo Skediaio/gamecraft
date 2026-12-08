@@ -1516,3 +1516,320 @@ fn an_attachment_declares_a_view_of_its_own() {
     assert!(mounted.get("held_view").is_none(), "{mounted}");
     assert!(!s.document().to_json().unwrap().contains("held_view"));
 }
+
+// ---- A mount's collider and mass are its root's ----
+
+/// A box of 0.2 m on `rail_top`, the top of the base's model: clear of the model's own box
+/// (its top at 2 m), so a ray from above meets it first.
+fn box_on_top() -> Value {
+    json!({"size": [0.2, 0.2, 0.2], "offset": [0.0, 0.0, 0.0]})
+}
+
+/// The collider of the suppressor: 0.04 m thick and 0.3 m long, centred 0.2 m in front of
+/// the socket.
+fn suppressor() -> Value {
+    json!({"size": [0.04, 0.04, 0.3], "offset": [0.0, 0.0, -0.2]})
+}
+
+fn base_bounds() -> BTreeMap<String, gamecraft_world::ModelBounds> {
+    BTreeMap::from([(
+        "models/base.glb".to_string(),
+        gamecraft_world::ModelBounds {
+            min: [-0.5, 0.0, -0.4],
+            max: [0.7, 1.0, 0.4],
+        },
+    )])
+}
+
+/// The body of `Base` in `sim.state`.
+fn base_body(s: &mut Session) -> Value {
+    let state = s.run("sim.state", &json!({})).unwrap();
+    state["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "Base")
+        .unwrap_or_else(|| panic!("no body of Base: {state}"))
+        .clone()
+}
+
+#[test]
+fn a_mount_with_a_collider_and_a_mass_is_part_of_its_root_s_collision_and_body() {
+    let mut s = with_base();
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top", "asset": "models/suppressor.glb",
+                     "collider": {"size": [0.2, 0.2, 0.2]}, "mass_kg": 0.6}),
+        )
+        .unwrap();
+    assert_eq!(added["collider"], box_on_top());
+    assert_eq!(added["mass_kg"], json!(0.6));
+    // Listed the same; a mount that declares neither says nothing.
+    s.run(
+        "attachment.add",
+        &json!({"entity": "Base", "socket": "rail_left", "asset": "models/adapter.glb"}),
+    )
+    .unwrap();
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    let (can, adapter) = {
+        let list = tree["attachments"].as_array().unwrap();
+        (
+            list.iter()
+                .find(|a| a["path"] == json!(["rail_top"]))
+                .unwrap()
+                .clone(),
+            list.iter()
+                .find(|a| a["path"] == json!(["rail_left"]))
+                .unwrap()
+                .clone(),
+        )
+    };
+    assert_eq!(can["collider"], box_on_top());
+    assert_eq!(can["mass_kg"], json!(0.6));
+    assert!(
+        adapter.get("collider").is_none() && adapter.get("mass_kg").is_none(),
+        "{adapter}"
+    );
+    // The file says them, and only them: a zero offset is not written, and the mount that
+    // declares neither has neither key.
+    let doc: Value = serde_json::from_str(&s.document().to_json().unwrap()).unwrap();
+    let model = &doc["entities"][0]["components"][0];
+    let mounts = model["attachments"].as_array().unwrap();
+    assert_eq!(
+        mounts[0],
+        json!({"socket": "rail_top", "asset": "models/suppressor.glb",
+               "collider": {"size": [0.2, 0.2, 0.2]}, "mass_kg": 0.6}),
+        "{model}"
+    );
+    assert_eq!(
+        mounts[1],
+        json!({"socket": "rail_left", "asset": "models/adapter.glb"}),
+        "{model}"
+    );
+    // A ray from above meets the box where it lands and names the mount: the socket is at
+    // [0, 1, 0] in the base's frame, twice as large, so the box's top is at 2.2 m. The
+    // base's own model has no bounds here, so beside the box there is the ground.
+    let ray = s
+        .run(
+            "query.raycast",
+            &json!({"origin": [10.0, 5.0, 20.0], "direction": [0, -1, 0]}),
+        )
+        .unwrap();
+    assert_eq!(ray["hit"], json!(true));
+    assert_eq!(ray["kind"], json!("entity"));
+    assert_eq!(ray["entity"], json!(1));
+    assert_eq!(ray["attachment"], json!(["rail_top"]));
+    assert!(
+        (ray["point"][1].as_f64().unwrap() - 2.2).abs() < 1e-9,
+        "{ray}"
+    );
+    assert!(
+        (ray["distance_m"].as_f64().unwrap() - 2.8).abs() < 1e-9,
+        "{ray}"
+    );
+    let beside = s
+        .run(
+            "query.raycast",
+            &json!({"origin": [13.0, 5.0, 20.0], "direction": [0, -1, 0]}),
+        )
+        .unwrap();
+    assert_eq!(beside["kind"], json!("terrain"), "{beside}");
+
+    // While a simulation runs the root's body carries the collider and the mass: it weighs
+    // 100.6 kg and its centre of mass is where the mount's 0.6 kg at 2 m lift the 100 kg of
+    // its own box (2 m high, its middle 1 m up), and a ray at the box names the mount
+    // through the physics.
+    s.set_model_bounds(base_bounds());
+    s.run("body.add", &json!({"entity": "Base", "mass_kg": 100}))
+        .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"seconds": 3})).unwrap();
+    let body = base_body(&mut s);
+    assert_eq!(body["mass_kg"], json!(100.6), "{body}");
+    let com_y = body["centre_of_mass"][1].as_f64().unwrap();
+    let base_y = body["position"][1].as_f64().unwrap();
+    assert!(
+        (com_y - base_y - (100.0 * 1.0 + 0.6 * 2.0) / 100.6).abs() < 1e-3,
+        "{body}"
+    );
+    let ray = s
+        .run(
+            "query.raycast",
+            &json!({"origin": [10.0, 5.0, 20.0], "direction": [0, -1, 0]}),
+        )
+        .unwrap();
+    assert_eq!(ray["kind"], json!("body"), "{ray}");
+    assert_eq!(ray["attachment"], json!(["rail_top"]), "{ray}");
+    // Taken off with attachment.set: the ray meets the model's own box, 0.2 m lower, and
+    // names nothing, and the body weighs 100 kg about its own middle again.
+    s.run(
+        "attachment.set",
+        &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/suppressor.glb",
+                 "collider": null, "mass_kg": null}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"seconds": 1})).unwrap();
+    let ray = s
+        .run(
+            "query.raycast",
+            &json!({"origin": [10.0, 5.0, 20.0], "direction": [0, -1, 0]}),
+        )
+        .unwrap();
+    assert_eq!(ray["kind"], json!("body"), "{ray}");
+    assert!(ray.get("attachment").is_none(), "{ray}");
+    assert!(
+        (ray["point"][1].as_f64().unwrap() - 2.0).abs() < 1e-3,
+        "{ray}"
+    );
+    let body = base_body(&mut s);
+    assert_eq!(body["mass_kg"], json!(100.0), "{body}");
+    assert!(
+        (body["centre_of_mass"][1].as_f64().unwrap() - body["position"][1].as_f64().unwrap() - 1.0)
+            .abs()
+            < 1e-4,
+        "{body}"
+    );
+    // Given back: the body follows at once.
+    s.run(
+        "attachment.set",
+        &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/suppressor.glb",
+                 "collider": box_on_top(), "mass_kg": 0.6}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    assert_eq!(base_body(&mut s)["mass_kg"], json!(100.6));
+    // Removed: as it was.
+    s.run(
+        "attachment.remove",
+        &json!({"entity": "Base", "path": ["rail_top"]}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    assert_eq!(base_body(&mut s)["mass_kg"], json!(100.0));
+    assert_eq!(
+        s.run(
+            "query.raycast",
+            &json!({"origin": [10.0, 5.0, 20.0], "direction": [0, -1, 0]})
+        )
+        .unwrap()
+        .get("attachment"),
+        None
+    );
+}
+
+#[test]
+fn bad_collider_and_mass_parameters_name_the_parameter_and_change_nothing() {
+    let mut s = with_base();
+    let mount = |collider: Value, mass_kg: Value| {
+        json!({"entity": "Base", "socket": "rail_left", "asset": "models/suppressor.glb",
+               "collider": collider, "mass_kg": mass_kg})
+    };
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(json!({"size": [0.0, 0.04, 0.3]}), json!(0.6)),
+        &["`collider.size[0]` is 0", "0.001 to 10000 metres"],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(json!({"size": [0.04, 0.04, 30000.0]}), json!(0.6)),
+        &["`collider.size[2]` is 30000"],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(
+            json!({"size": [0.04, 0.04, 0.3], "offset": [0.0, 2.0e6, 0.0]}),
+            json!(0.6),
+        ),
+        &[
+            "`collider.offset[1]` is 2000000",
+            "within 1000000 metres of the socket",
+        ],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(json!({"size": [0.04, 0.04]}), json!(0.6)),
+        &["`collider.size` has 2 numbers"],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(json!({"size": [0.04, "wide", 0.3]}), json!(0.6)),
+        &["`collider.size[1]` must be a finite number"],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(
+            json!({"size": [0.04, 0.04, 0.3], "kind": "sphere"}),
+            json!(0.6),
+        ),
+        &["`collider` has no `kind`"],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(json!({}), json!(0.6)),
+        &["`collider` has no `size`"],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(json!("box"), json!(0.6)),
+        &["`collider` must be object", "\"box\""],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(suppressor(), json!(0.0)),
+        &["`mass_kg` is 0", "0.001 to 1000000000 kilograms"],
+    );
+    refuse(
+        &mut s,
+        "attachment.add",
+        mount(suppressor(), json!(-1.0)),
+        &["`mass_kg` is -1"],
+    );
+    // A null collider or mass on attachment.add is as good as none left out.
+    let plain = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top", "asset": "models/torch.glb",
+                     "collider": null, "mass_kg": null}),
+        )
+        .unwrap();
+    assert!(
+        plain.get("collider").is_none() && plain.get("mass_kg").is_none(),
+        "{plain}"
+    );
+    // On a mounted one, attachment.set checks the same way.
+    s.run(
+        "attachment.add",
+        &json!({"entity": "Base", "socket": "rail_left", "asset": "models/suppressor.glb"}),
+    )
+    .unwrap();
+    let swap = |collider: Value, mass_kg: Value| {
+        json!({"entity": "Base", "path": ["rail_left"], "asset": "models/suppressor.glb",
+               "collider": collider, "mass_kg": mass_kg})
+    };
+    refuse(
+        &mut s,
+        "attachment.set",
+        swap(json!({"size": [-0.04, 0.04, 0.3]}), Value::Null),
+        &["`collider.size[0]` is -0.04"],
+    );
+    refuse(
+        &mut s,
+        "attachment.set",
+        swap(Value::Null, json!(1.0e10)),
+        &["`mass_kg` is 10000000000"],
+    );
+    assert!(
+        !s.document().to_json().unwrap().contains("collider\":{"),
+        "nothing mounted a collider"
+    );
+}

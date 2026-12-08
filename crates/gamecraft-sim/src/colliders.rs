@@ -4,15 +4,20 @@
 //! A `shape` component is a cuboid, a cylinder or a ball, sized by `size * scale` and turned
 //! by the entity's yaw, pitch and roll; a round shape is as wide along z as along x, as the
 //! solids the characters meet are. A `model` is its asset's bounding box, scaled the same
-//! way. A solid shape or model without a `body` component is a fixed collider; an entity with
-//! a `body` is a dynamic body: its shape's, or without a shape its model's box (or, for a
-//! `convex` collider with one hull for it, that hull: [`Shape::Convex`]). A prism is met as
-//! the triangles of its surface are ([`Fixed::Prism`]), a fixed collider only; the hulls of a
-//! `convex` collider are met as the convex polyhedra they are ([`Fixed::Hulls`]).
+//! way, and the collider of each of its attachments that declares one, where the attachment
+//! lands ([`World::model_boxes`]): the root's collision is the union of its own and its
+//! attachments', whatever its own collider is (a box, the parts of its mesh, the hulls of a
+//! `convex` collider, or what `auto` resolves to). A solid shape or model without a `body`
+//! component is a fixed collider; an entity with a `body` is a dynamic body: its shape's, or
+//! without a shape its model's box (or, for a `convex` collider with one hull for it, that
+//! hull: [`Shape::Convex`]), with the attachments' colliders mounted on it ([`Mounted`]),
+//! their mass its mass. A prism is met as the triangles of its surface are ([`Fixed::Prism`]),
+//! a fixed collider only; the hulls of a `convex` collider are met as the convex polyhedra
+//! they are ([`Fixed::Hulls`]).
 
 use crate::SimError;
-use crate::physics::{Material, Pose, Shape};
-use gamecraft_world::{ConvexHull, Entity, ModelPart, ShapeCollider, World};
+use crate::physics::{Material, Mounted, Pose, Shape};
+use gamecraft_world::{Attachment, ConvexHull, Entity, ModelPart, ShapeCollider, World};
 use std::sync::Arc;
 
 /// Coulomb friction of a fixed collider (a solid shape, a solid model's boxes): the physics
@@ -31,6 +36,10 @@ pub(crate) struct BodySpec {
     pub mass_kg: f64,
     /// How its surface grips and bounces.
     pub material: Material,
+    /// The colliders of the model's attachments that declare one, in the body's frame, in the
+    /// order the file lists the attachments: mounted on the body. Nothing for a `shape`, and
+    /// for a model without such an attachment.
+    pub mounted: Vec<Mounted>,
 }
 
 /// What a solid entity is as fixed colliders.
@@ -45,12 +54,25 @@ pub(crate) enum Fixed {
         at: [f64; 3],
     },
     /// Its model's boxes (its asset's bounding box, or each part of its own geometry with the
-    /// `mesh` collider), each where its pose puts it on the world axes.
-    Boxes(Vec<(Pose, [f64; 3])>),
+    /// `mesh` collider), each where its pose puts it on the world axes, and after them the
+    /// collider of each of its attachments that declares one ([`Mounted`]): `own` is how
+    /// many of `boxes` are the model's own.
+    Boxes {
+        /// The boxes: the model's own first, then the mounted ones.
+        boxes: Vec<(Pose, [f64; 3])>,
+        /// How many of `boxes` are the model's own.
+        own: usize,
+    },
     /// The hulls of its model's `convex` collider, each on the world axes where the entity
     /// puts it: what the physics meets as a convex polyhedron, so a body, a ray and a swept
-    /// shape meet its faces, not the box around them.
-    Hulls(Vec<ConvexHull>),
+    /// shape meet its faces, not the box around them; and after them the collider of each of
+    /// its attachments that declares one ([`Mounted`]), a box as every mount's collider is.
+    Hulls {
+        /// The hulls: the model's own.
+        hulls: Vec<ConvexHull>,
+        /// The boxes mounted on it, in the order the model lists its attachments.
+        mounted: Vec<(Pose, [f64; 3])>,
+    },
     /// A prism: the triangles of its surface in the entity's own frame, standing on the base
     /// of its `pose`. The library meets them as a fixed triangle mesh: what a wall, a roof
     /// and a floor are to a ray, a projectile and a body, as a box's faces are.
@@ -113,6 +135,27 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
         || body.mass_kg(shape.volume_m3()),
         crate::loose::item_mass_kg,
     );
+    // What is mounted on the body: the collider of each attachment that declares one, in
+    // the entity's frame, whatever the body's own shape is (a shape's, a box, a hull's).
+    let mut mounted = Vec::new();
+    if let Some(model) = entity.model() {
+        gamecraft_world::visit_colliders_below(
+            entity,
+            model,
+            world.all_model_sockets(),
+            &mut |path, b| {
+                let q = gamecraft_math::DQuat::from_array(b.rotation);
+                mounted.push(Mounted {
+                    pose: Pose {
+                        position: b.center,
+                        rotation: [q.x, q.y, q.z, q.w],
+                    },
+                    half: b.half,
+                    mass_kg: attachment_mass(&model.attachments, path).unwrap_or(0.0),
+                });
+            },
+        );
+    }
     Ok(BodySpec {
         pose: pose_of(entity),
         shape,
@@ -122,7 +165,21 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
             friction: body.friction_or_default(),
             restitution: body.restitution_or_default(),
         },
+        mounted,
     })
+}
+
+/// What the attachment at `path` below `mounts` declares it weighs
+/// ([`Attachment::mass_kg`]); `None` for one that declares no mass (its collider only
+/// collides) and for a path that names no attachment.
+fn attachment_mass(mounts: &[Attachment], path: &[&str]) -> Option<f64> {
+    let (first, rest) = path.split_first()?;
+    let found = mounts.iter().find(|a| a.socket == *first)?;
+    if rest.is_empty() {
+        found.mass_kg
+    } else {
+        attachment_mass(&found.attachments, rest)
+    }
 }
 
 /// The radius of the smallest ball round the centre of a collider's shape that holds the
@@ -178,26 +235,36 @@ pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
     if !model.solid {
         return None;
     }
+    // Its own parts (hulls, or boxes: none when its collider is `none`) and the boxes of its
+    // attachments, the model's own counted so a query can say which it met.
     let mut boxes = Vec::new();
     let mut hulls = Vec::new();
-    world.model_parts_placed(entity, &mut |part, _| match part {
-        ModelPart::Box(b) => {
-            let q = b.orientation().quaternion();
-            boxes.push((
-                Pose {
-                    position: b.center,
-                    rotation: [q.x, q.y, q.z, q.w],
-                },
-                b.half,
-            ));
+    let mut own = 0;
+    world.model_parts_described(entity, &mut |part, _, attachment| {
+        match part {
+            ModelPart::Box(b) => {
+                let q = b.orientation().quaternion();
+                boxes.push((
+                    Pose {
+                        position: b.center,
+                        rotation: [q.x, q.y, q.z, q.w],
+                    },
+                    b.half,
+                ));
+            }
+            ModelPart::Hull(hull) => hulls.push(hull.clone()),
         }
-        ModelPart::Hull(hull) => hulls.push(hull.clone()),
+        if attachment.is_none() {
+            own += 1;
+        }
     });
     if !hulls.is_empty() {
-        // Both never come together: a collider is boxes or hulls.
-        return Some(Fixed::Hulls(hulls));
+        // A `convex` collider is hulls, never boxes of its own; what comes after them is
+        // mounted.
+        let mounted = boxes.split_off(own.min(boxes.len()));
+        return Some(Fixed::Hulls { hulls, mounted });
     }
-    (!boxes.is_empty()).then_some(Fixed::Boxes(boxes))
+    (!boxes.is_empty()).then_some(Fixed::Boxes { boxes, own })
 }
 
 /// The convex hull of an entity's `model` as the shape of its body, when the model's collider

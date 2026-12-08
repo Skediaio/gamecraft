@@ -186,6 +186,7 @@ mod tests {
             projectile: 1,
             shooter: EntityId(1),
             target: target.map(EntityId),
+            attachment: None,
             point,
             normal,
             speed_mps: 900.0,

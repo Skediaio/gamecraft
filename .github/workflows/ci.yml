@@ -67,6 +67,34 @@ jobs:
       - run: cargo xtask wasm
       - run: cargo test -p xtask
 
+  # A draft also runs the tests of the crates it changes (CPU; a GPU test skips itself without an
+  # adapter), so a branch gets its test results in minutes without a build server. The full
+  # gate, every crate and the GPU shards, runs when the pull request is marked ready.
+  quick-tests:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: ALSA (cpal)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: The crates this pull request changes
+        id: crates
+        run: |
+          pkgs=$(git diff --name-only HEAD^1 HEAD | sed -n -E 's#^(crates|apps)/([^/]+)/.*#\2#p; s#^(xtask)/.*#\1#p' | sort -u | sed 's/^/-p /' | tr '\n' ' ')
+          echo "crates: ${pkgs:-none}"
+          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
+      - name: Their tests
+        if: steps.crates.outputs.pkgs != ''
+        run: cargo test --no-fail-fast ${{ steps.crates.outputs.pkgs }}
+
   check:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -194,6 +222,17 @@ jobs:
           # Two picture tests at a time: with one per core the software adapter's
           # renderers outgrew a hosted runner and it was shut down mid-shard.
           RUST_TEST_THREADS: 2
+          # The pictures the tests keep as evidence, in one place for the artifact below.
+          GAMECRAFT_OUT_DIR: ${{ runner.temp }}/pictures
+      # The evidence pictures of the shard, to look at without a GPU of one's own:
+      # `gh run download <run> -n pictures-<shard>`.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The determinism scenarios natively and as WebAssembly in Node, every hash compared
   # (docs/architecture.md, Determinism).
