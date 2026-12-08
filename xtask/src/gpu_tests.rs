@@ -112,7 +112,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "glow", 267),
     gpu("gamecraft-render", "gpu", 976),
     gpu("gamecraft-render", "ground_bounce", 231),
-    gpu("gamecraft-render", "held", 804),
+    gpu("gamecraft-render", "held", 960),
     gpu("gamecraft-render", "held_item", 175),
     gpu("gamecraft-render", "held_view", 475),
     // An estimate (300 s on 2026-12-05 by its picture count, times the 1.7 of the runners of
