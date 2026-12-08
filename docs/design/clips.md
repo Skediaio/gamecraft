@@ -103,18 +103,19 @@ and the middle of `fire` (33 px of travel for 10 cm at 1 m, `out/render-example-
 
 - `gamecraft_render::playback::{Clip, Cycle, Fit, Play, Shot, fit}`; `WorldRenderer::shot(entity,
   shot, at_s, muzzle, cycle)` starts a play of what a launcher did, fitted to `cycle`;
-  `WorldRenderer::set_shots(&[RecentShot])` starts each of a host's shots the same way and
-  forgets the ones before (a picture is a function of what it is handed);
-  `WorldRenderer::play(Play)` plays any clip by name. The engine notes a step's `shots` as it
-  steps, with the launcher's numbers as it stood when it fired (`gamecraft_engine::shots`,
-  kept a second); the window takes each note once (`Session::take_shots`, `Game::note_shots`)
-  and `view.render` hands the ones its clock shows (`RenderRequest.shots`).
+  `WorldRenderer::play(Play)` plays any clip by name. The engine keeps a step's `shots` a
+  second (`Session::shots`); the window takes each once (`Session::take_shots`,
+  `Game::note_shots`) and `view.render` hands the last second's over with every picture
+  (`RenderRequest.shots`, *A host without a window*).
 - A play starts at the event's time (the tick times the step), never "now", and the picture
   at that time shows what a live frame shows then (`animation.md`).
 - The separable parts of a picture come from one place, `gamecraft_engine::parts_state(sim)`
   (`PartsState {held, loose, out}`; `Session::parts()`), filled into the host's `RenderRequest`
   by `commands.rs` and handed over by whoever draws: `WorldRenderer::set_held_parts`,
   `set_loose_parts` and `set_out_nodes` (*Held part states*, *Loose parts*).
+- The shots of the steps come to a host without a window the same way (*A host without a
+  window*, below): `Session::shots()` fills `RenderRequest::shots`, and whoever draws hands
+  each to `WorldRenderer::shot` with every picture.
 
 ## Held part states
 
@@ -330,6 +331,98 @@ next**:
 - A launcher that names no ammunition shows its top round as it always did, and hides it only
   on an empty magazine.
 
+## Looping clips and blends
+
+A clip of a model's nodes can loop, a play that starts over another on the same node blends in,
+and a model can play a clip from the start of the world: a windmill whose sails turn, a flag
+that waves, a machine at work. All of it is render-side, on the clock of the picture: no state
+hash moves (`decisions.md`, 2026-12-08).
+
+### The file
+
+What a clip is, the file says, beside the `speed_mps` a moving clip has there
+(`animation.md`, *The file*), in `animations[i].extras.gamecraft`:
+
+```json
+{"loop": true, "blend_s": 0.3}
+```
+
+- `loop`: whether a play of the clip starts over at its end. A file writes it only when
+  true; a clip without it plays once and holds its last key, as before.
+- `blend_s`: over how many seconds a play of the clip blends in over what shows under it on
+  the same node. A number from 0 (no blend: the clip takes over at once) cut to 10; absent,
+  of another kind or negative: the engine's own 0.15 s
+  (`gamecraft_render::playback::BLEND_S`).
+- `asset.extras.gamecraft.autoplay`: the name of the clip every entity that shows the model
+  plays from the start of the world (`"autoplay": "idle"`). A name the file has no clip of
+  plays nothing, and is said where the model is read for a picture
+  (`gamecraft_render::ModelData::warnings`). The name is as the file gives it, trimmed.
+
+`asset.list` says of each animation whether it loops (`loop`), how long it blends (`blend_s`,
+`null` for the engine's own) and which clip the asset autoplays (`autoplay`, `null` for none).
+The host's word outranks the file: a play given `looped` (`gamecraft_render::Play::looped`)
+loops a clip the file does not.
+
+### The stack
+
+Per entity, per animated node:
+
+- **Layers.** The model's autoplay clip is the bottom layer, from the start of the clock. A
+  play (`WorldRenderer::play`, or a shot's clip through `WorldRenderer::shot`) is a layer from
+  its `start_s`, for the nodes its clip keys. Layers are ordered by their start, the oldest
+  first.
+- **Who owns a node.** At time `t` the owner of a node is the newest layer that has started
+  and is not over: a play ends when its clip is over and it does not loop; an autoplay clip
+  that does not loop ends too, and holds its last key until a play takes over. Layers under
+  the owner are what the owner blends from.
+- **The blend.** From the instant the owner took the node (its own start, or the end of a
+  layer above it that ended while it was under that one) the owner blends in over its
+  `blend_s` from the pose that showed at that instant: the layer that showed then, itself
+  blended as this rule says, at most 16 deep (`MAX_LAYERS`; deeper, the owner's own pose).
+  Translation and scale go linear, rotation by slerp, through the engine's portable maths
+  (`pose::blend_trs`): the same numbers natively and in the browser.
+- **The pose at an instant is a function of the clock**, never of the frames drawn: a picture
+  at `time_s` (`view.render`) and the window's frame at the same time show the same pose.
+- **Loops.** A play of a clip the file says loops starts over at its end; the play then never
+  ends until another play takes its nodes. A play fitted to a launcher's numbers
+  (`WorldRenderer::shot`: `fire`, `reload`, `dry`) never loops by the file: a shot's clip
+  ends, and the kick is over in half a second.
+- **A finished play is forgotten** when every clip of it is over, unless an older play on one
+  of its nodes still loops and is blending back from its last pose (for `blend_s` after the
+  end): then it stays until that blend is over, so the pose stays a function of the clock
+  while it changes.
+
+Chosen over a blend of weighted tracks, as a skeleton's NLA has: a node animation without a
+skeleton has one transform per node, not tracks per bone to weight, and what shows is that
+transform.
+
+### A host without a window
+
+The window keeps each `sim.step`'s `shots` (`Game::note_shots`) and hands them to the renderer
+with every frame. A host that draws its pictures from the session (`view.render`, the MCP
+server) has no such place, so the engine keeps them: the play log remembers the last second of
+the shots the steps reported (`Session::shots()`, never hashed), the host puts them in
+`RenderRequest::shots` with the launcher's numbers (`ShotState`), and whoever draws hands each
+to `WorldRenderer::shot` with every picture, as the window does (`gamecraft-cli`'s `gpu`). A
+flash that is kept already is not kept twice (`Playback::flash`), so the same shot in two
+pictures changes nothing the second time.
+
+- **The window takes its shots from the same list** (`Session::take_shots`, 2026-12-08): each
+  once, read by the function a host reads a report with (`ShotState::of`). Before, the window
+  parsed each step's answer itself and the engine kept a list of its own beside it: two
+  readings of one shot that could drift apart. A step reported and a shot taken are one list,
+  however many windows and hosts ask.
+- **A shot by command (`sim.fire`) shows from the moment it is fired.** It fires in the tick
+  the world stands on, and the next step reports it; a picture taken between the two is handed
+  what the simulation still holds (`Sim::shots_pending`), so `sim.fire` then `view.render`
+  shows the flash. The window hears it with the step, as before.
+- **The list is bounded**: a second old ([`SHOTS_KEPT_S`]) and at most `SHOTS_MAX` (256), the
+  oldest going first.
+- **The answer says what was shown**: `view.render`'s `stats.shots` is `{flashes, kicks,
+  clips}`, counted on the picture's clock (`Playback::shots_drawn`): the muzzle flashes that
+  show, the kicks that hold what fired, the clips of the shots that play. An agent sees a
+  still was taken too late without reading the picture.
+
 ## Open
 
 - The tint of the top round's tip (`tip_color` of the next round on the material the model
@@ -351,7 +444,8 @@ next**:
   crouched or lying body's parts over as a standing body's. Open after it: the turn of the
   weapon with the stance, and a weapon carried by a sling half a metre under the eye, which a
   crouched body carries at the handover's limit.
-- A change of fire mode blending from where the lever was (it starts at the clip's first
-  frame today): the playback's to do, with a clip per pair of modes as the way of last resort.
+- A change of fire mode blending from where the lever was: since 2026-12-08 the lever's clip
+  blends in from the pose that showed (*Looping clips and blends*); a clip per pair of modes
+  stays the way for a lever that should travel by a longer arc.
 - A slower-than-authored clip on request of the data (a `rate` in `extras.gamecraft`), when a
   game asks for it.

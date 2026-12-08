@@ -22,7 +22,7 @@ use crate::notices::Notices;
 use crate::pad::{PadConfig, PadMapper, PadState};
 use crate::pose::{Pose, Poses};
 use crate::rig::{self, ViewMode};
-use gamecraft_automation::{Access, Host, rpc};
+use gamecraft_automation::{Access, Host, ShotKind, ShotState, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
@@ -443,8 +443,9 @@ pub(crate) fn ground_under(
 pub const TRACER_STREAK_S: f64 = gamecraft_sim::TRACER_STREAK_S;
 
 /// What a launcher did in a tick of the window's steps, for the renderer
-/// ([`gamecraft_render::WorldRenderer::shot`]) and the sound: the engine's own note of the
-/// step ([`gamecraft_engine::RecentShot`]), which `view.render` takes a picture with too.
+/// ([`gamecraft_render::WorldRenderer::shot`]) and the sound: the engine's note of the step
+/// ([`gamecraft_engine::Session::take_shots`]), the same a host without a window takes a
+/// picture with ([`gamecraft_engine::Session::shots`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeaponShot {
     pub entity: EntityId,
@@ -3595,34 +3596,54 @@ impl Game {
     }
 
     /// Keeps what the launchers did in the steps since the last call, for the renderer and
-    /// for the sound: the engine's own notes of the steps ([`gamecraft_engine::shots`]), the
-    /// same shots `view.render` takes a picture with, so the window and a picture show the
-    /// same flash, the same kick and the same clip's pose at a clock. A reload is not among
-    /// them: it is played from the simulation's state of it, frame by frame ([`Game::reloads`]),
-    /// not started by the shot that began it. Each shot is told once, in order; the player's
-    /// own fire is kept for the window a picture keeps ([`gamecraft_engine::SHOTS_KEPT_S`])
-    /// for the sound.
+    /// for the sound: the engine's own notes of the steps
+    /// ([`gamecraft_engine::Session::take_shots`]), read as a host without a window reads them
+    /// for a picture ([`ShotState::of`]), so the window and a picture play the same shot with
+    /// the same clip fitted to the same numbers. A reload is not among them: it is played from
+    /// the simulation's state of it, frame by frame ([`Game::reloads`]), not started by the
+    /// shot that began it. Each shot is told once, in order; the player's own fire is kept a
+    /// second for the sound.
     fn note_shots(&mut self) {
         let now = self
             .session()
             .live()
             .map_or(0.0, gamecraft_sim::Sim::time_s);
-        for shot in self.session_mut().take_shots() {
+        let stepped = self.session_mut().take_shots();
+        let states: Vec<(ShotState, Option<String>)> =
+            self.session().live().map_or_else(Vec::new, |sim| {
+                stepped
+                    .iter()
+                    .flat_map(|told| {
+                        ShotState::of(told, |id| sim.launcher_of(id))
+                            .into_iter()
+                            .map(move |state| (state, told.round.clone()))
+                    })
+                    .collect()
+            });
+        for (state, round) in states {
+            let kind = match state.shot {
+                ShotKind::Fire => Shot::Fire,
+                ShotKind::Dry => Shot::Dry,
+                ShotKind::Selector(mode) => Shot::Selector(mode),
+            };
             let shot = WeaponShot {
-                entity: shot.entity,
-                kind: shot.kind.into(),
-                at_s: shot.at_s,
-                point: shot.point,
-                cycle: shot.cycle.map(Cycle::from),
-                round: shot.round,
+                entity: state.entity,
+                kind,
+                at_s: state.at_s,
+                point: state.point,
+                cycle: state.cycle.map(|c| Cycle {
+                    rate_s: c.rate_s,
+                    reload_s: c.reload_s,
+                }),
+                round,
             };
             if shot.kind == Shot::Fire {
                 self.own_shots.push(shot.clone());
             }
             self.shots.push(shot);
         }
-        self.own_shots
-            .retain(|s| now - s.at_s < gamecraft_engine::SHOTS_KEPT_S);
+        // At most a second of shots wait for the sound.
+        self.own_shots.retain(|s| now - s.at_s < 1.0);
     }
 
     /// The view every start begins in, the one asked for else the document's, and the camera

@@ -674,6 +674,15 @@ impl Session {
         self.live().map(crate::parts_state).unwrap_or_default()
     }
 
+    /// What the launchers did in the last second of steps ([`gamecraft_sim::Sim::take_fired`]),
+    /// oldest first: what the window plays from each step's answer (a weapon's clip, the
+    /// kick, the flash), for a host that draws its pictures from the session instead
+    /// (`view.render`, the MCP server). Empty while nothing plays or nothing was fired. A
+    /// picture's only: never hashed, and whether anybody asks changes nothing.
+    pub fn shots(&self) -> &[gamecraft_sim::Shots] {
+        &self.play.shots
+    }
+
     /// Whether a simulation runs.
     pub fn is_playing(&self) -> bool {
         self.live.is_some()
@@ -1259,52 +1268,12 @@ impl Session {
     }
 
     /// What the launchers did in the ticks stepped since the last call, in order and each
-    /// once: a shot, a pull on an empty magazine and a change of fire mode, as the picture
-    /// takes them ([`crate::shots`]), with the numbers of the launcher that fired as it stood
-    /// then. For a host that plays them as they come, as the window does ([`crate::shots`],
-    /// *The shot*); a picture is taken with [`Session::shots_showing`] instead. Empty while
-    /// nothing plays and after a start. Never hashed.
-    pub fn take_shots(&mut self) -> Vec<crate::shots::RecentShot> {
-        self.play.shots.take_fresh()
-    }
-
-    /// The shots a picture at `at_s` on the simulation's clock shows: what the launchers did
-    /// in the [`crate::shots::SHOTS_KEPT_S`] before then, oldest first, so that a picture taken
-    /// within the flash's frames shows the flash, the kick and the clip's pose at that time,
-    /// as the window does at the same clock. What the simulation holds that no step reported
-    /// yet is noted first. Empty while nothing plays, before the first shot and a second after
-    /// the last. Never hashed: the document does not change.
-    pub fn shots_showing(&mut self, at_s: f64) -> Vec<crate::shots::RecentShot> {
-        self.note_shots_pending();
-        self.play.shots.showing(at_s)
-    }
-
-    /// Notes what the simulation holds of the launchers' doings that no step reported yet: a
-    /// shot `sim.fire` fired in this tick is told by the next `sim.step`, and a picture taken
-    /// before it shows it all the same. Told again by the step, it is the same shot, kept once,
-    /// and the window is told it once ([`Session::take_shots`]).
-    pub(crate) fn note_shots_pending(&mut self) {
-        let Some(sim) = &self.live else {
-            return;
-        };
-        let pending: Vec<(gamecraft_sim::Shots, Option<crate::shots::ShotCycle>)> = sim
-            .world()
-            .entities()
-            .filter_map(|e| {
-                sim.last_shot(e.id).map(|s| {
-                    (
-                        s.clone(),
-                        sim.launcher_of(e.id).map(crate::shots::ShotCycle::of),
-                    )
-                })
-            })
-            .collect();
-        let cycles: BTreeMap<gamecraft_world::EntityId, crate::shots::ShotCycle> = pending
-            .iter()
-            .filter_map(|(s, cycle)| cycle.map(|c| (s.entity, c)))
-            .collect();
-        let shots: Vec<gamecraft_sim::Shots> = pending.into_iter().map(|(s, _)| s).collect();
-        self.play.shots.note(&shots, &cycles);
+    /// once, for the window, which plays a shot as it comes (as it read them from each step's
+    /// answer before 2026-12-08). It is the same list a host without a window takes its
+    /// pictures from ([`Session::shots`]): one source, so a picture and the window show the
+    /// same shot. Empty while nothing plays and after a start. Never hashed.
+    pub fn take_shots(&mut self) -> Vec<gamecraft_sim::Shots> {
+        self.play_mut().take_shots()
     }
 
     /// The effects playing ([`crate::effects`]): the runs, what they ask of the caps. Empty

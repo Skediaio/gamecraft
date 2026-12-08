@@ -2365,6 +2365,13 @@ impl Sim {
         self.fired.get(&id)
     }
 
+    /// What the host is not told of yet, over every launcher, by entity: the shots `sim.fire`
+    /// fired in the tick the world stands on, which the next step reports. A picture taken
+    /// before that step shows them.
+    pub fn shots_pending(&self) -> impl Iterator<Item = &Shots> {
+        self.fired.values()
+    }
+
     /// The ammunition the launcher of `id` fires next out of its magazine, when it names a
     /// round for it and the magazine has one: the id in its catalog. `None` for a launcher
     /// that names none, an empty magazine, or an entity without a launcher in the running

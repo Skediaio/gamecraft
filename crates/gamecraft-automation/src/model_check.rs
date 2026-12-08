@@ -540,6 +540,7 @@ impl Host {
             parts: Default::default(),
             tracers: Vec::new(),
             marks: Vec::new(),
+            // A model alone on its stage: nothing fired.
             shots: Vec::new(),
             effects: Vec::new(),
             wind: [0.0; 3],

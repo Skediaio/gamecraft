@@ -12,7 +12,7 @@
 use crate::common;
 
 use common::*;
-use gamecraft_automation::{CameraRequest, Host, base64};
+use gamecraft_automation::{CameraRequest, CycleState, Host, ShotKind, ShotState, base64};
 use gamecraft_engine::{LooseState, PartState};
 use gamecraft_world::{EntityId, LocalFrame, ModelBounds, NodeBounds, NodePart, Socket};
 use serde_json::json;
@@ -903,6 +903,114 @@ fn a_picture_takes_the_parts_the_simulation_holds_and_throws() {
     assert!(request.parts.out.is_empty(), "{:?}", request.parts.out);
 }
 
+/// A picture takes what the launchers did in the last second of the steps
+/// (`docs/design/animation.md`, *The shot*), for a host that has no window to hand them over
+/// with every step (`view.render`, the MCP server): the shot the simulation reported, at the
+/// tick's time, from the muzzle it named, with the launcher's numbers; the same in every
+/// picture until a second of steps has passed, then nothing.
+#[test]
+fn a_picture_takes_the_shots_of_the_steps_for_a_host_without_a_window() {
+    let (mut h, seen) = host_with_pictures(range());
+    ok(&mut h, "view.render", json!({}));
+    assert!(
+        seen.borrow().last().unwrap().request.shots.is_empty(),
+        "nothing plays"
+    );
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(
+        seen.borrow().last().unwrap().request.shots.is_empty(),
+        "nothing fired"
+    );
+    // A shot by command, told by the step after it: in every picture from then on.
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
+    ok(&mut h, "sim.step", json!({"ticks": 3}));
+    for _ in 0..2 {
+        ok(&mut h, "view.render", json!({}));
+        let request = seen.borrow().last().unwrap().request.clone();
+        let expected = ShotState {
+            entity: EntityId(1),
+            shot: ShotKind::Fire,
+            // The tick it happened in: before the first step.
+            at_s: 0.0,
+            point: h.session().shots()[0].point,
+            cycle: Some(CycleState {
+                rate_s: 0.1,
+                reload_s: 1.0,
+            }),
+        };
+        assert_eq!(request.shots, vec![expected], "{request:?}");
+    }
+    // A second of steps on: gone.
+    ok(&mut h, "sim.step", json!({"seconds": 1.1}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(
+        seen.borrow().last().unwrap().request.shots.is_empty(),
+        "a second old is let go"
+    );
+    assert!(h.session().shots().is_empty());
+    // After the simulation stops, nothing is left to play.
+    ok(&mut h, "sim.stop", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(seen.borrow().last().unwrap().request.shots.is_empty());
+}
+
+/// What a picture plays of a launcher's report: a shot, a dry pull and a move of the selector
+/// lever, each once, with the tick's time, the muzzle and the launcher's numbers; a reload
+/// alone plays nothing (a picture draws it from the simulation's state of it).
+#[test]
+fn a_launcher_s_report_becomes_what_a_picture_plays() {
+    use gamecraft_sim::{DT, Fired, Shots};
+    use gamecraft_world::FireMode;
+    let mut h = range();
+    ok(&mut h, "sim.start", json!({}));
+    let live = h.session().live().unwrap();
+    let launcher = live.launcher_of(EntityId(1)).unwrap();
+    let report = |tick: u64, fired: Fired, selector: Option<FireMode>| Shots {
+        entity: EntityId(1),
+        tick,
+        fired,
+        point: [1.0, 2.0, 3.0],
+        selector,
+        round: None,
+    };
+    let of =
+        |tick, fired, selector| ShotState::of(&report(tick, fired, selector), |_| Some(launcher));
+    let known = |shot: ShotKind, at: f64| ShotState {
+        entity: EntityId(1),
+        shot,
+        at_s: at,
+        point: [1.0, 2.0, 3.0],
+        cycle: Some(CycleState {
+            rate_s: 0.1,
+            reload_s: 1.0,
+        }),
+    };
+    assert_eq!(
+        of(7, Fired::FIRE, None),
+        vec![known(ShotKind::Fire, 7.0 * DT)]
+    );
+    assert!(
+        of(7, Fired::RELOAD, None).is_empty(),
+        "a reload is the simulation's state"
+    );
+    assert_eq!(
+        of(9, Fired::DRY, None),
+        vec![known(ShotKind::Dry, 9.0 * DT)]
+    );
+    assert_eq!(
+        of(2, Fired::SELECTOR, Some(FireMode::Auto)),
+        vec![known(ShotKind::Selector(FireMode::Auto), 2.0 * DT)]
+    );
+    assert!(
+        of(2, Fired::SELECTOR, None).is_empty(),
+        "a lever that names no mode"
+    );
+    // The launcher gone from the world: the clip plays as authored.
+    let gone = ShotState::of(&report(1, Fired::FIRE, None), |_| None);
+    assert_eq!(gone[0].cycle, None);
+}
+
 #[test]
 fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_at() {
     use gamecraft_world::{Material, Terrain, TerrainSource, World};
@@ -965,219 +1073,85 @@ fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_a
     assert!(seen.borrow().last().unwrap().request.marks.is_empty());
 }
 
-/// A picture is handed the shots of the last second (`docs/design/animation.md`, *The
-/// shot*): what `sim.step` told of the launchers, as the window takes the same shots from the
-/// engine, so a picture taken within the flash's frames shows the flash, the kick and the
-/// clip's pose, as the window does at that clock. Until 2026-12-08 only the window handed
-/// shots to a renderer (M3 item 13), and a still right after a shot showed none of it.
+/// The window and a picture take the same shots from one list, each once: what the window is
+/// handed (`gamecraft_engine::Session::take_shots`) is what `view.render` is handed, shot for
+/// shot, read by the same function. A shot `sim.fire` fired in the tick the world stands on
+/// is in a picture taken before the step that reports it, and the step tells the same shot,
+/// not a second one. A shot of an entity removed since is handed over as it was, and a new
+/// start keeps nothing.
 #[test]
-fn a_picture_is_handed_the_shots_of_the_last_second_as_the_window_takes_them() {
-    use gamecraft_engine::{SHOTS_KEPT_S, ShotCycle, ShotKind};
-    use gamecraft_world::{FireMode, Terrain, TerrainSource, World};
-    let mut world = World::new("Range", 11);
-    world.terrain = Some(Terrain {
-        size_m: 512.0,
-        cell_m: 4.0,
-        source: TerrainSource::Flat { height_m: 0.0 },
-        ..Terrain::default()
-    });
-    let (mut h, seen) =
-        host_with_pictures(Host::new(world, gamecraft_automation::Access::default()));
-    let launcher = json!({"type": "launcher", "dispersion_mrad": 0, "magazine": 30,
-        "reload_s": 2.4});
-    let mut gun = launcher.clone();
-    gun["rate_s"] = json!(0.1);
-    let mut single = launcher.clone();
-    single["rate_s"] = json!(0.3);
-    single["magazine"] = json!(1);
-    let single_cycle = ShotCycle {
-        rate_s: 0.3,
-        reload_s: 2.4,
+fn the_window_and_a_picture_take_the_same_shots_each_once() {
+    use gamecraft_sim::DT;
+    let (mut h, seen) = host_with_pictures(range());
+    let rifleman = EntityId(1);
+    let shots = |seen: &Rc<RefCell<Vec<Seen>>>| -> Vec<ShotState> {
+        seen.borrow().last().unwrap().request.shots.clone()
     };
-    let mut lever = launcher.clone();
-    lever["rate_s"] = json!(0.2);
-    lever["fire_modes"] = json!(["semi", "auto"]);
-    lever["parts"] = json!({"selector": {"node": "selector", "at_start": "semi",
-        "states": {"semi": null, "auto": "selector_auto"}}});
-    ok(
-        &mut h,
-        "entity.add",
-        json!({"name": "Gun", "position": [0, 0, 0], "components": [gun]}),
-    );
-    ok(
-        &mut h,
-        "entity.add",
-        json!({"name": "Lever", "position": [5, 0, 0], "components": [
-            {"type": "character"}, lever]}),
-    );
-    ok(
-        &mut h,
-        "entity.add",
-        json!({"name": "Single", "position": [-5, 0, 0], "components": [
-            {"type": "character"}, single]}),
-    );
-    let request = |seen: &Rc<RefCell<Vec<Seen>>>| seen.borrow().last().unwrap().request.clone();
-    let shots = |seen: &Rc<RefCell<Vec<Seen>>>| request(seen).shots;
-    let cycle = ShotCycle {
-        rate_s: 0.1,
-        reload_s: 2.4,
+    let deeds = |shots: &[ShotState]| -> Vec<(EntityId, ShotKind, f64)> {
+        shots.iter().map(|s| (s.entity, s.shot, s.at_s)).collect()
     };
-    // Not playing, and before the first shot: nothing.
-    ok(&mut h, "view.render", json!({}));
-    assert!(shots(&seen).is_empty());
+    // What the window makes of a report, as `Game::note_shots` does.
+    let plays = |h: &mut Host, report: &gamecraft_sim::Shots| -> Vec<ShotState> {
+        let sim = h.session().live().unwrap();
+        ShotState::of(report, |id| sim.launcher_of(id))
+    };
     ok(&mut h, "sim.start", json!({}));
-    ok(&mut h, "view.render", json!({}));
-    assert!(shots(&seen).is_empty(), "before the first shot");
+    assert!(h.session_mut().take_shots().is_empty(), "nothing stepped");
     // `sim.fire` fires now, at the tick the world stands on, and the next `sim.step` reports
-    // it in `shots`. A picture between the two shows it all the same: the simulation holds
-    // it. The engine's note is the window's: what the window plays is what the picture shows,
-    // with the launcher's numbers as it stood when it fired.
-    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    // it: a picture between the two shows it all the same, and the window is not told yet.
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
     ok(&mut h, "view.render", json!({}));
-    let fired = shots(&seen);
-    assert_eq!(fired.len(), 1, "{fired:?}");
-    let shot = &fired[0];
-    assert_eq!(shot.entity, EntityId(named(&mut h, "Gun")));
-    assert_eq!(shot.kind, ShotKind::Fire);
-    assert_eq!((shot.tick, shot.at_s), (0, 0.0));
-    assert_eq!(shot.cycle, Some(cycle));
-    assert!(
-        shot.point[1] > 1.0 && shot.point[1] < 2.0,
-        "the muzzle above the gun: {:?}",
-        shot.point
-    );
-    assert_eq!(request(&seen).time_s, 0.0);
+    let first = shots(&seen);
     assert_eq!(
-        h.session_mut().take_shots(),
-        fired,
-        "the window takes the same shots from the engine"
+        deeds(&first),
+        vec![(rifleman, ShotKind::Fire, 0.0)],
+        "{first:?}"
     );
-    assert!(h.session_mut().take_shots().is_empty(), "each once");
-    // One tick on: the step reports the shot, the same one, kept once, and the window is not
-    // told it again; the picture's clock is a frame in, where the flash shows.
-    ok(&mut h, "sim.step", json!({"ticks": 1}));
-    ok(&mut h, "view.render", json!({}));
-    assert_eq!(
-        request(&seen).shots,
-        fired,
-        "told again by the step: kept once"
-    );
-    assert!((request(&seen).time_s - 1.0 / 60.0).abs() < 1e-12);
     assert!(
         h.session_mut().take_shots().is_empty(),
-        "the window was told it once"
+        "the window is told by the step"
     );
-    // Half a second in the picture is still handed the shot; from [`SHOTS_KEPT_S`] on none
-    // is: the window's own window. The ring keeps the shot, and the picture's clock says what
-    // shows: a picture asked at an earlier clock shows what showed then.
-    ok(&mut h, "sim.step", json!({"ticks": 15}));
-    ok(&mut h, "view.render", json!({"time_s": 0.5}));
-    assert_eq!(shots(&seen), fired, "half a second in: still handed");
-    ok(
-        &mut h,
-        "view.render",
-        json!({"time_s": shot.at_s + SHOTS_KEPT_S}),
-    );
-    assert!(shots(&seen).is_empty(), "a second after the shot: nothing");
-    ok(&mut h, "view.render", json!({"time_s": 0.25}));
-    assert_eq!(shots(&seen), fired, "at the clock of a quarter second in");
-    // A second after the shot the simulation's own ring forgot it too.
-    ok(&mut h, "sim.step", json!({"seconds": 1}));
-    ok(&mut h, "view.render", json!({}));
-    assert!(shots(&seen).is_empty(), "a second after the shot");
-    // A change of fire mode is the lever's clip with its mode, as authored (its cycle is the
-    // launcher's, as the window reads it), told once however many pictures follow.
-    ok(
-        &mut h,
-        "sim.input",
-        json!({"entity": "Lever", "fire_mode": true}),
-    );
+    // The step reports the same shot: one in the picture, not a second one, and once to the
+    // window: what the window plays is what the picture shows.
     ok(&mut h, "sim.step", json!({"ticks": 1}));
     ok(&mut h, "view.render", json!({}));
-    let change = shots(&seen);
-    assert_eq!(change.len(), 1, "{change:?}");
-    assert_eq!(change[0].entity, EntityId(named(&mut h, "Lever")));
-    assert_eq!(change[0].kind, ShotKind::Selector(FireMode::Auto));
+    assert_eq!(shots(&seen), first, "the same shot, kept once");
+    let stepped = h.session_mut().take_shots();
+    assert_eq!(stepped.len(), 1, "{stepped:?}");
     assert_eq!(
-        change[0].cycle,
-        Some(ShotCycle {
-            rate_s: 0.2,
-            reload_s: 2.4
-        })
+        plays(&mut h, &stepped[0]),
+        first,
+        "the window's is the picture's"
     );
+    assert!(h.session_mut().take_shots().is_empty(), "each once");
     ok(&mut h, "view.render", json!({}));
-    assert_eq!(shots(&seen), change, "the same clock, the same shots");
-    assert_eq!(
-        h.session_mut().take_shots(),
-        change,
-        "the window takes the change once, the same"
-    );
-    // A shot of an entity removed since is handed over as it was, with the numbers of its
-    // launcher: the renderer draws what it still can and leaves the rest (a clip of a model
-    // that is gone); a picture never fails on it.
-    let lever = named(&mut h, "Lever");
-    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    assert_eq!(shots(&seen), first, "and again");
+    // A shot of an entity removed since is handed over as it was: with its launcher gone its
+    // clip plays as authored, and the picture never fails on it.
+    ok(&mut h, "sim.step", json!({"ticks": 6}));
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
     ok(&mut h, "sim.step", json!({"ticks": 1}));
-    ok(&mut h, "entity.remove", json!({"id": lever}));
+    ok(&mut h, "entity.remove", json!({"id": 1}));
     ok(&mut h, "view.render", json!({}));
-    let last = shots(&seen);
+    let gone = shots(&seen);
     assert_eq!(
-        last.len(),
-        2,
-        "the change and the shot, oldest first: {last:?}"
+        deeds(&gone),
+        vec![
+            (rifleman, ShotKind::Fire, 0.0),
+            (rifleman, ShotKind::Fire, 7.0 * DT)
+        ],
+        "{gone:?}"
     );
-    assert_eq!(
-        last[0].entity,
-        EntityId(lever),
-        "the removed one, as it was told"
+    assert!(
+        gone.iter().all(|s| s.cycle.is_none()),
+        "as their launcher is gone: {gone:?}"
     );
-    assert_eq!(last[0].cycle.map(|c| c.rate_s), Some(0.2));
-    assert_eq!(last[1].entity, EntityId(named(&mut h, "Gun")));
-    assert_eq!(last[1].kind, ShotKind::Fire);
-    assert_eq!(
-        last[1].cycle,
-        Some(cycle),
-        "as its launcher stood when it fired"
-    );
-    // Stopped, the document shows none; a new start keeps nothing of the shots before.
+    // Stopped and started again: nothing of the shots before, to the window or the picture.
     ok(&mut h, "sim.stop", json!({}));
-    ok(&mut h, "view.render", json!({}));
-    assert!(shots(&seen).is_empty(), "nothing plays");
     ok(&mut h, "sim.start", json!({}));
+    assert!(h.session_mut().take_shots().is_empty(), "after a start");
     ok(&mut h, "view.render", json!({}));
     assert!(shots(&seen).is_empty(), "after a start");
-    // A trigger held through a launcher of one round: the shot, then a pull on the empty
-    // magazine, each a shot of its own kind with the same numbers of the launcher and the
-    // same muzzle; told once in twenty ticks, and the window is told both.
-    ok(
-        &mut h,
-        "sim.input",
-        json!({"entity": "Single", "fire": true}),
-    );
-    ok(&mut h, "sim.step", json!({"ticks": 20}));
-    ok(&mut h, "view.render", json!({}));
-    let single = named(&mut h, "Single");
-    let pulls = shots(&seen);
-    assert_eq!(pulls.len(), 2, "{pulls:?}");
-    assert_eq!(
-        (pulls[0].kind, pulls[1].kind),
-        (ShotKind::Fire, ShotKind::Dry)
-    );
-    assert!(
-        pulls.iter().all(|s| s.entity == EntityId(single)),
-        "{pulls:?}"
-    );
-    assert!(pulls[1].tick > pulls[0].tick, "{pulls:?}");
-    assert_eq!(
-        pulls.iter().map(|s| s.cycle).collect::<Vec<_>>(),
-        vec![Some(single_cycle); 2]
-    );
-    assert!(
-        pulls.iter().all(|s| s.point == pulls[0].point),
-        "the muzzle, both times: {:?}",
-        pulls
-    );
-    assert_eq!(h.session_mut().take_shots(), pulls, "the window too");
 }
 
 #[test]

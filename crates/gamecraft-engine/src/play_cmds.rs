@@ -888,18 +888,6 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let tick = sim.tick();
         let events = sim.take_events();
         let fired = sim.take_fired();
-        // For the picture, typed: what a renderer is told of the shots (the window's, and
-        // `view.render`'s through the request), with the numbers of the launcher that fired
-        // as it stood then.
-        let cycles: std::collections::BTreeMap<EntityId, crate::shots::ShotCycle> = fired
-            .iter()
-            .filter_map(|s| {
-                sim.launcher_of(s.entity)
-                    .map(crate::shots::ShotCycle::of)
-                    .map(|c| (s.entity, c))
-            })
-            .collect();
-        session.play_mut().shots.note(&fired, &cycles);
         session.debug.get_mut().step();
         session.mixer_mut().tick();
         session.engines_tick();
@@ -908,6 +896,11 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         crate::effects::tick(session, tick);
         crate::hud_cmds::note(session, &events, &fired);
         crate::ui_cmds::note(session, &events);
+        // What the launchers did, for the pictures of a host that has no window to hand them
+        // over (`Session::shots`): the last second's.
+        session
+            .play_mut()
+            .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
         shots.extend(fired);
         for event in events {
             triggers::happen(session, event.tick, Happening::Sim(event.kind));

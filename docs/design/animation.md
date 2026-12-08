@@ -47,18 +47,13 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   its latest shot of the steps (with the reload it starts when it empties the magazine) or
   else its pull on an empty magazine, with the tick, the time and the muzzle. It is never part
   of the state hash, and whether anybody asks changes nothing.
-- The engine notes each shot as it steps ([`gamecraft_engine::shots`]: kept a second, at most
-  256), with the launcher's numbers as it stood when it fired. The window takes each note once
-  ([`Session::take_shots`]) and hands it to the renderer ([`WorldRenderer::shot`]): the clips
-  play, a shot kicks what fired it and lights a muzzle flash at the point the simulation names.
-- A host with a renderer takes the same notes for a picture ([`Session::shots_showing`],
-  `RenderRequest.shots`, since 2026-12-08): `view.render` hands the shots of the last second
-  before its clock to the renderer ([`WorldRenderer::set_shots`]), which starts each as the
-  window's does and forgets what the pictures before were handed, so a picture is a function
-  of what it is handed. A still one frame after a shot shows the flash and the kick, over the
-  command line and MCP as in the window; the answer's `stats.shots` says what it showed. A shot
-  `sim.fire` fired in the tick the world stands on, which the next `sim.step` reports, is
-  shown by a picture taken before that step too.
+- The window hands each shot to the renderer ([`WorldRenderer::shot`]): the clips play, a shot
+  kicks what fired it and lights a muzzle flash at the point the simulation names. A host that
+  has no window to do so with every frame (`view.render`, the MCP server) gets the last
+  second's shots from the session (`Session::shots`, `RenderRequest::shots`) and hands them
+  over with every picture (`clips.md`, *A host without a window*, 2026-12-08). The window
+  takes its shots from that same list, each once (`Session::take_shots`), and a shot `sim.fire`
+  fired in the tick the world stands on is in a picture taken before the step that reports it.
 - **The kick**: what fired turns up 2 degrees and slides back 5 cm, at the top of the kick, on
   a spring of 8 Hz damped by half: back through rest in 60 ms, a small dip the other way, at
   rest from half a second on. It moves what the entity holds (its attachments) and, when the

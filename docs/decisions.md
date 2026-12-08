@@ -8,42 +8,73 @@ developer as a recommendation.
 
 ## Taken
 
-### 2026-12-08: A picture shows the shots of the last second: the engine notes them as it steps, and the window and `view.render` take the same notes
+### 2026-12-08: A clip of a model's nodes loops and blends where its file says so, a model may autoplay a clip, and a host without a window is handed the steps' shots
 
-M3 item 13's first Open (2026-11-27): only the window handed the shots of `sim.step` to a
-renderer, so an agent playing through the command line or MCP saw no flash and no kick in a
-still taken right after a shot, against rule 17 (what a player sees is available as a
-picture). Decisions:
+M3's item 13 left two things open (`roadmap.md`): looping clips and blends, and a host other
+than the window handing shots to `view.render`. Both are built (`design/clips.md`, *Looping
+clips and blends*). Decisions:
 
-- **The engine keeps the shots, typed, as it steps.** `gamecraft_engine::shots` notes every
-  `shots` answer of `sim.step` (what the simulation reports, never hashed) with the numbers
-  of the launcher that fired as it stood then (`Sim::launcher_of`: its own, its slot's, a
-  mount's), for `SHOTS_KEPT_S` (1 s, the window's own window for the sound: a flash lives two
-  frames, a kick half a second, a `fire` clip ends with its cycle) and at most `SHOTS_MAX`
-  (256). Before, the window parsed the JSON of each answer itself; now it takes each note once
-  (`Session::take_shots`), and a picture takes what its clock shows (`Session::shots_showing`).
-  One source, so the two cannot drift apart (as `Posture::lying` for the lie share, the day's
-  entry above).
-- **A renderer is handed a list, not events.** `RenderRequest.shots` carries the notes, and
-  `WorldRenderer::set_shots` starts each as the window's `WorldRenderer::shot` does (the
-  clip, the kick and the flash, from the shot's own time) and forgets what the pictures
-  before were handed. Chosen over handing each shot once, as the window does: the command
-  line's renderer lives from picture to picture, an agent takes pictures as it likes, and a
-  picture must be a function of what it is handed (the same shots twice are drawn once, never
-  two flashes and two 6 000 lm lights).
-- **A shot `sim.fire` fired in the standing tick shows before the step that reports it.**
-  `view.render` notes what the simulation still holds (`Sim::last_shot`) first; the step tells
-  the same shot again and it is kept once (the same entity, tick and deed). An agent's
-  `sim.fire` then `view.render` is the plainest way to look at a shot.
-- **The answer says what was shown: `stats.shots: {flashes, kicks, clips}`**, counted by the
-  renderer on the picture's clock (`Playback::shots_drawn`), in the style of `stats.marks`.
-- A clip played by name is not a shot's and stays; a reload is not among them (a picture
-  plays it from the simulation's state, as before).
+- **`loop` and `blend_s` are said by the clip**, in `animations[i].extras.gamecraft`, beside
+  the `speed_mps` a moving clip already has there: how a clip was captured is the file's to
+  say, as its speed is, and a second model of the same windmill says it once. Chosen over a
+  component of the world (a per-entity `looped`): an entity that wants another blend or no
+  loop will take it in the play, which the host already outranks the file with (`Play::looped`
+  loops a clip the file does not). A `blend_s` is a number from 0 (no blend) cut to 10 s;
+  anything else is as good as absent.
+- **The engine's own blend is 0.15 s** (`playback::BLEND_S`): short enough that a shot's clip
+  does not look late (a lever's clip lasts a quarter of a second), long enough that a
+  hand-over between two loops does not jump a frame. A play fitted to a launcher's numbers
+  never loops by the file: a shot's clip ends.
+- **The blend is per node, over a stack of layers**: the model's autoplay clip at the bottom,
+  the plays above it, oldest first; the newest layer that started and is not over owns the
+  node and blends in from the pose that showed when it took over. Translation and scale
+  linear, rotation by slerp, through the portable maths. Chosen over weighted tracks as a
+  skeleton's NLA blends: a node animation has one transform per node, nothing to weight per
+  bone.
+- **The autoplay clip is said once per asset**, `asset.extras.gamecraft.autoplay`: "a
+  windmill turns from the start of the world" is the model's, not an entity's. An entity that
+  should stand still gets a model without it, or a play over it. A name the file has no clip
+  of is a warning and nothing plays.
+- **All of it is render-side, a function of the clock**: the pose at a time is folded from the
+  plays that started, never from the frames drawn, so `view.render` at a time and the window
+  at the same time show the same pose, and no pinned hash moved (the scenario pins stayed as
+  they were).
+- **A host without a window gets the shots from the session.** The engine's play log keeps the
+  last second of what `sim.step` reported (`Session::shots`, never hashed), the host fills
+  `RenderRequest::shots` with the launcher's numbers, and whoever draws hands each to
+  `WorldRenderer::shot` with every picture, as the window does with each step. Chosen over a
+  JSON field a host would parse: the window's way is one call, and the shots are plain data
+  already (`Shots`). The same flash twice is one (`Playback::flash`), so pictures in a row
+  change nothing the second time. One second, because the kick is over in half a second and a
+  picture is taken within that of the steps it draws.
 
-No state hash moved: nothing of it is simulation state. Open and written down
+### 2026-12-08: A picture's answer says what it showed of the shots; the window takes its shots from the engine's list; a shot fired in the standing tick shows before its step
+
+Three additions to the day's entry above (a host without a window is handed the steps' shots):
+
+- **The window takes its shots from the same list** (`Session::take_shots`), each once, read
+  by the function a host reads a report with (`ShotState::of`). Before, the window parsed
+  each step's answer itself while the engine kept a list of its own for the pictures: two
+  readings of one shot, free to drift apart. One list serves the window, `view.render` and
+  MCP, so a picture and the window play the same shot with the same clip fitted to the same
+  numbers. Chosen over the window keeping its way: a second reading is a second place to be
+  wrong.
+- **A shot by command (`sim.fire`) shows from the moment it is fired.** It fires in the tick
+  the world stands on and the next `sim.step` reports it; a picture taken between the two is
+  handed what the simulation still holds (`Sim::shots_pending`). An agent's `sim.fire` then
+  `view.render` is the plainest way to look at a shot, and it showed nothing before. The
+  window hears it with the step, as before; nothing is kept twice (the pending shot is the
+  one the step reports, and it is in one list only until then).
+- **`view.render`'s `stats.shots` is `{flashes, kicks, clips}`**: what the picture shows at
+  its clock of the shots it was handed (`Playback::shots_drawn`), in the style of
+  `stats.marks`. A flash lives two frames: an agent that stepped too far to see one is told,
+  instead of reading a still and guessing.
+- The list is bounded by age and by count: a second ([`SHOTS_KEPT_S`], the window's own
+  window) and at most 256 shots (`SHOTS_MAX`), the oldest going first.
+
+No state hash moved: nothing of it is simulation state. Open, and written down
 (`design/animation.md`): the first-person camera of a picture does not take the picture's
-spring kick of the player's own shot (`Game::camera_kicked`, with reduced motion); the
-weapon's kick, the flash and the clips do.
+spring kick of the player's own shot; the weapon's kick, the flash and the clips do.
 
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 

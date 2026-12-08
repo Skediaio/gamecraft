@@ -549,6 +549,28 @@ impl GpuPictures {
         // another tick.
         gpu.renderer
             .set_reveals(request.reveals.iter().copied(), request.tick);
+        // What the launchers did in the steps, as the window hands them over from each step's
+        // answer: the clips, the kicks and the flashes (`docs/design/animation.md`, *The
+        // shot*). The same shot again changes nothing.
+        for shot in &request.shots {
+            let kind = match shot.shot {
+                gamecraft_automation::ShotKind::Fire => gamecraft_render::Shot::Fire,
+                gamecraft_automation::ShotKind::Dry => gamecraft_render::Shot::Dry,
+                gamecraft_automation::ShotKind::Selector(mode) => {
+                    gamecraft_render::Shot::Selector(mode)
+                }
+            };
+            gpu.renderer.shot(
+                shot.entity,
+                kind,
+                shot.at_s,
+                shot.point,
+                shot.cycle.map(|c| gamecraft_render::Cycle {
+                    rate_s: c.rate_s,
+                    reload_s: c.reload_s,
+                }),
+            );
+        }
         let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
@@ -557,12 +579,6 @@ impl GpuPictures {
             scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);
             gpu.synced = Some(view_revision);
         }
-        // What the launchers did in the last second, on the clock of the picture: a flash, a
-        // kick and a clip's pose from the shot's own time, as the window's renderer gets each
-        // shot (`docs/design/animation.md`, *The shot*). The list is the picture's whole say in
-        // it: what the pictures before were handed is forgotten first, and nothing the scene's
-        // sync started is kept over it.
-        gpu.renderer.set_shots(&request.shots);
         // The ground under the characters' feet (`docs/design/animation.md`, *Feet on uneven
         // ground*): the bodies are posed once without drawing, which says where their feet
         // stood; the ground found under them, as `query.raycast` finds it, is handed over for
