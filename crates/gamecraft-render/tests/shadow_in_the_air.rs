@@ -20,6 +20,10 @@ use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_pn
 use gamecraft_world::{Component, EntityDraft, HeightField, Model, Terrain, TerrainSource, World};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+#[allow(dead_code)]
+#[path = "common/glb.rs"]
+mod glb;
+
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
@@ -37,50 +41,11 @@ fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
     }
 }
 
-/// The 36 corners of a box about the origin, 1 m on each side: two triangles per side,
-/// counter-clockwise from outside, as a triangle list.
-fn cube() -> Vec<[f32; 3]> {
-    let mut out = Vec::new();
-    for (axis, sign) in [
-        (0, -1.0),
-        (0, 1.0),
-        (1, -1.0),
-        (1, 1.0),
-        (2, -1.0),
-        (2, 1.0),
-    ] {
-        let (a, b) = match axis {
-            0 => (1, 2),
-            1 => (2, 0),
-            _ => (0, 1),
-        };
-        let corner = |u: f32, v: f32| {
-            let mut p = [0.0; 3];
-            p[axis] = sign;
-            p[a] = u;
-            p[b] = v;
-            p
-        };
-        let (c00, c10, c11, c01) = (
-            corner(-1.0, -1.0),
-            corner(1.0, -1.0),
-            corner(1.0, 1.0),
-            corner(-1.0, 1.0),
-        );
-        let quad = if sign == 1.0 {
-            [c00, c10, c11, c00, c11, c01]
-        } else {
-            [c00, c11, c10, c00, c01, c11]
-        };
-        out.extend(quad);
-    }
-    out
-}
-
 /// The leaf of a rear sight: a red slab 0.2 m long, 1 cm thick and 3 cm deep, about its own
 /// origin (its node stands at the pivot the leaf turns about).
 fn leaf() -> Vec<u8> {
-    let corners = cube();
+    // A box about the origin, 1 m on each side: two triangles a side.
+    let corners = glb::box_triangles([-1.0; 3], [1.0; 3]);
     let mut bin: Vec<u8> = Vec::new();
     for p in &corners {
         for v in p {

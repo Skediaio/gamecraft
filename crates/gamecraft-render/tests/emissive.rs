@@ -19,53 +19,24 @@ use gamecraft_world::{Component, EntityDraft, World};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+#[allow(dead_code)]
+#[path = "common/glb.rs"]
+mod glb;
+
 const BOX: &str = "models/box.glb";
 /// A dark material: 5 % grey, no light of its own.
 const DARK: [f64; 4] = [0.05, 0.05, 0.05, 1.0];
 
-/// Corner `corner` (0 to 5) of side `face` of the unit cube standing on y = 0 and centred on
-/// x and z, counter-clockwise from outside.
-fn corner(face: usize, corner: usize) -> [f32; 3] {
-    let (axis, sign) = [
-        (0, 0.0f32),
-        (0, 1.0),
-        (1, 0.0),
-        (1, 1.0),
-        (2, 0.0),
-        (2, 1.0),
-    ][face];
-    let (a, c) = match axis {
-        0 => (1, 2),
-        1 => (2, 0),
-        _ => (0, 1),
-    };
-    let (u, v) = [
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 0.0),
-        (0.0, 1.0),
-        (1.0, 1.0),
-    ][corner];
-    let mut p = [0.0; 3];
-    p[axis] = sign;
-    p[a] = u;
-    p[c] = v;
-    p[0] -= 0.5;
-    p[2] -= 0.5;
-    p
-}
+/// The unit cube of the test models, standing on y = 0 and centred on x and z: from `lo` to
+/// `hi`. Its sides come from `common/glb.rs`, wound to show as full squares.
+const CUBE: ([f32; 3], [f32; 3]) = ([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]);
 
 /// A GLB of the unit cube with one material: `base` as its colour, and `emissive` as its
 /// emissive colour when given (`KHR_materials_emissive_strength` 1).
 fn cube_glb(base: [f64; 4], emissive: Option<[f64; 3]>) -> Vec<u8> {
     let mut bin = Vec::new();
-    for face in 0..6 {
-        for k in 0..6 {
-            for v in corner(face, k) {
-                bin.extend_from_slice(&v.to_le_bytes());
-            }
-        }
+    for c in glb::box_triangles(CUBE.0, CUBE.1).into_iter().flatten() {
+        bin.extend_from_slice(&c.to_le_bytes());
     }
     let mut material = json!({
         "pbrMetallicRoughness": {"baseColorFactor": base, "metallicFactor": 0.0, "roughnessFactor": 0.9},
@@ -213,13 +184,9 @@ fn an_entity_with_an_emissive_override_glows_where_the_same_asset_stays_dark() {
 /// (24 triangles, 72 vertices): the finest level, the same outline as the plain cube.
 fn split_cube() -> Vec<[f32; 3]> {
     let mut out = Vec::new();
-    for face in 0..6 {
-        let corners = [
-            corner(face, 0),
-            corner(face, 1),
-            corner(face, 2),
-            corner(face, 3),
-        ];
+    for face in 0..glb::SIDES {
+        // The side's corners in order round it: a fan from the centre keeps facing out.
+        let corners = glb::face_quad(CUBE.0, CUBE.1, face);
         let mut centre = [0.0; 3];
         for v in corners {
             for k in 0..3 {
@@ -237,13 +204,8 @@ fn split_cube() -> Vec<[f32; 3]> {
 /// style: `Box_LOD0` every face split (24 triangles), `Box_LOD1` the plain cube (12) and
 /// `Box_LOD2` its +Z face alone (2), a stand-in for the cube seen from the south.
 fn levels_glb() -> Vec<u8> {
-    let plain: Vec<[f32; 3]> = (0..6)
-        .flat_map(|f| (0..6).map(move |k| corner(f, k)))
-        .collect();
-    let quad: Vec<[f32; 3]> = [(5, 0), (5, 1), (5, 2), (5, 0), (5, 2), (5, 3)]
-        .into_iter()
-        .map(|(f, k)| corner(f, k))
-        .collect();
+    let plain: Vec<[f32; 3]> = glb::box_triangles(CUBE.0, CUBE.1);
+    let quad: Vec<[f32; 3]> = glb::face_triangles(CUBE.0, CUBE.1, glb::side(2, true)).to_vec();
     let meshes = [split_cube(), plain, quad];
     let mut bin = Vec::new();
     let mut views = Vec::new();
@@ -408,10 +370,12 @@ fn the_glow_stays_through_the_levels_and_in_the_merged_mesh_of_the_cell() {
     // The band: the same material at the same exposure (the exposure is metered from the
     // environment, not from the frame), so the face's centre has the same radiance at every
     // distance. What differs is the bloom, which spreads a small face's light over its rim,
-    // and the filter at its edges. Measured within 1.3 % (luma 187.9, 187.6, 187.0 and 185.5
-    // of 255); the band is a quarter either way for another renderer's bloom and filter, and
-    // it is tight where it matters: the dark material is 115 at the same exposure, a third
-    // below.
+    // and the filter at its edges. Measured within 0.4 % (luma 182.4, 182.2, 182.1 and 181.8
+    // of 255) since every side of the test cubes shows as a full square (`common/glb.rs`,
+    // 2026-12-08); while each side was one triangle, half of every measured square was the
+    // sky behind it (187.9, 187.6, 187.0 and 185.5). The band is a quarter either way for
+    // another renderer's bloom and filter, and it is tight where it matters: the dark material
+    // is 32 at the same exposure, a sixth of the glow.
     let finest = means[0];
     for (what, m) in ["level 1", "level 2", "merged"].iter().zip(&means[1..]) {
         assert!(
@@ -431,8 +395,8 @@ fn the_glow_stays_through_the_levels_and_in_the_merged_mesh_of_the_cell() {
         luma(dark) * 1.4 < finest,
         "no glow of its own: {dark:?} against {finest}"
     );
-    // (The dusk's sky is warm, so the grey face is a little warm: measured r - b = 15
-    // against the glow's 46.)
+    // (The grey face is lit by the sky more than by the low sun, so it is a little cool:
+    // measured r - b = -8 against the glow's 63.)
     assert!(
         dark[0] - dark[2] < 30.0,
         "the dark face is the dusk's grey, not warm: {dark:?}"
