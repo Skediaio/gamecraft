@@ -222,6 +222,33 @@ pub struct BodyState {
     pub run: bool,
     /// The input holds `aiming`: a weapon in the character's hands is at its shoulder.
     pub aiming: bool,
+    /// Where the character sits: in no seat, in a seat that is not a driver's, or in the
+    /// driver's ([`SeatState`]).
+    pub seat: SeatState,
+}
+
+/// Where a character sits, as the simulation has it for a picture
+/// (`docs/design/animation.md`, *Sitting*).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeatState {
+    /// On foot, lying, standing or walking.
+    #[default]
+    None,
+    /// In a seat that is not the driver's: a passenger's, a gunner's.
+    Lap,
+    /// In the driver's seat.
+    Wheel,
+}
+
+impl SeatState {
+    /// From what the simulation says of a character ([`gamecraft_sim::Sim::seated_as_driver`]).
+    pub fn of(seated_as_driver: Option<bool>) -> SeatState {
+        match seated_as_driver {
+            None => SeatState::None,
+            Some(false) => SeatState::Lap,
+            Some(true) => SeatState::Wheel,
+        }
+    }
 }
 
 /// A clip a character plays by name (`anim.play`), as the picture draws it

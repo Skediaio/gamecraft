@@ -278,6 +278,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "locomotion"),
     ("gamecraft-render", "locomotion_equiv"),
     ("gamecraft-render", "roads"),
+    ("gamecraft-render", "seated"),
     ("gamecraft-render", "skinned_parse"),
     ("gamecraft-render", "stance_pose"),
     ("gamecraft-render", "weapon_hold"),

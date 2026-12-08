@@ -1153,6 +1153,7 @@ impl Host {
                                 grounded: body.grounded,
                                 run: sim.input(id).is_some_and(|i| i.run),
                                 aiming: sim.input(id).is_some_and(|i| i.aiming),
+                                seat: crate::host::SeatState::of(sim.seated_as_driver(id)),
                             },
                         ))
                     })
