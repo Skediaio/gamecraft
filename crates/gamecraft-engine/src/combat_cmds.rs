@@ -59,8 +59,10 @@ pub(crate) fn projectiles_json(sim: &Sim) -> Vec<Value> {
             });
             // Under the surface of a water area it flies through water
             // (design/ballistics.md, In water); in the air the field is left out.
-            if let Some(medium) = sim.projectile_medium(p) {
-                row["medium"] = json!(medium);
+            if let Some(medium) = sim.projectile_medium(p)
+                && let Some(object) = row.as_object_mut()
+            {
+                object.insert("medium".into(), json!(medium));
             }
             row
         })

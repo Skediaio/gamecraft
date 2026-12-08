@@ -42,6 +42,7 @@
 //! and a round's casts are bounded whatever a pack makes its layers.
 
 use std::collections::BTreeMap;
+use std::f64::consts::FRAC_PI_2;
 
 use gamecraft_math::{Portable, Rng, deg_to_rad};
 use gamecraft_world::{EntityId, Material};
@@ -155,24 +156,39 @@ pub fn bounce(dir: [f64; 3], normal: [f64; 3]) -> ([f64; 3], f64) {
     }
 }
 
-/// A round along `dir` that skips off the surface of water, whose outward normal is the unit
-/// `normal`: the way it flies on in (a unit vector) and the share of its speed it keeps. The
-/// surface throws it back at [`crate::ballistics::WATER_RICOCHET_TURN`] times the angle it
-/// came in at, and it keeps its speed: what the splash it throws costs is not a number the
-/// sources give, and is left out. A share of 0, with `dir` back, when the way out cannot be
-/// measured. ([`bounce`] is the ricochet off a hard surface, with its restitution.)
+/// A round along the unit `dir` that skips off the surface of water, whose outward normal is
+/// the unit `normal`: the way it flies on in (a unit vector) and the share of its speed it
+/// keeps. Measured in the vertical plane of its way, it comes in at an angle of the surface
+/// and leaves at [`crate::ballistics::WATER_RICOCHET_TURN`] times that, and it keeps its
+/// speed: what the splash it throws costs is not a number the sources give, and is left out.
+/// A share of 0, with `dir` back, for a way that does not come in through the surface or
+/// cannot be measured. ([`bounce`] is the ricochet off a hard surface, with its
+/// restitution.)
 pub fn skip(dir: [f64; 3], normal: [f64; 3]) -> ([f64; 3], f64) {
-    let vn = dot(dir, normal);
-    let back = -vn * (1.0 + crate::ballistics::WATER_RICOCHET_TURN);
-    let out = [
-        dir[0] + normal[0] * back,
-        dir[1] + normal[1] * back,
-        dir[2] + normal[2] * back,
+    let into = -dot(dir, normal);
+    // The way it came, taken along the surface: the plane it is turned in.
+    let along = [
+        dir[0] - normal[0] * dot(dir, normal),
+        dir[1] - normal[1] * dot(dir, normal),
+        dir[2] - normal[2] * dot(dir, normal),
     ];
-    match ray::normalize(out) {
-        Some(unit) => (unit, 1.0),
-        None => (dir, 0.0),
-    }
+    // A round that does not come in, or comes straight in (no way along to turn in), is not
+    // one this is for: it keeps its way and nothing of the rule here is measured.
+    let Some(along) = ray::normalize(along).filter(|_| into > 0.0 && into < 1.0) else {
+        return (dir, 0.0);
+    };
+    // The angle it came in at, and the angle it leaves at: the same way along the surface,
+    // turned up out of it.
+    let leaves_at = (into.pasin() * crate::ballistics::WATER_RICOCHET_TURN).min(FRAC_PI_2);
+    let (up, on) = leaves_at.psin_cos();
+    (
+        [
+            along[0] * on + normal[0] * up,
+            along[1] * on + normal[1] * up,
+            along[2] * on + normal[2] * up,
+        ],
+        1.0,
+    )
 }
 
 /// Two unit vectors that with the unit `d` span a frame perpendicular to it: `None` for a `d`

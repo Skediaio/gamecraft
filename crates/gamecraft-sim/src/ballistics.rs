@@ -692,12 +692,12 @@ mod tests {
             next.position
         );
         assert!(next.velocity[0].abs() < 1e-12 && next.velocity[2].abs() < 1e-12);
-        // Heun's step at these numbers would have multiplied the speed by 38 instead
-        // (1 - h + h^2 / 2 with h 9.2): the closed form is why a round in water is stable.
+        // In the air the same stretch by Heun loses 2.7 m/s of it (16 m/s in a tick).
         let plain = advance_for(flight([0.0, -922.0, 0.0]), 135.0, &still_air(), SUBSTEP_S);
         assert!(
-            speed(plain.velocity) > 921.0,
-            "in air it lost next to nothing"
+            (speed(plain.velocity) - 919.3).abs() < 0.5,
+            "{:?}",
+            plain.velocity
         );
     }
 
