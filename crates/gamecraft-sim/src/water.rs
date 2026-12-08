@@ -314,6 +314,7 @@ mod tests {
             entity: EntityId(entity),
             level,
             outline,
+            flow: [0.0, 0.0],
         }
     }
 
