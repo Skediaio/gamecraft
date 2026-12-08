@@ -16,6 +16,8 @@ use gamecraft_automation::{CameraRequest, Host, base64};
 use gamecraft_engine::{LooseState, PartState};
 use gamecraft_world::{EntityId, LocalFrame, ModelBounds, NodeBounds, NodePart, Socket};
 use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[test]
 fn without_pictures_a_renderer_is_needed() {
@@ -911,4 +913,151 @@ fn configured_picture_cameras_override_the_world_without_editing_it() {
         )
         .contains("height_m")
     );
+}
+
+/// The world of the engine's `vehicle_hud` test helper in a host without file access: a car
+/// with a passenger's, a driver's and a bench seat and a drivetrain, and `Scout` (the player),
+/// `Driver` and `Passenger` beside it.
+fn car_host() -> Host {
+    let mut h = empty_host();
+    for (command, params) in common::vehicle_hud::steps() {
+        ok(&mut h, command, params);
+    }
+    h
+}
+
+/// The id of the entity called `name`.
+fn named(h: &mut Host, name: &str) -> u64 {
+    ok(h, "entity.get", json!({"id": name}))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A picture of the car with the built-in HUD, from `camera` (merged into `view.render`'s
+/// parameters): the answer's `hud`, whose character's HUD the renderer was handed, and each
+/// widget by binding.
+fn picture_of_the_car(
+    h: &mut Host,
+    seen: &Rc<RefCell<Vec<Seen>>>,
+    camera: serde_json::Value,
+) -> (
+    serde_json::Value,
+    Option<EntityId>,
+    Vec<gamecraft_project::hud::Shown>,
+) {
+    let mut params = camera;
+    params["hud"] = json!("builtin");
+    let answer = ok(h, "view.render", params);
+    let seen = seen.borrow();
+    let request = &seen.last().expect("a picture was drawn").request;
+    let hud = request.hud.as_ref().expect("the picture has a HUD");
+    (
+        answer["hud"].clone(),
+        hud.shown.who,
+        hud.shown.shown.clone(),
+    )
+}
+
+/// What the widget bound to `bind` shows in a HUD the renderer was handed.
+fn dashboard_widget<'a>(
+    widgets: &'a [gamecraft_project::hud::Shown],
+    bind: &str,
+) -> &'a gamecraft_project::hud::Shown {
+    widgets
+        .iter()
+        .find(|w| w.bind.as_deref() == Some(bind))
+        .unwrap_or_else(|| panic!("no widget bound to {bind}"))
+}
+
+/// A picture whose camera follows a vehicle draws the HUD of the character seated in it
+/// (2026-12-08): with a driver at the wheel the driver's dashboard, the speed and the gear as
+/// `vehicle.inspect` reads the car, behind the car and on a world camera that follows it; with
+/// nobody in the car the player's on foot, without the dashboard; with no character left,
+/// nobody's, and no error in any case.
+#[test]
+fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it() {
+    let (mut h, seen) = host_with_pictures(car_host());
+    let car = named(&mut h, "Car");
+    let (scout, driver) = (named(&mut h, "Scout"), named(&mut h, "Driver"));
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "vehicle.enter",
+        json!({"entity": "Driver", "vehicle": "Car", "seat": "driver"}),
+    );
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": 1.0, "steer": 0.0, "brake": 0.0}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 120}));
+    let read = ok(&mut h, "vehicle.inspect", json!({"entity": "Car"}));
+    let speed = read["speed_mps"].as_f64().unwrap();
+    assert!(speed > 1.0, "the car gathers way: {read}");
+    let gear = format!("Gear {}", read["drivetrain"]["gear"]);
+    for camera in [
+        json!({"follow": {"entity": "Car"}}),
+        json!({"camera": {"mode": "follow", "target": "Car"}}),
+        json!({"camera": {"mode": "top_down", "target": "Car"}}),
+    ] {
+        let (hud, who, widgets) = picture_of_the_car(&mut h, &seen, camera.clone());
+        assert_eq!(
+            seen.borrow().last().unwrap().request.camera.followed(),
+            Some((EntityId(car), false)),
+            "{camera}"
+        );
+        assert_eq!(hud["profile"], json!("builtin"), "{camera}");
+        assert_eq!(hud["for"], json!(driver), "{camera}");
+        assert!(hud["drawn"].as_u64().unwrap() >= 2, "{hud}");
+        assert_eq!(who, Some(EntityId(driver)), "{camera}");
+        assert_eq!(
+            dashboard_widget(&widgets, "weapon.magazine.rounds").value,
+            json!(12)
+        );
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.speed_kmh").value,
+            json!(speed * 3.6)
+        );
+        assert!(dashboard_widget(&widgets, "vehicle.speed_kmh").drawn);
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.speed_kmh").text,
+            Some(format!("{:.0} km/h", speed * 3.6))
+        );
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.gear").value,
+            read["drivetrain"]["gear"]
+        );
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.gear").text,
+            Some(gear.clone())
+        );
+    }
+    // The driver gets out: the car is empty, and the HUD over the picture that follows it is
+    // the player's, on foot: no dashboard, and no error.
+    ok(&mut h, "vehicle.exit", json!({"entity": "Driver"}));
+    let (hud, who, widgets) =
+        picture_of_the_car(&mut h, &seen, json!({"follow": {"entity": "Car"}}));
+    assert_eq!(hud["for"], json!(scout));
+    assert_eq!(who, Some(EntityId(scout)));
+    assert_eq!(
+        dashboard_widget(&widgets, "weapon.magazine.rounds").value,
+        json!(6)
+    );
+    for bind in ["vehicle.speed_kmh", "vehicle.gear"] {
+        let widget = dashboard_widget(&widgets, bind);
+        assert!(
+            widget.value.is_null() && !widget.drawn,
+            "{bind}: drawn over an empty car"
+        );
+    }
+    // A vehicle without seats, in a world without a character: nobody's HUD, and no error.
+    ok(&mut h, "vehicle.set", json!({"entity": "Car", "seats": []}));
+    for name in ["Scout", "Passenger", "Driver"] {
+        ok(&mut h, "entity.remove", json!({"id": name}));
+    }
+    let (hud, who, widgets) =
+        picture_of_the_car(&mut h, &seen, json!({"follow": {"entity": "Car"}}));
+    assert_eq!(hud["for"], serde_json::Value::Null);
+    assert_eq!(who, None);
+    assert!(widgets.iter().all(|w| !w.drawn), "{widgets:?}");
 }
