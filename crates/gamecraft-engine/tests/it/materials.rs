@@ -1,9 +1,10 @@
-//! The materials and the surfaces of a world by command (`material_cmds.rs`): `material.add`
-//! makes a material an entity's `made_of`, the terrain and one of its layers can name; a
+//! The materials and the surfaces of a world by command (`material_cmds.rs`): `material.set`
+//! (the command, its refusals and its life on a running world are `material_live.rs`) makes a
+//! material an entity's `made_of`, the terrain and one of its layers can name; a
 //! `made_of` on a terrain layer is what a wheel, a round, a foot and the ground queries find
 //! where the layer covers most, in place of the terrain's own material; `surface.set` is the
-//! world's own row of what a tyre finds on a material; `material.remove` refuses while
-//! something names the material, and names each.
+//! world's own row of what a tyre finds on a material; `material.remove` refuses while a
+//! terrain layer or the terrain names the material, and names each.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -33,7 +34,7 @@ fn car_world(ground: &str) -> Session {
     let mut s = Session::new(gamecraft_world::World::new("materials", 7));
     run(
         &mut s,
-        "material.add",
+        "material.set",
         json!({"name": ground, "resistance_mpa": 2.0, "density_kg_m3": 1600}),
     );
     run(
@@ -71,7 +72,7 @@ fn ground(s: &mut Session, x: f64, z: f64) -> Value {
 }
 
 #[test]
-fn material_add_makes_the_name_the_terrain_and_an_entity_can_have_and_undo_takes_it_out() {
+fn material_set_makes_the_name_the_terrain_and_an_entity_can_have_and_undo_takes_it_out() {
     let mut s = Session::new(gamecraft_world::World::new("materials", 1));
     assert_eq!(
         run(&mut s, "material.list", json!({})),
@@ -87,18 +88,17 @@ fn material_add_makes_the_name_the_terrain_and_an_entity_can_have_and_undo_takes
     );
     let answer = run(
         &mut s,
-        "material.add",
-        json!({"name": "mud", "resistance_mpa": 2.0, "density_kg_m3": 1600, "hard": false}),
+        "material.set",
+        json!({"name": "mud", "resistance_mpa": 2.0, "density_kg_m3": 1600}),
     );
-    assert_eq!(answer["name"], json!("mud"));
-    assert_eq!(answer["material"]["resistance_mpa"], json!(2.0));
-    assert_eq!(answer["material"]["density_kg_m3"], json!(1600.0));
-    // Written only when not the default, as the file writes it.
-    assert!(answer["material"].get("hard").is_none(), "{answer}");
-    assert!(answer["material"].get("ricochet_deg").is_none(), "{answer}");
-    assert!(answer["material"].get("wear").is_none(), "{answer}");
-    let listed = run(&mut s, "material.list", json!({}));
-    assert_eq!(listed["materials"]["mud"], answer["material"]);
+    assert_eq!(answer["created"], json!(true));
+    assert_eq!(answer["resistance_mpa"], json!(2.0));
+    assert_eq!(answer["density_kg_m3"], json!(1600.0));
+    // `material.list` shows it as `world.inspect` does.
+    let listed = run(&mut s, "material.list", json!({}))["materials"]["mud"].clone();
+    assert_eq!(listed["resistance_mpa"], json!(2.0));
+    assert_eq!(listed["density_kg_m3"], json!(1600.0));
+    assert_eq!(listed.get("wear"), None, "{listed}");
     let depth = undo_depth(&s);
     run(
         &mut s,
@@ -106,9 +106,14 @@ fn material_add_makes_the_name_the_terrain_and_an_entity_can_have_and_undo_takes
         json!({"kind": "flat", "material": "mud"}),
     );
     assert_eq!(ground(&mut s, 0.0, 0.0)["material"], json!("mud"));
-    // A material of the same name is replaced, one undo step each.
-    let answer = run(&mut s, "material.add", json!({"name": "mud"}));
-    assert_eq!(answer["material"]["resistance_mpa"], json!(100.0));
+    // A material of the same name is changed, one undo step each.
+    let answer = run(
+        &mut s,
+        "material.set",
+        json!({"name": "mud", "resistance_mpa": 100.0}),
+    );
+    assert_eq!(answer["created"], json!(false));
+    assert_eq!(answer["resistance_mpa"], json!(100.0));
     assert_eq!(undo_depth(&s), depth + 2);
     s.undo().unwrap();
     assert_eq!(
@@ -132,82 +137,17 @@ fn material_add_makes_the_name_the_terrain_and_an_entity_can_have_and_undo_takes
             .unwrap()["material"],
         json!("mud")
     );
-    // The entity and the terrain still name it.
+    // The terrain and the entity still name it.
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "mud"}),
-        &["the terrain's `material`", "the entity"],
+        &["is still made into 2 surfaces", "the ground", "\"Log\""],
     );
 }
 
 #[test]
-fn material_add_refuses_by_name_what_is_wrong() {
-    let mut s = Session::new(gamecraft_world::World::new("materials", 1));
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "wet mud!"}),
-        &["`name` is \"wet mud!\"; it must name a material"],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "resistance_mpa": -2.0}),
-        &["materials.mud.resistance_mpa"],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "resistance_mpa": "soft"}),
-        &["`resistance_mpa` must be number, got the string \"soft\""],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "density_kg_m3": 0.0}),
-        &["materials.mud.density_kg_m3"],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "ricochet_deg": 95.0}),
-        &["materials.mud.ricochet_deg"],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "wear": {"radius": 0.1}}),
-        &["`wear`: unknown field `radius`", "`loss_m_per_j`"],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "wear": {"radius_m": 0.025, "loss_m_per_j": "a lot"}}),
-        &["`wear`: field `loss_m_per_j`"],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "effect": "smoke"}),
-        &["`effect` must be an effect object or \"none\""],
-    );
-    common::refuse(
-        &mut s,
-        "material.add",
-        json!({"name": "mud", "effect": {"preset": "fog"}}),
-        &["materials.mud.effect.preset", "it must name a preset"],
-    );
-    assert!(
-        run(&mut s, "material.list", json!({}))["materials"]
-            .as_object()
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[test]
-fn material_remove_refuses_while_something_names_it_and_names_each() {
+fn material_remove_refuses_while_the_terrain_or_an_entity_names_it_and_names_each() {
     let mut s = car_world("grass");
     run(
         &mut s,
@@ -220,34 +160,36 @@ fn material_remove_refuses_while_something_names_it_and_names_each() {
         .run("material.remove", &json!({"name": "grass"}))
         .unwrap_err();
     let said = error.to_string();
-    assert!(said.contains("material \"grass\" is named by"), "{said}");
-    assert!(said.contains("the terrain's `material`"), "{said}");
-    assert!(said.contains("the entity"), "{said} (Log)");
-    assert!(said.contains("(Log)"), "{said}");
+    assert!(said.contains("is still made into 2 surfaces"), "{said}");
+    assert!(said.contains("the ground"), "{said}");
+    assert!(
+        said.contains("\"Log\" (its `material` component)"),
+        "{said}"
+    );
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "mud"}),
-        &["no material is called \"mud\"; the world's materials are grass"],
+        &["no material has that name; the materials are: grass"],
     );
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "grassy"}),
-        &["no material is called \"grassy\"; the nearest is \"grass\""],
+        &["did you mean \"grass\"?"],
     );
-    // The entity lets go, then the terrain; then it goes.
+    // The entity lets go, then the terrain; then it goes, and the table is empty.
     run(&mut s, "entity.remove", json!({"id": "Log"}));
     run(&mut s, "terrain.clear", json!({}));
     assert_eq!(
         run(&mut s, "material.remove", json!({"name": "grass"})),
-        json!({"name": "grass"})
+        Value::Null
     );
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "grass"}),
-        &["the world has no materials; material.add makes one"],
+        &["the world's `materials` is empty (material.set adds one)"],
     );
 }
 
@@ -341,7 +283,7 @@ fn a_layer_s_made_of_is_what_the_ground_is_made_of_where_it_covers_most() {
     let mut s = car_world("grass");
     run(
         &mut s,
-        "material.add",
+        "material.set",
         json!({"name": "mud", "resistance_mpa": 2.0}),
     );
     // A layer that names no material of the world's is refused by its place.
@@ -396,7 +338,10 @@ fn a_layer_s_made_of_is_what_the_ground_is_made_of_where_it_covers_most() {
         .run("material.remove", &json!({"name": "mud"}))
         .unwrap_err();
     let said = error.to_string();
-    assert!(said.contains("the terrain layer 1 (`mud`)"), "{said}");
+    assert!(
+        said.contains("is still made into 1 surface: the terrain layer \"mud\" (its `made_of`)"),
+        "{said}"
+    );
     // A layer with no made_of of its own leaves it to the terrain's, where it covers most.
     run(
         &mut s,

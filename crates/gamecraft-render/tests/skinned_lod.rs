@@ -171,7 +171,7 @@ fn gpu() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
         Ok((device, queue)) => {
-            let mut r = WorldRenderer::new(device.clone(), queue.clone());
+            let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
             let bytes = body();
             r.provide_asset(BEFORE, bytes.clone());
             r.provide_asset(AFTER, two_levels(&bytes));

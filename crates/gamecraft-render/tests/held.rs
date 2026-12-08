@@ -8,9 +8,11 @@
 //! no lens: the weapon is then aimed on its own sight line, and with two reticles of which the
 //! first cannot be drawn the lens is the second's. A shot fired in the first person shows a
 //! small flash at the held weapon's muzzle, never a square in the eye, while every other
-//! flash is the engine's quad. The pictures are written to
-//! `out/render-held-*.png`. The GPU tests skip without an adapter (and fail with
-//! `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test.
+//! flash is the engine's quad. Through a sight that magnifies, the viewer's own weapon is
+//! out of the picture, where a red dot still draws it; the window's own frame shows what the
+//! still does. The pictures are written to `out/render-held-*.png`. The GPU tests skip
+//! without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the
+//! test.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,14 +25,14 @@
 use gamecraft_math::{DMat4, DVec3, deg_to_rad, yaw_forward};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, AIM_FOV_SHARE, Held, Mount, carried as what_it_carries, eye_follow, fov_deg,
-    root_frame,
+    lens_magnifies, root_frame,
 };
 use gamecraft_render::obstruct::{Obstruction, target};
 use gamecraft_render::{
     Camera, Picture, PictureRequest, Shot, WorldRenderer, encode_png, headless_gpu,
 };
 use gamecraft_world::attachments::{Attachment, Socket};
-use gamecraft_world::held::{Focus, HeldModels, Hold};
+use gamecraft_world::held::{Focus, HeldModels, Hold, Lens};
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, Model, Shape, ShapeKind, Terrain, TerrainSource,
     World,
@@ -41,11 +43,14 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
+/// The adapter of the tests' renderer, and the guard every test of this file holds while it
+/// draws: one device for them all, also for the frames a window draws
+/// ([`window_frame`]).
+fn gpu() -> Option<(MutexGuard<'static, ()>, (wgpu::Device, wgpu::Queue))> {
     static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
-        Ok((device, queue)) => Some((guard, WorldRenderer::new(device.clone(), queue.clone()))),
+        Ok((device, queue)) => Some((guard, (device.clone(), queue.clone()))),
         Err(e) => {
             if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
                 panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
@@ -53,6 +58,79 @@ fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
             println!("skipping GPU test: {e}");
             None
         }
+    }
+}
+
+fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
+    let (guard, (device, queue)) = gpu()?;
+    Some((guard, WorldRenderer::new_for_stills(device, queue)))
+}
+
+/// The frame a window draws from `camera`: the live path ([`WorldRenderer::draw`]) into a
+/// texture of the live size, read back. Two frames, the first letting the renderer settle
+/// what a live frame defers.
+fn window_frame(
+    r: &mut WorldRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    camera: &Camera,
+) -> Picture {
+    let (width, height) = r.size();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test window target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    for i in 0..2 {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        r.draw(camera, f64::from(i) / 60.0, &view, &mut encoder)
+            .unwrap();
+        queue.submit([encoder.finish()]);
+    }
+    let row = width * 4;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test window readback"),
+        size: u64::from(row * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    Picture {
+        width,
+        height,
+        rgba: buffer.slice(..).get_mapped_range().unwrap().to_vec(),
+        stats: Default::default(),
+        problems: Vec::new(),
     }
 }
 
@@ -1041,6 +1119,18 @@ fn gun_pixels(p: &Picture, x0: u32, y0: u32, x1: u32, y1: u32) -> u32 {
         }
     }
     n
+}
+
+/// What a picture aimed at the scope's field draws of the held rifle where it stood before
+/// 2026-12-08: under the sight line (its receiver, from 16 pixels below the middle at its
+/// muzzle end and 56 at its rear face to the eyepiece's edge, 100 pixels out) and over it
+/// (its rear sight's block, 12 to 70 pixels up, 29 to each side). Not the whole eyepiece:
+/// the soft edge of the reticle's arms over the pale sky is a neutral grey too, on the
+/// middle rows alone.
+fn gun_stood(p: &Picture) -> u32 {
+    let (cx, cy) = (p.width / 2, p.height / 2);
+    gun_pixels(p, cx - 100, cy + 36, cx + 100, cy + 110)
+        + gun_pixels(p, cx - 52, cy - 70, cx + 52, cy - 12)
 }
 
 /// A wall 0.4 m in front of the eyes: the rifle at the hip would go into it with its barrel
@@ -2541,6 +2631,206 @@ fn a_telescopic_sight_magnifies_the_aimed_view_and_shows_its_eyepiece() {
         Some(Mount::Attached(vec!["rifle".into(), "rail_top".into()]))
     );
     assert!((carried.hold.eye_relief_m - gamecraft_world::held::DEFAULT_EYE_RELIEF_M).abs() < 1e-9);
+}
+
+/// What makes a sight a magnified one: the magnification of its lens over the view aimed
+/// through it ([`lens_magnifies`]; a red dot's is 1). Through one that is, the picture is the
+/// lens's alone (`docs/design/held-weapon.md`, *Magnification*; 2026-12-08, a game's
+/// request): aimed through the 4x scope no pixel of the picture is the rifle, whose receiver
+/// stood under the sight line and whose rear sight over it, both magnified with the world
+/// until they covered the lower half of the lens; the world shows where they stood as it does
+/// to empty hands. Through the red dot, which magnifies nothing, the rifle is drawn as it
+/// always was. The window's own frame shows what the still does. Writes
+/// `out/render-held-scope-own-*.png`.
+#[test]
+fn a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture() {
+    let Some((_guard, gpu)) = gpu() else {
+        return;
+    };
+    let (device, queue) = gpu;
+    let mut r = WorldRenderer::new(device.clone(), queue.clone());
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    r.provide_asset(RETICLE_IMAGE, reticle_image());
+    let (_, held) = measure();
+    let scope = held
+        .get("models/optic_scope.glb")
+        .unwrap()
+        .lens
+        .clone()
+        .expect("the scope's lens");
+    // The red dot's reticle declares no telescope: its lens is the plain one, 1x.
+    assert!(
+        held.get("models/optic_clear.glb").unwrap().lens.is_none(),
+        "a red dot's lens is not a telescope's"
+    );
+    assert!(lens_magnifies(Some(&scope), 70.0), "the 4x scope magnifies");
+    assert!(
+        !lens_magnifies(Some(&Lens::PLAIN), 70.0),
+        "a red dot magnifies nothing"
+    );
+
+    let plain = Focus::default();
+    let fov_4x = gamecraft_render::held::fov_lens_deg(70.0, 1.0, 0.0, plain, plain, Some(&scope));
+    let fov_dot = fov_deg(70.0, AIM_FOV_SHARE);
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let view = |fov: f64| Camera {
+        position: [0.0, 1.65, 0.0],
+        target: [0.0, 1.65, -10.0],
+        fov_y_deg: fov,
+    };
+
+    // The world at the scope's field to empty hands: what the lens is to show.
+    let empty = show_target(&mut r, Weapon::None, None, fov_4x);
+    save("render-held-scope-own-4x-empty.png", &empty);
+    let four = show_target(
+        &mut r,
+        Weapon::RifleScope,
+        Some(Held::settled(true)),
+        fov_4x,
+    );
+    save("render-held-scope-own-4x.png", &four);
+    // Where the receiver stood (under the sight line: its top 13 mm below it, 16 pixels down
+    // at its muzzle end and 56 at its rear face) and the rear sight's block (15 mm over the
+    // sight line at 20 cm: 75 pixels up, 29 to each side): no pixel of the rifle's grey.
+    let stood = gun_stood(&four);
+    println!(
+        "where the rifle stood: {stood} pixels of its grey, {} in the whole picture",
+        gun_pixels(&four, 0, 0, WIDTH, HEIGHT)
+    );
+    assert_eq!(stood, 0, "the rifle is drawn in the scope's picture");
+    // Beside the reticle's arms (11 pixels wide on the middle row and column, their soft
+    // edge four more), inside the eyepiece (121 pixels), the picture is the world to empty
+    // hands, pixel for pixel: over the receiver and over the rear sight's block.
+    for (x0, y0, x1, y1, name) in [
+        (cx - 45, cy + 60, cx - 10, cy + 100, "over the receiver"),
+        (cx + 10, cy + 60, cx + 45, cy + 100, "over the receiver"),
+        (cx - 28, cy - 70, cx - 10, cy - 12, "over the rear sight"),
+        (cx + 10, cy - 70, cx + 28, cy - 12, "over the rear sight"),
+    ] {
+        let differ = changed(&four, &empty, x0, y0, x1, y1);
+        assert_eq!(differ, 0, "{name}: {differ} pixels differ from empty hands");
+    }
+    // The lens still magnifies the world: the target is as many pixels as at this field to
+    // empty hands, and the eyepiece is drawn.
+    let (h_four, h_empty) = (
+        column_span(&four, cx + 20, is_target),
+        column_span(&empty, cx + 20, is_target),
+    );
+    assert!(
+        h_four.abs_diff(h_empty) <= 2 && h_four > 100,
+        "the target is {h_four} pixels through the scope, {h_empty} at its field to empty hands"
+    );
+    assert!(
+        is_black(pixel(&four, 2, 2)) && is_black(pixel(&four, WIDTH - 3, HEIGHT - 3)),
+        "black outside the eyepiece"
+    );
+
+    // The red dot magnifies nothing: its picture is the eye's own view, the rifle drawn in it
+    // as ever (the receiver under the sight line, the optic's tube around the middle).
+    let one = show_target(
+        &mut r,
+        Weapon::RifleClearOptic,
+        Some(Held::settled(true)),
+        fov_dot,
+    );
+    save("render-held-scope-own-dot.png", &one);
+    let drawn = gun_pixels(&one, 0, 0, WIDTH, HEIGHT);
+    println!("the red dot's view draws {drawn} pixels of the rifle");
+    assert!(
+        drawn > 2000,
+        "the rifle is drawn through the red dot: {drawn} pixels"
+    );
+
+    // The window's own frame, the live path: the same lens view.
+    let window = |r: &mut WorldRenderer, weapon: Weapon, held: Option<Held>, fov: f64| {
+        let (world, hf) = with_target(weapon);
+        let walker = world.entities().next().unwrap().id;
+        r.set_followed_character(Some(walker));
+        r.set_hidden_character(Some(walker));
+        r.sync(&world, Some(&hf));
+        r.set_held(held);
+        window_frame(r, &device, &queue, &view(fov))
+    };
+    let empty_frame = window(&mut r, Weapon::None, None, fov_4x);
+    let frame = window(
+        &mut r,
+        Weapon::RifleScope,
+        Some(Held::settled(true)),
+        fov_4x,
+    );
+    save("render-held-scope-own-4x-window.png", &frame);
+    let stood = gun_stood(&frame);
+    assert_eq!(
+        stood, 0,
+        "the rifle is drawn in the window's frame: {stood} pixels"
+    );
+    // Over the receiver's place the window's frame is as light as its frame to empty hands
+    // (the live quality's shadows aside).
+    let mean = |p: &Picture, x0: u32, y0: u32, x1: u32, y1: u32| -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                for (sum, c) in sum.iter_mut().zip(pixel(p, x, y)) {
+                    *sum += c;
+                }
+            }
+        }
+        sum.map(|v| v / f64::from((x1 - x0) * (y1 - y0)))
+    };
+    let (a, b) = (
+        mean(&frame, cx + 10, cy + 60, cx + 45, cy + 100),
+        mean(&empty_frame, cx + 10, cy + 60, cx + 45, cy + 100),
+    );
+    assert!(
+        close(a, b, 0.02),
+        "over the receiver's place the window's frame is {a:?}, to empty hands {b:?}"
+    );
+    for (x, y) in [
+        (2, 2),
+        (WIDTH - 3, 2),
+        (2, HEIGHT - 3),
+        (WIDTH - 3, HEIGHT - 3),
+    ] {
+        assert!(
+            is_black(pixel(&frame, x, y)),
+            "the window's frame is black outside the eyepiece at {x}, {y}: {:?}",
+            pixel(&frame, x, y)
+        );
+    }
+    // Where nothing of the rifle stands, the window's frame is the still's world: the
+    // target's edge within two pixels of the still's.
+    let h_frame = column_span(&frame, cx + 20, is_target);
+    assert!(
+        h_frame.abs_diff(h_four) <= 3,
+        "the target is {h_four} pixels in the still, {h_frame} in the window's frame"
+    );
+    for (x, y, name) in [
+        (cx + 60, cy, "the right arm of the reticle"),
+        (cx, cy + 60, "the lower arm of the reticle"),
+        (cx, cy - 60, "the upper arm of the reticle"),
+    ] {
+        assert!(
+            is_black(pixel(&frame, x, y)),
+            "{name} is black in the window's frame at {x}, {y}: {:?}",
+            pixel(&frame, x, y)
+        );
+    }
+    let frame = window(
+        &mut r,
+        Weapon::RifleClearOptic,
+        Some(Held::settled(true)),
+        fov_dot,
+    );
+    save("render-held-scope-own-dot-window.png", &frame);
+    let drawn = gun_pixels(&frame, 0, 0, WIDTH, HEIGHT);
+    println!("the window's frame through the red dot draws {drawn} pixels of the rifle");
+    assert!(
+        drawn > 2000,
+        "the rifle is drawn in the window's frame through the red dot: {drawn} pixels"
+    );
 }
 
 /// A sight without a lens, aimed from a weld (`docs/design/held-weapon.md`, *An aperture

@@ -42,6 +42,8 @@ fn m855(depth: Option<f64>) -> Launcher {
         diameter_mm: Some(5.7),
         penetrator: 0.6,
         tissue_depth_m: depth,
+        penetration_mm: None,
+        penetration_ref_mps: None,
         parts: None,
         ejects: None,
         drops: None,

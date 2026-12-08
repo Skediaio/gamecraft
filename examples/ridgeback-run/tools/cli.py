@@ -1,7 +1,7 @@
 """Talks to a `gamecraft-cli serve` process over its stdin and stdout, one JSON line each way.
 
-The pack's tools use it on a build server, where the CLI is built (`target/debug/gamecraft-cli`
-from the root of the checkout): run cargo on a build server, never where you edit (AGENTS.md).
+The pack's tools use it where the CLI is built (`target/debug/gamecraft-cli` from the root of
+the checkout).
 """
 
 import json
@@ -10,8 +10,7 @@ import subprocess
 
 
 def build(root):
-    """Builds the CLI in the checkout on the build server (a pool slot may hold another
-    checkout's engine)."""
+    """Builds the CLI of the checkout (`target/debug/gamecraft-cli`)."""
     subprocess.run(["cargo", "build", "-q", "-p", "gamecraft-cli"], cwd=root, check=True)
 
 

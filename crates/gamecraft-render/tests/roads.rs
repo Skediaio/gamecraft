@@ -2,7 +2,10 @@
 //! and `ruts` is the mesh it always was, byte for byte; so is a world without markings, and the
 //! markings of a fixed world hash to a fixed value; a road with `ruts` sinks its wheel tracks in
 //! meshes of their own and leaves the rest where it was, and the markings of a rutted road
-//! follow the sunk surface.
+//! follow the sunk surface. Where three roads that flatten the ground meet, their junction patch
+//! is drawn with the look of the road on top, and the retaining walls of a road with a `wall`
+//! are meshes of the wall's look once the terrain's own field is handed over
+//! ([`road_meshes_over`]).
 
 #![allow(
     clippy::unwrap_used,
@@ -13,11 +16,11 @@
 
 use gamecraft_math::StateHasher;
 use gamecraft_render::roads::{
-    MarkingChunk, RoadChunk, RoadLook, RoadMeshes, RutLook, road_meshes,
+    MarkingChunk, RoadChunk, RoadLook, RoadMeshes, RutLook, road_meshes, road_meshes_over,
 };
 use gamecraft_world::{
-    Component, EntityDraft, HeightField, Road, RoadMarking, RoadRuts, Terrain, TerrainSource,
-    World, limits::MARKING_LIFT_M,
+    Component, EntityDraft, HeightField, Road, RoadFlatten, RoadMarking, RoadRuts, RoadWall,
+    Terrain, TerrainEdit, TerrainSource, World, limits::MARKING_LIFT_M,
 };
 
 /// A slope of 1 in 12 rising to the north with a cross slope, 256 m at 2 m cells.
@@ -541,4 +544,196 @@ fn the_paint_of_the_renderer_lies_on_the_rutted_surface_it_is_drawn_on() {
         marking_digest(&built),
         marking_digest(&road_meshes(&world, Some(&field)))
     );
+}
+
+/// A flat terrain of `size` metres at `cell` metre cells.
+fn flat(size: f64, cell: f64) -> Terrain {
+    Terrain::new(
+        size,
+        cell,
+        TerrainSource::Grid {
+            cols: 2,
+            rows: 2,
+            heights: [0.0; 4].to_vec().into(),
+        },
+    )
+}
+
+fn flattening(points: Vec<[f64; 2]>, color: [f32; 3], flatten: RoadFlatten) -> Component {
+    let mut road = Road::new(points);
+    road.color = color;
+    road.flatten = Some(flatten);
+    Component::Road(road)
+}
+
+/// Three roads that flatten the ground and meet at the origin, each in its own colour: the
+/// last one draws on top.
+fn meeting_world() -> (World, gamecraft_world::Ground, [f32; 3]) {
+    let mut world = World::new("meeting", 1);
+    world.terrain = Some(flat(256.0, 1.0));
+    let shoulder = RoadFlatten::new(8.0, None);
+    let colours = [[0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8]];
+    for (name, points, colour) in [
+        ("west", vec![[-100.0, 0.0], [0.0, 0.0]], colours[0]),
+        ("east", vec![[0.0, 0.0], [100.0, 0.0]], colours[1]),
+        ("north", vec![[0.0, 100.0], [0.0, 0.0]], colours[2]),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                components: vec![flattening(points, colour, shoulder.clone())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let ground = world.build_ground().unwrap().unwrap();
+    (world, ground, colours[2])
+}
+
+#[test]
+fn the_patch_where_three_roads_meet_is_drawn_with_the_look_of_the_top_road() {
+    let (world, ground, top) = meeting_world();
+    let field = ground.field.as_ref();
+    let natural = ground.natural.as_deref();
+    let built = road_meshes_over(&world, Some(field), natural);
+    assert!(built.problems.is_empty(), "{:?}", built.problems);
+    assert_eq!(built.roads, 3);
+    assert_eq!(built.junctions, 1, "one patch");
+    assert!(
+        built.walls.is_empty() && built.wall_triangles == 0,
+        "no wall asked"
+    );
+    // The patch's vertices: inside the disc, at the ground plus the patch's offset.
+    let junction = &world.road_junctions()[0];
+    let level = field.height_at(0.0, 0.0).unwrap();
+    let mut on_patch = 0usize;
+    for c in &built.chunks {
+        if c.look != RoadLook::Flat(top.map(f32::to_bits)) {
+            continue;
+        }
+        for p in &c.mesh.positions {
+            if f64::from(p[0]) * f64::from(p[0]) + f64::from(p[2]) * f64::from(p[2]) <= 9.0
+                && (f64::from(p[1]) - level - junction.offset).abs() < 1e-5
+            {
+                on_patch += 1;
+            }
+        }
+    }
+    assert!(on_patch >= 20, "{on_patch} vertices of the patch");
+    // The chunks of the top road's look grew by the patch against a world without it.
+    let mut two = world.clone();
+    let north = two.find("north").unwrap();
+    two.remove_entity(north);
+    let two_ground = two.build_ground().unwrap().unwrap();
+    let two = road_meshes_over(&two, Some(&two_ground.field), two_ground.natural.as_deref());
+    assert_eq!(two.junctions, 0);
+    let of_top = |b: &RoadMeshes| -> usize {
+        b.chunks
+            .iter()
+            .filter(|c| c.look == RoadLook::Flat(top.map(f32::to_bits)))
+            .map(|c| c.mesh.positions.len())
+            .sum()
+    };
+    assert!(
+        of_top(&built) > of_top(&two),
+        "{} against {}",
+        of_top(&built),
+        of_top(&two)
+    );
+    assert!(built.triangles > two.triangles);
+    // The same world, the same bits.
+    assert_eq!(
+        digest(&road_meshes_over(&world, Some(field), natural)),
+        digest(&built)
+    );
+    // A world whose roads do not flatten the ground has no patch, as before.
+    let (plain, plain_field) = pieces_world();
+    assert_eq!(road_meshes(&plain, Some(&plain_field)).junctions, 0);
+}
+
+#[test]
+fn the_walls_of_a_road_are_drawn_in_their_look_once_the_terrain_own_field_comes_too() {
+    let mut world = World::new("walled", 1);
+    let mut terrain = flat(256.0, 1.0);
+    // A trench from the road's edge: 4 m down from 3 m out, as far as the road runs.
+    terrain.edits.push(TerrainEdit::Lower {
+        center: [0.0, 600.0],
+        radius_m: 597.0,
+        strength_m: 4.0,
+        falloff: 0.0,
+    });
+    world.terrain = Some(terrain);
+    let color = [0.3, 0.25, 0.2];
+    let mut flatten = RoadFlatten::new(8.0, None);
+    flatten.wall = Some(RoadWall {
+        above_m: 1.0,
+        color,
+        material: None,
+    });
+    let id = world
+        .add_entity(EntityDraft {
+            name: "fill".into(),
+            components: vec![flattening(
+                vec![[-100.0, 0.0], [100.0, 0.0]],
+                [0.1; 3],
+                flatten,
+            )],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let ground = world.build_ground().unwrap().unwrap();
+    // Without the terrain's own field there is no wall to draw.
+    let bare = road_meshes(&world, Some(&ground.field));
+    assert!(bare.walls.is_empty() && bare.wall_triangles == 0);
+    let built = road_meshes_over(&world, Some(&ground.field), ground.natural.as_deref());
+    assert!(built.problems.is_empty(), "{:?}", built.problems);
+    assert!(!built.walls.is_empty(), "walls are drawn");
+    assert!(built.wall_triangles > 100, "{}", built.wall_triangles);
+    for c in &built.walls {
+        assert_eq!(c.look, RoadLook::Flat(color.map(f32::to_bits)));
+        assert!(
+            c.mesh.uvs.is_none(),
+            "a flat wall has no texture coordinates"
+        );
+        for p in &c.mesh.positions {
+            let y = f64::from(p[1]);
+            assert!((-4.0 - 1e-6..=1e-6).contains(&y), "{p:?}");
+        }
+        for n in &c.mesh.normals {
+            let (x, y, z) = (f64::from(n[0]), f64::from(n[1]), f64::from(n[2]));
+            let length = (x * x + y * y + z * z).sqrt();
+            assert!((length - 1.0).abs() < 1e-5, "{n:?}");
+        }
+    }
+    // The walls are the ground's: the same list the world gives.
+    let walls = world
+        .retaining_walls_over(ground.natural.as_deref().unwrap(), &ground.field)
+        .unwrap();
+    assert!(walls.iter().all(|w| w.road == id) && !walls.is_empty());
+    // A wall with a material is drawn textured, with the tile of its image.
+    let mut textured = world.clone();
+    let road = textured.entity_mut(id).unwrap().road_mut().unwrap();
+    let wall = road.flatten.as_mut().unwrap().wall.as_mut().unwrap();
+    wall.material = Some(gamecraft_world::RoadMaterial::default());
+    let g2 = textured.build_ground().unwrap().unwrap();
+    let built = road_meshes_over(&textured, Some(&g2.field), g2.natural.as_deref());
+    assert!(!built.walls.is_empty());
+    assert!(
+        built
+            .walls
+            .iter()
+            .all(|c| { matches!(c.look, RoadLook::Textured(_)) && c.mesh.uvs.is_some() })
+    );
+    // The same world, the same bits.
+    let again = road_meshes_over(&textured, Some(&g2.field), g2.natural.as_deref());
+    assert_eq!(built.wall_triangles, again.wall_triangles);
+    let first = built
+        .walls
+        .first()
+        .map(|c| (c.chunk, c.mesh.positions.clone()));
+    let second = again
+        .walls
+        .first()
+        .map(|c| (c.chunk, c.mesh.positions.clone()));
+    assert_eq!(first, second);
 }

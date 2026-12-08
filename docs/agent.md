@@ -233,6 +233,18 @@ built, saved and changed with commands like everything else.
   steers a seated driver's vehicle to a point by pure pursuit and `ai.inspect` shows the order
   (`arrived`, `distance_m`); `to` left out ends it (`design/physics.md`, *Seats*; `design/ai.md`,
   *Driving*).
+- **A ring mount** is data of a seat: `{id: "gunner", role: "gunner", position: [0.4, 0.1, 0.2],
+  exit: [1.6, 0, 0.2], mount: {ring: "ring", cradle: "cradle", trunnion: [0, 1.1, 0.2], muzzle:
+  [0, 1.2, -0.8], launcher: {muzzle_velocity_mps: 800, ballistic_coefficient: 200, magazine:
+  100}, traverse: [-120, 120]}}` (the nodes of the vehicle's model that turn, and where the
+  cradle's axis and the muzzle are, in the entity's own frame). The gunner seated there aims it
+  with its look: `sim.input {entity: "Scout", yaw_deg: 90, pitch_deg: 0, fire: true}` turns ring
+  and cradle towards it at their rates (30 and 20 degrees a second), within the sector and the
+  cradle's limits, and fires from the muzzle; or `vehicle.aim {vehicle: "Car", at: [40, 1, -60]}`
+  gives the look (a point or an entity, or `yaw_deg` with `pitch_deg`), refused with the nearest
+  reachable one outside the limits. `query.aim {from: "Scout", to: ...}` solves from the muzzle
+  with the vehicle's velocity added, and `vehicle.inspect` shows each seat's `mount`
+  (`bearing_deg`, `elevation_deg`, its magazine) (`design/physics.md`, *A ring mount*).
 - **A door** is a `door` component on an entity whose solid box `shape` is the panel:
   `door.add {entity: "Door", open_s: 0.6, key: "Brass key"}` (the entity's pose is the closed
   pose; the key is an item). Closed, it blocks walking, sight and shots as its box does; open,
@@ -415,9 +427,20 @@ tier, length_m}`:
   caps how far the ground moves, so a road across a steep slope keeps part of its slope instead
   of a deep cut. The road's surface, the simulation, `query.raycast` and a picture all stand on
   that ground, and only the tiles the change touches are rebuilt. Where two flattening roads
-  meet, the one with the higher `tier` sets the ground. `road.set {id, "flatten": null}` lays
-  the road on the terrain as it is again. Characters walk on the terrain beneath the surface
-  (a few centimetres higher), levelled or not.
+  meet, the one with the higher `tier` sets the ground; where three or more meet, the ground is
+  one level patch, the mean of their heights there (`query.road_junctions {}` lists them).
+  `road.set {id, "flatten": null}` lays the road on the terrain as it is again. Characters walk
+  on the terrain beneath the surface (a few centimetres higher), levelled or not.
+- `flatten: {shoulder_m: 4, profile: "balanced", max_grade: 8}` balances cut and fill along the
+  road: the centre line takes the mean height of the ground over `balance_window_m` (default
+  100 m) around each station, brought under `max_grade` percent (default 8) as the nearest
+  profile that keeps it, so the road no longer follows every bump of the terrain; add
+  `wall: {above_m: 0.5}` and where the ground beside the road would stand more than `above_m`
+  metres from the road's bed, the terrain keeps its height and a retaining wall stands between
+  the two (solid in the simulation, `query.road_walls {id?}` lists them).
+  `query.road_profile {id}` gives the profile station by station, with the steepest grade and
+  the cut and fill in cubic metres; `shoulder_layer: "dirt"` paints that terrain layer on the
+  shoulder. Nothing of this is stored: it all follows from the road.
 - A road needs a terrain: without one, or beyond its edge, nothing is drawn or hit. One road
   covers at most 16.7 million terrain triangles; split a longer one.
 
@@ -736,7 +759,11 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   either side of `at_tick`, by arrival); `audio.ambience.state {at}` says which ambience layers
   of the project's packs sound for a listener, by the weather and the audio zone it stands
   in, and how loud and how dull each is there (`volume_db`, `lowpass_hz`: a layer's
-  `by_environment` may give them per environment). A pack's sound files come from its own
+  `by_environment` may give them per environment). A vehicle whose component has a `sound`
+  block sounds by itself: `audio.vehicle.state {at, facing_deg, seated_in?}` says which of its
+  loops sound for a listener (an engine's two nearest its rpm, on load and off load by the
+  throttle, with gain, pitch, level at the ear, side and the cabin's low-pass from a seat) and
+  which one-shots are on their way (`design/sound.md`, *Engines*). A pack's sound files come from its own
   `assets/` or from a pack it depends on, like its models. What
   the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of

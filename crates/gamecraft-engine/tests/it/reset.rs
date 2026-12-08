@@ -26,7 +26,11 @@ fn ticks(s: &mut Session, n: u64) {
 /// A car on tyres on flat `ground` (a material the engine knows), a driver seated, playing.
 fn car(ground: &str) -> Session {
     let mut s = Session::new(gamecraft_world::World::new("reset", 11));
-    run(&mut s, "material.add", json!({"name": ground}));
+    run(
+        &mut s,
+        "material.set",
+        json!({"name": ground, "resistance_mpa": 2.0}),
+    );
     run(
         &mut s,
         "terrain.set",

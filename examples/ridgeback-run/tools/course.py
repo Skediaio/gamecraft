@@ -86,10 +86,17 @@ TREES = [("quercus-robur", 260), ("fagus-sylvatica", 240), ("betula-pendula", 16
 SAMPLE_M = 3.0           # the track's points are this far apart
 
 
+# What a round leaves behind per metre of its path through the course's ground materials: that
+# of packed earth, so a name a pack gives its ground for the tyres' sake stops a round as the
+# ground always did.
+GROUND_RESISTANCE_MPA = 100.0
+
+
 def material_commands():
     """The ground's materials, each with the engine's own surface (grip, rolling resistance
     and, for mud, soft ground): a new world has none."""
-    return [("material.add", {"name": name}) for name in MATERIALS]
+    return [("material.set", {"name": name, "resistance_mpa": GROUND_RESISTANCE_MPA})
+            for name in MATERIALS]
 
 
 def terrain_command():

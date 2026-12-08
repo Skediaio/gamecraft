@@ -1155,7 +1155,7 @@ fn rule_cover(rule: &PaintRule, slope: f64, height: f64) -> f64 {
 
 /// Moves `w` (shares summing to 1) towards `layer` by `amount` (0 to 1); the others give way
 /// in proportion.
-fn paint(w: &mut [f64; WEIGHT_SLOTS], layer: usize, amount: f64) {
+pub(crate) fn paint(w: &mut [f64; WEIGHT_SLOTS], layer: usize, amount: f64) {
     let amount = amount.clamp(0.0, 1.0);
     let Some(&own) = w.get(layer) else {
         return;
@@ -1217,6 +1217,22 @@ pub(crate) fn eval_weights(
     heights: &[f32],
     rect: Rect,
 ) -> Vec<[u8; WEIGHT_SLOTS]> {
+    eval_shares(layers, rules, edits, grid, heights, rect)
+        .iter()
+        .map(to_bytes)
+        .collect()
+}
+
+/// The layer weights of the samples of `rect` as shares, before [`eval_weights`] rounds them
+/// to bytes: what a pass that paints more over them starts from (`crate::flatten`).
+pub(crate) fn eval_shares(
+    layers: &[TerrainLayer],
+    rules: &[PaintRule],
+    edits: &[TerrainEdit],
+    grid: &Grid,
+    heights: &[f32],
+    rect: Rect,
+) -> Vec<[f64; WEIGHT_SLOTS]> {
     if layers.is_empty() {
         return Vec::new();
     }
@@ -1267,5 +1283,5 @@ pub(crate) fn eval_weights(
             }
         }
     }
-    shares.iter().map(to_bytes).collect()
+    shares
 }

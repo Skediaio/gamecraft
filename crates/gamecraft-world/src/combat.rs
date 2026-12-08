@@ -13,9 +13,9 @@ use crate::limits::{
     FRAGMENTS_MAX, HEALTH_MAX, INCAPACITATION_BLEED_OUT_MAX_S, INCAPACITATION_DAMAGE_MAX,
     LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
     MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, RECOIL_MAX_MRAD,
-    SELECT_RULES_MAX, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M,
-    ZERO_RANGE_MAX_M,
+    PENETRATION_MAX_MM, PENETRATION_REF_MPS_MAX, PENETRATION_REF_MPS_MIN, PENETRATOR_MAX,
+    PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, RECOIL_MAX_MRAD, SELECT_RULES_MAX,
+    SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use crate::{Ammo, AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,93 @@ fn is_zero(v: &f64) -> bool {
 }
 
 /// `value` must be finite, above 0 and at most `max`.
+/// The penetration card of a round: how far it goes into rolled homogeneous armour, in
+/// millimetres, at the speed `ref_mps`, metres per second ([`Launcher::penetration_mm`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Penetration {
+    /// Millimetres of rolled homogeneous armour equivalent at `ref_mps`.
+    pub mm: f64,
+    /// The speed the card holds at, metres per second.
+    pub ref_mps: f64,
+}
+
+impl Penetration {
+    /// The card's penetration at `speed_mps`, millimetres: `mm x (speed / ref_mps)^2`. Never
+    /// negative or non-finite: a speed that is not a number, or a card whose reference speed
+    /// is not above 0, penetrates nothing.
+    pub fn at(self, speed_mps: f64) -> f64 {
+        if !(self.mm.is_finite() && self.ref_mps.is_finite() && self.ref_mps > 0.0) {
+            return 0.0;
+        }
+        let share = speed_mps / self.ref_mps;
+        if share.is_finite() {
+            (self.mm * share * share).max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Checks a round's penetration card: both of its fields together, each within its range,
+/// or neither. A launcher's and an ammunition round's are checked the same way, with the
+/// field names `mm_field` and `ref_field` name.
+pub(crate) fn validate_penetration(
+    ctx: Ctx,
+    mm_field: &str,
+    ref_field: &str,
+    mm: Option<f64>,
+    ref_mps: Option<f64>,
+) -> Result<(), WorldError> {
+    let Some(mm) = mm else {
+        if let Some(ref_mps) = ref_mps {
+            return Err(ctx.invalid(
+                ref_field,
+                ref_mps,
+                format!(
+                    "it needs `{mm_field}`: a round's penetration is given at a speed, both \
+                     together; give `{mm_field}` too, or leave `{ref_field}` out"
+                ),
+            ));
+        }
+        return Ok(());
+    };
+    above_zero(
+        ctx,
+        mm_field,
+        mm,
+        PENETRATION_MAX_MM,
+        " millimetres of rolled homogeneous armour equivalent",
+    )?;
+    let Some(ref_mps) = ref_mps else {
+        return Err(ctx.invalid(
+            mm_field,
+            mm,
+            format!(
+                "it needs `{ref_field}`: a round's penetration is given at a speed, both \
+                 together; give `{ref_field}` too, or leave `{mm_field}` out"
+            ),
+        ));
+    };
+    above_zero(
+        ctx,
+        ref_field,
+        ref_mps,
+        PENETRATION_REF_MPS_MAX,
+        " metres per second",
+    )?;
+    if ref_mps < PENETRATION_REF_MPS_MIN {
+        return Err(ctx.invalid(
+            ref_field,
+            ref_mps,
+            format!(
+                "it must be at least {PENETRATION_REF_MPS_MIN} metres per second: the speed the \
+                 round's penetration is given at"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn above_zero(ctx: Ctx, field: &str, value: f64, max: f64, unit: &str) -> Result<(), WorldError> {
     if value.is_finite() && value > 0.0 && value <= max {
         Ok(())
@@ -130,6 +217,18 @@ pub struct Launcher {
     /// out: not said. Not written when left out (`docs/design/ballistics.md`, *Bodies*).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tissue_depth_m: Option<f64>,
+    /// The round's penetration of armour, millimetres of rolled homogeneous armour
+    /// equivalent at the speed `penetration_ref_mps` names: its card. Against armour the
+    /// round goes as far as `penetration_mm x (speed / penetration_ref_mps)^2`, the same
+    /// rule as through a material, by its energy (`docs/design/physics.md`, *Vehicle
+    /// damage*); above 0 and at most 1000. Needs `penetration_ref_mps`. Left out: the round
+    /// goes through no armour. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_mm: Option<f64>,
+    /// The speed the round's penetration is given at, metres per second, above 0 and at most
+    /// 3000. Needs `penetration_mm`. Left out with it. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_ref_mps: Option<f64>,
     /// The parts of the weapon that hold a pose the simulation chooses between clips: a port
     /// cover opened by the first shot, a bolt carrier held back on an empty magazine, a
     /// selector that follows the fire mode (`docs/design/clips.md`, *Held part states*). Their
@@ -585,6 +684,8 @@ impl Default for Launcher {
             diameter_mm: None,
             penetrator: 1.0,
             tissue_depth_m: None,
+            penetration_mm: None,
+            penetration_ref_mps: None,
             parts: None,
             ejects: None,
             drops: None,
@@ -674,6 +775,16 @@ impl Launcher {
             self.velocity_per_barrel_m,
             self.barrel_m,
         )
+    }
+
+    /// The round's penetration card ([`Penetration`]) when it is whole: `penetration_mm` at
+    /// `penetration_ref_mps`. `None` without one or with half of one (which validation
+    /// refuses).
+    pub fn penetration(&self) -> Option<Penetration> {
+        Some(Penetration {
+            mm: self.penetration_mm?,
+            ref_mps: self.penetration_ref_mps?,
+        })
     }
 
     /// The speed the round `round` of the catalog leaves this launcher's barrel at, metres per
@@ -921,6 +1032,13 @@ impl Launcher {
                 " metres",
             )?;
         }
+        validate_penetration(
+            ctx,
+            "launcher.penetration_mm",
+            "launcher.penetration_ref_mps",
+            self.penetration_mm,
+            self.penetration_ref_mps,
+        )?;
         if let Some(parts) = &self.parts {
             parts.validate(ctx)?;
         }

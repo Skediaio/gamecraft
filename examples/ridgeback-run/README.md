@@ -108,8 +108,8 @@ terrain, water and sky.
   `weather` makes the `wet` start a rainy one. A script shares nothing with another but the
   world's variables, so each holds its own data as constants.
 - **Surfaces are commands** (`docs/design/vehicle-dynamics.md`, *Step 4*; the rows of
-  `material.add`, `surface.set` and `terrain.paint` in `docs/control-protocol.md`): a terrain
-  layer says what it is made of, `material.add` names the three surfaces of the course,
+  `material.set`, `surface.set` and `terrain.paint` in `docs/control-protocol.md`): a terrain
+  layer says what it is made of, `material.set` names the three surfaces of the course,
   `terrain.paint` lays them over the line, and the ground queries and the wheels read them.
 - **Records** (`docs/design/records.md`): `best_dry_s` and `best_wet_s` with `keep: "min"`.
 

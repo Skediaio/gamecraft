@@ -39,6 +39,8 @@ fn rifle() -> Launcher {
         diameter_mm: None,
         penetrator: 1.0,
         tissue_depth_m: None,
+        penetration_mm: None,
+        penetration_ref_mps: None,
         sound_db: None,
         fragmentation: None,
         sound_event: None,

@@ -1,5 +1,5 @@
 //! The flight of a projectile: the air it flies through (density, speed of sound, wind),
-//! the G7 reference drag function, and one substep of flight.
+//! the G7 and G1 reference drag functions, and one substep of flight.
 //!
 //! # The model
 //!
@@ -12,10 +12,23 @@
 //!
 //! with `rho` the air density, `c` the speed of sound, `Cd_G7` the G7 reference drag function
 //! and `BC` the launcher's ballistic coefficient in its kg/m2 form, mass over (form factor
-//! times reference area): `F = rho/2 v^2 Cd_G7 i A` and `a = F / m`. It is integrated with
-//! Heun's method (explicit trapezoid, second order), which is exact for a constant
-//! acceleration, so a flight without air is the parabola. The air is taken at the start of a
-//! substep.
+//! times reference area, pi d^2 / 4): `F = rho/2 v^2 Cd_G7 i A` and `a = F / m`. It is
+//! integrated with Heun's method (explicit trapezoid, second order), which is exact for a
+//! constant acceleration, so a flight without air is the parabola. The air is taken at the
+//! start of a substep.
+//!
+//! # The two forms of the coefficient
+//!
+//! A ballistic coefficient is published in the form of the handbooks, `C = m / (i d^2)` (a
+//! sectional density over a form factor; lb/in2, 703.07 kg/m2 to one), or in this engine's form,
+//! `BC = m / (i A)` with `A = pi d^2 / 4` (so 895.2 kg/m2 to one lb/in2). The law goes with its
+//! form: with the handbooks' `C` the same drag is `a = (pi/8) rho v^2 Cd_G7 / C`, and the two
+//! differ by `pi/4`, the circle over the square of the calibre. So the two give one flight to
+//! the bit, and a coefficient of one form in the law of the other is 27 % of drag: the
+//! engine's `BC` is `4 C / pi`. The reference drag function is a table; [`advance`] flies by
+//! [`G7`], and [`advance_by`] by any table ([`G1`] serves to check the law against the many
+//! tables published with a G1 coefficient). Checked against published tables on 2026-12-08
+//! (`docs/design/ballistics.md`, *As checked: the drag*).
 //!
 //! # The air
 //!
@@ -161,16 +174,109 @@ pub const G7: [(f64, f64); 84] = [
     (5.00, 0.1618),
 ];
 
-/// The G7 drag coefficient at `mach`, linearly interpolated in [`G7`]; the first value below
-/// the table or for a non-finite Mach number, the last above it.
-pub fn g7_drag_coefficient(mach: f64) -> f64 {
-    let (first, last) = ((0.0, 0.1198), (5.0, 0.1618));
-    let (m0, c0) = G7.first().copied().unwrap_or(first);
+/// The G1 reference drag function: drag coefficient by Mach number.
+///
+/// The standard table of the G1 projectile (a flat-based one of one calibre radius head) of the
+/// same publication as [`G7`]: 79 points, the values py-ballisticcalc tabulates as `TableG1`
+/// (`py_ballisticcalc/drag_tables.py`, 3.1.1), as the sporting ammunition industry's G1
+/// figures are defined against. Not flown by the engine: a launcher's coefficient is a G7
+/// figure. It is here so the law can be checked against tables published with a G1 coefficient
+/// ([`advance_by`]).
+pub const G1: [(f64, f64); 79] = [
+    (0.00, 0.2629),
+    (0.05, 0.2558),
+    (0.10, 0.2487),
+    (0.15, 0.2413),
+    (0.20, 0.2344),
+    (0.25, 0.2278),
+    (0.30, 0.2214),
+    (0.35, 0.2155),
+    (0.40, 0.2104),
+    (0.45, 0.2061),
+    (0.50, 0.2032),
+    (0.55, 0.2020),
+    (0.60, 0.2034),
+    (0.70, 0.2165),
+    (0.725, 0.2230),
+    (0.75, 0.2313),
+    (0.775, 0.2417),
+    (0.80, 0.2546),
+    (0.825, 0.2706),
+    (0.85, 0.2901),
+    (0.875, 0.3136),
+    (0.90, 0.3415),
+    (0.925, 0.3734),
+    (0.95, 0.4084),
+    (0.975, 0.4448),
+    (1.0, 0.4805),
+    (1.025, 0.5136),
+    (1.05, 0.5427),
+    (1.075, 0.5677),
+    (1.10, 0.5883),
+    (1.125, 0.6053),
+    (1.15, 0.6191),
+    (1.20, 0.6393),
+    (1.25, 0.6518),
+    (1.30, 0.6589),
+    (1.35, 0.6621),
+    (1.40, 0.6625),
+    (1.45, 0.6607),
+    (1.50, 0.6573),
+    (1.55, 0.6528),
+    (1.60, 0.6474),
+    (1.65, 0.6413),
+    (1.70, 0.6347),
+    (1.75, 0.6280),
+    (1.80, 0.6210),
+    (1.85, 0.6141),
+    (1.90, 0.6072),
+    (1.95, 0.6003),
+    (2.00, 0.5934),
+    (2.05, 0.5867),
+    (2.10, 0.5804),
+    (2.15, 0.5743),
+    (2.20, 0.5685),
+    (2.25, 0.5630),
+    (2.30, 0.5577),
+    (2.35, 0.5527),
+    (2.40, 0.5481),
+    (2.45, 0.5438),
+    (2.50, 0.5397),
+    (2.60, 0.5325),
+    (2.70, 0.5264),
+    (2.80, 0.5211),
+    (2.90, 0.5168),
+    (3.00, 0.5133),
+    (3.10, 0.5105),
+    (3.20, 0.5084),
+    (3.30, 0.5067),
+    (3.40, 0.5054),
+    (3.50, 0.5040),
+    (3.60, 0.5030),
+    (3.70, 0.5022),
+    (3.80, 0.5016),
+    (3.90, 0.5010),
+    (4.00, 0.5006),
+    (4.20, 0.4998),
+    (4.40, 0.4995),
+    (4.60, 0.4992),
+    (4.80, 0.4990),
+    (5.00, 0.4988),
+];
+
+/// The drag coefficient at `mach` from a reference drag function, a table of Mach number and
+/// coefficient that rises in Mach ([`G7`], [`G1`]): linearly interpolated; the first value
+/// below the table or for a non-finite Mach number, the last above it, and none (0, no drag) for
+/// an empty table.
+pub fn drag_coefficient(table: &[(f64, f64)], mach: f64) -> f64 {
+    let Some((m0, c0)) = table.first().copied() else {
+        return 0.0;
+    };
     if !(mach.is_finite() && mach > m0) {
         return c0;
     }
     let mut previous = (m0, c0);
-    for &(m, c) in G7.iter().skip(1) {
+    for &(m, c) in table.iter().skip(1) {
         if mach <= m {
             let (pm, pc) = previous;
             let span = m - pm;
@@ -182,7 +288,13 @@ pub fn g7_drag_coefficient(mach: f64) -> f64 {
         }
         previous = (m, c);
     }
-    G7.last().copied().unwrap_or(last).1
+    table.last().copied().map_or(0.0, |(_, c)| c)
+}
+
+/// The G7 drag coefficient at `mach`, linearly interpolated in [`G7`]; the first value below
+/// the table or for a non-finite Mach number, the last above it.
+pub fn g7_drag_coefficient(mach: f64) -> f64 {
+    drag_coefficient(&G7, mach)
 }
 
 /// The air at one point: what drag needs.
@@ -271,15 +383,17 @@ pub struct Flight {
     pub velocity: [f64; 3],
 }
 
-/// The acceleration of a projectile moving at `v` through `air` (see the module docs).
-fn acceleration(v: [f64; 3], bc: f64, air: &Air) -> [f64; 3] {
+/// The acceleration of a projectile moving at `v` through `air` (see the module docs), by the
+/// reference drag function `table`.
+fn acceleration(v: [f64; 3], bc: f64, air: &Air, table: &[(f64, f64)]) -> [f64; 3] {
     let [vx, vy, vz] = v;
     let [wx, wy, wz] = air.wind_mps;
     let rel = [vx - wx, vy - wy, vz - wz];
     let [rx, ry, rz] = rel;
     let speed = (rx * rx + ry * ry + rz * rz).sqrt();
     let k = if air.density_kg_m3 > 0.0 && bc > 0.0 && speed > 0.0 && air.speed_of_sound_mps > 0.0 {
-        air.density_kg_m3 * g7_drag_coefficient(speed / air.speed_of_sound_mps) / (2.0 * bc) * speed
+        air.density_kg_m3 * drag_coefficient(table, speed / air.speed_of_sound_mps) / (2.0 * bc)
+            * speed
     } else {
         0.0
     };
@@ -287,15 +401,23 @@ fn acceleration(v: [f64; 3], bc: f64, air: &Air) -> [f64; 3] {
     [-k * rx, -GRAVITY_MPS2 - k * ry, -k * rz]
 }
 
-/// One substep of [`SUBSTEP_S`] of flight with ballistic coefficient `bc` (kg/m2) through
-/// `air`, by Heun's method.
+/// One substep of [`SUBSTEP_S`] of flight with ballistic coefficient `bc` (kg/m2, in the form
+/// of [`G7`]: mass over the form factor times the reference area, pi d^2 / 4) through `air`,
+/// by Heun's method: the flight of every projectile of the simulation.
 pub fn advance(flight: Flight, bc: f64, air: &Air) -> Flight {
+    advance_by(flight, bc, air, &G7)
+}
+
+/// One substep of [`SUBSTEP_S`] of flight with ballistic coefficient `bc` (kg/m2, in the form
+/// of `table`'s standard projectile) through `air`, by the reference drag function `table` and
+/// Heun's method. [`advance`] is this with [`G7`]; no launcher flies by another table.
+pub fn advance_by(flight: Flight, bc: f64, air: &Air, table: &[(f64, f64)]) -> Flight {
     let dt = SUBSTEP_S;
     let [vx, vy, vz] = flight.velocity;
     let [px, py, pz] = flight.position;
-    let [ax, ay, az] = acceleration(flight.velocity, bc, air);
+    let [ax, ay, az] = acceleration(flight.velocity, bc, air, table);
     let predicted = [vx + ax * dt, vy + ay * dt, vz + az * dt];
-    let [bx, by, bz] = acceleration(predicted, bc, air);
+    let [bx, by, bz] = acceleration(predicted, bc, air, table);
     let (nx, ny, nz) = (
         vx + 0.5 * (ax + bx) * dt,
         vy + 0.5 * (ay + by) * dt,

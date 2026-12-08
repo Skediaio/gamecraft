@@ -581,3 +581,64 @@ fn an_export_of_a_project_without_sounds_writes_no_manifest() {
         "{state}"
     );
 }
+
+#[test]
+fn the_loops_of_a_vehicle_s_sound_block_are_read_from_its_pack_and_carried_by_an_export() {
+    let dir = TempDir::new("vehicle-sound");
+    let mut h = map_with_sounds(&dir);
+    // A file only a vehicle's `sound` block names, as an asset of the map with its record.
+    sound(dir.path(), "map", "veh_800.wav", b"RIFF-engine");
+    ok(&mut h, "project.open", json!({"path": "map"}));
+    let added = ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Car", "position": [4, 0, 4], "components": [
+            {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+            {"type": "body", "mass_kg": 1200},
+            {"type": "vehicle", "wheels": [{"position": [0.8, 0.0, -1.3]}], "sound": {"engine": {
+                "loops": [{"rpm": 800.0, "off_load": "assets/sounds/veh_800.wav"}],
+                "starter": "assets/sounds/veh_start.wav"}}}
+        ]}),
+    );
+    let car = added["id"].as_u64().unwrap();
+    // The window's reader reads it from the pack that has it; a file no pack has is still an
+    // error naming it.
+    let files = h.sound_files().expect("the project's sounds");
+    assert_eq!(
+        files.read("assets/sounds/veh_800.wav").unwrap(),
+        b"RIFF-engine"
+    );
+    let e = files.read("assets/sounds/veh_none.wav").unwrap_err();
+    assert!(
+        e.contains("`assets/sounds/veh_none.wav` is in none of the packs"),
+        "{e}"
+    );
+    assert_eq!(
+        files.read("assets/sounds/amb_wind.wav").unwrap(),
+        b"RIFF-wind-of-the-map"
+    );
+    // An export with its assets carries it, with its record; a loop no pack has is in
+    // `missing`, with the vehicle that names it.
+    fs::create_dir_all(dir.join("out")).unwrap();
+    let with = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/ride.gamecraft", "with_assets": true}),
+    );
+    assert_eq!(
+        with["missing"],
+        json!([{"asset": "sounds/veh_start.wav", "entities": [car]}]),
+        "{with}"
+    );
+    assert!(
+        with["needs"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("assets/sounds/veh_800.wav")),
+        "{with}"
+    );
+    assert_eq!(
+        fs::read(dir.join("out/assets/sounds/veh_800.wav")).unwrap(),
+        b"RIFF-engine"
+    );
+}

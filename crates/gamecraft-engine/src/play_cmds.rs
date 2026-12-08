@@ -649,6 +649,8 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
     let rigid: Vec<u64> = sim.rigid_bodies().map(|b| b.id.0).collect();
     session.start_live(sim, world);
+    // The vehicles' engines at tick 0: one running from the first tick starts here.
+    session.engines_tick();
     triggers::begin_report(session);
     triggers::happen(session, 0, Happening::Start);
     let report = triggers::take_report(session);
@@ -701,6 +703,7 @@ fn stop_spec() -> CommandSpec {
 fn stop(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let keep = p.bool("keep")?.unwrap_or(false);
     let sim = session.take_live().ok_or_else(not_playing)?;
+    session.mixer_mut().engines.clear();
     let tick = sim.tick();
     if keep {
         let world = session.rearm_once_triggers(sim.into_world());
@@ -887,6 +890,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let fired = sim.take_fired();
         session.debug.get_mut().step();
         session.mixer_mut().tick();
+        session.engines_tick();
         note_marks(session, &events, &calibres);
         crate::effects::note(session, &events);
         crate::effects::tick(session, tick);
@@ -2130,7 +2134,9 @@ fn state_spec() -> CommandSpec {
          the vehicles (speed, yaw rate, input and each wheel's contact and suspension; \
          vehicle.inspect reads one), the doors (how far the panel has turned, whether it is \
          on its way, who asked and who holds it; door.inspect reads one), the rigid bodies \
-         (pose, velocity, sleeping), what could \
+         (pose, velocity, sleeping), the items a character dropped or threw and that are still \
+         moving (`loose_items`: who let go, how long ago, how fast now and at its fastest; the \
+         same items as `bodies`), what could \
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \
          inputs, objectives, timers \
@@ -2159,7 +2165,8 @@ fn state_spec() -> CommandSpec {
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
              {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], bodies: [{BODY_DOC}], problems: \
              [sentences], problems_omitted?, \
-             projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], inputs: [{INPUT_DOC}], \
+             projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], loose_items: [{{item, who, \
+             ticks, speed_mps, fastest_mps}}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger or script, tick, error}}], \
@@ -2204,6 +2211,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "bodies": bodies_json(sim),
         "projectiles": projectiles_json(sim),
         "loose": crate::parts_cmds::loose_json(sim),
+        "loose_items": serde_json::to_value(sim.loose_items()).map_err(failed)?,
         "inputs": inputs,
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
         "clock": crate::world_cmds::clock_json(&sim.world().environment),

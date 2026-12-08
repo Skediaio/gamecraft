@@ -17,25 +17,28 @@ use crate::WorldError;
 use crate::drivetrain::{Brakes, Drivetrain};
 use crate::error::Ctx;
 use crate::limits::{
-    ANTI_ROLL_MAX_N_PER_M, MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT,
-    SEAT_ROLE_MAX_CHARS, TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD,
-    TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN,
-    TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LOAD_SENSITIVITY_MAX, TYRE_PEAK_FRICTION_MAX,
-    TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_MAX_N,
-    TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_MAX_M, TYRE_RELAXATION_LENGTH_MIN_M,
-    TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_MAX_M, TYRE_SIDEWALL_MIN_M,
-    TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M,
-    VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
+    ANTI_ROLL_MAX_N_PER_M, FUEL_CAPACITY_MAX_L, FUEL_LEAK_DEFAULT_L_PER_S, FUEL_LEAK_MAX_L_PER_S,
+    MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT, SEAT_ROLE_MAX_CHARS,
+    TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD, TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD,
+    TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN, TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LOAD_SENSITIVITY_MAX,
+    TYRE_PEAK_FRICTION_MAX, TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_MAX_KPA,
+    TYRE_REFERENCE_LOAD_MAX_N, TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_MAX_M,
+    TYRE_RELAXATION_LENGTH_MIN_M, TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_MAX_M,
+    TYRE_SIDEWALL_MIN_M, TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_MAX_M,
+    TYRE_WIDTH_MIN_M, VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
     VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M,
     VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG,
     VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX,
     VEHICLE_WHEEL_SUBSTEPS_DEFAULT, VEHICLE_WHEEL_SUBSTEPS_MAX, VEHICLE_WHEELS_MAX,
-    WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX,
+    VEHICLE_ZONES_MAX, WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX,
     WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX, WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG,
     WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M,
     WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
-    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
+    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M, ZONE_ARMOUR_MAX_MM, ZONE_BOX_MAX_M,
+    ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS, ZONE_PART_MAX_CHARS,
+    ZONE_PART_WHEEL, ZONE_PARTS, ZONE_RICOCHET_DEFAULT_DEG,
 };
+use crate::vehicle_sound::VehicleSound;
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
 use serde::{Deserialize, Serialize};
 
@@ -624,6 +627,429 @@ fn is_default_wheel_substeps(n: &u32) -> bool {
 /// The roles of a seat the engine understands.
 pub const SEAT_ROLES: [&str; 3] = ["driver", "gunner", "passenger"];
 
+/// The box of a zone of a vehicle, in the entity's own frame (`docs/design/physics.md`,
+/// *Vehicle damage*): `at` its centre and `size` its extent along the entity's own axes,
+/// metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneBox {
+    /// The centre of the box, metres from the entity's base along its own axes. Required.
+    pub at: [f64; 3],
+    /// Its extent along the entity's own x, y and z, metres, each above 0 and at most
+    /// [`crate::limits::ZONE_BOX_MAX_M`]. Required.
+    pub size: [f64; 3],
+}
+
+/// The armour of one face of a zone's box, in millimetres of rolled homogeneous armour
+/// equivalent, where it differs from the zone's `armour_mm`. The faces are the box's, in the
+/// entity's own frame (right-handed, Y up, facing -z): `front` is -z (the way the entity
+/// faces), `back` +z, `right` +x, `left` -x, `top` +y and `bottom` -y. A face left out has the
+/// zone's `armour_mm`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArmourFaces {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<f64>,
+}
+
+impl ArmourFaces {
+    /// Whether every face is left out.
+    pub fn is_empty(&self) -> bool {
+        self.front.is_none()
+            && self.back.is_none()
+            && self.left.is_none()
+            && self.right.is_none()
+            && self.top.is_none()
+            && self.bottom.is_none()
+    }
+
+    /// The armour of the face whose outward normal, in the entity's own frame, is `normal`
+    /// (the one it is most along): the face's own, else [`None`] where the zone's `armour_mm`
+    /// stands.
+    pub fn of(&self, normal: [f64; 3]) -> Option<f64> {
+        let [x, y, z] = normal;
+        let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+        if ax >= ay && ax >= az {
+            if x >= 0.0 { self.right } else { self.left }
+        } else if ay >= az {
+            if y >= 0.0 { self.top } else { self.bottom }
+        } else if z >= 0.0 {
+            self.back
+        } else {
+            self.front
+        }
+    }
+}
+
+/// A hit zone of a vehicle (`docs/design/physics.md`, *Vehicle damage*): a part of it a
+/// round can meet, with its armour and its health. It is either a wheel's tyre (`wheel`: the
+/// wheel's place in the vehicle's `wheels`) or a box in the entity's own frame (`box`). What
+/// it is for is its `part`: the `engine` gives no torque at no health, a `fuel` tank at no
+/// health leaks, and a round that goes through `crew` goes on into the cabin; a zone that is a
+/// wheel's tyre goes flat at no health whatever its `part`; any other text is a pack's own.
+/// A round that meets the zone meets its armour first: `armour_mm` on every face, or what
+/// `faces_mm` says of the face it meets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VehicleZone {
+    /// Its name, as the events and `vehicle.repair` name it: 1 to 64 characters, a lowercase
+    /// letter, then lowercase letters, digits and `_` (the rule of an action's name). Unique in
+    /// a vehicle. Required.
+    pub name: String,
+    /// The wheel's tyre it is: the wheel's place in the vehicle's `wheels`; the zone is that
+    /// wheel, a cylinder of the wheel's radius about its axle, standing where the component
+    /// hangs it at rest. Either this or `box`, not both. Left out: not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel: Option<usize>,
+    /// The box it is, in the entity's own frame. Either this or `wheel`, not both. Left out:
+    /// not written.
+    #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
+    pub boxed: Option<ZoneBox>,
+    /// The named node of the entity's model it is: `engine`, or `engine_collider` where the
+    /// model follows the convention of its collision nodes. The zone is the box around that
+    /// node's triangles where the rest pose has them, as the host measured the asset
+    /// ([`crate::NodePart`]), placed and scaled as the entity's model is; a node the asset
+    /// does not have gives the zone no shape: a round passes it. One of `wheel`, `box` and
+    /// this, not two. Left out: not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// What it is for: `engine`, `fuel`, `crew` or a pack's own ([`crate::limits::ZONE_PARTS`]);
+    /// a zone with a `wheel` is a wheel's tyre whatever this says. Left out: a part with
+    /// health and armour only. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// Its armour, millimetres of rolled homogeneous armour equivalent, 0 to
+    /// [`crate::limits::ZONE_ARMOUR_MAX_MM`], on every face `faces_mm` does not name: a round
+    /// goes through what its card at its speed lets it, and stops otherwise. Left out: 0 (no
+    /// armour). Written only when not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub armour_mm: f64,
+    /// The armour of the faces of its box that differ from `armour_mm`. Only for a box, and at
+    /// least one face. Left out: every face as `armour_mm`. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces_mm: Option<ArmourFaces>,
+    /// Below this angle between a round's path and the surface of its armour, degrees, 0 to
+    /// 90, a round bounces off instead of going in (0: never). Left out:
+    /// [`crate::limits::ZONE_RICOCHET_DEFAULT_DEG`]. Written only when not the default.
+    #[serde(
+        default = "default_zone_ricochet",
+        skip_serializing_if = "is_default_zone_ricochet"
+    )]
+    pub ricochet_deg: f64,
+    /// Its health: what it loses to the rounds that go in, above 0 and at most
+    /// [`crate::limits::ZONE_HEALTH_MAX`]; at 0 it is disabled. Left out:
+    /// [`crate::limits::ZONE_HEALTH_DEFAULT`]. Written only when not the default.
+    #[serde(
+        default = "default_zone_health",
+        skip_serializing_if = "is_default_zone_health"
+    )]
+    pub health: f64,
+    /// How much fuel the tank holds, litres, above 0 and at most
+    /// [`crate::limits::FUEL_CAPACITY_MAX_L`]: it starts full, a tank at no health leaks it,
+    /// and at 0 the engine gives no torque. Only for a `fuel` zone. Left out: the leak is said
+    /// and counted, and nothing runs out. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_l: Option<f64>,
+    /// How fast the tank leaks at no health, litres per second, 0 to
+    /// [`crate::limits::FUEL_LEAK_MAX_L_PER_S`]. Only for a `fuel` zone. Left out:
+    /// [`crate::limits::FUEL_LEAK_DEFAULT_L_PER_S`]. Written only when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leak_l_per_s: Option<f64>,
+}
+
+impl VehicleZone {
+    /// A zone called `name` that is the box `at` of `size`, in the entity's own frame,
+    /// everything else as it comes.
+    pub fn boxed(name: &str, at: [f64; 3], size: [f64; 3]) -> VehicleZone {
+        VehicleZone {
+            name: name.to_owned(),
+            wheel: None,
+            boxed: Some(ZoneBox { at, size }),
+            node: None,
+            part: None,
+            armour_mm: 0.0,
+            faces_mm: None,
+            ricochet_deg: default_zone_ricochet(),
+            health: default_zone_health(),
+            capacity_l: None,
+            leak_l_per_s: None,
+        }
+    }
+
+    /// A zone called `name` that is the tyre of the wheel at `wheel` in the vehicle's
+    /// `wheels`, everything else as it comes.
+    pub fn of_wheel(name: &str, wheel: usize) -> VehicleZone {
+        VehicleZone {
+            wheel: Some(wheel),
+            boxed: None,
+            ..VehicleZone::boxed(name, [0.0; 3], [1.0; 3])
+        }
+    }
+
+    /// A zone called `name` that is the named node `node` of the entity's model, everything
+    /// else as it comes.
+    pub fn of_node(name: &str, node: &str) -> VehicleZone {
+        VehicleZone {
+            wheel: None,
+            boxed: None,
+            node: Some(node.to_owned()),
+            ..VehicleZone::boxed(name, [0.0; 3], [1.0; 3])
+        }
+    }
+
+    /// The same zone with another part.
+    pub fn with_part(mut self, part: &str) -> VehicleZone {
+        self.part = Some(part.to_owned());
+        self
+    }
+
+    /// What it is for: `wheel` when it is a wheel's tyre, else its `part`.
+    pub fn is_part(&self, part: &str) -> bool {
+        if self.wheel.is_some() {
+            return part == ZONE_PART_WHEEL;
+        }
+        self.part.as_deref() == Some(part)
+    }
+
+    /// Its armour on the face whose outward normal, in the entity's own frame, is `normal`
+    /// (the one it is most along): the face's own where `faces_mm` gives it, else `armour_mm`.
+    pub fn armour_on(&self, normal: [f64; 3]) -> f64 {
+        self.faces_mm
+            .and_then(|faces| faces.of(normal))
+            .unwrap_or(self.armour_mm)
+    }
+
+    /// How fast its tank leaks at no health, litres per second.
+    pub fn leak_l_per_s_or_default(&self) -> f64 {
+        self.leak_l_per_s.unwrap_or(FUEL_LEAK_DEFAULT_L_PER_S)
+    }
+
+    /// Its own fields, each within its range, named as the `index`th of the vehicle's zones.
+    pub(crate) fn validate(&self, ctx: Ctx, index: usize, wheels: usize) -> Result<(), WorldError> {
+        let at = |field: &str| format!("vehicle.zones[{index}].{field}");
+        if !crate::limits::is_action_name(&self.name) {
+            return Err(ctx.invalid(
+                at("name"),
+                &self.name,
+                "it must be 1 to 64 characters, a lowercase letter, then lowercase letters, \
+                 digits and `_`, such as \"engine\"",
+            ));
+        }
+        // The shape: one of a wheel's tyre, a box and a model's node.
+        let shapes = usize::from(self.wheel.is_some())
+            + usize::from(self.boxed.is_some())
+            + usize::from(self.node.is_some());
+        if shapes > 1 {
+            return Err(ctx.invalid(
+                at("box"),
+                "set",
+                "a zone is a wheel's tyre (`wheel`), a box (`box`) or a named node of the \
+                 model (`node`): give one",
+            ));
+        }
+        match (self.wheel, &self.boxed, &self.node) {
+            (Some(wheel), None, None) => {
+                if wheel >= wheels {
+                    return Err(ctx.invalid(
+                        at("wheel"),
+                        wheel,
+                        format!(
+                            "it must be the place of a wheel, below the vehicle's {wheels} wheels: \
+                             give 0 to {}",
+                            wheels.saturating_sub(1)
+                        ),
+                    ));
+                }
+            }
+            (None, Some(ZoneBox { at: centre, size }), None) => {
+                for (axis, &v) in centre.iter().enumerate() {
+                    ctx.range(
+                        || at(&format!("box.at[{axis}]")),
+                        v,
+                        -MAX_COORDINATE_M,
+                        MAX_COORDINATE_M,
+                        " metres",
+                    )?;
+                }
+                for (axis, &v) in size.iter().enumerate() {
+                    ctx.range(
+                        || at(&format!("box.size[{axis}]")),
+                        v,
+                        ZONE_BOX_MIN_M,
+                        ZONE_BOX_MAX_M,
+                        " metres",
+                    )?;
+                }
+            }
+            (None, None, Some(node)) => {
+                ctx.text(at("node"), node, ZONE_NODE_MAX_CHARS)?;
+                if node.trim() != node || node.is_empty() {
+                    return Err(ctx.invalid(
+                        at("node"),
+                        node,
+                        "it must be the name of a node of the entity's model, such as \"engine\" \
+                         or \"engine_collider\"",
+                    ));
+                }
+            }
+            (None, None, None) => {
+                return Err(ctx.invalid(
+                    at("box"),
+                    "absent",
+                    "a zone needs a shape: give `box` ({at, size} in the entity's own frame), `wheel` \
+                     (the place of a wheel in `wheels`) or `node` (a named node of the model)",
+                ));
+            }
+            _ => {}
+        }
+
+        if let Some(part) = &self.part {
+            if self.wheel.is_some() && part != ZONE_PART_WHEEL {
+                return Err(ctx.invalid(
+                    at("part"),
+                    part,
+                    "a zone with `wheel` is a wheel's tyre; leave `part` out or give \"wheel\"",
+                ));
+            }
+            if part.trim().is_empty() {
+                return Err(ctx.invalid(
+                    at("part"),
+                    "empty",
+                    format!(
+                        "it must hold at least one character other than a space: {} or a \
+                         pack's own name for the part",
+                        ZONE_PARTS.join(", ")
+                    ),
+                ));
+            }
+            ctx.text(at("part"), part, ZONE_PART_MAX_CHARS)?;
+        }
+        let fuel = self.wheel.is_none() && self.part.as_deref() == Some("fuel");
+        ctx.range(
+            at("armour_mm"),
+            self.armour_mm,
+            0.0,
+            ZONE_ARMOUR_MAX_MM,
+            " millimetres of rolled homogeneous armour equivalent",
+        )?;
+        if let Some(faces) = &self.faces_mm {
+            if self.boxed.is_none() {
+                return Err(ctx.invalid(
+                    at("faces_mm"),
+                    "set",
+                    "only a zone that is a box has faces; give `box` or leave `faces_mm` out",
+                ));
+            }
+            if faces.is_empty() {
+                return Err(ctx.invalid(
+                    at("faces_mm"),
+                    "{}",
+                    "it names the armour of at least one face: front, back, left, right, top or \
+                     bottom; leave it out for none",
+                ));
+            }
+            for (face, given) in [
+                ("front", faces.front),
+                ("back", faces.back),
+                ("left", faces.left),
+                ("right", faces.right),
+                ("top", faces.top),
+                ("bottom", faces.bottom),
+            ] {
+                if let Some(v) = given {
+                    ctx.range(
+                        || at(&format!("faces_mm.{face}")),
+                        v,
+                        0.0,
+                        ZONE_ARMOUR_MAX_MM,
+                        " millimetres of rolled homogeneous armour equivalent",
+                    )?;
+                }
+            }
+        }
+        ctx.range(at("ricochet_deg"), self.ricochet_deg, 0.0, 90.0, " degrees")?;
+        ctx.range(at("health"), self.health, 0.0, ZONE_HEALTH_MAX, "")?;
+        if !(self.health.is_finite() && self.health > 0.0) {
+            return Err(ctx.invalid(
+                at("health"),
+                self.health,
+                "it must be above 0: a zone with no health is disabled before it is hit; give at \
+                 least 1",
+            ));
+        }
+        if let Some(capacity) = self.capacity_l {
+            if !fuel {
+                return Err(ctx.invalid(
+                    at("capacity_l"),
+                    capacity,
+                    "only a fuel tank holds fuel: give \"fuel\" as its `part` or leave \
+                     `capacity_l` out",
+                ));
+            }
+            ctx.range(
+                at("capacity_l"),
+                capacity,
+                0.0,
+                FUEL_CAPACITY_MAX_L,
+                " litres",
+            )?;
+            if !(capacity.is_finite() && capacity > 0.0) {
+                return Err(ctx.invalid(
+                    at("capacity_l"),
+                    capacity,
+                    "it must be above 0: a tank that holds nothing leaves the engine with nothing; \
+                     give at least 1 litre, or leave `capacity_l` out for a tank that is not \
+                     counted",
+                ));
+            }
+        }
+        if let Some(leak) = self.leak_l_per_s {
+            if !fuel {
+                return Err(ctx.invalid(
+                    at("leak_l_per_s"),
+                    leak,
+                    "only a fuel tank leaks: give \"fuel\" as its `part` or leave \
+                     `leak_l_per_s` out",
+                ));
+            }
+            ctx.range(
+                at("leak_l_per_s"),
+                leak,
+                0.0,
+                FUEL_LEAK_MAX_L_PER_S,
+                " litres per second",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn default_zone_ricochet() -> f64 {
+    ZONE_RICOCHET_DEFAULT_DEG
+}
+
+fn is_default_zone_ricochet(v: &f64) -> bool {
+    *v == ZONE_RICOCHET_DEFAULT_DEG
+}
+
+fn default_zone_health() -> f64 {
+    ZONE_HEALTH_DEFAULT
+}
+
+fn is_default_zone_health(v: &f64) -> bool {
+    *v == ZONE_HEALTH_DEFAULT
+}
+
 /// A seat of a vehicle: a place a character sits while the vehicle moves
 /// (`docs/design/physics.md`, *Seats*). Its `position` and `exit` are in the entity's own
 /// frame, as a wheel's; the character seated in it stands with its base at `position`, facing
@@ -657,6 +1083,11 @@ pub struct Seat {
     /// out: the player's usual camera at the seat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<WorldCamera>,
+    /// The ring mount a gunner seated here traverses and fires (`docs/design/physics.md`,
+    /// *A ring mount*): the nodes of the model that turn, the launcher, the limits and the
+    /// rates. Left out: nobody seated here serves a weapon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<crate::RingMount>,
 }
 
 /// The fields of a seat as a file names them, before they are checked: the camera is read as
@@ -671,6 +1102,8 @@ struct SeatFields {
     exit: [f64; 3],
     yaw_deg: Option<f64>,
     camera: Option<serde_json::Value>,
+    #[serde(default)]
+    mount: Option<crate::RingMount>,
 }
 
 impl<'de> Deserialize<'de> for Seat {
@@ -688,6 +1121,7 @@ impl<'de> Deserialize<'de> for Seat {
             exit: fields.exit,
             yaw_deg: fields.yaw_deg.unwrap_or(0.0),
             camera,
+            mount: fields.mount,
         })
     }
 }
@@ -702,6 +1136,7 @@ impl Seat {
             exit,
             yaw_deg: 0.0,
             camera: None,
+            mount: None,
         }
     }
 
@@ -768,6 +1203,9 @@ impl Seat {
                 camera
             };
             camera.validate().map_err(|why| prefixed(why, index, ctx))?;
+        }
+        if let Some(mount) = &self.mount {
+            mount.validate(ctx, index)?;
         }
         Ok(())
     }
@@ -898,6 +1336,18 @@ pub struct Vehicle {
     /// when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brakes: Option<Brakes>,
+    /// Its hit zones, at most [`VEHICLE_ZONES_MAX`], in the order they are listed and
+    /// inspected: the parts a round can meet, each with its armour and its health
+    /// (`docs/design/physics.md`, *Vehicle damage*). A vehicle with zones is not a wall to a
+    /// round: the round meets its zones. Left out or empty: the entity's shape or model is
+    /// what a round meets, as before. Written only when not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<VehicleZone>,
+    /// How it sounds: its engine by its speed and load, the cabin from a seat inside it and
+    /// its tyres by the ground and the speed (`docs/design/sound.md`, *Engines*). Left out:
+    /// it does not sound. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<VehicleSound>,
 }
 
 impl Default for Vehicle {
@@ -917,6 +1367,8 @@ impl Default for Vehicle {
             anti_roll: Vec::new(),
             drivetrain: None,
             brakes: None,
+            zones: Vec::new(),
+            sound: None,
         }
     }
 }
@@ -1093,7 +1545,45 @@ impl Vehicle {
         if let Some(brakes) = &self.brakes {
             brakes.validate(ctx, &self.wheels)?;
         }
+        if self.zones.len() > VEHICLE_ZONES_MAX {
+            return Err(ctx.invalid(
+                "vehicle.zones",
+                format!("{} zones", self.zones.len()),
+                format!(
+                    "it must hold at most {VEHICLE_ZONES_MAX} zones; give fewer or split the \
+                     vehicle"
+                ),
+            ));
+        }
+        for (index, zone) in self.zones.iter().enumerate() {
+            zone.validate(ctx, index, self.wheels.len())?;
+            // A name given twice: the first is kept, the second refused, naming the first.
+            if let Some(first) = self
+                .zones
+                .get(..index)
+                .and_then(|before| before.iter().position(|other| other.name == zone.name))
+            {
+                return Err(ctx.invalid(
+                    format!("vehicle.zones[{index}].name"),
+                    &zone.name,
+                    format!(
+                        "it is the name of zones[{first}] already; give each zone its own name"
+                    ),
+                ));
+            }
+        }
+        if let Some(sound) = &self.sound {
+            sound.validate(ctx)?;
+        }
         Ok(())
+    }
+
+    /// The zone of `name`, when it has one.
+    pub fn zone(&self, name: &str) -> Option<(usize, &VehicleZone)> {
+        self.zones
+            .iter()
+            .enumerate()
+            .find(|(_, zone)| zone.name == name)
     }
 
     /// The seat of `id`, when it has one.

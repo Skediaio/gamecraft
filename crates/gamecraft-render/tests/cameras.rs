@@ -18,7 +18,7 @@ const ASPECT: f64 = WIDTH as f64 / HEIGHT as f64;
 
 fn renderer() -> Option<WorldRenderer> {
     match headless_gpu() {
-        Ok((device, queue)) => Some(WorldRenderer::new(device, queue)),
+        Ok((device, queue)) => Some(WorldRenderer::new_for_stills(device, queue)),
         Err(error) => {
             assert_ne!(
                 std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref(),

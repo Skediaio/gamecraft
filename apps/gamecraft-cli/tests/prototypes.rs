@@ -1244,10 +1244,24 @@ fn ridgeback_run_s_rules_are_a_penalty_a_reset_and_a_time_per_weather() {
         0.0,
         "lying on its side is forgotten"
     );
+    // Two more seconds: it has settled onto its wheels. The road there is a track with
+    // ruts, not the plane the heights under four wheels describe, so the car stands a few
+    // degrees off that plane's roll: on its wheels, near the spot, nearly level.
+    s.ok("sim.step", json!({"ticks": 120}));
     let car = ridgeback_car(&mut s);
     assert!(away(&car) < 2.0, "it did not stay near the spot: {car}");
-    up(&mut s, &car, "pitch", 2.5);
-    up(&mut s, &car, "roll", 3.0);
+    up(&mut s, &car, "pitch", 3.0);
+    up(&mut s, &car, "roll", 6.0);
+    let over = car_y(&car) - spot[1].as_f64().unwrap();
+    assert!(
+        (0.1..0.6).contains(&over),
+        "not standing on the road: {over} m over the spot"
+    );
+    assert!(
+        speed(&car["velocity_mps"]) < 2.5,
+        "not at rest: {}",
+        car["velocity_mps"]
+    );
     assert!(s.finish());
 
     // Dry, then in the rain, by the same driver: two records, the wet one the slower.

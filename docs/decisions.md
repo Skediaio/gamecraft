@@ -8,6 +8,232 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: The drag of a round stands: the law is the published one, the launcher's kg/m2 stays the circle's form, and a G1 table joins the engine for the tests only
+
+A note of 2026-12-07 feared the drag about three times too strong (`design/ballistics.md`,
+*As checked: the drag*). Checked link by link against published tables before anything was
+touched: the law, the conversion, the air, the Mach column, the step and the path of the
+coefficient into the flight are right, and the figure the note compared with (0.35 s to 300 m)
+is the time to 300 yards. Decisions:
+
+- **Nothing is tuned.** A fix would have been a law that matches published tables; the law
+  does: the M80 of a textbook table integrated with its measured drag (speed within 0.5 %), a
+  G1 table of py-ballisticcalc's test suite (0.9 %), two charts of a public calculator
+  (1.6 %), beside the oracles that stood. A fitted factor would have made it wrong.
+- **The launcher's form of the coefficient stays** (mass over the form factor times the circle
+  of the calibre: 895.2 kg/m2 to one lb/in2), as every world since 2026-11-18 carries it, and
+  its doc says where it comes from. The handbooks' form (703.07) in the engine's law is 27 %
+  of drag: a test says so, so the two forms are never mixed unnoticed.
+- **A drag function is a table, and G1 is in the engine** (`ballistics::G1`,
+  `drag_coefficient`, `advance_by`): the oracles need it, since the most published figures are
+  G1 and the engine's substep flies by it. No document field chooses a table: every
+  projectile flies by G7 as before, bit for bit, and no hash moved. A launcher or a card that
+  says which standard projectile its figure is of is *Open* in `design/ballistics.md`, for
+  when a pack needs it.
+- **An oracle is a literal.** The tests hold the rows of the public tables and compute nothing
+  they compare against; each says its source and what was seen when written.
+- **The `zeroed-shot` scenario's screens stand on the ground.** They stood 15 m up, above
+  every shot, and its `hit at N m` checkpoints held the guard's hits on the enemy. Now the
+  screens come one at a time while the world is played, the farthest first (a level look
+  always flies the same path), each shot's own hit is told by its projectile and checked to be
+  on its screen. Its `tick 0`, its four hit hashes, its three state hashes and its `guard's
+  first hit` (the guard's first hit now, not its first after the shots) moved and were
+  re-pinned natively (2026-12-08); no hash of any other scenario or example did.
+
+### 2026-12-07: A ring mount is data of a seat, the gunner's look turns it at its rates, an agent aims it with `vehicle.aim`, and its round carries the vehicle's velocity
+
+Vehicle sprint B (`design/physics.md`, *A ring mount*; `design/camera.md`, *A gunner's
+  camera*): `mount` on a seat of the `vehicle` component, the ring and the cradle turned by the
+gunner's look, `vehicle.aim`, `query.aim` for the mount, the round from the cradle's muzzle, the
+nodes drawn where the simulation has them and the gunner's camera on the cradle. Decisions:
+
+- **The mount is data of the seat, not of the vehicle.** One seat serves one mount; a vehicle
+  with several seats has several mounts, each with its own limits and launcher, and a seat
+  without one is as before. Chosen over a list on the vehicle that seats would name by index:
+  no second reference to keep stable (rule 7), and the fault of a mount is named where it
+  stands, `vehicle.seats[i].mount.<field>`.
+- **The gunner's look is the target, the mount moves towards it.** `sim.input`'s `yaw_deg` and
+  `pitch_deg` are the look in the world, as for a character on foot; each tick the ring and the
+  cradle step towards it at their rates and stop at their limits, and the gunner's body turns
+  with the ring. The sight lags the mouse, as a ring turned by hand does, and the same input
+  serves a player and a script (rule 5). Chosen over a bearing an input would give directly:
+  a player has a mouse, not a bearing, and an agent has `vehicle.aim`.
+- **`vehicle.aim` is a play command that sets the gunner's input**, after checking the look
+  against the limits; it is refused with the nearest reachable look in the vehicle's own frame,
+  and changes nothing. It is recorded in the journal, so a replay turns the mount again.
+- **A sector is `[from, to]`** in the vehicle's own frame, `to` above `from`, at most a turn
+  wide; the rest need not be inside it, and a mount whose sector does not hold its rest swings
+  to the end nearest its rest when its gunner first sits. The ring always takes the shortest
+  way to its target, as `wrap_deg_signed` says.
+- **The round is a normal projectile with the vehicle's velocity added** (`Shot.inherit`): the
+  ballistics, the hits, the events and the sounds are the ones built; `query.aim` solves with
+  `solve_moving` from the mount's muzzle. Nothing is inherited: bit for bit the shot of before.
+- **The cradle takes the kick.** A mount's aim is never kicked and nothing sways; a mount's
+  `launcher` has no `recoil`, `parts`, `ejects` or `drops` read for it, and **no impulse reaches
+  the vehicle's body**: a ring mount light enough to turn by hand does not move a vehicle of
+  tonnes, and an impulse would put the vehicle's hash in the hands of its gunner's rate of fire.
+  Open: a heavy mount's recoil as a force on the body, when a game asks for it.
+- **Hashed only once a gunner has sat**, under `HASH_MARK_MOUNTS`: every pinned hash stayed;
+  `ring-mount` is the wasmcheck oracle, with a hit on a character 100 m ahead.
+- **The gunner's camera rides the cradle** in the window: the view looks where the bore points,
+  so the player feels the lag and the limits; the controls face the bore when the player first
+  sits, so the ring does not slew. Nothing of the camera is simulation state.
+- **Drawn through the wheels' machinery**: the `ring` and `cradle` nodes are parts of the
+  model, turned about the trunnion by the same orientation the simulation gives the bore, so
+  the muzzle the picture draws is the muzzle the round leaves. A vehicle without a model draws
+  no mount (open: a placeholder ring and barrel for a mount on a shape).
+
+### 2026-12-07: The materials table is edited by commands, on the document and on a running world; a material goes only when no surface names it
+
+M5 step 2 left the table as document data (2026-11-29, *No command for the table yet*). Wanted:
+a game master changes what a wall stops between two shots (AGENTS.md rule 6), and a pack's
+script tunes a material while the world plays. Decisions (`design/ballistics.md`, *As built: the
+table while the world plays*):
+
+- **`material.set` is an upsert with the fields given.** It adds a material by name or changes
+  the one that has it; only the parameters given change, a null `density_kg_m3`, `wear` or
+  `effect` takes the field off, and `resistance_mpa` is required only for a material the world
+  does not have. Chosen over taking a whole entry (the file's shape, as `entity.set_component`
+  takes a whole component) because a game master changes one number of a material the pack
+  numbered, and over `material.add` beside `material.set` (as the sheets have) because one verb
+  is enough for a table of 256 whose key is the name.
+- **`material.remove` refuses while a surface names it**, as decided on 2026-11-29, and names
+  every surface: the ground, an entity's `material` component, a plate a character wears with
+  its zones, and a collider part of a model asset that an entity shows with the `mesh`
+  collider. The last is the asset's to say and the document's validation cannot check it; a
+  command that removed such a material would make a round stop in that part as no material
+  would, on a running world, with nothing said. Chosen over the fallback the design has for a
+  typo in a file (the event says the name) because that is for a mistake, not for something a
+  command does on purpose.
+- **Both are World commands**, so everything rule 6 promises comes with the session and no
+  mechanism was added: the copy of the running world is taken over, the change is seen from
+  the next tick, the state hash moves with the world's text (the table is in it), the journal
+  records the command and a replay ends on the same hash, `sim.undo` gives a turn back with it,
+  and the document is untouched until the session keeps the result. The simulation reads a
+  material at hit time and the engine its effect at event time; neither keeps a copy.
+- **A material that came or changed is a change that touched no entity.** `World::changes_since`
+  sent every change of the table down the whole take-over (every entity read again, the static
+  hash's text written whole) because a material that went can leave a reference dangling; one
+  that came or changed its numbers cannot, and nothing an entity is checked against reads a
+  material's fields. From today only a material that went is a whole take-over, and
+  `material.set` costs the table and the frame of the text (rule 18).
+- **`world.inspect` lists a material's `effect`**, which it left out although it says every
+  field.
+
+### 2026-12-07: A renderer that only makes pictures is made for stills, because a picture of a renderer at another quality compiled the pipelines again
+
+The picture tests are nearly all of the time of the gate, and what a picture cost was not
+its pixels. VisionCraft's `render_still` builds the still's pipelines when the still's
+quality differs from the renderer's and keeps none (`offscreen_pipelines`, its `still.rs`); a
+picture is always drawn at the highest quality and a renderer made with `WorldRenderer::new`
+lives at the live view's, so every picture of such a renderer compiled the whole family
+again: 45 to 100 s per picture on the software adapter, whatever its size (a picture of
+64 x 64 as much as one of 1280 x 720), and 13.5 to 17.8 s on a hosted runner. Counted with
+`GAMECRAFT_PICTURE_LOG` (`docs/development.md`) on the same file and the same pictures:
+`first_person_place` 55 to 95 s a picture against 0.7 to 1.4 s, `first_person_body` 90.5 s
+against 0.6 s, `first_person_view` 69 s against 0.7 s.
+
+- **`WorldRenderer::new_for_stills`** is `new` with the scene's pipelines made for the
+  quality a picture is drawn at. Every renderer of the picture tests that only makes pictures
+  (all but those that draw a live frame or change the quality) and the command line's
+  `serve` are made with it. The pictures are the same to the byte (`tests/stills_first.rs`).
+  A live frame at another quality compiles its own set then.
+- **A pose is read, not drawn.** `WorldRenderer::advance` and `attachment.posed` run the
+  clock without a picture, and a test draws the pictures it looks at. That was cut first, on
+  the same day: it was the smaller half.
+- **A renderer made costs what it did**: 14 to 43 s on the software adapter, its one set of
+  pipelines, and its first sync of a world with models 8 to 27 s. With a picture at a
+  second those are what is left, so a renderer per test is the next thing to share.
+- **What stays slow**: a window's `view.render` compiles at every picture until VisionCraft
+  keeps a still's pipelines, and the tests that change the quality (`lod`, `far_cells`,
+  `ssao`, ...) keep renderers made with `new`.
+- **The weights of the shards are counts now** (`xtask/src/gpu_tests.rs`): 20 s a renderer,
+  1 s a picture, 8 s a sync with models uploaded and 30 s a binary for the rest, from what
+  `GAMECRAFT_PICTURE_LOG` says each binary does, until the next gate times them. The total of
+  the picture tests went from 46 037 s to 14 873 s, and no binary is over 25 minutes by
+  weight; sixteen shards stay until a gate has timed the counted weights.
+
+### 2026-12-07: The gear of a wearer is three picture test files, split from `gear_worn` by subject
+
+`gear_worn` took 4965 s on a hosted runner, more than any other binary and the floor of the
+gate, and its cost was not in the clock pictures that had just been cut. It is split by
+subject into three of about the same cost: `gear_worn` (the gear on the wearer: the vest, the
+helmet on the head socket, `third_only`, a model that does not fit, and a bare soldier's
+helmet through a look), `helmet_look` (the helmet of a soldier with a weapon, at the hip and
+aimed, standing) and `gear_poses` (the crouched soldier's helmet, the squad and the gear with
+a rig of its own). A rigid helmet followed through a look drew two thirds of the file's
+pictures (four per stance and pitch, with and without the helmet, from two views), so that
+test's four soldiers are shared out over the three, by `helmet_follows_the_head` in
+`tests/common/gear.rs`; every assertion stays, each run once. Each is listed with a third of
+the weight until the gate weighs it by its own hosted time (by pictures counted they are about
+equal: 19, 24 and 26, with four, one and three renderers).
+
+### 2026-12-08: Through a magnified sight the viewer's own weapon is out of the picture, drawn into a point at the eye
+
+A game's request (its number 101): since the first-person held model was built, the lens view
+of a magnified optic (a 4x prism sight) drew the rifle's own front sight post sharp and
+magnified in front of the objective, over the lower half of the picture, where the release
+before the held model had shown the lens alone (`design/held-weapon.md`, *Magnification*).
+Decisions:
+
+- **"Magnified" is the lens's magnification over the aimed view**: `magnification` with
+  `field_of_view_deg` as the field of view is computed from them
+  (`gamecraft_render::held::lens_magnifies`, the magnification the picture is drawn at being
+  above 1). Not `is_telescopic` (a `reticle_image` or an `eyepiece_diameter_m` declared): that
+  says the optic is looked through and gets an eyepiece drawn, and a telescope at 1x is
+  looked through with both eyes open and shows the weapon as the eye does. So a red dot and a
+  1x tube keep the held model; anything above 1x leaves it out.
+- **The whole first-person held model of the viewer goes, not the front sight alone**: the
+  weapon with its attachments, the hands, the body and what it wears. What the eye sees
+  behind a magnified optic focused at range is the lens's picture; which part of the weapon
+  would still show depends on the mount, the eye relief and the sight's height, none of which
+  the engine knows for a game's models. (A real prism sight shows a blurred shadow of the
+  housing at the edge; open, below.)
+- **Left out means drawn as nothing, by its list, not removed from the scene.** Each rigid
+  item keeps its instance and its dot's frame; its matrix becomes `left_out(eye)`, a
+  translation to the eye times a scale of `LEFT_OUT_SCALE` (1e-5), and a skinned body's
+  palette becomes that of every joint (`Skeleton::palette_left_out`), in the axes of the
+  instance that draws the body. The model lands in a point at the eye: nearer than the near
+  plane of every view through the eyes (1 cm) and too small for a shadow's texel, so it draws
+  nowhere. Why not taken out of the lists (a `drawn` flag, or an empty instance buffer): the
+  frame after puts back, item by index, what a play or a kick moved, the held pass reports
+  the weapon's frame from them for the muzzle flash and the loose parts, and the reticle
+  dots are placed from them. Why not moved far away, as the optic's own model was (10 km below
+  the world until today): `set_instance` marks the item moved and the scene's bounds grow to
+  include it, and the bottom of those bounds is the floor the shadow maps are cast down to.
+- **A body the instance cannot place is drawn as the viewer's body always was** (without its
+  head and neck): the palette shrinks the body into a point at the eye in the instance's own
+  axes, so it needs the instance's matrix to be invertible; a zero scale has none. Gear
+  skinned on that body goes with its palette; a rigid item worn on a bone socket gets the
+  point's matrix too.
+- **Left out, like the hidden head, is per character, not per model.** Characters drawn
+  with one model share its character group and its palette list; the viewer's own row is
+  the one changed. Until today the row was chosen for the whole group when the hidden
+  character was in it: the character the camera follows has a group of its own, so the
+  window's first person never showed it, but a character hidden without being followed had
+  every other character of its model in its group, and those stood headless; and left out
+  per group would have emptied the lens of the viewer's squad mates too. Measured on a
+  squad mate (`first_person_body.rs`, followed and not followed), a second bug of the same
+  picture came out and is fixed with it: the renderer keeps the instances of a skinned
+  item sorted by ground cell, and a palette sent on its own went to the list's place, not
+  the sorted one, so two characters of one group in different cells took each other's pose
+  from the second frame on.
+- **The same in a window and in a still**: both paths place the held weapon, skin the bodies
+  and draw the eyepiece from one `ScopeFrame`, which now says whether the lens magnifies.
+  Measured (`crates/gamecraft-render/tests/held.rs`,
+  `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`): before, 4 995
+  pixels of the rifle's grey in the 4x picture; now none where it stood, and the world there
+  is the picture to empty hands, pixel for pixel; through the red dot the rifle is still
+  drawn; the window's own frame shows the same. With the mannequin, the gloves and the
+  example weapon, a 4x optic on the weapon's sight (`first_person_body.rs`): before, 3 177
+  pixels of the gear and 1 602 of the weapon inside the eyepiece (the front sight post
+  over the lower half, the receiver, a glove); now none, and through the optic as a red
+  dot all of them are drawn.
+
+Open: a faint, defocused silhouette of the weapon instead of nothing, as data on the optic
+(off by default). It is a blur of the model over the lens's edge, a pass of its own; nothing
+asks for it yet.
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 ### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields
@@ -65,6 +291,65 @@ twenty times smaller than XML. Decisions:
   more than 256 (the most 506: TMC location codes). A cap that refuses a country is wrong;
   the memory it bounds is two string indices a tag, and the importer reads a handful of keys.
   The same read then agreed with libosmium's counts, element for element.
+
+### 2026-12-07: Junction patches are found from the roads, a road may balance cut and fill under a grade, a deep cut or a high fill gets a wall, and a road's shoulder may be painted
+
+The flattening of 2026-11-28 left four things open, all of them in the way of a road network
+that looks built: where three or more roads met, each went its own way with a step between
+them; a road over a hill climbed the hill as it was; a road cut deep into a slope left a wall
+of ground at the steepness of the terrain; and the ground beside a road stayed grass up to its
+edge. Decisions:
+
+- **Junction patches are found from the roads, never stored, and need no road graph.** The
+  ends of every flattening road and the points where two of them cross are gathered into
+  places (points within 2 m of one another are one place, and a road whose centre line passes
+  within 2 m of the place's centre meets there too). Where three or more roads meet at one
+  place it is a junction (`World::road_junctions`, `gamecraft-world/src/junction.rs`): a disc
+  round the centre that covers every end that meets there, levelled to one height, the mean of
+  its roads' profiles at the centre, and blended from that level into the ground the roads made
+  over the widest shoulder among them, after every road is applied (`crate::flatten`). The
+  patch is drawn with the look of the road that draws on top among them, a tier's step above
+  every road that meets and their paint, so the roads pass under its rim: one surface, no gap,
+  no two surfaces in one plane. Two roads that meet keep the tier rule. Chosen over a road
+  graph (a thing kept in the document, which a moved road would stale) and over blending the
+  profiles (kinks where three roads meet): the roads are the truth, and the patch follows from
+  them bit for bit. The patch and its blend lie in the zone of every road that meets there, so
+  a change to one of them rebuilds the whole patch and is the whole build again.
+- **A road may balance cut and fill.** `road.flatten.profile = "balanced"` (default `follow`,
+  not written) gives the road a profile of its own: at every station the mean ground over
+  `balance_window_m` (default 100, 8 to 10000) centred there, the ground mirrored beyond the
+  ends, so what is cut within the window balances what is filled; then brought under
+  `max_grade` (default 8 percent, above 0 to 100): of the profiles that keep the grade, the one
+  nearest to that mean (`gamecraft-world/src/grade.rs`), found as the one answer of a convex
+  problem, with whole stretches moved before single increments so a few sweeps reach it. A hill
+  is cut at the top and filled on its flanks, the same on both sides, as much cut as filled; a
+  road over ground that keeps the grade is the mean itself. The profile starts at the ground at
+  its first station, so the flats round a hill stay; a profile the limit holds at every step (a
+  road that climbs or falls at the grade from end to end, touching the ground nowhere) is
+  lifted into the middle of the ground, so that it cuts what it fills. Chosen over a profile
+  free at both ends (2026-12-07): that one spreads a hill's surplus as a fill over every flat
+  of the road, a lift of the whole ground for the sake of the least squares. Both options are read only with this profile and refused
+  with `follow`. Nothing is stored, and a world that leaves them out is the world it was.
+- **A retaining wall stands in for a deep cut or a high fill.** `road.flatten.wall = {above_m,
+  color?, material?}`: where the ground beside the road would stand more than `above_m` (0.25
+  to 1000) above or below its bed, the shoulder is not a slope: the ground is levelled to the
+  bed out to the wall and keeps its natural height from the wall on, and the step between the
+  two is a wall: one prism per triangle of a terrain cell between the two grounds
+  (`World::retaining_walls`), a face where they meet and over it the ground at the road's side
+  (the top of a fill, the held ground over the face of a cut), drawn with the `color` or the
+  `material` (as a road's material names images), with a fixed triangle mesh for a collider
+  per road. Left out, a slope everywhere as before. The wall stands a terrain cell's diagonal
+  from the road's edge, not at it (`ROAD_WALL_VERGE_CELLS`, 2026-12-08): the ground is a grid
+  of samples, and the road's own surface is draped on it: a step at the edge itself would
+  raise the road's rim by half the wall's height over the last piece of its width. So the
+  road runs level to its side, a strip of its bed stands between it and the wall, and no
+  triangle of the wall holds a piece of the footprint.
+- **The shoulder may be painted.** `road.flatten.shoulder_layer` names a terrain layer
+  (`terrain.layers`); the ground beside the road takes it fully out to half the shoulder and
+  fading to nothing at the shoulder's end. The weight is derived with the others when the
+  ground is built; a layer the terrain does not have paints nothing.
+- **Read, not hidden.** `query.road_junctions`, `query.road_walls` and `query.road_profile` show
+  the patches, the walls and a road's profile with the ground under it as JSON.
 
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
@@ -171,6 +456,64 @@ form (AGENTS.md rule 16: to pass a turn is a capability, not a thing of a game).
   player resumes; and a key of the window's own for undo.
 
 ### 2026-12-07: A card is compared by the JSON its `meta` says, not by the text it keeps; every card reader of a pack names the card it refuses
+
+### 2026-12-07: A dropped or thrown item is a rigid body until it lies still, a throw is a command of its own, and what a character passes over is data
+
+Roadmap M5's item *a dropped or thrown item falls, tumbles and rests as a rigid body*
+(`feat/item-tumble`; `design/inventory.md`, *A dropped item falls*):
+
+- **A loose item is a rigid body, and asleep it is an item again.** When its transfer lands,
+  the item gets a `body` of what it weighs, at the hand's pose; the physics moves it; the
+  tick it sleeps, the `body` goes and it is a plain item on the ground again: the same id,
+  pickable, its resting pose kept, said with `item_landed`. Chosen over keeping the body:
+  everything of an item on the ground (the pick up prompt, `interact`, the screen,
+  `entity.find`) worked for an item without one, and a document may not hold a `body` in a
+  slot. An item held by a joint is refused every move, pick up, drop and throw (`attached`).
+- **Its collider is a cube of its volume**, a side from 1 cm to 2 m, when it has neither a
+  `shape` nor a `model`: with either, that is its collider. A `body` on an item that gives no
+  mass weighs the item.
+- **It is let go at the hand, not on the ground.** A drop on a document still places the item
+  on the ground at once. In a running world the item leaves the hand where `body.pick_up`
+  holds a body, aimed in closed form to come down on `at` (the hand's own vertical motion
+  kept); a throw adds `speed_mps` toward a point. The first implementation released it at the
+  ground under the table it was dropped on.
+- **`inventory.throw` is a command of its own**, not a `throw_mps` of `inventory.drop`: a
+  throw needs a direction and a running simulation, a drop works on a document too. It is a
+  World command on the running world, as rule 6 says (refused on a document: *needs a running
+  simulation*), checked and queued like a move. Chosen over a Play command like `body.throw`:
+  the queue, the reach and the journal are the inventory's, and a pack's script triggers on
+  `item_thrown` as on `item_picked`.
+- **Picking up a moving item is allowed**, out of the air too; it then never lands. Chosen
+  over a refusal: an agent that sees in `sim.state` the magazine it needs should be able to
+  take it, and a refusal would need a rule for "near enough to be still".
+- **What a character passes over is data**: `physics.loose_items.pass_over_kg`, 0 to 100, 5
+  unless the world says so. A loose item without a `collision` component up to that weight is
+  kept from the characters' capsules, a step and not an obstacle; a heavier one is met. Chosen
+  over "every loose item blocks": a dropped magazine under foot must not stop a walk, while
+  the request asks that a crate does. The limit is read again while items move
+  (`physics.set {pass_over_kg}`).
+- **The loose items are in the state hash behind a mark of their own, only while any is
+  loose**, so every world without one hashes as it did. The pinned scenarios did not move
+  natively; `item-tumble` is pinned (`crates/gamecraft-wasmcheck/tests/scenarios.rs`).
+- **Found on the way:** a world without a dynamic body kept no fixed colliders, and the
+  change that gave it its first one made a fixed collider again only for the entities it
+  touched, so that body fell through every table. The take-over that finds none kept now
+  makes every entity's, as a whole take-over does.
+- **A loose item leaves the solids once around a pass over the characters, not once a
+  character.** The walk took every body the layers kept from a character out of the solids
+  and made it a solid again for each character on its own: with loose items that is every
+  light dropped item in the world times every character. Measured with 200 characters that
+  each let go of a magazine: 60 ms a tick while they fell (the solids made and unmade
+  120,000 times a tick) against 1 ms for the same bodies with nobody near them. Each of the
+  three passes over the characters in a tick (the walk, placing the capsules, the carry) now
+  takes the loose items out once before and puts them back once after: 3.9 ms a tick for
+  that world, 0.3 ms once they lie still. The clock is looked at, never asserted (2026-12-06);
+  the test counts 200 loose and awake, then 200 landed and no body left. What remains is
+  older: `walked_through` still walks every rigid body for every character (200 by 200 is
+  about 3 ms a tick); a world of many characters and many bodies pays it with or without
+  loose items.
+
+### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 
 A report from a game built on the engine (showcase 29): a project whose `ammo.json` holds
 cards with a `meta` object opens and plays, but `gamecraft-cli replay JOURNAL --from SAVE`
@@ -3057,7 +3400,8 @@ car door and a sandbag do to a round, with numbers a pack can tune. Decisions (M
   usual guess). The draws are forked by a label, the round's id and its number of turns.
 - **No command for the table yet.** The table comes with a world's layers or a prefab and
   `world.inspect` lists it; `material.set` and `material.remove` are a small follow-up, with the
-  check that no surface names a material still in use.
+  check that no surface names a material still in use. (Done 2026-12-07: the decision of that
+  day, *The materials table is edited by commands*.)
 
 ### 2026-11-29: The window asks the adapter for its real buffer limits
 
@@ -7070,6 +7414,17 @@ gear or out. The force model's 10 kN is left as it is for the worlds that have i
 they keep their hash; a pack moves its cars to the block (*The drivetrain is two blocks*,
 below).
 
+### Vehicle damage: fire, spall, overpressure, a zone's partial damage (open since 2026-12-08)
+
+A vehicle takes hits by zone since 2026-12-08 (`design/physics.md`, *Vehicle damage*): a
+round goes through what its card lets at its speed, a flat tyre pulls, a dead engine coasts, a
+tank leaks, and `vehicle.repair` mends. **Proposed, for the developer:** a tank at no health
+burns as an event a pack decides on (a trigger has `vehicle_disabled` today); nothing behind the
+armour (spall, overpressure) and no shaped charge; a zone's health is one number, so an engine
+does not lose torque gradually and a tyre does not leak slowly; a round's turn in armour is a
+seeded cone, not a function of the obliquity; a vehicle without a dynamic body (a prop) keeps a
+chassis that stops rounds. Each is a rule of its own when a pack needs it.
+
 ### Physics: own or an existing library (blocks M4)
 
 Writing rigid-body physics is a large work of its own; a pure-Rust library with a deterministic
@@ -8121,6 +8476,108 @@ engine the reaction (`held.rs`), in `gamecraft-world` the rule (`held_rule.rs`) 
   pushes the other along the wall (avoidance, not new); and one that avoidance pushed into
   the wall beside an opening is held by that wall, not by the character in the opening (the
   second hold of the Courier playthrough).
+
+### 2026-12-08: A vehicle takes hits by zone, the zones are data of its component, and a round goes through what its card lets at its speed
+
+Vehicle sprint C (`design/physics.md`, *Vehicle damage*; `design/ballistics.md`, *As built: a
+round's penetration card*). In `gamecraft-world` the zones and the card, in `gamecraft-sim`
+the meeting and the rule (`vehicle_damage.rs`, `penetrate.rs`, `physics.rs`), in the engine the
+`zones` parameter, `vehicle.repair` and what the state shows.
+
+- **The zones are data of the `vehicle` component**: each wheel's tyre, a box in the entity's
+  own frame, or a named node of the entity's model (the box the host measured around it, as a
+  launcher's loose parts are measured), with a `part` (engine, fuel, crew, or a pack's own),
+  armour in millimetres RHA, per face where a pack says so, health, a tank's litres and leak.
+  Chosen over deriving the zones from the model's `*_collider` nodes alone: a component that
+  is data works for a vehicle drawn from primitives, diffs and merges as text, and a round
+  needs no model to be loaded; the node is one of the three shapes, so a pack that follows the
+  convention writes `node` and gets the measured box. A vehicle with zones is no wall to a
+  round: its chassis is left out of what the round meets and it meets the zones, nearest face
+  first; where there is none the round passes.
+- **The card is millimetres at one speed, and the law is the square of the speed**
+  (`penetration_mm x (speed / penetration_ref_mps)^2`). Chosen over de Marre's law (1886,
+  exponent 1.43 on the speed) and over an energy ratio with a material's resistance: a card
+  with one reference speed is what a round's data gives for free, and the square is the
+  energy rule a material's layer follows in this design. Along the path the armour is
+  `thickness / cos(angle)`; below the zone's `ricochet_deg` (20) between path and surface the
+  round bounces as off a material.
+- **A solid zone ends the round and takes all it had going in; the cabin is hollow** and the
+  round goes on with the share the armour left, turned by a seeded cone, into the seated
+  characters; the way out of a hollow zone is no meeting (a round that went through the cabin's
+  wall was first met by the same wall again until it stopped: fixed 2026-12-08, with the test).
+  Chosen over one number of damage per zone type: `energy x damage_per_joule` is what a body
+  takes, so a pack tunes a vehicle with the healths it gives its zones.
+- **What is hurt is runtime state** (`Physics.damage`, kept by the entity's vehicle, outliving a
+  body made again while the zones are the same) and is written into the state hash **only while
+  anything is hurt**, so every world without a hurt vehicle keeps its hash, and the document
+  never holds a wound. A flat tyre stands at 0.75 of its radius with 0.6 of its grip and a drag
+  of 0.06 of its load; an engine at no health or an empty tank gives no torque; a tank leaks
+  its rate.
+- **`vehicle.repair {entity, zone?}` is a play command**, journaled as a hand's command is and
+  allowed in a trigger's `do` (not recorded there, as no trigger command is): a game master
+  mends from a rule of the world on `vehicle_disabled`.
+- **Open, on purpose** (*Vehicle damage*: fire, spall, overpressure, partial damage, the
+  obliquity, a prop's chassis): each waits for a pack that needs it.
+
+### 2026-12-08: A vehicle's engine sounds by its speed and its load, from loops a pack records; what plays is the listener's, never the world's
+
+Roadmap M4 step 8, vehicle sprint D (`design/sound.md`, *Engines*). Decisions:
+
+- **The `sound` block is the document's; what it plays is the listener's ears' and the
+  session's mixer's.** A vehicle's component names its engine loops (each recorded at one
+  engine speed, a file on load and/or off load), a starter, a shutdown and a gear change's
+  one-shots, a cabin's low-pass and volume, and its tyre loops by surface; the block is
+  document data, checked as a document checks it, and hashed with the text of a vehicle at
+  rest like any of its fields. Which loops sound for a listener, at what share and pitch, is
+  kept by the session on the mixer's clock, as the ambience is (2026-12-04): no state hash
+  moves for it and no journal holds it. The oracle is that the same drive with and without a
+  block steps the same simulation, whole (`sim.state` without its hash), and that asking
+  moves no hash. Two documents never share a hash by design (the static hash, *Still*, covers
+  the text of what is at rest), so "a block moves no hash" is not the oracle.
+- **Two loops, equal power, each at its pitch.** Of the loops, the two whose recorded speeds
+  are nearest below and above the engine's sound together: the share of each is the cosine
+  and the sine of the quarter circle the speed is along between them, so their squares sum to
+  1; each is pitched by the speed over its own, held within 0.5 and 2; under the first or over
+  the last one loop carries the whole share.
+- **The load is the throttle while the engine gives, nothing while it brakes.** It crossfades
+  the on-load and off-load files of each sounding loop the same way. The fade counts from the
+  tick the session first sees the load changed (0.2 s by default), so a window that asks every
+  frame and an agent that asks late find it under way or over; the first ask takes the target.
+- **Who starts an engine is data**: `driver` (the default: it runs from the moment a driver
+  sits in the driver's seat until the seat is left; the starter then, the shutdown as it
+  stops; never for an engine the run meets already running) or `run` (the first tick of a run
+  to its last). The loops rise under the starter over a second and fall at a stop over the
+  fade time.
+- **The tyres sound by the ground and the speed**: a loop names the `surface` of the wheels it
+  is heard on or none (the one heard on every surface no other loop names); its share is the
+  wheels on the ground on its surface over all, times the speed's share of `full_mps`.
+- **Where it sounds from is data**: `position` in the entity's own frame (a metre up by
+  default); the place of a named node of the model is not resolved here, and follows the node
+  resolver of the hit zones when both are merged. The rule of every sound applies from there
+  (distance, the air, the solids in the way, above the world's threshold), and what is heard
+  left the engine `distance / 343` seconds ago: four seconds of each engine's speed and load
+  are kept. From a seat inside, the engine and the tyres pass through the cabin's low-pass, at
+  its volume, with no distance and no side between.
+- **The state is asked, not pushed**: `audio.vehicle.state {entity?, at?, facing_deg?,
+  seated_in?}` lists every vehicle of the running world with a `sound` block, each loop's
+  gain, pitch, level at the ear, low-pass, side and bus, and the one-shots on their way with
+  the moment each reaches the ear. A window follows it every frame; a headless agent reads
+  it; the tests need no audio device. The window plays each loop as a voice that stays while
+  it is silent, so it does not start over when the engine is heard again.
+- **The files are the packs'**: read through the layered sound catalog as a music track is,
+  and an export with its assets carries them with their records. The repository holds no
+  engine loops: the tests synthesize theirs, and a pack records its own, CC0 or CC-BY, with
+  each file's licence, author and source recorded (2026-11-18).
+
+Why: the state hash is the oracle (rule 3) and a listener's ears are not the world (the
+mixer's decision); whatever the engine knows an agent can ask for (rule 4); units are not
+assumed (rule 8): rpm, metres per second, decibels at 1 m, seconds; mechanisms in the engine
+and things in packs (rule 16): the crossfade, the load and the arrival are the engine's, the
+recordings are a pack's.
+
+Out, and left to a game that asks for it: a blend of more than one recording per speed by
+the load, a transmission whine, a turbo, brakes and damage heard, the Doppler of a passing
+vehicle, reverb.
 
 ### 2026-12-07: A rule may run `body.teleport`: the reset key of a pack's game is a script
 

@@ -331,7 +331,8 @@ has none); `hides` is the union over what is worn. The inventory's container slo
   (`attachments::visit_assets`).
 - **Command surface**: `entity.set_component` / `entity.add` take `wears` in the model
   component's JSON (`control-protocol.md`).
-- **Checked** (`tests/gear_worn.rs`, `gamecraft-world` `gear::tests`): the table's rules; the
+- **Checked** (`tests/gear_worn.rs`, `tests/helmet_look.rs`, `tests/gear_poses.rs`, one file
+  `gear_worn` split by subject on 2026-12-07; `gamecraft-world` `gear::tests`): the table's rules; the
   vest's torso hidden (the body's triangles fall); a rigid helmet's origin on `socket_head`,
   standing and crouched; `third_only` not drawn for the viewer; a model that does not fit named.
 

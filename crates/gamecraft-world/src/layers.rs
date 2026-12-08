@@ -32,17 +32,66 @@ pub const EVERY_LAYER: u32 = u32::MAX;
 /// Longest name of a layer, characters: the rule of a material's name.
 pub const MAX_LAYER_NAME_CHARS: usize = MAX_MATERIAL_NAME_CHARS;
 
-/// The `physics` of a world: its collision layers, in the order that gives each its bit.
+/// The most a loose item may weigh for a character to pass over it, kilograms: what a
+/// walking character can push at most.
+pub const LOOSE_PASS_OVER_MAX_KG: f64 = 100.0;
+
+/// The mass a loose item may weigh for a character to pass over it when its world says
+/// nothing, kilograms: a magazine, a grenade, a radio or a rifle is stepped over, a crate
+/// or a heavy bag is an obstacle.
+pub const LOOSE_PASS_OVER_DEFAULT_KG: f64 = 5.0;
+
+/// The `physics` of a world: its collision layers, in the order that gives each its bit, and
+/// what a loose item (an item with a `body`, as a drop or a throw leaves it) does to a
+/// character.
 ///
-/// In JSON `{"physics": {"layers": ["props", "fx"]}}`; `default` is always a layer and is
-/// listed first or left out. Absent: only `default`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// In JSON `{"physics": {"layers": ["props", "fx"], "loose_items": {"pass_over_kg": 5}}}`;
+/// `default` is always a layer and is listed first or left out. Absent: only `default`, and
+/// loose items are passed over up to [`LOOSE_PASS_OVER_DEFAULT_KG`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layers {
     /// The layers besides `default`, each a plain name, none twice; `default` first when it
     /// is listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<String>,
+    /// What a loose item does to a character; left out: the defaults. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loose_items: Option<LooseItems>,
+}
+
+/// How characters meet a loose item: an item with a `body` component (`docs/design/inventory.md`,
+/// *A dropped item falls*), from the moment a drop or a throw lets go of it until it lies
+/// still. One without a `collision` component is passed over by every character while it
+/// weighs at most `pass_over_kg`: the walk does not stop at it and no capsule touches it, so
+/// nobody trips over a magazine and nothing kicks it about. A heavier one is a body like any
+/// other: the walk stops at it and a capsule may push it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LooseItems {
+    /// The most a loose item may weigh, kilograms, 0 to [`LOOSE_PASS_OVER_MAX_KG`], for a
+    /// character to pass over it; at 0 nothing is passed over.
+    pub pass_over_kg: f64,
+}
+
+impl Default for LooseItems {
+    fn default() -> Self {
+        LooseItems {
+            pass_over_kg: LOOSE_PASS_OVER_DEFAULT_KG,
+        }
+    }
+}
+
+impl LooseItems {
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        ctx.range(
+            "physics.loose_items.pass_over_kg",
+            self.pass_over_kg,
+            0.0,
+            LOOSE_PASS_OVER_MAX_KG,
+            " kilograms",
+        )
+    }
 }
 
 impl Layers {
@@ -55,7 +104,16 @@ impl Layers {
     pub fn of(names: &[&str]) -> Layers {
         Layers {
             layers: names.iter().map(|n| (*n).to_owned()).collect(),
+            loose_items: None,
         }
+    }
+
+    /// The most a loose item may weigh for a character to pass over it, kilograms: what
+    /// `loose_items` says, else [`LOOSE_PASS_OVER_DEFAULT_KG`].
+    pub fn pass_over_kg(&self) -> f64 {
+        self.loose_items
+            .as_ref()
+            .map_or(LOOSE_PASS_OVER_DEFAULT_KG, |l| l.pass_over_kg)
     }
 
     /// Its own rules: at most [`MAX_LAYERS`] with `default` counted, every name a plain
@@ -99,6 +157,9 @@ impl Layers {
                 ));
             }
             seen.push(name);
+        }
+        if let Some(loose) = &self.loose_items {
+            loose.validate(ctx)?;
         }
         Ok(())
     }
@@ -342,5 +403,16 @@ impl Collision {
             check_collides_with(ctx, "collision.collides_with", names)?;
         }
         Ok(())
+    }
+}
+
+impl World {
+    /// The most a loose item may weigh for a character to pass over it, kilograms: what the
+    /// world's `physics.loose_items.pass_over_kg` says, else [`LOOSE_PASS_OVER_DEFAULT_KG`]
+    /// (`docs/design/inventory.md`, *A dropped item falls*).
+    pub fn pass_over_kg(&self) -> f64 {
+        self.physics
+            .as_ref()
+            .map_or(LOOSE_PASS_OVER_DEFAULT_KG, Layers::pass_over_kg)
     }
 }
