@@ -24,7 +24,7 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// The notation of a projectile in flight.
 pub(crate) const PROJECTILE_DOC: &str = "{id, shooter, position, velocity, speed_mps, age_s, \
-    energy_j, turns, round?}";
+    energy_j, turns, round?, medium?}";
 /// The notation of a behaviour's state.
 pub(crate) const BEHAVIOUR_DOC: &str = "{state: \"idle\" | \"patrol\" | \"guard\" | \"alert\" | \
     \"engage\" | \"search\" | \"return\", target?, wait_s?, point?, left_s?, waypoint, \
@@ -43,7 +43,7 @@ pub(crate) fn projectiles_json(sim: &Sim) -> Vec<Value> {
         .map(|p| {
             let [vx, vy, vz] = p.velocity;
             let speed = (vx * vx + vy * vy + vz * vz).sqrt();
-            json!({
+            let mut row = json!({
                 "id": p.id,
                 "shooter": p.shooter.0,
                 "position": p.position,
@@ -56,7 +56,15 @@ pub(crate) fn projectiles_json(sim: &Sim) -> Vec<Value> {
                 "turns": p.turns,
                 // The ammunition its launcher named for it, while it names any.
                 "round": p.round,
-            })
+            });
+            // Under the surface of a water area it flies through water
+            // (design/ballistics.md, In water); in the air the field is left out.
+            if let Some(medium) = sim.projectile_medium(p)
+                && let Some(object) = row.as_object_mut()
+            {
+                object.insert("medium".into(), json!(medium));
+            }
+            row
         })
         .collect()
 }

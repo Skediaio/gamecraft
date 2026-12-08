@@ -45,9 +45,22 @@
 //!   terrain under the projectile, or above y = 0 without terrain.
 //!
 //! Rain and mist do not move a projectile.
+//!
+//! # In water
+//!
+//! Under the surface of a water area the same law flies the round with the density of water
+//! ([`WATER_DENSITY_KG_M3`]) in place of the air's, its own ballistic coefficient and drag
+//! function, and none of the wind: [`WATER_TUMBLE_DRAG`] times the drag of its own numbers,
+//! since a round in water tumbles at once. There Heun's method is not stable (`k v dt` is
+//! about 5 for a rifle round), so a stretch in water is flown by the closed form of quadratic
+//! drag ([`advance_in_water`]), which no speed can upset. Below [`WATER_SPENT_MPS`] the round
+//! is spent; a round that meets the surface under [`WATER_RICOCHET_DEG`] skips off it
+//! (`crate::combat::fly`, `docs/design/ballistics.md`, *In water*; the constants and their
+//! sources in `docs/decisions.md`, 2026-12-08).
 
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_world::Environment;
+use serde::Serialize;
 
 use crate::{DT, GRAVITY_MPS2, PROJECTILE_SUBSTEPS};
 
@@ -77,6 +90,42 @@ const GAMMA_AIR: f64 = 1.4;
 const KELVIN_OFFSET: f64 = 273.15;
 /// The coldest air the formulas take, kelvin, so nothing divides by zero high up.
 const MIN_TEMPERATURE_K: f64 = 150.0;
+
+/// The medium a projectile flies through (`docs/design/ballistics.md`, *In water*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Medium {
+    /// The air.
+    Air,
+    /// Under the surface of a water area.
+    Water,
+}
+
+/// Density of water, kilograms per cubic metre: what the drag of a round under the surface
+/// of a water area uses in place of the air's (pure water is 999.97 at 4 C, sea water about
+/// 1025).
+pub const WATER_DENSITY_KG_M3: f64 = 1000.0;
+/// Times the drag of its own numbers a round meets in water. A rifle round is spin-stabilised
+/// in air; in water, 800 times denser, the overturning moment is 800 times stronger against
+/// the same spin, so it yaws within a hand's width of the surface and tumbles: it shows the
+/// water its flank, four calibres long and as blunt as a cylinder's side. Fitted so that a
+/// round is spent where the firing tests say: with 5 a 5.56 mm M855 at 922 m/s is spent
+/// 1.0 m under the surface and a 7.62 mm M80 at 838 m/s in 1.4 m (Hatcher reports a .30-06
+/// ball spent within about a metre), where the drag of the point alone would take 6 and 8 m
+/// (`docs/decisions.md`, 2026-12-08).
+pub const WATER_TUMBLE_DRAG: f64 = 5.0;
+/// Below this speed, metres per second, a round in water is spent: its flight ends with a
+/// `spent` event and no hit. A stated number: at 30 m/s a 4 g round carries under 2 J.
+pub const WATER_SPENT_MPS: f64 = 30.0;
+/// A round that meets the surface of water at an angle below this, taken between its path
+/// and the surface, skips off instead of going in. The critical angle of incidence measured
+/// for bullets on water is 6 to 7 degrees (Burke and Rowe, *Bullet Ricochet: A Comprehensive
+/// Review*, Journal of Forensic Sciences 37(5), 1992).
+pub const WATER_RICOCHET_DEG: f64 = 7.0;
+/// The angle a round leaves the surface of water at, over the angle it came in at: bullets
+/// ricochet off water at 2 to 3 times the impact angle (Di Maio, *Gunshot Wounds*, after the
+/// same review).
+pub const WATER_RICOCHET_TURN: f64 = 2.0;
 
 /// The G7 reference drag function: drag coefficient by Mach number.
 ///
@@ -412,7 +461,19 @@ pub fn advance(flight: Flight, bc: f64, air: &Air) -> Flight {
 /// of `table`'s standard projectile) through `air`, by the reference drag function `table` and
 /// Heun's method. [`advance`] is this with [`G7`]; no launcher flies by another table.
 pub fn advance_by(flight: Flight, bc: f64, air: &Air, table: &[(f64, f64)]) -> Flight {
-    let dt = SUBSTEP_S;
+    heun(flight, bc, air, table, SUBSTEP_S)
+}
+
+/// One stretch of `dt` seconds of flight with ballistic coefficient `bc` through `air`, by
+/// [`advance`]'s method: a part of a substep, where the substep is cut (at the surface of
+/// the water).
+pub fn advance_for(flight: Flight, bc: f64, air: &Air, dt: f64) -> Flight {
+    heun(flight, bc, air, &G7, dt)
+}
+
+/// One stretch of `dt` seconds of flight through `air` with ballistic coefficient `bc`, by
+/// the reference drag function `table` and Heun's method.
+fn heun(flight: Flight, bc: f64, air: &Air, table: &[(f64, f64)], dt: f64) -> Flight {
     let [vx, vy, vz] = flight.velocity;
     let [px, py, pz] = flight.position;
     let [ax, ay, az] = acceleration(flight.velocity, bc, air, table);
@@ -430,6 +491,49 @@ pub fn advance_by(flight: Flight, bc: f64, air: &Air, table: &[(f64, f64)]) -> F
             pz + 0.5 * (vz + nz) * dt,
         ],
         velocity: [nx, ny, nz],
+    }
+}
+
+/// One stretch of `dt` seconds of flight through still water with ballistic coefficient
+/// `bc`, in the form of [`G7`] (see the module docs, *In water*): the round's own law with the
+/// density of water and [`WATER_TUMBLE_DRAG`] times its drag, by the closed form of
+/// quadratic drag, which no speed can upset: with `k = rho_w Cd_G7(M) WATER_TUMBLE_DRAG /
+/// (2 BC)` per metre, `v' = (v + g dt) / (1 + k |v| dt)`, and the way the round covers,
+/// `ln(1 + k |v| dt) / k` along `v` (the drag does not turn it, and gravity's own share of
+/// the way is micrometres in a substep). The speed of sound is the air's, as for every round.
+/// The numbers of a hostile flight (a speed or a coefficient that is not finite) never panic
+/// and never make a speed that grew: where the drag cannot be measured there is none.
+pub fn advance_in_water(flight: Flight, bc: f64, air: &Air, dt: f64) -> Flight {
+    let [vx, vy, vz] = flight.velocity;
+    let [px, py, pz] = flight.position;
+    let speed = (vx * vx + vy * vy + vz * vz).sqrt();
+    let mach = if air.speed_of_sound_mps > 0.0 {
+        speed / air.speed_of_sound_mps
+    } else {
+        0.0
+    };
+    let drag = WATER_DENSITY_KG_M3 * WATER_TUMBLE_DRAG * drag_coefficient(&G7, mach) / (2.0 * bc);
+    let k = if drag.is_finite() && drag > 0.0 {
+        drag
+    } else {
+        0.0
+    };
+    let h = k * speed * dt;
+    let factor = if h.is_finite() && h >= 0.0 {
+        1.0 / (1.0 + h)
+    } else {
+        1.0
+    };
+    let velocity = [vx * factor, (vy - GRAVITY_MPS2 * dt) * factor, vz * factor];
+    let reach = if k > 0.0 { h.pln_1p() / k } else { speed * dt };
+    let along = if speed.is_finite() && speed > 0.0 {
+        reach / speed
+    } else {
+        dt
+    };
+    Flight {
+        position: [px + vx * along, py + vy * along, pz + vz * along],
+        velocity,
     }
 }
 
@@ -548,4 +652,156 @@ pub fn flight_table(
     }
 
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn still_air() -> Air {
+        Air {
+            density_kg_m3: 1.225,
+            speed_of_sound_mps: 340.3,
+            wind_mps: [0.0; 3],
+        }
+    }
+
+    fn flight(velocity: [f64; 3]) -> Flight {
+        Flight {
+            position: [0.0; 3],
+            velocity,
+        }
+    }
+
+    fn speed(v: [f64; 3]) -> f64 {
+        (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    }
+
+    #[test]
+    fn a_rifle_round_in_water_is_stopped_by_the_closed_form_in_one_substep() {
+        // An M855 (BC 135) straight down at 922 m/s: k = 1000 * 5 * Cd(M 2.71) / 270 is 4.78
+        // per metre, k v dt is 9.2 with dt 1/480, so after one substep it goes at about
+        // 90.5 m/s having covered 0.485 m. With the point-forward drag alone (no tumble, k
+        // 0.96 per metre) it would still go at 325 m/s after 1.09 m: Heun's step at k v dt
+        // 9.2 would not even be stable (1 - h + h^2 / 2 is 34).
+        let next = advance_in_water(flight([0.0, -922.0, 0.0]), 135.0, &still_air(), SUBSTEP_S);
+        let out = speed(next.velocity);
+        assert!((out - 90.5).abs() < 0.2, "{out}");
+        assert!(
+            (next.position[1] + 0.485).abs() < 0.002,
+            "{:?}",
+            next.position
+        );
+        assert!(next.velocity[0].abs() < 1e-12 && next.velocity[2].abs() < 1e-12);
+        // In the air the same stretch by Heun loses 2.05 m/s of it (16 m/s in a tick).
+        let plain = advance_for(flight([0.0, -922.0, 0.0]), 135.0, &still_air(), SUBSTEP_S);
+        assert!(
+            (speed(plain.velocity) - 919.95).abs() < 0.1,
+            "{:?}",
+            plain.velocity
+        );
+    }
+
+    #[test]
+    fn a_stretch_in_water_never_upsets_whatever_the_numbers() {
+        // Fast rounds only lose; every flight stays finite, for hostile numbers too.
+        for bc in [1000.0, 135.0, 30.0, 1.0] {
+            for v in [3000.0, 922.0, 300.0, 31.0] {
+                let next = advance_in_water(flight([v, 0.0, 0.0]), bc, &still_air(), SUBSTEP_S);
+                let out = speed(next.velocity);
+                assert!(
+                    out.is_finite() && out > 0.0 && out < v,
+                    "bc {bc}, v {v}: {out}"
+                );
+                assert!(next.position.iter().all(|c| c.is_finite() && c.abs() < 4.0));
+            }
+        }
+        // The way it covers is that of the closed form, ln(1 + k v dt) / k: a round of BC 30
+        // at 300 m/s (k 11.56 per metre, k v dt 7.2) covers 18.2 cm in a substep, where in
+        // air it would cover 62 cm, and ends it at 36.3 m/s.
+        let next = advance_in_water(flight([300.0, 0.0, 0.0]), 30.0, &still_air(), SUBSTEP_S);
+        assert!(
+            (next.position[0] - 0.182).abs() < 0.002,
+            "{:?}",
+            next.position
+        );
+        assert!(
+            (speed(next.velocity) - 36.3).abs() < 0.2,
+            "{:?}",
+            next.velocity
+        );
+    }
+
+    #[test]
+    fn hostile_flights_in_water_never_panic() {
+        let air = still_air();
+        for bc in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-300] {
+            for v in [
+                [0.0; 3],
+                [f64::NAN, 0.0, 0.0],
+                [f64::INFINITY; 3],
+                [1e300, -1e300, 0.0],
+            ] {
+                for dt in [0.0, SUBSTEP_S, f64::NAN, -1.0] {
+                    let next = advance_in_water(flight(v), bc, &air, dt);
+                    // Whatever comes out is a number or a NaN the flight is caught on, never a panic.
+                    let _ = next.position.iter().fold(0.0, |a, c| a + c);
+                    let _ = next.velocity.iter().fold(0.0, |a, c| a + c);
+                }
+            }
+        }
+        // No drag to measure: the round falls freely for the stretch.
+        let next = advance_in_water(flight([10.0, 0.0, 0.0]), f64::INFINITY, &air, 0.5);
+        assert_eq!(next.position, [5.0, 0.0, 0.0]);
+        assert!((next.velocity[1] + 0.5 * GRAVITY_MPS2).abs() < 1e-12);
+        // A stretch of no time changes nothing.
+        let same = advance_in_water(flight([0.0, -922.0, 0.0]), 135.0, &air, 0.0);
+        assert_eq!(same, flight([0.0, -922.0, 0.0]));
+        // Without a speed of sound the drag is that of the table's first value.
+        let mute = Air {
+            speed_of_sound_mps: 0.0,
+            ..still_air()
+        };
+        let next = advance_in_water(flight([0.0, -922.0, 0.0]), 135.0, &mute, SUBSTEP_S);
+        assert!(
+            (speed(next.velocity) - 175.2).abs() < 0.3,
+            "{:?}",
+            next.velocity
+        );
+    }
+
+    #[test]
+    fn a_full_stretch_by_the_variable_step_is_the_substep_to_the_bit() {
+        let air = still_air();
+        for v in [[800.0, 0.0, 0.0], [0.0, -300.0, 2.0], [12.5, 7.0, -3.0]] {
+            assert_eq!(
+                advance_for(flight(v), 135.0, &air, SUBSTEP_S),
+                advance(flight(v), 135.0, &air)
+            );
+        }
+        // Two half stretches of Heun are not the whole one: a stretch is cut only where the
+        // substep is (at the surface of the water), never in the open air.
+        let air = Air {
+            wind_mps: [3.0, 0.0, 0.0],
+            ..still_air()
+        };
+        let whole = advance_for(flight([500.0, 0.0, 0.0]), 135.0, &air, SUBSTEP_S);
+        let half = advance_for(flight([500.0, 0.0, 0.0]), 135.0, &air, 0.5 * SUBSTEP_S);
+        let twice = advance_for(half, 135.0, &air, 0.5 * SUBSTEP_S);
+        assert_ne!(whole.velocity, twice.velocity);
+    }
+
+    #[test]
+    fn a_skip_leaves_at_twice_the_angle_it_came_in_at_with_its_speed() {
+        let normal = [0.0, 1.0, 0.0];
+        for degrees in [2.0, 5.0, 6.9] {
+            let (s, c) = deg_to_rad(degrees).psin_cos();
+            let (out, kept) = crate::penetrate::skip([c, -s, 0.0], normal);
+            assert_eq!(kept, 1.0);
+            let leaves_at = (out[1] / out[0]).patan();
+            assert!((leaves_at - deg_to_rad(2.0 * degrees)).abs() < 1e-12);
+            assert!(out[1] > 0.0 && out[0] > 0.0);
+            assert!((speed(out) - 1.0).abs() < 1e-12);
+        }
+    }
 }
