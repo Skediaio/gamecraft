@@ -156,6 +156,7 @@ pub mod sky;
 pub mod sound;
 mod sprite;
 pub mod statemachine;
+mod stock;
 mod store;
 mod stowage;
 mod surface;
@@ -267,7 +268,7 @@ pub use hull::{
 pub use instance::ChildEdit;
 pub use inventory::{
     AcceptRule, Container, Feed, ITEM_BOX_MAX_M, ITEM_BOX_MIN_M, Item, ItemHold, Lootable,
-    Magazine, NESTING_MAX, ReloadEmpty, Slot, expand_pattern, is_tag, item_collider,
+    Magazine, NESTING_MAX, ReloadEmpty, Slot, Stock, expand_pattern, is_tag, item_collider,
 };
 pub use joint::{Joint, JointKind, JointMotor};
 pub use jump::Jump;
@@ -318,6 +319,7 @@ pub use sky::Date;
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
 pub use statemachine::{GRAPH_FORMAT, Machine};
+pub use stock::{Landed, STOCK_COPY_MAX_ENTITIES, Taken};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
 pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};

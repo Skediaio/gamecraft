@@ -880,21 +880,36 @@ impl Sim {
             .and_then(Entity::container)
             .and_then(|c| c.slot("well"))
             .and_then(|s| s.items.first().copied());
-        // The new magazine out of its slot, so that the old one finds room there.
-        self.world.unstow(job.magazine);
+        // The new magazine out of its slot, so that the old one finds room there. Out of a
+        // container with endless stock it is not taken out: a copy of it goes to the well and
+        // the magazine stays (`docs/design/inventory.md`, *Endless stock*).
+        let endless = self.world.is_endless_stock(job.magazine);
+        if !endless {
+            self.world.unstow(job.magazine);
+        }
         if let Some(old) = old {
             self.put_old_magazine(id, job.weapon, old, &job);
         }
-        if self.world.stow(job.magazine, job.weapon, "well").is_err() {
-            // The well would not take it: back where it came from, nothing changed for good.
-            let _ = self.world.stow(job.magazine, job.container, &job.slot);
+        let units = self
+            .world
+            .entity(job.magazine)
+            .and_then(Entity::item)
+            .map_or(1, |item| item.count);
+        // The well would not take it: back where it came from, nothing changed for good.
+        let Ok(loaded) = self
+            .world
+            .move_into(job.magazine, units, job.weapon, "well")
+        else {
+            if !endless {
+                let _ = self.world.stow(job.magazine, job.container, &job.slot);
+            }
             return;
-        }
+        };
         feed_chamber(&mut self.world, &mut self.chambers, job.weapon);
         self.kit_events.push(EventKind::Reloaded {
             who: id,
             weapon: job.weapon,
-            magazine: job.magazine,
+            magazine: loaded.item,
             from: crate::events::Source {
                 container: job.container,
                 slot: job.slot,
