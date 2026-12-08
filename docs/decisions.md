@@ -8,6 +8,29 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
+
+Picture parity, two gaps found on 2026-12-08 ("a picture shows what the window shows").
+Decisions:
+
+- **The lie share is the simulation's: `gamecraft_sim::Posture::lying`.** The window worked
+  it out in its own rig and `view.render` did not pass it at all, so a still of a character
+  lying on the ground drew its weapon 20 cm under the eye, its lower half under the ground
+  (`design/held-weapon.md`, *Lying*). The function moved to the simulation, where `reach`
+  already grew by the same share, and both the window's rig and the host take it from there:
+  `RenderRequest.lying` of a first-person request that follows a character of a running
+  world, 0 otherwise. One function, so the two cannot drift apart again.
+- **`MAGAZINE FULL` says so only of a full magazine.** The built-in profile's magazine by
+  feel held every share from 0.75 up in its top band, so the first shots of every magazine
+  read `MAGAZINE FULL`, in the window and in a picture after `sim.fire`. The band is
+  `nearly_full` from 0.75 up (`hud.magazine.nearly_full`), and `full` from 1. Chosen because
+  the words are a person's reading of a share an agent reads as a number (`hud.state`'s
+  `value`), and a magazine a round short is not full. A pack's own profile keeps its bands.
+
+Why: the same world is shown the same way to a person at the window, a picture and an agent,
+and whatever the engine knows an agent can ask for (rule 4): the share is the truth, the words
+of a HUD are a reading of it.
+
 ### 2026-12-08: A pane's scroll ends where its last row is the last one the pane shows, by one rule for `ui.act`, the wheel and the picture
 
 A game asked (request 100): `ui.act {op: "scroll", pane: "own", by: 1000}` on the inventory
