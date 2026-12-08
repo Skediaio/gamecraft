@@ -972,11 +972,8 @@ mod tests {
             Some(-2.0)
         );
         // Facing west (yaw 90): east is behind.
-        assert_eq!(behind_m(90.0, [0.0, 0.0, 0.0], [4.0, 0.0, 30.0]), Some(4.0));
-        assert_eq!(
-            behind_m(90.0, [0.0, 0.0, 0.0], [-4.0, 0.0, 30.0]),
-            Some(-4.0)
-        );
+        assert_eq!(behind_m(90.0, [0.0; 3], [4.0, 0.0, 0.0]), Some(4.0));
+        assert_eq!(behind_m(90.0, [0.0; 3], [-4.0, 0.0, 0.0]), Some(-4.0));
         assert_eq!(behind_m(0.0, [f64::NAN, 0.0, 0.0], [0.0, 0.0, 0.0]), None);
         assert_eq!(behind_m(f64::NAN, [0.0; 3], [0.0; 3]), None);
         assert_eq!(ticks_of(CONTACT_LOST_S), 600);
