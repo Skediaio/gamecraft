@@ -638,15 +638,6 @@ fn a_picture_of_a_world_after_a_shot_shows_the_holes_and_the_dust_and_the_dust_g
     assert!(s.finish());
 }
 
-/// How many pixels differ between `a` and `b`, any channel by more than two levels: what a
-/// kick moves.
-fn differing_whole(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)) -> usize {
-    a.2.chunks_exact(4)
-        .zip(b.2.chunks_exact(4))
-        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
-        .count()
-}
-
 /// The darkest channel of a pixel that is a flash's: a flash tone-maps to near white.
 const FLASH_MIN: u8 = 150;
 /// How much a pixel of a flash differs from what the same picture shows without it.
@@ -790,13 +781,13 @@ fn a_still_one_frame_after_a_shot_shows_the_flash_and_none_half_a_second_on() {
     // The kick moves the gun while it lasts, and nothing of it is left half a second on:
     // the gun and its shadow are the picture before the shot's. The same picture again is
     // the same picture.
-    let moved = differing_whole(&kicked, &rest);
+    let moved = changed_by(&kicked, &rest, 3);
     println!("pixels the kick moves, three frames after the shot: {moved}");
     assert!(moved > 10, "the kick holds the gun: {moved}");
     let left = differing(&after, &rest, (250, 150, 390, 330));
     println!("pixels that differ around the gun half a second after the shot: {left}");
     assert!(left <= 5, "at rest half a second on: {left}");
-    assert_eq!(differing_whole(&again, &after), 0, "the same picture again");
+    assert_eq!(changed_by(&again, &after, 3), 0, "the same picture again");
 }
 
 /// How many pixels of `a` and `b` differ inside the box `x0..x1` by `y0..y1`.
