@@ -461,7 +461,9 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// `ricochet` event says the direction the round took afterwards
 /// (`docs/design/effects.md`, *What starts an effect*), so its seventeen events hash to
 /// another value (`635219330c480a37`; it was `b4c1074f275aa38d`); the state at ticks 0, 60
-/// and 120 hashes as it did.
+/// and 120 hashes as it did. The same holds for the seven events of the `material-live` play,
+/// whose last is a bounce (`dc8c960f67843e37`; it was `f70ddfef92381898`), merged from the
+/// other branch on 2026-12-08: every state hash of that play stands.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 4] = [
@@ -556,7 +558,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "materials",
                 "1b5b4c920a8a0dea",
                 "7 events",
-                "f70ddfef92381898",
+                "dc8c960f67843e37",
             ],
         ),
     ];
@@ -1637,7 +1639,9 @@ fn the_plate_worn_scenario_stops_wears_fails_and_leaves_the_zone_open() {
 
 /// The materials table while the world plays (`material-live`): a hash after each shot and
 /// each change of the table and at the end, the refusal in between; the story is the one told
-/// above, and the hashes are the pinned ones (`materials_without_wear_hash_as_they_did`).
+/// above, and the hashes are the pinned ones (`materials_without_wear_hash_as_they_did`); its
+/// seven events were pinned again on 2026-12-08, the bounced round's `ricochet` event saying
+/// its `direction` (`docs/design/effects.md`).
 #[test]
 fn the_material_live_scenario_changes_what_a_round_meets_between_two_shots() {
     let o = outcome("material-live");
@@ -1649,7 +1653,7 @@ fn the_material_live_scenario_changes_what_a_round_meets_between_two_shots() {
     let events = all.split_off(all.len() - 2).to_vec();
     assert_eq!(
         events,
-        ["7 events", "f70ddfef92381898"],
+        ["7 events", "dc8c960f67843e37"],
         "seven events: through, stopped, stopped, through, hit, hit and bounced"
     );
     assert_eq!(
