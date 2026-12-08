@@ -10537,8 +10537,9 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         )
         .map_err(|_| format!("{name} has no position"))
     };
-    // The ball is driven south at a metre a second, its turn taken with it (it slides, as a
-    // brakeless ball would not): straight at the wall, never along it.
+    // The ball is driven south at a metre a second, its turn taken with it each tick (the
+    // ground gives it a new one as it slides, so its origin, the bottom of it, wanders round
+    // its middle): where it is measured by its centre of mass, from the bodies of an answer.
     let drive = |play: &mut Play| -> Result<(), String> {
         run(
             &mut play.session,
@@ -10546,6 +10547,24 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
             &json!({"entity": "Ball", "velocity_mps": [0.0, 0.0, 1.0]}),
         )
         .map(|_| ())
+    };
+    let centre_in = |answer: &Value, name: &str| -> Result<[f64; 3], String> {
+        let centre = answer
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|b| b.get("name").and_then(Value::as_str) == Some(name))
+            })
+            .and_then(|b| b.get("centre_of_mass"))
+            .cloned()
+            .ok_or_else(|| format!("the answer lists no body {name} with a centre of mass"))?;
+        serde_json::from_value(centre).map_err(|_| format!("the body {name} has no centre"))
+    };
+    let centre_of = |play: &mut Play, name: &str| -> Result<[f64; 3], String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        centre_in(&state, name)
     };
     let fired = |play: &mut Play, gun: &str| -> Result<Value, String> {
         run(
@@ -10589,8 +10608,8 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
     // time, a radius from the wall, never through it.
     for _ in 0..60 {
         drive(&mut play)?;
-        run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
-        let at = position_of(&mut play, "Ball")?;
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        let at = centre_in(&answer, "Ball")?;
         if at[2] > 11.81 {
             return Err(format!(
                 "driven at the wall, the ball went through it: it is at {at:?}, past a radius \
@@ -10599,8 +10618,9 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         }
     }
     play.checkpoint()?;
-    let held = position_of(&mut play, "Ball")?;
-    if (held[0] - 3.0).abs() > 1e-3 || held[1].abs() > 0.01 || (held[2] - 11.8).abs() > 0.01 {
+    let held = centre_of(&mut play, "Ball")?;
+    if (held[0] - 3.0).abs() > 1e-3 || (held[1] - 0.2).abs() > 0.01 || (held[2] - 11.8).abs() > 0.01
+    {
         return Err(format!(
             "driven at the wall for two seconds, the ball is at {held:?}, not a radius from it \
              at (3, 0, 11.8)"
@@ -10650,10 +10670,11 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         }
         stopped.push(json!([name, at]));
     }
-    // Let go eight seconds ago, the ball is where the wall held it: on the ground, a radius
-    // from the wall, on its north side.
-    let ball = position_of(&mut play, "Ball")?;
-    if (ball[0] - 3.0).abs() > 1e-3 || (ball[2] - 11.8).abs() > 0.01 || ball[1].abs() > 0.01 {
+    // Let go eight seconds ago, the ball is where the wall held it: its middle a radius
+    // over the ground and a radius from the wall, on its north side.
+    let ball = centre_of(&mut play, "Ball")?;
+    if (ball[0] - 3.0).abs() > 1e-3 || (ball[1] - 0.2).abs() > 0.01 || (ball[2] - 11.8).abs() > 0.01
+    {
         return Err(format!(
             "let go, the ball is at {ball:?}, not a radius from the L's wall at (3, 0, 11.8)"
         ));

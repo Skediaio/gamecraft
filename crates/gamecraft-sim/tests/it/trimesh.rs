@@ -731,12 +731,23 @@ fn a_ball_driven_at_the_wall_of_an_l_is_held_a_radius_from_it_and_a_swept_ball_m
         .is_none(),
         "the sweep met something in the free quadrant"
     );
-    // A ray cast through the physics (a query in the running world) meets the same wall.
-    let hit = sim
-        .raycast_moving([13.0, 1.0, 5.0], [0.0, 0.0, 1.0], 100.0, Groups::EVERYWHERE)
-        .expect("the ray meets the wall");
-    assert_eq!(hit.met, Met::Solid(ruin), "{hit:?}");
-    assert!((hit.at - 5.0).abs() < 1e-9, "{hit:?}");
+    // A ray of the engine's own over the running world meets the same wall 5 m along, its
+    // normal facing it (`raycast_moving` is for what moves: bodies and characters, and leaves
+    // solids to this).
+    let found = ray::cast(
+        sim.world(),
+        None,
+        [13.0, 1.0, 5.0],
+        [0.0, 0.0, 1.0],
+        100.0,
+        |_| false,
+    )
+    .expect("the ray meets the wall");
+    assert_eq!(found.entity, Some(ruin), "{found:?}");
+    assert!((found.hit.distance_m - 5.0).abs() < 1e-9, "{found:?}");
+    for (got, want) in found.hit.normal.iter().zip([0.0, 0.0, -1.0]) {
+        assert!((got - want).abs() < 1e-9, "{found:?}");
+    }
     // The same sweep against the box starts inside it.
     let mut boxed = measured();
     with_model(

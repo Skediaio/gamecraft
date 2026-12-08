@@ -2725,7 +2725,9 @@ mod tests {
         assert_eq!(distance_to_triangle([1.0, 1.0, 3.0], tri), Some(3.0));
         assert_eq!(distance_to_triangle([0.0, 0.0, -2.0], tri), Some(4.0));
         assert_eq!(distance_to_triangle([f64::NAN, 0.0, 0.0], tri), None);
+        // A triangle that is no triangle is never asked of (the mesh left it out); asked
+        // anyway, it answers for what its corners are: the point lies on them.
         let line = [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
-        assert_eq!(distance_to_triangle([1.0, 0.0, 0.0], line), None);
+        assert_eq!(distance_to_triangle([1.0, 0.0, 0.0], line), Some(0.0));
     }
 }
