@@ -1370,10 +1370,15 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
 
 /// Repinned 2026-12-08: since the first body of a running world meets every fixed solid (the
 /// item-tumble merge), the crate is held by every wall, and the scout arrives a little otherwise.
-/// The state hash when the scout is got round the crate and has arrived, and when the second
-/// one's order failed at the gate: the finding, the tries and the failure are the same on
-/// every target (the browser's half is `cargo xtask wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "a6f884ea9449d5c3";
+/// Repinned again 2026-12-08 for the attachment's collider and mass: `sim.state` lists each
+/// body with what it weighs with everything mounted on its model and where that weighs
+/// (`mass_kg`, `centre_of_mass`), and the crate is a body, so the text of the answer changed;
+/// the state hash at every second is what it was.
+/// The hash of `sim.state`'s answer when the scout is got round the crate and has arrived,
+/// and the state hash when the second one's order failed at the gate: the finding, the tries
+/// and the failure are the same on every target (the browser's half is `cargo xtask
+/// wasm-hash`).
+const HELD_BACK_ARRIVED: &str = "70067bff3c30d1d0";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]
