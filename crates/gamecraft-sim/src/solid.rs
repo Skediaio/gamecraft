@@ -233,7 +233,8 @@ impl Solids {
             return;
         }
         for (solid, owner) in self.solids.iter_mut().zip(&self.owners) {
-            if matches!(solid.footprint, Footprint::Prism(prism) if prism.on_the_ground)
+            if let Footprint::Prism(prism) = &solid.footprint
+                && prism.on_the_ground
                 && let Some(entity) = world.entity(*owner)
                 && let Some(now) = Solid::from_entity(entity, ground.as_deref())
             {
@@ -456,7 +457,7 @@ impl Solid {
             // the ground under their corners ([`gamecraft_world::Shape::bottoms_on`]): its
             // bottom is the lowest of them.
             let bottoms = shape.bottoms_on(entity, ground);
-            let lowest = bottoms.iter().flatten().fold(0.0, |low, y| low.min(*y));
+            let lowest = bottoms.iter().flatten().fold(0.0_f64, |low, y| low.min(*y));
             let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
             let rings = shape
                 .prism_rings(s)

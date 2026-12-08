@@ -533,7 +533,7 @@ pub fn solids_on(
                 .bottoms_on(entity, ground)
                 .iter()
                 .flatten()
-                .fold(0.0, |low, y| low.min(*y)),
+                .fold(0.0_f64, |low, y| low.min(*y)),
             _ => 0.0,
         };
         if shape.kind == ShapeKind::Prism && !orientation.is_upright() {
@@ -818,7 +818,7 @@ fn tumbled_prism(
         return None;
     }
     Some(Solid {
-        footprint: solid::Footprint::prism(outline),
+        footprint: solid::Footprint::prism(vec![outline]),
         bottom,
         top,
         standable: false,
