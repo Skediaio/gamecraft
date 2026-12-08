@@ -10,9 +10,10 @@
 //! the eyes of a character whose body is left out, so the held weapon alone is in it
 //! (`out/render-fp-loose-port.png`). The simulation's carried weapon follows the stance as
 //! the picture does (`decisions.md`, 2026-12-08), so for a body crouched
-//! (`out/render-fp-loose-crouched.png`) or lying (`out/render-fp-loose-lying.png`) the two
-//! ports are a hand's width apart as well, and the case is handed over from the drawn weapon
-//! as a standing body's is. The GPU test skips without an adapter (and fails with
+//! (`out/render-fp-loose-crouched.png`) or lying (`out/render-fp-loose-lying.png`, 2.4 as wide
+//! as high: beside the eye the weapon hides the case until it is at the edge of a picture 16
+//! by 9) the two ports are a hand's width apart as well, and the case is handed over from the
+//! drawn weapon as a standing body's is. The GPU test skips without an adapter (and fails with
 //! `GAMECRAFT_REQUIRE_GPU=1`). The weapon is the engine's example weapon; the body is built
 //! in the test.
 
@@ -23,7 +24,7 @@
     clippy::indexing_slicing
 )]
 
-use gamecraft_math::{DVec3, Portable};
+use gamecraft_math::{DQuat, DVec3, Portable};
 use gamecraft_render::held::carried as what_it_carries;
 use gamecraft_render::{
     Camera, HANDOVER_MAX_M, HANDOVER_S, Held, LoosePart, Picture, PictureRequest, Shot, Thrown,
@@ -44,6 +45,19 @@ const BODY: &str = "models/body.glb";
 const WEAPON: &str = "models/example-weapon.glb";
 const W: u32 = 640;
 const H: u32 = 360;
+/// The width and height of a picture, in pixels.
+type Size = [u32; 2];
+/// The size of the standing, aimed and crouched pictures: [`W`] by [`H`], 16 by 9.
+const SIZE: Size = [W, H];
+/// The lying still's picture: [`H`] rows, 2.4 times as wide as high. A lying body rests its
+/// weapon's sight line level with its eyes, beside them, so the case comes out of the port
+/// behind the weapon: it is clear of it only five ticks after the shot, 51 degrees right of
+/// the view's axis, where a picture 16 by 9 cuts it in half (on the GPU its centre on column
+/// 639 of 640, so the centre of its pixels 15 px from where the case is drawn). The vertical
+/// field is the same, so the weapon is drawn as in the crouched still and the picture shows
+/// more to the right: the case's centre 319 px right of the middle whatever the width, its
+/// far end at about column 795 of 864.
+const LYING: Size = [864, H];
 /// The eye of the character, level, looking north: where a view through its eyes is taken.
 const EYE: [f64; 3] = [0.0, 1.65, 0.0];
 
@@ -249,21 +263,39 @@ fn eyes() -> Camera {
     }
 }
 
-/// The pixel (column, row from the top) a point of the world falls on in a picture of `camera`.
-fn pixel(camera: &Camera, point: [f64; 3]) -> (f64, f64) {
-    let [x, y] = camera
-        .project(point, f64::from(W) / f64::from(H))
-        .expect("in front");
-    (
-        (x + 1.0) * 0.5 * f64::from(W),
-        (1.0 - y) * 0.5 * f64::from(H),
-    )
+/// The pixel (column, row from the top) a point of the world falls on in a picture of `size`
+/// by `camera`.
+fn pixel(size: Size, camera: &Camera, point: [f64; 3]) -> (f64, f64) {
+    let [w, h] = size.map(f64::from);
+    let [x, y] = camera.project(point, w / h).expect("in front");
+    ((x + 1.0) * 0.5 * w, (1.0 - y) * 0.5 * h)
 }
 
-fn picture(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
+/// Whether a part drawn at `at`, turned as `rotation` says, is whole in a picture of `size` by
+/// `camera`: both ends of each of the three axes of the box around it (`half`: half the box's
+/// size in the part's own axes) fall inside the picture.
+fn whole(size: Size, camera: &Camera, at: [f64; 3], rotation: [f64; 4], half: [f64; 3]) -> bool {
+    let [w, h] = size.map(f64::from);
+    let turn = DQuat::from_array(rotation);
+    let [hx, hy, hz] = half;
+    [[hx, 0.0, 0.0], [0.0, hy, 0.0], [0.0, 0.0, hz]]
+        .into_iter()
+        .all(|axis| {
+            [-1.0, 1.0].into_iter().all(|sign| {
+                let p = DVec3::from_array(at) + turn * DVec3::from_array(axis) * sign;
+                camera.project(p.to_array(), w / h).is_some_and(|[x, y]| {
+                    let (col, row) = ((x + 1.0) * 0.5 * w, (1.0 - y) * 0.5 * h);
+                    (0.0..=w).contains(&col) && (0.0..=h).contains(&row)
+                })
+            })
+        })
+}
+
+fn picture(r: &mut WorldRenderer, size: Size, camera: Camera, time_s: f64) -> Picture {
+    let [w, h] = size;
     r.render(&PictureRequest {
-        width: W,
-        height: H,
+        width: w,
+        height: h,
         camera,
         time_s,
         shadow_filter: None,
@@ -272,12 +304,14 @@ fn picture(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
     .unwrap()
 }
 
-/// The pixels of `a` that differ from `b`, as their count and their centre (column, row).
+/// The pixels of `a` that differ from `b` (two pictures of one size), as their count and
+/// their centre (column, row).
 fn differing(a: &Picture, b: &Picture) -> (u32, f64, f64) {
+    let (w, h) = (a.width, a.height);
     let (mut n, mut sx, mut sy) = (0u32, 0.0, 0.0);
-    for row in 0..H {
-        for col in 0..W {
-            let i = ((row * W + col) * 4) as usize;
+    for row in 0..h {
+        for col in 0..w {
+            let i = ((row * w + col) * 4) as usize;
             if (0..3).any(|c| a.rgba[i + c].abs_diff(b.rgba[i + c]) > 2) {
                 n += 1;
                 sx += f64::from(col);
@@ -386,7 +420,7 @@ fn a_case_leaves_the_port_of_the_held_weapon_and_hands_over_to_the_simulation() 
     r.shot(walker, Shot::Fire, shot_s, [0.0, 1.62, -0.6], None);
     r.set_out_nodes(sim.out_nodes());
     r.set_loose_parts(Vec::new());
-    let _ = picture(&mut r, eyes(), 1.0);
+    let _ = picture(&mut r, SIZE, eyes(), 1.0);
     // Where the weapon is drawn, and its port there.
     let frame = r
         .held_frame()
@@ -423,14 +457,14 @@ fn a_case_leaves_the_port_of_the_held_weapon_and_hands_over_to_the_simulation() 
         let age_s = step as f64 * DT;
         let at_s = 1.0 + (step - 1) as f64 * DT;
         r.set_loose_parts(Vec::new());
-        let without = picture(&mut r, eyes(), at_s);
+        let without = picture(&mut r, SIZE, eyes(), at_s);
         r.set_loose_parts(loose(&sim));
-        let with = picture(&mut r, eyes(), at_s);
+        let with = picture(&mut r, SIZE, eyes(), at_s);
         let case = &r.drawn_loose_parts()[0];
         let simulated = sim.loose_parts()[0].pose.position;
         let (n, cx, cy) = differing(&with, &without);
-        let drawn_at = pixel(&eyes(), case.position);
-        let simulated_at = pixel(&eyes(), simulated);
+        let drawn_at = pixel(SIZE, &eyes(), case.position);
+        let simulated_at = pixel(SIZE, &eyes(), simulated);
         let moved = distance(case.position, drawn_port);
         // What is left of the move: the share of the handover times the ports' distance.
         let faded = (1.0 - case.handover) * offset_m;
@@ -510,8 +544,8 @@ fn a_case_leaves_the_port_of_the_held_weapon_and_hands_over_to_the_simulation() 
         cy,
         at: drawn_at,
     } = still.expect("the case leaves the weapon and shows in the picture within the handover");
-    let simulated_at = pixel(&eyes(), simulated);
-    let port_at = pixel(&eyes(), drawn_port);
+    let simulated_at = pixel(SIZE, &eyes(), simulated);
+    let port_at = pixel(SIZE, &eyes(), drawn_port);
     let still_line = format!(
         "the still, {step} ticks after the shot ({:.4} s): the port as drawn {drawn_port:?}, on the pixel ({:.1}, {:.1}); the case drawn {drawn:?}, on the pixel ({:.1}, {:.1}); the simulated case {simulated:?}, on the pixel ({:.1}, {:.1}); {n} pixels differ from the same frame without the case, centred on ({cx:.1}, {cy:.1})",
         step as f64 * DT,
@@ -545,7 +579,7 @@ fn a_case_leaves_the_port_of_the_held_weapon_and_hands_over_to_the_simulation() 
         target: [0.0, 1.5, -0.2],
         fov_y_deg: 50.0,
     };
-    let _ = picture(&mut r, from_the_side, 1.0 + 9.0 * DT);
+    let _ = picture(&mut r, SIZE, from_the_side, 1.0 + 9.0 * DT);
     let case = &r.drawn_loose_parts()[0];
     assert_eq!(
         case.position, simulated,
@@ -566,7 +600,7 @@ fn a_case_leaves_the_port_of_the_held_weapon_and_hands_over_to_the_simulation() 
     let mut other = loose(&sim);
     other[0].thrown.as_mut().unwrap().entity = EntityId(99);
     r.set_loose_parts(other);
-    let _ = picture(&mut r, eyes(), 1.0 + 10.0 * DT);
+    let _ = picture(&mut r, SIZE, eyes(), 1.0 + 10.0 * DT);
     assert_eq!(
         r.drawn_loose_parts()[0].position,
         simulated,
@@ -575,7 +609,7 @@ fn a_case_leaves_the_port_of_the_held_weapon_and_hands_over_to_the_simulation() 
     assert_eq!(r.drawn_loose_parts()[0].handover, 0.0);
     r.set_held(None);
     r.set_loose_parts(loose(&sim));
-    let _ = picture(&mut r, eyes(), 1.0 + 11.0 * DT);
+    let _ = picture(&mut r, SIZE, eyes(), 1.0 + 11.0 * DT);
     assert_eq!(
         r.drawn_loose_parts()[0].position,
         simulated,
@@ -630,7 +664,7 @@ fn aimed_the_case_leaves_the_port_of_the_weapon_as_aimed() {
         target: [EYE[0], EYE[1], EYE[1] - 10.0],
         fov_y_deg: gamecraft_render::held::fov_deg(70.0, gamecraft_render::held::AIM_FOV_SHARE),
     };
-    let _ = picture(&mut r, camera, 1.0);
+    let _ = picture(&mut r, SIZE, camera, 1.0);
     let frame = r.held_frame().expect("aimed, the weapon is drawn");
     let port = world
         .model_sockets(WEAPON)
@@ -669,9 +703,26 @@ fn aimed_the_case_leaves_the_port_of_the_weapon_as_aimed() {
 /// the simulated pose moved by the distance between the two ports (short of the whole move by
 /// what has faded of it), one tick's flight out of the drawn port, and once the handover is
 /// over it is the simulated pose, bit for bit. The still of the first frame the case is clear
-/// of the weapon is saved as `name`, with the frame by frame in a text file of that name.
-fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, name: &str) {
+/// of the weapon is saved as `name`, with the frame by frame in a text file of that name: the
+/// picture is `size`, and the case must be whole in it there, for the centre of its pixels to
+/// be where the case is drawn.
+fn bent(
+    r: &mut WorldRenderer,
+    stance: Stance,
+    stance_height: f64,
+    lying: f64,
+    size: Size,
+    name: &str,
+) {
+    let [w, h] = size;
+    r.resize(w, h);
     let (world, hf, mut sim, walker) = scene();
+    let half = world
+        .model_nodes(WEAPON)
+        .and_then(|nodes| nodes.get("case"))
+        .and_then(|node| node.bounds)
+        .map(|bounds| bounds.half())
+        .expect("the host measured the box of the weapon's case node");
     let in_it = Input {
         stance,
         stance_height,
@@ -717,7 +768,7 @@ fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, n
     );
     r.set_out_nodes(sim.out_nodes());
     r.set_loose_parts(Vec::new());
-    let _ = picture(r, camera, 1.0);
+    let _ = picture(r, size, camera, 1.0);
     let frame = r
         .held_frame()
         .expect("the weapon is drawn on the held frame");
@@ -761,20 +812,21 @@ fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, n
         let age_s = step as f64 * DT;
         let at_s = 1.0 + (step - 1) as f64 * DT;
         r.set_loose_parts(Vec::new());
-        let without = picture(r, camera, at_s);
+        let without = picture(r, size, camera, at_s);
         r.set_loose_parts(loose(&sim));
-        let with = picture(r, camera, at_s);
+        let with = picture(r, size, camera, at_s);
         let case = &r.drawn_loose_parts()[0];
         let simulated = sim.loose_parts()[0].pose.position;
         let (n, cx, cy) = differing(&with, &without);
-        let drawn_at = pixel(&camera, case.position);
+        let drawn_at = pixel(size, &camera, case.position);
+        let in_picture = whole(size, &camera, case.position, case.rotation, half);
         let moved = distance(case.position, drawn_port);
         let faded = (1.0 - case.handover) * offset_m;
         let off_by = (DVec3::from_array(moved_by(case.position, simulated))
             - DVec3::from_array(offset))
         .length();
         let line = format!(
-            "{step} ticks after the shot (age {age_s:.4} s, handover {:.3}): drawn {:?}, {:.3} m from the drawn port; simulated {:?}, {:.3} m from it; the drawn is the simulated moved by the ports' offset, short of the whole move by {:.4} m; {n} pixels, centred ({cx:.1}, {cy:.1}); the drawn case projects to ({:.1}, {:.1})",
+            "{step} ticks after the shot (age {age_s:.4} s, handover {:.3}): drawn {:?}, {:.3} m from the drawn port; simulated {:?}, {:.3} m from it; the drawn is the simulated moved by the ports' offset, short of the whole move by {:.4} m; {n} pixels, centred ({cx:.1}, {cy:.1}); the drawn case projects to ({:.1}, {:.1}); whole in the picture: {in_picture}",
             case.handover,
             case.position,
             moved,
@@ -800,6 +852,14 @@ fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, n
             );
         }
         if still.is_none() && n >= 20 {
+            // The still: the first frame the case is clear of the weapon. Cut by the edge of
+            // the picture, the centre of its pixels is not where the case is drawn (the lying
+            // case in a picture 16 by 9: 15 px from it), so there it must be whole.
+            assert!(
+                in_picture,
+                "{name}, {step} ticks after the shot: the case is clear of the weapon but the picture, {w} by {h}, cuts it; its centre on the pixel ({:.1}, {:.1})",
+                drawn_at.0, drawn_at.1
+            );
             still = Some(Still {
                 step,
                 shot: with,
@@ -825,7 +885,7 @@ fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, n
 
     std::fs::create_dir_all(out_dir()).unwrap();
     let text = format!(
-        "{name}: the eye {eye:?}; the port on the body {outlet:?}; the port as drawn {drawn_port:?}, {offset_m:.3} m apart\n{}\n{handed_over}\n",
+        "{name}: the eye {eye:?}; the port on the body {outlet:?}; the port as drawn {drawn_port:?}, {offset_m:.3} m apart; the picture {w} by {h}\n{}\n{handed_over}\n",
         lines.join("\n")
     );
     std::fs::write(out_dir().join(name).with_extension("txt"), text).unwrap();
@@ -867,28 +927,38 @@ fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, n
 }
 
 /// A body lying throws its case from the port level with its bore, where its eyes are, and
-/// rests the weapon it draws at the height of its sight: the two ports are 14 cm apart, and
-/// the case leaves the weapon as the view holds it, a tick's flight out of its port.
+/// rests the weapon it draws at the height of its sight: the two ports are 16 cm apart (the
+/// example weapon declares no sight, so the view rests its default sight line, 7 cm over its
+/// origin, level with the eye, and draws its port 9 cm over the simulation's:
+/// `docs/design/held-weapon.md`, *Open*), and the case leaves the weapon as the view holds it,
+/// a tick's flight out of its port. Beside the eye the weapon hides the case for four ticks;
+/// it comes clear 51 degrees right of the view's axis, where a picture 16 by 9 cuts it, so the
+/// still is taken in [`LYING`], which holds it whole.
 #[test]
 fn lying_the_case_leaves_the_port_of_the_weapon_as_the_view_holds_it() {
     let Some((_guard, mut r)) = renderer() else {
         return;
     };
-    r.resize(W, H);
     r.provide_asset(BODY, body());
     r.provide_asset(WEAPON, weapon());
-    bent(&mut r, Stance::Prone, 1.0, 1.0, "render-fp-loose-lying.png");
+    bent(
+        &mut r,
+        Stance::Prone,
+        1.0,
+        1.0,
+        LYING,
+        "render-fp-loose-lying.png",
+    );
 }
 
 /// A body crouched carries its port as far under its eyes as it did standing, and the view
-/// draws the weapon at the hip of those eyes: 15 cm between the two ports, standing's 14, and
+/// draws the weapon at the hip of those eyes: 14 cm between the two ports, standing's 14, and
 /// the same handover.
 #[test]
 fn crouched_the_case_leaves_the_port_of_the_weapon_as_the_view_holds_it() {
     let Some((_guard, mut r)) = renderer() else {
         return;
     };
-    r.resize(W, H);
     r.provide_asset(BODY, body());
     r.provide_asset(WEAPON, weapon());
     bent(
@@ -896,6 +966,7 @@ fn crouched_the_case_leaves_the_port_of_the_weapon_as_the_view_holds_it() {
         Stance::Crouch,
         0.5,
         0.0,
+        SIZE,
         "render-fp-loose-crouched.png",
     );
 }

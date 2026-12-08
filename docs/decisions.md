@@ -8620,14 +8620,19 @@ Decided by the orchestrator, closing the item open since 2026-12-03; built in `f
 - **The handover reaches a body that crouches or lies.** `HANDOVER_MAX_M` stays half a metre
   and keeps its meaning: one weapon at two places a hand's width apart. With the two frames
   agreeing, the port of the weapon as the first person draws it and the port where the
-  simulation has it are 15 cm apart for the engine's crouched character and 14 cm for a lying
-  one (19 cm for a weapon that declares its sight 18 cm over its origin), against 14 cm at the
-  hip standing; before, 0.6 m to 1.25 m. So the case is drawn out of the drawn weapon's port
-  for a crouched or lying body too (`render-fp-loose-crouched.png`,
-  `render-fp-loose-lying.png`). Further apart than half a metre is what it always meant: not
-  the weapon as drawn. A pack whose socket sits as low as a real sling carry (half a metre
-  under the eye) puts a crouched body's two ports at that limit; the engine's example puts
-  its chest socket at the eye.
+  simulation has it are 14 cm apart for the engine's crouched character and 16 cm for a lying
+  one, against 14 cm at the hip standing (measured on the GPU the tick after the shot); before,
+  0.6 m to 1.25 m. The lying 16: the example weapon declares no sight, so the view rests its
+  default sight line, 7 cm over its origin, level with the eye, and draws its port 9 cm over
+  the simulation's, which is level with the bore; a weapon that declares its sight 18 cm over
+  its origin has its port 2.5 cm under the eye, 14 cm (`held-weapon.md`, *Open*: the held
+  view's sight line). So the case is drawn out of the drawn weapon's port for a crouched or
+  lying body too (`render-fp-loose-crouched.png`, `render-fp-loose-lying.png`, 2.4 as wide as
+  high: beside the eye the weapon hides the case until it is at the edge of a picture 16 by
+  9). Further apart than half a metre is what it always meant: not the weapon as drawn. A
+  pack whose socket sits as low as a real sling carry (half a metre under the eye) puts a
+  crouched body's two ports at that limit; the engine's example puts its chest socket at the
+  eye.
 - **Hashes.** A loose part's pose is in the state hash, so a run that fires from a body that
   is not standing tall, or drops its magazine there, ends on another hash than before this
   day: on purpose, and the reason the item was the developer's to settle. No scenario the

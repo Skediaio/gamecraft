@@ -504,7 +504,12 @@ under it and the lower part of a rifle would be under the ground. The share is t
 simulation's own, `Posture::lying` (since 2026-12-08; `rig::lying` is that), and the
 simulation lifts the weapon a body carries the same way, from the port it throws from to its
 bore (`parts::carried`): a lying body's case leaves where this picture draws the port, and is
-handed over as a standing body's (`clips.md`, *The first person*; `render-fp-loose-lying.png`). The muzzle stays
+handed over as a standing body's (`clips.md`, *The first person*; `render-fp-loose-lying.png`,
+2.4 as wide as high: beside the eye the weapon hides the case for the four first ticks of its
+flight, and it comes clear where a picture 16 by 9 cuts it). The simulation has the port
+level with the bore, the eye; for the example weapon, which declares no sight, the view rests
+the default sight line there and draws its port 9 cm over the simulation's (16 cm apart; 14 cm
+for a weapon that declares its sight). The muzzle stays
 `GROUND_CLEARANCE_M` 0.02 m over the ground under it (the heightmap's height at the muzzle's
 place): lacking that, the whole weapon is lifted straight up. The crouch carries the weapon as
 standing does; its eye is high enough.
@@ -879,10 +884,12 @@ takes the launcher and model of the slot in the hands.
   view does not fall back to `socket_sight` as the third person's pose does. No weapon of
   the game that asked for it declares one, and for a rifle the default line runs through the
   receiver: the
-  weapon rides high and the hand on the grip is between the eye and the aim point. A pack
-  declares `hold.sight` (the example weapon's tests do); a fallback to `socket_sight` in the
-  held view would move every held view of such a weapon and change `render-held-*.png`, so it
-  is a decision to take, not a fix to slip in.
+  weapon rides high and the hand on the grip is between the eye and the aim point. Lying, the
+  same weapon rests 11 cm higher than on its own sight (2026-12-08): its port is drawn 9 cm
+  over the one the simulation has, level with the bore (`decisions.md`, *A carried weapon's
+  frame follows the stance*). A pack declares `hold.sight` (the example weapon's tests do); a
+  fallback to `socket_sight` in the held view would move every held view of such a weapon and
+  change `render-held-*.png`, so it is a decision to take, not a fix to slip in.
 - **The support hand beside the rear sight**: with the example weapon the hand on
   `socket_handguard` shows its knuckles 4 degrees right of and 2 to 5 degrees under the aim
   point (152 body and 925 gear pixels within 64 px of it, none within 32). The hand takes the

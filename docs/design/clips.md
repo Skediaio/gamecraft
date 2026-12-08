@@ -275,9 +275,10 @@ over in the picture** (`gamecraft_render::parts`, `decisions.md`, 2026-12-03):
 - **Only while the two ports are within [`HANDOVER_MAX_M`], half a metre.** That is one
   weapon drawn at two places a hand's width apart: at the hip, aimed, leaning, and since the
   simulation's carried weapon follows the stance (2026-12-08, `decisions.md`) crouched or
-  lying too: 15 cm between the two ports for the engine's crouched character and 14 cm for a
-  lying one (19 cm for a weapon that declares its sight 18 cm over its origin), against 14 cm
-  at the hip standing (`held-weapon.md`, *Lying*). Further apart the
+  lying too: 14 cm between the two ports for the engine's crouched character and 16 cm for a
+  lying one (the example weapon declares no sight, so the view rests its default sight line
+  level with the eye and draws its port 9 cm over the simulation's, level with the bore),
+  against 14 cm at the hip standing (`held-weapon.md`, *Lying*). Further apart the
   simulation's weapon is not the weapon as drawn (a mount the picture does not know, another
   model): there no handover, the part is where the simulation has it from the first frame.
 - **The share follows the simulation's clock.** It is taken from the part's age in the

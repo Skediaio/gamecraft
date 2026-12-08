@@ -114,9 +114,12 @@ pub const HANDOVER_S: f64 = 0.12;
 /// places on a body: at the hip (14 cm right, 20 cm low and 10 cm ahead of where the body
 /// carries it), aimed, leaning, and since the simulation's weapon frame follows the stance
 /// (2026-12-08) crouched and lying too, where the hip's offsets are the same as standing's
-/// and a lying body's is a few centimetres in height (the simulation has the port level with
-/// the bore, the picture the sight level with the eye). Further apart the simulation's weapon
-/// is not the weapon as drawn (a mount the picture does not know, a weapon of another model):
+/// and a lying body's is the height between the bore and the sight line the view rests on
+/// (the simulation has the port level with the bore, the picture the sight level with the
+/// eye: 2.5 cm for a weapon that declares its sight, 9 cm for the engine's example weapon,
+/// which declares none and is rested on the default line; 16 cm in all for it). Further
+/// apart the simulation's weapon is not the weapon as drawn (a mount the picture does not
+/// know, a weapon of another model):
 /// a part moved that far in [`HANDOVER_S`] would be seen to jump, so there it is where the
 /// simulation has it from the first frame (`decisions.md`, 2026-12-03 and 2026-12-08).
 pub const HANDOVER_MAX_M: f64 = 0.5;
@@ -384,7 +387,8 @@ mod tests {
             (drawn_crouched - crouched).length()
         );
         // A lying body: the simulation has the port level with the bore, 1.2 m ahead of the
-        // feet where the eye is; the view rests the weapon at the height of its sight: 14 cm.
+        // feet where the eye is; the view rests the weapon at the height of its sight, here
+        // 13 cm over its origin: 14 cm.
         let lying = DVec3::new(0.02, 0.33, -1.4);
         let drawn_lying = lying + DVec3::new(0.14, 0.025, 0.0);
         assert!(
