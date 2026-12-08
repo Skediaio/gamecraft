@@ -22,7 +22,7 @@ pub const SHOTS_KEPT_S: f64 = 1.0;
 /// Most shots kept, over every launcher: the oldest goes for a new one beyond this.
 pub const SHOTS_MAX: usize = 256;
 /// [`SHOTS_KEPT_S`] in ticks: the ring is pruned by the tick, the clock the shots are told in.
-const SHOTS_KEPT_TICKS: u64 = (SHOTS_KEPT_S * f64::from(TICK_HZ)) as u64;
+const SHOTS_KEPT_TICKS: u64 = (SHOTS_KEPT_S * (TICK_HZ as f64)) as u64;
 
 /// What the picture does with what a launcher did in a tick, as a renderer's shot
 /// (`gamecraft_render::Shot`) takes it: the clip it plays, and whether it kicks what fired

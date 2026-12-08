@@ -968,15 +968,18 @@ mod tests {
         });
         let drawn = |t: f64| p.shots_drawn(t);
         assert_eq!(drawn(9.0), ShotsDrawn::default(), "before the shot");
+        // The shot's own time: the flash's first frame and both clips; the kick is nothing
+        // yet (the spring starts at rest).
         assert_eq!(
             drawn(10.0),
             ShotsDrawn {
                 flashes: 1,
-                kicks: 1,
+                kicks: 0,
                 clips: 2
             }
         );
-        assert_eq!(drawn(10.0 + 1.0 / 60.0).flashes, 1, "the second frame");
+        let frame = drawn(10.0 + 1.0 / 60.0);
+        assert_eq!((frame.flashes, frame.kicks), (1, 1), "a frame in");
         // The flash is over, the kick and the dry clip stay; the fitted fire clip is over at
         // its duration.
         let after_flash = drawn(10.05);
@@ -985,7 +988,14 @@ mod tests {
             (0, 1, 2)
         );
         assert_eq!(drawn(10.08).clips, 1, "the fire clip ended at 0.075 s");
-        assert_eq!(drawn(10.4).kicks, 1, "the kick lasts half a second");
+        // The spring is past its dip and holds the weapon still a little: a share under a
+        // thousandth is nothing, and from half a second on the kick is exactly nothing.
+        assert_eq!(drawn(10.2).kicks, 1, "held at 0.2 s");
+        assert_eq!(
+            drawn(10.3).kicks,
+            0,
+            "at rest from 0.3 s: a share under a thousandth"
+        );
         assert_eq!(
             (drawn(10.5).kicks, drawn(10.5).clips),
             (0, 1),

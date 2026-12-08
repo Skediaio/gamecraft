@@ -652,8 +652,10 @@ const FLASH_MIN: u8 = 150;
 /// How much a pixel of a flash differs from what the same picture shows without it.
 const FLASH_CHANGE: u8 = 40;
 
-/// The pixels of `p` within `radius` of (`cx`, `cy`) that are a flash's: near white, and not
-/// what `rest` shows there. Nothing else in the test's world is both.
+/// The pixels of `p` within `radius` of (`cx`, `cy`) that are a flash's: near white, not
+/// bluer than it is red (the sky above the horizon is), and not what `rest` shows there.
+/// Nothing else in the test's world is all three: not the sky the kick's move of the gun
+/// uncovers, nor the ground the flash's light brightens.
 fn flash_pixels_near(
     p: &(u32, u32, Vec<u8>),
     rest: &(u32, u32, Vec<u8>),
@@ -666,12 +668,11 @@ fn flash_pixels_near(
         for x in (cx.saturating_sub(radius))..=(cx + radius).min(w - 1) {
             let i = (y * w + x) * 4;
             let (px, rx) = (&p.2[i..i + 3], &rest.2[i..i + 3]);
-            if px.iter().all(|v| *v >= FLASH_MIN)
-                && px
-                    .iter()
-                    .zip(rx)
-                    .any(|(a, b)| a.abs_diff(*b) > FLASH_CHANGE)
-            {
+            let changed = px
+                .iter()
+                .zip(rx)
+                .any(|(a, b)| a.abs_diff(*b) > FLASH_CHANGE);
+            if px.iter().all(|v| *v >= FLASH_MIN) && px[0] >= px[2] && changed {
                 n += 1;
             }
         }
@@ -782,8 +783,8 @@ fn a_still_one_frame_after_a_shot_shows_the_flash_and_none_half_a_second_on() {
     println!(
         "flash pixels near the muzzle: at the shot {a}, one frame after {b}, three frames after {c}, half a second after {d}"
     );
-    assert!(a > 200, "the flash shows at the shot's own time: {a}");
-    assert!(b > 200, "the flash shows one frame after the shot: {b}");
+    assert!(a > 150, "the flash shows at the shot's own time: {a}");
+    assert!(b > 150, "the flash shows one frame after the shot: {b}");
     assert_eq!(c, 0, "the flash is over after two frames: {c}");
     assert_eq!(d, 0, "no flash half a second after the shot: {d}");
     // The kick moves the gun while it lasts, and nothing of it is left half a second on:

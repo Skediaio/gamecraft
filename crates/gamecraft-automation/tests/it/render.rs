@@ -987,6 +987,13 @@ fn a_picture_is_handed_the_shots_of_the_last_second_as_the_window_takes_them() {
         "reload_s": 2.4});
     let mut gun = launcher.clone();
     gun["rate_s"] = json!(0.1);
+    let mut single = launcher.clone();
+    single["rate_s"] = json!(0.3);
+    single["magazine"] = json!(1);
+    let single_cycle = ShotCycle {
+        rate_s: 0.3,
+        reload_s: 2.4,
+    };
     let mut lever = launcher.clone();
     lever["rate_s"] = json!(0.2);
     lever["fire_modes"] = json!(["semi", "auto"]);
@@ -1002,6 +1009,12 @@ fn a_picture_is_handed_the_shots_of_the_last_second_as_the_window_takes_them() {
         "entity.add",
         json!({"name": "Lever", "position": [5, 0, 0], "components": [
             {"type": "character"}, lever]}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Single", "position": [-5, 0, 0], "components": [
+            {"type": "character"}, single]}),
     );
     let request = |seen: &Rc<RefCell<Vec<Seen>>>| seen.borrow().last().unwrap().request.clone();
     let shots = |seen: &Rc<RefCell<Vec<Seen>>>| request(seen).shots;
@@ -1054,12 +1067,12 @@ fn a_picture_is_handed_the_shots_of_the_last_second_as_the_window_takes_them() {
         h.session_mut().take_shots().is_empty(),
         "the window was told it once"
     );
-    // Half a second in the kick holds the gun; from [`SHOTS_KEPT_S`] on nothing does: the
-    // window's own window. The ring keeps the shot, and the picture's clock says what shows:
-    // a picture asked at an earlier clock shows what showed then.
+    // Half a second in the picture is still handed the shot; from [`SHOTS_KEPT_S`] on none
+    // is: the window's own window. The ring keeps the shot, and the picture's clock says what
+    // shows: a picture asked at an earlier clock shows what showed then.
     ok(&mut h, "sim.step", json!({"ticks": 15}));
     ok(&mut h, "view.render", json!({"time_s": 0.5}));
-    assert_eq!(shots(&seen), fired, "half a second in: the kick");
+    assert_eq!(shots(&seen), fired, "half a second in: still handed");
     ok(
         &mut h,
         "view.render",
@@ -1126,10 +1139,45 @@ fn a_picture_is_handed_the_shots_of_the_last_second_as_the_window_takes_them() {
         Some(cycle),
         "as its launcher stood when it fired"
     );
-    // Stopped, the document shows none.
+    // Stopped, the document shows none; a new start keeps nothing of the shots before.
     ok(&mut h, "sim.stop", json!({}));
     ok(&mut h, "view.render", json!({}));
     assert!(shots(&seen).is_empty(), "nothing plays");
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(shots(&seen).is_empty(), "after a start");
+    // A trigger held through a launcher of one round: the shot, then a pull on the empty
+    // magazine, each a shot of its own kind with the same numbers of the launcher and the
+    // same muzzle; told once in twenty ticks, and the window is told both.
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Single", "fire": true}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 20}));
+    ok(&mut h, "view.render", json!({}));
+    let single = named(&mut h, "Single");
+    let pulls = shots(&seen);
+    assert_eq!(pulls.len(), 2, "{pulls:?}");
+    assert_eq!(
+        (pulls[0].kind, pulls[1].kind),
+        (ShotKind::Fire, ShotKind::Dry)
+    );
+    assert!(
+        pulls.iter().all(|s| s.entity == EntityId(single)),
+        "{pulls:?}"
+    );
+    assert!(pulls[1].tick > pulls[0].tick, "{pulls:?}");
+    assert_eq!(
+        pulls.iter().map(|s| s.cycle).collect::<Vec<_>>(),
+        vec![Some(single_cycle); 2]
+    );
+    assert!(
+        pulls.iter().all(|s| s.point == pulls[0].point),
+        "the muzzle, both times: {:?}",
+        pulls
+    );
+    assert_eq!(h.session_mut().take_shots(), pulls, "the window too");
 }
 
 #[test]
