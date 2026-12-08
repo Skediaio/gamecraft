@@ -736,7 +736,11 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   either side of `at_tick`, by arrival); `audio.ambience.state {at}` says which ambience layers
   of the project's packs sound for a listener, by the weather and the audio zone it stands
   in, and how loud and how dull each is there (`volume_db`, `lowpass_hz`: a layer's
-  `by_environment` may give them per environment). A pack's sound files come from its own
+  `by_environment` may give them per environment). A vehicle whose component has a `sound`
+  block sounds by itself: `audio.vehicle.state {at, facing_deg, seated_in?}` says which of its
+  loops sound for a listener (an engine's two nearest its rpm, on load and off load by the
+  throttle, with gain, pitch, level at the ear, side and the cabin's low-pass from a seat) and
+  which one-shots are on their way (`design/sound.md`, *Engines*). A pack's sound files come from its own
   `assets/` or from a pack it depends on, like its models. What
   the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of

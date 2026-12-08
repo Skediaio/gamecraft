@@ -8179,3 +8179,63 @@ engine the reaction (`held.rs`), in `gamecraft-world` the rule (`held_rule.rs`) 
   pushes the other along the wall (avoidance, not new); and one that avoidance pushed into
   the wall beside an opening is held by that wall, not by the character in the opening (the
   second hold of the Courier playthrough).
+
+### 2026-12-08: A vehicle's engine sounds by its speed and its load, from loops a pack records; what plays is the listener's, never the world's
+
+Roadmap M4 step 8, vehicle sprint D (`design/sound.md`, *Engines*). Decisions:
+
+- **The `sound` block is the document's; what it plays is the listener's ears' and the
+  session's mixer's.** A vehicle's component names its engine loops (each recorded at one
+  engine speed, a file on load and/or off load), a starter, a shutdown and a gear change's
+  one-shots, a cabin's low-pass and volume, and its tyre loops by surface; the block is
+  document data, checked as a document checks it, and hashed with the text of a vehicle at
+  rest like any of its fields. Which loops sound for a listener, at what share and pitch, is
+  kept by the session on the mixer's clock, as the ambience is (2026-12-04): no state hash
+  moves for it and no journal holds it. The oracle is that the same drive with and without a
+  block steps the same simulation, whole (`sim.state` without its hash), and that asking
+  moves no hash. Two documents never share a hash by design (the static hash, *Still*, covers
+  the text of what is at rest), so "a block moves no hash" is not the oracle.
+- **Two loops, equal power, each at its pitch.** Of the loops, the two whose recorded speeds
+  are nearest below and above the engine's sound together: the share of each is the cosine
+  and the sine of the quarter circle the speed is along between them, so their squares sum to
+  1; each is pitched by the speed over its own, held within 0.5 and 2; under the first or over
+  the last one loop carries the whole share.
+- **The load is the throttle while the engine gives, nothing while it brakes.** It crossfades
+  the on-load and off-load files of each sounding loop the same way. The fade counts from the
+  tick the session first sees the load changed (0.2 s by default), so a window that asks every
+  frame and an agent that asks late find it under way or over; the first ask takes the target.
+- **Who starts an engine is data**: `driver` (the default: it runs from the moment a driver
+  sits in the driver's seat until the seat is left; the starter then, the shutdown as it
+  stops; never for an engine the run meets already running) or `run` (the first tick of a run
+  to its last). The loops rise under the starter over a second and fall at a stop over the
+  fade time.
+- **The tyres sound by the ground and the speed**: a loop names the `surface` of the wheels it
+  is heard on or none (the one heard on every surface no other loop names); its share is the
+  wheels on the ground on its surface over all, times the speed's share of `full_mps`.
+- **Where it sounds from is data**: `position` in the entity's own frame (a metre up by
+  default); the place of a named node of the model is not resolved here, and follows the node
+  resolver of the hit zones when both are merged. The rule of every sound applies from there
+  (distance, the air, the solids in the way, above the world's threshold), and what is heard
+  left the engine `distance / 343` seconds ago: four seconds of each engine's speed and load
+  are kept. From a seat inside, the engine and the tyres pass through the cabin's low-pass, at
+  its volume, with no distance and no side between.
+- **The state is asked, not pushed**: `audio.vehicle.state {entity?, at?, facing_deg?,
+  seated_in?}` lists every vehicle of the running world with a `sound` block, each loop's
+  gain, pitch, level at the ear, low-pass, side and bus, and the one-shots on their way with
+  the moment each reaches the ear. A window follows it every frame; a headless agent reads
+  it; the tests need no audio device. The window plays each loop as a voice that stays while
+  it is silent, so it does not start over when the engine is heard again.
+- **The files are the packs'**: read through the layered sound catalog as a music track is,
+  and an export with its assets carries them with their records. The repository holds no
+  engine loops: the tests synthesize theirs, and a pack records its own, CC0 or CC-BY, with
+  each file's licence, author and source recorded (2026-11-18).
+
+Why: the state hash is the oracle (rule 3) and a listener's ears are not the world (the
+mixer's decision); whatever the engine knows an agent can ask for (rule 4); units are not
+assumed (rule 8): rpm, metres per second, decibels at 1 m, seconds; mechanisms in the engine
+and things in packs (rule 16): the crossfade, the load and the arrival are the engine's, the
+recordings are a pack's.
+
+Out, and left to a game that asks for it: a blend of more than one recording per speed by
+the load, a transmission whine, a turbo, brakes and damage heard, the Doppler of a passing
+vehicle, reverb.
