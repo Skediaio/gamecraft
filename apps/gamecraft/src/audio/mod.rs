@@ -1880,6 +1880,99 @@ mod tests {
         );
     }
 
+    /// A pack with two splash events: one for every water and one for mud.
+    const SPLASH: &str = r#"{"id": "range", "worlds": ["range"], "sounds": {"events": {
+      "splash": {"loudness_db": 95.0, "layers": [
+        {"name": "splash", "files": ["assets/s/splash.wav"]}]},
+      "splash.mud": {"loudness_db": 90.0, "layers": [
+        {"name": "splash_mud", "files": ["assets/s/splash_mud.wav"]}]}
+    }}}"#;
+
+    fn splash_bank() -> Bank {
+        let sounds = Manifest::parse(SPLASH, "pack.json").unwrap().sounds;
+        bank_of(&sounds, |_path| {
+            Ok(sample::test_wav(8000, &[(0.5, 0.5), (0.25, 0.25)]))
+        })
+    }
+
+    #[test]
+    fn a_splash_plays_the_packs_event_by_the_water_s_material_or_the_windows_own() {
+        // The pack's event is the splash of a landing at 5 m/s (95 dB at 1 m): what the
+        // simulation heard under that is taken off it, and never a boost. A landing from 3 m
+        // goes in at 7.7 m/s, 98.7 dB at 1 m: over the reference, so whole; 4 m from the ear,
+        // in mud.
+        let landing_1m = 98.7;
+        let splash = |surface: &str, level_1m: f64| {
+            heard(
+                "splash",
+                10,
+                0.0,
+                level_1m - 20.0 * 4.0f64.log10(),
+                json!({"distance_m": 4.0, "surface": surface}),
+            )
+        };
+        let mut audio = Audio::silent(splash_bank());
+        audio.sync(0.0);
+        audio.set_air(0.0);
+        audio.hear(&splash("mud", landing_1m), None);
+        assert_eq!(names_of(&audio), ["splash_mud.wav"]);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(90.0 - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "over the reference is no boost: {gain}"
+        );
+        // Water the pack has no event for: the one `splash` event, the same way.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(&splash("water", landing_1m), None);
+        assert_eq!(names_of(&audio), ["splash.wav"]);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(landing_1m - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "{gain}"
+        );
+        // A round at 900 m/s, 20 dB under the landing's reference (84.5 dB at 1 m): the event,
+        // that much softer.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        let round_1m = 75.0 + 20.0 * 3.0f64.log10();
+        audio.hear(&splash("water", round_1m), None);
+        assert_eq!(names_of(&audio), ["splash.wav"]);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(95.0 + (round_1m - 95.0) - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "{gain}"
+        );
+        // A slow landing, a step into the water at 2 m/s (83 dB at 1 m): under it too.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        let slow_1m = 95.0 + 20.0 * (2.0f64 / 5.0).log10();
+        audio.hear(&splash("water", slow_1m), None);
+        let gain = audio.played()[0].gain;
+        assert!(
+            (gain - gain_of(95.0 + (slow_1m - 95.0) - 20.0 * 4.0f64.log10())).abs() < 1e-7,
+            "{gain}"
+        );
+        // Without the events: the window's own splash at the simulation's level, from its side.
+        let mut audio = Audio::silent(pack_bank());
+        audio.sync(0.0);
+        audio.hear(
+            &heard(
+                "splash",
+                10,
+                0.0,
+                56.5,
+                json!({"distance_m": 25.0, "direction_deg": 90.0}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].sample, "synth:splash");
+        assert!((f64::from(played[0].gain) - f64::from(gain_of(56.5))).abs() < 1e-6);
+        assert_eq!(played[0].pan, -1.0, "from the west, at the left ear");
+    }
+
     /// A pack with two ambience layers: rain at -6 dB on the bus `ambience`, and birds on
     /// `effects` with a crossfade of a second.
     fn ambience_bank() -> Bank {

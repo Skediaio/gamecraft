@@ -369,3 +369,449 @@ fn a_world_without_water_keeps_its_text() {
     s.undo().unwrap();
     assert_eq!(s.document().to_json().unwrap(), before);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Splashes: a trigger event and a sound
+
+/// A flat range with a pond 1 m deep (x from 2 to 12, z from -20 to 20) and a sea far off
+/// (from -100 to -50 both ways, half a metre deep); with `sound` settings when `sound`, and
+/// the material `lake` on the pond's water when `material`. Not yet playing.
+fn splashes(sound: bool, material: bool) -> Session {
+    let mut s = flat();
+    if sound {
+        s.run("sound.set", &json!({})).unwrap();
+    }
+    if material {
+        s.run(
+            "material.set",
+            &json!({"name": "lake", "resistance_mpa": 1}),
+        )
+        .unwrap();
+    }
+    let added = s.run("water.add", &pond(1.0)).unwrap();
+    assert_eq!(added["position"], json!([7.0, 1.0, 0.0]), "{added}");
+    if material {
+        s.run(
+            "entity.set_component",
+            &json!({"id": "Pond", "component": {"type": "material", "material": "lake"}}),
+        )
+        .unwrap();
+    }
+    s.run(
+        "water.add",
+        &json!({"name": "Sea", "level_m": 0.5,
+                "outline": [[-100, -100], [-50, -100], [-50, -50], [-100, -50]]}),
+    )
+    .unwrap();
+    s
+}
+
+/// Adds the gun (a character with an M855 launcher, at the origin) and the diver (a character
+/// tagged `splashy`, held 3 m over the pond): their ids.
+fn gun_and_diver(s: &mut Session) -> (Value, Value) {
+    let gun = s
+        .run(
+            "entity.add",
+            &json!({"name": "Gun", "position": [0, 0, 0], "components": [
+                {"type": "character"}, {"type": "launcher",
+                "muzzle_velocity_mps": 922, "mass_kg": 0.00402, "ballistic_coefficient": 135,
+                "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30, "damage_per_joule": 0.05,
+                "diameter_mm": 5.7, "penetrator": 0.6}]}),
+        )
+        .unwrap()["id"]
+        .clone();
+    let diver = s
+        .run(
+            "entity.add",
+            &json!({"name": "Diver", "position": [7, 3, 0], "components": [
+                {"type": "character"}, {"type": "health"}, {"type": "tags", "tags": ["splashy"]}]}),
+        )
+        .unwrap()["id"]
+        .clone();
+    (gun, diver)
+}
+
+/// Steps one tick at a time up to `max` ticks and hands out every event of the answers, in
+/// order; each answer's `fired` rules too.
+fn step_events(s: &mut Session, max: u32) -> (Vec<Value>, Vec<Value>) {
+    let mut events = Vec::new();
+    let mut fired = Vec::new();
+    for _ in 0..max {
+        let r = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        events.extend(r["events"].as_array().into_iter().flatten().cloned());
+        fired.extend(r["fired"].as_array().into_iter().flatten().cloned());
+    }
+    (events, fired)
+}
+
+/// Aims the gun east and 10 degrees down into the pond.
+fn aim(s: &mut Session, gun: &Value) {
+    s.run(
+        "sim.input",
+        &json!({"entity": gun, "yaw_deg": -90, "pitch_deg": -10}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_splash_fires_a_trigger_by_who_target_and_speed() {
+    let mut s = splashes(false, false);
+    let (gun, diver) = gun_and_diver(&mut s);
+    // Every filter a `splash` takes: none, the water area, who went in (by name or tag), and
+    // how fast (a round goes in at hundreds of metres a second, a landing at a few).
+    for (id, when) in [
+        ("any", json!({"event": "splash"})),
+        ("pond", json!({"event": "splash", "target": "Pond"})),
+        ("sea", json!({"event": "splash", "target": "Sea"})),
+        ("gun", json!({"event": "splash", "who": "Gun"})),
+        ("diver", json!({"event": "splash", "who": "Diver"})),
+        ("tagged", json!({"event": "splash", "who": "tag:splashy"})),
+        ("fast", json!({"event": "splash", "min_speed_mps": 100})),
+        ("slow", json!({"event": "splash", "max_speed_mps": 50})),
+        (
+            "mid",
+            json!({"event": "splash", "min_speed_mps": 2, "max_speed_mps": 50}),
+        ),
+        (
+            "none",
+            json!({"event": "splash", "min_speed_mps": 50, "max_speed_mps": 100}),
+        ),
+    ] {
+        s.run("var.set", &json!({"name": id, "value": 0})).unwrap();
+        s.run(
+            "trigger.add",
+            &json!({"id": id, "when": when, "once": false,
+                    "do": [{"command": "var.set", "params": {"name": id, "add": 1}}]}),
+        )
+        .unwrap_or_else(|e| panic!("trigger {id}: {e}"));
+    }
+    // `$who` and `$target` are the event's: the one who went in and the water area.
+    s.run(
+        "trigger.add",
+        &json!({"id": "named", "when": {"event": "splash"}, "once": false,
+                "do": [{"command": "message.show", "params": {
+                    "text": "{who} splashed {target}", "to": "$who"}}]}),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    aim(&mut s, &gun);
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    s.run("sim.fire", &json!({"entity": gun})).unwrap();
+    let (events, fired) = step_events(&mut s, 5);
+    let splash = events
+        .iter()
+        .find(|e| e["event"] == "splash")
+        .unwrap_or_else(|| panic!("no splash: {events:?}"));
+    let tick = splash["tick"].clone();
+    assert_eq!(splash["who"], gun, "{splash}");
+    assert_eq!(
+        splash["target"],
+        json!(s.run("entity.get", &json!({"id": "Pond"})).unwrap()["id"])
+    );
+    assert!(splash["projectile"].is_number() && splash["speed_mps"].as_f64().unwrap() > 900.0);
+    let fired_now: Vec<&Value> = fired
+        .iter()
+        .filter(|f| f["tick"] == tick && f["event"] == "splash")
+        .collect();
+    let mut names: Vec<&str> = fired_now
+        .iter()
+        .map(|f| f["trigger"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["any", "fast", "gun", "named", "pond"], "{fired:?}");
+    assert!(fired_now.iter().all(|f| f["ok"] == true), "{fired_now:?}");
+    let var = |name: &str| s.current_world().vars[name].clone();
+    for id in [
+        "any", "pond", "gun", "tagged", "fast", "slow", "mid", "none", "sea", "diver",
+    ] {
+        assert_eq!(
+            var(id),
+            gamecraft_world::VarValue::Number(if matches!(id, "any" | "pond" | "gun" | "fast") {
+                1.0
+            } else {
+                0.0
+            }),
+            "{id}"
+        );
+    }
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let messages: Vec<&Value> = state["messages"].as_array().unwrap().iter().collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0]["text"], json!("Gun splashed Pond"));
+    assert_eq!(messages[0]["recipients"], json!([gun]));
+
+    // A landing in the pond is a splash of the one who landed, slow: the round's filters do
+    // not fire for it, the landing's do; `once` is left out, so the triggers stay armed.
+    let (events, fired) = step_events(&mut s, 60);
+    let splash = events
+        .iter()
+        .filter(|e| e["event"] == "splash")
+        .last()
+        .unwrap_or_else(|| panic!("no splash of the landing: {events:?}"));
+    assert_eq!(splash["who"], diver, "{splash}");
+    assert!(splash["projectile"].is_null(), "{splash}");
+    let speed = splash["speed_mps"].as_f64().unwrap();
+    assert!(speed > 7.0 && speed < 8.0, "{speed}");
+    let tick = splash["tick"].clone();
+    let fired_now: Vec<&Value> = fired
+        .iter()
+        .filter(|f| f["tick"] == tick && f["event"] == "splash")
+        .collect();
+    let mut names: Vec<&str> = fired_now
+        .iter()
+        .map(|f| f["trigger"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["any", "diver", "mid", "named", "pond", "slow", "tagged"],
+        "{fired:?}"
+    );
+    for (id, count) in [
+        ("any", 2.0),
+        ("pond", 2.0),
+        ("gun", 1.0),
+        ("diver", 1.0),
+        ("tagged", 1.0),
+        ("fast", 1.0),
+        ("slow", 1.0),
+        ("mid", 1.0),
+        ("none", 0.0),
+        ("sea", 0.0),
+    ] {
+        assert_eq!(var(id), gamecraft_world::VarValue::Number(count), "{id}");
+    }
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let messages: Vec<&Value> = state["messages"].as_array().unwrap().iter().collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[1]["text"], json!("Diver splashed Pond"));
+    assert_eq!(messages[1]["recipients"], json!([diver]));
+}
+
+#[test]
+fn a_splash_trigger_refuses_what_is_out_of_range_naming_the_field() {
+    let mut s = splashes(false, false);
+    for (when, needles) in [
+        (
+            json!({"event": "splash", "min_speed_mps": -1}),
+            &["when.min_speed_mps", "-1"][..],
+        ),
+        (
+            json!({"event": "splash", "max_speed_mps": -5}),
+            &["when.max_speed_mps", "-5"][..],
+        ),
+        (
+            json!({"event": "splash", "min_speed_mps": 50, "max_speed_mps": 10}),
+            &["when.min_speed_mps", "when.max_speed_mps"][..],
+        ),
+        (
+            json!({"event": "splash", "speed_mps": 5}),
+            &["speed_mps"][..],
+        ),
+        (json!({"event": "splash", "who": "tag:"}), &["when.who"][..]),
+        (json!({"event": "splash", "speedy": true}), &["speedy"][..]),
+    ] {
+        refuse(
+            &mut s,
+            "trigger.add",
+            json!({"id": "t", "when": when,
+                    "do": [{"command": "message.show", "params": {"text": "Splash!"}}]}),
+            needles,
+        );
+    }
+    assert!(s.document().triggers.is_empty());
+    // Accepted: the bounds are 0 and up, and equal bounds are one speed.
+    s.run(
+        "trigger.add",
+        &json!({"id": "t", "when": {"event": "splash", "min_speed_mps": 0, "max_speed_mps": 0},
+                "do": [{"command": "message.show", "params": {"text": "Splash!"}}]}),
+    )
+    .unwrap();
+    let text = s.document().to_json().unwrap();
+    assert!(text.contains(r#""event": "splash""#), "{text}");
+    assert!(text.contains(r#""min_speed_mps": 0.0"#), "{text}");
+    // A script rule waits for a splash as a trigger does.
+    s.run(
+        "script.add",
+        &json!({"id": "on-splash",
+                "when": {"event": "splash", "target": "Pond", "max_speed_mps": 50},
+                "source": "emit(\"message.show\", #{\"text\": \"Somebody fell in\"})"}),
+    )
+    .unwrap();
+}
+
+/// The level a sound of `level_1m` at 1 m has `distance_m` from the ear, through air of
+/// `air_db_per_km` a kilometre: the rule every sound follows.
+fn at_ear(level_1m: f64, distance_m: f64, air_db_per_km: f64) -> f64 {
+    use gamecraft_math::Portable;
+    level_1m - 20.0 * distance_m.max(1.0).plog10() - air_db_per_km * distance_m / 1000.0
+}
+
+/// A range with `sound` settings and the lake material on its pond, the host's ear 25 m north
+/// of the pond and the gun aimed into it, ready to fire: playing, with the gun, the diver and
+/// the pond.
+fn listening() -> (Session, Value, Value, Value) {
+    let mut s = splashes(true, true);
+    let (gun, diver) = gun_and_diver(&mut s);
+    let pond = s.run("entity.get", &json!({"id": "Pond"})).unwrap()["id"].clone();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    s.run("sim.listen", &json!({"at": [2.84, 1.65, -25.0]}))
+        .unwrap();
+    aim(&mut s, &gun);
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    (s, gun, diver, pond)
+}
+
+#[test]
+fn a_splash_is_heard_with_the_level_of_what_went_in_and_the_water_s_material() {
+    use gamecraft_math::Portable;
+    let (mut s, gun, diver, pond) = listening();
+    s.run("sim.fire", &json!({"entity": gun})).unwrap();
+    let (events, _) = step_events(&mut s, 8);
+    let splash = events
+        .iter()
+        .find(|e| e["event"] == "splash")
+        .unwrap_or_else(|| panic!("no splash: {events:?}"));
+    assert_eq!(splash["target"], pond, "{splash}");
+    // A round's splash: 75 dB at 1 m for one of 300 m/s, 20 dB more per tenfold speed, by
+    // its way to the ear (20 dB a tenfold of the 25 m, and the air's 10 dB a kilometre).
+    let round_1m = 75.0 + 20.0 * (splash["speed_mps"].as_f64().unwrap() / 300.0).plog10();
+    let heard: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "heard" && e["kind"] == "splash")
+        .collect();
+    assert_eq!(heard.len(), 1, "{events:?}");
+    let h = heard[0];
+    assert!(h.get("who").is_none(), "the ear is nobody's: {h}");
+    assert_eq!(h["target"], gun, "{h}");
+    assert_eq!(h["surface"], json!("lake"), "the water's material: {h}");
+    assert_eq!(h["point"], splash["point"], "{h}");
+    let distance = h["distance_m"].as_f64().unwrap();
+    assert!((distance - 25.0).abs() < 0.05, "{h}");
+    let round_level = h["level_db"].as_f64().unwrap();
+    assert!(
+        (round_level - at_ear(round_1m, distance, 10.0)).abs() < 1e-9,
+        "{round_level}"
+    );
+    assert!(round_level > 56.0 && round_level < 57.0, "{round_level}");
+    // It starts with the tick's sounds, at the end of the tick before, and travels 25 m
+    // (4.4 ticks): it arrives in the fourth tick after the splash's.
+    assert_eq!(
+        h["arrive_tick"],
+        splash["tick"].as_u64().unwrap() + 4,
+        "{h}"
+    );
+    assert!(
+        h["direction_deg"].is_number() && h["arrive_offset_s"].is_number(),
+        "{h}"
+    );
+    // The same rule `sound.audible` lists, with the water's material as the surface.
+    let r = s
+        .run("sound.audible", &json!({"at": [2.84, 1.65, -25.0]}))
+        .unwrap();
+    let listed: Vec<&Value> = r["sounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["kind"] == "splash")
+        .collect();
+    assert_eq!(listed.len(), 1, "{r}");
+    assert_eq!(listed[0]["source"], gun);
+    assert_eq!(listed[0]["surface"], json!("lake"));
+    assert!((listed[0]["level_db"].as_f64().unwrap() - round_level).abs() < 1e-9);
+
+    // A landing from 3 m is a splash of the one who landed: 95 dB at 1 m for one of 5 m/s,
+    // so louder than the round's at the same ear. The diver hears its own, the gun 7 m off
+    // hears it too; the shooter never heard its round's.
+    let (events, _) = step_events(&mut s, 60);
+    let splash = events
+        .iter()
+        .filter(|e| e["event"] == "splash")
+        .last()
+        .unwrap_or_else(|| panic!("no splash of the landing: {events:?}"));
+    assert_eq!(splash["target"], pond, "{splash}");
+    assert_eq!(splash["who"], diver, "{splash}");
+    let landing_1m = 95.0 + 20.0 * (splash["speed_mps"].as_f64().unwrap() / 5.0).plog10();
+    let splashes: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "heard" && e["kind"] == "splash")
+        .collect();
+    assert_eq!(splashes.len(), 3, "{events:?}");
+    let own = splashes
+        .iter()
+        .find(|h| h["who"] == diver)
+        .unwrap_or_else(|| panic!("the diver hears its own: {splashes:?}"));
+    assert_eq!(own["target"], diver);
+    assert_eq!(own["surface"], json!("lake"));
+    let own_level = own["level_db"].as_f64().unwrap();
+    let own_distance = own["distance_m"].as_f64().unwrap();
+    assert!(
+        (own_level - at_ear(landing_1m, own_distance, 10.0)).abs() < 1e-9,
+        "{own_level}"
+    );
+    let by = splashes
+        .iter()
+        .find(|h| h["who"] == gun)
+        .unwrap_or_else(|| panic!("the gun hears the diver's: {splashes:?}"));
+    assert_eq!(by["target"], diver, "{by}");
+    assert!(
+        (by["distance_m"].as_f64().unwrap() - 7.0).abs() < 0.1,
+        "{by}"
+    );
+    let h = splashes
+        .iter()
+        .find(|h| h.get("who").is_none())
+        .unwrap_or_else(|| panic!("the ear hears it: {splashes:?}"));
+    let level = h["level_db"].as_f64().unwrap();
+    assert!(
+        (level - at_ear(landing_1m, h["distance_m"].as_f64().unwrap(), 10.0)).abs() < 1e-9,
+        "{level}"
+    );
+    assert!(
+        level > round_level + 10.0,
+        "a body moves more water than a round"
+    );
+    assert!(
+        heard.iter().all(|h| h.get("who").is_none()),
+        "the shooter does not hear its round's: {heard:?}"
+    );
+}
+
+#[test]
+fn without_sound_settings_a_splash_is_silent_and_water_without_a_material_names_no_surface() {
+    // With settings, water that names no material: heard, without a surface.
+    let mut s = splashes(true, false);
+    let (gun, _diver) = gun_and_diver(&mut s);
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    s.run("sim.listen", &json!({"at": [2.84, 1.65, -25.0]}))
+        .unwrap();
+    aim(&mut s, &gun);
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    s.run("sim.fire", &json!({"entity": gun})).unwrap();
+    let (events, _) = step_events(&mut s, 8);
+    let h = events
+        .iter()
+        .find(|e| e["event"] == "heard" && e["kind"] == "splash")
+        .unwrap_or_else(|| panic!("no splash heard: {events:?}"));
+    assert!(h.get("surface").is_none(), "{h}");
+
+    // Without settings nothing sounds, as for an impact: the splash is said and not heard.
+    let mut s = splashes(false, false);
+    let (gun, _diver) = gun_and_diver(&mut s);
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    s.run("sim.listen", &json!({"at": [2.84, 1.65, -25.0]}))
+        .unwrap();
+    aim(&mut s, &gun);
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    s.run("sim.fire", &json!({"entity": gun})).unwrap();
+    let (events, _) = step_events(&mut s, 8);
+    assert!(events.iter().any(|e| e["event"] == "splash"), "{events:?}");
+    assert!(
+        events.iter().all(|e| e["kind"] != "splash"),
+        "nothing sounds without settings: {events:?}"
+    );
+}
