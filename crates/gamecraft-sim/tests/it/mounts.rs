@@ -644,8 +644,16 @@ fn a_round_from_a_moving_vehicle_carries_its_velocity_and_still_hits() {
         "it kept driving: {before:?} {after:?}"
     );
     // The solution for a moving vehicle is not the one for a still one: the round carries
-    // the vehicle's 18 m/s, so it is sooner there than one fired from a standing car.
-    let still = gamecraft_sim::aim::solve_moving(
+    // the vehicle's speed, so it is sooner there than one fired from a standing car.
+    let moving = solve_moving(
+        sim.world(),
+        sim.heights(),
+        aim.muzzle,
+        &gun(),
+        wanted,
+        aim.velocity,
+    );
+    let still = solve_moving(
         sim.world(),
         sim.heights(),
         aim.muzzle,
@@ -654,8 +662,8 @@ fn a_round_from_a_moving_vehicle_carries_its_velocity_and_still_hits() {
         [0.0; 3],
     );
     assert!(
-        still.time_of_flight_s > s.time_of_flight_s + 0.001,
-        "{still:?} vs {s:?}"
+        still.time_of_flight_s > moving.time_of_flight_s + 0.001,
+        "{still:?} vs {moving:?}"
     );
 }
 

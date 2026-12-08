@@ -3651,12 +3651,8 @@ impl Sim {
                  holds it and its input holds `fire`, not by sim.fire"
             )));
         }
-        let keeping = self.acting_slot(id);
-        let launcher =
-            launcher_in(&self.world, self.slot_in_hands(id), id).ok_or(SimError::NoLauncher(id))?;
-        if entity.is_down() {
-            return Err(SimError::Down(id));
-        }
+        // A gunner serving a ring mount fires the mount from its input, whatever launcher it
+        // carries of its own (`docs/design/physics.md`, *A ring mount*).
         if let Some(at) = self.mount_at(id) {
             return Err(SimError::NotReady(format!(
                 "entity {id} serves the ring mount of the seat {} of entity {}: it fires while \
@@ -3670,6 +3666,12 @@ impl Sim {
                     .map_or("", |seat| seat.id.as_str()),
                 at.vehicle
             )));
+        }
+        let keeping = self.acting_slot(id);
+        let launcher =
+            launcher_in(&self.world, self.slot_in_hands(id), id).ok_or(SimError::NoLauncher(id))?;
+        if entity.is_down() {
+            return Err(SimError::Down(id));
         }
         if let Some(switching) = self.carried(id).and_then(|kept| kept.switching) {
             return Err(SimError::NotReady(format!(
