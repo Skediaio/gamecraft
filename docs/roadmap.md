@@ -1786,8 +1786,11 @@ Pulled forward in part (2026-11-28, play tests):
   index: nothing in a hash) and draws the weapon back and turns it up until its muzzle is its
   clearance in front of the wall, smoothly; while a solid is there the aim is let go, an
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
-  its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
-  not kept out of a wall.
+  its muzzle stays over the ground; since 2026-12-08 a picture rests it there too (the lie
+  share is the simulation's `Posture::lying`, handed to a renderer by `RenderRequest.lying`;
+  before, only the window worked it out and a still of a lying character drew its weapon 20 cm
+  under the eye). Open: `view.render` has no solids index, so a picture is not kept out of a
+  wall.
 - ~~**The magnified picture of an optic draws the shooter's own front sight**~~ (a game's
   request 101): done 2026-12-08 (`design/held-weapon.md`, *Magnification*;
   `decisions.md`). Since the held model was built, aiming through a 4x prism sight drew the
