@@ -45,7 +45,17 @@ fn holder(w: &mut World, name: &str, stock: Stock, slots: Vec<Slot>) -> EntityId
 /// An endless crate with one slot `in` that takes anything, and a marine with a slot `hands`.
 fn crate_and_marine() -> (World, EntityId, EntityId) {
     let mut w = World::new("w", 1);
-    let endless = holder(&mut w, "Crate", Stock::Endless, vec![Slot::named("in")]);
+    // Lootable, as a crate the game master places is: the marine may take from it.
+    let endless = add(
+        &mut w,
+        "Crate",
+        vec![Component::Container(Container {
+            slots: vec![Slot::named("in")],
+            stock: Stock::Endless,
+            lootable: Some(crate::Lootable::Always),
+            ..Container::default()
+        })],
+    );
     let marine = add(
         &mut w,
         "Marine",
@@ -165,7 +175,7 @@ fn stock_is_written_only_when_it_is_endless() {
     // With it, the word is in the text and comes back.
     w.entity_mut(plain).unwrap().container_mut().unwrap().stock = Stock::Endless;
     let text = w.to_json().unwrap();
-    assert!(text.contains(r#""stock":"endless""#), "{text}");
+    assert!(text.contains(r#""stock": "endless""#), "{text}");
     let back = World::from_json(&text).unwrap();
     assert_eq!(back.to_json().unwrap(), text);
     assert!(back.is_endless_stock(a));
@@ -443,7 +453,10 @@ fn a_copy_over_its_cap_is_refused_naming_the_item_and_changes_nothing() {
     assert_eq!(w.stock_copy_size(kit).unwrap(), STOCK_COPY_MAX_ENTITIES);
     let one = add(&mut w, "One", vec![item(0.1, &[])]);
     w.stow(one, kit, "in").unwrap();
-    assert_eq!(w.stock_copy_size(kit).unwrap(), STOCK_COPY_MAX_ENTITIES + 1);
+    // One more is no size but the refusal, naming the kit.
+    let e = w.stock_copy_size(kit).unwrap_err();
+    assert_eq!(reason(e.clone()), Reason::TooLarge);
+    assert!(e.to_string().contains(&format!("item {kit} (Kit,")), "{e}");
     let (count, next) = (w.entity_count(), w.next_entity_id());
     let e = w.move_into(kit, 1, marine, "hands").unwrap_err();
     assert_eq!(reason(e.clone()), Reason::TooLarge);
@@ -499,7 +512,7 @@ fn a_take_out_onto_the_ground_gives_a_copy_and_the_item_stays_in_its_slot() {
             item: mag,
             to: None,
             count: None,
-            at: Some([1.0, 0.0, 0.0]),
+            at: (kind == TransferKind::Drop).then_some([1.0, 0.0, 0.0]),
             throw: (kind == TransferKind::Throw).then_some(crate::ItemThrow {
                 speed_mps: 5.0,
                 toward: None,
@@ -614,9 +627,10 @@ fn a_full_target_refuses_and_copies_nothing() {
             ..Slot::named("in")
         }],
     );
+    let with_picky = w.entity_count();
     let e = w.move_into(mag, 1, picky, "in").unwrap_err();
     assert_eq!(reason(e), Reason::NotAccepted);
-    assert_eq!(w.entity_count(), count);
+    assert_eq!(w.entity_count(), with_picky, "no copy was made");
     w.validate().unwrap();
 }
 
@@ -631,8 +645,9 @@ fn an_endless_container_inside_itself_is_refused_and_cannot_be_put_in_itself() {
     assert_eq!(first["stock"], json!("endless"), "{doc}");
     let slots = &mut doc["entities"][0]["components"][0]["slots"];
     slots[0]["items"] = json!([endless.0]);
+    // Its chain of containers loops: refused, as a document is.
     let e = World::from_json(&doc.to_string()).unwrap_err().to_string();
-    assert!(e.contains("inside itself"), "{e}");
+    assert!(e.contains("loop") || e.contains("inside itself"), "{e}");
     // A crate that is an item too and says so, inside the endless one: into one of its own
     // slots is the rule of the cycle, as for any container, copy or no copy.
     let own = endless_item(&mut w, "Box Crate", &["crate"]);

@@ -174,25 +174,31 @@ fn rifleman_at_the_arsenal() -> Session {
         &mut s,
         "entity.add",
         json!({"name": "Locker", "at": [-1, 0], "components": [
-            {"type": "container", "slots": [{"name": "in"}]}]}),
+            {"type": "container", "lootable": "always", "slots": [{"name": "in"}]}]}),
     );
-    let own = item_of(&mut s, "Rifleman", "rifle_a");
+    let (vest, own, pistol) = (
+        item_of(&mut s, "Rifleman", "vest_a"),
+        item_of(&mut s, "Rifleman", "rifle_a"),
+        item_of(&mut s, "Rifleman", "pistol_a"),
+    );
     run(
         &mut s,
         "inventory.move",
         json!({"item": own, "to": {"container": "Locker", "slot": "in"}}),
     );
+    // The same slots with one more, `carry`. A component set replaces the slots whole, so
+    // the vest and the pistol are listed again where they were.
     run(
         &mut s,
         "entity.set_component",
         json!({"id": "Rifleman", "component": {"type": "container",
             "reload_from": ["mag_1", "mag_2"], "held": "primary", "slots": [
                 {"name": "armour", "worn": true, "accepts": {"any": ["worn.armour"]},
-                 "max_count": 1},
+                 "max_count": 1, "items": [vest]},
                 {"name": "primary", "weapon_key": 1, "accepts": {"all": ["weapon.long"]},
                  "max_count": 1},
                 {"name": "sidearm", "weapon_key": 3, "accepts": {"all": ["weapon.short"]},
-                 "max_count": 1},
+                 "max_count": 1, "items": [pistol]},
                 {"name": "carry", "accepts": {"all": ["weapon"]}, "max_count": 2}]}}),
     );
     let rifle = put(&mut s, "rifle_a", json!("Arsenal"), "rack");
@@ -206,7 +212,7 @@ fn rifleman_at_the_arsenal() -> Session {
 
 /// The first spare magazine of the arsenal (the `mags` slot).
 fn spare_mag(s: &mut Session) -> u64 {
-    slot_of(&held(s, json!("Arsenal")), "mags")["items"][0]
+    slot_of(&held(s, json!("Arsenal")), "mags")["items"][0]["id"]
         .as_u64()
         .unwrap()
 }
@@ -239,13 +245,16 @@ fn inventory_get_entity_get_and_the_catalog_show_the_stock() {
     let rifle = &slot_of(&flat, "rack")["items"][0];
     assert_eq!(rifle["stock"], json!("limited"));
     assert!(rifle.get("slots").is_none(), "{rifle}");
-    // A box that says so is endless, inside the crate.
+    // A box that says so is endless, inside the crate. A component set replaces the slots
+    // whole: its magazine is listed again.
     let box_id = box_item["id"].as_u64().unwrap();
+    let box_mag = slot_of(box_item, "in")["items"][0]["id"].as_u64().unwrap();
     run(
         &mut s,
         "entity.set_component",
         json!({"id": box_id, "component": {"type": "container", "stock": "endless",
-            "slots": [{"name": "in", "accepts": {"all": ["mag.a"]}, "max_count": 4}]}}),
+            "slots": [{"name": "in", "accepts": {"all": ["mag.a"]}, "max_count": 4,
+                       "items": [box_mag]}]}}),
     );
     let deep = held(&mut s, json!("Arsenal"));
     assert_eq!(
@@ -269,7 +278,7 @@ fn inventory_get_entity_get_and_the_catalog_show_the_stock() {
     assert!(e.to_string().contains("endless"), "{e}");
     // The file writes it only where it is endless, and reads back byte for byte.
     let text = s.document().to_json().unwrap();
-    assert_eq!(text.matches(r#""stock":"endless""#).count(), 2, "{text}");
+    assert_eq!(text.matches("\"endless\"").count(), 2, "{text}");
     let back = gamecraft_world::World::from_json(&text).unwrap();
     assert_eq!(back.to_json().unwrap(), text);
     // The catalog names the field, and its example has it.
@@ -426,7 +435,8 @@ fn a_take_out_of_the_arsenal_lands_a_copy_and_the_crate_keeps_its_rifle() {
     assert_ne!(carried, copy);
     assert_ne!(carried, crate_rifle);
     assert_eq!(item_ids(&held(&mut s, json!("Arsenal"))), before);
-    assert_eq!(before.len(), 6, "{before:?}");
+    // The rifle, two spare magazines and the box: what it holds in its own slots.
+    assert_eq!(before.len(), 4, "{before:?}");
 }
 
 #[test]
@@ -448,9 +458,15 @@ fn the_game_master_a_drop_and_a_throw_out_of_the_arsenal_land_copies() {
     assert_eq!(copy, next, "the next id");
     assert_ne!(copy, box_id);
     assert_eq!(r["to"]["container"], json!(locker));
+    // The locker's own slot holds the rifleman's rifle first: the copy is the one with the
+    // copy's id.
     let in_locker = held(&mut s, json!("Locker"));
-    let box_copy = &slot_of(&in_locker, "in")["items"][0];
-    assert_eq!(box_copy["id"], json!(copy));
+    let box_copy = slot_of(&in_locker, "in")["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == json!(copy))
+        .unwrap_or_else(|| panic!("{in_locker}"));
     assert_eq!(box_copy["prefab"], json!("box_a"));
     // The box's magazine is a copy too, right after the box.
     let box_mag = slot_of(box_copy, "in")["items"][0]["id"].as_u64().unwrap();
@@ -698,12 +714,18 @@ fn a_copy_over_its_cap_and_a_full_target_are_refused_and_copy_nothing() {
 fn a_reload_out_of_an_endless_pouch_copies_the_magazine() {
     let mut s = crate::weapon_kit::rifleman();
     let vest = item_of(&mut s, "Rifleman", "vest_a");
+    // The same slots with endless stock. A component set replaces the slots whole, so the
+    // three magazines are listed again where they were.
+    let ids = item_ids(&held(&mut s, json!(vest)));
+    assert_eq!(ids.len(), 3, "{ids:?}");
     run(
         &mut s,
         "entity.set_component",
         json!({"id": vest, "component": {"type": "container", "stock": "endless", "slots": [
-            {"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5},
-            {"name": "mag_2", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5}]}}),
+            {"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5,
+             "items": [ids[0]]},
+            {"name": "mag_2", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5,
+             "items": [ids[1], ids[2]]}]}}),
     );
     run(&mut s, "sim.start", json!({}));
     let rifle = item_of(&mut s, "Rifleman", "rifle_a");

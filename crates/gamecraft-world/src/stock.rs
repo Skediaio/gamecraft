@@ -22,10 +22,6 @@ use std::collections::{BTreeMap, BTreeSet};
 /// holds at any depth and what belongs to each of them, all counted.
 pub const STOCK_COPY_MAX_ENTITIES: usize = 256;
 
-/// Red before green: whether a take out of endless stock copies. False in the commit that
-/// adds the tests, so they fail there; the next commit makes it true.
-const COPY_ON_TAKE: bool = false;
-
 /// What lands when an item is taken out of where it is ([`World::take_out`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
@@ -69,7 +65,7 @@ impl World {
         self.container_of(item)
             .and_then(|container| self.entity(container))
             .and_then(Entity::container)
-            .is_some_and(|c| COPY_ON_TAKE && c.stock == Stock::Endless)
+            .is_some_and(|c| c.stock == Stock::Endless)
     }
 
     /// Whether a copy of `item` may be made now ([`World::take_out`]): it is at most
