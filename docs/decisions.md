@@ -57,7 +57,11 @@ Decisions:
   `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`): before, 4 995
   pixels of the rifle's grey in the 4x picture; now none where it stood, and the world there
   is the picture to empty hands, pixel for pixel; through the red dot the rifle is still
-  drawn; the window's own frame shows the same.
+  drawn; the window's own frame shows the same. With the mannequin, the gloves and the
+  example weapon, a 4x optic on the weapon's sight (`first_person_body.rs`): before, 3 177
+  pixels of the gear and 1 602 of the weapon inside the eyepiece (the front sight post
+  over the lower half, the receiver, a glove); now none, and through the optic as a red
+  dot all of them are drawn.
 
 Open: a faint, defocused silhouette of the weapon instead of nothing, as data on the optic
 (off by default). It is a blur of the model over the lens's edge, a pass of its own; nothing
