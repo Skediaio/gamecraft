@@ -356,6 +356,35 @@ pub fn sample(rig: &Rig, clip: &Clip, t: f64, looped: bool) -> Vec<Trs> {
     out
 }
 
+/// The local transform of one `node` of `rig` at `t` seconds into `clip`, as [`sample`]
+/// gives it for the whole rig: its rest transform with the clip's channels on that node
+/// over it, the end keys holding beyond them unless `looped` takes `t` modulo the duration.
+/// A node no channel moves keeps its rest transform. [`playback`] asks this of a node per
+/// play it folds.
+pub fn sample_node(rig: &Rig, clip: &Clip, t: f64, looped: bool, node: usize) -> Trs {
+    let t = if looped && t.is_finite() && clip.duration > 0.0 {
+        t.rem_euclid(f64::from(clip.duration)) as f32
+    } else {
+        t as f32
+    };
+    let mut trs = rig.rest.get(node).copied().unwrap_or(Trs::IDENTITY);
+    if !trs.is_finite() {
+        trs = Trs::IDENTITY;
+    }
+    for ch in &clip.channels {
+        if ch.node != node {
+            continue;
+        }
+        let v = ch.at(t);
+        match ch.path {
+            Path::Translation => trs.translation = [at(v, 0), at(v, 1), at(v, 2)],
+            Path::Rotation => trs.rotation = normalised(v),
+            Path::Scale => trs.scale = [at(v, 0), at(v, 1), at(v, 2)],
+        }
+    }
+    trs
+}
+
 /// The matrix of a transform: it scales, then rotates, then translates.
 pub fn trs_matrix(trs: &Trs) -> Mat4 {
     let [x, y, z, w] = trs.rotation;

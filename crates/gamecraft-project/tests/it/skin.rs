@@ -890,14 +890,15 @@ fn a_clip_the_file_says_loops_is_listed_as_made_to_loop() {
 }
 
 /// What the file says of its clips and of a skin's joint names in `extras.gamecraft` is read
-/// from its JSON: a clip's speed (a number above 0) and whether it loops, each by the clip's
-/// name; a skin's name map from canonical names to the file's. A value of another kind is as
-/// good as one that is absent, and a file without them says nothing.
+/// from its JSON: a clip's speed (a number above 0), whether it loops and how long it blends
+/// (a number above 0), each by the clip's name; a skin's name map from canonical names to the
+/// file's. A value of another kind is as good as one that is absent, and a file without them
+/// says nothing.
 #[test]
 fn the_extras_of_the_clips_and_of_a_skin_s_names_are_read() {
     let json = br#"{"animations": [
-        {"name": "walk", "extras": {"gamecraft": {"speed_mps": 1.6, "loop": true}}},
-        {"name": " ", "extras": {"gamecraft": {"speed_mps": -1, "loop": "yes"}}},
+        {"name": "walk", "extras": {"gamecraft": {"speed_mps": 1.6, "loop": true, "blend_s": 0.3}}},
+        {"name": " ", "extras": {"gamecraft": {"speed_mps": -1, "loop": "yes", "blend_s": -2}}},
         {}],
         "skins": [{"name": "Armature", "extras": {"gamecraft": {"humanoid":
             {"pelvis": "Hips", "thigh_l": 7, "head": ""}}}}]}"#;
@@ -909,7 +910,8 @@ fn the_extras_of_the_clips_and_of_a_skin_s_names_are_read() {
             "walk".to_string(),
             skin::ClipExtras {
                 speed_mps: Some(1.6),
-                looped: Some(true)
+                looped: Some(true),
+                blend_s: Some(0.3)
             }
         )
     );

@@ -47,6 +47,46 @@ a game master on a running world. Decisions:
 Open after this: a river along a line, currents that vary over an area or over time, floating
 bodies, a flowing pond in the picture.
 
+### 2026-12-08: A clip of a model's nodes loops and blends where its file says so, a model may autoplay a clip, and a host without a window is handed the steps' shots
+
+M3's item 13 left two things open (`roadmap.md`): looping clips and blends, and a host other
+than the window handing shots to `view.render`. Both are built (`design/clips.md`, *Looping
+clips and blends*). Decisions:
+
+- **`loop` and `blend_s` are said by the clip**, in `animations[i].extras.gamecraft`, beside
+  the `speed_mps` a moving clip already has there: how a clip was captured is the file's to
+  say, as its speed is, and a second model of the same windmill says it once. Chosen over a
+  component of the world (a per-entity `looped`): an entity that wants another blend or no
+  loop will take it in the play, which the host already outranks the file with (`Play::looped`
+  loops a clip the file does not). A `blend_s` is a number from 0 (no blend) cut to 10 s;
+  anything else is as good as absent.
+- **The engine's own blend is 0.15 s** (`playback::BLEND_S`): short enough that a shot's clip
+  does not look late (a lever's clip lasts a quarter of a second), long enough that a
+  hand-over between two loops does not jump a frame. A play fitted to a launcher's numbers
+  never loops by the file: a shot's clip ends.
+- **The blend is per node, over a stack of layers**: the model's autoplay clip at the bottom,
+  the plays above it, oldest first; the newest layer that started and is not over owns the
+  node and blends in from the pose that showed when it took over. Translation and scale
+  linear, rotation by slerp, through the portable maths. Chosen over weighted tracks as a
+  skeleton's NLA blends: a node animation has one transform per node, nothing to weight per
+  bone.
+- **The autoplay clip is said once per asset**, `asset.extras.gamecraft.autoplay`: "a
+  windmill turns from the start of the world" is the model's, not an entity's. An entity that
+  should stand still gets a model without it, or a play over it. A name the file has no clip
+  of is a warning and nothing plays.
+- **All of it is render-side, a function of the clock**: the pose at a time is folded from the
+  plays that started, never from the frames drawn, so `view.render` at a time and the window
+  at the same time show the same pose, and no pinned hash moved (the scenario pins stayed as
+  they were).
+- **A host without a window gets the shots from the session.** The engine's play log keeps the
+  last second of what `sim.step` reported (`Session::shots`, never hashed), the host fills
+  `RenderRequest::shots` with the launcher's numbers, and whoever draws hands each to
+  `WorldRenderer::shot` with every picture, as the window does with each step. Chosen over a
+  JSON field a host would parse: the window's way is one call, and the shots are plain data
+  already (`Shots`). The same flash twice is one (`Playback::flash`), so pictures in a row
+  change nothing the second time. One second, because the kick is over in half a second and a
+  picture is taken within that of the steps it draws.
+
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
 Picture parity, two gaps found on 2026-12-08 ("a picture shows what the window shows").

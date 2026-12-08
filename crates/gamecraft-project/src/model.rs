@@ -122,6 +122,11 @@ pub struct ModelSummary {
     /// duration and the channels of each, and how many joints it moves. Empty for a file
     /// without.
     pub animations: Vec<crate::skin::AnimationSummary>,
+    /// The clip the asset names in `asset.extras.gamecraft.autoplay`
+    /// (`docs/design/clips.md`, *Looping clips and blends*): the name as the file gives it,
+    /// whether or not the file has a clip of it. `None` where the asset names none, names one
+    /// of another kind than a string, or names an empty string.
+    pub autoplay: Option<String>,
     /// What the file uses beyond the glTF core and what the engine does with it
     /// ([`crate::features`]): what is left out ([`Self::warnings`]) and how a texture
     /// transform or a transmission is drawn.
@@ -776,6 +781,7 @@ fn inspect_inner(
     if let Ok(root) = &parsed {
         crate::skin::mark_loops(&mut animations, root);
     }
+    let autoplay = parsed.as_ref().ok().and_then(crate::skin::autoplay);
     Ok(ModelSummary {
         triangles,
         bounds,
@@ -794,6 +800,7 @@ fn inspect_inner(
         held,
         skeleton: skeleton.map(|s| s.summary(doc)),
         animations,
+        autoplay,
         features: match &parsed {
             Ok(root) => crate::features::read(doc, root),
             Err(_) => Default::default(),

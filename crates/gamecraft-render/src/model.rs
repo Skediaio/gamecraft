@@ -239,6 +239,59 @@ pub struct ModelData {
     pub warnings: Vec<String>,
 }
 
+/// How a clip plays, from what the file says of it in `extras.gamecraft`
+/// (`docs/design/clips.md`, *Looping clips and blends*). A value of another kind than the
+/// format asks, or a number that is negative or not one, is as good as one that is absent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeClipPlay {
+    /// `loop`: the clip starts over at its end, in every play that is as authored. A play
+    /// fitted to the simulation's numbers ends with them, whatever the file says.
+    pub looped: bool,
+    /// `blend_s`: over how many seconds a play of the clip blends in over what shows under it
+    /// on the same node ([`crate::playback::nodes`]); [`crate::playback::BLEND_S`] where the
+    /// file says nothing, and never more than [`crate::playback::MAX_BLEND_S`].
+    pub blend_s: f32,
+}
+
+impl NodeClipPlay {
+    /// What a clip the file says nothing of does: it plays once, and blends over the engine's
+    /// own time.
+    pub const DEFAULT: Self = Self {
+        looped: false,
+        blend_s: crate::playback::BLEND_S as f32,
+    };
+}
+
+impl NodeClipPlay {
+    /// What `animations[index].extras.gamecraft` says of the clip: `loop` true or false, and
+    /// `blend_s` a number from 0 (no blend) cut to [`crate::playback::MAX_BLEND_S`]. A file
+    /// whose JSON could not be read, a key of another kind than the format asks and a number
+    /// that is negative or not one are as good as one that says nothing.
+    fn read(root: Option<&serde_json::Value>, index: usize) -> NodeClipPlay {
+        let said = root
+            .and_then(|r| r.get("animations"))
+            .and_then(|a| a.get(index))
+            .and_then(|a| a.get("extras"))
+            .and_then(|e| e.get("gamecraft"));
+        let field = |name: &str| said.and_then(|s| s.get(name));
+        NodeClipPlay {
+            looped: field("loop").and_then(|v| v.as_bool()).unwrap_or(false),
+            blend_s: field("blend_s")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map_or(crate::playback::BLEND_S, |v| {
+                    v.min(crate::playback::MAX_BLEND_S)
+                }) as f32,
+        }
+    }
+}
+
+impl Default for NodeClipPlay {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// A model's keyframe animation as its file stores it: every node with its rest transform and
 /// parent, the clips that move them, and for every primitive the animated node it moves with
 /// ([`Prim::mover`]).
@@ -260,9 +313,56 @@ pub struct Animation {
     /// For each node of the file, the node it is drawn under: its parent in the file, or the
     /// finest node of its level-of-detail group when the walk draws it in that node's place.
     drawn_under: Vec<Option<usize>>,
+    /// What the file says of each clip of `clips`, in its place ([`NodeClipPlay`]): whether it
+    /// loops and over how long it blends. A clip with no entry plays as [`NodeClipPlay::DEFAULT`].
+    pub plays: Vec<NodeClipPlay>,
+    /// The clip the asset names in `asset.extras.gamecraft.autoplay` ([`Self::AUTOPLAY_KEY`]):
+    /// an index into `clips`; it plays from the start of the clock on every entity that shows
+    /// the model, under whatever else plays ([`crate::playback::NodePlay::autoplay`]). `None`
+    /// for a file that names none, names one of another kind than a string, or names a clip it
+    /// has not (said in [`ModelData::warnings`]).
+    pub autoplay: Option<usize>,
 }
 
 impl Animation {
+    /// The key of `asset.extras.gamecraft` that names the clip a model plays from the start of
+    /// the world.
+    pub const AUTOPLAY_KEY: &'static str = "autoplay";
+
+    /// What the file says of the clip `clip` (an index into [`Self::clips`]) of how it plays:
+    /// [`NodeClipPlay::DEFAULT`] for a clip the file says nothing of, and for one that is not.
+    pub fn play_of(&self, clip: usize) -> NodeClipPlay {
+        self.plays.get(clip).copied().unwrap_or_default()
+    }
+
+    /// [`Self::autoplay`] from the file's JSON: the clip `asset.extras.gamecraft.autoplay`
+    /// names, when the file has it; a name the file has not is said once in `warnings`, and
+    /// a word of another kind than a string says nothing.
+    fn read_autoplay(&mut self, root: Option<&serde_json::Value>, warnings: &mut Vec<String>) {
+        let named = root
+            .and_then(|r| r.get("asset"))
+            .and_then(|a| a.get("extras"))
+            .and_then(|e| e.get("gamecraft"))
+            .and_then(|g| g.get(Self::AUTOPLAY_KEY))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        self.autoplay = match named {
+            None => None,
+            Some(name) => match self.clip(name) {
+                Some(at) => Some(at),
+                None => {
+                    warnings.push(format!(
+                        "asset.extras.gamecraft.{} names `{name}`, which is no clip of the \
+                         file; nothing plays from the start of the world",
+                        Self::AUTOPLAY_KEY
+                    ));
+                    None
+                }
+            },
+        };
+    }
+
     /// The animated node a primitive of node `node` moves with: the first one up from the node
     /// it is drawn under, or `None` when no clip moves anything above it and no separable part
     /// is there either.
@@ -351,10 +451,12 @@ fn flattened<const N: usize>(items: impl Iterator<Item = [f32; N]>, cap: usize) 
 
 /// The node animations of `doc`: its nodes, and every animation whose channels could be read
 /// (a channel that is not well-formed is dropped with a sentence, as a clip without channels
-/// is). `None` when no clip is left or no buffer could be read.
+/// is), each with what the file's JSON (`root`) says of it in `extras.gamecraft`
+/// ([`NodeClipPlay`]). `None` when no clip is left or no buffer could be read.
 fn read_animation<'a, 's, F>(
     doc: &'a gltf::Document,
     data: F,
+    root: Option<&serde_json::Value>,
     warnings: &mut Vec<String>,
     parts: bool,
 ) -> Option<Animation>
@@ -397,6 +499,8 @@ where
         separable: BTreeSet::new(),
         names,
         drawn_under: Vec::new(),
+        plays: Vec::new(),
+        autoplay: None,
     };
     for (index, a) in doc.animations().enumerate() {
         let name = a.name().unwrap_or_default().trim();
@@ -495,7 +599,10 @@ where
         };
         clip.duration = clip.end();
         match clip.validate() {
-            Ok(()) => animation.clips.push(clip),
+            Ok(()) => {
+                animation.plays.push(NodeClipPlay::read(root, index));
+                animation.clips.push(clip);
+            }
             Err(e) => warnings.push(format!("animation `{name}` is not played: {e}")),
         }
     }
@@ -797,8 +904,8 @@ pub fn parse_with_clips(
         .map(|declared| declared.reticles)
         .unwrap_or_default();
     let nodes: Vec<gltf::Node> = doc.nodes().collect();
-    let mut animation =
-        read_animation(&doc, data, &mut warnings, !parts.is_empty()).map(|mut animation| {
+    let mut animation = read_animation(&doc, data, root.as_ref(), &mut warnings, !parts.is_empty())
+        .map(|mut animation| {
             // A coarser level stands in the place of its group's finest node: it is drawn under it.
             animation.drawn_under = animation.rig.parents.clone();
             for (member, anchor) in plan.stand_ins() {
@@ -1241,6 +1348,12 @@ pub fn parse_with_clips(
                 // The list's clips in front of the file's own, here too: what a host plays by
                 // name is the first of a name ([`Animation::clip`]), as it is for the rig.
                 animation.clips = clips.clone();
+                // The list's clips say nothing of how they play: as a clip of the file says
+                // nothing, by default.
+                animation.plays.splice(
+                    0..0,
+                    std::iter::repeat_n(NodeClipPlay::DEFAULT, captured.len()),
+                );
                 CharacterRig::of(
                     skin,
                     &animation.rig,
@@ -1261,6 +1374,9 @@ pub fn parse_with_clips(
     }
     out.rig_checks = checks;
     out.gear_hides = skin::gear_hides(json);
+    if let Some(animation) = animation.as_mut() {
+        animation.read_autoplay(root.as_ref(), &mut warnings);
+    }
     out.animation = animation;
     out.reticles = reticles;
     out.warnings = warnings;
