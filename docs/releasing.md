@@ -49,9 +49,20 @@ run of the push before it, which it supersedes. The gate of a release is called 
 workflow and has a concurrency group of its own, named after the tag; it is never cancelled, so
 no push to main can cancel a release.
 
-A branch named `gate/<name>` runs the same `ci` workflow as main. A merge is pushed there first,
-and main moves to it (fast-forward) once its run is green, so main only ever holds commits that
-passed the gate on GitHub's hosted runners.
+### Pull requests
+
+A merge reaches main as a pull request (`AGENTS.md`, *Merging*): an epic's branch
+`epic/<name>`, or a branch of a single fix. While it is a draft, the `ci` workflow runs only its
+`quick` job: `cargo fmt --all --check`, clippy over the workspace and over the window with
+`native-audio`, `cargo xtask layers`, `cargo xtask wasm` and the tests of `xtask` (among them the
+list of picture binaries against `.config/nextest.toml`): what breaks a merge most often, found
+in about a quarter of an hour without starting the GPU shards. `gh pr ready` starts the full
+gate (every job below). A new push to the pull request, or marking it ready, cancels its run
+before. Main moves to the pull request's head by a fast-forward once the full gate is green;
+GitHub then sees the pull request merged.
+
+A branch named `gate/<name>` still runs the full gate on a push, for a merge that has no pull
+request yet.
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
@@ -65,14 +76,19 @@ the seconds expected of each shard.
 Every integration test file of `gamecraft-render`, `gamecraft` and
 `gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight: the seconds its
 tests take on a typical hosted runner, so the shards take about the same time; a binary heavier
-than the mean of a shard fills one alone). No binary is over 25 minutes by weight (the last
-one, `skinned_clips`, drew a picture a frame to run its clock until 2026-12-07; it uses
-`WorldRenderer::advance` now), and a unit test of `xtask` keeps it so: split a heavier test
-file by subject. A file is listed as GPU or as CPU-only; a
+than the mean of a shard fills one alone). A test draws only the pictures it looks at, and a
+renderer that only makes pictures is made with `WorldRenderer::new_for_stills`: until
+2026-12-07 a picture of a renderer at another quality compiled the pipelines again, which was
+nearly all of the time of the gate (`docs/decisions.md`). No binary is over 25 minutes by
+weight (the last ones, `skinned_clips` and `gear_worn`, ran a clock with pictures until
+2026-12-07; the second is three files since), and a unit test of `xtask` keeps it so: split a
+heavier test file by subject. A file is listed as GPU or as CPU-only; a
 unit test of `xtask` fails for a file in neither list, so a new test file must
 be added there and every test binary runs in exactly one place. `cargo xtask ci` without a flag
 still runs everything. To re-measure the weights, read each binary's `finished in Ns` line from
 the `gpu-tests` job logs of a release gate and of the ci runs before it, and take the median.
+Before a binary's first gate its weight is counted from what `GAMECRAFT_PICTURE_LOG` says it
+does, as the comment above the list says (`docs/development.md`).
 
 A failed check says what to do: the tag to use, or the version to set in the manifest. Every
 action the workflows use is pinned to the commit its version resolves to; to move one, change

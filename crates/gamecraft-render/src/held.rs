@@ -489,6 +489,16 @@ pub fn lens_magnification(lens: Option<&Lens>, base_deg: f64) -> Option<f64> {
     (declared.is_finite() && declared > 1.0).then_some(declared)
 }
 
+/// Whether the view aimed through `lens` over a base field of `base_deg` is magnified: the
+/// lens's magnification over the plain aimed view ([`lens_magnification`]) is above 1, by what
+/// it declares: a `magnification` above 1, or a true `field_of_view_deg` narrower than the
+/// aimed view. A red dot (nothing declared, or 1) magnifies nothing. What decides whether the
+/// picture through a lens is the lens's alone, with the shooter's own weapon, hands and body
+/// left out of it (`docs/design/held-weapon.md`, *Magnification*, 2026-12-08).
+pub fn lens_magnifies(lens: Option<&Lens>, base_deg: f64) -> bool {
+    lens_magnification(lens, base_deg).is_some_and(|m| m > 1.0)
+}
+
 /// The vertical field of view of the view aimed (fully) through `lens` over a base field of
 /// `base_deg`, before the focus: the true field it declares, else the plain aimed field
 /// through [`lens_magnification`] (`2 atan(tan(half) / m)`). The plain aimed field when the
@@ -2286,6 +2296,70 @@ mod tests {
             magnification: 4.0,
             ..Lens::PLAIN
         }
+    }
+
+    /// What decides that the picture through a lens is the lens's alone (2026-12-08): its
+    /// magnification over the aimed view, by what it declares. A lens that declares nothing,
+    /// a red dot at 1x, and a true field as wide as the aimed view or wider magnify nothing;
+    /// a magnification above 1 and a true field narrower than the aimed view do, whatever else
+    /// the lens declares (a reticle image and an eyepiece make a telescope, not a magnified
+    /// one). A base field that is not a number magnifies nothing.
+    #[test]
+    fn a_lens_magnifies_when_its_magnification_over_the_aimed_view_is_above_one() {
+        const BASE: f64 = 70.0;
+        assert!(lens_magnifies(Some(&four_times()), BASE));
+        assert!(!lens_magnifies(Some(&Lens::PLAIN), BASE));
+        assert!(!lens_magnifies(None, BASE));
+        // A 1x telescope (a reticle image and an eyepiece, no magnification): not magnified.
+        let telescope = Lens {
+            reticle_image: Some("ui/reticles/crosshair.png".into()),
+            eyepiece_diameter_m: Some(0.04),
+            ..Lens::PLAIN
+        };
+        assert!(telescope.is_telescopic());
+        assert!(!lens_magnifies(Some(&telescope), BASE));
+        // A magnified lens that declares neither: magnified all the same.
+        assert!(!four_times().is_telescopic());
+        let scoped = Lens {
+            reticle_image: Some("ui/reticles/crosshair.png".into()),
+            eyepiece_diameter_m: Some(0.04),
+            ..four_times()
+        };
+        assert!(lens_magnifies(Some(&scoped), BASE));
+        // A true field narrower than the aimed view (61.6 degrees over the base 70): a hair
+        // narrower magnifies, a hair wider does not.
+        for field in [13.0, 30.0, 61.5] {
+            let true_field = Lens {
+                field_of_view_deg: Some(field),
+                ..Lens::PLAIN
+            };
+            assert!(
+                lens_magnifies(Some(&true_field), BASE),
+                "{field} degrees is magnified"
+            );
+        }
+        for field in [61.7, 62.0, 120.0] {
+            let true_field = Lens {
+                field_of_view_deg: Some(field),
+                ..Lens::PLAIN
+            };
+            assert!(
+                !lens_magnifies(Some(&true_field), BASE),
+                "{field} degrees magnifies nothing"
+            );
+        }
+        // Declared magnification of exactly 1, and numbers that are not finite.
+        let one = Lens {
+            magnification: 1.0,
+            ..Lens::PLAIN
+        };
+        assert!(!lens_magnifies(Some(&one), BASE));
+        let broken = Lens {
+            magnification: f64::NAN,
+            ..Lens::PLAIN
+        };
+        assert!(!lens_magnifies(Some(&broken), BASE));
+        assert!(!lens_magnifies(Some(&four_times()), f64::NAN));
     }
 
     #[test]

@@ -58,6 +58,10 @@ fn session_with_timer(playing: bool) -> Session {
     s
 }
 
+/// World commands whose example needs a running simulation, where a World command changes the
+/// running world and is no undo step of the document (so the undo test leaves them out).
+const WORLD_EXAMPLE_WHILE_PLAYING: [&str; 1] = ["inventory.throw"];
+
 /// Commands whose example needs a body: the example world's crate has none (giving it one
 /// would change its hash), so they run on the example world with a `body` component on the
 /// crate added to the document before the session starts, which is no undo step.
@@ -114,6 +118,29 @@ fn session_with_hands(held: bool) -> Session {
             &serde_json::json!({"entity": "Crate", "by": "Scout"}),
         )
         .unwrap();
+    }
+    s
+}
+
+/// Commands whose example needs a road that flattens the ground: the example world has no
+/// road (giving it one would change its hash), so they run on the example world with a road
+/// called `Lane` laid over its terrain by `road.add`, flattening the ground with a wall; a
+/// query is no undo step.
+const NEEDS_LANE: &str = "query.road_";
+
+fn session_with_lane(playing: bool) -> Session {
+    let mut s = Session::new(example().document().clone());
+    s.run(
+        "road.add",
+        &serde_json::json!({
+            "name": "Lane",
+            "points": [[20, 40], [60, 40]],
+            "flatten": {"shoulder_m": 8, "wall": {"above_m": 0.5}}
+        }),
+    )
+    .unwrap();
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
     }
     s
 }
@@ -198,6 +225,39 @@ fn session_with_vehicle(playing: bool) -> Session {
     s
 }
 
+/// The command whose example needs a vehicle with hit zones: `vehicle.repair` mends them.
+const NEEDS_ZONES: &str = "vehicle.repair";
+
+fn session_with_zones(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.set_component(gamecraft_world::Component::Body(
+        gamecraft_world::Body::default(),
+    ));
+    let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..gamecraft_world::Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = gamecraft_world::Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.zones = vec![gamecraft_world::VehicleZone::boxed(
+        "engine",
+        [0.0, 0.5, -1.6],
+        [1.4, 0.8, 1.0],
+    )];
+    crate_.set_component(gamecraft_world::Component::Vehicle(vehicle));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a vehicle with seats and Scout beside it: `vehicle.enter`
 /// seats it, and `vehicle.exit` and `ai.drive` need it seated already.
 const NEEDS_SEATS: [&str; 3] = ["vehicle.enter", "vehicle.exit", "ai.drive"];
@@ -231,6 +291,7 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
         yaw_deg: 0.0,
         camera: None,
+        mount: None,
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
         gamecraft_world::Vehicle {
@@ -258,6 +319,41 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         )
         .unwrap();
     }
+    s
+}
+
+/// Commands whose example needs a vehicle with a ring mount and Scout serving it:
+/// `vehicle.aim` turns the mount of the seat the gunner sits in.
+const NEEDS_MOUNT: [&str; 1] = ["vehicle.aim"];
+
+/// The crate with seats, playing, given a third seat `gunner` with a ring mount through
+/// `vehicle.set` while it plays, and Scout in it: the ring over its roof, the muzzle a metre
+/// ahead of the trunnion, a launcher without spread.
+fn session_with_mount() -> Session {
+    let mut s = session_with_seats(true, false);
+    let seats = serde_json::json!([
+        {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5],
+         "exit": [-1.6, 1.0, -0.5]},
+        {"id": "passenger", "role": "passenger", "position": [0.4, 0.1, -0.5],
+         "exit": [1.6, 1.0, -0.5]},
+        {"id": "gunner", "role": "gunner", "position": [0.0, 0.6, 0.9], "exit": [1.6, 1.0, 0.9],
+         "mount": {
+             "ring": "ring", "cradle": "cradle",
+             "trunnion": [0.0, 1.1, 0.2], "muzzle": [0.0, 1.2, -0.8],
+             "launcher": {"muzzle_velocity_mps": 800, "ballistic_coefficient": 199.6,
+                          "dispersion_mrad": 0, "magazine": 100}
+         }}
+    ]);
+    s.run(
+        "vehicle.set",
+        &serde_json::json!({"entity": "Crate", "seats": seats}),
+    )
+    .unwrap();
+    s.run(
+        "vehicle.enter",
+        &serde_json::json!({"entity": "Scout", "vehicle": "Crate", "seat": "gunner"}),
+    )
+    .unwrap();
     s
 }
 
@@ -510,6 +606,34 @@ fn session_with_sheet(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a material: the example world's table is empty (giving it
+/// one would change its hash), so they run on the example world with a `drywall` material
+/// added to the document before the session starts, which is no undo step. `material.set`'s
+/// own example adds one called `drywall`.
+const NEEDS_MATERIAL: &str = "material.";
+
+fn session_with_material(playing: bool) -> Session {
+    use gamecraft_world::Material;
+    let mut world = example().document().clone();
+    world.materials.insert(
+        "drywall".into(),
+        Material {
+            effect: None,
+            resistance_mpa: 270.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 300.0,
+            density_kg_m3: Some(800.0),
+            wear: None,
+        },
+    );
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if name == "camera.clear" {
@@ -526,8 +650,14 @@ fn session_for(name: &str, scope: Scope) -> Session {
         Session::new(world)
     } else if name == "sim.undo" {
         session_with_a_turn()
+    } else if name.starts_with(NEEDS_LANE) {
+        session_with_lane(false)
     } else if needs_timer {
         session_with_timer(scope == Scope::Play)
+    } else if WORLD_EXAMPLE_WHILE_PLAYING.contains(&name) {
+        // A thrown item is a rigid body until it lies still: nothing falls on a document, so
+        // the example needs the example world playing.
+        common::with_inventory(true)
     } else if name.starts_with(NEEDS_INVENTORY) {
         common::with_inventory(scope == Scope::Play)
     } else if name.starts_with(NEEDS_SCREEN) {
@@ -547,6 +677,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_team(scope == Scope::Play)
     } else if NEEDS_SEATS.contains(&name) {
         session_with_seats(scope == Scope::Play, name != "vehicle.enter")
+    } else if NEEDS_MOUNT.contains(&name) {
+        session_with_mount()
     } else if NEEDS_HANDS.contains(&name) {
         session_with_hands(name != "body.pick_up")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
@@ -555,6 +687,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_task(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_ZONES) {
+        session_with_zones(scope == Scope::Play)
     } else if name.starts_with(NEEDS_VEHICLE) {
         session_with_vehicle(scope == Scope::Play)
     } else if name.starts_with(NEEDS_DOOR) && name != "door.add" {
@@ -569,6 +703,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_tilemap(scope == Scope::Play)
     } else if name.starts_with(NEEDS_SHEET) && name != "sheet.add" {
         session_with_sheet(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_MATERIAL) && name != "material.set" {
+        session_with_material(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {
@@ -606,7 +742,9 @@ fn every_world_example_is_one_exact_undo_step() {
     let specs: Vec<_> = base
         .specs()
         .into_iter()
-        .filter(|s| s.scope == Scope::World)
+        .filter(|s| {
+            s.scope == Scope::World && !WORLD_EXAMPLE_WHILE_PLAYING.contains(&s.name.as_str())
+        })
         .cloned()
         .collect();
     for spec in specs {
@@ -643,6 +781,8 @@ fn queries_change_nothing() {
             [session_with_tilemap(false), session_with_tilemap(true)]
         } else if spec.name.starts_with(NEEDS_SHEET) {
             [session_with_sheet(false), session_with_sheet(true)]
+        } else if spec.name.starts_with(NEEDS_LANE) {
+            [session_with_lane(false), session_with_lane(true)]
         } else {
             [example(), playing()]
         };

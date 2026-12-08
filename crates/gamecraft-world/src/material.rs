@@ -15,6 +15,7 @@
 //! A surface that names no material stops every round there, as every surface did before
 //! materials existed.
 
+use crate::EntityId;
 use crate::WorldError;
 use crate::effect::Effect;
 use crate::entity::is_plain_name;
@@ -196,6 +197,39 @@ impl Material {
             effect.validate_material(crate::error::Ctx::WORLD, at)?;
         }
         Ok(())
+    }
+}
+
+/// What still names a material of the world's `materials` ([`World::material_users`]): the
+/// surfaces a removal of the material leaves saying a name the world does not have.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaterialUsers {
+    /// The ground is made of it (`terrain.material`).
+    pub ground: bool,
+    /// The entities whose `material` component names it, in id order.
+    pub made_of: Vec<EntityId>,
+    /// The entities that wear a plate of it, in id order, each with the zones of those plates
+    /// as its `plates` component lists them.
+    pub plates: Vec<(EntityId, Vec<String>)>,
+    /// The entities whose model collides as its own geometry with a part made of it, in id
+    /// order, each with the asset's path (the part's node names it in
+    /// `extras.gamecraft.material`).
+    pub model_parts: Vec<(EntityId, String)>,
+}
+
+impl MaterialUsers {
+    /// Whether nothing names the material.
+    pub fn is_empty(&self) -> bool {
+        !self.ground
+            && self.made_of.is_empty()
+            && self.plates.is_empty()
+            && self.model_parts.is_empty()
+    }
+
+    /// How many surfaces name it: the ground and each entity, once for each way it names the
+    /// material.
+    pub fn len(&self) -> usize {
+        usize::from(self.ground) + self.made_of.len() + self.plates.len() + self.model_parts.len()
     }
 }
 

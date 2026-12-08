@@ -9,8 +9,8 @@
 )]
 
 use gamecraft_sim::ballistics::{
-    Air, Flight, SUBSTEP_S, advance, air_at, air_density_kg_m3, g7_drag_coefficient,
-    speed_of_sound_mps, wind_at,
+    Air, Flight, G1, G7, SUBSTEP_S, advance, advance_by, air_at, air_density_kg_m3,
+    drag_coefficient, g7_drag_coefficient, speed_of_sound_mps, wind_at,
 };
 use gamecraft_sim::{DT, GRAVITY_MPS2, PROJECTILE_SUBSTEPS};
 use gamecraft_world::{Environment, STANDARD_TEMPERATURE_C};
@@ -69,6 +69,17 @@ fn the_g7_function_is_the_published_table() {
     assert_eq!(g7_drag_coefficient(9.0), 0.1618);
     assert_eq!(g7_drag_coefficient(-1.0), 0.1198);
     assert_eq!(g7_drag_coefficient(f64::NAN), 0.1198);
+    // The same function reads G1, point for point as py-ballisticcalc tabulates it; an empty
+    // table is no drag, never a panic.
+    assert_eq!(g7_drag_coefficient(2.0), drag_coefficient(&G7, 2.0));
+    assert_eq!(drag_coefficient(&G1, 0.0), 0.2629);
+    assert_eq!(drag_coefficient(&G1, 1.0), 0.4805);
+    assert_eq!(drag_coefficient(&G1, 1.4), 0.6625);
+    assert_eq!(drag_coefficient(&G1, 5.0), 0.4988);
+    assert!((drag_coefficient(&G1, 1.0125) - (0.4805 + 0.5136) / 2.0).abs() < 1e-12);
+    assert_eq!(drag_coefficient(&G1, 9.0), 0.4988);
+    assert_eq!(drag_coefficient(&G1, f64::NAN), 0.2629);
+    assert_eq!(drag_coefficient(&[], 2.0), 0.0);
 }
 
 /// The international standard atmosphere: 1.225 kg/m3 at sea level and 15 degrees, 1.1117 at
@@ -168,6 +179,9 @@ const M_PER_INCH: f64 = 0.0254;
 const MPS_PER_FPS: f64 = 0.3048;
 /// G7 ballistic coefficient lb/in2 to the kg/m2 form of the launcher: 703.0696 * 4 / pi.
 const BC_LB_IN2_TO_KG_M2: f64 = 703.069_6 * 4.0 / core::f64::consts::PI;
+/// lb/in2 to kg/m2 in the form of the handbooks, a sectional density over a form factor,
+/// `m / (i d^2)`: the launcher's form is this times 4 over pi.
+const BC_HANDBOOK_KG_M2_PER_LB_IN2: f64 = 703.069_6;
 
 /// A still standard atmosphere (15 C at sea level, no wind).
 fn standard_air() -> Environment {
@@ -357,4 +371,230 @@ fn the_drop_at_300_m_of_two_service_rounds() {
         );
         assert!(at[0].abs() < 1e-9 && speed > 300.0 && (0.3..0.7).contains(&time_s));
     }
+}
+
+/// One shot from the origin towards the north (`-Z`), its bore raised by `pitch_rad`, flown
+/// with the engine's own substep by the reference drag function `table` with the coefficient
+/// `bc` (kg/m2, in the form of that table's standard projectile), through the engine's standard
+/// air at the shot's position, until it is `range_m` downrange: the time of flight, the speed
+/// and the height there, interpolated linearly inside the substep.
+fn shot_at(
+    mv: f64,
+    bc: f64,
+    table: &[(f64, f64)],
+    pitch_rad: f64,
+    range_m: f64,
+) -> (f64, f64, f64) {
+    use gamecraft_math::Portable;
+    let (s, c) = pitch_rad.psin_cos();
+    let env = standard_air();
+    let mut f = Flight {
+        position: [0.0, 0.0, 0.0],
+        velocity: [0.0, mv * s, -mv * c],
+    };
+    let mut t = 0.0;
+    let speed = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    loop {
+        let air = air_at(&env, None, f.position);
+        let next = advance_by(f, bc, &air, table);
+        if -next.position[2] >= range_m {
+            let k = (range_m + f.position[2]) / (f.position[2] - next.position[2]);
+            return (
+                t + k * SUBSTEP_S,
+                speed(f.velocity) + k * (speed(next.velocity) - speed(f.velocity)),
+                f.position[1] + k * (next.position[1] - f.position[1]),
+            );
+        }
+        f = next;
+        t += SUBSTEP_S;
+        assert!(t < 60.0, "the shot never reached {range_m} m");
+    }
+}
+
+/// A round whose drag was measured, against the engine's G7. The 7.62 mm Ball M80 leaves at
+/// 2810 ft/s, and a textbook integrates its flight with the bullet's own zero-yaw drag
+/// coefficient, measured in spark-range firings, in the Army Standard Metro atmosphere: the
+/// speed left every 100 yd to 600 yd (R. L. McCoy, *Modern Exterior Ballistics*, 2nd edition,
+/// Schiffer 1999, chapter 6, Example 6.3, Table 6.7). The same example fits the G7 ballistic
+/// coefficient of that bullet over that flight, 0.200 lb/in2 (a form factor of 1.105 over a
+/// sectional density of 0.221 lb/in2: its Table 6.11). So the engine, a point mass by G7 with
+/// that one coefficient, must leave the table's speeds within 2 %: its law against a measured
+/// drag, where the other tables here are other solvers of the same model. (Seen when written:
+/// within 0.5 %.) The table's air is 1.6 % thinner than the engine's standard air (Army
+/// Standard Metro, 0.0751 lb/ft3, against the ICAO's), which is 0.1 % of a speed at 600 yd.
+/// The rows are literals, to the nearest 5 ft/s as the book prints them: the test computes
+/// nothing it compares against.
+#[test]
+fn a_round_of_measured_drag_matches_its_textbook_table() {
+    // Table 6.7: the range in yards and the speed left, ft/s.
+    const M80_AT_2810_FPS: [(f64, f64); 6] = [
+        (100.0, 2590.0),
+        (200.0, 2370.0),
+        (300.0, 2160.0),
+        (400.0, 1960.0),
+        (500.0, 1765.0),
+        (600.0, 1580.0),
+    ];
+    let bc = 0.200 * BC_LB_IN2_TO_KG_M2;
+    for (yards, table_fps) in M80_AT_2810_FPS {
+        let (_, speed_mps, _) = shot_at(2810.0 * MPS_PER_FPS, bc, &G7, 0.0, yards * M_PER_YARD);
+        let got_fps = speed_mps / MPS_PER_FPS;
+        println!("M80 at {yards} yd: {got_fps:.1} ft/s (table {table_fps})");
+        assert!(
+            (got_fps - table_fps).abs() <= 0.02 * table_fps,
+            "M80 at {yards} yd: {got_fps:.1} ft/s, the table says {table_fps}"
+        );
+    }
+}
+
+/// A G1 round against a published G1 table: the .308 of 168 grain with a G1 coefficient of
+/// 0.223 at 2750 ft/s, a sight 2 in over the bore, the bore raised 0.001228 rad, the ICAO
+/// atmosphere and a 5 mph wind from 10:30 o'clock, which is not flown here. The rows are
+/// `test_path_g1` of py-ballisticcalc 3.1.1's `tests/test_trajectory.py` (LGPL-3.0), literals
+/// here:
+/// <https://github.com/o-murphy/py-ballisticcalc/blob/v3.1.1/tests/test_trajectory.py>.
+/// The engine flies the shot by its own substep with its G1 table: the speed and the time within
+/// 2 %, the height over the sight line within the larger of 2 in and 2 % of it. (Seen when
+/// written: the speed within 0.9 %, the time within 0.6 %, the height within 11 in at 1000 yd,
+/// where the table was computed with the wind and the library's own constants.)
+#[test]
+fn a_g1_round_matches_a_published_g1_table() {
+    // The range in yards, the velocity in ft/s, the time in seconds and the height over the
+    // sight line in inches.
+    const G1_TABLE: [(f64, f64, f64, f64); 3] = [
+        (100.0, 2351.2, 0.118, 0.0),
+        (500.0, 1169.1, 0.857, -87.9),
+        (1000.0, 776.4, 2.495, -823.9),
+    ];
+    let bc = 0.223 * BC_LB_IN2_TO_KG_M2;
+    for (yards, velocity_fps, time_s, height_in) in G1_TABLE {
+        let (time, speed_mps, height_m) =
+            shot_at(2750.0 * MPS_PER_FPS, bc, &G1, 0.001_228, yards * M_PER_YARD);
+        let (got_fps, got_in) = (
+            speed_mps / MPS_PER_FPS,
+            (height_m - 2.0 * M_PER_INCH) / M_PER_INCH,
+        );
+        println!(
+            "G1 at {yards} yd: {got_fps:.1} ft/s (table {velocity_fps}), {time:.4} s \
+             (table {time_s}), {got_in:.1} in over the sight line (table {height_in})"
+        );
+        assert!(
+            (got_fps - velocity_fps).abs() <= 0.02 * velocity_fps,
+            "G1 at {yards} yd: {got_fps:.1} ft/s, the table says {velocity_fps}"
+        );
+        assert!(
+            (time - time_s).abs() <= 0.02 * time_s,
+            "G1 at {yards} yd: {time:.4} s, the table says {time_s}"
+        );
+        assert!(
+            (got_in - height_in).abs() <= 2.0_f64.max(0.02 * height_in.abs()),
+            "G1 at {yards} yd: {got_in:.1} in over the sight line, the table says {height_in}"
+        );
+    }
+}
+
+/// Two rounds of a public calculator, each a shot a note of 2026-12-07 named: the ballistic
+/// trajectory chart of ShootersCalculator.com (read 2026-12-08), the International Standard
+/// Atmosphere at sea level (59 F, 29.92 in Hg, 50 % humidity), a level bore (zero range 0 yd,
+/// sight height 0) and no wind:
+///
+/// - G7, 62 gr, a coefficient of 0.151 lb/in2 (the 5.56 mm M855 of McCoy's Table 6.11) at
+///   3051 ft/s, which is 930 m/s:
+///   <https://shooterscalculator.com/ballistic-trajectory-chart.php?df=G7&bc=0.151&bw=62&vi=3051&zr=0&sh=0&sa=0&ws=0&wa=90&alt=0&tmp=59&bar=29.92&hum=0&cr=600&ss=100>
+/// - G1, 168 gr, a coefficient of 0.462 lb/in2 at 2700 ft/s:
+///   <https://shooterscalculator.com/ballistic-trajectory-chart.php?df=G1&bc=0.462&bw=168&vi=2700&zr=0&sh=0&sa=0&ws=0&wa=90&alt=0&tmp=59&bar=29.92&hum=0&cr=600&ss=100>
+///
+/// The speed left and the time of flight at 100 yd steps, as the pages print them (a time to
+/// 0.01 s). The engine's flight in its standard air must be within 2 % of every speed and of
+/// every time, a time also within half the unit the page prints. (Seen when written: the G7
+/// speeds within 1.6 % at 500 yd and the times within 1.4 %, the site's solver losing a little
+/// more speed than py-ballisticcalc does on the same shot; the G1 speeds within 0.8 %.) The
+/// 300 yd row of the first is the "0.35 s to 300" a note of 2026-12-07 took for 300 m, which
+/// is 328 yd: there the round takes 0.39 s (`docs/design/ballistics.md`, *As checked: the
+/// drag*).
+#[test]
+fn two_rounds_match_a_public_calculator() {
+    // The range in yards, the speed left in ft/s and the time in seconds, as the page prints.
+    const G7_0_151_AT_3051_FPS: [(f64, f64, f64); 5] = [
+        (100.0, 2741.0, 0.10),
+        (200.0, 2449.0, 0.22),
+        (300.0, 2175.0, 0.35),
+        (400.0, 1917.0, 0.50),
+        (500.0, 1677.0, 0.66),
+    ];
+    const G1_0_462_AT_2700_FPS: [(f64, f64, f64); 5] = [
+        (100.0, 2508.0, 0.12),
+        (200.0, 2324.0, 0.24),
+        (300.0, 2148.0, 0.37),
+        (400.0, 1979.0, 0.52),
+        (500.0, 1819.0, 0.68),
+    ];
+    for (name, table, bc, mv_fps, rows) in [
+        (
+            "G7 0.151",
+            &G7[..],
+            0.151 * BC_LB_IN2_TO_KG_M2,
+            3051.0,
+            &G7_0_151_AT_3051_FPS,
+        ),
+        (
+            "G1 0.462",
+            &G1[..],
+            0.462 * BC_LB_IN2_TO_KG_M2,
+            2700.0,
+            &G1_0_462_AT_2700_FPS,
+        ),
+    ] {
+        for (yards, velocity_fps, time_s) in rows.iter().copied() {
+            let (time, speed_mps, _) =
+                shot_at(mv_fps * MPS_PER_FPS, bc, table, 0.0, yards * M_PER_YARD);
+            let got_fps = speed_mps / MPS_PER_FPS;
+            println!(
+                "{name} at {yards} yd: {got_fps:.1} ft/s (page {velocity_fps}), {time:.4} s \
+                 (page {time_s})"
+            );
+            assert!(
+                (got_fps - velocity_fps).abs() <= 0.02 * velocity_fps,
+                "{name} at {yards} yd: {got_fps:.1} ft/s, the page says {velocity_fps}"
+            );
+            assert!(
+                (time - time_s).abs() <= 0.02 * time_s + 0.005,
+                "{name} at {yards} yd: {time:.4} s, the page says {time_s}"
+            );
+        }
+    }
+}
+
+/// Why the tests above are oracles of the law and of the form of the coefficient: the same
+/// 62 gr shot would miss its table widely if either were wrong. Its coefficient in the form of
+/// the handbooks (703.07 kg/m2 to the lb/in2: mass over the form factor times the square of the
+/// calibre), put where the engine's law wants the circle's area (895.2), flies with 27 % more
+/// drag: 11 % less speed at 300 yd than the page says. A drag three times as strong, as a note
+/// of 2026-12-07 feared, leaves 55 % less. The launcher's form is within 2 %.
+#[test]
+fn a_wrong_form_of_the_coefficient_or_a_triple_drag_misses_the_table() {
+    const AT_300_YD_FPS: f64 = 2175.0;
+    let mv = 3051.0 * MPS_PER_FPS;
+    let speed_at = |bc: f64| shot_at(mv, bc, &G7, 0.0, 300.0 * M_PER_YARD).1 / MPS_PER_FPS;
+    let launcher_form = speed_at(0.151 * BC_LB_IN2_TO_KG_M2);
+    let handbook_form = speed_at(0.151 * BC_HANDBOOK_KG_M2_PER_LB_IN2);
+    let triple_drag = speed_at(0.151 * BC_LB_IN2_TO_KG_M2 / 3.0);
+    println!(
+        "62 gr at 300 yd: {launcher_form:.0} ft/s by the launcher's form, {handbook_form:.0} \
+         by the handbooks', {triple_drag:.0} with a drag three times as strong \
+         (page {AT_300_YD_FPS})"
+    );
+    assert!(
+        (launcher_form - AT_300_YD_FPS).abs() <= 0.02 * AT_300_YD_FPS,
+        "{launcher_form:.0} ft/s by the launcher's form, the page says {AT_300_YD_FPS}"
+    );
+    assert!(
+        (handbook_form - AT_300_YD_FPS).abs() >= 0.10 * AT_300_YD_FPS,
+        "the handbooks' form in the launcher's law should miss the page by 11 %: \
+         {handbook_form:.0}"
+    );
+    assert!(
+        (triple_drag - AT_300_YD_FPS).abs() >= 0.40 * AT_300_YD_FPS,
+        "a drag three times as strong should miss the page by 55 %: {triple_drag:.0}"
+    );
 }

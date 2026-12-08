@@ -216,10 +216,15 @@ fn a_push_cancels_the_run_it_supersedes_and_never_a_release() {
     // workflow_call sets `inputs`): a group of its own, named after the tag, so no push to main
     // is in it.
     assert!(concurrency.contains("(inputs.ref || '') != '' && format('release-{0}', inputs.ref)"));
-    // Only a push to main cancels the run before it; a called run never does, whatever its
-    // event.
+    // A push, or a pull request's next push or its being marked ready, cancels the run before
+    // it; a called run never does, whatever its event.
     assert!(concurrency.contains(
-        "cancel-in-progress: ${{ (inputs.ref || '') == '' && github.event_name == 'push' }}"
+        "cancel-in-progress: ${{ (inputs.ref || '') == '' && (github.event_name == 'push' || \
+         github.event_name == 'pull_request') }}"
+    ));
+    // A pull request's runs are one group, by its number.
+    assert!(concurrency.contains(
+        "github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"
     ));
     // Workflow level, so the group is the run's, not each job's: the shards still run at once.
     assert!(block_of(CI, 4, "concurrency").is_none());

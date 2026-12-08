@@ -29,7 +29,7 @@ crates (`gamecraft-*`), binaries (`gamecraft`, `gamecraft-cli`), environment var
 (`GAMECRAFT_*`). The native file extension is `.gamecraft`.
 
 **Status (2026-12-04): M0 and M2 are done; M1 and M3 to M11 are partly built, M9 not begun.
-Showcase releases are tagged from the integration branch.** A command edits the world document,
+Showcase releases are tagged from main.** A command edits the world document,
 the simulation steps it deterministically and answers with a state hash, and a picture of it is
 drawn with VisionCraft's renderer, from the window, `gamecraft-cli` and MCP. What is done and
 what is open:
@@ -236,6 +236,17 @@ When you finish a roadmap item, update its status in `docs/roadmap.md` with the 
 | T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
 
 Run `cargo test -p gamecraft-engine --test it panic_hunt` if you added or changed commands.
+
+**Merging: epics and pull requests.** Work reaches main through a pull request, never by a push
+of a merge straight to main. A theme that takes several branches (the vehicle sprint, an AI
+step) is an *epic*: a branch `epic/<name>` cut from main with one draft pull request into main
+whose description is the epic's checklist. Task branches are cut from the epic branch and merged
+into it. A single fix is a small pull request of its own. While a pull request is a draft, CI
+runs only the `quick` job (formatting, clippy over the workspace and the window with its sound,
+layers, wasm and the tests of xtask, about a quarter of an hour); marked ready (`gh pr ready`),
+the full gate runs. Main is moved to the pull request's head by a fast-forward once the full
+gate is green, and GitHub marks the pull request merged; main is merged into an open epic every
+day, and an epic lives a few days at most (`docs/releasing.md`, *Pull requests*).
 CI runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the pictures in
 `cargo xtask gpu-tests --shard N/M` jobs (`SHARD_COUNT` of `xtask/src/gpu_tests.rs`, twelve now;
 a test keeps the matrix of `ci.yml` equal to it), two picture tests at a time, on a branch and again

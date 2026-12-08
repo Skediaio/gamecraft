@@ -72,16 +72,34 @@ pub(crate) type Catalog = BTreeMap<String, HostAsset>;
 /// The sounds of the open project, or of the pack of the open world file: the `sounds` of its
 /// packs layered by id and the pack each of their files is read from
 /// ([`gamecraft_project::SoundCatalog`]; `docs/design/projects.md`, *Layering*). A window
-/// makes its bank of them and reads the files of the music tracks through them, as before from
-/// the root pack's folder alone.
+/// makes its bank of them and reads the files of the music tracks and of the vehicles' `sound`
+/// blocks through them, as before from the root pack's folder alone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundFiles {
     catalog: gamecraft_project::SoundCatalog,
+    /// Every asset of the project's packs, by path inside `assets/`, with its pack's folder:
+    /// a file the `sounds` do not name (a music track's, an engine loop's: the world's, as a
+    /// model's file is) is read from the pack that has it.
+    assets: BTreeMap<String, PathBuf>,
 }
 
 impl SoundFiles {
     pub(crate) fn new(catalog: gamecraft_project::SoundCatalog) -> SoundFiles {
-        SoundFiles { catalog }
+        SoundFiles {
+            catalog,
+            assets: BTreeMap::new(),
+        }
+    }
+
+    /// The same, reading a file the `sounds` do not name from the pack that has it, as the
+    /// world's models are read (`assets`: each asset's path inside `assets/` and its pack's
+    /// folder).
+    pub(crate) fn with_assets(
+        mut self,
+        assets: impl Iterator<Item = (String, PathBuf)>,
+    ) -> SoundFiles {
+        self.assets = assets.collect();
+        self
     }
 
     /// The `sounds` of the packs, layered.
@@ -96,10 +114,21 @@ impl SoundFiles {
 
     /// The bytes of the file `path` (under a pack's `assets/`), read from the pack that has it
     /// last in load order, as every pack's file is read (a link out of the pack is refused).
-    /// The error names the file and the packs when none has it.
+    /// A file the `sounds` do not name (a music track's, a vehicle's engine loop: the
+    /// world's) is read from the pack that has it as an asset, when one does. The error names
+    /// the file and the packs when none has it.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        let pack = self.catalog.source(path)?;
-        read_pack_file(&PathBuf::from(&pack.location), path)
+        let dir = match self.catalog.source(path) {
+            Ok(pack) => PathBuf::from(&pack.location),
+            Err(e) => {
+                let inside = path.strip_prefix("assets/").unwrap_or(path);
+                match self.assets.get(inside) {
+                    Some(dir) => dir.clone(),
+                    None => return Err(e),
+                }
+            }
+        };
+        read_pack_file(&dir, path)
     }
 }
 
@@ -551,11 +580,31 @@ pub(crate) fn layer_images(world: &World) -> BTreeMap<String, Vec<String>> {
 /// (what the entities show, their models' own and every attachment's; an entity counts once for
 /// an asset, whether its model or an attachment on it shows it), and the images the roads'
 /// materials, the decals and the sheets name (a sheet's image is used by every sprite and tile
-/// map that shows the sheet: the sheet table is the world's, an entity's use is what shows); and
-/// the images the terrain's layers' materials name, which no entity uses (an empty list).
+/// map that shows the sheet: the sheet table is the world's, an entity's use is what shows); the
+/// sound files of the vehicles' `sound` blocks (engine loops, one-shots, tyre loops:
+/// `docs/design/sound.md`, *Engines*); and the images the terrain's layers' materials name,
+/// which no entity uses (an empty list).
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
+        if let Some(sound) = e.vehicle().and_then(|v| v.sound.as_ref()) {
+            if let Some(engine) = &sound.engine {
+                for loop_ in &engine.loops {
+                    for file in loop_.on_load.iter().chain(loop_.off_load.iter()) {
+                        count_sound(&mut out, file, e.id);
+                    }
+                }
+                for file in [&engine.starter, &engine.shutdown, &engine.shift]
+                    .into_iter()
+                    .flatten()
+                {
+                    count_sound(&mut out, file, e.id);
+                }
+            }
+            for tyre in &sound.tyres {
+                count_sound(&mut out, &tyre.file, e.id);
+            }
+        }
         if let Some(m) = e.model() {
             count(&mut out, &m.asset, e.id);
             visit_assets(m, &mut |asset| count(&mut out, asset, e.id));
@@ -591,6 +640,12 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
         out.entry(image).or_default();
     }
     out
+}
+
+/// A sound file a vehicle names (under `assets/`), counted for the entity: the catalog lists
+/// it by its path inside `assets/`.
+fn count_sound(out: &mut BTreeMap<String, Vec<EntityId>>, file: &str, id: EntityId) {
+    count(out, file.strip_prefix("assets/").unwrap_or(file), id);
 }
 
 /// The names of the sheets `e`'s sprite and tile map show.

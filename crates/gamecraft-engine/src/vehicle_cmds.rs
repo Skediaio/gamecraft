@@ -8,9 +8,14 @@
 //! the vehicle itself, or a character seated in a driver's seat (seat_cmds.rs has the commands
 //! that seat one); with a `drivetrain` block (design/vehicle-dynamics.md, *Step 3*) the
 //! handbrake, the clutch pedal and the gearbox's and the differentials' buttons too, read
-//! back in `drivetrain` and in each wheel's torques.
+//! back in `drivetrain` and in each wheel's torques. Its `zones` are where a round can hurt
+//! it (design/physics.md, *Vehicle damage*): `vehicle.repair`, a play command, mends them, and
+//! `vehicle.inspect` reads each zone's health and whether a wheel is flat.
 
-use crate::drivetrain_params::{BRAKES_PARAM_DOC, DRIVETRAIN_PARAM_DOC, brakes_of, drivetrain_of};
+use crate::drivetrain_params::{
+    BRAKES_PARAM_DOC, DRIVETRAIN_PARAM_DOC, block, brakes_of, drivetrain_of,
+};
+use crate::engine_sound::{SOUND_PARAM_DOC, sound_of};
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::seat_cmds::{seats_json, seats_of, seats_param_doc};
@@ -18,7 +23,7 @@ use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
 use gamecraft_math::rad_to_deg;
 use gamecraft_world::limits::{VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M};
-use gamecraft_world::{AntiRollBar, Component, EntityId, Vehicle, Wheel};
+use gamecraft_world::{AntiRollBar, Component, EntityId, Vehicle, VehicleZone, Wheel};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -39,7 +44,56 @@ pub(crate) const SPECS: &[Registration] = &[
         spec: inspect_spec,
         handler: Handler::Play(inspect),
     },
+    Registration {
+        spec: repair_spec,
+        handler: Handler::Play(repair),
+    },
 ];
+
+/// The notation of a zone in the parameters' documentation.
+const ZONE_NOTATION: &str = "{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, \
+     ricochet_deg?, health?, capacity_l?, leak_l_per_s?}";
+
+/// The fields of a zone, as its object in `zones` may name them.
+const ZONE_FIELDS: [&str; 11] = [
+    "name",
+    "wheel",
+    "box",
+    "node",
+    "part",
+    "armour_mm",
+    "faces_mm",
+    "ricochet_deg",
+    "health",
+    "capacity_l",
+    "leak_l_per_s",
+];
+
+const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, *Vehicle \
+     damage*): an array of {name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, \
+     ricochet_deg?, health?, capacity_l?, leak_l_per_s?}, 0 to 32; `zones` replaces the whole \
+     list. `name` names the zone to the events and to vehicle.repair (a lowercase letter, then \
+     lowercase letters, digits and `_`). A zone is a wheel's tyre (`wheel`: its place in \
+     `wheels`), `box` {at, size}, a box in the entity's own frame (`at` its centre [x, y, z] \
+     and `size` its extent, metres from the entity's base before its scale), or `node`, a named \
+     node of the entity's model (`engine`, or `engine_collider` where the model follows the \
+     convention of its collision nodes): the box around its triangles as the host measured the \
+     asset, placed as the model is; a node the asset does not have gives no shape to meet. \
+     `part` is what it \
+     is for: `engine` (no torque at no health), `fuel` (at no health the tank leaks \
+     `leak_l_per_s` litres per second, 0 to 100 (0.1), of the `capacity_l` litres it starts \
+     full with, above 0 to 1e5; at 0 litres the engine gives no torque) or `crew` (a round that \
+     goes through goes on into the cabin); any other text is a pack's own. `armour_mm` 0 to \
+     1000, millimetres of rolled homogeneous armour equivalent (0), on every face `faces_mm` \
+     does not name: {front, back, right, left, top, bottom} in the entity's own frame (front is \
+     -z, right +x). A round meets the armour of the face it enters, thicker along its path as \
+     the path is more oblique (`armour_mm / cos(angle)`): it goes through what its launcher's \
+     `penetration_mm` lets at its speed, and stops otherwise; below `ricochet_deg` (0 to 90, \
+     20) between its path and the surface it bounces off. A round that goes in takes `health` \
+     (above 0 to 1e6, 100) off the zone; at 0 the zone is disabled until vehicle.repair. A \
+     vehicle with zones is not a wall to a round: the round meets its zones and passes where \
+     there is none. While playing, what the zones lost is kept while they are the same. Left \
+     out, none; null or [] takes them away.";
 
 /// The notation of a wheel in the parameters' documentation.
 const WHEEL_DOC: &str = "{position, radius_m, suspension_m, stiffness, damping, friction_slip, \
@@ -160,6 +214,7 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
     json!({
         "wheels": vehicle.wheels.iter().map(wheel_json).collect::<Vec<_>>(),
         "seats": seats_json(vehicle),
+        "zones": zones_document_json(vehicle),
         "max_steer_deg": vehicle.max_steer_deg,
         "engine_force_n": vehicle.engine_force_n,
         "brake_force_n": vehicle.brake_force_n,
@@ -173,10 +228,38 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
             .iter()
             .map(|bar| json!({"wheels": bar.wheels, "n_per_m": bar.n_per_m}))
             .collect::<Vec<_>>(),
-        // The blocks of step 3, as the document writes them: null without one.
+        // The blocks of step 3 and of sound.md, as the document writes them: null without one.
         "drivetrain": block_json(vehicle.drivetrain.as_ref()),
         "brakes": block_json(vehicle.brakes.as_ref()),
+        "sound": block_json(vehicle.sound.as_ref()),
     })
+}
+
+/// The zones of the vehicle as the document writes them, as the answers of the world
+/// commands show them.
+fn zones_document_json(vehicle: &Vehicle) -> Value {
+    serde_json::to_value(&vehicle.zones).unwrap_or_else(|_| json!([]))
+}
+
+/// The zones of a vehicle as `vehicle.inspect` and `sim.state` show them: as the last step
+/// left them.
+fn zones_json(zones: Vec<gamecraft_sim::ZoneRead>) -> Value {
+    Value::Array(
+        zones
+            .iter()
+            .map(|zone| {
+                json!({
+                    "name": zone.name,
+                    "part": zone.part,
+                    "hollow": zone.hollow,
+                    "health": zone.health,
+                    "health_max": zone.health_max,
+                    "fuel_l": zone.fuel_l,
+                    "leaked_l": zone.leaked_l,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// A block of the vehicle as the answers show it: as the document writes it, null without
@@ -189,9 +272,11 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
-     friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera}], \
+     friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, mount}], \
+     zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
+     health?, capacity_l?, leak_l_per_s?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
-     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes}";
+     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, sound}";
 
 /// The parameters every vehicle command takes besides the wheels, with their docs.
 fn seat_params() -> Vec<crate::spec::ParamSpec> {
@@ -421,7 +506,55 @@ fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandE
     } else if let Some(given) = p.value("brakes") {
         vehicle.brakes = Some(brakes_of(given)?);
     }
+    if let Some(zones) = zones_of(p)? {
+        vehicle.zones = zones;
+    }
+    if p.is_null("sound") {
+        vehicle.sound = None;
+    } else if let Some(given) = p.value("sound") {
+        vehicle.sound = Some(sound_of(given)?);
+    }
     Ok(vehicle)
+}
+
+/// The hit zones of the `zones` parameter, when given (null takes them away). A value of the
+/// wrong shape is refused naming `zones`, the zone and the field, all the way down, as the
+/// `drivetrain` block is; a number out of its range, a wheel that is not there, two zones of
+/// one name and the rest are left to the document's check, which names them the same way.
+fn zones_of(p: &Params<'_>) -> Result<Option<Vec<VehicleZone>>, CommandError> {
+    if p.is_null("zones") {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(given) = p.value("zones") else {
+        return Ok(None);
+    };
+    let Some(list) = given.as_array() else {
+        return Err(bad(format!(
+            "`zones` must be an array of zones {ZONE_NOTATION}, or null to take them away; got {}",
+            kind(given)
+        )));
+    };
+    let mut zones = Vec::with_capacity(list.len());
+    for (index, value) in list.iter().enumerate() {
+        // A field that is not a zone's is refused with the nearest before the block is read,
+        // which names the rest.
+        if let Some(object) = value.as_object() {
+            for key in object.keys() {
+                if !ZONE_FIELDS.contains(&key.as_str()) {
+                    let hint = match nearest(key, ZONE_FIELDS.iter().copied()) {
+                        Some(near) if near != key => format!("; the nearest is \"{near}\""),
+                        _ => String::new(),
+                    };
+                    return Err(bad(format!(
+                        "`zones[{index}].{key}` is not a field of a zone: a zone has {}{hint}",
+                        ZONE_FIELDS.join(", ")
+                    )));
+                }
+            }
+        }
+        zones.push(block(value, &format!("zones[{index}]"), ZONE_NOTATION)?);
+    }
+    Ok(Some(zones))
 }
 
 /// The anti-roll bars of the `anti_roll` parameter, when given: an array of `{wheels, n_per_m}`.
@@ -591,6 +724,8 @@ fn add_spec() -> CommandSpec {
             ),
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
+            param("zones", T::Array, ZONES_PARAM_DOC),
+            param("sound", T::Object, SOUND_PARAM_DOC),
         ]
         .into_iter()
         .chain(seat_params())
@@ -605,6 +740,10 @@ fn add_spec() -> CommandSpec {
             {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5],
              "exit": [-1.6, 0.0, -0.5], "camera": {"mode": "first_person"}},
             {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5]}
+        ], "zones": [
+            {"name": "front_left", "wheel": 0},
+            {"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]},
+             "part": "engine", "armour_mm": 6.0, "health": 800.0}
         ]}),
     )
 }
@@ -625,13 +764,14 @@ fn set_spec() -> CommandSpec {
         "vehicle.set",
         "Set Vehicle",
         "Changes the vehicle of the entity: a field left out keeps its value. `wheels`, \
-         `anti_roll` and `seats` replace the whole list, and `drivetrain` and `brakes` the \
-         whole block (null takes one away) (a seat changed or gone under whoever \
+         `anti_roll`, `seats` and `zones` replace the whole list, and `drivetrain` and `brakes` \
+         the whole block (null takes one away) (a seat changed or gone under whoever \
          sits in it stands that character where it was). While playing, the vehicle is made \
          again on its body where it stands and goes on with its input; how far its wheels have \
          compressed and rolled is kept while the wheels are the same in number, so a tyre's \
          `tyre_pressure_kpa` changes while it is driven, without a jolt, and a spring's or a \
-         damper's new number acts from the next tick. Refused for an entity without a vehicle \
+         damper's new number acts from the next tick; what its zones lost is kept while they \
+         are the same. Refused for an entity without a vehicle \
          (vehicle.add gives one).",
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
@@ -677,6 +817,8 @@ fn set_spec() -> CommandSpec {
             ),
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
+            param("zones", T::Array, ZONES_PARAM_DOC),
+            param("sound", T::Object, SOUND_PARAM_DOC),
         ]
         .into_iter()
         .chain(seat_params())
@@ -725,6 +867,73 @@ fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .remove_component("vehicle")
         .is_some();
     Ok(json!({"entity": id.0, "removed": removed}))
+}
+
+fn repair_spec() -> CommandSpec {
+    spec(
+        "vehicle.repair",
+        "Repair Vehicle",
+        "Mends the hit zones of the vehicle while a simulation runs (design/physics.md, \
+         *Vehicle damage*): each zone's health back to what its component gives, so a flat tyre \
+         is whole again from the next tick, a disabled engine gives torque and a leaking tank \
+         holds; a tank is filled again too. `zone` names one zone to mend; left out, every one \
+         is. Nothing of it is in the document. Refused, naming the parameter and the nearest \
+         valid value, for a zone the vehicle does not have, and for an entity whose vehicle has \
+         no zones or that has none. Not for a world that is not being played: a zone of the \
+         document is never hurt.",
+        vec![
+            param("entity", T::Entity, "The vehicle: its id or name.").required(),
+            param(
+                "zone",
+                T::String,
+                "The zone to mend, by its name. Left out: every zone.",
+            ),
+        ],
+        "{entity, zone, repaired: [name], zones: [{name, part, hollow, health, health_max, fuel_l, \
+         leaked_l}], engine_runs}",
+        json!({"entity": "Crate", "zone": "engine"}),
+    )
+    .play()
+}
+
+fn repair(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = session
+        .live_mut()
+        .ok_or_else(|| failed("no simulation is running; start one with sim.start"))?;
+    let id = entity_of(&p, sim.world())?;
+    let names = sim.vehicle_zone_names(id);
+    let zone = match p.str("zone")? {
+        Some(name) => {
+            let Some(index) = names.iter().position(|zone| *zone == name) else {
+                if names.is_empty() {
+                    return Err(bad(format!(
+                        "`zone`: the vehicle of entity {id} has no zones (its `zones`), so \
+                         there is nothing to mend"
+                    )));
+                }
+                let hint = match nearest(name, names.iter().copied()) {
+                    Some(near) if near != name => format!("; the nearest is \"{near}\""),
+                    _ => String::new(),
+                };
+                return Err(bad(format!(
+                    "`zone`: the vehicle of entity {id} has no zone named \"{name}\"{hint}"
+                )));
+            };
+            Some(index)
+        }
+        None => None,
+    };
+    let repaired = sim.repair_vehicle(id, zone).map_err(failed)?;
+    let zones = sim.vehicle_zones(id).map(zones_json).unwrap_or(Value::Null);
+    let engine_runs = sim.engine_runs(id);
+    let zone = p.str("zone")?;
+    Ok(json!({
+        "entity": id.0,
+        "zone": zone,
+        "repaired": repaired,
+        "zones": zones,
+        "engine_runs": engine_runs,
+    }))
 }
 
 fn inspect_spec() -> CommandSpec {
@@ -776,21 +985,26 @@ fn inspect_spec() -> CommandSpec {
          trail (`aligning_torque_nm`: positive to the left, so negative in a turn to the left; \
          read, not applied). The vehicle's `substeps`, and `problem`: null, \
          or why its wheels were not stepped in a tick. And its `seats` with whoever sits in \
-         each (`occupant`, null when free). Before the first step the wheels are not on the \
-         ground.",
+         each (`occupant`, null when free). With hit zones (design/physics.md, *Vehicle \
+         damage*): each wheel's `flat` (its zone at no health), `engine_runs` (false while an \
+         engine zone is at no health or a tank is empty), and its `zones`: each by `name`, what \
+         it is for (`part`), whether a round goes on into it (`hollow`), its `health` and \
+         `health_max`, and for a tank its `fuel_l` left and `leaked_l`. Before the first step \
+         the wheels are not on the ground.",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
         "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, drivetrain: null | \
          {engine_rpm, engine_torque_nm, gear, gears, automatic, shifting, clutch, \
          clutch_slipping, clutch_torque_nm, differentials: [{wheels, transfer, locked}]}, \
          wheels: [{index, \
-         position, cast, contact, on, point, normal, suspension_m, compression_m, rate_mps, \
+         position, cast, contact, on, point, normal, suspension_m, compression_m, rate_mps, flat, \
          steer_deg, force_n, spring_force_n, stop_force_n, bar_force_n, damper_force_n, \
          spin_rad_s, slip_ratio, slip_angle_deg, slip_mps, spin_deg, longitudinal_force_n, \
          lateral_force_n, surface, grip, forward_impulse_ns, side_impulse_ns, skid, \
          drive_torque_nm, brake_torque_nm, tyre_deflection_m, \
          tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim, sinkage_m, \
          rut_depth_m, compaction_n, ground_pressure_pa, soil_friction, aligning_torque_nm}], \
-         seats: [{id, role, occupant}], enter_reach_m, enter_prompt}",
+         seats: [{id, role, occupant}], zones: [{name, part, hollow, health, health_max, fuel_l, \
+         leaked_l}], engine_runs, enter_reach_m, enter_prompt}",
         json!({"entity": "Crate"}),
     )
     .play()
@@ -816,12 +1030,20 @@ pub(crate) fn vehicles_json(sim: &gamecraft_sim::Sim) -> Result<Vec<Value>, Comm
 fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandError> {
     let state = sim.vehicle(id).map_err(failed)?;
     let component = sim.world().entity(id).and_then(|e| e.vehicle());
+    let zones = sim.vehicle_zones(id);
+    let flat = |index: usize| {
+        zones.as_ref().is_some_and(|zones| {
+            zones
+                .iter()
+                .any(|zone| zone.wheel == Some(index) && zone.health <= 0.0)
+        })
+    };
     let wheels: Vec<Value> = state
         .wheels
         .iter()
         .enumerate()
         .map(|(index, wheel)| {
-            json!({
+            let mut shown = json!({
                 "index": index,
                 "position": component.and_then(|v| v.wheels.get(index)).map(|w| w.position),
                 "contact": wheel.contact,
@@ -863,7 +1085,12 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                 "ground_pressure_pa": wheel.ground_pressure_pa,
                 "soil_friction": wheel.soil_friction,
                 "aligning_torque_nm": wheel.aligning_torque_nm,
-            })
+            });
+            // (The macro recurses per token: one entry more in its list is over Rust's limit.)
+            if let Some(object) = shown.as_object_mut() {
+                object.insert("flat".to_owned(), json!(flat(index)));
+            }
+            shown
         })
         .collect();
     let wheels_of = component.map(|v| v.wheels.as_slice()).unwrap_or_default();
@@ -906,10 +1133,21 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         .iter()
         .enumerate()
         .map(|(index, seat)| {
+            // The seat's ring mount as the last step left it (`design/physics.md`, *A ring
+            // mount*); null for a seat without one.
+            let mount = state
+                .mounts
+                .get(index)
+                .copied()
+                .flatten()
+                .zip(sim.mount_world(id, index))
+                .map(|(state, aim)| crate::mount_cmds::mount_json(&state, aim))
+                .unwrap_or(Value::Null);
             json!({
                 "id": seat.id,
                 "role": seat.role,
                 "occupant": occupants.get(index).copied().flatten().map(|who| who.0),
+                "mount": mount,
             })
         })
         .collect();
@@ -925,6 +1163,8 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "wheels": wheels,
         "drivetrain": drivetrain,
         "seats": seats,
+        "zones": zones.map(zones_json).unwrap_or(Value::Null),
+        "engine_runs": sim.engine_runs(id),
         "enter_reach_m": component.map(|v| v.enter_reach_m),
         "enter_prompt": component.map(|v| v.enter_prompt.as_str()),
     }))

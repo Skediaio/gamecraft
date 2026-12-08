@@ -44,7 +44,16 @@ fn drawing_a_holding_soldier_leaves_the_state_hash_alone() {
             if let Some(r) = renderer.as_deref_mut() {
                 r.sync(sim.world(), Some(&hf));
                 r.set_bodies(BTreeMap::from([(id, body(1.0, input.aiming, 6.0))]));
-                picture(r, camera, f64::from(tick) * 0.05);
+                // The renderer follows the run tick by tick, and draws the last tick's
+                // picture: the ticks before are run without drawing (`WorldRenderer::advance`),
+                // which poses the soldier as a picture would. Until 2026-12-07 forty pictures
+                // were drawn for the one reading of a pose.
+                let at = f64::from(tick) * 0.05;
+                if tick + 1 < 40 {
+                    r.advance(camera, at).unwrap();
+                } else {
+                    picture(r, camera, at);
+                }
                 raised |= r.hold_of(id).is_some_and(|h| h.report.aim > 0.99);
             }
         }

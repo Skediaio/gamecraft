@@ -72,9 +72,11 @@ pub(crate) fn pose_of(entity: &Entity) -> Pose {
     }
 }
 
-/// The body of an entity with a `body` component: its shape's, or without a shape its
-/// model's bounding box. A model whose asset the host has not measured yet is refused by a
-/// sentence that says so: it becomes a body at the next change, once the box is handed over.
+/// The body of an entity with a `body` component: its shape's, without a shape its
+/// model's bounding box, and for an item with neither, the cube of its volume
+/// ([`gamecraft_world::item_collider`]). A model whose asset the host has not measured yet is
+/// refused by a sentence that says so: it becomes a body at the next change, once the box is
+/// handed over.
 pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimError> {
     let body = entity
         .body()
@@ -97,13 +99,20 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
         // A `convex` collider with one hull for it: that hull is the body's shape.
         None => match hulled(world, entity) {
             Some(shape) => (shape, [0.0; 3]),
-            None => {
-                let (half, at) = boxed(world, entity)?;
-                (Shape::Cuboid { half }, at)
-            }
+            None => match item_box(entity) {
+                Some(found) => found,
+                None => {
+                    let (half, at) = boxed(world, entity)?;
+                    (Shape::Cuboid { half }, at)
+                }
+            },
         },
     };
-    let mass_kg = body.mass_kg(shape.volume_m3());
+    // An item's body without a mass weighs what the item weighs.
+    let mass_kg = entity.item().map_or_else(
+        || body.mass_kg(shape.volume_m3()),
+        crate::loose::item_mass_kg,
+    );
     Ok(BodySpec {
         pose: pose_of(entity),
         shape,
@@ -237,6 +246,18 @@ fn shaped(entity: &Entity) -> Option<(Shape, [f64; 3])> {
     ))
 }
 
+/// The collider of an item without a `shape` and without a `model`: the cube of its volume
+/// ([`gamecraft_world::item_collider`]), the document's own, as the adapter's shape; `None`
+/// for an entity that is no item.
+fn item_box(entity: &Entity) -> Option<(Shape, [f64; 3])> {
+    let item = entity.item()?;
+    let (collider, at) = gamecraft_world::item_collider(item, entity.scale);
+    match collider {
+        ShapeCollider::Cuboid { half } => Some((Shape::Cuboid { half }, at)),
+        _ => None,
+    }
+}
+
 /// The bounding box of an entity's `model` as a collider: its half extents and its centre,
 /// in the entity's frame, each times the entity's scale and the model's own (the same
 /// products, in the same order, as [`gamecraft_world::ModelBox::of`], so a model is the same
@@ -289,8 +310,8 @@ fn boxed(world: &World, entity: &Entity) -> Result<([f64; 3], [f64; 3]), SimErro
 /// refuses one; this is the simulation's own fence).
 fn no_shape(entity: &Entity) -> String {
     format!(
-        "entity {} (\"{}\") has a `body` component but neither a `shape` nor a `model` to be \
-         the body of; give it one",
+        "entity {} (\"{}\") has a `body` component but neither a `shape` nor a `model` nor \
+         an `item` to be the body of; give it one",
         entity.id, entity.name
     )
 }

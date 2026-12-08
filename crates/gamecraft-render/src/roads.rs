@@ -12,6 +12,12 @@
 //! road's `markings` ([`gamecraft_world::Road::drape_markings`]) merged per terrain chunk and
 //! look ([`MarkingLook`]: a colour, or an image tinted by one), a lift above the road's own
 //! surface, in its ruts too, as `docs/decisions.md` says (2026-12-06).
+//!
+//! Where three or more roads that flatten the ground meet, the junction patch
+//! ([`gamecraft_world::RoadJunction`]) is draped like a road and merged into the chunks of the
+//! look of the road that draws on top among them, a tier's step above the roads. The retaining
+//! walls of roads with a `wall` ([`wall_meshes`]) are meshes per terrain chunk and look too:
+//! the wall's colour, or its material on its faces.
 
 use crate::mesh::{self, MeshData};
 use gamecraft_world::{HeightField, MarkingKind, MarkingPaint, Road, World, road_neighbours};
@@ -49,6 +55,14 @@ pub struct RoadSurface {
 }
 
 impl RoadLook {
+    /// The look of a retaining wall: flat without a `material`, else its material.
+    pub fn of_wall(wall: &gamecraft_world::RoadWall) -> RoadLook {
+        if wall.material.is_none() {
+            return RoadLook::Flat(wall.color.map(f32::to_bits));
+        }
+        RoadLook::Textured(RoadSurface::of_wall(wall))
+    }
+
     /// The look of a road: flat without a `material` and `wear`, else its material.
     pub fn of(road: &Road) -> RoadLook {
         if road.material.is_none() && road.wear.is_none() {
@@ -59,6 +73,28 @@ impl RoadLook {
 }
 
 impl RoadSurface {
+    /// The surface of a retaining wall with a `material` ([`gamecraft_world::RoadWall`]): its
+    /// images in tiles of its `repeat_m`, or of [`gamecraft_world::limits::ROAD_TILE_ALONG_M`]
+    /// both ways, tinted, with the wall's colour.
+    pub fn of_wall(wall: &gamecraft_world::RoadWall) -> RoadSurface {
+        let material = wall.material.as_ref();
+        let tint = material.map_or([1.0; 3], |m| m.tint);
+        let [along, across] =
+            material.map_or([gamecraft_world::limits::ROAD_TILE_ALONG_M; 2], |m| {
+                m.repeat_m
+                    .unwrap_or([gamecraft_world::limits::ROAD_TILE_ALONG_M; 2])
+            });
+        RoadSurface {
+            base: material.and_then(|m| m.base.clone()),
+            normal: material.and_then(|m| m.normal.clone()),
+            color: wall.color.map(f32::to_bits),
+            tint: tint.map(f32::to_bits),
+            along_m: along.to_bits(),
+            across_m: across.to_bits(),
+            wear: None,
+        }
+    }
+
     /// The surface of a road with a `material` or `wear`.
     pub fn of(road: &Road) -> RoadSurface {
         let material = road.material.as_ref();
@@ -207,37 +243,165 @@ pub struct RoadChunk {
     pub mesh: MeshData,
 }
 
+/// The walls of one look in one terrain chunk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallChunk {
+    /// The chunk: its column and row, in chunks of [`mesh::TERRAIN_CHUNK_CELLS`] cells.
+    pub chunk: [usize; 2],
+    /// What the walls look like: a colour, or a material.
+    pub look: RoadLook,
+    /// The faces as triangles, world positions; texture coordinates for a material.
+    pub mesh: MeshData,
+}
+
 /// Every road of a world as meshes, with what it took.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoadMeshes {
-    /// In (chunk row, chunk column, look) order.
+    /// In (chunk row, chunk column, look) order: the roads and the junction patches.
     pub chunks: Vec<RoadChunk>,
     /// Roads drawn.
     pub roads: u64,
+    /// Junction patches drawn.
+    pub junctions: u64,
     /// Triangles of all chunks.
     pub triangles: u64,
-    /// Terrain triangles the roads were clipped against (the work, AGENTS.md rule 18).
+    /// Terrain triangles the roads and patches were clipped against (the work, AGENTS.md
+    /// rule 18).
     pub clips: u64,
-    /// Roads that are not drawn, as sentences.
+    /// Roads and patches that are not drawn, as sentences.
     pub problems: Vec<String>,
     /// The markings of every road, in (chunk row, chunk column, look) order.
     pub markings: Vec<MarkingChunk>,
     /// Triangles of all marking chunks.
     pub paint_triangles: u64,
+    /// The retaining walls of the roads with a `wall`, in (chunk row, chunk column, look)
+    /// order, when `natural` was given ([`road_meshes_over`]).
+    pub walls: Vec<WallChunk>,
+    /// Triangles of all wall chunks.
+    pub wall_triangles: u64,
 }
 
 /// The meshes of every road of `world` over `field` (`None`: the world has no terrain, and
-/// roads are not drawn, with a problem line), and of their markings ([`marking_meshes`]).
-/// Deterministic: the same world and field give the same meshes, to the bit. A road without a
-/// `material` and `wear` is the mesh it always was (no texture coordinates); one with either
-/// has them, in tiles of its image. A world without markings has no marking chunk.
+/// roads are not drawn, with a problem line), their junction patches and their markings
+/// ([`marking_meshes`]); without the retaining walls, which need the terrain's own field too
+/// ([`road_meshes_over`]). Deterministic: the same world and field give the same meshes, to
+/// the bit. A road without a `material` and `wear` is the mesh it always was (no texture
+/// coordinates); one with either has them, in tiles of its image. A world without markings has
+/// no marking chunk.
 pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
+    road_meshes_over(world, field, None)
+}
+
+/// [`road_meshes`] with the retaining walls: `natural` is the terrain's own field the ground
+/// `field` was levelled from ([`gamecraft_world::Ground::natural`]); `None` draws no wall.
+pub fn road_meshes_over(
+    world: &World,
+    field: Option<&HeightField>,
+    natural: Option<&HeightField>,
+) -> RoadMeshes {
     let mut out = road_surfaces(world, field);
+    if let (Some(field), Some(natural)) = (field, natural)
+        && let Ok(walls) = world.retaining_walls(&gamecraft_world::Ground::shared(
+            std::sync::Arc::new(field.clone()),
+            Some(std::sync::Arc::new(natural.clone())),
+        ))
+    {
+        wall_meshes(world, &walls, field, &mut out);
+    }
     marking_meshes(world, field, &mut out);
     out
 }
 
-/// The surfaces of every road of `world` over `field`: [`road_meshes`] without the markings.
+/// Where the polygons of the roads and the patches go: one mesh per (chunk, look, ruts).
+struct Sink {
+    meshes: Vec<MeshData>,
+    places: BTreeMap<Place, usize>,
+    last: Option<(Place, usize)>,
+}
+
+impl Sink {
+    /// Takes a polygon as a fan into the mesh of its chunk and look. The mesh written last
+    /// is nearly always the next one's too, so it is asked for its key before the map is; the
+    /// same polygons go to the same meshes in the same order as when every one looked its
+    /// mesh up.
+    fn emit(
+        &mut self,
+        look: &RoadLook,
+        ruts: Option<RutLook>,
+        p: &gamecraft_world::DrapedPolygon<'_>,
+    ) {
+        let ruts = ruts.filter(|_| p.rut.is_some());
+        let chunk = (
+            p.row / mesh::TERRAIN_CHUNK_CELLS,
+            p.col / mesh::TERRAIN_CHUNK_CELLS,
+        );
+        let kept = self
+            .last
+            .as_ref()
+            .filter(|((at, of, in_ruts), _)| *at == chunk && *of == *look && *in_ruts == ruts)
+            .map(|(_, place)| *place);
+        let place = match kept {
+            Some(place) => place,
+            None => {
+                let place = *self
+                    .places
+                    .entry((chunk, look.clone(), ruts))
+                    .or_insert_with(|| {
+                        self.meshes.push(MeshData::default());
+                        self.meshes.len() - 1
+                    });
+                self.last = Some(((chunk, look.clone(), ruts), place));
+                place
+            }
+        };
+        let Some(m) = self.meshes.get_mut(place) else {
+            return;
+        };
+        let Ok(base) = u32::try_from(m.positions.len()) else {
+            return;
+        };
+        let Ok(n) = u32::try_from(p.positions.len()) else {
+            return;
+        };
+        if base.checked_add(n).is_none() {
+            return;
+        }
+        m.positions
+            .extend(p.positions.iter().map(|v| v.map(|c| c as f32)));
+        m.normals
+            .extend(p.normals.iter().map(|v| v.map(|c| c as f32)));
+        if let RoadLook::Textured(_) = look {
+            let uvs = m.uvs.get_or_insert_with(Vec::new);
+            uvs.extend(p.uvs.iter().take(n as usize).map(|v| v.map(|c| c as f32)));
+        }
+        for i in 1..n.saturating_sub(1) {
+            m.indices.extend([base, base + i, base + i + 1]);
+        }
+    }
+
+    /// The chunks, in (row, column, look, ruts) order; a mesh without triangles (pieces of
+    /// less than three points) is no chunk.
+    fn finish(self) -> Vec<RoadChunk> {
+        let Sink { meshes, places, .. } = self;
+        let mut out = Vec::with_capacity(places.len());
+        for (((row, col), look, ruts), place) in places {
+            if let Some(mesh) = meshes.get(place).cloned()
+                && !mesh.indices.is_empty()
+            {
+                out.push(RoadChunk {
+                    chunk: [col, row],
+                    look,
+                    ruts,
+                    mesh,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// The surfaces of every road of `world` over `field`, and of their junction patches:
+/// [`road_meshes`] without the markings and the walls.
 fn road_surfaces(world: &World, field: Option<&HeightField>) -> RoadMeshes {
     let mut out = RoadMeshes::default();
     let roads: Vec<_> = world
@@ -255,65 +419,16 @@ fn road_surfaces(world: &World, field: Option<&HeightField>) -> RoadMeshes {
         ));
         return out;
     };
-    // The mesh of each (chunk, look), each at its own place, its key looked up once: a road's
-    // polygons come in order along it, so the mesh written last is nearly always the next
-    // one's too, and is asked for its key before the map is. The same polygons go to the same
-    // meshes in the same order as when every one looked its mesh up.
-    let mut meshes: Vec<MeshData> = Vec::new();
-    // The mesh of each (chunk, look, ruts).
-    let mut places: BTreeMap<Place, usize> = BTreeMap::new();
-    let mut last: Option<(Place, usize)> = None;
-    for (e, road) in roads {
+    let mut sink = Sink {
+        meshes: Vec::new(),
+        places: BTreeMap::new(),
+        last: None,
+    };
+    for (e, road) in &roads {
         let look = RoadLook::of(road);
         // The ruts' look for a polygon in one of the tracks, none for the rest of the road.
         let ruts = RutLook::of(road);
-        let mut emit = &mut |p: &gamecraft_world::DrapedPolygon<'_>| {
-            let ruts = ruts.filter(|_| p.rut.is_some());
-            let chunk = (
-                p.row / mesh::TERRAIN_CHUNK_CELLS,
-                p.col / mesh::TERRAIN_CHUNK_CELLS,
-            );
-            let kept = last
-                .as_ref()
-                .filter(|((at, of, in_ruts), _)| *at == chunk && *of == look && *in_ruts == ruts)
-                .map(|(_, place)| *place);
-            let place = match kept {
-                Some(place) => place,
-                None => {
-                    let place = *places
-                        .entry((chunk, look.clone(), ruts))
-                        .or_insert_with(|| {
-                            meshes.push(MeshData::default());
-                            meshes.len() - 1
-                        });
-                    last = Some(((chunk, look.clone(), ruts), place));
-                    place
-                }
-            };
-            let Some(m) = meshes.get_mut(place) else {
-                return;
-            };
-            let Ok(base) = u32::try_from(m.positions.len()) else {
-                return;
-            };
-            let Ok(n) = u32::try_from(p.positions.len()) else {
-                return;
-            };
-            if base.checked_add(n).is_none() {
-                return;
-            }
-            m.positions
-                .extend(p.positions.iter().map(|v| v.map(|c| c as f32)));
-            m.normals
-                .extend(p.normals.iter().map(|v| v.map(|c| c as f32)));
-            if let RoadLook::Textured(_) = look {
-                let uvs = m.uvs.get_or_insert_with(Vec::new);
-                uvs.extend(p.uvs.iter().take(n as usize).map(|v| v.map(|c| c as f32)));
-            }
-            for i in 1..n.saturating_sub(1) {
-                m.indices.extend([base, base + i, base + i + 1]);
-            }
-        };
+        let mut emit = |p: &gamecraft_world::DrapedPolygon<'_>| sink.emit(&look, ruts, p);
         let result = match road.uv_scale() {
             None => road.drape(e, field, &mut emit),
             Some(uv) => road.drape_textured(e, field, uv, &mut emit),
@@ -330,21 +445,116 @@ fn road_surfaces(world: &World, field: Option<&HeightField>) -> RoadMeshes {
             )),
         }
     }
-    for (((row, col), look, ruts), place) in places {
-        // A mesh without triangles (pieces of less than three points) is no chunk.
-        let Some(mesh) = meshes.get_mut(place).map(std::mem::take) else {
+    // The junction patches, each with the look of the road that draws on top among its roads.
+    for junction in world.road_junctions() {
+        let Some((_, top)) = roads.iter().find(|(e, _)| e.id == junction.top) else {
             continue;
         };
-        if !mesh.indices.is_empty() {
-            out.chunks.push(RoadChunk {
-                chunk: [col, row],
-                look,
-                ruts,
-                mesh,
-            });
+        let look = RoadLook::of(top);
+        let result = junction.drape(field, &mut |p| sink.emit(&look, None, p));
+        match result {
+            Ok(stats) => {
+                out.junctions += 1;
+                out.triangles += stats.triangles;
+                out.clips += stats.clips;
+            }
+            Err(err) => out.problems.push(format!(
+                "The junction patch at {:?} of the roads {:?} is not drawn: {err}.",
+                junction.centre,
+                junction.roads.iter().map(|id| id.0).collect::<Vec<_>>()
+            )),
         }
     }
+    out.chunks = sink.finish();
     out
+}
+
+/// The retaining walls of the roads with a `wall` as meshes per terrain chunk and look
+/// ([`WallChunk`]): each wall's faces ([`gamecraft_world::RetainingWall::surface_with_uvs`])
+/// with the tile of its look's image, merged into one mesh per chunk and look, in (row,
+/// column, look) order. A wall that cannot be built is a problem line.
+fn wall_meshes(
+    world: &World,
+    walls: &[gamecraft_world::RetainingWall],
+    field: &HeightField,
+    out: &mut RoadMeshes,
+) {
+    let cell = field.cell_m();
+    let [x0, z0] = field.min();
+    let mut sink = Sink {
+        meshes: Vec::new(),
+        places: BTreeMap::new(),
+        last: None,
+    };
+    for wall in walls {
+        let Some(wall_look) = world
+            .entity(wall.road)
+            .and_then(|e| e.road())
+            .and_then(|r| r.flatten.as_ref())
+            .and_then(|f| f.wall.as_ref())
+        else {
+            continue;
+        };
+        let look = RoadLook::of_wall(wall_look);
+        let tile = match &look {
+            RoadLook::Flat(_) => [1.0; 2],
+            RoadLook::Textured(surface) => surface.tile_m(),
+        };
+        match wall.surface_with_uvs(tile) {
+            Ok((mesh, uvs)) => {
+                let [cx, cz] = wall.plan[0];
+                let chunk = (
+                    (((cz - z0) / cell).max(0.0) as usize) / mesh::TERRAIN_CHUNK_CELLS,
+                    (((cx - x0) / cell).max(0.0) as usize) / mesh::TERRAIN_CHUNK_CELLS,
+                );
+                let place = *sink
+                    .places
+                    .entry((chunk, look.clone(), None))
+                    .or_insert_with(|| {
+                        sink.meshes.push(MeshData::default());
+                        sink.meshes.len() - 1
+                    });
+                sink.last = Some(((chunk, look.clone(), None), place));
+                let Some(m) = sink.meshes.get_mut(place) else {
+                    continue;
+                };
+                let Ok(base) = u32::try_from(m.positions.len()) else {
+                    continue;
+                };
+                let Ok(n) = u32::try_from(mesh.positions.len()) else {
+                    continue;
+                };
+                if base.checked_add(n).is_none() {
+                    continue;
+                }
+                m.positions
+                    .extend(mesh.positions.iter().map(|v| v.map(|c| c as f32)));
+                m.normals
+                    .extend(mesh.normals.iter().map(|v| v.map(|c| c as f32)));
+                if let RoadLook::Textured(_) = look {
+                    let uv = m.uvs.get_or_insert_with(Vec::new);
+                    uv.extend(uvs.iter().take(n as usize).map(|v| v.map(|c| c as f32)));
+                }
+                for [a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                    m.indices.extend([base + *a, base + *b, base + *c]);
+                }
+                out.wall_triangles += u64::try_from(mesh.indices.len() / 3).unwrap_or(u64::MAX);
+            }
+            Err(err) => out.problems.push(format!(
+                "A retaining wall of entity {} is not drawn: {err}.",
+                wall.road.0
+            )),
+        }
+    }
+    out.walls = sink
+        .finish()
+        .into_iter()
+        .map(|c| WallChunk {
+            chunk: c.chunk,
+            look: c.look,
+            mesh: c.mesh,
+        })
+        .collect();
 }
 
 /// The paths inside `assets/` of the images the markings of `world`'s roads show, each once.

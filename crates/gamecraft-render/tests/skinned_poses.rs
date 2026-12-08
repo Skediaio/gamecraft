@@ -270,7 +270,12 @@ fn a_character_is_drawn_in_the_stance_of_its_body() {
     let mut expected = LocomotionState::default();
     let mut crouched = None;
     for k in 1..=4 {
-        crouched = Some(picture(&mut r, side(), 0.1 * f64::from(k)));
+        // The clock runs without drawing; the last of the four poses is drawn.
+        if k < 4 {
+            r.advance(side(), 0.1 * f64::from(k)).unwrap();
+        } else {
+            crouched = Some(picture(&mut r, side(), 0.1 * f64::from(k)));
+        }
         shown = expected.step(
             set,
             &rig.skeleton,
@@ -278,7 +283,7 @@ fn a_character_is_drawn_in_the_stance_of_its_body() {
             0.1,
         );
     }
-    let crouched = crouched.expect("four pictures");
+    let crouched = crouched.expect("drawn at the fourth step");
     let palette = r.character_palette(id).expect("posed").to_vec();
     assert_eq!(
         palette,
@@ -318,7 +323,11 @@ fn a_character_is_drawn_in_the_stance_of_its_body() {
     let mut expected = LocomotionState::default();
     let mut drawn = None;
     for k in 1..=4 {
-        drawn = Some(picture(&mut r, side(), 0.4 + 0.1 * f64::from(k)));
+        if k < 4 {
+            r.advance(side(), 0.4 + 0.1 * f64::from(k)).unwrap();
+        } else {
+            drawn = Some(picture(&mut r, side(), 0.4 + 0.1 * f64::from(k)));
+        }
         shown = expected.step(
             set,
             &rig.skeleton,
@@ -326,7 +335,12 @@ fn a_character_is_drawn_in_the_stance_of_its_body() {
             0.1,
         );
     }
-    let prone = Mask::of(&drawn.expect("four pictures"), &empty, ground_row() - 6).expect("drawn");
+    let prone = Mask::of(
+        &drawn.expect("drawn at the fourth step"),
+        &empty,
+        ground_row() - 6,
+    )
+    .expect("drawn");
     assert_eq!(
         r.character_palette(id).expect("posed"),
         shown.drawn.palette(&rig.skeleton)
@@ -347,7 +361,7 @@ fn a_character_is_drawn_in_the_stance_of_its_body() {
     // Handed nothing again, it stands at ease again (the breath goes on: a few pixels).
     r.set_bodies(BTreeMap::new());
     for k in 1..=3 {
-        drop(picture(&mut r, side(), 0.8 + 0.1 * f64::from(k)));
+        r.advance(side(), 0.8 + 0.1 * f64::from(k)).unwrap();
     }
     let again = picture(&mut r, side(), 1.2);
     // (The breath and the sway of the idle go on: the odd edge pixel differs, the stance is
@@ -406,9 +420,13 @@ fn a_walking_character_plays_the_walk_clip() {
     // the other fifteen run it to 0.25 s (phase 4/15 of the 0.9375 s cycle: the left foot in
     // its stance, the right one in the air).
     let frames = 16;
-    for k in 1..=frames {
-        drop(picture(&mut r, side(), f64::from(k) / 60.0));
+    // The sixteen steps are run without drawing (`WorldRenderer::advance`); the picture is
+    // taken at the last one's moment (a picture at the time of the last step moves nothing).
+    // Until 2026-12-07 they were sixteen pictures, fifteen of them thrown away.
+    for k in 1..frames {
+        r.advance(side(), f64::from(k) / 60.0).unwrap();
     }
+    r.advance(side(), f64::from(frames) / 60.0).unwrap();
     let shown = picture(&mut r, side(), f64::from(frames) / 60.0);
     let palette = r.character_palette(id).expect("posed").to_vec();
     assert_eq!(palette.len(), 74);

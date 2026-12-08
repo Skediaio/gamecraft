@@ -1,6 +1,6 @@
 //! Items and containers: `inventory.get`, `inventory.spawn`, `inventory.move`,
-//! `inventory.pickup`, `inventory.drop`, `inventory.find` and `inventory.remove`
-//! (`docs/design/inventory.md`).
+//! `inventory.pickup`, `inventory.drop`, `inventory.throw`, `inventory.find` and
+//! `inventory.remove` (`docs/design/inventory.md`).
 //!
 //! An item is an entity with an `item` component, usually spawned from a prefab; it is in the
 //! world, or in a slot of a container, which lists it. Without `who` these commands are the
@@ -20,8 +20,8 @@ use gamecraft_math::yaw_forward;
 use gamecraft_sim::DT;
 use gamecraft_world::inventory::NESTING_MAX;
 use gamecraft_world::{
-    Component, Entity, EntityId, Inside, Lootable, MassNotes, Slot, Spawn, StowError, TransferKind,
-    TransferRequest, World, expand_pattern,
+    Component, Entity, EntityId, Inside, ItemThrow, Lootable, MassNotes, Slot, Spawn, StowError,
+    TransferKind, TransferRequest, World, expand_pattern,
 };
 use serde_json::{Map, Value, json};
 
@@ -50,6 +50,10 @@ pub(crate) const SPECS: &[Registration] = &[
     Registration {
         spec: drop_spec,
         handler: Handler::World(drop_item),
+    },
+    Registration {
+        spec: throw_spec,
+        handler: Handler::World(throw_item),
     },
     Registration {
         spec: find_spec,
@@ -684,6 +688,12 @@ fn transfer_by(
         .inside(request.item)
         .map(|i| inside_json(&edit.world, i));
     if now.is_none() {
+        if kind == TransferKind::Throw {
+            return Err(failed(
+                "a throw needs a running simulation: nothing falls on a document; sim.start \
+                 first",
+            ));
+        }
         let applied = edit
             .world
             .apply_transfer(request.who, &planned)
@@ -709,6 +719,15 @@ fn transfer_by(
         .push_transfer(request.who, planned.clone())
         .map_err(stow_error)?;
     Ok(match kind {
+        TransferKind::Throw => json!({
+            "item": request.item.0,
+            "from": from,
+            "done_at_s": done_at_s,
+            "speed_mps": planned.speed_mps,
+            "toward": planned.toward,
+            "moving": true,
+            "queued": queued,
+        }),
         TransferKind::Drop => json!({
             "item": request.item.0,
             "from": from,
@@ -752,6 +771,7 @@ fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
                 to: Some((container, slot.as_str())),
                 count,
                 at: None,
+                throw: None,
             },
         );
     }
@@ -893,6 +913,7 @@ fn pickup(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             to: to.as_ref().map(|(c, s)| (*c, s.as_str())),
             count: None,
             at: None,
+            throw: None,
         },
     )
 }
@@ -903,13 +924,18 @@ fn drop_spec() -> CommandSpec {
     spec(
         "inventory.drop",
         "Drop Item",
-        "Puts an item from a slot onto the ground, where it rests without tumbling, snapped to \
-         the ground. With `who` (a character) it is the game's move: the item (or its \
-         container) must be within its reach, the place within its reach of its eye (0.8 m in \
-         front of it unless `at` says), it takes the `access_s` of the slot it leaves, queues \
-         like a move while the simulation runs and then emits `item_dropped` (or \
-         `inventory_failed`); on a document that is not playing it lands at once. Without `who` \
-         it is the game master's: `at` is required, no reach and no time.",
+        "Puts an item from a slot onto the ground. With `who` (a character) it is the game's \
+         move: the item (or its container) must be within its reach, the place within its reach \
+         of its eye (0.8 m in front of it unless `at` says), it takes the `access_s` of the slot \
+         it leaves, queues like a move while the simulation runs and then emits `item_dropped` \
+         (or `inventory_failed`); on a document that is not playing it lands at once, at rest on \
+         the ground. While the simulation runs the item is let go from the hand as a rigid body: \
+         it leaves where the hand is with the hand's motion plus what brings it down at `at` on \
+         flat clear ground, falls, tumbles, slides and lies still where it comes to rest (then \
+         `item_landed`); a character steps over it unless it weighs more than the world's \
+         `physics.loose_items.pass_over_kg`, and may pick it up out of the air. Without `who` it \
+         is the game master's: `at` is required, no reach and no time, and the item is placed at \
+         rest.",
         vec![
             param(
                 "who",
@@ -930,9 +956,122 @@ fn drop_spec() -> CommandSpec {
             )
             .unit("m"),
         ],
-        "{item, from: {container, slot, index}, position: [x, y, z], done_at_s (the time it lands; \
-         0 on a document), moving? and queued? while playing}",
+        "{item, from: {container, slot, index}, position: [x, y, z] (where it is aimed to come \
+         down), done_at_s (the time it leaves the hand; 0 on a document), moving? and queued? \
+         while playing}",
         json!({"who": "Scout", "item": "Carried Magazine"}),
+    )
+}
+
+// ---------------------------------------------------------------------------------- throw
+
+fn throw_spec() -> CommandSpec {
+    spec(
+        "inventory.throw",
+        "Throw Item",
+        "Throws an item from a slot of the character `who` out of its hand, as the game's move: \
+         checked and queued like `inventory.drop` (reach, state, the `access_s` of the slot it \
+         leaves), and when it lands the item is let go from the hand with `speed_mps` along the \
+         line to `toward` (left out: the character's look), the character's own motion added. \
+         From there it is a rigid body until it lies still: it falls, tumbles, slides, and may \
+         be picked up out of the air or once it lies still; `item_thrown` says where it left \
+         and how fast, `item_landed` where it came to rest. Only while a simulation runs (there \
+         is nothing to fall on a document), as a command on the running world; a character \
+         steps over the thrown item unless it weighs more than the world's \
+         `physics.loose_items.pass_over_kg`.",
+        vec![
+            param("who", T::Entity, "The character that throws it.").required(),
+            param(
+                "item",
+                T::Entity,
+                "The item in a slot: its id as a number, or its name.",
+            )
+            .required(),
+            param(
+                "speed_mps",
+                T::Number,
+                "How fast it leaves the hand, metres per second, 0.1 to 60.",
+            )
+            .required()
+            .unit("m/s"),
+            param(
+                "toward",
+                T::Point3,
+                "A world point [x, y, z] the throw goes by, from the hand; left out, the \
+                 character's look.",
+            )
+            .unit("m"),
+        ],
+        "{item, from: {container, slot, index}, done_at_s (the time it leaves the hand), \
+         speed_mps, toward: [x, y, z] | null, moving: true, queued}",
+        json!({"who": "Scout", "item": "Carried Magazine", "speed_mps": 12, "toward": [0, 0.5, -8]}),
+    )
+}
+
+fn throw_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    if edit.tick().is_none() {
+        return Err(failed(
+            "`inventory.throw` needs a running simulation: a thrown item is a rigid body until \
+             it lies still, and nothing falls on a document; sim.start first (inventory.drop \
+             places an item on a document)",
+        ));
+    }
+    let who = p.required_entity("who", &edit.world)?;
+    let item = p.required_entity("item", &edit.world)?;
+    let speed = p
+        .f64("speed_mps")?
+        .ok_or_else(|| bad("missing `speed_mps` (how fast the item leaves the hand, in m/s)"))?;
+    if !(speed.is_finite()
+        && (gamecraft_world::limits::THROW_SPEED_MIN_MPS
+            ..=gamecraft_world::limits::THROW_SPEED_MAX_MPS)
+            .contains(&speed))
+    {
+        return Err(bad(format!(
+            "`speed_mps` is {speed}; it must be from {} to {} metres per second",
+            gamecraft_world::limits::THROW_SPEED_MIN_MPS,
+            gamecraft_world::limits::THROW_SPEED_MAX_MPS
+        )));
+    }
+    let toward = p.point3("toward")?;
+    if let Some(toward) = toward
+        && !toward.iter().all(|v| v.is_finite())
+    {
+        return Err(bad(format!(
+            "`toward` is {toward:?}; give three finite numbers: x, y, z in metres, or leave it \
+             out for the character's look"
+        )));
+    }
+    if let Some(toward) = toward {
+        // A point where the character stands gives no direction; the hand is within half a
+        // metre of its position.
+        let eye = edit
+            .world
+            .entity(who)
+            .map(|e| e.position)
+            .unwrap_or([0.0; 3]);
+        let d = [toward[0] - eye[0], toward[1] - eye[1], toward[2] - eye[2]];
+        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() < 0.5 {
+            return Err(bad(format!(
+                "`toward` is {toward:?}, less than 0.5 m from entity {who}; give a point the \
+                 throw goes by, such as 10 m ahead of it, or leave it out for its look"
+            )));
+        }
+    }
+    transfer_by(
+        edit,
+        TransferKind::Throw,
+        TransferRequest {
+            who,
+            kind: TransferKind::Throw,
+            item,
+            to: None,
+            count: None,
+            at: None,
+            throw: Some(ItemThrow {
+                speed_mps: speed,
+                toward,
+            }),
+        },
     )
 }
 
@@ -976,6 +1115,7 @@ fn drop_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
                 to: None,
                 count: None,
                 at: Some(position),
+                throw: None,
             },
         );
     }
