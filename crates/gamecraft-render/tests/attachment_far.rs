@@ -5,7 +5,8 @@
 //! and a still (`attachment-far.png`, with a near one beside it to compare). A plant in the
 //! rigs' cell is in the merged mesh with the mounts (`hlod_plants.rs` has the plants alone).
 //! The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The
-//! models are built in the test: unit cubes, in nodes named `<object>_LOD<n>`.
+//! models are built in the test: unit cubes from `common/glb.rs`, every side wound
+//! counter-clockwise from outside, in nodes named `<object>_LOD<n>`.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,8 +19,13 @@
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::attachments::{Attachment, DrawDistance, Socket};
 use gamecraft_world::{Component, EntityDraft, Model, Plant, World};
+use glam::Vec3;
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+
+#[allow(dead_code)]
+#[path = "common/glb.rs"]
+mod glb;
 
 const RIG: &str = "models/rig.glb";
 const CAP: &str = "models/cap.glb";
@@ -54,38 +60,6 @@ fn node(name: &'static str, cubes: usize, scale: [f64; 3]) -> Level {
     Level { name, cubes, scale }
 }
 
-/// Corner `corner` (0 to 5) of side `face` of the unit cube at x = `b`, standing on y = 0,
-/// counter-clockwise from outside.
-fn corner(face: usize, corner: usize, b: usize) -> [f32; 3] {
-    let (axis, sign) = [
-        (0, 0.0f32),
-        (0, 1.0),
-        (1, 0.0),
-        (1, 1.0),
-        (2, 0.0),
-        (2, 1.0),
-    ][face];
-    let (a, c) = match axis {
-        0 => (1, 2),
-        1 => (2, 0),
-        _ => (0, 1),
-    };
-    let (u, v) = [
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 0.0),
-        (0.0, 1.0),
-        (1.0, 1.0),
-    ][corner];
-    let mut p = [0.0; 3];
-    p[axis] = sign;
-    p[a] = u;
-    p[c] = v;
-    p[0] += b as f32;
-    p
-}
-
 /// A GLB without materials: the `levels` as the nodes of its scene, a `socket_top` node at
 /// `socket` when one is given, and `draw_m` as its own draw distance when one is.
 fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u8> {
@@ -97,13 +71,15 @@ fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u
     let mut nodes = Vec::new();
     for l in levels {
         let offset = bin.len();
-        for b in 0..l.cubes {
-            for face in 0..6 {
-                for k in 0..6 {
-                    for v in corner(face, k, b) {
-                        bin.extend_from_slice(&v.to_le_bytes());
-                    }
-                }
+        // The level's unit cubes side by side along x from the origin, standing on y = 0, every
+        // side two triangles wound counter-clockwise from outside (`common/glb.rs`); the
+        // accessor's bounds are the cubes' own.
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in glb::cube_row(l.cubes) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+                bin.extend_from_slice(&p[k].to_le_bytes());
             }
         }
         views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
@@ -112,8 +88,8 @@ fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u
             "componentType": 5126,
             "count": l.cubes * 36,
             "type": "VEC3",
-            "min": [0.0, 0.0, -0.5],
-            "max": [l.cubes, 1.0, 0.5],
+            "min": lo,
+            "max": hi,
         }));
         meshes.push(json!({"primitives": [{"attributes": {"POSITION": accessors.len() - 1}}]}));
         nodes.push(json!({"name": l.name, "scale": l.scale, "mesh": meshes.len() - 1}));
@@ -132,6 +108,94 @@ fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u
         "accessors": accessors,
     });
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// The rig's file: three cubes at its finest level and one three times as wide at its
+/// coarsest, with the `socket_top` node at [`TOP`].
+fn rig_glb() -> Vec<u8> {
+    glb(
+        &[
+            node("Rig_LOD0", 3, [1.0; 3]),
+            node("Rig_LOD1", 1, [3.0, 1.0, 1.0]),
+        ],
+        Some(TOP),
+        None,
+    )
+}
+
+/// The cap's file: two cubes at its finest level and one twice as wide at its coarsest, with
+/// the cap's own draw distance ([`CAP_DRAW_M`]).
+fn cap_glb() -> Vec<u8> {
+    glb(
+        &[node("Cap_LOD0", 2, [0.3; 3]), node("Cap_LOD1", 1, [0.6; 3])],
+        None,
+        Some(CAP_DRAW_M),
+    )
+}
+
+/// The vertices of every primitive of a GLB, in the file's order, as the renderer reads them
+/// (`model.rs`): one level's row of cubes per primitive.
+fn levels_of(file: &[u8]) -> Vec<Vec<[f32; 3]>> {
+    let (doc, blob) = gamecraft_project::model::open(file).unwrap();
+    let buffers = [blob];
+    let data = |b: gltf::Buffer| buffers.get(b.index()).and_then(|d| d.as_deref());
+    let mut levels: Vec<Vec<[f32; 3]>> = Vec::new();
+    for mesh in doc.meshes() {
+        for prim in mesh.primitives() {
+            let reader = prim.reader(data);
+            levels.push(reader.read_positions().unwrap().collect());
+        }
+    }
+    levels
+}
+
+/// The cubes of the two files are whole: every triangle of every cube faces out of it, by the
+/// right-hand rule on its edges. The renderer takes counter-clockwise as the front of a
+/// triangle and culls the back faces, so a side shows as a full square only when both its
+/// triangles do; the table this file had until 2026-12-08 wound one of the two the other way
+/// on every side, and a cube showed as half of each of its sides. And a level holds the
+/// triangles the pictures are checked against ([`RIG_TRIANGLES`], [`CAP_TRIANGLES`]): 36
+/// vertices, 12 triangles, a cube. Without a GPU.
+#[test]
+fn the_cubes_of_the_models_are_whole_and_count_what_the_pictures_check() {
+    for (asset, file, triangles) in [
+        (RIG, rig_glb(), RIG_TRIANGLES),
+        (CAP, cap_glb(), CAP_TRIANGLES),
+    ] {
+        let levels = levels_of(&file);
+        assert_eq!(
+            levels.len(),
+            triangles.len(),
+            "{asset}: a primitive a level"
+        );
+        for (k, (vertices, want)) in levels.iter().zip(triangles).enumerate() {
+            let cubes = vertices.len() / 36;
+            assert_eq!(
+                vertices.len(),
+                36 * cubes,
+                "{asset}, level {k}: whole cubes"
+            );
+            assert_eq!(
+                vertices.len() / 3,
+                usize::try_from(want).unwrap(),
+                "{asset}, level {k}: its triangles"
+            );
+            for (i, cube) in vertices.chunks(36).enumerate() {
+                let centre = Vec3::new(i as f32 + 0.5, 0.5, 0.5);
+                for t in cube.as_chunks::<3>().0 {
+                    let (p, q, r) = (Vec3::from(t[0]), Vec3::from(t[1]), Vec3::from(t[2]));
+                    // Where the front of the triangle faces, by the right-hand rule.
+                    let front = (q - p).cross(r - p);
+                    let out = (p + q + r) / 3.0 - centre;
+                    assert!(
+                        front.dot(out) > 0.0,
+                        "{asset}, level {k}, cube {i}: the triangle {t:?} faces {front:?}, out \
+                         of the cube is {out:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A world without terrain, with two rigs side by side, each with a cap six times its file
@@ -328,25 +392,8 @@ fn a_mount_drawn_as_far_as_its_root_is_merged_into_the_far_level_with_it() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
     };
-    r.provide_asset(
-        RIG,
-        glb(
-            &[
-                node("Rig_LOD0", 3, [1.0; 3]),
-                node("Rig_LOD1", 1, [3.0, 1.0, 1.0]),
-            ],
-            Some(TOP),
-            None,
-        ),
-    );
-    r.provide_asset(
-        CAP,
-        glb(
-            &[node("Cap_LOD0", 2, [0.3; 3]), node("Cap_LOD1", 1, [0.6; 3])],
-            None,
-            Some(CAP_DRAW_M),
-        ),
-    );
+    r.provide_asset(RIG, rig_glb());
+    r.provide_asset(CAP, cap_glb());
     let seen = look(
         &mut r,
         &world(Some(DrawDistance::Root), Some(DrawDistance::Own)),
@@ -416,25 +463,8 @@ fn a_plant_and_the_mounts_of_one_cell_are_both_in_its_far_level() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
     };
-    r.provide_asset(
-        RIG,
-        glb(
-            &[
-                node("Rig_LOD0", 3, [1.0; 3]),
-                node("Rig_LOD1", 1, [3.0, 1.0, 1.0]),
-            ],
-            Some(TOP),
-            None,
-        ),
-    );
-    r.provide_asset(
-        CAP,
-        glb(
-            &[node("Cap_LOD0", 2, [0.3; 3]), node("Cap_LOD1", 1, [0.6; 3])],
-            None,
-            Some(CAP_DRAW_M),
-        ),
-    );
+    r.provide_asset(RIG, rig_glb());
+    r.provide_asset(CAP, cap_glb());
     let with_a_plant = |first: Option<DrawDistance>, second: Option<DrawDistance>| {
         let mut w = world(first, second);
         w.add_entity(EntityDraft {
