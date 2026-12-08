@@ -10428,8 +10428,9 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
             }),
         )?;
     }
-    // A ball a fifth of a metre in radius, on the ground a metre and a fifth from both walls
-    // of the second L's inner corner.
+    // A ball a fifth of a metre in radius, its base a fifth of a metre up (so it drops the
+    // last of the way onto the ground), a metre and a fifth from both walls of the second L's
+    // inner corner.
     run(
         &mut session,
         "entity.add",
@@ -10443,7 +10444,8 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         }),
     )?;
     // Two guns with their muzzles a metre up, 5 m south of the arch: one in line with its
-    // opening, one in line with its left pier.
+    // opening, one in line with its left pier. Without a launcher's usual half a milliradian
+    // of dispersion, so each round flies as straight as the ray beside it.
     for (name, x) in [("Sight", 12.5), ("Pier", 11.0)] {
         run(
             &mut session,
@@ -10451,7 +10453,11 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
             &json!({
                 "name": name,
                 "position": [x, 0.0, 5.0],
-                "components": [{"type": "launcher", "muzzle_height_m": 1.0}],
+                "components": [{
+                    "type": "launcher",
+                    "muzzle_height_m": 1.0,
+                    "dispersion_mrad": 0,
+                }],
             }),
         )?;
     }
@@ -10538,10 +10544,11 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
     let Some(point) = pier_hit.get("point").and_then(coordinates) else {
         return Err(format!("the hit at the pier has no point: {pier_hit}"));
     };
-    // The bore is a sight's height under the muzzle: the round flies a little under 1 m.
-    if (point[0] - 11.0).abs() > 1e-3 || (point[1] - 0.94).abs() > 0.1 || point[2].abs() > 1e-3 {
+    // The bore is the muzzle itself (the launcher has no sight height): the round flies at
+    // a metre, a hair under, and meets the pier where its triangles are, at z = 0.
+    if (point[0] - 11.0).abs() > 1e-3 || (point[1] - 1.0).abs() > 0.1 || point[2].abs() > 1e-3 {
         return Err(format!(
-            "the round at the pier struck at {point:?}, not at (11, 0.94, 0)"
+            "the round at the pier struck at {point:?}, not at (11, 1, 0)"
         ));
     }
     if pier_hit.get("material").and_then(Value::as_str) != Some("brick") {

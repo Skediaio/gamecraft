@@ -670,8 +670,9 @@ fn a_ball_sent_into_the_l_comes_to_rest_in_its_corner_and_a_swept_ball_meets_its
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    // On the ground a metre from both walls of the inner corner, sent a metre a second
-    // along each of them: it meets both at once and stays, a radius from each, asleep. (With
+    // A fifth of a metre in radius, a radius up over the ground a metre from both walls of
+    // the inner corner, sent a metre a second along each of them: it meets both at once and
+    // stays, a radius from each, asleep. (With
     // the seam of each wall's two triangles unmended, it was pushed up that seam.) Where the
     // box around the L was solid, so nothing could lie.
     let ball = ball(&mut world, [11.2, 0.0, 11.2], 0.2);
