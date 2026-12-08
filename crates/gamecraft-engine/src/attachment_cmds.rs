@@ -197,36 +197,32 @@ fn mass_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
     param("mass_kg", if clearing { T::Any } else { T::Number }, doc)
 }
 
-/// The doc of a factor: what it changes, then what the three share. `concat!` takes literals
-/// only, so the shared sentences are written here once and the factor's own text is a literal.
-macro_rules! factor_doc {
-    ($own:literal) => {
-        concat!(
-            $own,
-            "The factors of every mount of a weapon multiply, each mount then what is \
-             mounted on it, in the order of the file; one that declares nothing counts for \
-             one (design/attachments.md, *What an attachment changes about its weapon*). \
-             sim.state and entity.get say of a weapon what its mounts leave, combined \
-             (attachment_factors)."
-        )
-    };
-}
-const RECOIL_SCALE_DOC: &str = factor_doc!(
-    "How much of the recoil this mount leaves of the launcher of the entity it is mounted on: \
-     the kick of each of its shots is multiplied by it (0.8: a muzzle brake or a foregrip \
-     leaves four fifths of the kick; 1.2: a light barrel gives a fifth more). 0.1 to 10. "
-);
-const SWAY_SCALE_DOC: &str = factor_doc!(
-    "How much of the sway of the sight line this mount leaves of the character that shoots the \
-     launcher it is mounted on (a bipod, a foregrip: 0.6): the wander of its aim is multiplied \
-     by it. 0.1 to 10. "
-);
-const AIM_ZOOM_DOC: &str = factor_doc!(
-    "The magnification this mount gives the aim while the character aims through it (a \
-     telescopic sight: 4): the field of view of the first-person view and of a first-person \
-     view.render narrows through the tangent by it, as a lens's magnification does \
-     (design/held-weapon.md, *Magnification*), met along the aim's way. 1 to 50. "
-);
+/// Each factor's doc says what it changes and then the rule the three share (the last
+/// sentences are the same in the three: a doc is one string literal).
+const RECOIL_SCALE_DOC: &str = "How much of the recoil this mount leaves of the launcher of the entity it is \
+    mounted on: the kick of each of its shots is multiplied by it (0.8: a muzzle \
+    brake or a foregrip leaves four fifths of the kick; 1.2: a light barrel gives \
+    a fifth more). 0.1 to 10. The factors of every mount of a weapon multiply, \
+    each mount then what is mounted on it, in the order of the file; one that \
+    declares nothing counts for one (design/attachments.md, *What an attachment \
+    changes about its weapon*). sim.state and entity.get say of a weapon what its \
+    mounts leave, combined (attachment_factors).";
+const SWAY_SCALE_DOC: &str = "How much of the sway of the sight line this mount leaves of the character \
+    that shoots the launcher it is mounted on (a bipod, a foregrip: 0.6): the \
+    wander of its aim is multiplied by it. 0.1 to 10. The factors of every mount \
+    of a weapon multiply, each mount then what is mounted on it, in the order of \
+    the file; one that declares nothing counts for one (design/attachments.md, \
+    *What an attachment changes about its weapon*). sim.state and entity.get say \
+    of a weapon what its mounts leave, combined (attachment_factors).";
+const AIM_ZOOM_DOC: &str = "The magnification this mount gives the aim while the character aims through \
+    it (a telescopic sight: 4): the field of view of the first-person view and of \
+    a first-person view.render narrows through the tangent by it, as a lens's \
+    magnification does (design/held-weapon.md, *Magnification*), met along the \
+    aim's way. 1 to 50. The factors of every mount of a weapon multiply, each \
+    mount then what is mounted on it, in the order of the file; one that declares \
+    nothing counts for one (design/attachments.md, *What an attachment changes \
+    about its weapon*). sim.state and entity.get say of a weapon what its mounts \
+    leave, combined (attachment_factors).";
 const RECOIL_SCALE_SET_DOC: &str = "Its new recoil_scale, as attachment.add takes it. Unchanged \
  when left out; null takes it off.";
 const SWAY_SCALE_SET_DOC: &str = "Its new sway_scale, as attachment.add takes it. Unchanged \

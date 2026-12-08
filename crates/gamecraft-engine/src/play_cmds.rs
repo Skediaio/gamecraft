@@ -59,8 +59,7 @@ pub(crate) const SPECS: &[Registration] = &[
 /// Below this horizontal distance, metres, a `face` point is the character's own position.
 const MIN_FACE_DISTANCE_M: f64 = 1e-9;
 
-const CHARACTERS_DOC: &str = concat!(
-    "[{id, name, position, rotation_y_deg, heading_deg (the same \
+const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg (the same \
     facing as a compass bearing: degrees clockwise from north, 0 to 359), pitch_deg (always 0: a \
     character stands upright), roll_deg (0), velocity, grounded, \
     water_depth_m: number | null (the water it stands in), swimming?: true | false (only while its \
@@ -122,8 +121,7 @@ const CHARACTERS_DOC: &str = concat!(
      seated?: {vehicle, seat, role, throttle, steer, brake, handbrake?, clutch?, gear_up?, \
      gear_down?, diff_lock?} (only while it sits in a seat of a \
      vehicle: which, and what its input asks of the vehicle, which drives it from a driver's \
-     seat; `design/physics.md`, *Seats*)]"
-);
+     seat; `design/physics.md`, *Seats*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
