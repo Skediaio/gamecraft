@@ -143,6 +143,8 @@ const GPU: &[Gpu] = &[
     // now advances the clock without drawing (438 s on the build server's software adapter).
     gpu("gamecraft-render", "mocap", 70),
     gpu("gamecraft-render", "models", 215),
+    // Three pictures of 480 x 320: an estimate at the wheels' (its first gate replaces it).
+    gpu("gamecraft-render", "mounts", 60),
     gpu("gamecraft-render", "night", 55),
     gpu("gamecraft-render", "orientation", 55),
     gpu("gamecraft-render", "parts", 85),
@@ -156,8 +158,6 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "gear_worn", 265),
     gpu("gamecraft-render", "gear_poses", 215),
     gpu("gamecraft-render", "helmet_look", 170),
-    // Three pictures of 480 x 320: an estimate at the wheels' (its first gate replaces it).
-    gpu("gamecraft-render", "mounts", 60),
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
     gpu("gamecraft-render", "ruts", 55),
