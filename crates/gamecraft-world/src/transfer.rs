@@ -8,11 +8,15 @@
 //! world, so it is part of the state and of the hash where it exists. The carried mass and what a
 //! `load` curve makes of it live here too ([`World::load_report`]).
 //!
+//! Out of a container with endless stock a take lands a copy and the item stays
+//! (`stock.rs`): every landing goes through [`World::move_into`] or [`World::take_out`].
+//!
 //! Pure functions of the world: no session, no clock; the tick a transfer lands is a number it
 //! carries.
 
 use crate::error::{Ctx, WorldError};
 use crate::inventory::{Lootable, NESTING_MAX, check_tags, is_tag};
+use crate::stock::Taken;
 use crate::stowage::{Inside, MassNotes, Reason, Refusal, StowError};
 use crate::{Component, Entity, EntityId, World};
 use serde::{Deserialize, Serialize};
@@ -352,6 +356,10 @@ pub struct Applied {
     pub to: Option<Inside>,
     /// Where it lies now, when it was dropped.
     pub position: Option<[f64; 3]>,
+    /// The item that was copied, when the item came out of a container with endless stock
+    /// (`crate::stock`): the copy is `item`, and this one stays where it was; `None` when the
+    /// item itself moved (also for `units` split off a stack).
+    pub copy_of: Option<EntityId>,
 }
 
 /// What a character has within reach.
@@ -382,7 +390,7 @@ fn who_label(e: &Entity) -> String {
     )
 }
 
-fn refuse(reason: Reason, text: String) -> StowError {
+pub(crate) fn refuse(reason: Reason, text: String) -> StowError {
     StowError::Refused(Refusal {
         reason,
         message: format!("{}: {text}", reason.name()),
@@ -781,7 +789,8 @@ impl World {
     /// [`Transfer`] to queue, landing when the access times of the slot the item leaves and the
     /// slot it goes into have passed, in whole ticks of `dt` seconds from `now` (after the
     /// transfers `who` has under way). Nothing changes. A refusal names its reason first
-    /// (`down`, `busy`, `moving`, `out_of_reach`, `not_lootable`, then the rules of the slot).
+    /// (`down`, `busy`, `moving`, `out_of_reach`, `not_lootable`, then the rules of the slot,
+    /// then `too_large` for a copy out of endless stock over its cap: `stock.rs`).
     pub fn plan_transfer(
         &self,
         request: &TransferRequest<'_>,
@@ -896,6 +905,8 @@ impl World {
         if let Some((container, name)) = &target {
             self.check_stow(request.item, *container, name, units)?;
         }
+        // Out of a container with endless stock a copy lands: it must be one that may be made.
+        self.check_stock_copy(request.item)?;
         // The time: the slot it leaves and the slot it goes into.
         let leaves = from
             .and_then(|i| self.entity(i.container)?.container()?.slots.get(i.slot))
@@ -1007,62 +1018,60 @@ impl World {
             None => None,
         };
         self.check_rights(actor, item, target_slot, transfer.at)?;
+        let n = transfer.count.unwrap_or(units).min(units);
         let feet = actor.position;
+        let copied = |taken: Taken| taken.is_copy().then_some(item);
         match (&transfer.to, transfer.at) {
+            // Into a slot: the item, `n` units of it as a new entity, or a copy out of a
+            // container with endless stock, which leaves the item where it is.
             (Some(to), _) => {
-                let n = transfer.count.unwrap_or(units).min(units);
-                if n >= units {
-                    let inside = self.stow(item, to.container, &to.slot)?;
-                    Ok(Applied {
-                        item,
-                        from,
-                        to: Some(inside),
-                        position: None,
-                    })
-                } else {
-                    let (moved, inside) = self.split_stack(item, n, to.container, &to.slot)?;
-                    Ok(Applied {
-                        item: moved,
-                        from,
-                        to: Some(inside),
-                        position: None,
-                    })
-                }
+                let landed = self.move_into(item, n, to.container, &to.slot)?;
+                Ok(Applied {
+                    item: landed.item,
+                    from,
+                    to: Some(landed.inside),
+                    position: None,
+                    copy_of: landed.copy_of,
+                })
             }
             (None, Some(at)) => {
-                self.unstow(item);
-                if let Some(e) = self.entity_mut(item) {
-                    e.position = at;
-                    e.pitch_deg = 0.0;
-                    e.roll_deg = 0.0;
-                }
+                let taken = self.take_out(item, units)?;
+                self.release_at(taken.id(), at);
                 Ok(Applied {
-                    item,
+                    item: taken.id(),
                     from,
                     to: None,
                     position: Some(at),
+                    copy_of: copied(taken),
                 })
             }
             // A throw: out of the slot, at the character's feet for now; the simulation puts
             // it in the hand and gives it its speed before anything reads it.
             (None, None) if transfer.kind == TransferKind::Throw => {
-                self.unstow(item);
-                let at = feet;
-                if let Some(e) = self.entity_mut(item) {
-                    e.position = at;
-                    e.pitch_deg = 0.0;
-                    e.roll_deg = 0.0;
-                }
+                let taken = self.take_out(item, units)?;
+                self.release_at(taken.id(), feet);
                 Ok(Applied {
-                    item,
+                    item: taken.id(),
                     from,
                     to: None,
-                    position: Some(at),
+                    position: Some(feet),
+                    copy_of: copied(taken),
                 })
             }
             (None, None) => Err(StowError::Bad(
                 "a transfer without `to` or `at` goes nowhere".to_owned(),
             )),
+        }
+    }
+
+    /// Puts `item` on the ground at `at`, out of the slot it was in, upright: what a drop and
+    /// a throw land (the simulation gives a thrown one its body and its speed).
+    fn release_at(&mut self, item: EntityId, at: [f64; 3]) {
+        self.unstow(item);
+        if let Some(e) = self.entity_mut(item) {
+            e.position = at;
+            e.pitch_deg = 0.0;
+            e.roll_deg = 0.0;
         }
     }
 
