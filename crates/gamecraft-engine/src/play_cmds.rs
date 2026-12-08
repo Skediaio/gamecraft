@@ -94,9 +94,12 @@ const CHARACTERS_DOC: &str = concat!(
      `design/ballistics.md`, *Treatment and healing*), \
      fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
      zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
-     it holds its breath or gets it back), ",
-    crate::attachment_cmds::FACTORS_FIELD_DOC,
-    ", sway_mrad?: [pitch, yaw] (where its sight line \
+     it holds its breath or gets it back), attachment_factors?: {recoil_scale, sway_scale, \
+     aim_zoom} (what the mounts of the launcher it acts with change about it: the share of \
+     the kick of its shots, of the wander of its sight line and the magnification of its aim \
+     while it aims, the factors of every mount of the weapon's tree multiplied in the order \
+     of the tree; only while a mount declares one: design/attachments.md, *What an attachment \
+     changes about its weapon*), sway_mrad?: [pitch, yaw] (where its sight line \
      wanders from its look this tick, milliradians: by stance, its breath, its load and the run \
      it took; what its shots leave along; only while it has a launcher to act and any sway: \
      `design/ballistics.md`, *The sway of the sight line*), kick_mrad?: [up, side] (how far the \
