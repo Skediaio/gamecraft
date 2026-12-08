@@ -657,9 +657,31 @@ fn car_run(s: &mut Session, command: &str, params: Value) -> Value {
         .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
 }
 
-/// `hud.state` for the car, the entity a camera follows: whose HUD it is, and its widgets.
+/// `hud.state` for the car, the entity a camera follows, in the built-in profile: whose HUD
+/// it is, and its widgets.
 fn car_hud(s: &mut Session) -> Value {
-    car_run(s, "hud.state", json!({"for": "Car"}))
+    car_hud_in(s, "builtin")
+}
+
+/// `hud.state` for the car in the profile `profile`.
+fn car_hud_in(s: &mut Session, profile: &str) -> Value {
+    car_run(s, "hud.state", json!({"for": "Car", "profile": profile}))
+}
+
+/// A profile of two texts, bound to the dashboard's speed in m/s and the engine's turns: the
+/// built-in profile draws the speed in km/h and the gear only.
+fn readings_profile(s: &mut Session) {
+    let text = json!({"gamecraft_hud": 1, "id": "readings", "widgets": [
+        {"kind": "text", "bind": "vehicle.speed_mps", "format": "{}"},
+        {"kind": "text", "bind": "vehicle.engine_rpm", "format": "{0}"}]})
+    .to_string();
+    s.set_hud_catalog(HudCatalog {
+        profiles: vec![HudEntry {
+            profile: Arc::new(Profile::parse(&text, "readings.json").unwrap()),
+            pack: None,
+        }],
+        default: None,
+    });
 }
 
 /// What the widget bound to `bind` reads in a `hud.state` answer; null without such a widget.
@@ -734,13 +756,8 @@ fn a_vehicle_s_hud_is_the_player_s_seated_in_it_and_else_the_driver_s() {
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(scout));
     assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(6));
-    assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(speed));
     assert_eq!(bound(&hud, "vehicle.speed_kmh"), json!(speed * 3.6));
     assert_eq!(bound(&hud, "vehicle.gear"), car["drivetrain"]["gear"]);
-    assert_eq!(
-        bound(&hud, "vehicle.engine_rpm"),
-        car["drivetrain"]["engine_rpm"]
-    );
     assert_eq!(
         drawn_words(&hud, "vehicle.speed_kmh"),
         Some((true, Some(format!("{:.0} km/h", speed * 3.6))))
@@ -751,16 +768,38 @@ fn a_vehicle_s_hud_is_the_player_s_seated_in_it_and_else_the_driver_s() {
         Some((true, Some(format!("Gear {gear}"))))
     );
     // The widgets are the player's own, as `hud.state` gives them for the player by name.
-    let own = car_run(&mut s, "hud.state", json!({"for": "Scout"}));
+    let own = car_run(
+        &mut s,
+        "hud.state",
+        json!({"for": "Scout", "profile": "builtin"}),
+    );
     assert_eq!(own["widgets"], hud["widgets"]);
+    // The other two bindings of the dashboard, read by a profile of its own: the speed in m/s
+    // and the engine's turns, as `vehicle.inspect` reads the car.
+    readings_profile(&mut s);
+    let hud = car_hud_in(&mut s, "readings");
+    assert_eq!(hud["for"], json!(scout));
+    assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(car_speed(&mut s)));
+    let car = car_run(&mut s, "vehicle.inspect", json!({"entity": "Car"}));
+    assert_eq!(
+        bound(&hud, "vehicle.engine_rpm"),
+        car["drivetrain"]["engine_rpm"]
+    );
     // The player gets out and stands beside the car: the driver is at the wheel, and the car's
     // HUD is the driver's, with the dashboard of the car as it goes now.
     car_run(&mut s, "vehicle.exit", json!({"entity": "Scout"}));
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(driver));
     assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
-    assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(car_speed(&mut s)));
-    let own = car_run(&mut s, "hud.state", json!({"for": "Driver"}));
+    assert_eq!(
+        bound(&hud, "vehicle.speed_kmh"),
+        json!(car_speed(&mut s) * 3.6)
+    );
+    let own = car_run(
+        &mut s,
+        "hud.state",
+        json!({"for": "Driver", "profile": "builtin"}),
+    );
     assert_eq!(own["widgets"], hud["widgets"]);
 }
 
@@ -787,7 +826,10 @@ fn a_vehicle_s_hud_is_the_driver_s_and_else_the_first_occupied_seat_s() {
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(passenger));
     assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(3));
-    assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(car_speed(&mut s)));
+    assert_eq!(
+        bound(&hud, "vehicle.speed_kmh"),
+        json!(car_speed(&mut s) * 3.6)
+    );
     assert_eq!(bound(&hud, "vehicle.gear"), json!(1));
     assert_eq!(
         drawn_words(&hud, "vehicle.speed_kmh"),

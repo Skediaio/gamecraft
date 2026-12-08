@@ -1015,10 +1015,6 @@ fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it(
             json!(12)
         );
         assert_eq!(
-            dashboard_widget(&widgets, "vehicle.speed_mps").value,
-            json!(speed)
-        );
-        assert_eq!(
             dashboard_widget(&widgets, "vehicle.speed_kmh").value,
             json!(speed * 3.6)
         );
@@ -1047,7 +1043,7 @@ fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it(
         dashboard_widget(&widgets, "weapon.magazine.rounds").value,
         json!(6)
     );
-    for bind in ["vehicle.speed_mps", "vehicle.speed_kmh", "vehicle.gear"] {
+    for bind in ["vehicle.speed_kmh", "vehicle.gear"] {
         let widget = dashboard_widget(&widgets, bind);
         assert!(
             widget.value.is_null() && !widget.drawn,
