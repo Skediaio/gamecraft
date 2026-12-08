@@ -5,7 +5,8 @@
 //! and a still (`attachment-far.png`, with a near one beside it to compare). A plant in the
 //! rigs' cell is in the merged mesh with the mounts (`hlod_plants.rs` has the plants alone).
 //! The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The
-//! models are built in the test: unit cubes, in nodes named `<object>_LOD<n>`.
+//! models are built in the test: unit cubes from `common/glb.rs`, every side wound
+//! counter-clockwise from outside, in nodes named `<object>_LOD<n>`.
 
 #![allow(
     clippy::unwrap_used,
@@ -21,6 +22,10 @@ use gamecraft_world::{Component, EntityDraft, Model, Plant, World};
 use glam::Vec3;
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+
+#[allow(dead_code)]
+#[path = "common/glb.rs"]
+mod glb;
 
 const RIG: &str = "models/rig.glb";
 const CAP: &str = "models/cap.glb";
@@ -55,38 +60,6 @@ fn node(name: &'static str, cubes: usize, scale: [f64; 3]) -> Level {
     Level { name, cubes, scale }
 }
 
-/// Corner `corner` (0 to 5) of side `face` of the unit cube at x = `b`, standing on y = 0,
-/// counter-clockwise from outside.
-fn corner(face: usize, corner: usize, b: usize) -> [f32; 3] {
-    let (axis, sign) = [
-        (0, 0.0f32),
-        (0, 1.0),
-        (1, 0.0),
-        (1, 1.0),
-        (2, 0.0),
-        (2, 1.0),
-    ][face];
-    let (a, c) = match axis {
-        0 => (1, 2),
-        1 => (2, 0),
-        _ => (0, 1),
-    };
-    let (u, v) = [
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 0.0),
-        (0.0, 1.0),
-        (1.0, 1.0),
-    ][corner];
-    let mut p = [0.0; 3];
-    p[axis] = sign;
-    p[a] = u;
-    p[c] = v;
-    p[0] += b as f32;
-    p
-}
-
 /// A GLB without materials: the `levels` as the nodes of its scene, a `socket_top` node at
 /// `socket` when one is given, and `draw_m` as its own draw distance when one is.
 fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u8> {
@@ -98,13 +71,15 @@ fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u
     let mut nodes = Vec::new();
     for l in levels {
         let offset = bin.len();
-        for b in 0..l.cubes {
-            for face in 0..6 {
-                for k in 0..6 {
-                    for v in corner(face, k, b) {
-                        bin.extend_from_slice(&v.to_le_bytes());
-                    }
-                }
+        // The level's unit cubes side by side along x from the origin, standing on y = 0, every
+        // side two triangles wound counter-clockwise from outside (`common/glb.rs`); the
+        // accessor's bounds are the cubes' own.
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in glb::cube_row(l.cubes) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+                bin.extend_from_slice(&p[k].to_le_bytes());
             }
         }
         views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
@@ -113,8 +88,8 @@ fn glb(levels: &[Level], socket: Option<[f64; 3]>, draw_m: Option<f64>) -> Vec<u
             "componentType": 5126,
             "count": l.cubes * 36,
             "type": "VEC3",
-            "min": [0.0, 0.0, -0.5],
-            "max": [l.cubes, 1.0, 0.5],
+            "min": lo,
+            "max": hi,
         }));
         meshes.push(json!({"primitives": [{"attributes": {"POSITION": accessors.len() - 1}}]}));
         nodes.push(json!({"name": l.name, "scale": l.scale, "mesh": meshes.len() - 1}));
