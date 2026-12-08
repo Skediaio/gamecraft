@@ -1560,17 +1560,31 @@ fn dressed_server(tag: &str, wears: Value) -> Option<(Temp, Server)> {
         &dir.0,
     );
     dressed(&dir, &mut s, wears);
-    // The first picture says whether this machine draws.
-    let warm = s.reply(
-        "view.render",
-        json!({"width": 64, "height": 64, "path": "warm.png"}),
-    );
-    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
+    if !draws(&mut s, "Gunner") {
         assert!(s.finish());
         return None;
     }
-    assert_eq!(warm["ok"], true, "{warm}");
     Some((dir, s))
+}
+
+/// Whether this machine draws, as `attachment.posed` says: it needs the renderer as a picture
+/// does, and draws nothing (a picture of 64 x 64 was drawn for this alone until 2026-12-07,
+/// and the fixed cost of a picture on a software adapter is seconds). `false` only without an
+/// adapter: the server is the caller's to finish then.
+fn draws(s: &mut Server, entity: &str) -> bool {
+    let reply = s.reply("attachment.posed", json!({"entity": entity}));
+    if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+        return false;
+    }
+    assert_eq!(reply["ok"], true, "{reply}");
+    true
+}
+
+/// The clock of the renderer run to the simulation's now without drawing, as a picture after
+/// a step ran it until 2026-12-07 (`attachment.posed` poses the soldier as a picture would,
+/// which moves the clips): the clips fade in and the poses settle.
+fn settle(s: &mut Server, entity: &str) {
+    s.ok("attachment.posed", json!({"entity": entity}));
 }
 
 /// Where `p` lands in a picture of `camera` (its position and its target): (x, y) in pixels
@@ -1647,9 +1661,9 @@ type Shot = (Value, (u32, u32, Vec<u8>));
 /// its two pictures and the pictures.
 type Looked = ([f64; 3], [f64; 3], f64, Vec<String>, Vec<Shot>);
 
-/// The soldier through its input for each look ([`Looked`]): a step with pictures until its
-/// body is where the input asks (a stance and a raise are met over time, as the window's
-/// frames pass), then where `attachment.posed` says its `head` socket is, and two pictures
+/// The soldier through its input for each look ([`Looked`]): a step with the renderer's clock
+/// run until its body is where the input asks (a stance and a raise are met over time, as the
+/// window's frames pass), then where `attachment.posed` says its `head` socket is, and two pictures
 /// round it from [`VIEWS`], written as `<prefix>-<look>-<view>.png`; per look, in
 /// [`LOOKS`]' order.
 fn looked(s: &mut Server, dir: &Temp, prefix: &str) -> Vec<Looked> {
@@ -1663,15 +1677,12 @@ fn looked(s: &mut Server, dir: &Temp, prefix: &str) -> Vec<Looked> {
             input["stance"] = json!(stance);
         }
         s.ok("sim.input", input);
-        // The body goes to its stance and its weapon comes up over time as pictures are
-        // drawn: a second of play with a small picture every sixth, as the window draws
-        // frames, before the ones kept.
+        // The body goes to its stance and its weapon comes up over time as the renderer's
+        // clock runs: a second of play with the clock run every sixth, as the window draws
+        // frames, before the pictures kept.
         for _ in 0..6 {
             s.ok("sim.step", json!({"ticks": 10}));
-            s.ok(
-                "view.render",
-                json!({"width": 64, "height": 64, "path": "settle.png"}),
-            );
+            settle(s, "Gunner");
         }
         let step = s.ok("sim.step", json!({"ticks": 40}));
         let state = s.ok("sim.state", json!({"for": "Gunner"}));
@@ -1820,19 +1831,16 @@ fn a_worn_helmet_stays_on_the_head_through_an_aim_and_a_look() {
 /// by, written as `<prefix>-<view>.png`.
 type Walked = ([f64; 3], [f64; 3], f64, Vec<String>, Vec<Shot>);
 
-/// The soldier walks ([`Walked`]): a second of play with a small picture every sixth, as the
-/// window draws frames, one more step, then where `attachment.posed` says its `head` socket
-/// is, and two pictures a camera that is not its eye takes: a third-person `follow` three
+/// The soldier walks ([`Walked`]): a second of play with the renderer's clock run every
+/// sixth, as the window draws frames, one more step, then where `attachment.posed` says its
+/// `head` socket is, and two pictures a camera that is not its eye takes: a third-person `follow` three
 /// metres behind it, and one by its place, from its front right.
 fn walked(s: &mut Server, dir: &Temp, prefix: &str) -> Walked {
     s.ok("sim.start", json!({}));
     s.ok("sim.input", json!({"entity": "Gunner", "forward": 1}));
     for _ in 0..6 {
         s.ok("sim.step", json!({"ticks": 10}));
-        s.ok(
-            "view.render",
-            json!({"width": 64, "height": 64, "path": "settle.png"}),
-        );
+        settle(s, "Gunner");
     }
     s.ok("sim.step", json!({"ticks": 10}));
     let state = s.ok("sim.state", json!({"for": "Gunner"}));
@@ -2059,16 +2067,12 @@ fn two_in_rooms(dir: &Temp, s: &mut Server) {
     }
 }
 
-/// Six steps of ten ticks with a small first-person picture after each: the clips fade in and
-/// the poses settle.
+/// Six steps of ten ticks with the renderer's clock run after each ([`settle`]): the clips
+/// fade in and the poses settle, as six small first-person pictures did until 2026-12-07.
 fn settle_eyes(s: &mut Server) {
     for _ in 0..6 {
         s.ok("sim.step", json!({"ticks": 10}));
-        s.ok(
-            "view.render",
-            json!({"width": 64, "height": 64, "path": "settle.png",
-                   "follow": {"entity": "Gunner", "view": "first_person"}}),
-        );
+        settle(s, "Gunner");
     }
 }
 
@@ -2119,15 +2123,9 @@ fn a_first_person_is_the_same_picture_wherever_the_player_stands() {
         &dir.0,
     );
     two_in_rooms(&dir, &mut s);
-    let warm = s.reply(
-        "view.render",
-        json!({"width": 64, "height": 64, "path": "warm.png"}),
-    );
-    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
-        assert!(s.finish());
+    if !draws(&mut s, "Gunner") {
         return;
     }
-    assert_eq!(warm["ok"], true, "{warm}");
     s.ok("sim.start", json!({}));
     for (step, input) in [
         ("standing", json!({"aiming": true})),
@@ -2785,13 +2783,13 @@ fn a_picture_puts_a_character_s_feet_on_the_ground_under_them() {
         "terrain.set",
         json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
     );
-    let warm = shot(&mut s, "warm.png");
-    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
+    // The first picture says whether this machine draws (a picture of its own was drawn for
+    // that alone until 2026-12-07).
+    let flat_empty = shot(&mut s, "flat-empty.png");
+    if flat_empty["ok"] != true && !has_gpu(flat_empty["error"].as_str().unwrap_or("")) {
         assert!(s.finish());
         return;
     }
-    assert_eq!(warm["ok"], true, "{warm}");
-    let flat_empty = shot(&mut s, "flat-empty.png");
     assert_eq!(flat_empty["ok"], true, "{flat_empty}");
     s.ok("entity.add", stander.clone());
     let flat = shot(&mut s, "flat.png");

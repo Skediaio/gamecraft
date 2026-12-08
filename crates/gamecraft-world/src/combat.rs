@@ -13,11 +13,11 @@ use crate::limits::{
     FRAGMENTS_MAX, HEALTH_MAX, INCAPACITATION_BLEED_OUT_MAX_S, INCAPACITATION_DAMAGE_MAX,
     LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
     MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, RECOIL_MAX_MRAD,
-    SELECT_RULES_MAX, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M,
-    ZERO_RANGE_MAX_M,
+    PENETRATION_MAX_MM, PENETRATION_REF_MPS_MAX, PENETRATION_REF_MPS_MIN, PENETRATOR_MAX,
+    PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, RECOIL_MAX_MRAD, SELECT_RULES_MAX,
+    SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
-use crate::{AmmoRun, WorldError};
+use crate::{Ammo, AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -42,6 +42,93 @@ fn is_zero(v: &f64) -> bool {
 }
 
 /// `value` must be finite, above 0 and at most `max`.
+/// The penetration card of a round: how far it goes into rolled homogeneous armour, in
+/// millimetres, at the speed `ref_mps`, metres per second ([`Launcher::penetration_mm`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Penetration {
+    /// Millimetres of rolled homogeneous armour equivalent at `ref_mps`.
+    pub mm: f64,
+    /// The speed the card holds at, metres per second.
+    pub ref_mps: f64,
+}
+
+impl Penetration {
+    /// The card's penetration at `speed_mps`, millimetres: `mm x (speed / ref_mps)^2`. Never
+    /// negative or non-finite: a speed that is not a number, or a card whose reference speed
+    /// is not above 0, penetrates nothing.
+    pub fn at(self, speed_mps: f64) -> f64 {
+        if !(self.mm.is_finite() && self.ref_mps.is_finite() && self.ref_mps > 0.0) {
+            return 0.0;
+        }
+        let share = speed_mps / self.ref_mps;
+        if share.is_finite() {
+            (self.mm * share * share).max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Checks a round's penetration card: both of its fields together, each within its range,
+/// or neither. A launcher's and an ammunition round's are checked the same way, with the
+/// field names `mm_field` and `ref_field` name.
+pub(crate) fn validate_penetration(
+    ctx: Ctx,
+    mm_field: &str,
+    ref_field: &str,
+    mm: Option<f64>,
+    ref_mps: Option<f64>,
+) -> Result<(), WorldError> {
+    let Some(mm) = mm else {
+        if let Some(ref_mps) = ref_mps {
+            return Err(ctx.invalid(
+                ref_field,
+                ref_mps,
+                format!(
+                    "it needs `{mm_field}`: a round's penetration is given at a speed, both \
+                     together; give `{mm_field}` too, or leave `{ref_field}` out"
+                ),
+            ));
+        }
+        return Ok(());
+    };
+    above_zero(
+        ctx,
+        mm_field,
+        mm,
+        PENETRATION_MAX_MM,
+        " millimetres of rolled homogeneous armour equivalent",
+    )?;
+    let Some(ref_mps) = ref_mps else {
+        return Err(ctx.invalid(
+            mm_field,
+            mm,
+            format!(
+                "it needs `{ref_field}`: a round's penetration is given at a speed, both \
+                 together; give `{ref_field}` too, or leave `{mm_field}` out"
+            ),
+        ));
+    };
+    above_zero(
+        ctx,
+        ref_field,
+        ref_mps,
+        PENETRATION_REF_MPS_MAX,
+        " metres per second",
+    )?;
+    if ref_mps < PENETRATION_REF_MPS_MIN {
+        return Err(ctx.invalid(
+            ref_field,
+            ref_mps,
+            format!(
+                "it must be at least {PENETRATION_REF_MPS_MIN} metres per second: the speed the \
+                 round's penetration is given at"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn above_zero(ctx: Ctx, field: &str, value: f64, max: f64, unit: &str) -> Result<(), WorldError> {
     if value.is_finite() && value > 0.0 && value <= max {
         Ok(())
@@ -62,8 +149,11 @@ fn above_zero(ctx: Ctx, field: &str, value: f64, max: f64, unit: &str) -> Result
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Launcher {
-    /// Speed of the projectile leaving the muzzle, metres per second, above 0 and at most
-    /// 3000. Default 800.
+    /// Speed of the launcher's own projectile leaving the muzzle, metres per second, above 0
+    /// and at most 3000: as it is, or at `barrel_m` where its own card says at which
+    /// `reference_barrel_m` the number holds and how it changes
+    /// ([`Launcher::own_muzzle_velocity_mps`]). A launcher that names ammunition fires the
+    /// round's card instead, at the launcher's barrel. Default 800.
     pub muzzle_velocity_mps: f64,
     /// Mass of one projectile, kilograms, above 0 and at most 1000. Default 0.01.
     pub mass_kg: f64,
@@ -127,6 +217,18 @@ pub struct Launcher {
     /// out: not said. Not written when left out (`docs/design/ballistics.md`, *Bodies*).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tissue_depth_m: Option<f64>,
+    /// The round's penetration of armour, millimetres of rolled homogeneous armour
+    /// equivalent at the speed `penetration_ref_mps` names: its card. Against armour the
+    /// round goes as far as `penetration_mm x (speed / penetration_ref_mps)^2`, the same
+    /// rule as through a material, by its energy (`docs/design/physics.md`, *Vehicle
+    /// damage*); above 0 and at most 1000. Needs `penetration_ref_mps`. Left out: the round
+    /// goes through no armour. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_mm: Option<f64>,
+    /// The speed the round's penetration is given at, metres per second, above 0 and at most
+    /// 3000. Needs `penetration_mm`. Left out with it. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_ref_mps: Option<f64>,
     /// The parts of the weapon that hold a pose the simulation chooses between clips: a port
     /// cover opened by the first shot, a bolt carrier held back on an empty magazine, a
     /// selector that follows the fire mode (`docs/design/clips.md`, *Held part states*). Their
@@ -223,6 +325,28 @@ pub struct Launcher {
     /// *Lowered on a toggle*). Left out: 0.25 s. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raise_s: Option<f64>,
+    /// The length of its rifled barrel, metres, above 0 and at most 20: the barrel its shot's
+    /// speed is taken at, where the round's card says at which barrel its number holds and how
+    /// it changes (`docs/design/ballistics.md`, *The barrel*). A suppressor or a muzzle device
+    /// adds no rifled length: only a longer barrel by the maker does. Left out: the card's
+    /// reference barrel, so the shot leaves at the speed it always did, bit for bit. Written
+    /// only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barrel_m: Option<f64>,
+    /// The barrel the launcher's own `muzzle_velocity_mps` is given at, metres, above 0 and at
+    /// most 20: as a catalog round's `reference_barrel_m` is for its card
+    /// ([`Ammo::reference_barrel_m`]). It counts for the launcher's own round only (a launcher
+    /// that names ammunition fires the round's card, its reference and its change). Left out,
+    /// or set without `velocity_per_barrel_m`: the round's speed does not change with the
+    /// barrel. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_barrel_m: Option<f64>,
+    /// How much the speed of the launcher's own round changes per metre of barrel, metres per
+    /// second per metre, signed, from `reference_barrel_m` (as a card's
+    /// `velocity_per_barrel_m`). Needs `reference_barrel_m`. Left out: the speed does not
+    /// change with the barrel. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity_per_barrel_m: Option<f64>,
 }
 
 /// Most weapons a character can carry.
@@ -560,6 +684,8 @@ impl Default for Launcher {
             diameter_mm: None,
             penetrator: 1.0,
             tissue_depth_m: None,
+            penetration_mm: None,
+            penetration_ref_mps: None,
             parts: None,
             ejects: None,
             drops: None,
@@ -577,6 +703,9 @@ impl Default for Launcher {
             recoil: None,
             start_mode: None,
             raise_s: None,
+            barrel_m: None,
+            reference_barrel_m: None,
+            velocity_per_barrel_m: None,
         }
     }
 }
@@ -632,6 +761,44 @@ impl Launcher {
                 .get(usize::from(zero).min(zeros.len().saturating_sub(1)))
                 .copied(),
             None => self.zero_m,
+        }
+    }
+
+    /// The speed of the launcher's own round leaving its barrel, metres per second
+    /// (`gamecraft_world::velocity_at_barrel`): `muzzle_velocity_mps` as it is, or at
+    /// `barrel_m` where its own card says at which barrel the number holds and how it changes.
+    /// What its zero's elevation and a behaviour's allowance are solved for.
+    pub fn own_muzzle_velocity_mps(&self) -> f64 {
+        crate::barrel::velocity_at_barrel(
+            self.muzzle_velocity_mps,
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            self.barrel_m,
+        )
+    }
+
+    /// The round's penetration card ([`Penetration`]) when it is whole: `penetration_mm` at
+    /// `penetration_ref_mps`. `None` without one or with half of one (which validation
+    /// refuses).
+    pub fn penetration(&self) -> Option<Penetration> {
+        Some(Penetration {
+            mm: self.penetration_mm?,
+            ref_mps: self.penetration_ref_mps?,
+        })
+    }
+
+    /// The speed the round `round` of the catalog leaves this launcher's barrel at, metres per
+    /// second: the round's card, at the launcher's `barrel_m`.
+    pub fn muzzle_velocity_of(&self, round: &Ammo) -> f64 {
+        round.muzzle_velocity_at(self.barrel_m)
+    }
+
+    /// The speed of the launcher's next shot, metres per second: the round's where it names
+    /// one (`round`), the launcher's own at its barrel otherwise.
+    pub fn shot_velocity_mps(&self, round: Option<&Ammo>) -> f64 {
+        match round {
+            Some(round) => self.muzzle_velocity_of(round),
+            None => self.own_muzzle_velocity_mps(),
         }
     }
 }
@@ -710,6 +877,14 @@ impl Launcher {
                 " seconds",
             )?;
         }
+        crate::barrel::validate(
+            ctx,
+            |field| format!("launcher.{field}"),
+            self.muzzle_velocity_mps,
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            self.barrel_m,
+        )?;
         ctx.range(
             "launcher.damage_per_joule",
             self.damage_per_joule,
@@ -857,6 +1032,13 @@ impl Launcher {
                 " metres",
             )?;
         }
+        validate_penetration(
+            ctx,
+            "launcher.penetration_mm",
+            "launcher.penetration_ref_mps",
+            self.penetration_mm,
+            self.penetration_ref_mps,
+        )?;
         if let Some(parts) = &self.parts {
             parts.validate(ctx)?;
         }
@@ -1765,6 +1947,13 @@ pub struct Behaviour {
     /// `semi`, a burst's time and a shot's in `burst`. Written only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shot_interval_s: Option<f64>,
+    /// What it does when something the navigation mesh does not know holds its character
+    /// back (`docs/design/navigation.md`, *Held back by what the mesh does not know*): how
+    /// long before it says so and how many times it tries to get round it
+    /// (`gamecraft_world::HeldRule`). Read by a behaviour with `path: "nav"`. Default none:
+    /// the engine's numbers; written only when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<crate::held_rule::HeldRule>,
 }
 
 /// One rule of a [`Behaviour::select`]: the fire mode to use within a range.
@@ -1922,6 +2111,7 @@ impl Default for Behaviour {
             wary_s: DEFAULT_WARY_S,
             select: Vec::new(),
             shot_interval_s: None,
+            held: None,
         }
     }
 }
@@ -2091,6 +2281,9 @@ impl Behaviour {
                      this rule covers, or move it to the end",
                 ));
             }
+        }
+        if let Some(held) = &self.held {
+            held.validate(ctx)?;
         }
         if self.wary_at.rank() > self.alert_at.rank() {
             return Err(ctx.invalid(

@@ -7,7 +7,7 @@
 //! loading itself is plain and is tested natively.
 
 use gamecraft_project::ModelSummary;
-use gamecraft_world::{ModelBounds, ModelBox, Socket};
+use gamecraft_world::{ModelBounds, ModelBox, ModelCollider, ModelHulls, Socket};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
@@ -27,6 +27,12 @@ pub struct Loaded {
     /// What each collision part of each model loaded is made of, in the order of the parts:
     /// the name its node declares in `extras.gamecraft.material`.
     pub materials: BTreeMap<String, Vec<Option<String>>>,
+    /// The convex hulls of each model loaded (its `convex` collider), with the notes on
+    /// the collision meshes that have none.
+    pub hulls: BTreeMap<String, ModelHulls>,
+    /// The collider each model's file declares for a model that says `auto`
+    /// (`asset.extras.gamecraft.collider`), for the files that say one.
+    pub defaults: BTreeMap<String, ModelCollider>,
     /// The sockets of each model loaded, where attachments mount.
     pub sockets: BTreeMap<String, BTreeMap<String, Socket>>,
     /// Holds and reticle lenses measured from each model.
@@ -107,6 +113,16 @@ where
                 out.materials
                     .insert(asset.clone(), summary.collider.materials);
                 out.parts.insert(asset.clone(), summary.collider.parts);
+                out.hulls.insert(
+                    asset.clone(),
+                    ModelHulls {
+                        hulls: summary.collider.hulls,
+                        notes: summary.collider.hull_notes,
+                    },
+                );
+                if let Some(collider) = summary.default_collider {
+                    out.defaults.insert(asset.clone(), collider);
+                }
                 out.sockets.insert(asset.clone(), summary.sockets);
                 if !summary.held.is_empty() {
                     out.held.insert(asset.clone(), summary.held);

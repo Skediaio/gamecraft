@@ -52,11 +52,11 @@ pub(crate) const MAX_MESSAGES: usize = 100;
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
-/// alarm music, AGENTS.md rule 6); what seats a character in a vehicle, takes it out again, or
-/// orders a driver to drive (simulation state, as a world command is); and what offers a
-/// value to a record of the player's runs or takes one away (`record_cmds.rs`: outside the
-/// world, the hash and the journal, since 2026-12-07).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 17] = [
+/// alarm music, AGENTS.md rule 6); what seats a character in a vehicle, takes it out again,
+/// orders a driver to drive, or mends a vehicle's hit zones (simulation state, as a world
+/// command is); and what offers a value to a record of the player's runs or takes one away
+/// (`record_cmds.rs`: outside the world, the hash and the journal, since 2026-12-07).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 18] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -71,6 +71,7 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 17] = [
     "effect.clear",
     "vehicle.enter",
     "vehicle.exit",
+    "vehicle.repair",
     "ai.drive",
     "record.set",
     "record.remove",
@@ -319,11 +320,14 @@ impl Happening {
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
             | (Happening::Sim(EventKind::Entered { .. }), When::Entered { .. })
             | (Happening::Sim(EventKind::Exited { .. }), When::Exited { .. })
+            | (Happening::Sim(EventKind::VehicleHit { .. }), When::VehicleHit { .. })
+            | (Happening::Sim(EventKind::VehicleDisabled { .. }), When::VehicleDisabled { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
             | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
+            | (Happening::Sim(EventKind::NavHeld { .. }), When::NavHeld { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
@@ -352,6 +356,8 @@ impl Happening {
                 When::DoorLockedRefused { .. },
             )
             | (Happening::Sim(EventKind::ItemDropped { .. }), When::ItemDropped { .. })
+            | (Happening::Sim(EventKind::ItemThrown { .. }), When::ItemThrown { .. })
+            | (Happening::Sim(EventKind::ItemLanded { .. }), When::ItemLanded { .. })
             | (Happening::Sim(EventKind::InventoryFailed { .. }), When::InventoryFailed { .. })
             | (Happening::Start, When::Start) => true,
             (Happening::Sim(EventKind::Action { name, .. }), When::Action { name: n, .. }) => {
@@ -638,6 +644,7 @@ fn run_scripts(
                     tick,
                     happening,
                     Err(ScriptError::Runtime(error)),
+                    false,
                 );
                 continue;
             }
@@ -653,12 +660,13 @@ fn run_scripts(
                 tick,
                 happening,
                 Err(ScriptError::Runtime(error)),
+                false,
             );
             continue;
         }
         let used = script_operations(session.play(), tick);
         let remaining = MAX_SCRIPT_OPERATIONS_PER_TICK.saturating_sub(used);
-        let (spent, result) = crate::expr::evaluate_script(
+        let run = crate::expr::evaluate_script(
             session,
             &script.source,
             happening.to_json(tick),
@@ -666,8 +674,8 @@ fn run_scripts(
             target,
             remaining,
         );
-        session.play_mut().script_operations = Some((tick, used.saturating_add(spent)));
-        let outcome = result.and_then(|steps| {
+        session.play_mut().script_operations = Some((tick, used.saturating_add(run.spent)));
+        let outcome = run.result.and_then(|steps| {
             if steps.is_empty() {
                 return Ok(Vec::new());
             }
@@ -676,14 +684,23 @@ fn run_scripts(
         });
         match outcome {
             Ok(changed) => {
-                record_script(session, &id, tick, happening, Ok(()));
+                record_script(session, &id, tick, happening, Ok(()), run.asked_turn);
                 chain.push(id);
                 for name in changed {
                     run_triggers(session, tick, &Happening::Var(name), depth + 1, chain);
                 }
                 chain.pop();
+                // A script that ran whole and asked for a turn (`request_turn()`) makes a move
+                // of the world's own: in a world that steps on its input the next step gives
+                // the tick (`Sim::note_move`, `docs/design/turns.md`). Deterministic, as the
+                // script is, so a replay asks at the same tick.
+                if run.asked_turn
+                    && let Some(sim) = session.live_mut()
+                {
+                    sim.note_move();
+                }
             }
-            Err(error) => record_script(session, &id, tick, happening, Err(error)),
+            Err(error) => record_script(session, &id, tick, happening, Err(error), false),
         }
     }
 }
@@ -694,6 +711,7 @@ fn record_script(
     tick: u64,
     happening: &Happening,
     outcome: Result<(), ScriptError>,
+    asked_turn: bool,
 ) {
     let play = session.play_mut();
     let mut fired = json!({
@@ -702,6 +720,10 @@ fn record_script(
         "event": happening.name(),
         "ok": outcome.is_ok(),
     });
+    // The script asked for a turn: said under `turn`, so a host sees why a tick came.
+    if asked_turn && let Value::Object(map) = &mut fired {
+        map.insert("turn".into(), json!(true));
+    }
     if let Err(error) = outcome {
         let why = match error {
             ScriptError::Budget(why) => {
@@ -870,6 +892,32 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
             .then_some((Some(*actor), Some(*item))));
         }
         (
+            When::ItemThrown {
+                item: want,
+                who: by,
+            },
+            EventKind::ItemThrown {
+                who: actor, item, ..
+            },
+        ) => {
+            return Ok((passes_item(world, *item, want.as_ref())?
+                && passes(world, Some(*actor), by.as_ref(), "who")?)
+            .then_some((Some(*actor), Some(*item))));
+        }
+        (
+            When::ItemLanded {
+                item: want,
+                who: by,
+            },
+            EventKind::ItemLanded {
+                who: actor, item, ..
+            },
+        ) => {
+            return Ok((passes_item(world, *item, want.as_ref())?
+                && passes(world, *actor, by.as_ref(), "who")?)
+            .then_some((*actor, Some(*item))));
+        }
+        (
             When::InventoryFailed {
                 item: want,
                 who: by,
@@ -908,11 +956,14 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Interact { target, who }
         | When::Entered { who, target }
         | When::Exited { who, target }
+        | When::VehicleHit { who, target }
+        | When::VehicleDisabled { who, target }
         | When::Hit { who, target }
         | When::Down { who, target }
         | When::Died { who, target }
         | When::Revived { who, target }
         | When::Heard { who, target }
+        | When::NavHeld { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
         | When::Fragment { who, target }

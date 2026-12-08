@@ -148,6 +148,8 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
         host.all_model_parts().clone(),
         host.all_model_part_materials().clone(),
     );
+    world.set_model_hulls(host.all_model_hulls().clone());
+    world.set_model_defaults(host.all_model_defaults().clone());
     world.set_model_sockets(host.all_model_sockets().clone());
     world.set_model_holds(host.all_model_held().clone());
     world.set_model_nodes(host.all_model_nodes().clone());
@@ -264,7 +266,14 @@ impl Journal {
             || self.ammo != prefix.ammo
             || self.entries.get(..mark.entries) != Some(prefix.entries.as_slice())
         {
-            return Err(invalid("its journal is not a prefix of the replay journal"));
+            // The cards are compared by what each says, not by the text of its `meta`
+            // (`AmmoMeta`): a save is a JSON value, which does not keep the text.
+            return Err(invalid(format!(
+                "it is no checkpoint of this journal: its world, its ammunition catalog or its \
+                 first {} entries are not those of this journal; replay the journal the save was \
+                 made from",
+                mark.entries
+            )));
         }
         session.set_journal_hashes(host.journal_hashes());
         let mut history = prefix;

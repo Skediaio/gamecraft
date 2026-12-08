@@ -24,6 +24,7 @@
 
 pub mod backend;
 pub mod bank;
+pub mod engines;
 pub mod hdr;
 pub mod layers;
 #[cfg(not(target_arch = "wasm32"))]
@@ -45,6 +46,7 @@ use std::sync::Arc;
 
 use backend::Backend;
 pub use bank::Bank;
+use engines::Engines;
 use hdr::Hdr;
 use layers::{Kind, LayerVoice, MixIn};
 pub use music::Loader;
@@ -126,7 +128,16 @@ impl Shooter {
         model: Option<&str>,
         round: Option<&Ammo>,
     ) -> Shooter {
+        // The round's speed at this launcher's barrel (`docs/design/ballistics.md`, *The
+        // barrel*), else the launcher's own round at it (a round whose card gives no speed is
+        // as none).
         let own = |round: Option<f64>, of: fn(&Launcher) -> f64| round.or_else(|| launcher.map(of));
+        let speed_mps = round
+            .filter(|round| round.muzzle_velocity_mps.is_some())
+            .zip(launcher)
+            .map(|(round, launcher)| launcher.muzzle_velocity_of(round))
+            .or_else(|| launcher.map(Launcher::own_muzzle_velocity_mps))
+            .or_else(|| round.and_then(|r| r.muzzle_velocity_mps));
         Shooter {
             weapon: model.map(str::to_owned),
             calibre_mm: own(
@@ -140,9 +151,7 @@ impl Shooter {
                 .or_else(|| launcher.and_then(|l| l.sound_event.clone())),
             shot_db: launcher.map(|l| gamecraft_sim::sound::shot_level_db(entity, l)),
             unsilenced_db: launcher.map(|l| l.shot_db()),
-            speed_mps: own(round.and_then(|r| r.muzzle_velocity_mps), |l| {
-                l.muzzle_velocity_mps
-            }),
+            speed_mps,
         }
     }
 
@@ -231,6 +240,8 @@ pub struct Audio {
     player: HashMap<String, f32>,
     /// The music that plays, following the session ([`Audio::music_follow`]).
     music: Music,
+    /// The vehicles' engines and tyres, following the session ([`Audio::engines_follow`]).
+    engines: Engines,
 }
 
 impl Audio {
@@ -254,6 +265,7 @@ impl Audio {
             bus_state: BusState::default(),
             player: HashMap::new(),
             music: Music::new(),
+            engines: Engines::new(),
         }
     }
 
@@ -641,6 +653,7 @@ impl Audio {
     pub fn take_problems(&mut self) -> Vec<String> {
         let mut problems = self.bank.take_problems();
         problems.extend(self.music.take_problems());
+        problems.extend(self.engines.take_problems());
         problems
     }
 
@@ -674,7 +687,48 @@ impl Audio {
     /// a pack's folder natively, the page's fetched files in the browser. Without one no
     /// track plays, and that is told once per track.
     pub fn set_music_loader(&mut self, loader: Loader) {
-        self.music.set_loader(loader);
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(loader));
+        let for_music: Loader = {
+            let shared = std::sync::Arc::clone(&shared);
+            Box::new(move |path: &str| {
+                shared
+                    .lock()
+                    .map_err(|_| "the reader of the pack's files is locked".to_owned())
+                    .and_then(|mut loader| loader(path))
+            })
+        };
+        self.music.set_loader(for_music);
+        self.engines.set_loader(shared);
+    }
+
+    /// The vehicles' engines and tyres, following `audio.vehicle.state`: each loop the
+    /// state lists is a loop voice at its share and its level at the ear, its side, through
+    /// the cabin's low-pass, at its pitch; a starter, a shutdown and a gear change are cues
+    /// when they reach the ear. Nothing of it is in any state hash.
+    pub fn engines_follow(&mut self, state: &Value) {
+        let clock = self.clock;
+        let now = self.backend.now_s();
+        let when = move |arrival_s: f64| {
+            clock
+                .filter(|(picture_s, _)| picture_s.is_finite())
+                .map_or(arrival_s.max(0.0), |(picture_s, at)| {
+                    at + arrival_s - picture_s
+                })
+                .max(now)
+        };
+        let known: Vec<String> = self.bus_mix.iter().map(|b| b.name.clone()).collect();
+        self.engines.follow(
+            state,
+            &mut *self.backend,
+            &|bus: &str| {
+                Arc::from(if known.iter().any(|name| name == bus) {
+                    bus
+                } else {
+                    gamecraft_project::DEFAULT_LAYER_BUS
+                })
+            },
+            when,
+        );
     }
 
     /// What music plays, following `music.state`: the track that plays is a voice where the
@@ -715,9 +769,10 @@ impl Audio {
         }
     }
 
-    /// Forgets every music voice (another game, another output).
+    /// Forgets every music voice and every loop voice (another game, another output).
     pub fn stop_music(&mut self) {
         self.music.stop_all(&mut *self.backend);
+        self.engines.stop_all(&mut *self.backend);
     }
 
     /// The bus a cue sounds on: `bus` when the world has it, else `effects`.

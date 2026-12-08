@@ -27,12 +27,12 @@ use gamecraft_render::{Camera, PictureRequest, WorldRenderer};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Advances the renderer's clock by `frames` pictures of 1/60 s: only a picture moves the
-/// animation.
+/// Advances the renderer's clock by `frames` steps of 1/60 s, drawing nothing
+/// (`WorldRenderer::advance`).
 fn step(r: &mut WorldRenderer, t: &mut f64, frames: usize) {
     for _ in 0..frames {
         *t += 1.0 / 60.0;
-        let _ = picture(r, side(), *t);
+        r.advance(side(), *t).unwrap();
     }
 }
 

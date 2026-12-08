@@ -114,9 +114,11 @@ fn fire_spec() -> CommandSpec {
          out of the ammunition catalog (`ammo`, `loadout`, `pattern`; design/ballistics.md, \
          *The round in the shot*): `round` names it. A blank gives the report of a shot \
          without a projectile and an inert round a dry pull that cycles it out: `projectile` \
-         is null then. Refused while the launcher is not ready (it says how long to wait), \
-         the entity is down, or the launcher names a round no catalog has (it names the \
-         round).",
+         is null then, and so is `muzzle_velocity_mps`, the speed the projectile left at (the \
+         round's card at the launcher's barrel; *The barrel*). Refused while the launcher is \
+         not ready (it says how long to wait), the entity is down, the launcher names a round \
+         no catalog has (it names the round), or the round would leave its barrel at nothing \
+         (it names the round and the barrel).",
         vec![
             param(
                 "entity",
@@ -138,8 +140,8 @@ fn fire_spec() -> CommandSpec {
             )
             .unit("deg"),
         ],
-        "{entity, projectile (its id, or null), round?, magazine: {left, shots, ready_in_s, \
-        reloading, round}}",
+        "{entity, projectile (its id, or null), round?, muzzle_velocity_mps, magazine: {left, \
+        shots, ready_in_s, reloading, round}}",
         json!({"entity": "Scout", "yaw_deg": 0, "pitch_deg": 2}),
     )
     .play()
@@ -158,6 +160,9 @@ fn fire(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
              {MAX_FIRE_PITCH_DEG} degrees"
         )));
     }
+    // The speed the shot leaves at: its round's card at the launcher's barrel, read before
+    // the shot takes its round (`docs/design/ballistics.md`, *The barrel*).
+    let speed = sim.shot_velocity_mps(id);
     let projectile = sim.fire(id, yaw, pitch).map_err(failed)?;
     session.bump_view();
     let sim = running(session)?;
@@ -166,6 +171,7 @@ fn fire(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "entity": id.0,
         "projectile": projectile,
         "round": round,
+        "muzzle_velocity_mps": projectile.and(speed),
         "magazine": magazine_json(sim, id),
         "parts": crate::parts_cmds::parts_json(sim, id),
         "loose": crate::parts_cmds::loose_json(sim),

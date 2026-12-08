@@ -243,6 +243,131 @@ fn a_changed_table_rechecks_every_surface() {
     let mut after = before.clone();
     after.materials.get_mut("drywall").unwrap().hard = true;
     after.validate_change(&before).unwrap();
+    // ... and costs no entity a second look (2026-12-07): the change is listed, and it
+    // touched no entity, so a `material.set` on a running world takes over nothing else.
+    let changes = after.changes_since(&before).unwrap();
+    assert!(changes.changed.is_empty() && changes.removed.is_empty());
+    assert_eq!(after.validate_change(&before).unwrap(), 0);
+    // A material that came is listed the same way; one that went is not (above).
+    let mut after = before.clone();
+    after.materials.insert("earth".into(), drywall());
+    assert!(after.changes_since(&before).unwrap().touched().is_empty());
+    after.materials.remove("drywall");
+    assert!(after.changes_since(&before).is_none());
+}
+
+#[test]
+fn what_still_names_a_material_is_listed_by_what_it_leaves_dangling() {
+    let mut w = wall_world();
+    let wall = w.entities().next().unwrap().id;
+    // Only the wall's component, so far.
+    let users = w.material_users("drywall");
+    assert_eq!(
+        users,
+        crate::MaterialUsers {
+            ground: false,
+            made_of: vec![wall],
+            plates: Vec::new(),
+            model_parts: Vec::new(),
+            layers: Vec::new(),
+        }
+    );
+    assert!(!users.is_empty() && users.len() == 1);
+    assert!(w.material_users("sheet_steel").is_empty());
+    assert!(w.material_users("mud_brick").is_empty());
+    // The ground.
+    w.terrain = Some(Terrain {
+        material: Some("sheet_steel".into()),
+        ..Terrain::default()
+    });
+    w.validate().unwrap();
+    let users = w.material_users("sheet_steel");
+    assert!(users.ground && users.made_of.is_empty());
+    assert_eq!(users.len(), 1);
+    // A plate over two zones counts its character once, with both zones; a plate of another
+    // material does not.
+    let mut scout = EntityDraft {
+        name: "Scout".into(),
+        components: vec![Component::Character(crate::Character::default())],
+        ..EntityDraft::default()
+    };
+    scout.components.push(Component::Plates(crate::Plates {
+        plates: vec![
+            crate::Plate {
+                zone: "thorax".into(),
+                material: "drywall".into(),
+                thickness_m: 0.02,
+                ..crate::Plate::default()
+            },
+            crate::Plate {
+                zone: "abdomen".into(),
+                material: "drywall".into(),
+                thickness_m: 0.02,
+                ..crate::Plate::default()
+            },
+            crate::Plate {
+                zone: "head".into(),
+                material: "sheet_steel".into(),
+                thickness_m: 0.02,
+                ..crate::Plate::default()
+            },
+        ],
+    }));
+    let scout = w.add_entity(scout).unwrap();
+    w.validate().unwrap();
+    let users = w.material_users("drywall");
+    assert_eq!(users.made_of, vec![wall]);
+    assert_eq!(
+        users.plates,
+        vec![(scout, vec!["thorax".to_string(), "abdomen".to_string()])]
+    );
+    assert_eq!(users.len(), 2);
+    assert_eq!(
+        w.material_users("sheet_steel").plates,
+        vec![(scout, vec!["head".to_string()])]
+    );
+    // A model's collider part that names it, only for a model that collides as its own
+    // geometry with the parts handed over; the bounding box collider names nothing.
+    let house = w
+        .add_entity(EntityDraft {
+            name: "House".into(),
+            components: vec![Component::Model(house())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    assert!(w.material_users("mud_brick").model_parts.is_empty());
+    w.set_model_parts(
+        BTreeMap::from([("models/house.glb".to_string(), parts())]),
+        BTreeMap::from([(
+            "models/house.glb".to_string(),
+            vec![Some("mud_brick".into()), Some("sheet_steel".into())],
+        )]),
+    );
+    let users = w.material_users("mud_brick");
+    assert_eq!(
+        users.model_parts,
+        vec![(house, "models/house.glb".to_string())]
+    );
+    let users = w.material_users("sheet_steel");
+    assert!(users.ground, "{users:?}");
+    assert_eq!(users.plates, vec![(scout, vec!["head".to_string()])]);
+    assert_eq!(
+        users.model_parts,
+        vec![(house, "models/house.glb".to_string())]
+    );
+    assert_eq!(users.len(), 3, "{users:?}");
+    assert!(users.made_of.is_empty());
+    // The character, in id order after the house, is not confused with the model.
+    assert!(w.material_users("drywall").model_parts.is_empty());
+    // A part's material beyond the parts the host gave is not a surface.
+    w.set_model_parts(
+        BTreeMap::from([("models/house.glb".to_string(), parts())]),
+        BTreeMap::from([(
+            "models/house.glb".to_string(),
+            vec![None, None, Some("mud_brick".into())],
+        )]),
+    );
+    assert!(w.material_users("mud_brick").is_empty());
 }
 
 #[test]

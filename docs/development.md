@@ -37,7 +37,7 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 `ci --no-gpu-tests` is an alias for T1. `ci-gpu` runs all picture binaries by default;
 `--only` selects one or more names, repeated or space-separated. Use `package::binary` to
 disambiguate; a bare name selects all matching binaries. CI runs T1, the GPU shards (`SHARD_COUNT`
-of `xtask/src/gpu_tests.rs`, twelve now), with
+of `xtask/src/gpu_tests.rs`, sixteen now), with
 `RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner, and a
 `cargo check` of the programs for Windows (`check-windows`).
 Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
@@ -51,10 +51,10 @@ the check runs. If Cargo reports a stale lockfile, run `cargo metadata` or a bui
 and commit `Cargo.lock`.
 
 ```sh
-cargo xtask gpu-tests --shard 1/12   # a twelfth of the picture tests (CI's `gpu-tests` job)
-cargo xtask gpu-tests --shard 1/12 --dry-run   # its binaries and the seconds expected per shard
+cargo xtask gpu-tests --shard 1/16   # a sixteenth of the picture tests (CI's `gpu-tests` job)
+cargo xtask gpu-tests --shard 1/16 --dry-run   # its binaries and the seconds expected per shard
 cargo xtask gpu-build gpu-artifacts   # build once into a new directory
-./gpu-artifacts/xtask gpu-tests --shard 1/12 --prebuilt gpu-artifacts   # run without Cargo
+./gpu-artifacts/xtask gpu-tests --shard 1/16 --prebuilt gpu-artifacts   # run without Cargo
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
 cargo xtask wasm-hash [--time]   # the determinism scenarios natively and as wasm in Node, every hash compared; --time also prints each one's time
@@ -113,6 +113,31 @@ cost 5.5 GB a test and, four at a time, the 16.3 GB that shut a hosted runner do
 on the test executable, with `LP_NUM_THREADS=4` and `MESA_SHADER_CACHE_DISABLE=true` for a
 hosted runner's four cores and empty cache.
 
+What a test binary draws is counted, not guessed: `GAMECRAFT_PICTURE_LOG=<file>` makes every
+process write one line per adapter opened, renderer made, world sync, clock advance, pose read
+and picture or live frame drawn, with its size, the time it took in microseconds and the
+process (`crates/gamecraft-render/src/picture_log.rs`). It is off unless the variable is set.
+The picture tests are nearly all of the time of the gate (`docs/releasing.md`), so a test draws
+only the pictures it looks at and runs the clock with `WorldRenderer::advance`; before and after
+such a change, count:
+
+```sh
+GAMECRAFT_REQUIRE_GPU=1 GAMECRAFT_PICTURE_LOG=out/picture.log \
+  cargo test -p gamecraft-render --test <file> -- --test-threads=1
+```
+
+What a line says of a software adapter (2026-12-07, counted on the picture tests): a clock
+advance is under 2 ms, and a picture is about a second when the renderer lives at the quality
+a picture is drawn at. A renderer that lives at another quality, as one made with
+`WorldRenderer::new` does before a live frame, compiles the still's whole family of pipelines
+again at every picture: VisionCraft's `render_still` builds them when the still's quality
+differs from the renderer's (`offscreen_pipelines`, `still.rs`) and keeps none. That was 45 to
+100 s per picture on the software adapter and 13.5 to 17.8 s on a hosted runner, whatever the
+picture's size, and nearly all of the time of the picture tests. So a renderer that only makes
+pictures is made with `WorldRenderer::new_for_stills` (the picture tests and the command
+line's `serve`), and a test that needs a pose, not pixels, reads it after
+`WorldRenderer::advance`. Until VisionCraft keeps a still's pipelines, every `view.render` of
+a window's renderer still pays that compile.
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`

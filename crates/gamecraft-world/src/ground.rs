@@ -17,9 +17,10 @@
 //! and kept up to date in place, as the navigation mesh is, asks the same zones of the world
 //! ([`World::flattening_zones_changed`], [`World::flattening_zones_over`]).
 
-use crate::flatten::{FlattenStats, Flattener, Plan};
+use crate::flatten::{FlattenStats, Flattener, Plan, smoothstep};
+use crate::junction::RoadJunction;
 use crate::limits::ROAD_FLATTEN_WORK_MAX;
-use crate::sculpt::{Grid, eval_weights};
+use crate::sculpt::{Grid, Rect, eval_shares};
 use crate::terrain::HeightField;
 use crate::tiles::{tile_rect, tiles_of};
 use crate::{Entity, EntityId, Terrain, World, WorldError};
@@ -97,16 +98,42 @@ impl Ground {
     }
 }
 
-impl World {
-    /// Every road of the world that flattens the ground, in the order they are applied: from
-    /// the lower tier to the higher, in id order on a tie. Entities are in id order, so the
-    /// list of a world that did not change is the same each time.
-    pub fn flatteners(&self) -> Vec<Flattener> {
-        let mut out: Vec<Flattener> = self.entities().filter_map(Entity::flattener).collect();
-        out.sort_by_key(Flattener::tier);
-        out
+/// The roads among `flatteners` that level the ground differently from `before`, with the
+/// roads that meet them at a junction: the ground of a junction patch follows from every road
+/// that meets there, so a change to one is a change to all of them. By entity.
+fn changed_roads<'a>(now: &'a [Flattener], before: &'a [Flattener]) -> BTreeSet<EntityId> {
+    let mut changed: BTreeSet<EntityId> = BTreeSet::new();
+    for f in now.iter().chain(before.iter()) {
+        let other = if now.iter().any(|n| n.id() == f.id()) {
+            before
+        } else {
+            now
+        };
+        if !other.iter().any(|o| o.id() == f.id() && o == f) {
+            changed.insert(f.id());
+        }
     }
+    // Closed under the junctions of either side.
+    loop {
+        let mut grew = false;
+        for f in now.iter().chain(before.iter()) {
+            if changed.contains(&f.id()) {
+                for j in f.junctions() {
+                    for &road in &j.roads {
+                        if changed.insert(road) {
+                            grew = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !grew {
+            return changed;
+        }
+    }
+}
 
+impl World {
     /// Whether any road of the world flattens the ground; stops at the first.
     pub fn has_flatteners(&self) -> bool {
         self.entities()
@@ -136,9 +163,11 @@ impl World {
     /// in this world and in `other`, or no flattening road in both: what [`World::same_ground`]
     /// asks of the entities a change lists, whose terrain is known to be the same.
     pub fn same_roads(&self, other: &World, touched: &[EntityId]) -> bool {
+        // The terrain is the same on both sides, so the wall's reach is too.
+        let wall_reach = self.wall_reach();
         touched.iter().all(|&id| {
-            self.entity(id).and_then(Entity::flattener)
-                == other.entity(id).and_then(Entity::flattener)
+            self.entity(id).and_then(|e| e.flattener(wall_reach))
+                == other.entity(id).and_then(|e| e.flattener(wall_reach))
         })
     }
 
@@ -156,15 +185,40 @@ impl World {
         before: &'a World,
         touched: &'a [EntityId],
     ) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + 'a {
-        touched
-            .iter()
-            .filter_map(|&id| {
-                let was = before.entity(id).and_then(Entity::flattener);
-                let is = self.entity(id).and_then(Entity::flattener);
-                (was != is).then(|| was.into_iter().chain(is))
-            })
-            .flatten()
-            .map(|f| f.zone())
+        // Only a flattening road can move the ground; then the roads are listed with their
+        // junctions, since a road that meets a changed one at a junction changes with it.
+        let relevant = touched.iter().any(|&id| {
+            [self.entity(id), before.entity(id)]
+                .iter()
+                .flatten()
+                .any(|e| e.road().is_some_and(|r| r.flatten.is_some()))
+        });
+        let mut out: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        if relevant {
+            let roads = self.flatteners();
+            let old_roads = before.flatteners();
+            let changed = changed_roads(&roads, &old_roads);
+            // In id order, each changed road's zone as it was, then its zone as it is.
+            let mut ids: Vec<EntityId> = roads
+                .iter()
+                .chain(old_roads.iter())
+                .map(|f| f.id())
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            for id in ids {
+                if !changed.contains(&id) {
+                    continue;
+                }
+                if let Some(f) = old_roads.iter().find(|f| f.id() == id) {
+                    out.push(f.zone());
+                }
+                if let Some(f) = roads.iter().find(|f| f.id() == id) {
+                    out.push(f.zone());
+                }
+            }
+        }
+        out.into_iter()
     }
 
     /// The zones of the flattening roads whose ground a change of the terrain's own heights
@@ -221,15 +275,14 @@ impl World {
         let natural_before = before.natural.as_deref().unwrap_or(&before.field);
         let natural = terrain.rebuild(old_terrain, natural_before)?;
         let grid = terrain.grid()?;
-        let now: BTreeMap<EntityId, &Flattener> = roads.iter().map(|f| (f.id(), f)).collect();
         let old: BTreeMap<EntityId, &Flattener> = old_roads.iter().map(|f| (f.id(), f)).collect();
+        // The roads that went, came or changed, and those that meet them at a junction (a
+        // junction patch's ground follows from every road that meets there).
+        let changed = changed_roads(&roads, &old_roads);
         // Dirty: the tiles the terrain's change touches, and the zones as they were of the
         // roads that went or changed.
         let mut dirty: BTreeSet<[usize; 2]> = natural.tiles.iter().copied().collect();
-        for f in old_roads
-            .iter()
-            .filter(|f| now.get(&f.id()).is_none_or(|n| *n != *f))
-        {
+        for f in old_roads.iter().filter(|f| changed.contains(&f.id())) {
             dirty.extend(f.zone_tiles(&grid));
         }
         if roads.is_empty() {
@@ -250,10 +303,7 @@ impl World {
         // The zones as they are now of the roads that came or changed; and the whole zone of
         // a road that stayed where the terrain's change meets it, since its profile follows
         // the ground along its whole length.
-        for f in roads
-            .iter()
-            .filter(|f| old.get(&f.id()).is_none_or(|o| *o != *f))
-        {
+        for f in roads.iter().filter(|f| changed.contains(&f.id())) {
             dirty.extend(f.zone_tiles(&grid));
         }
         for f in roads
@@ -291,11 +341,12 @@ impl World {
     }
 }
 
-/// Levels the ground under `flatteners` (in their order): over every tile of their zones, or
-/// only over those of `dirty`, reading the profiles from `natural` (the terrain's own field).
-/// The layer weights are computed again over every tile whose heights a road set in this pass,
-/// with the one ring of samples round it whose slopes read them. The tiles whose heights or
-/// weights were set are given back, with what the levelling did.
+/// Levels the ground under `flatteners` (in their order, then their junction patches): over
+/// every tile of their zones, or only over those of `dirty`, reading the profiles from
+/// `natural` (the terrain's own field). The layer weights are computed again over every tile
+/// whose heights a road set in this pass, with the one ring of samples round it whose slopes
+/// read them, and the shoulders of the roads that name a layer are painted there. The tiles
+/// whose heights or weights were set are given back, with what the levelling did.
 fn level(
     terrain: &Terrain,
     grid: &Grid,
@@ -307,30 +358,56 @@ fn level(
     let plan = Plan::of(flatteners, natural, grid)?;
     let mut stats = FlattenStats::default();
     let mut touched: BTreeSet<[usize; 2]> = BTreeSet::new();
+    // The tiles of a zone this pass covers. Neighbouring tiles share a border sample and
+    // levelling one twice is not levelling it once: a sample on the top or left border of a
+    // tile belongs to the neighbour before it when that one is covered too.
+    let owned_rect = |tile: [usize; 2], active: &[[usize; 2]]| -> Rect {
+        let mut rect = tile_rect(grid, tile);
+        let left = [tile[0].saturating_sub(1), tile[1]];
+        if tile[0] > 0 && active.contains(&left) {
+            rect.c0 += 1;
+        }
+        let up = [tile[0], tile[1].saturating_sub(1)];
+        if tile[1] > 0 && active.contains(&up) {
+            rect.r0 += 1;
+        }
+        rect
+    };
     for (f, profile) in plan.flatteners() {
-        // The tiles of the zone this pass covers. Neighbouring tiles share a border sample and
-        // levelling one twice is not levelling it once: a sample on the top or left border of
-        // a tile belongs to the neighbour before it when that one is covered too.
         let active: Vec<[usize; 2]> = f
             .zone_tiles(grid)
             .into_iter()
             .filter(|t| dirty.as_ref().is_none_or(|d| d.contains(t)))
             .collect();
         for &tile in &active {
-            let mut rect = tile_rect(grid, tile);
-            let left = [tile[0].saturating_sub(1), tile[1]];
-            if tile[0] > 0 && active.contains(&left) {
-                rect.c0 += 1;
-            }
-            let up = [tile[0], tile[1].saturating_sub(1)];
-            if tile[1] > 0 && active.contains(&up) {
-                rect.r0 += 1;
-            }
+            let rect = owned_rect(tile, &active);
             f.apply(profile, field, rect, grid, &mut stats);
             touched.insert(tile);
         }
         if !active.is_empty() {
             stats.roads += 1;
+        }
+    }
+    // The junction patches, each over its disc and blend: every tile lies in the zone of each
+    // road that meets there, so all are covered when any is.
+    for (junction, level) in plan.junctions() {
+        let (lo, hi) = junction.box_();
+        let Some(rect) = grid.rect_of([lo[0], lo[1], hi[0], hi[1]]) else {
+            continue;
+        };
+        let mut tiles: BTreeSet<[usize; 2]> = BTreeSet::new();
+        tiles_of(grid, &rect, &mut tiles);
+        let active: Vec<[usize; 2]> = tiles
+            .into_iter()
+            .filter(|t| dirty.as_ref().is_none_or(|d| d.contains(t)))
+            .collect();
+        for &tile in &active {
+            let rect = owned_rect(tile, &active);
+            junction_level(junction, *level, field, rect, grid, &mut stats);
+            touched.insert(tile);
+        }
+        if !active.is_empty() {
+            stats.junctions += 1;
         }
     }
     // A whole build gave the natural field its weights from its own heights, a partial one
@@ -340,7 +417,7 @@ fn level(
     if !terrain.layers.is_empty() {
         for &tile in &touched {
             let rect = tile_rect(grid, tile).grow(1, grid);
-            let w = eval_weights(
+            let mut shares = eval_shares(
                 &terrain.layers,
                 &terrain.paint_rules,
                 &terrain.edits,
@@ -348,11 +425,108 @@ fn level(
                 field.heights(),
                 rect,
             );
-            field.put_weights(rect, &w);
+            for (f, _) in plan.flatteners() {
+                paint_shoulder(f, terrain, rect, grid, &mut shares);
+            }
+            let weights: Vec<[u8; crate::sculpt::WEIGHT_SLOTS]> =
+                shares.iter().map(crate::sculpt::to_bytes).collect();
+            field.put_weights(rect, &weights);
             tiles_of(grid, &rect, &mut again);
         }
     }
     Ok((again, stats))
+}
+
+/// Levels the samples of `rect` in a junction patch's reach to its `level`, reading the ground
+/// as the roads left it: exactly the level inside the disc, and from the disc's rim a
+/// smoothstep over the shoulder into that ground.
+fn junction_level(
+    junction: &RoadJunction,
+    level: f64,
+    field: &mut HeightField,
+    rect: Rect,
+    grid: &Grid,
+    stats: &mut FlattenStats,
+) {
+    let (cx, cz) = (junction.centre[0], junction.centre[1]);
+    let (radius, shoulder) = (junction.radius, junction.shoulder);
+    let reach = radius + shoulder;
+    for (c, r) in rect.samples() {
+        let Some(before) = field.sample(c, r) else {
+            continue;
+        };
+        let (dx, dz) = (grid.x(c) - cx, grid.z(r) - cz);
+        if dx.abs() > reach || dz.abs() > reach {
+            continue;
+        }
+        let t = (dx * dx + dz * dz).sqrt();
+        if t >= reach {
+            continue;
+        }
+        let ground = f64::from(before);
+        let goal = match junction.max_cut_m {
+            Some(cap) => ground + (level - ground).clamp(-cap, cap),
+            None => level,
+        };
+        let w = if t <= radius {
+            1.0
+        } else if shoulder <= 0.0 {
+            0.0
+        } else {
+            1.0 - smoothstep((t - radius) / shoulder)
+        };
+        if w <= 0.0 {
+            continue;
+        }
+        let after = if w >= 1.0 {
+            goal
+        } else {
+            ground + (goal - ground) * w
+        };
+        field.set_sample(c, r, after);
+        stats.samples += 1;
+        stats.changed += u64::from(field.sample(c, r) != Some(before));
+    }
+}
+
+/// Paints the shoulder of the flattening road `f` where its `flatten` names a terrain layer:
+/// the ground beside the road, fully out to half the shoulder, fading to nothing at the
+/// shoulder's end, over the samples of `rect` (whose weights are being computed in `shares`).
+fn paint_shoulder(
+    f: &Flattener,
+    terrain: &Terrain,
+    rect: Rect,
+    grid: &Grid,
+    shares: &mut [[f64; crate::sculpt::WEIGHT_SLOTS]],
+) {
+    let Some(layer) = f
+        .flatten()
+        .shoulder_layer
+        .as_deref()
+        .and_then(|name| terrain.layer_index(name))
+    else {
+        return;
+    };
+    let shoulder = f.flatten().shoulder_m;
+    if shoulder <= 0.0 {
+        return;
+    }
+    let half = shoulder / 2.0;
+    for (c, r) in rect.samples() {
+        let (d, _) = f.distance(grid.x(c), grid.z(r));
+        if !(d > 0.0 && d < shoulder) {
+            continue;
+        }
+        let amount = if d <= half {
+            1.0
+        } else {
+            1.0 - smoothstep((d - half) / half)
+        };
+        let Some(share) = shares.get_mut(rect.index(c, r)) else {
+            continue;
+        };
+        crate::sculpt::paint(share, layer, amount);
+    }
 }
 
 /// Whether `field` is on `grid`.
@@ -389,7 +563,7 @@ fn tile_total(grid: &Grid) -> usize {
 
 /// A flattening road may take at most [`ROAD_FLATTEN_WORK_MAX`] on the terrain's grid.
 pub(crate) fn check_flatten_work(entity: &Entity, grid: &Grid) -> Result<(), WorldError> {
-    let Some(f) = entity.flattener() else {
+    let Some(f) = entity.flattener(grid.cell * crate::limits::ROAD_WALL_VERGE_CELLS) else {
         return Ok(());
     };
     let work = f.work(grid);

@@ -41,8 +41,10 @@
 use crate::lod::{self, colliders, levels_of};
 pub use crate::lod::{COLLIDER_SUFFIXES, is_collider_name};
 use gamecraft_math::DQuat;
+use gamecraft_world::hull::decimate;
 use gamecraft_world::{
-    MAX_MODEL_NODES, ModelBounds, ModelBox, NodeBounds, NodePart, NodeParts, is_asset_path,
+    ConvexHull, MAX_HULL_POINTS, MAX_MODEL_NODES, ModelBounds, ModelBox, ModelCollider, ModelHull,
+    NodeBounds, NodePart, NodeParts, is_asset_path,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -80,8 +82,12 @@ pub struct ModelSummary {
     pub lod: crate::lod::Levels,
     /// How the levels were found; `None` for a model with one level.
     pub lod_source: Option<crate::lod::LodSource>,
-    /// The collision parts of the `mesh` collider, and where they come from.
+    /// The collision parts of the `mesh` collider, and where they come from; with them the
+    /// convex hulls the `convex` collider takes.
     pub collider: Collider,
+    /// The collider the file says a model of this asset takes when its component says `auto`
+    /// (`asset.extras.gamecraft.collider`); `None` when the file says nothing.
+    pub default_collider: Option<ModelCollider>,
     /// The sockets of the model (its glTF nodes `socket_<name>`) with their frames in the
     /// asset's own axes, by name: where attachments mount ([`gamecraft_world::attachments`]).
     pub sockets: BTreeMap<String, gamecraft_world::Socket>,
@@ -162,6 +168,15 @@ pub struct Collider {
     /// are the bounding box (too many collision meshes, or no collider node in the scene), and
     /// which collider nodes of the file the scene does not reach, so are not read.
     pub note: Option<String>,
+    /// The convex hulls of the same collision meshes, for the `convex` collider: one per
+    /// mesh that has one (its points decimated to [`MAX_HULL_POINTS`] when there are more,
+    /// [`gamecraft_world::hull`]), in the order of the parts, each with its name (the node's,
+    /// else its mesh's, without a `_LOD<n>` suffix: what the collider's `from` names) and what
+    /// it is made of.
+    pub hulls: Vec<ModelHull>,
+    /// Why a collision mesh has no hull, one sentence each naming the mesh (its points are in
+    /// one plane or on one line, or its hull has too many corners). Empty when nothing is.
+    pub hull_notes: Vec<String>,
 }
 
 impl Collider {
@@ -172,7 +187,79 @@ impl Collider {
             parts: vec![box_of(bounds.min, bounds.max)],
             materials: vec![None],
             note,
+            hulls: Vec::new(),
+            hull_notes: Vec::new(),
         }
+    }
+
+    /// The hulls of the collision meshes from the points the walk placed for each node, in
+    /// the order of the parts: at most [`MAX_HULL_POINTS`] of a mesh are hulled
+    /// ([`decimate`]); a mesh that has no hull is a note naming it. No more hulls than
+    /// parts.
+    fn with_hulls(
+        mut self,
+        points: BTreeMap<usize, (String, Vec<[f64; 3]>)>,
+        nodes: Option<&Vec<Value>>,
+    ) -> Collider {
+        for (node, (name, points)) in points {
+            if self.hulls.len() >= MAX_MODEL_PARTS {
+                break;
+            }
+            match ConvexHull::of_mesh(&points) {
+                Ok(hull) => self.hulls.push(ModelHull {
+                    name,
+                    material: crate::lod::node_material(nodes, node, &mut Vec::new()),
+                    hull,
+                }),
+                Err(why) => {
+                    if self.hull_notes.len() < MAX_MODEL_PARTS {
+                        self.hull_notes
+                            .push(format!("the mesh `{name}` has no convex hull: {why}"));
+                    }
+                }
+            }
+        }
+        self
+    }
+}
+
+/// How a sentence names the mesh a hull is of, and what the collider's `from` names: the
+/// node's name without its `_LOD<n>` suffix ([`crate::lod::lod_name`]), else its mesh's, else
+/// its index in the file.
+fn hull_name(node: gltf::Node<'_>) -> String {
+    let name = node
+        .name()
+        .filter(|name| !name.is_empty())
+        .or_else(|| node.mesh().and_then(|mesh| mesh.name()))
+        .filter(|name| !name.is_empty());
+    name.map_or_else(
+        || format!("node {}", node.index()),
+        |name| {
+            crate::lod::lod_name(name)
+                .map_or(name, |(base, _)| base)
+                .to_string()
+        },
+    )
+}
+
+/// The vertices of a primitive in the model's axes: where the bind pose puts them when it is
+/// skinned, where its node puts them otherwise.
+fn placed_points(
+    skeleton: &Option<crate::skin::Skeleton>,
+    node: usize,
+    p: &gltf::Primitive,
+    world: &[f64; 16],
+    positions: &[[f32; 3]],
+) -> Vec<[f64; 3]> {
+    match skeleton
+        .as_ref()
+        .and_then(|s| s.points_of(node, p.index(), positions))
+    {
+        Some(points) => points.collect(),
+        None => positions
+            .iter()
+            .map(|q| apply(world, q.map(f64::from)))
+            .collect(),
     }
 }
 
@@ -466,6 +553,28 @@ fn inspect_inner(
     let from_colliders = !plan.colliders.is_empty();
     let mut part_lo: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
     let mut part_hi: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
+    // The convex hulls: by node, the vertices of its mesh where the node places them, kept
+    // within four times [`MAX_HULL_POINTS`] as they come (decimated when they outgrow it), so
+    // a mesh of millions of vertices is no hull's memory.
+    let mut hull_points: BTreeMap<usize, Vec<[f64; 3]>> = BTreeMap::new();
+    let keep_hull_points = |hull_points: &mut BTreeMap<usize, Vec<[f64; 3]>>,
+                            node: usize,
+                            placed: &mut Vec<[f64; 3]>| {
+        if placed.is_empty() {
+            return;
+        }
+        match hull_points.get_mut(&node) {
+            Some(list) => {
+                list.append(placed);
+                if list.len() > 4 * MAX_HULL_POINTS {
+                    *list = decimate(list, MAX_HULL_POINTS);
+                }
+            }
+            None => {
+                hull_points.insert(node, std::mem::take(placed));
+            }
+        }
+    };
     // The named nodes of the scene: each base name's box and its finest level's frame.
     let mut named = NamedNodes::of(doc);
     // The skins, read once over every primitive the walks reach ([`crate::skin`]): a skinned
@@ -554,6 +663,8 @@ fn inspect_inner(
             let lo = part_lo.entry(visit.node).or_insert([f64::INFINITY; 3]);
             let hi = part_hi.entry(visit.node).or_insert([f64::NEG_INFINITY; 3]);
             measure(visit.node, &p, &visit.world, &positions, lo, hi);
+            let mut placed = placed_points(&skeleton, visit.node, &p, &visit.world, &positions);
+            keep_hull_points(&mut hull_points, visit.node, &mut placed);
         }
         named.measure(visit.node, &mut |lo, hi| {
             measure(visit.node, &p, &visit.world, &positions, lo, hi)
@@ -571,6 +682,8 @@ fn inspect_inner(
             let lo = part_lo.entry(visit.node).or_insert([f64::INFINITY; 3]);
             let hi = part_hi.entry(visit.node).or_insert([f64::NEG_INFINITY; 3]);
             measure(visit.node, p, &visit.world, &positions, lo, hi);
+            let mut placed = placed_points(&skeleton, visit.node, p, &visit.world, &positions);
+            keep_hull_points(&mut hull_points, visit.node, &mut placed);
         }
     }
     let lod = plan.finish(&level_triangles);
@@ -643,7 +756,21 @@ fn inspect_inner(
                 (!broken.is_empty()).then(|| broken.join("; ")),
                 outside,
             ]),
+            hulls: Vec::new(),
+            hull_notes: Vec::new(),
         }
+        .with_hulls(
+            hull_points
+                .into_iter()
+                .take_while(|(node, _)| part_lo.contains_key(node))
+                .filter_map(|(node, points)| {
+                    doc.nodes()
+                        .nth(node)
+                        .map(|named| (node, (hull_name(named), points)))
+                })
+                .collect(),
+            nodes,
+        )
     };
     let mut animations = crate::skin::read_animations(doc, &data);
     if let Ok(root) = &parsed {
@@ -653,6 +780,7 @@ fn inspect_inner(
         triangles,
         bounds,
         collider,
+        default_collider: plan.collider,
         sockets: declared.sockets,
         meshes: doc.meshes().len(),
         materials: doc.materials().len(),

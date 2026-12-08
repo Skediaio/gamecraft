@@ -178,6 +178,8 @@ pub enum TransferKind {
     Pickup,
     /// An item from a slot onto the ground.
     Drop,
+    /// An item from a slot, thrown out of the hand.
+    Throw,
 }
 
 impl TransferKind {
@@ -187,8 +189,25 @@ impl TransferKind {
             TransferKind::Move => "move",
             TransferKind::Pickup => "pickup",
             TransferKind::Drop => "drop",
+            TransferKind::Throw => "throw",
         }
     }
+
+    /// Whether the item leaves a slot for the world, where the physics takes it: a drop or
+    /// a throw.
+    pub fn releases(self) -> bool {
+        matches!(self, TransferKind::Drop | TransferKind::Throw)
+    }
+}
+
+/// How an item is thrown out of the hand (`inventory.throw`): how fast it leaves and the
+/// point it goes by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemThrow {
+    /// How fast it leaves the hand, metres per second.
+    pub speed_mps: f64,
+    /// A world point the throw goes by, from the hand; left out, the character's look.
+    pub toward: Option<[f64; 3]>,
 }
 
 /// A slot of a container, by the container's id and the slot's name.
@@ -218,6 +237,12 @@ pub struct Transfer {
     /// Where it lands on the ground (a drop), world metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<[f64; 3]>,
+    /// How fast it leaves the hand (a throw), metres per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mps: Option<f64>,
+    /// A world point the throw goes by (a throw); left out, the character's look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toward: Option<[f64; 3]>,
     /// The tick it lands in: it lands when the simulation reaches it.
     pub done_tick: u64,
 }
@@ -249,6 +274,31 @@ pub(crate) fn validate_transfers(ctx: Ctx, transfers: &[Transfer]) -> Result<(),
                     ));
                 }
             }
+            (TransferKind::Throw, None, None) => {
+                let Some(speed) = t.speed_mps else {
+                    return Err(ctx.invalid(
+                        format!("{at}.speed_mps"),
+                        "left out",
+                        "how fast the item leaves the hand, in metres per second",
+                    ));
+                };
+                ctx.range(
+                    format!("{at}.speed_mps"),
+                    speed,
+                    crate::limits::THROW_SPEED_MIN_MPS,
+                    crate::limits::THROW_SPEED_MAX_MPS,
+                    " metres per second",
+                )?;
+                if let Some(toward) = t.toward
+                    && toward.iter().any(|v| !v.is_finite())
+                {
+                    return Err(ctx.invalid(
+                        format!("{at}.toward"),
+                        format!("{toward:?}"),
+                        "three finite numbers: x, y, z in metres",
+                    ));
+                }
+            }
             (TransferKind::Move | TransferKind::Pickup, Some(to), None) => {
                 if !is_tag(&to.slot) {
                     return Err(ctx.invalid(
@@ -262,7 +312,8 @@ pub(crate) fn validate_transfers(ctx: Ctx, transfers: &[Transfer]) -> Result<(),
                 return Err(ctx.invalid(
                     at,
                     t.kind.name(),
-                    "a drop has `at` and no `to`; a move or a pick up has `to` and no `at`",
+                    "a drop has `at` and no `to`; a throw has `speed_mps` and `toward?`; a \
+                     move or a pick up has `to` and no `at`",
                 ));
             }
         }
@@ -286,6 +337,8 @@ pub struct TransferRequest<'a> {
     pub count: Option<u32>,
     /// Where a drop lands, world metres.
     pub at: Option<[f64; 3]>,
+    /// How a throw leaves the hand: its speed and the point it goes by.
+    pub throw: Option<ItemThrow>,
 }
 
 /// What a transfer did when it landed.
@@ -775,14 +828,33 @@ impl World {
                     who_label(item_entity)
                 )));
             }
-            (TransferKind::Drop, None) => {
+            (TransferKind::Drop | TransferKind::Throw, None) => {
                 return Err(StowError::Bad(format!(
-                    "item {} is on the ground already; a drop takes from a slot",
+                    "item {} is on the ground already; a drop or a throw takes from a slot",
                     who_label(item_entity)
                 )));
             }
             _ => {}
         }
+        if item_entity.joint().is_some() || !self.jointed_to(&[request.item]).is_empty() {
+            return Err(refuse(
+                Reason::Attached,
+                format!(
+                    "item {} is held by a joint, so it stays where the joint holds it; remove \
+                     the joint first",
+                    who_label(item_entity)
+                ),
+            ));
+        }
+        let throw = match (request.kind, request.throw) {
+            (TransferKind::Throw, Some(throw)) => Some(throw),
+            (TransferKind::Throw, None) => {
+                return Err(StowError::Bad(
+                    "a throw needs how fast the item leaves: `speed_mps`".to_owned(),
+                ));
+            }
+            (_, _) => None,
+        };
         let units = match request.count {
             None => item.count,
             Some(n) if (1..=item.count).contains(&n) => n,
@@ -797,7 +869,7 @@ impl World {
         };
         // The slot it goes into: the one given, or for a pick up the first that takes it.
         let target: Option<(EntityId, String)> = match (request.kind, request.to) {
-            (TransferKind::Drop, _) => None,
+            (TransferKind::Drop | TransferKind::Throw, _) => None,
             (_, Some((container, slot))) => Some((container, slot.to_owned())),
             (TransferKind::Pickup, None) => {
                 let to = self.pickup_slot(actor, request.item, units)?;
@@ -849,6 +921,8 @@ impl World {
             count: (!whole).then_some(units),
             to: target.map(|(container, slot)| SlotRef { container, slot }),
             at,
+            speed_mps: throw.map(|t| t.speed_mps),
+            toward: throw.and_then(|t| t.toward),
             done_tick: after.saturating_add(ticks),
         })
     }
@@ -910,7 +984,7 @@ impl World {
                     format!("item {item} is no longer on the ground"),
                 ));
             }
-            (TransferKind::Drop, None) => {
+            (TransferKind::Drop | TransferKind::Throw, None) => {
                 return Err(refuse(
                     Reason::Missing,
                     format!("item {item} is no longer in a slot"),
@@ -918,11 +992,22 @@ impl World {
             }
             _ => {}
         }
+        if item_entity.joint().is_some() || !self.jointed_to(&[item]).is_empty() {
+            return Err(refuse(
+                Reason::Attached,
+                format!(
+                    "item {} is held by a joint, so it stays where the joint holds it; remove \
+                     the joint first",
+                    who_label(item_entity)
+                ),
+            ));
+        }
         let target_slot = match &transfer.to {
             Some(to) => Some((to.container, self.slot_index(to.container, &to.slot)?)),
             None => None,
         };
         self.check_rights(actor, item, target_slot, transfer.at)?;
+        let feet = actor.position;
         match (&transfer.to, transfer.at) {
             (Some(to), _) => {
                 let n = transfer.count.unwrap_or(units).min(units);
@@ -946,6 +1031,23 @@ impl World {
             }
             (None, Some(at)) => {
                 self.unstow(item);
+                if let Some(e) = self.entity_mut(item) {
+                    e.position = at;
+                    e.pitch_deg = 0.0;
+                    e.roll_deg = 0.0;
+                }
+                Ok(Applied {
+                    item,
+                    from,
+                    to: None,
+                    position: Some(at),
+                })
+            }
+            // A throw: out of the slot, at the character's feet for now; the simulation puts
+            // it in the hand and gives it its speed before anything reads it.
+            (None, None) if transfer.kind == TransferKind::Throw => {
+                self.unstow(item);
+                let at = feet;
                 if let Some(e) = self.entity_mut(item) {
                     e.position = at;
                     e.pitch_deg = 0.0;

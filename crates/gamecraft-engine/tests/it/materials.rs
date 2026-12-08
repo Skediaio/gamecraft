@@ -132,12 +132,15 @@ fn material_add_makes_the_name_the_terrain_and_an_entity_can_have_and_undo_takes
             .unwrap()["material"],
         json!("mud")
     );
-    // The entity and the terrain still name it.
+    // The ground and the entity still name it.
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "mud"}),
-        &["the terrain's `material`", "the entity"],
+        &[
+            "the material \"mud\" is still made into 2 surfaces: the ground",
+            "(its `material` component)",
+        ],
     );
 }
 
@@ -220,34 +223,39 @@ fn material_remove_refuses_while_something_names_it_and_names_each() {
         .run("material.remove", &json!({"name": "grass"}))
         .unwrap_err();
     let said = error.to_string();
-    assert!(said.contains("material \"grass\" is named by"), "{said}");
-    assert!(said.contains("the terrain's `material`"), "{said}");
-    assert!(said.contains("the entity"), "{said} (Log)");
-    assert!(said.contains("(Log)"), "{said}");
+    assert!(
+        said.contains("the material \"grass\" is still made into 2 surfaces: the ground"),
+        "{said}"
+    );
+    assert!(said.contains("entity"), "{said} (Log)");
+    assert!(
+        said.contains("\"Log\" (its `material` component)"),
+        "{said}"
+    );
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "mud"}),
-        &["no material is called \"mud\"; the world's materials are grass"],
+        &["no material has that name", "the materials are: grass"],
     );
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "grassy"}),
-        &["no material is called \"grassy\"; the nearest is \"grass\""],
+        &["no material has that name; did you mean \"grass\"?"],
     );
     // The entity lets go, then the terrain; then it goes.
     run(&mut s, "entity.remove", json!({"id": "Log"}));
     run(&mut s, "terrain.clear", json!({}));
     assert_eq!(
         run(&mut s, "material.remove", json!({"name": "grass"})),
-        json!({"name": "grass"})
+        json!(null)
     );
     common::refuse(
         &mut s,
         "material.remove",
         json!({"name": "grass"}),
-        &["the world has no materials; material.add makes one"],
+        &["the world's `materials` is empty (material.set adds one)"],
     );
 }
 

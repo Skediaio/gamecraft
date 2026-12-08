@@ -158,14 +158,17 @@ input gives a wanted velocity, gravity and the ground give the vertical motion (
 a fall costs health by its speed, `design/falls.md`), the solid shapes
 around it (found through the spatial index) push the body out, and in water it wades: slower by
 the depth at its feet, and it does not step into water deeper than 1.5 m. A solid model is one
-solid per box of its collider: its bounding box, or with the `mesh` collider each part of its
-own geometry. A rigid body that moved is a moving solid from one tick to the next, and the
+solid per part of its collider: its bounding box, with the `mesh` collider each part of its
+own geometry, with the `convex` collider each hull of its mesh (`gamecraft-world`'s
+`hull.rs`), met as a tipped box is: by its corners and the triangles between them. A rigid body that moved is a moving solid from one tick to the next, and the
 index puts it back in the cells its footprint touches. The answer carries the tick and the
 state hash; `sim.state` also counts what the last tick did
 (`work`): the pushes the characters' steps needed, and the physics' awake and sleeping bodies,
 contact pairs, joints and wheel casts, read from the library's own state after the step
 (`design/physics.md`, *Performance and limits*). A world whose view says `turn_based` is
-played in turns: it steps a tick only for a move (an input record sent with a control on),
+played in turns: it steps a tick only for a move (an input record sent with a control on, a
+host's `sim.step {move: true}` for a menu's button, or a turn a script asked for with
+`request_turn()`),
 the session keeps the simulation as it stood at the end of each of its turns and where the
 run started, and `sim.undo` gives an earlier turn back, to the state hash
 (`design/turns.md`). `sim.stop` drops
@@ -275,12 +278,14 @@ gaps today: skeletal animation, camera-relative rendering for very large worlds,
 terrain chunks by distance, and statistics per level of detail (the renderer counts a frame's
 instances and triangles only; the adapter counts what each model drew per level again by the
 renderer's rule, `gamecraft-render/src/culling.rs`), and a depth bias per material (the
-reversed-Z depth buffer came with VisionCraft v0.2.4, 2026-12-01; the adapter still chooses
-each camera's near and far planes, lifts roads and decals off their surfaces and sizes those
-lifts as for the usual 0 to 1 range, which is more than the reversed buffer needs: following it
-is open, `decisions.md` 2026-11-30 and 2026-12-01. With a standard range the resolution falls
-with the square of the distance, which is what keeps the near plane of a view through the eyes
-at 10 cm and so cuts a held rifle at a cheek weld).
+reversed-Z depth buffer came with VisionCraft v0.2.4, 2026-12-01; the adapter chooses each
+camera's near and far planes and lifts roads and decals off their surfaces itself: a decal's
+lift is sized by the reversed buffer, eight of its steps at the distance, since 2026-12-07,
+where a road keeps a fixed lift sized for the usual 0 to 1 range, more than the reversed buffer
+needs: `decisions.md` 2026-11-30, 2026-12-01 and 2026-12-07. With a standard range the
+resolution falls with the square of the distance, which kept the near plane of a view through
+the eyes at 10 cm and cut a held rifle at a cheek weld; the reversed buffer resolves
+`2^-24 x distance` whatever the near plane).
 If the shared part grows, the renderer and the plant generator move
 to a repository of their own that both projects depend on (`decisions.md`).
 

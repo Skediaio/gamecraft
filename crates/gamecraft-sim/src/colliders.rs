@@ -5,12 +5,15 @@
 //! by the entity's yaw, pitch and roll; a round shape is as wide along z as along x, as the
 //! solids the characters meet are. A `model` is its asset's bounding box, scaled the same
 //! way. A solid shape or model without a `body` component is a fixed collider; an entity with
-//! a `body` is a dynamic body: its shape's, or without a shape its model's box. A prism is
-//! met as the triangles of its surface are ([`Fixed::Prism`]), a fixed collider only.
+//! a `body` is a dynamic body: its shape's, or without a shape its model's box (or, for a
+//! `convex` collider with one hull for it, that hull: [`Shape::Convex`]). A prism is met as
+//! the triangles of its surface are ([`Fixed::Prism`]), a fixed collider only; the hulls of a
+//! `convex` collider are met as the convex polyhedra they are ([`Fixed::Hulls`]).
 
 use crate::SimError;
 use crate::physics::{Material, Pose, Shape};
-use gamecraft_world::{Entity, ModelCollider, ShapeCollider, World};
+use gamecraft_world::{ConvexHull, Entity, ModelPart, ShapeCollider, World};
+use std::sync::Arc;
 
 /// Coulomb friction of a fixed collider (a solid shape, a solid model's boxes): the physics
 /// library's own default, as the ground of the physics spike.
@@ -44,6 +47,10 @@ pub(crate) enum Fixed {
     /// Its model's boxes (its asset's bounding box, or each part of its own geometry with the
     /// `mesh` collider), each where its pose puts it on the world axes.
     Boxes(Vec<(Pose, [f64; 3])>),
+    /// The hulls of its model's `convex` collider, each on the world axes where the entity
+    /// puts it: what the physics meets as a convex polyhedron, so a body, a ray and a swept
+    /// shape meet its faces, not the box around them.
+    Hulls(Vec<ConvexHull>),
     /// A prism: the triangles of its surface in the entity's own frame, standing on the base
     /// of its `pose`. The library meets them as a fixed triangle mesh: what a wall, a roof
     /// and a floor are to a ray, a projectile and a body, as a box's faces are.
@@ -65,9 +72,11 @@ pub(crate) fn pose_of(entity: &Entity) -> Pose {
     }
 }
 
-/// The body of an entity with a `body` component: its shape's, or without a shape its
-/// model's bounding box. A model whose asset the host has not measured yet is refused by a
-/// sentence that says so: it becomes a body at the next change, once the box is handed over.
+/// The body of an entity with a `body` component: its shape's, without a shape its
+/// model's bounding box, and for an item with neither, the cube of its volume
+/// ([`gamecraft_world::item_collider`]). A model whose asset the host has not measured yet is
+/// refused by a sentence that says so: it becomes a body at the next change, once the box is
+/// handed over.
 pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimError> {
     let body = entity
         .body()
@@ -87,12 +96,23 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
     }
     let (shape, at) = match shaped(entity) {
         Some(found) => found,
-        None => {
-            let (half, at) = boxed(world, entity)?;
-            (Shape::Cuboid { half }, at)
-        }
+        // A `convex` collider with one hull for it: that hull is the body's shape.
+        None => match hulled(world, entity) {
+            Some(shape) => (shape, [0.0; 3]),
+            None => match item_box(entity) {
+                Some(found) => found,
+                None => {
+                    let (half, at) = boxed(world, entity)?;
+                    (Shape::Cuboid { half }, at)
+                }
+            },
+        },
     };
-    let mass_kg = body.mass_kg(shape.volume_m3());
+    // An item's body without a mass weighs what the item weighs.
+    let mass_kg = entity.item().map_or_else(
+        || body.mass_kg(shape.volume_m3()),
+        crate::loose::item_mass_kg,
+    );
     Ok(BodySpec {
         pose: pose_of(entity),
         shape,
@@ -108,15 +128,20 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
 /// The radius of the smallest ball round the centre of a collider's shape that holds the
 /// whole shape, metres.
 pub(crate) fn bounding_radius(shape: &Shape) -> f64 {
-    match *shape {
+    match shape {
         Shape::Cuboid { half } => {
             (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt()
         }
-        Shape::Ball { radius } => radius,
+        Shape::Ball { radius } => *radius,
         Shape::Cylinder {
             half_height,
             radius,
-        } => (half_height * half_height + radius * radius).sqrt(),
+        } => (*half_height * *half_height + *radius * *radius).sqrt(),
+        Shape::Convex { hull } => hull
+            .points()
+            .iter()
+            .map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
+            .fold(0.0, f64::max),
     }
 }
 
@@ -150,21 +175,51 @@ pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
         }
     }
     let model = entity.model()?;
-    if !model.solid || model.collider == ModelCollider::None {
+    if !model.solid {
         return None;
     }
     let mut boxes = Vec::new();
-    world.model_boxes(entity, &mut |b| {
-        let q = b.orientation().quaternion();
-        boxes.push((
-            Pose {
-                position: b.center,
-                rotation: [q.x, q.y, q.z, q.w],
-            },
-            b.half,
-        ));
+    let mut hulls = Vec::new();
+    world.model_parts_placed(entity, &mut |part, _| match part {
+        ModelPart::Box(b) => {
+            let q = b.orientation().quaternion();
+            boxes.push((
+                Pose {
+                    position: b.center,
+                    rotation: [q.x, q.y, q.z, q.w],
+                },
+                b.half,
+            ));
+        }
+        ModelPart::Hull(hull) => hulls.push(hull.clone()),
     });
+    if !hulls.is_empty() {
+        // Both never come together: a collider is boxes or hulls.
+        return Some(Fixed::Hulls(hulls));
+    }
     (!boxes.is_empty()).then_some(Fixed::Boxes(boxes))
+}
+
+/// The convex hull of an entity's `model` as the shape of its body, when the model's collider
+/// is `convex` and there is exactly one hull for it ([`World::model_parts_placed`]): the
+/// hull in the entity's own frame, its base at the origin, scaled by the entity and by the
+/// model's own scale, as [`boxed`] gives the bounding box. `None` in every other case (the
+/// box is the body's shape then), among which an entity with a scale of 0.
+fn hulled(world: &World, entity: &Entity) -> Option<Shape> {
+    let mut placed = Vec::new();
+    world.model_parts_placed(entity, &mut |part, _| {
+        if let ModelPart::Hull(hull) = part {
+            placed.push(hull);
+        }
+    });
+    let [hull] = placed.as_slice() else {
+        return None;
+    };
+    let scale = entity.scale.times([entity.model()?.scale; 3]);
+    let orientation = entity.orientation();
+    Some(Shape::Convex {
+        hull: Arc::new(hull.in_frame(scale, &orientation, entity.position)?),
+    })
 }
 
 /// The collider of an entity's `shape` component with the centre of that shape in the
@@ -189,6 +244,18 @@ fn shaped(entity: &Entity) -> Option<(Shape, [f64; 3])> {
         },
         at,
     ))
+}
+
+/// The collider of an item without a `shape` and without a `model`: the cube of its volume
+/// ([`gamecraft_world::item_collider`]), the document's own, as the adapter's shape; `None`
+/// for an entity that is no item.
+fn item_box(entity: &Entity) -> Option<(Shape, [f64; 3])> {
+    let item = entity.item()?;
+    let (collider, at) = gamecraft_world::item_collider(item, entity.scale);
+    match collider {
+        ShapeCollider::Cuboid { half } => Some((Shape::Cuboid { half }, at)),
+        _ => None,
+    }
 }
 
 /// The bounding box of an entity's `model` as a collider: its half extents and its centre,
@@ -243,8 +310,8 @@ fn boxed(world: &World, entity: &Entity) -> Result<([f64; 3], [f64; 3]), SimErro
 /// refuses one; this is the simulation's own fence).
 fn no_shape(entity: &Entity) -> String {
     format!(
-        "entity {} (\"{}\") has a `body` component but neither a `shape` nor a `model` to be \
-         the body of; give it one",
+        "entity {} (\"{}\") has a `body` component but neither a `shape` nor a `model` nor \
+         an `item` to be the body of; give it one",
         entity.id, entity.name
     )
 }

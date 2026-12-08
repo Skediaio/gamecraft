@@ -58,6 +58,12 @@ the round the launcher's magazine names from the catalog the host hands the worl
 project merges the catalogs of its packs in load order, a round of a later pack standing in
 for one of an earlier pack with the same id.
 
+`reference_barrel_m` and `velocity_per_barrel_m` say of a card at which barrel its
+`muzzle_velocity_mps` holds and how much the speed changes per metre of barrel from there,
+signed (2026-12-07, `ballistics.md`, *The barrel*): each written only when set, and a change
+without its reference is a card that does not validate, so it is dropped. A pack's launcher
+says its own `barrel_m`.
+
 ### Road markings
 
 An optional `markings.json` holds `{"markings": [...]}`: kinds of road marking, each with an

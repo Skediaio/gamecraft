@@ -186,10 +186,37 @@ fn boom_length(
     clear.max(BOOM_MIN_M)
 }
 
+/// Where the view looks, in yaw and pitch: the `look` the mouse gives (the body's facing and
+/// the aim's tilt) or, while the player serves a ring mount, the `bore`'s yaw and pitch in
+/// the world (`docs/design/camera.md`, *A gunner's camera*): the view rides the cradle, so it
+/// lags the mouse and stops at the mount's limits. The head's free look and the offsets of
+/// the sight (`apart`: yaw and pitch) come on top of either.
+pub fn looks_along(bore: Option<[f64; 2]>, look: [f64; 2], apart: [f64; 2]) -> [f64; 2] {
+    let [yaw, pitch] = bore.unwrap_or(look);
+    [yaw + apart[0], pitch + apart[1]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gamecraft_sim::Posture;
+
+    #[test]
+    fn the_view_rides_the_bore_while_the_player_serves_a_mount() {
+        // Without a mount: the mouse's look, with the head's turn and the sight's offsets on
+        // top.
+        assert_eq!(looks_along(None, [10.0, 2.0], [5.0, -1.0]), [15.0, 1.0]);
+        // Serving a mount: the bore's, lagging the mouse, with the same on top.
+        assert_eq!(
+            looks_along(Some([12.5, 1.0]), [90.0, 30.0], [5.0, -1.0]),
+            [17.5, 0.0]
+        );
+        // No free look and nothing kicked: the bore itself, as it stands in the world.
+        assert_eq!(
+            looks_along(Some([359.0, -0.5]), [3.0, 4.0], [0.0, 0.0]),
+            [359.0, -0.5]
+        );
+    }
 
     #[test]
     fn the_eye_follows_the_stance_and_the_lean() {

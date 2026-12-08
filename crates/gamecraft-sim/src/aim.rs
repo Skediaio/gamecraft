@@ -92,7 +92,9 @@ impl Zero {
     /// chose, or its `zero_m`): the same round and the same sight, zeroed for that range.
     pub fn at(launcher: &Launcher, zero_m: f64) -> Zero {
         Zero {
-            muzzle_velocity_mps: launcher.muzzle_velocity_mps,
+            // The launcher's own round at its barrel: where nothing changes with the barrel,
+            // the number the launcher states, bit for bit.
+            muzzle_velocity_mps: launcher.own_muzzle_velocity_mps(),
             ballistic_coefficient: launcher.ballistic_coefficient,
             sight_height_m: launcher.sight_height_m.unwrap_or(0.0),
             zero_m,
@@ -178,6 +180,7 @@ pub fn zero_elevation_deg(
         env: &env,
         heights: None,
         launcher: &launcher,
+        inherit: [0.0; 3],
     };
     // Level, the bore lies under the sight line and only falls: short. The first guess allows
     // for the drop in a vacuum, which drag always makes too small. A short trial with nothing
@@ -250,6 +253,19 @@ pub struct AimSolution {
     pub reachable: bool,
 }
 
+/// The look from `from` at `to`: its yaw (degrees 0 to 360) and its pitch (degrees up from
+/// level), as a character's input names them; `None` for numbers that are not finite or a
+/// target with no horizontal direction from `from` (straight up or down, or the same point).
+pub fn look_towards(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 2]> {
+    if !from.iter().chain(&to).all(|c| c.is_finite()) {
+        return None;
+    }
+    let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    let yaw = gamecraft_math::yaw_of(dx, dz)?;
+    let pitch = rad_to_deg(dy.patan2(dx.phypot(dz)));
+    Some([yaw, pitch])
+}
+
 /// The point a shot at `entity` aims at: a character's chest, the middle of a shape's height,
 /// or else the entity's position.
 pub fn aim_point(entity: &Entity) -> [f64; 3] {
@@ -302,11 +318,15 @@ impl Line {
     }
 }
 
-/// What trial flights need: the air and wind, the ground under them and the launcher.
+/// What trial flights need: the air and wind, the ground under them, the launcher and what
+/// the launcher itself moves at.
 struct Gun<'a> {
     env: &'a Environment,
     heights: Option<&'a HeightField>,
     launcher: &'a Launcher,
+    /// What a round carries with it on leaving, world metres per second (the velocity of the
+    /// vehicle a ring mount stands on): `[0, 0, 0]` for a character on foot.
+    inherit: [f64; 3],
 }
 
 impl Gun<'_> {
@@ -322,10 +342,16 @@ impl Gun<'_> {
         budget: &mut u64,
     ) -> Trial {
         let [dx, dy, dz] = aim_direction(yaw_deg, pitch_deg);
-        let v = self.launcher.muzzle_velocity_mps;
+        let v = self.launcher.own_muzzle_velocity_mps();
+        let [hx, hy, hz] = self.inherit;
         let mut flight = Flight {
             position: line.from,
-            velocity: [dx * v, dy * v, dz * v],
+            // Bit for bit the trial it always was when nothing is inherited.
+            velocity: if hx == 0.0 && hy == 0.0 && hz == 0.0 {
+                [dx * v, dy * v, dz * v]
+            } else {
+                [dx * v + hx, dy * v + hy, dz * v + hz]
+            },
         };
         let mut reach = 0.0;
         let mut age = 0.0;
@@ -395,6 +421,26 @@ pub fn solve(
     launcher: &Launcher,
     target: [f64; 3],
 ) -> AimSolution {
+    solve_moving(world, heights, from, launcher, target, [0.0; 3])
+}
+
+/// [`solve`] for a launcher that moves at `inherit`, world metres per second: the round
+/// carries that velocity with it on leaving, as one fired from a ring mount on a driving
+/// vehicle does ([`crate::mounts`]). Its line of departure is the way the round leaves, bore
+/// and motion together. A velocity that is not finite is left out.
+pub fn solve_moving(
+    world: &World,
+    heights: Option<&HeightField>,
+    from: [f64; 3],
+    launcher: &Launcher,
+    target: [f64; 3],
+    inherit: [f64; 3],
+) -> AimSolution {
+    let inherit = if inherit.iter().all(|c| c.is_finite()) {
+        inherit
+    } else {
+        [0.0; 3]
+    };
     let (dx, dz) = (target[0] - from[0], target[2] - from[2]);
     let range = (dx * dx + dz * dz).sqrt();
     let finite = from.iter().chain(&target).all(|c| c.is_finite());
@@ -423,9 +469,10 @@ pub fn solve(
         env: &world.environment,
         heights,
         launcher,
+        inherit,
     };
     let mut yaw = unreachable.yaw_deg;
-    let mut pitch = aim_pitch_deg(from, target, launcher.muzzle_velocity_mps)
+    let mut pitch = aim_pitch_deg(from, target, launcher.own_muzzle_velocity_mps())
         .clamp(MIN_AIM_PITCH_DEG, MAX_AIM_PITCH_DEG);
     let (mut low, mut high) = (MIN_AIM_PITCH_DEG, MAX_AIM_PITCH_DEG);
     let mut budget = MAX_AIM_SUBSTEPS;
@@ -478,8 +525,23 @@ pub fn solve(
             ..unreachable
         };
     };
-    // The line of departure where it reaches the target's plane.
+    // The line of departure where it reaches the target's plane: the way the round leaves,
+    // along the bore at its muzzle velocity and with what the launcher moves at.
     let [ux, uy, uz] = aim_direction(b.yaw_deg, b.pitch_deg);
+    let v = launcher.own_muzzle_velocity_mps();
+    let [hx, hy, hz] = inherit;
+    let departure = if hx == 0.0 && hy == 0.0 && hz == 0.0 {
+        [ux, uy, uz]
+    } else {
+        let speed = (ux * v + hx).phypot(uy * v + hy).phypot(uz * v + hz);
+        let unit = if speed > 0.0 { speed } else { 1.0 };
+        [
+            (ux * v + hx) / unit,
+            (uy * v + hy) / unit,
+            (uz * v + hz) / unit,
+        ]
+    };
+    let [ux, uy, uz] = departure;
     let horizontal = ux * along[0] + uz * along[1];
     let (drop, drift) = if horizontal > 0.0 {
         let t = range / horizontal;

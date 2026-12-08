@@ -1219,6 +1219,7 @@ fn spec_of(vehicle: &Vehicle) -> gamecraft_sim::physics::VehicleSpec {
         }),
         brakes: vehicle.brakes.clone(),
         steering: vehicle.steering,
+        zones: Vec::new(),
     }
 }
 

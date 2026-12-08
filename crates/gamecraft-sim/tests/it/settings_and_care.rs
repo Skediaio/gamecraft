@@ -18,6 +18,9 @@ use gamecraft_world::{
 /// A launcher that declares three fire modes (`weapon_settings.rs`).
 fn rifle() -> Launcher {
     Launcher {
+        barrel_m: None,
+        reference_barrel_m: None,
+        velocity_per_barrel_m: None,
         muzzle_velocity_mps: 922.0,
         mass_kg: 0.004,
         ballistic_coefficient: 135.0,
@@ -36,6 +39,8 @@ fn rifle() -> Launcher {
         diameter_mm: None,
         penetrator: 1.0,
         tissue_depth_m: None,
+        penetration_mm: None,
+        penetration_ref_mps: None,
         sound_db: None,
         fragmentation: None,
         sound_event: None,

@@ -11,10 +11,7 @@ use serde_json::json;
 /// The tangent of 20 degrees.
 const TAN_20: f64 = 0.363_970_234_266_202_34;
 /// `flatten` with a shoulder of 4 m and no cap.
-const LEVEL: RoadFlatten = RoadFlatten {
-    shoulder_m: 4.0,
-    max_cut_m: None,
-};
+const LEVEL: RoadFlatten = RoadFlatten::new(4.0, None);
 
 /// A terrain of `size` metres at `cell` metre cells: a plane rising towards +z at 20 degrees
 /// (`height = z * tan(20 degrees)`), with two layers and a rule that paints rock on ground
@@ -85,10 +82,7 @@ fn roads(size: f64, cell: f64) -> (World, EntityId, EntityId) {
         &mut world,
         "climb",
         vec![[300.0, -half], [300.0, half]],
-        RoadFlatten {
-            shoulder_m: 8.0,
-            max_cut_m: Some(0.5),
-        },
+        RoadFlatten::new(8.0, Some(0.5)),
     );
     world.validate().unwrap();
     (world, level, climb)
@@ -196,14 +190,11 @@ fn a_zone_is_the_footprint_and_shoulder_and_is_levelled_whole() {
         &mut world,
         "edge",
         vec![[-100.0, -5.0], [100.0, -5.0]],
-        RoadFlatten {
-            shoulder_m: 8.0,
-            max_cut_m: None,
-        },
+        RoadFlatten::new(8.0, None),
     );
     world.validate().unwrap();
     assert_eq!(
-        world.entity(id).unwrap().flattener().unwrap().zone(),
+        world.entity(id).unwrap().flattener(0.0).unwrap().zone(),
         ([-111.0, -16.0], [111.0, 6.0])
     );
     let g = ground(&world);
@@ -267,10 +258,7 @@ fn the_zones_a_change_moves_are_the_ones_the_ground_computes_again() {
     assert_eq!(zones(&before, &world), vec![level_zone]);
     // One that starts, wider: its zone as it is.
     let before = world.clone();
-    road_mut(&mut world, level).flatten = Some(RoadFlatten {
-        shoulder_m: 20.0,
-        max_cut_m: None,
-    });
+    road_mut(&mut world, level).flatten = Some(RoadFlatten::new(20.0, None));
     assert_eq!(
         zones(&before, &world),
         vec![([-279.0, -23.0], [279.0, 23.0])]
@@ -295,10 +283,7 @@ fn the_zones_a_change_moves_are_the_ones_the_ground_computes_again() {
     );
     // The zones over a place on the terrain: the roads whose zone meets it, whole.
     road_mut(&mut world, level).flatten = Some(LEVEL);
-    road_mut(&mut world, climb).flatten = Some(RoadFlatten {
-        shoulder_m: 8.0,
-        max_cut_m: Some(0.5),
-    });
+    road_mut(&mut world, climb).flatten = Some(RoadFlatten::new(8.0, Some(0.5)));
     assert_eq!(
         world
             .flattening_zones_over([-10.0, 400.0, 10.0, 420.0])
@@ -347,10 +332,7 @@ fn max_cut_m_leaves_a_slope_where_the_cap_is_reached() {
         &mut world,
         "capped",
         vec![[-120.0, 0.0], [120.0, 0.0]],
-        RoadFlatten {
-            shoulder_m: 4.0,
-            max_cut_m: Some(0.5),
-        },
+        RoadFlatten::new(4.0, Some(0.5)),
     );
     world.validate().unwrap();
     let g = ground(&world);
@@ -438,10 +420,7 @@ fn a_turned_and_scaled_road_is_levelled_where_it_lies() {
     world.terrain = Some(slope(256.0, 1.0));
     let mut road = Road::new(vec![[0.0, 0.0], [100.0, 0.0]]);
     road.width_m = 4.0;
-    road.flatten = Some(RoadFlatten {
-        shoulder_m: 2.0,
-        max_cut_m: None,
-    });
+    road.flatten = Some(RoadFlatten::new(2.0, None));
     // Turned a quarter turn and twice as large: the centre line runs from (-60, -60) towards
     // -z, 200 m long and 8 m wide, up the slope: across it the ground is level at the height
     // of the centre line.
@@ -562,10 +541,7 @@ fn every_rebuild_is_the_bits_of_a_whole_build_and_touches_what_changed() {
                     w,
                     "side",
                     vec![[250.0, -100.0], [250.0, 100.0]],
-                    RoadFlatten {
-                        shoulder_m: 3.0,
-                        max_cut_m: Some(2.0),
-                    },
+                    RoadFlatten::new(3.0, Some(2.0)),
                 );
             }),
         ),
@@ -575,10 +551,8 @@ fn every_rebuild_is_the_bits_of_a_whole_build_and_touches_what_changed() {
             4,
             Box::new(|w| {
                 let id = w.find("side").unwrap();
-                w.entity_mut(id).unwrap().road_mut().unwrap().flatten = Some(RoadFlatten {
-                    shoulder_m: 20.0,
-                    max_cut_m: None,
-                });
+                w.entity_mut(id).unwrap().road_mut().unwrap().flatten =
+                    Some(RoadFlatten::new(20.0, None));
             }),
         ),
         (
@@ -745,13 +719,7 @@ fn the_option_round_trips_and_bad_values_name_the_field() {
     let Component::Road(r) = &c else {
         panic!("not a road: {c:?}")
     };
-    assert_eq!(
-        r.flatten,
-        Some(RoadFlatten {
-            shoulder_m: 4.0,
-            max_cut_m: Some(2.0)
-        })
-    );
+    assert_eq!(r.flatten, Some(RoadFlatten::new(4.0, Some(2.0))));
     let text = serde_json::to_string(&c).unwrap();
     assert!(
         text.contains(r#""flatten":{"shoulder_m":4.0,"max_cut_m":2.0}"#),
@@ -821,10 +789,7 @@ fn a_road_that_would_level_too_much_is_refused_by_the_world() {
         })
         .collect();
     let mut road = Road::new(points);
-    road.flatten = Some(RoadFlatten {
-        shoulder_m: 400.0,
-        max_cut_m: None,
-    });
+    road.flatten = Some(RoadFlatten::new(400.0, None));
     let too_much = world
         .add_entity(EntityDraft {
             components: vec![Component::Road(road.clone())],

@@ -26,7 +26,7 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a seat in the parameters' documentation.
-pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door}";
+pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door, mount}";
 
 /// The doc of the `seats` parameter of vehicle.add and vehicle.set.
 pub(crate) fn seats_param_doc() -> String {
@@ -42,8 +42,13 @@ pub(crate) fn seats_param_doc() -> String {
          eye over `position`): its first-person camera stands there; `door` (true) says whether \
          the seat is entered from outside, through its door at `exit`: without a seat id the \
          nearest free one with a door is taken, and one without (a gunner's on the roof) is \
-         reached from inside by `seat_next`. `seats` \
-         replaces the whole list; without seats nobody can enter."
+         reached from inside by `seat_next`. `mount` is the ring mount the one seated here \
+         serves, a gunner's (design/physics.md, *A ring mount*): {{ring, cradle, trunnion, \
+         muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}}, the \
+         nodes of the model that turn, where the cradle's axis and the muzzle are in the \
+         entity's own frame, a `launcher` block, the ring's sector and the cradle's limits in \
+         degrees, and their rates in degrees per second (30 and 20). `seats` replaces the whole \
+         list; without seats nobody can enter."
     )
 }
 

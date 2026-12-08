@@ -95,14 +95,7 @@ impl AmmoCatalog {
     fn from_raw(raw: CatalogFile<'_>, file: &str) -> Result<Self, ProjectError> {
         let mut ammo = Vec::with_capacity(raw.ammo.len());
         for (index, entry) in raw.ammo.iter().enumerate() {
-            let id = serde_json::from_str::<serde_json::Value>(entry.get())
-                .ok()
-                .and_then(|v| {
-                    v.get("id")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                })
-                .map_or_else(String::new, |id| format!(" ({id:?})"));
+            let id = said_id(entry);
             let round: Ammo = serde_json::from_str(entry.get())
                 .map_err(|e| ProjectError::in_file(file, format!("ammo[{index}]{id}: {e}")))?;
             ammo.push(round);
@@ -192,6 +185,21 @@ impl AmmoCatalog {
         }
         Ok(())
     }
+}
+
+/// How the reader of a pack's cards names one that does not read, after its place: ` ("ball")`
+/// when the card's own text has an `id`, nothing when it has none or is not JSON. Every card
+/// reader of a pack refuses a card the same way: the file, the place, the id, and what is
+/// wrong (`pack/ammo.json: ammo[2] ("ball"): unknown field ...`).
+pub(crate) fn said_id(entry: &serde_json::value::RawValue) -> String {
+    serde_json::from_str::<serde_json::Value>(entry.get())
+        .ok()
+        .and_then(|v| {
+            v.get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .map_or_else(String::new, |id| format!(" ({id:?})"))
 }
 
 /// The version of a catalog, read before anything else of it ([`AMMO_FORMAT`]): `version` is

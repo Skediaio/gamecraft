@@ -3285,6 +3285,7 @@ mod tests {
             drivetrain: None,
             brakes: None,
             steering: None,
+            zones: Vec::new(),
         }
     }
 
@@ -4404,6 +4405,7 @@ mod grip_tests {
             drivetrain: None,
             brakes: None,
             steering: None,
+            zones: Vec::new(),
         }
     }
 

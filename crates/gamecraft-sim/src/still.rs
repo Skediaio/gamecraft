@@ -28,6 +28,11 @@ const HASH_MARK_MODELS: u64 = 0x30DE_130D_E130_DE13;
 const HASH_MARK_PARTS: u64 = 0x9A47_09A4_709A_4709;
 /// Marks what the collision parts of the assets are made of in the static hash.
 const HASH_MARK_PART_MATERIALS: u64 = 0x4DA7_4DA7_4DA7_4DA7;
+/// Marks the convex hulls of the assets that collide as their hulls in the static hash.
+const HASH_MARK_HULLS: u64 = 0x20CC_0BCC_20CC_0BCC;
+/// Marks the collider defaults the assets' files declare, for the models that follow them,
+/// in the static hash.
+const HASH_MARK_DEFAULTS: u64 = 0xDEFA_0175_DEFA_0175;
 
 /// The entity as the static hash sees it: a character at the origin (wherever it stands: its
 /// position is hashed per tick), a rigid body at the origin and unturned (its pose is hashed
@@ -74,30 +79,65 @@ fn at_rest(e: &Entity) -> Cow<'_, Entity> {
     Cow::Owned(still)
 }
 
+/// The collider `e`'s model takes in `world`: its own, or for `auto` the default its
+/// asset's file declares ([`World::model_collider`]).
+fn collider_of<'a>(world: &'a World, e: &'a Entity) -> Option<&'a ModelCollider> {
+    world.model_collider(e)
+}
+
 /// Enters what the model of `e` makes the hash read: the asset it collides by the bounds of
-/// (counted per asset), and the entity when it collides as its own geometry.
-fn enter(used: &mut BTreeMap<String, usize>, meshed: &mut Vec<(EntityId, String)>, e: &Entity) {
+/// (counted per asset), the entity when it collides as its own geometry, and the entity when
+/// it collides as the hulls of its asset (with the mesh its collider names, if any).
+fn enter(
+    world: &World,
+    used: &mut BTreeMap<String, usize>,
+    meshed: &mut Vec<(EntityId, String)>,
+    hulled: &mut Vec<(EntityId, String, Option<String>)>,
+    auto: &mut Vec<(EntityId, String)>,
+    e: &Entity,
+) {
     let Some(model) = e.model() else {
         return;
     };
-    if model.collider.collides() {
+    let collider = collider_of(world, e);
+    if collider.is_some_and(|c| c.collides()) {
         let count = used.entry(model.asset.clone()).or_default();
         *count = count.saturating_add(1);
     }
-    if model.collider == ModelCollider::Mesh {
+    if collider == Some(&ModelCollider::Mesh) {
         let at = meshed.partition_point(|(id, _)| *id < e.id);
         if meshed.get(at).is_none_or(|(id, _)| *id != e.id) {
             meshed.insert(at, (e.id, model.asset.clone()));
         }
     }
+    if let Some(ModelCollider::Convex { from }) = collider {
+        let at = hulled.partition_point(|(id, _, _)| *id < e.id);
+        if hulled.get(at).is_none_or(|(id, _, _)| *id != e.id) {
+            hulled.insert(at, (e.id, model.asset.clone(), from.clone()));
+        }
+    }
+    if model.collider == ModelCollider::Auto {
+        let at = auto.partition_point(|(id, _)| *id < e.id);
+        if auto.get(at).is_none_or(|(id, _)| *id != e.id) {
+            auto.insert(at, (e.id, model.asset.clone()));
+        }
+    }
 }
 
-/// Takes back what [`enter`] entered for `e`.
-fn leave(used: &mut BTreeMap<String, usize>, meshed: &mut Vec<(EntityId, String)>, e: &Entity) {
+/// Takes back what [`enter`] entered for `e` (as it was in `world`).
+fn leave(
+    world: &World,
+    used: &mut BTreeMap<String, usize>,
+    meshed: &mut Vec<(EntityId, String)>,
+    hulled: &mut Vec<(EntityId, String, Option<String>)>,
+    auto: &mut Vec<(EntityId, String)>,
+    e: &Entity,
+) {
     let Some(model) = e.model() else {
         return;
     };
-    if model.collider.collides()
+    let collider = collider_of(world, e);
+    if collider.is_some_and(|c| c.collides())
         && let Some(count) = used.get_mut(&model.asset)
     {
         *count = count.saturating_sub(1);
@@ -108,6 +148,14 @@ fn leave(used: &mut BTreeMap<String, usize>, meshed: &mut Vec<(EntityId, String)
     let at = meshed.partition_point(|(id, _)| *id < e.id);
     if meshed.get(at).is_some_and(|(id, _)| *id == e.id) {
         meshed.remove(at);
+    }
+    let at = hulled.partition_point(|(id, _, _)| *id < e.id);
+    if hulled.get(at).is_some_and(|(id, _, _)| *id == e.id) {
+        hulled.remove(at);
+    }
+    let at = auto.partition_point(|(id, _)| *id < e.id);
+    if auto.get(at).is_some_and(|(id, _)| *id == e.id) {
+        auto.remove(at);
     }
 }
 
@@ -126,6 +174,12 @@ pub(crate) struct Still {
     /// The entities whose model collides as its own geometry, with the asset of each, in id
     /// order: one entry per entity, as several entities on one asset are several entries.
     meshed: Vec<(EntityId, String)>,
+    /// The entities whose model collides as the hulls of its asset, with the asset of each
+    /// and the mesh the collider names (all of them when `None`), in id order.
+    hulled: Vec<(EntityId, String, Option<String>)>,
+    /// The entities whose model says `auto`, with the asset of each, in id order: what the
+    /// file of that asset declares as its collider moves them.
+    auto: Vec<(EntityId, String)>,
     /// The hash of it all, taken again whenever the text or the assets change.
     hash: u64,
 }
@@ -136,14 +190,25 @@ impl Still {
         let text = Text::of(world, &at_rest).map_err(|e| SimError::World(e.to_string()))?;
         let mut used = BTreeMap::new();
         let mut meshed = Vec::new();
+        let mut hulled = Vec::new();
+        let mut auto = Vec::new();
         for entity in world.entities() {
-            enter(&mut used, &mut meshed, entity);
+            enter(
+                world,
+                &mut used,
+                &mut meshed,
+                &mut hulled,
+                &mut auto,
+                entity,
+            );
         }
         let mut still = Still {
             text,
             made_for: world.clone(),
             used,
             meshed,
+            hulled,
+            auto,
             hash: 0,
         };
         still.hash = still.hashed(world);
@@ -172,10 +237,24 @@ impl Still {
         for id in changes.touched() {
             // Out as it was, in as it is.
             if let Some(old) = self.made_for.entity(id) {
-                leave(&mut self.used, &mut self.meshed, old);
+                leave(
+                    &self.made_for,
+                    &mut self.used,
+                    &mut self.meshed,
+                    &mut self.hulled,
+                    &mut self.auto,
+                    old,
+                );
             }
             if let Some(now) = world.entity(id) {
-                enter(&mut self.used, &mut self.meshed, now);
+                enter(
+                    world,
+                    &mut self.used,
+                    &mut self.meshed,
+                    &mut self.hulled,
+                    &mut self.auto,
+                    now,
+                );
             }
         }
         self.made_for = world.clone();
@@ -254,6 +333,73 @@ impl Still {
                 hasher.write_str(asset);
                 for material in materials {
                     match material {
+                        Some(name) => {
+                            hasher.write_bool(true);
+                            hasher.write_str(name);
+                        }
+                        None => hasher.write_bool(false),
+                    }
+                }
+            }
+        }
+        // The hulls the `convex` colliders meet, and the defaults the `auto` models follow:
+        // written only when an asset has any, so a world whose host handed none over hashes
+        // as it did before.
+        let hulls: Vec<(&str, Option<&str>, Vec<&gamecraft_world::ModelHull>)> = self
+            .hulled
+            .iter()
+            .filter_map(|(_, asset, from)| {
+                let hulls = world.model_hulls_of(asset, from.as_deref());
+                (!hulls.is_empty()).then_some((asset.as_str(), from.as_deref(), hulls))
+            })
+            .collect();
+        if !hulls.is_empty() {
+            hasher.write_u64(HASH_MARK_HULLS);
+            for (asset, from, used) in hulls {
+                hasher.write_str(asset);
+                match from {
+                    Some(name) => {
+                        hasher.write_bool(true);
+                        hasher.write_str(name);
+                    }
+                    None => hasher.write_bool(false),
+                }
+                for hull in used {
+                    if let Some(material) = &hull.material {
+                        hasher.write_bool(true);
+                        hasher.write_str(material);
+                    } else {
+                        hasher.write_bool(false);
+                    }
+                    for point in hull.hull.points() {
+                        for v in point {
+                            hasher.write_f64(*v);
+                        }
+                    }
+                    for face in hull.hull.faces() {
+                        for vertex in face {
+                            hasher.write_u32(*vertex);
+                        }
+                    }
+                }
+            }
+        }
+        let defaults: Vec<(&str, &str)> = self
+            .auto
+            .iter()
+            .filter_map(|(_, asset)| {
+                world
+                    .model_default(asset)
+                    .map(|collider| (asset.as_str(), collider.name()))
+            })
+            .collect();
+        if !defaults.is_empty() {
+            hasher.write_u64(HASH_MARK_DEFAULTS);
+            for (asset, collider) in defaults {
+                hasher.write_str(asset);
+                hasher.write_str(collider);
+                if let Some(ModelCollider::Convex { from }) = world.model_default(asset) {
+                    match from {
                         Some(name) => {
                             hasher.write_bool(true);
                             hasher.write_str(name);

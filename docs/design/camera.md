@@ -135,6 +135,23 @@ The window reads the block of the seat the player sits in each frame (`game.rs`,
 hash moves. `view.render` with `follow` names a character; a seated one is drawn from its
 seat's camera the same way.
 
+## A gunner's camera
+
+A seat with a ring mount (`physics.md`, *A ring mount*) is served with the player's own look,
+whatever camera block the seat carries or lacks: the mouse gives the order, and the view rides
+the cradle. The window draws the player's view (first person, or the third-person boom) looking
+where the bore points in the world, not where the mouse points: while the ring is still on its
+way the picture lags the mouse, and at the end of the sector or of the cradle's travel it stops,
+which is how the player feels the limits. The eye stays where the seat puts it, and the head's
+free look still turns the view apart from the bore, as it does for a driver.
+
+When the player first sits at a mount the controls face where the bore points at that moment,
+so the ring does not slew to wherever the view looked before (`game.rs`, `driving_sync`). From
+then the record the window sends is the mouse's look, and the simulation turns ring and cradle
+towards it at their rates; an agent's `vehicle.aim` gives the same order (`Sim::aim_mount`).
+
+As for any seat, nothing of the camera is simulation state: the bore is, and is in the hash.
+
 ## Projection
 
 The renderer adapter supplies a finite orthographic projection and VisionCraft applies

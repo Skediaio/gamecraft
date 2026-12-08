@@ -93,7 +93,7 @@ pub(crate) fn steering_of(value: &Value) -> Result<Steering, CommandError> {
 
 /// The block `value` gives, read as a document reads it. `name` is the parameter, `notation`
 /// how the documentation writes the block.
-fn block<T: DeserializeOwned>(
+pub(crate) fn block<T: DeserializeOwned>(
     value: &Value,
     name: &str,
     notation: &str,
@@ -136,6 +136,10 @@ fn sentence<T: DeserializeOwned>(block: &Value, name: &str, error: &str) -> Stri
             (Some("axles"), "wheels") => {
                 "the places of its one or two driven wheels in the vehicle's `wheels`, such \
                  as [2, 3]"
+            }
+            (Some("engine"), "loops") => {
+                "1 to 16 loops, each recorded at one engine speed, such as [{\"rpm\": 800, \
+                 \"off_load\": \"assets/sounds/veh/800_off.wav\"}]"
             }
             _ => "a value",
         };
@@ -349,7 +353,11 @@ fn culprit<T: DeserializeOwned>(block: &Value, name: &str, error: &str) -> Strin
                 replaced(block, path, shape.clone()).is_some_and(|with| said(&with).is_empty())
             }) || pruned(block, path, None).is_some_and(|without| {
                 let says = said(&without);
-                says != error && !says.starts_with("missing field")
+                // A member that is needed and taken out has the block miss it (a field, or
+                // the length of a fixed array): that says nothing against it.
+                says != error
+                    && !says.starts_with("missing field")
+                    && !says.starts_with("invalid length")
             })
         })
         .unwrap_or_else(|| name.to_owned())

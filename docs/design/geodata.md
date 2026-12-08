@@ -4,9 +4,11 @@ How a world is made from real places: a digital elevation model (a projected Geo
 OpenStreetMap extract become a new project of cells with the terrain, roads, buildings and
 water, and a record of where both came from under the licence the user gives.
 Status: built 2026-12-05 (roadmap, *Open: found by building a large real-place map*, item 5);
-buildings keep their footprint since 2026-12-06 (item 22). Decisions in `decisions.md` (*A
-geodata importer reads WGS 84 / UTM only, its rules are a table in data, and a building is a
-box until a shape carries a footprint*, then *A prism keeps a building's footprint*).
+buildings keep their footprint since 2026-12-06 (item 22); `.osm.pbf` extracts are read since
+2026-12-07. Decisions in `decisions.md` (*A geodata importer reads WGS 84 / UTM only, its
+rules are a table in data, and a building is a box until a shape carries a footprint*, then *A
+prism keeps a building's footprint*, then *The PBF reader of extracts is our own, and the
+format is told by the file's first bytes*).
 
 The mechanism belongs in the engine because a game built an 8 km map from such data with
 scripts of its own (roadmap, the same section). What a building *is* in a game (its prefab,
@@ -20,7 +22,9 @@ the engine core touches no files, so a host reads them, plans the world with pur
 (`gamecraft_project::geodata`), writes the plan into a document with the engine's own
 components, and saves it as a project with `project.new`. From the command line it is
 `gamecraft-cli project import-geodata --dem FILE [--osm FILE] --into DIR --id ID --name NAME
-...` (the same command; `gamecraft-cli project --help`). The window, the control channel and
+...` (the same command; `gamecraft-cli project --help`). The extract is `.osm` (XML) or
+`.osm.pbf` (the binary format real extracts come in, ten to twenty times smaller): either
+imports to the same project. The window, the control channel and
 MCP dispatch it as any command; it needs a read root and a write root, so it is native only.
 
 ```json
@@ -89,16 +93,36 @@ from the paper; `ATTRIBUTION.md` names it.
 
 ## The extract
 
-- **Format**: `.osm` in XML, version 0.6, read by a streamed pull parser of our own
-  (`gamecraft_project::geodata::osm`; no dependency). PBF is refused with how to convert it
-  (`osmium cat -f osm -o in.osm in.pbf`).
+- **Format**: `.osm` in XML, version 0.6, read by a streamed pull parser of our own, or
+  `.osm.pbf`, read by a reader of our own (`gamecraft_project::geodata::osm` and its `pbf`;
+  no dependency). Which one runs is told by the file's first bytes (a PBF file starts with
+  the length of a block header, so with a zero byte), whatever the name: a PBF named `.osm`
+  and an XML file named `.osm.pbf` read too; another extension is refused by name.
+- **The PBF reader** (`osm::pbf`, clean room from the OpenStreetMap wiki's *PBF format*, the
+  reference `.proto` schema and the Protocol Buffers wire format): each block's header
+  (`type`, `datasize`) and blob, raw or zlib-compressed through our own inflate (`geotiff`'s,
+  its zlib header and Adler-32 checked); the `OSMHeader` (its bounding box as `bounds`, its
+  writing program as `generator`, and the features it requires: `OsmSchema-V0.6` and
+  `DenseNodes` are read, `HistoricalInformation` is refused as a file of the map's history,
+  any other by name); each `OSMData` block's string table and its groups: dense nodes
+  (delta-coded ids and coordinates, a granularity and lat/lon offsets in nanodegrees) or
+  single nodes, ways (delta-coded references) and relations (member types, roles as string
+  indices, delta-coded member ids), tags as pairs of string indices. A block of another type
+  is skipped, as the format asks; metadata (`Info`) is not read. A blob compressed with LZMA,
+  bzip2, LZ4 or Zstandard is refused with the command that rewrites it (`osmium cat
+  --pbf-compression=none`). Both readers feed the same bookkeeping, so a PBF yields what the
+  `.osm` of the same elements yields: the same counts, the same dropped ways, the same world.
 - **Hostile input**: caps on everything (20 million nodes, 5 million ways, a million
-  relations, 100 000 references in a way, 256 tags, 8 192 bytes a value, 8 deep), every
-  number parsed and checked, and an error that names the file, the line and the element: a
-  coordinate that is not a number, a reference without its `ref`, a closing tag that matches
-  nothing, a file that ends inside an element. A way that refers to a node the file does not
-  hold is skipped and counted (`ways_unusable`), as is a relation without its ways, so one
-  gap in an extract does not stop a map.
+  relations, 100 000 references in a way, 16 384 tags, 8 192 bytes a value, 8 deep in XML; a
+  block header of at most 64 KiB and a blob of at most 32 MiB in PBF, as the format says,
+  varints of at most ten bytes and 64 bits, every index into the string table checked), every
+  number parsed and checked, and an error that names the file, the line (the block, in PBF)
+  and the element: a coordinate that is not a number or out of range, a reference without its
+  `ref`, a closing tag that matches nothing, a file that ends inside an element, a checksum
+  that does not match, a blob that inflates to another size than it says, two parallel
+  arrays that disagree. A way that refers to a node the file does not hold is skipped and
+  counted (`ways_unusable`), as is a relation without its ways, so one gap in an extract does
+  not stop a map.
 - **What is imported**, by tag: the first rule that wins, in this order:
   1. `building=*` (not `no`) on a closed way or a multipolygon relation: a building.
   2. `natural=water`, `waterway=riverbank` or `water=*` on a closed way or a multipolygon:
@@ -162,9 +186,9 @@ gives, as `asset.import` writes one (`assets/<path>.license.json`):
 - `assets/geodata/dem.json`: the file, its bytes and content hash, and the frame
   (`epsg`, `origin_easting_m`, `origin_northing_m`, `spacing_m`, `cols`, `rows`, the window),
   with the CRS, the sample format and the height range.
-- `assets/geodata/osm.json`: the file, its bytes and hash, the generator, the bounds, the
-  counts of nodes, ways and relations, what was dropped, the counts and skips of the plan and
-  the rules it ran with.
+- `assets/geodata/osm.json`: the file (as given, `.osm` or `.osm.pbf`), its bytes and hash,
+  the generator, the bounds, the counts of nodes, ways and relations, what was dropped, the
+  counts and skips of the plan and the rules it ran with.
 
 The licence is a parameter the user gives (`dem_license` always, `osm_license` with `osm`; the
 id, the author and the source; OpenStreetMap's is ODbL-1.0, credited to OpenStreetMap

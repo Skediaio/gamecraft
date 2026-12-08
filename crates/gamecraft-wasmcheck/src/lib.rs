@@ -4,7 +4,9 @@
 //! A fixed set of deterministic scenarios, each giving a list of labelled hashes: the example
 //! world played for 600 ticks with scripted input, the Lantern, Skirmish and Hollow Bell prototypes,
 //! the Courier, Tumble, Stackfall, Skyllop and Burrow Keeper
-//! examples played through to the end, `query.aim` solutions, a 4 km noise terrain's height
+//! examples played through to the end, an item dropped on a table, thrown across the room
+//! and a crate dropped on a ramp (`item-tumble`: it falls, tumbles and lies still as a rigid
+//! body, the same bits on every target), `query.aim` solutions, a 4 km noise terrain's height
 //! field, a scatter, a road that levels the ground under it, the navigation mesh of a built
 //! world and
 //! characters walking it and steering towards what moves on it, a burst through walls and off
@@ -68,6 +70,12 @@
 //! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
 //! took in all, and unprotected after, hashing after each shot and the state read at the end.
 //!
+//! The materials table while the world plays (`material-live`, 2026-12-07): a board, a plate
+//! and the ground take a round each, `material.set` changes each of their materials between
+//! two shots, and `material.remove` is refused while the board names its material and takes
+//! one nothing names; a hash after each shot and each change, the refusal's text, then the
+//! events and the table at the end.
+//!
 //! The treatments (`treat-wounds`) dress, splint, heal, tie and untie through the commands.
 //!
 //! The leaves and the season (`leaves-and-season`): a bush of its species' density, one with a
@@ -86,6 +94,24 @@
 //! of the kick and the wander every fifteen ticks, the kick checked against the closed form of
 //! the stacking, nothing a quarter of a second after the last shot; then the breath held on the
 //! sights for half a second and let go.
+//!
+//! The hulls (`convex-hulls`, 2026-12-07): two models with the `convex` collider whose hulls
+//! the host hands over, a wedge and a ramp; two characters stop a radius from a face of the
+//! wedge, one square at its slanted face; a ball rolls off the ramp's sloped face; and three
+//! rays cross the wedge's empty corner and meet its slanted face and the ramp's roof. The hash every second for ten seconds, then
+//! the stops, the ball and the rays. So the hull a platform builds from a mesh is the same
+//! hull on every target: its own quickhull decides where a character stops.
+//!
+//! The ring mount (`ring-mount`, 2026-12-07): a car with a gunner's seat that has a mount; the
+//! gunner looks 90 degrees to the left and the ring turns at its rate and stops there in three
+//! seconds; an order beyond the sector and one above the cradle's limit are refused by name; an
+//! order at a character 100 m ahead brings the ring back; and a burst fired as `query.aim` says
+//! hits the character. The hash at every second and after each order.
+//!
+//! Held back by what the mesh does not know (`held-back`, 2026-12-06): a crate dropped on a
+//! scout's way after the mesh was built holds it, it says so by that crate and is got round
+//! it; a guard in the only gate holds a second one and its order fails. Hashes every second,
+//! the two orders, the state at the arrival and at the failure.
 //!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
@@ -202,12 +228,20 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::road_flatten,
     },
     Scenario {
+        name: "road-junctions",
+        run: scenarios::road_junctions,
+    },
+    Scenario {
         name: "navigation",
         run: scenarios::navigation,
     },
     Scenario {
         name: "walk-the-mesh",
         run: scenarios::walking,
+    },
+    Scenario {
+        name: "held-back",
+        run: scenarios::held_back,
     },
     Scenario {
         name: "steer-the-mesh",
@@ -220,6 +254,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "loot-and-load",
         run: scenarios::looting,
+    },
+    Scenario {
+        name: "item-tumble",
+        run: scenarios::item_tumble,
     },
     Scenario {
         name: "physics-600-ticks",
@@ -274,12 +312,20 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::vehicle_slope,
     },
     Scenario {
+        name: "ring-mount",
+        run: scenarios::ring_mount,
+    },
+    Scenario {
         name: "vehicle-drivetrain",
         run: scenarios::vehicle_drivetrain,
     },
     Scenario {
         name: "vehicle-soft-ground",
         run: scenarios::vehicle_soft_ground,
+    },
+    Scenario {
+        name: "vehicle-damage",
+        run: scenarios::vehicle_damage,
     },
     Scenario {
         name: "character-body-lanes",
@@ -346,6 +392,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::plate_worn,
     },
     Scenario {
+        name: "material-live",
+        run: scenarios::material_live,
+    },
+    Scenario {
         name: "ai-skill",
         run: scenarios::ai_skill,
     },
@@ -356,6 +406,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "ai-teams",
         run: scenarios::ai_teams,
+    },
+    Scenario {
+        name: "ai-bound-depth",
+        run: scenarios::ai_bound_depth,
     },
     Scenario {
         name: "ai-vegetation",
@@ -378,8 +432,16 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::prism_footprint,
     },
     Scenario {
+        name: "convex-hulls",
+        run: scenarios::convex_hulls,
+    },
+    Scenario {
         name: "save-resume",
         run: save_resume::scenario,
+    },
+    Scenario {
+        name: "barrel-velocity",
+        run: scenarios::barrel_velocity,
     },
 ];
 

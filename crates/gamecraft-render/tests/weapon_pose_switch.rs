@@ -37,7 +37,8 @@ fn what_is_not_in_the_right_hand_is_not_held() {
         let mut r = adapter.renderer();
         r.sync(world, Some(hf));
         r.set_bodies(BTreeMap::from([(id, body(1.0, true, 0.0))]));
-        picture(&mut r, camera, 0.0);
+        // Posed as a picture would pose it, drawing nothing: the pose is read, not pixels.
+        r.advance(camera, 0.0).unwrap();
         (
             r.hold_of(id).copied(),
             r.character_palette(id).unwrap().to_vec(),

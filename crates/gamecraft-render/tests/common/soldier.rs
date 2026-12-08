@@ -4,8 +4,9 @@
 //! a flat world, the views from the side and from the front three-quarter, pictures of 1280x720
 //! and the stills written as evidence, the hold checked against the hands and the eye, and the
 //! vest, the helmet and a second weapon built in code. Shared by `tests/weapon_pose.rs`,
-//! `tests/weapon_pose_switch.rs`, `tests/picture_state_hash.rs` and `tests/gear_worn.rs`
-//! (until 2026-12-06 one file, `tests/pose_gear.rs`). With the adapter of [`gpu`]: a test
+//! `tests/weapon_pose_switch.rs`, `tests/picture_state_hash.rs` and the gear of a wearer
+//! (`tests/gear_worn.rs`, `tests/helmet_look.rs`, `tests/gear_poses.rs` and what they share,
+//! `common/gear.rs`; until 2026-12-06 one file, `tests/pose_gear.rs`). With the adapter of [`gpu`]: a test
 //! takes it and keeps the guard for its whole life, so the tests of a binary draw one at a
 //! time; it is `None` without an adapter (and panics with `GAMECRAFT_REQUIRE_GPU=1`).
 
@@ -78,7 +79,7 @@ pub struct Adapter {
 
 impl Adapter {
     pub fn renderer(&self) -> WorldRenderer {
-        let mut r = WorldRenderer::new(self.device.clone(), self.queue.clone());
+        let mut r = WorldRenderer::new_for_stills(self.device.clone(), self.queue.clone());
         r.provide_asset(BODY, read("examples/characters/mannequin.glb"));
         r.provide_asset(WEAPON, read("examples/models/example-weapon.glb"));
         r
@@ -178,15 +179,18 @@ pub fn body(upright: f32, aiming: bool, pitch_deg: f32) -> BodyMotion {
     }
 }
 
-/// Pictures of the same state until the clips have faded in; the last is the one kept.
+/// The same state until the clips have faded in, then its picture. The clock runs without
+/// drawing (`WorldRenderer::advance`): a 1280x720 picture costs some 18 s on a hosted runner's
+/// software adapter, and six of them were drawn only to be thrown away until 2026-12-07.
 pub fn settle(r: &mut WorldRenderer, camera: Camera, t0: f64) -> (Picture, f64) {
     let mut t = t0;
-    let mut last = picture(r, camera, t);
-    for _ in 0..6 {
+    r.advance(camera, t).unwrap();
+    for _ in 0..5 {
         t += 0.2;
-        last = picture(r, camera, t);
+        r.advance(camera, t).unwrap();
     }
-    (last, t)
+    t += 0.2;
+    (picture(r, camera, t), t)
 }
 
 /// Views of a soldier whose stance has its middle at `y` over the ground and `z`: from its

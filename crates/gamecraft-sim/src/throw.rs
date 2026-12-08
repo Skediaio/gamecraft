@@ -700,7 +700,7 @@ impl Sim {
     /// Where the body in the hands of `who` has its centre now ([`hand_point`]), with an
     /// extent of `extent_m`; `None` for a character that is gone or a place that is not
     /// finite.
-    fn hand_centre(&self, who: EntityId, extent_m: f64) -> Option<[f64; 3]> {
+    pub(crate) fn hand_centre(&self, who: EntityId, extent_m: f64) -> Option<[f64; 3]> {
         let entity = self.world.entity(who)?;
         let character = entity.character()?;
         let posture = self.posture_or_default(who);
@@ -839,6 +839,8 @@ impl Sim {
     fn free(&mut self, kept: &Holding) -> Result<(), SimError> {
         if self.physics.is_dynamic(kept.body) == Some(true) {
             self.physics.set_groups(kept.body, kept.groups)?;
+            // A loose item is passed over by its mass again, as after a take-over.
+            self.item_layers(kept.body);
         }
         Ok(())
     }

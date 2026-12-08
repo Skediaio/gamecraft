@@ -462,6 +462,15 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if name == "material.remove" {
+            // Its example names the material `drywall` (as tests/examples.rs gives it): it
+            // gets one first, while playing.
+            s.run(
+                "material.set",
+                &json!({"name": "drywall", "resistance_mpa": 270, "deflect_mrad_per_m": 300}),
+            )
+            .unwrap();
+        }
         if name == "script.remove" {
             s.run(
                 "script.add",

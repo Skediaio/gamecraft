@@ -2106,12 +2106,16 @@ pub enum MenuOp {
         /// One of its screens; `None`: the first.
         screen: Option<String>,
     },
-    /// Send a command as an agent would (a button of a menu), answered under `sent`.
+    /// Send a command as an agent would (a button of a menu), answered under `sent`. With
+    /// `makes_move` the host sends `sim.step {ticks: 1, move: true}` after it: the button's
+    /// command is a move of a world played in turns (`design/turns.md`).
     Command {
         /// The command's id (`view.set`).
         command: String,
         /// Its parameters.
         params: Value,
+        /// Whether the button's command is a move (`"move": true` in its `act`).
+        makes_move: bool,
     },
     /// Back to the menu this one was opened from; closes it when there was none.
     Back,
@@ -2175,8 +2179,16 @@ impl MenuOp {
             MenuOp::Open { menu, screen } => {
                 json!({"op": "open", "menu": menu, "screen": screen})
             }
-            MenuOp::Command { command, params } => {
-                json!({"op": "command", "command": command, "params": params})
+            MenuOp::Command {
+                command,
+                params,
+                makes_move,
+            } => {
+                let mut act = json!({"op": "command", "command": command, "params": params});
+                if *makes_move && let Value::Object(map) = &mut act {
+                    map.insert("move".into(), json!(true));
+                }
+                act
             }
             MenuOp::Back => json!({"op": "back"}),
         }
@@ -2318,7 +2330,23 @@ impl MenuOp {
                         ));
                     }
                 };
-                Ok(MenuOp::Command { command, params })
+                // `move`: the button's command is a move of a world played in turns, and the
+                // host sends the step after it (`design/turns.md`).
+                let makes_move = match map.get("move") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(on)) => *on,
+                    Some(other) => {
+                        return Err(format!(
+                            "`move` is {other}; it is true or false: whether the button's command is \
+                             a move of a world played in turns"
+                        ));
+                    }
+                };
+                Ok(MenuOp::Command {
+                    command,
+                    params,
+                    makes_move,
+                })
             }
             "back" => Ok(MenuOp::Back),
             other => Err(format!(
@@ -3272,15 +3300,43 @@ mod tests {
             read(json!({"op": "command", "command": "view.set", "params": {"hud_profiles": []}})),
             Ok(MenuOp::Command {
                 command: "view.set".into(),
-                params: json!({"hud_profiles": []})
+                params: json!({"hud_profiles": []}),
+                makes_move: false,
             })
         );
         assert_eq!(
             read(json!({"op": "command", "command": "sim.step"})),
             Ok(MenuOp::Command {
                 command: "sim.step".into(),
-                params: json!({})
+                params: json!({}),
+                makes_move: false,
             })
+        );
+        // `move`: the button's command is a move of a world played in turns; left out or null
+        // it is not, and its value is said when it is not true or false.
+        assert_eq!(
+            read(
+                json!({"op": "command", "command": "var.set", "params": {"name": "next"},
+                        "move": true})
+            ),
+            Ok(MenuOp::Command {
+                command: "var.set".into(),
+                params: json!({"name": "next"}),
+                makes_move: true,
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "command", "command": "var.set", "move": null})),
+            Ok(MenuOp::Command {
+                command: "var.set".into(),
+                params: json!({}),
+                makes_move: false,
+            })
+        );
+        let round = read(json!({"op": "command", "command": "var.set", "move": false})).unwrap();
+        assert_eq!(
+            round.to_value(),
+            json!({"op": "command", "command": "var.set", "params": {}})
         );
         for op in [
             MenuOp::Resume,
@@ -3295,6 +3351,12 @@ mod tests {
             MenuOp::Command {
                 command: "c.d".into(),
                 params: json!({"a": 1}),
+                makes_move: false,
+            },
+            MenuOp::Command {
+                command: "c.d".into(),
+                params: json!({}),
+                makes_move: true,
             },
         ] {
             assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
@@ -3328,6 +3390,10 @@ mod tests {
             (
                 json!({"op": "command", "command": "c", "params": 3}),
                 "params",
+            ),
+            (
+                json!({"op": "command", "command": "c", "move": "yes"}),
+                "move",
             ),
         ] {
             let error = read(params).unwrap_err();

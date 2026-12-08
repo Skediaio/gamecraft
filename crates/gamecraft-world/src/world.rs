@@ -12,11 +12,11 @@ use crate::limits::{
     MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS, MAX_PREFABS,
     MAX_RIGID_BODIES, MAX_SHEETS, MAX_VEHICLES, TILEMAPS_MAX,
 };
-use crate::material::{Material, unknown_material};
+use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{
-    MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelClip, ModelClips, ModelCollider,
-    NodePart, Nodes,
+    MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelClip,
+    ModelClips, ModelCollider, ModelHull, ModelHulls, ModelPart, NodePart, Nodes,
 };
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
@@ -24,7 +24,7 @@ use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
 use crate::surface::Surface;
 use crate::{
-    Ammo, Component, Entity, EntityDraft, EntityId, Environment, HeightField, Heightmap,
+    Ammo, Component, Entity, EntityDraft, EntityId, Environment, HeightField, Heightmap, Inside,
     MarkingKind, ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain,
     Timer, Trigger, VarValue, View, WorldError,
 };
@@ -160,6 +160,14 @@ pub struct World {
     /// asset by the host, never written to the file. Handed over with the parts
     /// ([[`World::set_model_parts`]]).
     model_part_materials: BTreeMap<String, Vec<Option<String>>>,
+    /// The convex hulls of the collision meshes of the model assets (what the `convex`
+    /// collider uses), by asset path, with why a mesh has none: derived from the assets by
+    /// the host, never written to the file ([[`World::set_model_hulls`]]).
+    model_hulls: BTreeMap<String, ModelHulls>,
+    /// The collider each model asset's file says is its default (`asset.extras.gamecraft.collider`),
+    /// by asset path: what a model written with `auto` takes. Derived from the assets by the
+    /// host, never written to the file ([[`World::set_model_defaults`]]).
+    model_defaults: BTreeMap<String, ModelCollider>,
     /// The sockets of model assets the host measured (glTF nodes `socket_<name>`): by asset
     /// path, then by name. Derived data, never written to the file.
     model_sockets: BTreeMap<String, BTreeMap<String, Socket>>,
@@ -510,6 +518,8 @@ impl World {
             model_bounds: BTreeMap::new(),
             model_parts: BTreeMap::new(),
             model_part_materials: BTreeMap::new(),
+            model_hulls: BTreeMap::new(),
+            model_defaults: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
             model_nodes: BTreeMap::new(),
@@ -608,16 +618,55 @@ impl World {
     /// [`World::model_boxes`], and with each box the material its part is made of: the name
     /// the part's node declares in `extras.gamecraft.material` ([`World::set_model_parts`]),
     /// `None` for the bounding box and for a part that declares none. A name the world's
-    /// `materials` does not have is given as it is.
+    /// `materials` does not have is given as it is. A convex hull is given as the box around
+    /// it; [`World::model_parts_placed`] gives the hull itself.
     pub fn model_boxes_with_materials<'m>(
         &'m self,
         entity: &Entity,
         visit: &mut impl FnMut(ModelBox, Option<&'m str>),
     ) -> usize {
+        let mut given = 0;
+        self.model_parts_placed(entity, &mut |part, material| {
+            if let Some(b) = part.box_around(entity) {
+                visit(b, material);
+                given += 1;
+            }
+        });
+        given
+    }
+
+    /// The collider `entity`'s model has: its own, or for `auto` the default its asset's file
+    /// declares ([`World::set_model_defaults`]), else `box`. `None` without a model.
+    pub fn model_collider<'a>(&'a self, entity: &'a Entity) -> Option<&'a ModelCollider> {
+        let model = entity.model()?;
+        Some(match &model.collider {
+            ModelCollider::Auto => self
+                .model_defaults
+                .get(&model.asset)
+                .unwrap_or(crate::model::the_box()),
+            own => own,
+        })
+    }
+
+    /// Every collider part of `entity`'s model, placed for the entity in the world
+    /// ([`ModelPart`]), each with what it is made of (`None` for the bounding box and for a
+    /// part that declares no material): the bounding box for `box`; for `mesh` every part
+    /// the host handed over, else the bounding box; for `convex` the hull of every collision
+    /// mesh of the asset, or of the one `from` names, else the bounding box
+    /// ([`World::model_hull_trouble`] says why); nothing for `none` or without a model. How
+    /// many were given is returned.
+    pub fn model_parts_placed<'m>(
+        &'m self,
+        entity: &Entity,
+        visit: &mut impl FnMut(ModelPart, Option<&'m str>),
+    ) -> usize {
         let Some(model) = entity.model() else {
             return 0;
         };
-        match model.collider {
+        let collider = self
+            .model_collider(entity)
+            .unwrap_or(crate::model::the_box());
+        match collider {
             ModelCollider::None => 0,
             ModelCollider::Mesh if self.model_parts.contains_key(&model.asset) => {
                 let materials = self.model_part_materials.get(&model.asset);
@@ -628,20 +677,171 @@ impl World {
                 for (i, part) in parts.iter().enumerate() {
                     if let Some(b) = ModelBox::part(entity, part.center, part.half) {
                         let material = materials.and_then(|m| m.get(i)).and_then(Option::as_deref);
-                        visit(b, material);
+                        visit(ModelPart::Box(b), material);
                         given += 1;
                     }
                 }
                 given
             }
-            _ => match self.model_box(entity) {
-                Some(b) => {
-                    visit(b, None);
-                    1
+            ModelCollider::Convex { from } => {
+                let hulls = self.model_hulls_of(&model.asset, from.as_deref());
+                if hulls.is_empty() {
+                    return self.give_the_box(entity, visit);
                 }
-                None => 0,
-            },
+                let scale = entity.scale.times([model.scale; 3]);
+                let orientation = entity.orientation();
+                let mut given = 0;
+                for hull in hulls {
+                    let Some(placed) = hull.hull.placed(scale, &orientation, entity.position)
+                    else {
+                        continue;
+                    };
+                    visit(ModelPart::Hull(placed), hull.material.as_deref());
+                    given += 1;
+                }
+                if given == 0 {
+                    return self.give_the_box(entity, visit);
+                }
+                given
+            }
+            _ => self.give_the_box(entity, visit),
         }
+    }
+
+    /// The bounding box of `entity`'s model to `visit`, with no material; how many (0 or 1).
+    fn give_the_box<'m>(
+        &self,
+        entity: &Entity,
+        visit: &mut impl FnMut(ModelPart, Option<&'m str>),
+    ) -> usize {
+        match self.model_box(entity) {
+            Some(b) => {
+                visit(ModelPart::Box(b), None);
+                1
+            }
+            None => 0,
+        }
+    }
+
+    /// The hulls of the asset `asset` that a `convex` collider with `from` takes: those named
+    /// `from`, or every one when it names none; none until the host hands them over
+    /// ([`World::set_model_hulls`]).
+    pub fn model_hulls_of<'m>(&'m self, asset: &str, from: Option<&str>) -> Vec<&'m ModelHull> {
+        let Some(measured) = self.model_hulls.get(asset) else {
+            return Vec::new();
+        };
+        measured
+            .hulls
+            .iter()
+            .filter(|hull| from.is_none_or(|name| hull.name == name))
+            .collect()
+    }
+
+    /// Why the `convex` collider of `entity`'s model meets as the bounding box, when it does:
+    /// a sentence naming the entity and the mesh. `None` for anything else.
+    pub fn model_hull_trouble(&self, entity: &Entity) -> Option<String> {
+        let model = entity.model()?;
+        let ModelCollider::Convex { from } = self.model_collider(entity)? else {
+            return None;
+        };
+        if !self
+            .model_hulls_of(&model.asset, from.as_deref())
+            .is_empty()
+        {
+            return None;
+        }
+        let why = match self.model_hulls.get(&model.asset) {
+            None => "the host has not handed over the hulls of its asset".to_string(),
+            Some(measured) => match from.as_deref() {
+                Some(name) if measured.hulls.iter().any(|hull| hull.name == name) => {
+                    return None;
+                }
+                Some(name) => {
+                    let names: Vec<String> = measured
+                        .hulls
+                        .iter()
+                        .map(|hull| format!("`{}`", hull.name))
+                        .collect();
+                    if names.is_empty() {
+                        format!(
+                            "no mesh of its asset is named \"{name}\", and the asset has no \
+                             hull at all: {}",
+                            measured.notes.join("; ")
+                        )
+                    } else {
+                        format!(
+                            "no mesh of its asset is named \"{name}\"; its hulls are those of {}",
+                            names.join(", ")
+                        )
+                    }
+                }
+                None => measured.notes.join("; "),
+            },
+        };
+        Some(format!(
+            "entity {} (\"{}\") has the `convex` collider, but {why}; it collides as its \
+             bounding box",
+            entity.id, entity.name
+        ))
+    }
+
+    /// The convex hulls of the collision meshes of the model asset `asset`, as the host
+    /// derived them for the `convex` collider; `None` when the host gave none.
+    pub fn model_hulls(&self, asset: &str) -> Option<&ModelHulls> {
+        self.model_hulls.get(asset)
+    }
+
+    /// Every asset's hulls the host gave, by path.
+    pub fn all_model_hulls(&self) -> &BTreeMap<String, ModelHulls> {
+        &self.model_hulls
+    }
+
+    /// Hands over the convex hulls of the collision meshes of the model assets (by asset
+    /// path), with what each is made of and why a mesh has none
+    /// ([`gamecraft_project::inspect`]). Derived data: none of it is written to the file
+    /// and none of it changes the document's text. A hull that is not valid, or named too
+    /// long, is left out (the model then collides as the hulls it has, or as its bounding
+    /// box), and at most [`MAX_MODEL_PARTS`] are kept per asset. The hulls replace those the
+    /// world had.
+    pub fn set_model_hulls(&mut self, hulls: BTreeMap<String, ModelHulls>) {
+        self.model_hulls = hulls
+            .into_iter()
+            .map(|(asset, mut measured)| {
+                measured.hulls.retain(ModelHull::is_valid);
+                measured.hulls.truncate(MAX_MODEL_PARTS);
+                measured.notes.truncate(MAX_MODEL_PARTS);
+                (asset, measured)
+            })
+            .filter(|(_, measured)| !measured.hulls.is_empty() || !measured.notes.is_empty())
+            .collect();
+    }
+
+    /// The collider the file of the model asset `asset` says is its default; `None` when the
+    /// host gave none (the file says nothing, or says it wrongly).
+    pub fn model_default(&self, asset: &str) -> Option<&ModelCollider> {
+        self.model_defaults.get(asset)
+    }
+
+    /// Every asset's default collider the host gave, by path.
+    pub fn all_model_defaults(&self) -> &BTreeMap<String, ModelCollider> {
+        &self.model_defaults
+    }
+
+    /// Hands over what the files of the model assets declare as their default collider (by
+    /// asset path): `asset.extras.gamecraft.collider`, as a model written with `auto` takes
+    /// it. Derived data: it is not written to the file and does not change the document's
+    /// text. A default of `auto` (which says nothing) or a `from` that is empty or too long
+    /// is left out: the model then takes `box`.
+    pub fn set_model_defaults(&mut self, defaults: BTreeMap<String, ModelCollider>) {
+        self.model_defaults = defaults
+            .into_iter()
+            .filter(|(_, collider)| {
+                !matches!(collider, ModelCollider::Auto)
+                    && collider.convex_from().is_none_or(|name| {
+                        !name.trim().is_empty() && name.chars().count() <= MAX_COLLIDER_NAME_CHARS
+                    })
+            })
+            .collect();
     }
 
     /// The name of the material the ground is made of, as the terrain names it; `None` without
@@ -668,6 +868,65 @@ impl World {
     /// The material of the world's `materials` with this name.
     pub fn material(&self, name: &str) -> Option<&Material> {
         self.materials.get(name)
+    }
+
+    /// What still names the material `name` ([`MaterialUsers`]): the ground, every entity with
+    /// a `material` component of it, every character that wears a plate of it, and every entity
+    /// whose model collides as its own geometry with a part the asset says is made of it. One
+    /// walk over the entities, in id order. A name the world's `materials` does not have is
+    /// looked for as it is: this says who would be left naming it.
+    pub fn material_users(&self, name: &str) -> MaterialUsers {
+        let mut users = MaterialUsers {
+            ground: self.ground_material_name() == Some(name),
+            ..MaterialUsers::default()
+        };
+        if let Some(terrain) = &self.terrain {
+            for (index, layer) in terrain.layers.iter().enumerate() {
+                if layer.made_of.as_deref() == Some(name) {
+                    users.layers.push((index, layer.name.clone()));
+                }
+            }
+        }
+        for entity in self.entities() {
+            if entity.made_of().is_some_and(|m| m.material == name) {
+                users.made_of.push(entity.id);
+            }
+            if let Some(plates) = entity.plates() {
+                let zones: Vec<String> = plates
+                    .plates
+                    .iter()
+                    .filter(|plate| plate.material == name)
+                    .map(|plate| plate.zone.clone())
+                    .collect();
+                if !zones.is_empty() {
+                    users.plates.push((entity.id, zones));
+                }
+            }
+            if let Some(model) = entity.model()
+                && model.collider == ModelCollider::Mesh
+                && self.part_is_made_of(&model.asset, name)
+            {
+                users.model_parts.push((entity.id, model.asset.clone()));
+            }
+        }
+        users
+    }
+
+    /// Whether a collision part of the asset `asset` that the world has says it is made of
+    /// `name`: the parts the host handed over, each with what its node named, as a round meets
+    /// them ([`World::model_boxes_with_materials`]).
+    fn part_is_made_of(&self, asset: &str, name: &str) -> bool {
+        let Some(parts) = self.model_parts.get(asset) else {
+            return false;
+        };
+        self.model_part_materials
+            .get(asset)
+            .is_some_and(|materials| {
+                materials
+                    .iter()
+                    .zip(parts)
+                    .any(|(material, _)| material.as_deref() == Some(name))
+            })
     }
 
     /// The sheet `name` of the world's `sheets` ([`crate::sprite`]); `None` when there is none.
@@ -1556,10 +1815,11 @@ impl World {
     /// chain of parents above them passes through it), found with a walk over the entities per
     /// level of the deepest chain. Every entity is checked as by `validate` when the change
     /// could make an entity it did not touch invalid in any other way: a prefab changed, a
-    /// material came, went or changed, a sheet went or was cut into fewer frames, an entity
-    /// got another parent, `next_entity_id` went down, or the terrain's grid changed and a
-    /// road that flattens the ground may now take more work than is allowed. Returns how many
-    /// entities it checked, a measure of the work (AGENTS.md rule 18).
+    /// material went (one that came or changed its numbers leaves every name where it was), a
+    /// sheet went or was cut into fewer frames, an entity got another parent,
+    /// `next_entity_id` went down, or the terrain's grid changed and a road that flattens the
+    /// ground may now take more work than is allowed. Returns how many entities it checked, a
+    /// measure of the work (AGENTS.md rule 18).
     ///
     /// When `before` is not valid, an error of `validate` may go unreported; the session
     /// calls this only with a world that passed.
@@ -1596,11 +1856,17 @@ impl World {
     /// The keys of the entities that differ from `before`'s, when they are all that needs
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
     fn changed_entities(&self, before: &World) -> Option<Changes> {
-        // A material that came, went or changed can leave any entity's reference dangling.
-        // The layers too: another table gives every named layer another bit. And a sheet that
-        // went or was cut into fewer frames ([`World::sheet_frames_shrank`]).
+        // A material that went can leave any entity's reference dangling; one that came or
+        // changed its numbers cannot (every name is still there, and nothing an entity is
+        // checked against reads a material's fields), so `material.set` on a running world
+        // costs what it changed (2026-12-07). The layers too: another table gives every named
+        // layer another bit. And a sheet that went or was cut into fewer frames
+        // ([`World::sheet_frames_shrank`]).
         if self.prefabs != before.prefabs
-            || self.materials != before.materials
+            || before
+                .materials
+                .keys()
+                .any(|name| !self.materials.contains_key(name))
             || self.sheet_frames_shrank(before)
             || self.physics != before.physics
             || self.next_entity_id < before.next_entity_id
@@ -2030,6 +2296,15 @@ impl World {
                 return Err(body_with_children(parent, entity));
             }
             if entity.body().is_some() {
+                // An item in a slot is carried, not moved by the physics: a body on it would
+                // stand at a position that means nothing while it is stowed. A pick up takes
+                // the `body` off ([`crate::World::stow`]); a document that keeps one is
+                // refused here.
+                if let Some(inside) = self.inside(entity.id)
+                    && let Err(e) = self.check_not_stowed_body(entity, inside)
+                {
+                    return Err(e);
+                }
                 bodies.push(entity.id);
             }
         }
@@ -2045,6 +2320,26 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// The error for a `body` on the item `entity`, which sits in the slot `inside`: an item
+    /// in a slot is not a rigid body.
+    fn check_not_stowed_body(&self, entity: &Entity, inside: Inside) -> Result<(), WorldError> {
+        let slot = self
+            .entity(inside.container)
+            .and_then(Entity::container)
+            .and_then(|c| c.slots.get(inside.slot))
+            .map_or_else(String::new, |s| s.name.clone());
+        let ctx = crate::error::Ctx::entity(entity.id);
+        Err(ctx.invalid(
+            "components",
+            "{\"type\": \"body\"}",
+            format!(
+                "an item in a slot is not a rigid body: entity {} is in slot {slot:?} of \
+                 entity {}; take the `body` off, or the item out of the slot",
+                entity.id, inside.container
+            ),
+        ))
     }
 
     /// The joints of the entities `checked`: each names, when it names another entity, one
@@ -2474,6 +2769,8 @@ impl World {
             model_bounds: BTreeMap::new(),
             model_parts: BTreeMap::new(),
             model_part_materials: BTreeMap::new(),
+            model_hulls: BTreeMap::new(),
+            model_defaults: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
             model_nodes: BTreeMap::new(),

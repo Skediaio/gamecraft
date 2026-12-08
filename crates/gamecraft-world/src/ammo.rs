@@ -41,6 +41,20 @@ pub struct Ammo {
     /// inert round it may be absent or `null` (a number given is kept as it is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muzzle_velocity_mps: Option<f64>,
+    /// The barrel `muzzle_velocity_mps` is given at, metres, above 0 and at most 20: a
+    /// launcher's shot gets the round's speed at its own barrel ([`Self::muzzle_velocity_at`],
+    /// `docs/design/ballistics.md`, *The barrel*). Left out, or set without
+    /// `velocity_per_barrel_m`: the speed is the card's at any barrel, as it always was.
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_barrel_m: Option<f64>,
+    /// How much the speed changes per metre of barrel, metres per second per metre, signed (a
+    /// rifle's round loses some 40 m/s from a 0.51 m barrel to a 0.37 m one at -300), from
+    /// `reference_barrel_m`: at that barrel the speed is `muzzle_velocity_mps` itself. Needs
+    /// `reference_barrel_m`. Left out: the speed does not change with the barrel. Written only
+    /// when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity_per_barrel_m: Option<f64>,
     /// Projectile mass, kilograms, as [`Self::muzzle_velocity_mps`] is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mass_kg: Option<f64>,
@@ -66,6 +80,13 @@ pub struct Ammo {
     /// Tissue penetration depth, metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tissue_depth_m: Option<f64>,
+    /// The round's penetration of armour, millimetres of rolled homogeneous armour equivalent
+    /// at `penetration_ref_mps` ([`Launcher::penetration_mm`]); both together or neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_mm: Option<f64>,
+    /// The speed `penetration_mm` is given at, metres per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_ref_mps: Option<f64>,
     /// How the projectile fragments in tissue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fragmentation: Option<Fragmentation>,
@@ -139,11 +160,31 @@ impl AmmoMeta {
     pub fn as_json(&self) -> &str {
         self.0.get()
     }
+
+    /// What the object says, whatever its text: the same JSON value whether it is written over
+    /// several lines with its keys unsorted (a pack's file) or compact with its keys sorted
+    /// (a save, which is a JSON value). `None` for text that is not JSON, which no reader
+    /// makes: the text always comes from a parsed document.
+    fn meaning(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(self.0.get()).ok()
+    }
 }
 
+/// The same object, however it is written. A card read typed (a pack's `ammo.json`, a journal
+/// file) keeps its `meta` as the pack wrote it, and a card read from a JSON value (a save:
+/// `sim.save` answers one, and a host writes and reads it as such) has it compact with its
+/// keys sorted. Both are the card the pack wrote, and the journal of a save is compared with
+/// the journal of the run card by card (`gamecraft_engine::save_cmds`): before 2026-12-07 the
+/// texts were compared, so a save of a pack whose `ammo.json` is laid out over several lines
+/// never matched its own run. `meta` is in no hash and nothing in the engine reads it, so only
+/// the comparison of two cards is by what the object says; the text each keeps stays as it is.
 impl PartialEq for AmmoMeta {
     fn eq(&self, other: &Self) -> bool {
         self.as_json() == other.as_json()
+            || match (self.meaning(), other.meaning()) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            }
     }
 }
 
@@ -258,6 +299,8 @@ impl Ammo {
                 ("ballistic_coefficient", self.ballistic_coefficient),
                 ("diameter_mm", self.diameter_mm),
                 ("tissue_depth_m", self.tissue_depth_m),
+                ("penetration_mm", self.penetration_mm),
+                ("penetration_ref_mps", self.penetration_ref_mps),
             ] {
                 if let Some(value) = value
                     && !(value.is_finite() && value >= 0.0)
@@ -284,7 +327,9 @@ impl Ammo {
                     ),
                 ));
             }
-            return self.validate_presentation();
+            return self
+                .validate_barrel()
+                .and_then(|()| self.validate_presentation());
         }
         let required = |field: &str, value: Option<f64>| match value {
             Some(value) => Ok(value),
@@ -299,9 +344,13 @@ impl Ammo {
             muzzle_velocity_mps: required("muzzle_velocity_mps", self.muzzle_velocity_mps)?,
             mass_kg: required("mass_kg", self.mass_kg)?,
             ballistic_coefficient: required("ballistic_coefficient", self.ballistic_coefficient)?,
+            reference_barrel_m: self.reference_barrel_m,
+            velocity_per_barrel_m: self.velocity_per_barrel_m,
             diameter_mm: self.diameter_mm,
             penetrator: self.penetrator,
             tissue_depth_m: self.tissue_depth_m,
+            penetration_mm: self.penetration_mm,
+            penetration_ref_mps: self.penetration_ref_mps,
             fragmentation: self.fragmentation.clone(),
             sound_event: self.sound_event.clone(),
             ..Launcher::default()
@@ -321,6 +370,32 @@ impl Ammo {
             other => other,
         })?;
         self.validate_presentation()
+    }
+
+    /// The barrel fields of this round's card, checked as a launcher's are (`launcher.validate`):
+    /// the errors name the round and the field.
+    fn validate_barrel(&self) -> Result<(), WorldError> {
+        crate::barrel::validate(
+            Ctx::WORLD,
+            |field| self.field(field),
+            self.muzzle_velocity_mps.unwrap_or(0.0),
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            None,
+        )
+    }
+
+    /// The speed this round leaves a launcher's barrel of `barrel_m` at, metres per second
+    /// (`gamecraft_world::velocity_at_barrel`): the card's `muzzle_velocity_mps` at the
+    /// reference barrel it names, changed by `velocity_per_barrel_m` per metre from there where
+    /// the card says both and the barrel is given; the card's own number otherwise, bit for bit.
+    pub fn muzzle_velocity_at(&self, barrel_m: Option<f64>) -> f64 {
+        crate::barrel::velocity_at_barrel(
+            self.muzzle_velocity_mps.unwrap_or(0.0),
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            barrel_m,
+        )
     }
 
     /// Checks the tracer, the tip colour and the case, whatever the round does when fired.

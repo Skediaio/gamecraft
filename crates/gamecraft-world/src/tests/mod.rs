@@ -1,6 +1,7 @@
 //! Unit tests of the crate, one file per area.
 
 mod ambient_occlusion;
+mod ammo_meta;
 mod attachments;
 mod audio;
 mod bake;
@@ -26,6 +27,7 @@ mod joint;
 mod jump;
 mod layer;
 mod leaves;
+mod loose;
 mod markings;
 mod materials;
 mod mixer;
@@ -37,6 +39,7 @@ mod parts;
 mod prefab;
 mod prism;
 mod road;
+mod road_junctions;
 mod scale;
 mod scenario;
 mod sculpt;
@@ -52,6 +55,7 @@ mod terrain;
 mod text;
 mod validation;
 mod vehicle;
+mod vehicle_sound;
 mod view;
 mod water;
 
