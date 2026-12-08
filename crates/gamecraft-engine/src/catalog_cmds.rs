@@ -606,9 +606,11 @@ const MODEL_FIELDS: &[Field] = &[
         None,
         "The gear a character wears, a plain list in the order it was put on (at most 32): \
          `mesh` (required: the item's glTF), `slot` (one item per slot), `layer` (a higher layer \
-         covers a lower one), `mount` (`skeleton`, the default, for a skinned item, or a socket \
-         of the character's model such as `socket_head` for a rigid one), `hides` (body regions \
-         not drawn: `body_torso`), `covers` (sockets whose lower items are dropped), \
+         covers a lower one; left out, the slot's usual one: a shirt 20, armour 40), `mount` \
+         (`skeleton`, the default, for a skinned item, or a socket of the character's model such \
+         as `socket_head` for a rigid one), `hides` (the body regions it covers fully, by name: \
+         `body_torso`; not drawn in the body nor in any lower layer while it is worn), `covers` \
+         (sockets whose lower items are dropped), \
          `provides_sockets`, `wants_variant` (`{uniform_top: deflated}`), `variants` (name to \
          mesh) and `first_person` (`both` or `third_only`); the keys of a pack's `items.json` \
          item, whose other keys are ignored. A skinned item follows every pose of the body, a \
