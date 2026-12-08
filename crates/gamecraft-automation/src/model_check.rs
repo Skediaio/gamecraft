@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 /// `wheels` and the seats' `id`s are read for a check; the rest are the component's own,
 /// `wheel_substeps` and `anti_roll` (vehicle dynamics step 1) among them. Every parameter of
 /// `vehicle.add` but its `entity` is among them, and a test keeps it so.
-const VEHICLE_FIELDS: [&str; 14] = [
+const VEHICLE_FIELDS: [&str; 15] = [
     "type",
     "wheels",
     "max_steer_deg",
@@ -37,6 +37,7 @@ const VEHICLE_FIELDS: [&str; 14] = [
     "anti_roll",
     "drivetrain",
     "brakes",
+    "sound",
 ];
 const SEAT_FIELDS: [&str; 6] = ["id", "role", "position", "exit", "yaw_deg", "camera"];
 
@@ -179,9 +180,10 @@ pub(crate) fn vehicle_shape(command: &str, p: &Fields) -> Result<Option<VehicleS
             ));
         }
     }
-    // The drivetrain and the brakes are the component's own (the design's step 3): they are
-    // taken as `vehicle.add` takes them, an object or null, and are not read here.
-    for block in ["drivetrain", "brakes"] {
+    // The drivetrain, the brakes and the sound are the component's own (the design's step 3
+    // and sound.md): they are taken as `vehicle.add` takes them, an object or null, and are
+    // not read here.
+    for block in ["drivetrain", "brakes", "sound"] {
         if let Some(given) = v.get(block)
             && !given.is_object()
         {

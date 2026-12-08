@@ -981,7 +981,13 @@ impl Host {
     /// (the page fetches its sounds itself).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn sound_files(&self) -> Option<crate::assets::SoundFiles> {
-        self.sounds.clone().map(crate::assets::SoundFiles::new)
+        self.sounds.clone().map(|catalog| {
+            crate::assets::SoundFiles::new(catalog).with_assets(
+                self.assets
+                    .iter()
+                    .map(|(path, asset)| (path.clone(), asset.dir.clone())),
+            )
+        })
     }
 
     /// The open project and its folder, if the document came from one on a native host.
