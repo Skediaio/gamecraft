@@ -2689,7 +2689,7 @@ impl World {
             "shape.base",
             "\"terrain\"",
             "a prism whose bottom follows the ground stands on a terrain, and this world has \
-             none; give the world a terrain (terrain.set) before it, or leave `base` out",
+             no terrain; give the world a terrain (terrain.set) before it, or leave `base` out",
         ))
     }
 

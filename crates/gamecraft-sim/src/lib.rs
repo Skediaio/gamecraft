@@ -7711,20 +7711,19 @@ impl Sim {
         self.sync_terrain();
         self.sync_walls();
         self.sync_statics(before, touched);
-        // After a whole take-over every collider was made from the ground there is.
-        if touched.is_none() {
-            self.feet_of = None;
-        }
         self.sync_footing();
     }
 
     /// The prisms on the terrain (`shape.base` `terrain`), whose walls are taken down to
     /// the ground. The solids the characters meet are made again from another ground
     /// ([`solid::Solids::set_ground`]); the colliders are made again when the ground is
-    /// another field than the one they were made from: every fixed collider, in id order,
-    /// as a whole take-over makes them, so the library holds them in the same order after
-    /// either. The ground is the same under a change that does not touch it, and a world
-    /// without a prism on the terrain never makes a collider again for it.
+    /// another field than the one they were made from (another terrain, or a road that
+    /// starts or stops levelling it): every fixed collider, in id order, as a whole
+    /// take-over makes them, so the library holds them in the same order after either. An
+    /// entity a whole take-over finds unchanged keeps its collider, so a prism on the
+    /// terrain would else meet the ground there was. The ground is the same under a change
+    /// that does not touch it, and a world without a prism on the terrain never makes a
+    /// collider again for it.
     fn sync_footing(&mut self) {
         let Some(field) = self.heights.clone() else {
             self.feet_of = None;
@@ -7737,8 +7736,8 @@ impl Sim {
         {
             return;
         }
-        // Colliders kept from another ground (after a whole take-over, or one that made
-        // every collider again, nothing was kept: all were made from this ground).
+        // Colliders kept from another ground (when nothing was kept, as after the first
+        // take-over, all were made from this ground).
         let kept = self.feet_of.is_some() && self.statics_made;
         self.feet_of = Some(field);
         if !kept || !self.stands_on_the_ground() {

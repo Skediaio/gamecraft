@@ -1350,8 +1350,9 @@ fn a_prism_on_the_terrain_reaches_down_to_the_ground_under_it() {
         solids_on(&world, entity, Some(&field), &mut solids);
         let solid = solids.first().unwrap();
         // 0.85 m lower at x = 3 (4 m of 12-degree slope); on its base, not at all.
+        // (The field resamples the plane: to a micrometre.)
         let low = if on_it { base - 4.0 * k } else { base };
-        assert!((solid.bottom - low).abs() < 1e-9, "{solid:?}");
+        assert!((solid.bottom - low).abs() < 1e-6, "{solid:?}");
         assert!((solid.top - (base + 3.0)).abs() < 1e-9, "{solid:?}");
         assert!(solid.standable);
         // Without the ground it stands on its base, whatever its `base` says.

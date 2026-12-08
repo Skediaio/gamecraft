@@ -10278,11 +10278,12 @@ pub fn prism_body(hashes: &mut Hashes) -> Result<(), String> {
              goes down to the ground"
         ));
     }
-    // A ray uphill, a quarter metre up: under the base of the ramp, into its wall.
+    // A ray uphill, a quarter metre up and beside the walker: under the base of the ramp,
+    // into its wall.
     let hit = run(
         &mut play.session,
         "query.raycast",
-        &json!({"origin": [-5.0, 0.25, 0.0], "direction": [1.0, 0.0, 0.0], "max_m": 20}),
+        &json!({"origin": [-5.0, 0.25, 1.5], "direction": [1.0, 0.0, 0.0], "max_m": 20}),
     )?;
     let normal: Option<Vec<f64>> = hit
         .get("normal")

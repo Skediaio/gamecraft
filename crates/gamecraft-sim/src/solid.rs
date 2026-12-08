@@ -267,8 +267,10 @@ impl Solids {
             // The solids the entity had go out; its own come in below.
             while old.peek().is_some_and(|(_, owner)| *owner == id) && old.next().is_some() {}
             if let Some(entity) = world.entity(id) {
-                let mut now = Solids::default();
-                now.ground = self.ground.clone();
+                let mut now = Solids {
+                    ground: self.ground.clone(),
+                    ..Solids::default()
+                };
                 now.add(world, entity);
                 solids.extend(now.solids);
                 owners.extend(now.owners);
