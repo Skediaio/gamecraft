@@ -503,6 +503,15 @@ fn every_world_command_acts_on_the_running_world() {
             s.run("body.add", &serde_json::json!({"entity": "Crate"}))
                 .unwrap();
         }
+        if name == "entity.detach" {
+            // Its example makes the crate stand on its own; the example world's has no parent
+            // (giving it one would change its hash): it gets one first.
+            s.run(
+                "entity.attach",
+                &serde_json::json!({"id": "Crate", "parent": "Oak"}),
+            )
+            .unwrap();
+        }
         if name.starts_with("task.") {
             // Their examples name a task on the example world's crate, which has none
             // (giving it one would change its hash): it gets one first.
