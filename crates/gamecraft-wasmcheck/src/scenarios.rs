@@ -10548,7 +10548,7 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
         return Err(format!("the hit at the pier is not brick: {pier_hit}"));
     }
     play.step(9 * CHECKPOINT_TICKS)?;
-    let position_of = |play: &mut Play, name: &str| -> Result<Vec<f64>, String> {
+    let position_of = |play: &mut Play, name: &str| -> Result<[f64; 3], String> {
         let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
         serde_json::from_value(
             entity
