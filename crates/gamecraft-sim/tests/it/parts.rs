@@ -1060,3 +1060,263 @@ fn the_hashes_of_a_run_with_loose_parts_are_pinned() {
         "a second and a half after the first shot"
     );
 }
+
+/// How far the body that fires has bent, and where its case leaves from
+/// (`decisions.md`, 2026-12-08, *A carried weapon's frame follows the stance*): the weapon
+/// keeps the place it has relative to a standing body's eyes, as the body crouches, stands on
+/// a lower notch or leans, and a body that lies brings the port level with the bore its shot
+/// leaves from, by the share it lies. The numbers are the simulation's own (`sim.eye`, the
+/// stance ladder) and the document's (`sight_height_m`): none is written here twice.
+mod carried {
+    use super::*;
+    use gamecraft_sim::stance::{LEAN_SHIFT_M, NOTCHES};
+    use gamecraft_sim::{DT, stance::Stance};
+
+    /// The standing eye height of the tests' character.
+    const EYE_M: f64 = 1.65;
+
+    fn near(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+        (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol && (a[2] - b[2]).abs() <= tol
+    }
+
+    fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+        ((a[0] - b[0]) * (a[0] - b[0])
+            + (a[1] - b[1]) * (a[1] - b[1])
+            + (a[2] - b[2]) * (a[2] - b[2]))
+            .sqrt()
+    }
+
+    /// One shot of a body in the posture `input` asks for, once the body has it: the case it
+    /// threw and where the simulation had the port at the shot.
+    fn shot_in(
+        launcher: Launcher,
+        input: &Input,
+        ticks: u64,
+    ) -> (Sim, EntityId, gamecraft_sim::Loose) {
+        let (mut sim, id) = armed(launcher);
+        sim.set_input(id, input.clone()).unwrap();
+        sim.step(ticks);
+        sim.set_input(
+            id,
+            Input {
+                fire: true,
+                ..input.clone()
+            },
+        )
+        .unwrap();
+        sim.step(1);
+        let parts = sim.loose_parts();
+        assert_eq!(parts.len(), 1, "a case: {:?}", sim.problems());
+        (sim, id, parts[0].clone())
+    }
+
+    /// A body lying throws its case from where it carries the weapon: the port level with
+    /// the bore its shot leaves from (its eyes: the rifle declares no sight), as far ahead
+    /// of its feet as its eyes are and beside them as it stood. Until the frame followed the
+    /// stance the case left from where a body standing tall carried the port, 1.3 m above.
+    #[test]
+    fn a_lying_body_throws_its_case_from_level_with_its_bore_where_its_eyes_are() {
+        let (sim, id, case) = shot_in(
+            rifle(4),
+            &Input {
+                stance: Stance::Prone,
+                ..Input::default()
+            },
+            80,
+        );
+        let upright = sim.posture(id).unwrap().upright;
+        assert!((upright - NOTCHES[1]).abs() < 1e-12, "prone, up: {upright}");
+        let eye = sim.eye(id).unwrap();
+        assert!((eye[1] - NOTCHES[1] * EYE_M).abs() < 1e-9, "{eye:?}");
+        // The port: 2 cm right of the eyes and 10 cm ahead of them, as it was of the
+        // standing eyes, and level with them: no sight is declared, so the bore is there.
+        let outlet = case.outlet.pose.position;
+        let want = [eye[0] + PORT[0], eye[1], eye[2] + PORT[2]];
+        assert!(
+            near(outlet, want, 1e-9),
+            "{outlet:?} against {want:?}; it stood at {PORT:?}"
+        );
+        assert!(
+            outlet[1] < 0.5,
+            "a lying body's port is near the ground: {outlet:?}"
+        );
+        // One tick out of the port to the right (east: the body faces north), a little down:
+        // the step it was thrown in flew it already, as a standing body's case does.
+        let thrown_from = [
+            outlet[0] + 3.0 * DT,
+            outlet[1] - 0.5 * 9.81 * DT * DT,
+            outlet[2],
+        ];
+        let at = case.pose.position;
+        assert!(
+            (at[0] - thrown_from[0]).abs() < 1e-6
+                && (at[1] - thrown_from[1]).abs() < 1e-3
+                && (at[2] - thrown_from[2]).abs() < 1e-9,
+            "{at:?} against {thrown_from:?}",
+            case.pose
+        );
+    }
+
+    /// With a sight the bore is `sight_height_m` under the eyes, and so is a lying body's
+    /// port: the launcher's own number, read as the shot's origin reads it.
+    #[test]
+    fn a_lying_body_s_port_is_sight_height_under_its_eyes() {
+        let mut launcher = rifle(4);
+        launcher.sight_height_m = Some(0.1);
+        let (sim, id, case) = shot_in(
+            launcher,
+            &Input {
+                stance: Stance::Prone,
+                ..Input::default()
+            },
+            80,
+        );
+        let outlet = case.outlet.pose.position;
+        let eye = sim.eye(id).unwrap();
+        assert!(
+            (outlet[1] - (eye[1] - 0.1)).abs() < 1e-9,
+            "{outlet:?} against the bore {:?}",
+            eye[1] - 0.1
+        );
+    }
+
+    /// A crouched body carries the port where a standing one does, under its eyes: the
+    /// middle crouch has its eyes 0.74 m lower, and the port with them.
+    #[test]
+    fn a_crouched_body_throws_its_case_from_under_its_eyes_as_it_stands() {
+        let (sim, id, case) = shot_in(
+            rifle(4),
+            &Input {
+                stance: Stance::Crouch,
+                stance_height: 0.5,
+                ..Input::default()
+            },
+            40,
+        );
+        let upright = sim.posture(id).unwrap().upright;
+        assert!(
+            (upright - NOTCHES[3]).abs() < 1e-12,
+            "the middle crouch: {upright}"
+        );
+        let eye = sim.eye(id).unwrap();
+        let outlet = case.outlet.pose.position;
+        let want = [eye[0] + PORT[0], eye[1] + PORT[1] - EYE_M, eye[2] + PORT[2]];
+        assert!(
+            near(outlet, want, 1e-9),
+            "{outlet:?} against {want:?}; it stood at {PORT:?}"
+        );
+        assert!(
+            (outlet[1] - (PORT[1] - 0.7425)).abs() < 1e-6,
+            "0.7425 m under where the standing body had it: {outlet:?}"
+        );
+    }
+
+    /// A body standing on a lower notch is lower, and so is its port: the stand's lowest
+    /// notch keeps 0.8 of the standing height.
+    #[test]
+    fn a_body_on_a_lower_standing_notch_carries_its_port_as_low_as_its_eyes() {
+        let (sim, id, case) = shot_in(
+            rifle(4),
+            &Input {
+                stance: Stance::Stand,
+                stance_height: 0.0,
+                ..Input::default()
+            },
+            20,
+        );
+        let upright = sim.posture(id).unwrap().upright;
+        assert!(
+            (upright - NOTCHES[5]).abs() < 1e-12,
+            "stand, low: {upright}"
+        );
+        let eye = sim.eye(id).unwrap();
+        let outlet = case.outlet.pose.position;
+        let want = [eye[0] + PORT[0], eye[1] + PORT[1] - EYE_M, eye[2] + PORT[2]];
+        assert!(near(outlet, want, 1e-9), "{outlet:?} against {want:?}");
+        assert_eq!(outlet[2], PORT[2], "as far ahead as it stood");
+    }
+
+    /// A lean carries the weapon sideways with the eyes and the shoulders; a head that turns
+    /// moves neither, and leaves the frame of a body standing tall as it was, bit for bit.
+    #[test]
+    fn a_lean_carries_the_port_sideways_and_a_turned_head_moves_nothing() {
+        let (.., case) = shot_in(
+            rifle(4),
+            &Input {
+                head_yaw_deg: 30.0,
+                ..Input::default()
+            },
+            1,
+        );
+        assert_eq!(
+            case.outlet.pose.position, PORT,
+            "the head turned: the standing frame, untouched"
+        );
+        let (sim, id, case) = shot_in(
+            rifle(4),
+            &Input {
+                lean: 1.0,
+                ..Input::default()
+            },
+            10,
+        );
+        assert!((sim.posture(id).unwrap().lean - 1.0).abs() < 1e-12);
+        let eye = sim.eye(id).unwrap();
+        assert!(
+            (eye[0] - LEAN_SHIFT_M).abs() < 1e-9,
+            "the eye leans: {eye:?}"
+        );
+        let outlet = case.outlet.pose.position;
+        let want = [PORT[0] + LEAN_SHIFT_M, PORT[1], PORT[2]];
+        assert!(near(outlet, want, 1e-9), "{outlet:?} against {want:?}");
+    }
+
+    /// The frame moves with the body as it goes down, never in a jump: a shot every few
+    /// ticks from standing tall to prone, each case leaves less than half a metre from where
+    /// the one before did, the first from the standing port and the last from a lying body's.
+    #[test]
+    fn the_carried_frame_follows_the_body_down_without_a_jump() {
+        let (mut sim, id) = armed(rifle(20));
+        sim.set_input(
+            id,
+            Input {
+                fire: true,
+                stance: Stance::Prone,
+                ..Input::default()
+            },
+        )
+        .unwrap();
+        for _ in 0..80 {
+            sim.step(1);
+        }
+        let parts = sim.loose_parts();
+        assert!(
+            parts.len() >= 10,
+            "{} shots on the way down: {:?}",
+            parts.len(),
+            sim.problems()
+        );
+        let outlets: Vec<[f64; 3]> = parts.iter().map(|p| p.outlet.pose.position).collect();
+        assert!(
+            apart(outlets[0], PORT) < 0.4,
+            "the first from the standing port: {:?}",
+            outlets[0]
+        );
+        for pair in outlets.windows(2) {
+            let step = apart(pair[0], pair[1]);
+            assert!(
+                step < 0.5,
+                "never a jump: {step} m from {:?} to {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        let eye = sim.eye(id).unwrap();
+        let last = outlets[outlets.len() - 1];
+        let want = [eye[0] + PORT[0], eye[1], eye[2] + PORT[2]];
+        assert!(
+            near(last, want, 1e-9),
+            "the last from a lying body's port: {last:?} against {want:?}"
+        );
+    }
+}

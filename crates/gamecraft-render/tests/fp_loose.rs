@@ -8,9 +8,11 @@
 //! drawn is asked of the renderer ([`WorldRenderer::drawn_loose_parts`],
 //! [`WorldRenderer::held_frame`]) and checked against the picture: the still is taken through
 //! the eyes of a character whose body is left out, so the held weapon alone is in it
-//! (`out/render-fp-loose-port.png`). A body crouched or lying draws its weapon far from where
-//! the simulation stands it: there the case is where the simulation has it from the first
-//! frame. The GPU test skips without an adapter (and fails with
+//! (`out/render-fp-loose-port.png`). The simulation's carried weapon follows the stance as
+//! the picture does (`decisions.md`, 2026-12-08), so for a body crouched
+//! (`out/render-fp-loose-crouched.png`) or lying (`out/render-fp-loose-lying.png`) the two
+//! ports are a hand's width apart as well, and the case is handed over from the drawn weapon
+//! as a standing body's is. The GPU test skips without an adapter (and fails with
 //! `GAMECRAFT_REQUIRE_GPU=1`). The weapon is the engine's example weapon; the body is built
 //! in the test.
 
@@ -27,7 +29,7 @@ use gamecraft_render::{
     Camera, HANDOVER_MAX_M, HANDOVER_S, Held, LoosePart, Picture, PictureRequest, Shot, Thrown,
     WorldRenderer, encode_png, headless_gpu,
 };
-use gamecraft_sim::{DT, Input, Sim};
+use gamecraft_sim::{DT, Input, Sim, stance::Stance};
 use gamecraft_world::attachments::Socket;
 use gamecraft_world::held::HeldModels;
 use gamecraft_world::{
@@ -657,66 +659,243 @@ fn aimed_the_case_leaves_the_port_of_the_weapon_as_aimed() {
     assert!(distance(simulated, drawn_port) > 0.05);
 }
 
-/// A body lying rests its weapon at the height of its sight, and the simulation stands the
-/// weapon on the entity's frame whatever the stance: the two ports are more than a metre
-/// apart, further than the handover is for ([`HANDOVER_MAX_M`]). The case is where the
-/// simulation has it from the first frame, as before the handover.
+/// The same shot from a body the simulation has bent to the stance `stance` at
+/// `stance_height` (80 ticks of it, enough for the longest way down), seen through its eyes
+/// where [`Sim::eye`] puts them, holding the weapon as the view holds it for a body lying by
+/// `lying`. The simulation's carried weapon follows the stance as the picture does
+/// (`decisions.md`, 2026-12-08): the port where the simulation has it and the port of the
+/// weapon as the view draws it are within [`HANDOVER_MAX_M`], so the case is handed over from
+/// the drawn weapon's port as a standing body's is: the tick after the shot the drawn case is
+/// the simulated pose moved by the distance between the two ports (short of the whole move by
+/// what has faded of it), one tick's flight out of the drawn port, and once the handover is
+/// over it is the simulated pose, bit for bit. The still of the first frame the case is clear
+/// of the weapon is saved as `name`, with the frame by frame in a text file of that name.
+fn bent(r: &mut WorldRenderer, stance: Stance, stance_height: f64, lying: f64, name: &str) {
+    let (world, hf, mut sim, walker) = scene();
+    let in_it = Input {
+        stance,
+        stance_height,
+        ..Input::default()
+    };
+    sim.set_input(walker, in_it.clone()).unwrap();
+    sim.step(80);
+    sim.set_input(
+        walker,
+        Input {
+            fire: true,
+            ..in_it.clone()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    sim.set_input(walker, in_it).unwrap();
+    assert_eq!(sim.take_fired().len(), 1);
+    assert_eq!(sim.loose_parts().len(), 1, "{:?}", sim.problems());
+    let thrown = sim.loose_parts()[0].clone();
+    assert_eq!(thrown.outlet.socket, "eject_port");
+    let outlet = thrown.outlet.pose.position;
+    let eye = sim
+        .eye(walker)
+        .expect("where the posture puts the character's eyes");
+    let camera = Camera {
+        position: eye,
+        target: [eye[0], eye[1], eye[1] - 10.0],
+        fov_y_deg: 70.0,
+    };
+
+    r.set_followed_character(Some(walker));
+    r.set_hidden_character(Some(walker));
+    r.set_held(Some(Held::settled(false).lying(lying)));
+    let problems = r.sync(&world, Some(&hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    r.shot(
+        walker,
+        Shot::Fire,
+        1.0 - DT,
+        [eye[0], eye[1], eye[2] - 0.9],
+        None,
+    );
+    r.set_out_nodes(sim.out_nodes());
+    r.set_loose_parts(Vec::new());
+    let _ = picture(r, camera, 1.0);
+    let frame = r
+        .held_frame()
+        .expect("the weapon is drawn on the held frame");
+    let port = world
+        .model_sockets(WEAPON)
+        .unwrap()
+        .get("eject_port")
+        .expect("the example weapon has the port");
+    let drawn_port = frame
+        .transform_point3(DVec3::from_array(port.position))
+        .to_array();
+    // One weapon at two places a hand's width apart: at the hip the view draws the weapon
+    // 14 cm right, 20 cm low and 10 cm ahead of where the body carries it (a lying body: not
+    // low), and the simulation has the port where the body carries the weapon, bent.
+    let offset = moved_by(drawn_port, outlet);
+    let offset_m = DVec3::from_array(offset).length();
+    println!(
+        "{name}: the eye {eye:?}; the port on the body {outlet:?}; the port as drawn {drawn_port:?}, {offset_m:.3} m apart",
+    );
+    assert!(
+        offset_m > 0.05,
+        "the drawn port is away from the body's: {offset_m} m"
+    );
+    assert!(
+        offset_m <= 0.3,
+        "one weapon at two places a hand's width apart, not two weapons: {offset_m} m"
+    );
+    assert!(
+        offset_m <= HANDOVER_MAX_M,
+        "within the handover's reach, {HANDOVER_MAX_M} m: {offset_m} m"
+    );
+
+    let mut still: Option<Still> = None;
+    let mut third: Option<Picture> = None;
+    let mut lines: Vec<String> = Vec::new();
+    let mut handed_over = String::new();
+    for step in 1..=9 {
+        if step > 1 {
+            sim.step(1);
+        }
+        let age_s = step as f64 * DT;
+        let at_s = 1.0 + (step - 1) as f64 * DT;
+        r.set_loose_parts(Vec::new());
+        let without = picture(r, camera, at_s);
+        r.set_loose_parts(loose(&sim));
+        let with = picture(r, camera, at_s);
+        let case = &r.drawn_loose_parts()[0];
+        let simulated = sim.loose_parts()[0].pose.position;
+        let (n, cx, cy) = differing(&with, &without);
+        let drawn_at = pixel(&camera, case.position);
+        let moved = distance(case.position, drawn_port);
+        let faded = (1.0 - case.handover) * offset_m;
+        let off_by = (DVec3::from_array(moved_by(case.position, simulated))
+            - DVec3::from_array(offset))
+        .length();
+        let line = format!(
+            "{step} ticks after the shot (age {age_s:.4} s, handover {:.3}): drawn {:?}, {:.3} m from the drawn port; simulated {:?}, {:.3} m from it; the drawn is the simulated moved by the ports' offset, short of the whole move by {:.4} m; {n} pixels, centred ({cx:.1}, {cy:.1}); the drawn case projects to ({:.1}, {:.1})",
+            case.handover,
+            case.position,
+            moved,
+            simulated,
+            distance(simulated, drawn_port),
+            off_by,
+            drawn_at.0,
+            drawn_at.1,
+        );
+        lines.push(line.clone());
+        println!("{line}");
+        if step == 1 {
+            assert_eq!(case.id, Some(thrown.id));
+            assert!(case.handover > 0.9, "{}", case.handover);
+            assert!(
+                off_by <= faded + 1e-9,
+                "{off_by} m, more than the {faded} m that faded"
+            );
+            assert!(
+                moved <= 0.04,
+                "{moved} m from the drawn port: {:?}",
+                case.position
+            );
+        }
+        if still.is_none() && n >= 20 {
+            still = Some(Still {
+                step,
+                shot: with,
+                drawn: case.position,
+                simulated,
+                n,
+                cx,
+                cy,
+                at: drawn_at,
+            });
+        } else if step == 3 {
+            third = Some(with);
+        }
+        if age_s >= HANDOVER_S {
+            handed_over = format!(
+                "the handover over, {step} ticks after the shot ({age_s:.4} s): drawn {:?}, simulated {simulated:?}, handover {}",
+                case.position, case.handover
+            );
+            assert_eq!(case.position, simulated, "handed over to the simulation");
+            assert_eq!(case.handover, 0.0);
+        }
+    }
+
+    std::fs::create_dir_all(out_dir()).unwrap();
+    let text = format!(
+        "{name}: the eye {eye:?}; the port on the body {outlet:?}; the port as drawn {drawn_port:?}, {offset_m:.3} m apart\n{}\n{handed_over}\n",
+        lines.join("\n")
+    );
+    std::fs::write(out_dir().join(name).with_extension("txt"), text).unwrap();
+    println!(
+        "wrote {}",
+        out_dir().join(name).with_extension("txt").display()
+    );
+    let Some(Still {
+        step,
+        shot,
+        n,
+        cx,
+        cy,
+        at: drawn_at,
+        ..
+    }) = still
+    else {
+        // The case did not show clear of the weapon in the first frames of this view: the
+        // third tick's frame is the still, for whoever looks to tell why.
+        println!(
+            "{name}: no frame with the case clear of the weapon; the third tick's is the still"
+        );
+        save(
+            name,
+            third.expect("the third tick after the shot was drawn"),
+        );
+        return;
+    };
+    println!("{handed_over}");
+    println!(
+        "{name}: the still, {step} ticks after the shot, {n} pixels centred on ({cx:.1}, {cy:.1}); the drawn case projects to ({:.1}, {:.1})",
+        drawn_at.0, drawn_at.1
+    );
+    save(name, &shot);
+    assert!(
+        apart(cx, cy, drawn_at) <= 6.0,
+        "({cx:.1}, {cy:.1}) against {drawn_at:?}"
+    );
+}
+
+/// A body lying throws its case from the port level with its bore, where its eyes are, and
+/// rests the weapon it draws at the height of its sight: the two ports are 14 cm apart, and
+/// the case leaves the weapon as the view holds it, a tick's flight out of its port.
 #[test]
-fn lying_the_case_is_where_the_simulation_has_it() {
+fn lying_the_case_leaves_the_port_of_the_weapon_as_the_view_holds_it() {
     let Some((_guard, mut r)) = renderer() else {
         return;
     };
     r.resize(W, H);
     r.provide_asset(BODY, body());
     r.provide_asset(WEAPON, weapon());
-    let (world, hf, mut sim, walker) = scene();
-    sim.set_input(
-        walker,
-        Input {
-            fire: true,
-            ..Input::default()
-        },
-    )
-    .unwrap();
-    sim.step(1);
-    sim.set_input(walker, Input::default()).unwrap();
-    // Prone, up on the elbows: the eye a fifth of its standing height (`stance::NOTCHES`).
-    let eye = [0.0, 0.2 * EYE[1], 0.0];
-    r.set_followed_character(Some(walker));
-    r.set_hidden_character(Some(walker));
-    r.set_held(Some(Held::settled(false).lying(1.0)));
-    assert!(r.sync(&world, Some(&hf)).is_empty());
-    r.set_out_nodes(sim.out_nodes());
-    r.set_loose_parts(loose(&sim));
-    let camera = Camera {
-        position: eye,
-        target: [eye[0], eye[1], eye[1] - 10.0],
-        fov_y_deg: 70.0,
+    bent(&mut r, Stance::Prone, 1.0, 1.0, "render-fp-loose-lying.png");
+}
+
+/// A body crouched carries its port as far under its eyes as it did standing, and the view
+/// draws the weapon at the hip of those eyes: 15 cm between the two ports, standing's 14, and
+/// the same handover.
+#[test]
+fn crouched_the_case_leaves_the_port_of_the_weapon_as_the_view_holds_it() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
     };
-    let _ = picture(&mut r, camera, 1.0);
-    let frame = r.held_frame().expect("lying, the weapon is drawn");
-    let port = world
-        .model_sockets(WEAPON)
-        .unwrap()
-        .get("eject_port")
-        .unwrap();
-    let drawn_port = frame.transform_point3(DVec3::from_array(port.position));
-    let case = &r.drawn_loose_parts()[0];
-    let simulated = sim.loose_parts()[0].pose.position;
-    let outlet = sim.loose_parts()[0].outlet.pose.position;
-    let apart = (drawn_port - DVec3::from_array(outlet)).length();
-    println!(
-        "lying: the eye {eye:?}, the port as drawn {:?}, {apart:.3} m from the body's; the case drawn {:?}, the simulated {simulated:?}",
-        drawn_port.to_array(),
-        case.position,
-    );
-    assert!(
-        apart > HANDOVER_MAX_M,
-        "the drawn port is further from the body's than the handover is for: {apart} m"
-    );
-    assert!(case.handover == 0.0, "{}", case.handover);
-    assert_eq!(
-        case.position, simulated,
-        "lying: as the simulation has it from the first frame"
+    r.resize(W, H);
+    r.provide_asset(BODY, body());
+    r.provide_asset(WEAPON, weapon());
+    bent(
+        &mut r,
+        Stance::Crouch,
+        0.5,
+        0.0,
+        "render-fp-loose-crouched.png",
     );
 }
