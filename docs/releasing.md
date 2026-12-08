@@ -49,9 +49,20 @@ run of the push before it, which it supersedes. The gate of a release is called 
 workflow and has a concurrency group of its own, named after the tag; it is never cancelled, so
 no push to main can cancel a release.
 
-A branch named `gate/<name>` runs the same `ci` workflow as main. A merge is pushed there first,
-and main moves to it (fast-forward) once its run is green, so main only ever holds commits that
-passed the gate on GitHub's hosted runners.
+### Pull requests
+
+A merge reaches main as a pull request (`AGENTS.md`, *Merging*): an epic's branch
+`epic/<name>`, or a branch of a single fix. While it is a draft, the `ci` workflow runs only its
+`quick` job: `cargo fmt --all --check`, clippy over the workspace and over the window with
+`native-audio`, `cargo xtask layers`, `cargo xtask wasm` and the tests of `xtask` (among them the
+list of picture binaries against `.config/nextest.toml`): what breaks a merge most often, found
+in about a quarter of an hour without starting the GPU shards. `gh pr ready` starts the full
+gate (every job below). A new push to the pull request, or marking it ready, cancels its run
+before. Main moves to the pull request's head by a fast-forward once the full gate is green;
+GitHub then sees the pull request merged.
+
+A branch named `gate/<name>` still runs the full gate on a push, for a merge that has no pull
+request yet.
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
