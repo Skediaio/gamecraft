@@ -285,7 +285,7 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     // Over the water, from the south and above, round the point the round meets the surface:
     // a metre and a half up, 10 degrees down, is 2.8 m on; from the eye, 3.7.
     let aim = DVec3::new(3.3, 1.0, 0.0);
-    free_camera(&mut game, aim, DVec3::new(-1.2, 1.6, 4.2));
+    free_camera(&mut game, aim, DVec3::new(-0.8, 1.0, 2.4));
     let draw = |game: &mut Game, view: &mut gamecraft::view::GameView| {
         let mut encoder = device.create_command_encoder(&Default::default());
         for problem in view.draw(game, &surface, &mut encoder).unwrap() {
@@ -364,22 +364,29 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
         .unwrap();
     let mut game = Game::new(world);
     frames(&mut game, 3);
+    // Close: a spark is 3.5 cm, a few pixels from a metre and a half.
     let aim = DVec3::new(2.4, 1.65, -10.0);
-    free_camera(&mut game, aim, DVec3::new(0.6, 1.2, 3.2));
+    free_camera(&mut game, aim, DVec3::new(0.3, 0.5, 1.2));
     draw(&mut game, &mut view);
     let before = read_back(&device, &queue, &texture);
     save("effects-ricochet-before.png", &before);
     // East and 5 degrees into the sheet, level: it meets the sheet at x some 2.4 m on.
     let glancing = shoot(&mut game, -85.0, 0.0, "ricochet").expect("the round glanced off");
-    // The round flies on along the sheet, drawn as a streak until it is gone from the field:
-    // it is let go, so the short burst stands on its own (its sparks live from 0.18 to 0.66 s).
-    for _ in 0..60 {
-        frames(&mut game, 1);
-        let effects = game.effects();
-        if effects.tracers.is_empty() && effects.own_tracers.is_empty() {
-            break;
-        }
-    }
+    // Four frames on: the round is 60 m along its new way, out of the picture, and the
+    // sparks have spread (they live from 0.18 to 0.66 s).
+    frames(&mut game, 4);
+    let runs = game
+        .session_mut()
+        .run("query.particles", &json!({}))
+        .unwrap();
+    let sparks = runs["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["source"] == "ricochet")
+        .expect("the short burst still plays");
+    assert!(sparks["particles"].as_u64().unwrap() > 0, "{sparks}");
+    println!("the glancing burst: {}", sparks["particles"]);
     for line in game.take_notices() {
         println!("told: {line}");
     }
