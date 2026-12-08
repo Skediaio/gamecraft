@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: The drag of a round stands: the law is the published one, the launcher's kg/m2 stays the circle's form, and a G1 table joins the engine for the tests only
+
+A note of 2026-12-07 feared the drag about three times too strong (`design/ballistics.md`,
+*As checked: the drag*). Checked link by link against published tables before anything was
+touched: the law, the conversion, the air, the Mach column, the step and the path of the
+coefficient into the flight are right, and the figure the note compared with (0.35 s to 300 m)
+is the time to 300 yards. Decisions:
+
+- **Nothing is tuned.** A fix would have been a law that matches published tables; the law
+  does: the M80 of a textbook table integrated with its measured drag (speed within 0.5 %), a
+  G1 table of py-ballisticcalc's test suite (0.9 %), two charts of a public calculator
+  (1.6 %), beside the oracles that stood. A fitted factor would have made it wrong.
+- **The launcher's form of the coefficient stays** (mass over the form factor times the circle
+  of the calibre: 895.2 kg/m2 to one lb/in2), as every world since 2026-11-18 carries it, and
+  its doc says where it comes from. The handbooks' form (703.07) in the engine's law is 27 %
+  of drag: a test says so, so the two forms are never mixed unnoticed.
+- **A drag function is a table, and G1 is in the engine** (`ballistics::G1`,
+  `drag_coefficient`, `advance_by`): the oracles need it, since the most published figures are
+  G1 and the engine's substep flies by it. No document field chooses a table: every
+  projectile flies by G7 as before, bit for bit, and no hash moved. A launcher or a card that
+  says which standard projectile its figure is of is *Open* in `design/ballistics.md`, for
+  when a pack needs it.
+- **An oracle is a literal.** The tests hold the rows of the public tables and compute nothing
+  they compare against; each says its source and what was seen when written.
+- **The `zeroed-shot` scenario's screens stand on the ground.** They stood 15 m up, above
+  every shot, and its `hit at N m` checkpoints held the guard's hits on the enemy. Now the
+  screens come one at a time while the world is played, the farthest first (a level look
+  always flies the same path), each shot's own hit is told by its projectile and checked to be
+  on its screen. Its `tick 0`, its four hit hashes, its three state hashes and its `guard's
+  first hit` (the guard's first hit now, not its first after the shots) moved and were
+  re-pinned natively (2026-12-08); no hash of any other scenario or example did.
+
 ### 2026-12-07: A ring mount is data of a seat, the gunner's look turns it at its rates, an agent aims it with `vehicle.aim`, and its round carries the vehicle's velocity
 
 Vehicle sprint B (`design/physics.md`, *A ring mount*; `design/camera.md`, *A gunner's

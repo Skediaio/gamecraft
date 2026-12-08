@@ -1930,6 +1930,15 @@ refused naming the card and the field, and a round that would leave a barrel at 
 refused naming the round and the barrel. Open: the zero of a launcher that names a round of
 another card is still its own round's; a table for a card whose speed curves with the barrel.
 
+Checked 2026-12-08: **the drag of a round is the published one** (`design/ballistics.md`, *As
+checked: the drag*; `decisions.md`, 2026-12-08). A note of the day before feared it three
+times too strong; every link was checked against published tables and none was wrong: the
+law, the launcher's form of the coefficient, the air, the Mach column and the step stand, and
+no hash moved. The oracles are literals now, in G7 and in G1 (a round of measured drag from a
+textbook, an open solver's table, a public calculator's charts), within 2 %, and a G1 table
+is in the engine for them; no document field chooses it yet (open). The `zeroed-shot`
+scenario's screens stand on the ground, so its hits are on them (re-pinned).
+
 Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
 done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,
 the eye kept out of walls, falls and the reload's simulation (its picture is being built).
