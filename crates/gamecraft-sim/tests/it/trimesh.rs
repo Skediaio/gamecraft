@@ -15,7 +15,8 @@
 
 use crate::common;
 use common::{add_character, flat_world, pos, walk};
-use gamecraft_sim::{Event, EventKind, Sim, ray};
+use gamecraft_math::{Portable, deg_to_rad};
+use gamecraft_sim::{Event, EventKind, Groups, Met, Probe, Sim, ray};
 use gamecraft_world::trimesh::MAX_MESH_TRIANGLES;
 use gamecraft_world::{
     Body, Component, EntityDraft, Model, ModelBounds, ModelCollider, ModelMesh, ModelMeshes, Scale,
@@ -25,6 +26,7 @@ use std::collections::BTreeMap;
 
 const RUIN: &str = "models/ruin.glb";
 const BRIDGE: &str = "models/bridge.glb";
+const ARCH: &str = "models/arch.glb";
 const TOL: f64 = 1e-9;
 
 /// The triangles of a quad `a b c d` in order round it, two.
@@ -52,6 +54,48 @@ fn bridge_triangles() -> Vec<[[f64; 3]; 3]> {
     let (y, k) = (2.5, 6.0);
     let mut out = quad([0.0, y, 0.0], [k, y, 0.0], [k, y, k], [0.0, y, k]);
     out.extend(quad([0.0, y, 0.0], [0.0, y, k], [k, y, k], [k, y, 0.0]));
+    out
+}
+
+/// An arch: a wall 6 m wide and 4 m high at z = 0 with an opening in its middle, 2 m wide
+/// (x from 2 to 4), its sides straight up to 2 m and a half-circle of 1 m radius over them:
+/// two piers, the band over the arch, and the two spandrels between the half-circle and the
+/// band, each a fan of eight triangles from the corner above its pier.
+fn arch_triangles() -> Vec<[[f64; 3]; 3]> {
+    let z = 0.0;
+    let mut out = quad([0.0, 0.0, z], [2.0, 0.0, z], [2.0, 4.0, z], [0.0, 4.0, z]);
+    out.extend(quad(
+        [4.0, 0.0, z],
+        [6.0, 0.0, z],
+        [6.0, 4.0, z],
+        [4.0, 4.0, z],
+    ));
+    out.extend(quad(
+        [2.0, 3.0, z],
+        [4.0, 3.0, z],
+        [4.0, 4.0, z],
+        [2.0, 4.0, z],
+    ));
+    // A point of the half-circle about (3, 2): its top at 90 degrees, the left pier's top at
+    // 180, the right pier's top at 0.
+    let point = |deg: f64| {
+        let rad = deg_to_rad(deg);
+        [3.0 + rad.pcos(), 2.0 + rad.psin(), z]
+    };
+    for step in 0..8 {
+        let (from, to) = (
+            90.0 + 11.25 * f64::from(step),
+            90.0 + 11.25 * f64::from(step + 1),
+        );
+        out.push([[2.0, 3.0, z], point(from), point(to)]);
+    }
+    for step in 0..8 {
+        let (from, to) = (
+            90.0 - 11.25 * f64::from(step),
+            90.0 - 11.25 * f64::from(step + 1),
+        );
+        out.push([[4.0, 3.0, z], point(from), point(to)]);
+    }
     out
 }
 
@@ -88,6 +132,17 @@ fn meshes() -> BTreeMap<String, ModelMeshes> {
                 notes: Vec::new(),
             },
         ),
+        (
+            ARCH.to_string(),
+            ModelMeshes {
+                meshes: vec![ModelMesh {
+                    name: "Arch_collider".into(),
+                    material: Some("brick".into()),
+                    mesh: mesh_of(&arch_triangles()),
+                }],
+                notes: Vec::new(),
+            },
+        ),
     ])
 }
 
@@ -106,6 +161,13 @@ fn bounds() -> BTreeMap<String, ModelBounds> {
             ModelBounds {
                 min: [0.0, 2.5, 0.0],
                 max: [6.0, 2.5, 6.0],
+            },
+        ),
+        (
+            ARCH.to_string(),
+            ModelBounds {
+                min: [0.0, 0.0, 0.0],
+                max: [6.0, 4.0, 0.0],
             },
         ),
     ])
@@ -155,6 +217,33 @@ fn measured() -> World {
     world.set_model_bounds(bounds());
     world.set_model_meshes(meshes());
     world
+}
+
+/// A sphere of `radius` with a body of 1 kg, its base at `at`.
+fn ball(world: &mut World, at: [f64; 3], radius: f64) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "ball".into(),
+            position: [at[0], at[1] + radius, at[2]],
+            components: vec![
+                Component::Shape(gamecraft_world::Shape {
+                    kind: gamecraft_world::ShapeKind::Sphere,
+                    size: [2.0 * radius; 3],
+                    ..gamecraft_world::Shape::default()
+                }),
+                Component::Body(Body::of_mass(1.0)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// The pose of a shape standing upright, its centre at `at`.
+fn upright(at: [f64; 3]) -> gamecraft_sim::Pose {
+    gamecraft_sim::Pose {
+        position: at,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    }
 }
 
 /// A character walking `ticks` from `from` facing `yaw`: where it stops and its path.
@@ -517,21 +606,7 @@ fn a_body_lands_on_a_deck_and_a_model_with_a_body_is_refused_the_collider() {
         ModelCollider::Trimesh,
         Vec::new(),
     );
-    let ball = world
-        .add_entity(EntityDraft {
-            name: "ball".into(),
-            position: [23.0, 4.5, 23.0],
-            components: vec![
-                Component::Shape(gamecraft_world::Shape {
-                    kind: gamecraft_world::ShapeKind::Sphere,
-                    size: [0.4; 3],
-                    ..gamecraft_world::Shape::default()
-                }),
-                Component::Body(Body::of_mass(1.0)),
-            ],
-            ..EntityDraft::default()
-        })
-        .unwrap();
+    let ball = ball(&mut world, [23.0, 2.5, 23.0], 0.2);
     let mut sim = Sim::new(world).unwrap();
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
     for _ in 0..300 {
@@ -573,6 +648,184 @@ fn a_body_lands_on_a_deck_and_a_model_with_a_body_is_refused_the_collider() {
             && err.contains("body"),
         "{err}"
     );
+}
+
+#[test]
+fn a_ball_sent_into_the_l_comes_to_rest_in_its_corner_and_a_swept_ball_meets_its_wall() {
+    let ruin_at = [10.0, 0.0, 10.0];
+    let mut world = measured();
+    let ruin = with_model(
+        &mut world,
+        RUIN,
+        ruin_at,
+        0.0,
+        ModelCollider::Trimesh,
+        Vec::new(),
+    );
+    // On the ground a metre from both walls of the inner corner, sent a metre a second
+    // along each of them: it meets both at once and stays, a radius from each. Where the box
+    // around the L was solid, so nothing could lie.
+    let ball = ball(&mut world, [11.2, 0.0, 11.2], 0.2);
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_body_velocity(ball, [-1.0, 0.0, -1.0], [0.0; 3])
+        .unwrap();
+    for _ in 0..300 {
+        sim.step(1);
+    }
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    let rest = sim.rigid_body(ball).expect("the ball is a body");
+    assert!(
+        (rest.position[0] - 10.2).abs() <= 0.02
+            && (rest.position[2] - 10.2).abs() <= 0.02
+            && rest.position[1] <= 0.01,
+        "not in the corner: {rest:?}"
+    );
+    assert!(rest.sleeping, "{rest:?}");
+    // A ball swept from 5 m south of the south wall to 5 m north of it, a metre up, meets
+    // the wall where its triangles are: its surface on the wall a fifth of the way in from
+    // its far end, out of the wall and towards it.
+    let probe = Probe::Ball { radius: 0.2 };
+    let hit = sim
+        .shape_cast(
+            &probe,
+            upright([13.0, 1.0, 5.0]),
+            [13.0, 1.0, 15.0],
+            Groups::EVERYWHERE,
+        )
+        .unwrap()
+        .expect("the sweep meets the wall");
+    assert_eq!(hit.met, Met::Solid(ruin), "{hit:?}");
+    assert!(!hit.inside && (hit.at - 0.48).abs() < 1e-9, "{hit:?}");
+    for (got, want) in hit.point.iter().zip([13.0, 1.0, 10.0]) {
+        assert!((got - want).abs() < 1e-6, "{hit:?}");
+    }
+    for (got, want) in hit.normal.iter().zip([0.0, 0.0, -1.0]) {
+        assert!((got - want).abs() < 1e-6, "{hit:?}");
+    }
+    // Through the free quadrant of the box, east from inside the L: nothing.
+    assert!(
+        sim.shape_cast(
+            &probe,
+            upright([13.0, 1.0, 13.0]),
+            [23.0, 1.0, 13.0],
+            Groups::EVERYWHERE,
+        )
+        .unwrap()
+        .is_none(),
+        "the sweep met something in the free quadrant"
+    );
+    // A ray cast through the physics (a query in the running world) meets the same wall.
+    let hit = sim
+        .raycast_moving([13.0, 1.0, 5.0], [0.0, 0.0, 1.0], 100.0, Groups::EVERYWHERE)
+        .unwrap()
+        .expect("the ray meets the wall");
+    assert_eq!(hit.met, Met::Solid(ruin), "{hit:?}");
+    assert!((hit.at - 5.0).abs() < 1e-9, "{hit:?}");
+    // The same sweep against the box starts inside it.
+    let mut boxed = measured();
+    with_model(
+        &mut boxed,
+        RUIN,
+        ruin_at,
+        0.0,
+        ModelCollider::Box,
+        Vec::new(),
+    );
+    let sim = Sim::new(boxed).unwrap();
+    let hit = sim
+        .shape_cast(
+            &probe,
+            upright([13.0, 1.0, 13.0]),
+            [23.0, 1.0, 13.0],
+            Groups::EVERYWHERE,
+        )
+        .unwrap()
+        .expect("inside the box");
+    assert!(hit.inside && hit.at.abs() < 1e-9, "{hit:?}");
+}
+
+#[test]
+fn a_round_through_an_arch_s_opening_passes_and_one_at_its_pier_strikes_it_as_brick() {
+    let at = [30.0, 0.0, 10.0];
+    // Through the opening, a metre up: it strikes nothing of the arch and goes on.
+    let mut world = measured();
+    let arch = with_model(
+        &mut world,
+        ARCH,
+        at,
+        0.0,
+        ModelCollider::Trimesh,
+        Vec::new(),
+    );
+    let events = shoot(world, [at[0] + 3.0, 0.0, at[2] + 6.0], 1.0, 0.0, 240);
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.kind.name() == "hit" && e.kind.target() == Some(arch)),
+        "the round through the opening struck the arch: {:?}",
+        events
+            .iter()
+            .filter(|e| e.kind.name() == "hit")
+            .collect::<Vec<_>>()
+    );
+    // At the left pier: out of its face and towards the gun, as brick.
+    let mut world = measured();
+    let arch = with_model(
+        &mut world,
+        ARCH,
+        at,
+        0.0,
+        ModelCollider::Trimesh,
+        Vec::new(),
+    );
+    let events = shoot(world, [at[0] + 1.0, 0.0, at[2] + 6.0], 1.0, 0.0, 4);
+    let Some(hit) = events.iter().find(|e| e.kind.name() == "hit") else {
+        panic!("the round struck nothing: {events:?}")
+    };
+    let EventKind::Hit {
+        target,
+        point,
+        normal,
+        material,
+        ..
+    } = &hit.kind
+    else {
+        panic!("not a hit: {hit:?}")
+    };
+    assert_eq!(*target, Some(arch));
+    for (got, want) in point.iter().zip([at[0] + 1.0, 1.0, at[2]]) {
+        assert!((got - want).abs() < 2e-3, "{hit:?}");
+    }
+    for (got, want) in normal.iter().zip([0.0, 0.0, -1.0]) {
+        assert!((got - want).abs() < 1e-6, "{hit:?}");
+    }
+    assert_eq!(material.as_deref(), Some("brick"), "{hit:?}");
+    // Under the arch's curve, where a box could not leave the opening round: at x = 2.6 the
+    // half-circle is 2.92 m up, so a ray a metre up there passes and one 2.95 m up, over its
+    // shoulder, meets the spandrel 5 m along.
+    assert!(
+        ray::cast(
+            &world,
+            None,
+            [at[0] + 2.6, 1.0, at[2] + 5.0],
+            [0.0, 0.0, -1.0],
+            100.0,
+            |_| false
+        )
+        .is_none(),
+        "the ray through the opening met the arch"
+    );
+    let found = ray::cast(
+        &world,
+        None,
+        [at[0] + 2.6, 2.95, at[2] + 5.0],
+        [0.0, 0.0, -1.0],
+        100.0,
+        |_| false,
+    )
+    .expect("the ray at the spandrel meets the arch");
+    assert_eq!(found.entity, Some(arch));
+    assert!((found.hit.distance_m - 5.0).abs() < 1e-9, "{found:?}");
 }
 
 #[test]

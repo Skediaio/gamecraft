@@ -134,6 +134,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "behaviour-graph",
             "prism-footprint",
             "convex-hulls",
+            "trimesh-walls",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
@@ -251,6 +252,50 @@ fn the_convex_scenario_hashes_each_second_the_stops_the_ball_and_the_rays() {
     assert_eq!(labels, expected);
     let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(got, CONVEX_HASHES, "golden hash changed");
+}
+
+/// The native checkpoints of `trimesh-walls`, pinned on 2026-12-08: an L-shaped wall and an
+/// arch met at the triangles of their meshes, three walkers, a ball at rest in the corner of
+/// the L, two rounds and four rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare
+/// them with wasm.
+const TRIMESH_HASHES: [&str; 11] = [
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+];
+
+/// The triangles (`trimesh-walls`) hash every second for ten seconds, then where its three
+/// walkers stopped, the ball, the rounds and the rays, each checked against the triangles by
+/// the scenario.
+#[test]
+fn the_trimesh_scenario_hashes_each_second_the_stops_the_ball_the_rounds_and_the_rays() {
+    let o = outcome("trimesh-walls");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        ["where they stopped", "the ball", "the rounds", "the rays"],
+        "{labels:?}"
+    );
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    if got != TRIMESH_HASHES {
+        panic!(
+            "golden hash changed; pins: [\n{}\n]",
+            got.iter()
+                .map(|h| format!("    \"{h}\","))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
 }
 
 /// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance

@@ -615,7 +615,7 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
             // An upright box is the prism it always was, to the bit; a tipped one stands where
             // the simulation meets it, by its corners turned about its centre.
             ModelPart::Box(b) => box_solid(&b, out),
-            ModelPart::Mesh(mesh) => mesh_solids(mesh, out),
+            ModelPart::Mesh(mesh) => mesh_solids(&mesh, out),
         });
     }
 }

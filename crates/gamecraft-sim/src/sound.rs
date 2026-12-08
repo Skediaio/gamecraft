@@ -755,7 +755,7 @@ pub(crate) fn solids_between(
                     ModelPart::Hull(hull) => {
                         ray::ray_convex(from, dir, hull.points(), hull.faces())
                     }
-                    ModelPart::Mesh(mesh) => ray::ray_mesh(from, dir, mesh),
+                    ModelPart::Mesh(mesh) => ray::ray_mesh(from, dir, &mesh),
                 };
                 box_hit = met.is_some_and(|hit| hit.distance_m <= reach);
             });

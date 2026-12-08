@@ -1097,7 +1097,7 @@ fn cast_among<'w>(
                     cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
                 }
                 ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
-                ModelPart::Mesh(mesh) => cut_mesh(origin, dir, mesh),
+                ModelPart::Mesh(mesh) => cut_mesh(origin, dir, &mesh),
             };
             consider(cut(met), material.or(own), attachment, &mut best);
         });
