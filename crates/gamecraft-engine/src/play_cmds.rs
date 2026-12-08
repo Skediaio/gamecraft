@@ -289,9 +289,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
             }
             // How fast the water carries it, only while it stands in water that flows
             // (`design/water.md`, *Flow*): still water and dry land list nothing new.
-            if let Some([fx, fz]) = sim.water_flow(id).filter(|f| *f != [0.0; 2])
-                && let Value::Object(fields) = &mut listed
-            {
+            if let Some([fx, fz]) = sim.water_flow(id).filter(|f| *f != [0.0; 2]) {
                 fields.insert("water_flow_mps".to_owned(), json!([fx, fz]));
             }
             // The settings of its launcher and its breath, only where there is something to
