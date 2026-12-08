@@ -847,12 +847,13 @@ fn ai_set_takes_crouch_when_wary_and_a_wary_patrol_crouches() {
         &["`crouch_when_wary` must be boolean"],
     );
     let stance = |s: &mut Session| {
-        ok(s, "sim.state", json!({}))["characters"]
+        let answer = ok(s, "sim.state", json!({}));
+        answer["characters"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|c| c["entity"] == patrol)
-            .unwrap()["stance"]
+            .find(|c| c["id"] == patrol)
+            .unwrap_or_else(|| panic!("{answer}"))["stance"]
             .clone()
     };
     s.run("sim.start", &Value::Null).unwrap();
