@@ -2,13 +2,15 @@
 //! character's circle out of them. A solid model is one solid per part of its collider: its
 //! bounding box, with the `mesh` collider each part of its own geometry, with the `convex`
 //! collider each hull of its mesh, met as a tipped box is: by its corners and the triangles
-//! between them ([`Facets`]).
+//! between them ([`Facets`]), and with the `trimesh` collider the triangles of each of its
+//! collision meshes ([`Mesh`]): a wall's shadow pushes the circle off, a floor is ground where
+//! it covers, a low roof stops a rise, and nothing is pushed out of what has no inside.
 
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Orientation, Portable, deg_to_rad};
 use gamecraft_world::{
-    ConvexHull, Entity, EntityId, ModelBox, ModelPart, ShapeKind, World,
+    ConvexHull, Entity, EntityId, ModelBox, ModelPart, ShapeKind, TriMesh, World,
     prism::{contains, nearest_edge},
 };
 
@@ -39,6 +41,20 @@ const ALONG_BISECTIONS: u32 = 24;
 /// notch between three walls three.
 const PRISM_PUSH_PASSES: usize = 8;
 
+/// How many times a circle is pushed off a mesh's triangles in one go: a corner takes two.
+const MESH_PUSH_PASSES: usize = 8;
+
+/// Below this share of a triangle's squared area the shadow it throws on the ground plane
+/// counts as a line (a wall, or near enough upright): a slope of a million to one.
+const VERTICAL_SHARE: f64 = 1e-12;
+
+/// Most cells of the grid a mesh's triangles are filed in along an axis: what a question
+/// about a circle looks at is the few triangles whose shadow crosses the cells around it.
+const MESH_GRID_CELLS: usize = 64;
+
+/// Smallest side of a cell of that grid, metres.
+const MESH_CELL_MIN_M: f64 = 0.25;
+
 /// The horizontal outline of a solid, in its own frame.
 #[derive(Clone, Debug, PartialEq)]
 enum Footprint {
@@ -60,9 +76,57 @@ enum Footprint {
     /// its top, met as a box is met.
     Prism(Box<Prism>),
     /// The convex hull of a model's mesh, on the world axes: where its corners and triangles
-    /// put its surface is where it is solid, met as a tipped box is (the last footprint, so
-    /// the ones before keep their number).
+    /// put its surface is where it is solid, met as a tipped box is.
     Convex(Box<Facets>),
+    /// The triangles of a model's `trimesh` collider, on the world axes: where they are is
+    /// where they meet, with no inside to be pushed out of (the last footprint, so the ones
+    /// before keep their number, as a state hash writes it).
+    Mesh(Box<Mesh>),
+}
+
+/// A triangle mesh on the world axes ([`gamecraft_world::TriMesh`], a model's `trimesh`
+/// collider): where its triangles are is where it meets. The shadow a wall throws on the
+/// ground plane pushes a character's circle off it, from its foot up to its top; a floor, a
+/// ramp or a bridge deck is ground under the point it covers, however it slopes; a surface
+/// over the circle between a step above the feet and the head is pushed out of, as a low
+/// roof is. The mesh has no inside: a character is never carried out of it, only off the
+/// triangles its circle meets, so a courtyard, the far side of a wall drawn once and the
+/// space under a bridge are free where they are.
+#[derive(Clone, Debug, PartialEq)]
+struct Mesh {
+    /// The triangles that are something (every corner finite, some area), on the world axes.
+    triangles: Vec<[[f64; 3]; 3]>,
+    /// The grid over the box around them: for each cell, in row-major order, the triangles
+    /// whose shadow crosses it, in index order.
+    grid: Vec<Vec<u32>>,
+    /// The columns and the rows of the grid, and the side of a cell, metres.
+    cols: usize,
+    rows: usize,
+    cell: f64,
+    /// The corner of the grid with the lowest x and z.
+    origin: [f64; 2],
+    /// The smallest box around the triangles' corners, world x and z: `(min, max)`.
+    bounds: ([f64; 2], [f64; 2]),
+    /// How far the farthest corner lies from the centre of the footprint (the entity's
+    /// position).
+    reach: f64,
+}
+
+/// Where a circle touches a triangle of a mesh on the ground plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Touch {
+    /// The point of the triangle's shadow nearest to the circle's centre.
+    point: [f64; 2],
+    /// Out of the shadow at `point`: away from the edge of the shadow nearest the centre, or
+    /// for a wall the way its front faces.
+    outward: [f64; 2],
+    /// Whether the centre lies in the shadow (a wall's shadow, a line, holds nothing).
+    inside: bool,
+    /// The lowest and the highest the triangle's surface reaches within the circle.
+    low: f64,
+    high: f64,
+    /// Whether the triangle is a wall to the ground plane: its shadow is a line.
+    wall: bool,
 }
 
 /// A prism in the world ([`gamecraft_world::ShapeKind::Prism`]): its rings as world x and z,
@@ -435,6 +499,13 @@ impl Solid {
                         out.push(s);
                     }
                 }
+                ModelPart::Mesh(mesh) => {
+                    if let Some(s) =
+                        Self::from_mesh(&mesh, [entity.position[0], entity.position[2]])
+                    {
+                        out.push(s);
+                    }
+                }
             });
         }
         out
@@ -459,6 +530,27 @@ impl Solid {
             footprint: Footprint::Convex(Box::new(facets)),
         };
         solid.finite().then_some(solid)
+    }
+
+    /// The solid of the triangles of a collision mesh on the world axes
+    /// ([`gamecraft_world::TriMesh`]), around the entity's position on the ground plane.
+    /// `None` when no triangle is something.
+    fn from_mesh(mesh: &TriMesh, centre: [f64; 2]) -> Option<Solid> {
+        let mesh = Mesh::of(mesh, centre);
+        let (bottom, top) = mesh
+            .triangles
+            .iter()
+            .flatten()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), corner| {
+                (low.min(corner[1]), high.max(corner[1]))
+            });
+        let solid = Solid {
+            centre,
+            bottom,
+            top,
+            footprint: Footprint::Mesh(Box::new(mesh)),
+        };
+        (solid.finite() && solid.bottom.is_finite()).then_some(solid)
     }
 
     /// The solid of one collider box: a turned box standing from its bottom to its top.
@@ -559,6 +651,9 @@ impl Solid {
     /// The top of a box or cylinder whose footprint contains world `x`, `z`; `None` for a
     /// sphere or a point outside.
     pub(crate) fn support_top(&self, x: f64, z: f64) -> Option<f64> {
+        if let Footprint::Mesh(mesh) = &self.footprint {
+            return mesh.support_top([x, z]);
+        }
         let [cx, cz] = self.centre;
         let (dx, dz) = (x - cx, z - cz);
         let inside = match &self.footprint {
@@ -605,6 +700,7 @@ impl Solid {
                 })
                 .fold(0.0, f64::max),
             Footprint::Prism(prism) => prism.reach,
+            Footprint::Mesh(mesh) => mesh.reach,
         };
         if reach.is_finite() {
             reach.max(0.0)
@@ -700,6 +796,10 @@ impl Solid {
         height: f64,
     ) -> Option<[f64; 2]> {
         let head = feet + height;
+        if let Footprint::Mesh(mesh) = &self.footprint {
+            // A mesh is its surfaces, each where it is over the circle: met one by one.
+            return mesh.push_off(p, radius, feet, head);
+        }
         let (bottom, top) = self.contact_column(p)?;
         let overlaps = bottom < head && top > feet;
         let is_wall = top > feet + STEP_HEIGHT_M;
@@ -720,7 +820,8 @@ impl Solid {
             Footprint::Rect { .. }
             | Footprint::Circle { .. }
             | Footprint::Ball { .. }
-            | Footprint::Prism { .. } => Some((self.bottom, self.top)),
+            | Footprint::Prism { .. }
+            | Footprint::Mesh(_) => Some((self.bottom, self.top)),
         }
     }
 
@@ -766,6 +867,7 @@ impl Solid {
                 ([cx - radius, cz - radius], [cx + radius, cz + radius])
             }
             Footprint::Prism(prism) => prism.bounds,
+            Footprint::Mesh(mesh) => mesh.bounds,
             Footprint::Tilted(tipped) | Footprint::Convex(tipped) => tipped
                 .hull
                 .iter()
@@ -802,6 +904,9 @@ impl Solid {
     /// Whether the circle at `p` rests on this solid's top at `feet`: a box's or a cylinder's
     /// top at the feet ([`ON_THE_TOP_M`]) whose footprint the circle overlaps.
     pub(crate) fn is_ledge(&self, p: [f64; 2], radius: f64, feet: f64) -> bool {
+        if let Footprint::Mesh(mesh) = &self.footprint {
+            return mesh.is_ledge(p, radius, feet);
+        }
         (self.top - feet).abs() <= ON_THE_TOP_M
             && self.standable()
             && self.footprint_push(p, radius, feet, feet).is_some()
@@ -817,6 +922,7 @@ impl Solid {
                 tipped.push_out_of(p, radius)?
             }
             Footprint::Prism(prism) => prism.push_out_of(p, radius)?,
+            Footprint::Mesh(mesh) => mesh.push_off(p, radius, feet, head)?,
             upright => {
                 let [cx, cz] = self.centre;
                 let [px, pz] = p;
@@ -842,7 +948,10 @@ impl Solid {
                         let (wx, wz) = push_from_circle(dx, dz, section + radius)?;
                         [cx + wx, cz + wz]
                     }
-                    Footprint::Tilted(_) | Footprint::Convex(_) | Footprint::Prism(_) => {
+                    Footprint::Tilted(_)
+                    | Footprint::Convex(_)
+                    | Footprint::Prism(_)
+                    | Footprint::Mesh(_) => {
                         return None;
                     }
                 }
@@ -879,6 +988,7 @@ impl Solid {
                 return tipped.push_out_of(p, radius).is_some();
             }
             Footprint::Prism(prism) => return prism.meets(p, radius),
+            Footprint::Mesh(mesh) => return mesh.meets(p, radius),
         };
         dist.is_finite() && dist <= reach
     }
@@ -934,7 +1044,8 @@ impl Solid {
             Footprint::Ball { .. }
             | Footprint::Tilted(_)
             | Footprint::Convex(_)
-            | Footprint::Prism(_) => return None,
+            | Footprint::Prism(_)
+            | Footprint::Mesh(_) => return None,
         };
         let hit = near.is_finite() && far.is_finite() && near <= far && far > 0.0;
         hit.then_some((near, far))
@@ -946,6 +1057,11 @@ impl Solid {
     /// under the nearest point of its outline). What stops a lean and a rise
     /// ([`crate::stance::EYE_CLEARANCE_M`]).
     pub(crate) fn head_blocked(&self, eye: [f64; 2], eye_y: f64, radius: f64) -> bool {
+        if let Footprint::Mesh(mesh) = &self.footprint {
+            // By the distance from the eye to the triangles themselves: the surface a
+            // character stands on is under its feet, not at its head.
+            return mesh.head_blocked([eye[0], eye_y, eye[1]], radius);
+        }
         let spans = |low: f64, high: f64| low < eye_y + radius && high > eye_y - radius;
         match &self.footprint {
             Footprint::Tilted(tipped) | Footprint::Convex(tipped) => {
@@ -963,9 +1079,8 @@ impl Solid {
             Footprint::Rect { .. }
             | Footprint::Circle { .. }
             | Footprint::Ball { .. }
-            | Footprint::Prism { .. } => {
-                spans(self.bottom, self.top) && self.meets_circle(eye, radius)
-            }
+            | Footprint::Prism { .. }
+            | Footprint::Mesh(_) => spans(self.bottom, self.top) && self.meets_circle(eye, radius),
         }
     }
 
@@ -1003,6 +1118,9 @@ impl Solid {
     ) -> Option<f64> {
         if let Footprint::Tilted(tipped) | Footprint::Convex(tipped) = &self.footprint {
             return tipped.ceiling(p, radius, feet, now, wanted);
+        }
+        if let Footprint::Mesh(mesh) = &self.footprint {
+            return mesh.ceiling(p, radius, feet, now, wanted);
         }
         if self.top <= feet + STEP_HEIGHT_M || self.bottom >= feet + wanted {
             return None;
@@ -1396,6 +1514,472 @@ impl Prism {
         };
         Some((entry, exit))
     }
+}
+
+impl Mesh {
+    /// The mesh of the triangles that are something in `mesh`, its grid over the box around
+    /// them and its reach from `centre` (the entity's position). A triangle with a corner
+    /// that is not finite or without area is left out.
+    fn of(mesh: &TriMesh, centre: [f64; 2]) -> Mesh {
+        let mut triangles: Vec<[[f64; 3]; 3]> = Vec::with_capacity(mesh.triangle_count());
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        let mut reach = 0.0f64;
+        for triangle in mesh.triangles() {
+            if triangle.iter().flatten().any(|v| !v.is_finite()) {
+                continue;
+            }
+            let [a, b, c] = triangle;
+            let normal = cross3(sub3(b, a), sub3(c, a));
+            if !(dot3(normal, normal) > 0.0) {
+                continue;
+            }
+            triangles.push(triangle);
+            for corner in &triangle {
+                for k in 0..2 {
+                    if let (Some(low), Some(high), Some(&value)) =
+                        (lo.get_mut(k), hi.get_mut(k), corner.get(k))
+                    {
+                        *low = low.min(value);
+                        *high = high.max(value);
+                    }
+                }
+                reach = reach.max(distance([corner[0], corner[2]], centre).sqrt());
+            }
+        }
+        let bounds = if triangles.is_empty() {
+            (centre, centre)
+        } else {
+            (lo, hi)
+        };
+        let extent = (bounds.1[0] - bounds.0[0]).max(bounds.1[1] - bounds.0[1]);
+        let cell = if extent.is_finite() && extent > 0.0 {
+            (extent / MESH_GRID_CELLS as f64).max(MESH_CELL_MIN_M)
+        } else {
+            1.0
+        };
+        let along = |span: f64| {
+            usize::try_from((span / cell).ceil() as i64)
+                .unwrap_or(1)
+                .clamp(1, MESH_GRID_CELLS + 1)
+        };
+        let cols = along(bounds.1[0] - bounds.0[0]);
+        let rows = along(bounds.1[1] - bounds.0[1]);
+        let mut grid: Vec<Vec<u32>> = vec![Vec::new(); cols.saturating_mul(rows)];
+        for (n, triangle) in triangles.iter().enumerate() {
+            let Ok(n) = u32::try_from(n) else { continue };
+            let [a, b, c] = *triangle;
+            let x0 = a[0].min(b[0]).min(c[0]);
+            let x1 = a[0].max(b[0]).max(c[0]);
+            let z0 = a[2].min(b[2]).min(c[2]);
+            let z1 = a[2].max(b[2]).max(c[2]);
+            let (c0, c1) = (
+                Self::column(x0 - bounds.0[0], cell, cols),
+                Self::column(x1 - bounds.0[0], cell, cols),
+            );
+            let (r0, r1) = (
+                Self::column(z0 - bounds.0[1], cell, rows),
+                Self::column(z1 - bounds.0[1], cell, rows),
+            );
+            for row in r0..=r1 {
+                for col in c0..=c1 {
+                    if let Some(slot) = grid.get_mut(row.saturating_mul(cols).saturating_add(col)) {
+                        slot.push(n);
+                    }
+                }
+            }
+        }
+        Mesh {
+            triangles,
+            grid,
+            cols,
+            rows,
+            cell,
+            origin: bounds.0,
+            bounds,
+            reach,
+        }
+    }
+
+    /// The column (or the row) of the grid a point `along` an axis of the origin lies in.
+    fn column(along: f64, cell: f64, count: usize) -> usize {
+        let at = if along.is_finite() && cell > 0.0 {
+            (along / cell).floor()
+        } else {
+            0.0
+        };
+        usize::try_from(at.max(0.0) as i64)
+            .unwrap_or(0)
+            .min(count.saturating_sub(1))
+    }
+
+    /// Whether `p`, grown by `radius`, lies over the box around the triangles at all.
+    fn near(&self, p: [f64; 2], radius: f64) -> bool {
+        let (lo, hi) = self.bounds;
+        p.iter().all(|v| v.is_finite())
+            && p[0] >= lo[0] - radius
+            && p[0] <= hi[0] + radius
+            && p[1] >= lo[1] - radius
+            && p[1] <= hi[1] + radius
+    }
+
+    /// Every triangle whose shadow crosses a cell over the box of `radius` around `p` (some
+    /// more than once, over the cells it crosses).
+    fn around(&self, p: [f64; 2], radius: f64, mut visit: impl FnMut(u32)) {
+        let x = p[0] - self.origin[0];
+        let z = p[1] - self.origin[1];
+        let c0 = Self::column(x - radius, self.cell, self.cols);
+        let c1 = Self::column(x + radius, self.cell, self.cols);
+        let r0 = Self::column(z - radius, self.cell, self.rows);
+        let r1 = Self::column(z + radius, self.cell, self.rows);
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                if let Some(cell) = self
+                    .grid
+                    .get(row.saturating_mul(self.cols).saturating_add(col))
+                {
+                    for &n in cell {
+                        visit(n);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The touch of the triangle `n` and the circle of `radius` at `p`, when the circle comes
+    /// within the triangle's shadow.
+    fn touch(&self, n: u32, p: [f64; 2], radius: f64) -> Option<Touch> {
+        let triangle = self.triangles.get(n as usize)?;
+        let touch = Touch::of(triangle, p, radius)?;
+        let near = touch.inside || distance(touch.point, p) < radius * radius;
+        near.then_some(touch)
+    }
+
+    /// [`Solid::push`] for the mesh: the circle off the nearest surface that stands between
+    /// a step above the feet and the head, again off the next, at most [`MESH_PUSH_PASSES`]
+    /// times (an inner corner takes two). `None` when nothing of it is in the character's way.
+    fn push_off(&self, p: [f64; 2], radius: f64, feet: f64, head: f64) -> Option<[f64; 2]> {
+        let mut at = p;
+        let mut pushed = false;
+        for _ in 0..MESH_PUSH_PASSES {
+            let Some(next) = self.push_once(at, radius, feet, head) else {
+                break;
+            };
+            if next == at {
+                break;
+            }
+            at = next;
+            pushed = true;
+        }
+        pushed.then_some(at)
+    }
+
+    /// One push of the circle at `p` ([`Mesh::push_off`]): off the surface nearest to it,
+    /// the lowest in index of two as near; `None` when none is in the way.
+    fn push_once(&self, p: [f64; 2], radius: f64, feet: f64, head: f64) -> Option<[f64; 2]> {
+        if !self.near(p, radius) {
+            return None;
+        }
+        let mut best: Option<(f64, u32, [f64; 2])> = None;
+        self.around(p, radius, |n| {
+            let Some(touch) = self.touch(n, p, radius) else {
+                return;
+            };
+            // A surface between a step above the feet and the head of the body is a wall to
+            // it; what is under the feet or over the head is not.
+            if !(touch.high > feet + STEP_HEIGHT_M && touch.low < head) {
+                return;
+            }
+            let (dx, dz) = (p[0] - touch.point[0], p[1] - touch.point[1]);
+            let dist = distance(p, touch.point);
+            // Off the shadow itself, straight out of it; from within, to its nearest edge
+            // and on by the radius; from without, away from it up to the radius.
+            let out = if dist < MIN_PUSH_DISTANCE_M {
+                [
+                    touch.point[0] + touch.outward[0] * radius,
+                    touch.point[1] + touch.outward[1] * radius,
+                ]
+            } else {
+                let d = dist.sqrt();
+                let way = if touch.inside { -radius } else { radius };
+                [touch.point[0] + dx / d * way, touch.point[1] + dz / d * way]
+            };
+            if out.iter().any(|v| !v.is_finite()) {
+                return;
+            }
+            if best
+                .as_ref()
+                .is_none_or(|(b, index, _)| dist < *b || (dist == *b && n < *index))
+            {
+                best = Some((dist, n, out));
+            }
+        });
+        best.map(|(_, _, out)| out)
+    }
+
+    /// [`Solid::is_ledge`] for the mesh: a surface (not a wall) at the `feet` the circle
+    /// comes within, so a character stays on a deck until its circle leaves it.
+    fn is_ledge(&self, p: [f64; 2], radius: f64, feet: f64) -> bool {
+        if !self.near(p, radius) {
+            return false;
+        }
+        let mut on = false;
+        self.around(p, radius, |n| {
+            if !on
+                && let Some(touch) = self.touch(n, p, radius)
+                && !touch.wall
+                && feet >= touch.low - ON_THE_TOP_M
+                && feet <= touch.high + ON_THE_TOP_M
+            {
+                on = true;
+            }
+        });
+        on
+    }
+
+    /// [`Solid::meets_circle`] for the mesh: the circle's centre in a triangle's shadow, or
+    /// within the radius of one.
+    fn meets(&self, p: [f64; 2], radius: f64) -> bool {
+        if !self.near(p, radius) {
+            return false;
+        }
+        let mut met = false;
+        self.around(p, radius, |n| {
+            if !met && self.touch(n, p, radius).is_some() {
+                met = true;
+            }
+        });
+        met
+    }
+
+    /// The highest surface of the mesh over `p`: of the triangles whose shadow holds it, the
+    /// top of the highest ([`Touch::high`] there is its surface). `None` under nothing.
+    fn support_top(&self, p: [f64; 2]) -> Option<f64> {
+        if !self.near(p, 0.0) {
+            return None;
+        }
+        let mut top: Option<f64> = None;
+        self.around(p, 0.0, |n| {
+            if let Some(touch) = self.touch(n, p, 0.0)
+                && touch.inside
+            {
+                top = Some(top.map_or(touch.high, |t| t.max(touch.high)));
+            }
+        });
+        top
+    }
+
+    /// [`Solid::ceiling`] for the mesh: the lowest surface over the circle that is more than
+    /// a step above the feet, at or above the head as it is and below it as it would be.
+    fn ceiling(&self, p: [f64; 2], radius: f64, feet: f64, now: f64, wanted: f64) -> Option<f64> {
+        if !self.near(p, radius) {
+            return None;
+        }
+        let mut low: Option<f64> = None;
+        self.around(p, radius, |n| {
+            if let Some(touch) = self.touch(n, p, radius)
+                && touch.high > feet + STEP_HEIGHT_M
+                && touch.low >= feet + now - CEILING_TOLERANCE_M
+                && touch.low < feet + wanted
+            {
+                low = Some(low.map_or(touch.low, |l| l.min(touch.low)));
+            }
+        });
+        low
+    }
+
+    /// [`Solid::head_blocked`] for the mesh: a triangle within `radius` of the `eye`.
+    fn head_blocked(&self, eye: [f64; 3], radius: f64) -> bool {
+        if !self.near([eye[0], eye[2]], radius) {
+            return false;
+        }
+        let mut blocked = false;
+        self.around([eye[0], eye[2]], radius, |n| {
+            if !blocked
+                && let Some(triangle) = self.triangles.get(n as usize)
+                && distance_to_triangle(eye, *triangle).is_some_and(|d| d <= radius * radius)
+            {
+                blocked = true;
+            }
+        });
+        blocked
+    }
+}
+
+impl Touch {
+    /// The touch of the circle of `radius` at `p` and the `triangle`, on the ground plane;
+    /// `None` for a triangle with a corner that is not finite or without area. A wall's
+    /// shadow is a line and holds nothing; a floor's, a ramp's or a roof's is a triangle.
+    fn of(triangle: &[[f64; 3]; 3], p: [f64; 2], radius: f64) -> Option<Touch> {
+        let [a, b, c] = *triangle;
+        if [a, b, c].iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let normal = cross3(sub3(b, a), sub3(c, a));
+        let norm_sq = dot3(normal, normal);
+        if !(norm_sq > 0.0) {
+            return None;
+        }
+        let low = a[1].min(b[1]).min(c[1]);
+        let high = a[1].max(b[1]).max(c[1]);
+        let shadow = [[a[0], a[2]], [b[0], b[2]], [c[0], c[2]]];
+        let upright = (normal[0] * normal[0] + normal[2] * normal[2]).sqrt();
+        if normal[1] * normal[1] <= VERTICAL_SHARE * norm_sq {
+            // A wall: over the farthest two of its corners on the ground plane, so a
+            // triangle with a corner stacked over another covers the whole of its length.
+            let [s0, s1, s2] = shadow;
+            let (d01, d02, d12) = (distance(s0, s1), distance(s0, s2), distance(s1, s2));
+            let (from, to) = if d01 >= d02 && d01 >= d12 {
+                (s0, s1)
+            } else if d02 >= d12 {
+                (s0, s2)
+            } else {
+                (s1, s2)
+            };
+            let facing = if upright > 0.0 {
+                [normal[0] / upright, normal[2] / upright]
+            } else {
+                [1.0, 0.0]
+            };
+            return Some(Touch {
+                point: closest_on_segment(from, to, p),
+                outward: facing,
+                inside: false,
+                low,
+                high,
+                wall: true,
+            });
+        }
+        let inside = inside(&shadow, p);
+        let (point, outward) = nearest_outline_edge(&shadow, p);
+        let height =
+            a[1] - (normal[0] * (point[0] - a[0]) + normal[2] * (point[1] - a[2])) / normal[1];
+        if !height.is_finite() {
+            return None;
+        }
+        // Over the centre the surface is at one height; beside the circle, it slopes on
+        // within reach by twice the radius along its steepest way.
+        let (low, high) = if inside {
+            (height, height)
+        } else {
+            let spread = 2.0 * (upright / normal[1].abs()) * radius;
+            ((height - spread).max(low), (height + spread).min(high))
+        };
+        Some(Touch {
+            point,
+            outward,
+            inside,
+            low,
+            high,
+            wall: false,
+        })
+    }
+}
+
+/// The point of the outline `shadow` (a triangle on the ground plane, wound either way)
+/// nearest to `p`, and the outward direction of the edge it lies on: away from the third
+/// corner. A point on the outline counts as in it ([`inside`]), so a push goes by that edge.
+fn nearest_outline_edge(shadow: &[[f64; 2]; 3], p: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+    let mut best: Option<(f64, [f64; 2], [f64; 2])> = None;
+    for (i, &a) in shadow.iter().enumerate() {
+        let (Some(&b), Some(&third)) = (shadow.get((i + 1) % 3), shadow.get((i + 2) % 3)) else {
+            continue;
+        };
+        let q = closest_on_segment(a, b, p);
+        let d = distance(q, p);
+        if best.as_ref().is_some_and(|(bd, _, _)| d >= *bd) {
+            continue;
+        }
+        let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
+        let length = (ex * ex + ez * ez).sqrt();
+        let mut outward = if length > 0.0 {
+            [ez / length, -ex / length]
+        } else {
+            [1.0, 0.0]
+        };
+        if outward[0] * (third[0] - a[0]) + outward[1] * (third[1] - a[1]) > 0.0 {
+            outward = [-outward[0], -outward[1]];
+        }
+        best = Some((d, q, outward));
+    }
+    best.map_or((p, [1.0, 0.0]), |(_, q, outward)| (q, outward))
+}
+
+/// The square of the distance between two points on the ground plane.
+fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The cross product of two vectors.
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The square of the distance from `p` to the triangle (`a`, `b`, `c`), by the Voronoi
+/// regions of its corners, its edges and its face; `None` for a triangle without area or a
+/// number that is not finite.
+fn distance_to_triangle(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> Option<f64> {
+    let (ab, ac, ap) = (sub3(b, a), sub3(c, a), sub3(p, a));
+    let (d1, d2) = (dot3(ab, ap), dot3(ac, ap));
+    let of = |q: [f64; 3]| distance3(p, q);
+    // The corner a.
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return Some(of(a));
+    }
+    let bp = sub3(p, b);
+    let (d3, d4) = (dot3(ab, bp), dot3(ac, bp));
+    // The corner b.
+    if d3 >= 0.0 && d4 <= d3 {
+        return Some(of(b));
+    }
+    // The edge a to b.
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return (d1 - d3 > 0.0).then(|| of(add3(a, scale3(ab, d1 / (d1 - d3)))));
+    }
+    let cp = sub3(p, c);
+    let (d5, d6) = (dot3(ab, cp), dot3(ac, cp));
+    // The corner c.
+    if d6 >= 0.0 && d5 <= d6 {
+        return Some(of(c));
+    }
+    // The edge a to c.
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return (d2 - d6 > 0.0).then(|| of(add3(a, scale3(ac, d2 / (d2 - d6)))));
+    }
+    // The edge b to c.
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let den = (d4 - d3) + (d5 - d6);
+        return (den > 0.0).then(|| of(add3(b, scale3(sub3(c, b), (d4 - d3) / den))));
+    }
+    // The face.
+    let den = va + vb + vc;
+    let (v, w) = (vb / den, vc / den);
+    (den > 0.0 && v.is_finite() && w.is_finite())
+        .then(|| of(add3(a, add3(scale3(ab, v), scale3(ac, w)))))
+}
+
+/// The square of the distance between two points.
+fn distance3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    dot3(sub3(a, b), sub3(a, b))
+}
+
+fn scale3(v: [f64; 3], k: f64) -> [f64; 3] {
+    [v[0] * k, v[1] * k, v[2] * k]
+}
+
+fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 /// The six faces of a box by the corners of [`Tilted::corners_of`] (bit 1 of a corner's
@@ -1886,5 +2470,263 @@ mod tests {
         // Not at another height, and not when the circle has left the top.
         assert!(!step.is_ledge([0.0, 1.2], 0.3, 0.2));
         assert!(!step.is_ledge([0.0, 1.5], 0.3, 0.25));
+    }
+
+    /// The triangles of a quad `a b c d` in order round it, two, wound as its corners are.
+    fn quad(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Vec<[[f64; 3]; 3]> {
+        vec![[a, b, c], [a, c, d]]
+    }
+
+    /// The mesh of `triangles` as a solid about the origin.
+    fn mesh_solid(triangles: &[[[f64; 3]; 3]]) -> Solid {
+        let mesh = TriMesh::new(
+            triangles.iter().flatten().copied().collect(),
+            (0..triangles.len() * 3).map(|i| i as u32).collect(),
+        );
+        Solid::from_mesh(&mesh, [0.0, 0.0]).expect("a mesh is a solid")
+    }
+
+    /// An L-shaped wall 3 m high: an arm 6 m along x, 2 m wide, and one 6 m along z, 2 m
+    /// wide; the eight faces of its shell, two triangles each. Its inner corner is at
+    /// (2, 0, 2); the missing quadrant is x > 2 and z > 2.
+    fn ell_triangles() -> Vec<[[f64; 3]; 3]> {
+        let h = 3.0;
+        let mut out = Vec::new();
+        for [a, b, c, d] in [
+            [
+                [0.0, 0.0, 0.0],
+                [6.0, 0.0, 0.0],
+                [6.0, h, 0.0],
+                [0.0, h, 0.0],
+            ],
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 6.0],
+                [0.0, h, 6.0],
+                [0.0, h, 0.0],
+            ],
+            [
+                [2.0, 0.0, 2.0],
+                [6.0, 0.0, 2.0],
+                [6.0, h, 2.0],
+                [2.0, h, 2.0],
+            ],
+            [
+                [2.0, 0.0, 2.0],
+                [2.0, 0.0, 6.0],
+                [2.0, h, 6.0],
+                [2.0, h, 2.0],
+            ],
+            [
+                [6.0, 0.0, 0.0],
+                [6.0, 0.0, 2.0],
+                [6.0, h, 2.0],
+                [6.0, h, 0.0],
+            ],
+            [
+                [0.0, 0.0, 6.0],
+                [2.0, 0.0, 6.0],
+                [2.0, h, 6.0],
+                [0.0, h, 6.0],
+            ],
+            [[0.0, h, 0.0], [6.0, h, 0.0], [6.0, h, 2.0], [0.0, h, 2.0]],
+            [[0.0, h, 0.0], [2.0, h, 0.0], [2.0, h, 6.0], [0.0, h, 6.0]],
+        ] {
+            out.extend(quad(a, b, c, d));
+        }
+        out
+    }
+
+    #[test]
+    fn a_circle_is_pushed_off_the_triangles_of_a_mesh_and_never_out_of_its_inside() {
+        let ell = mesh_solid(&ell_triangles());
+        assert_eq!(ell.span(), None);
+        assert!(!ell.standable());
+        assert_eq!(ell.along([-5.0, 1.0], [1.0, 0.0], 0.3), None);
+        // The south face from outside, and from within the shell: off it, to the side the
+        // circle is on. Nothing carries a character out of what has no inside.
+        let close = |got: Option<[f64; 2]>, want: [f64; 2]| {
+            got.is_some_and(|g| (g[0] - want[0]).abs() < 1e-9 && (g[1] - want[1]).abs() < 1e-9)
+        };
+        assert!(close(ell.push([3.0, -0.1], 0.3, 0.0, 1.7), [3.0, -0.3]));
+        assert!(close(ell.push([3.0, 0.1], 0.3, 0.0, 1.7), [3.0, 0.3]));
+        // On the plane of a wall itself: straight out of it, one side or the other.
+        let out = ell.push([3.0, 0.0], 0.3, 0.0, 1.7).expect("off the wall");
+        assert!(
+            (out[0] - 3.0).abs() < 1e-9 && (out[1].abs() - 0.3).abs() < 1e-9,
+            "{out:?}"
+        );
+        // Round the inner corner, where the two inner faces end: a radius from the corner,
+        // on the side the circle came from.
+        let k = 0.3 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!(close(
+            ell.push([2.1, 2.1], 0.3, 0.0, 1.7),
+            [2.0 + k, 2.0 + k]
+        ));
+        assert!(close(
+            ell.push([1.9, 1.9], 0.3, 0.0, 1.7),
+            [2.0 - k, 2.0 - k]
+        ));
+        // The missing quadrant of the box around the wall meets nothing; a wall is met
+        // within the radius.
+        assert_eq!(ell.push([2.5, 2.5], 0.3, 0.0, 1.7), None);
+        assert_eq!(ell.push([3.5, 3.5], 0.3, 0.0, 1.7), None);
+        assert!(ell.meets_circle([3.0, 2.1], 0.3));
+        assert!(!ell.meets_circle([3.0, 2.4], 0.3));
+        assert!(!ell.meets_circle([f64::NAN, 1.0], 0.3));
+        // Above the wall: nothing.
+        assert_eq!(ell.push([3.0, -0.1], 0.3, 3.0, 1.7), None);
+        // The roof is where its triangles are: ground for one standing on it.
+        assert_eq!(ell.support_top(1.0, 1.0), Some(3.0));
+        assert_eq!(ell.support_top(3.0, 1.0), Some(3.0));
+        assert_eq!(ell.support_top(3.5, 3.5), None);
+        assert_eq!(ell.support_top(3.0, 3.0), None);
+        assert_eq!(ell.support_top(6.5, 1.0), None);
+        let farthest = ell_triangles()
+            .iter()
+            .flatten()
+            .map(|c| (c[0] * c[0] + c[2] * c[2]).sqrt())
+            .fold(0.0, f64::max);
+        assert!((ell.reach() - farthest).abs() < 1e-9);
+        // The head, under the roof and clear of the walls: free. Against a wall, or at the
+        // roof: blocked.
+        assert!(!ell.head_blocked([1.0, 1.5], 1.5, 0.05));
+        assert!(ell.head_blocked([1.0, 0.02], 1.5, 0.05));
+        assert!(!ell.head_blocked([1.0, 0.1], 1.5, 0.05));
+        assert!(ell.head_blocked([1.0, 1.0], 2.95, 0.05));
+        assert!(!ell.head_blocked([1.0, 1.0], 2.9, 0.05));
+        assert!(!ell.head_blocked([3.5, 3.5], 1.5, 0.05));
+        // Lying under the roof, rising: it stops the rise of a body that would be tall
+        // under it, not one that stays below it.
+        assert_eq!(ell.ceiling([1.0, 1.0], 0.3, 0.0, 0.36, 2.5), None);
+        assert_eq!(ell.ceiling([1.0, 1.0], 0.3, 0.0, 0.36, 3.5), Some(3.0));
+        // A wall beside the circle is no ceiling of its own: where the roof is not over it,
+        // none; the roof over a point by a wall is.
+        assert_eq!(ell.ceiling([3.0, 2.4], 0.3, 0.0, 0.36, 3.5), None);
+        assert_eq!(ell.ceiling([3.0, 1.9], 0.3, 0.0, 0.36, 3.5), Some(3.0));
+        assert!(!ell.over([1.0, 1.0], 0.3, 1.8));
+    }
+
+    #[test]
+    fn a_bridge_deck_is_ground_on_top_and_nothing_under_it() {
+        let deck = mesh_solid(&quad(
+            [0.0, 3.0, 0.0],
+            [4.0, 3.0, 0.0],
+            [4.0, 3.0, 4.0],
+            [0.0, 3.0, 4.0],
+        ));
+        assert_eq!(deck.support_top(2.0, 2.0), Some(3.0));
+        assert_eq!(deck.support_top(5.0, 2.0), None);
+        // Under it, and on it: nothing pushes; a rise under it stops at it, a body that
+        // would stay under it rises free.
+        assert_eq!(deck.push([2.0, 2.0], 0.3, 0.0, 1.7), None);
+        assert_eq!(deck.push([2.0, 2.0], 0.3, 3.0, 1.7), None);
+        assert_eq!(deck.ceiling([2.0, 2.0], 0.3, 0.0, 0.36, 2.5), None);
+        assert_eq!(deck.ceiling([2.0, 2.0], 0.3, 0.0, 0.36, 3.5), Some(3.0));
+        // A deck too low to stand under: pushed out from under it, to its edge and on by
+        // the radius; clear of it, nothing; crouched, free.
+        let low = mesh_solid(&quad(
+            [0.0, 1.2, 0.0],
+            [4.0, 1.2, 0.0],
+            [4.0, 1.2, 4.0],
+            [0.0, 1.2, 4.0],
+        ));
+        let out = low.push([2.0, 3.8], 0.3, 0.0, 1.7).expect("pushed out");
+        assert!(
+            (out[1] - 4.3).abs() < 1e-9 && (out[0] - 2.0).abs() < 1e-9,
+            "{out:?}"
+        );
+        assert_eq!(low.push([2.0, 4.5], 0.3, 0.0, 1.7), None);
+        assert_eq!(low.push([2.0, 2.0], 0.3, 0.0, 1.1), None);
+        // A low one is a step, walked onto: nothing pushes at its edge.
+        let step = mesh_solid(&quad(
+            [0.0, 0.3, 0.0],
+            [4.0, 0.3, 0.0],
+            [4.0, 0.3, 4.0],
+            [0.0, 0.3, 4.0],
+        ));
+        assert_eq!(step.push([2.0, 3.9], 0.3, 0.0, 1.7), None);
+        assert_eq!(step.support_top(2.0, 3.9), Some(0.3));
+        // A deck that is no step: pushed off its edge.
+        let high = mesh_solid(&quad(
+            [0.0, 0.6, 0.0],
+            [4.0, 0.6, 0.0],
+            [4.0, 0.6, 4.0],
+            [0.0, 0.6, 4.0],
+        ));
+        assert!(high.push([2.0, 3.9], 0.3, 0.0, 1.7).is_some());
+        // A mesh far off pushes nothing.
+        assert!(!deck.near([100.0, 100.0], 0.3));
+    }
+
+    #[test]
+    fn a_ramp_is_ground_however_it_slopes_and_its_side_is_a_wall_where_it_is_high() {
+        // Rising from x = 0 to x = 4, where it is 2 m up.
+        let ramp = mesh_solid(&quad(
+            [0.0, 0.0, 0.0],
+            [4.0, 2.0, 0.0],
+            [4.0, 2.0, 4.0],
+            [0.0, 0.0, 4.0],
+        ));
+        assert_eq!(ramp.support_top(2.0, 2.0), Some(1.0));
+        assert_eq!(ramp.support_top(3.0, 3.0), Some(1.5));
+        assert_eq!(ramp.support_top(5.0, 2.0), None);
+        // On it: nothing pushes, at its own height, nor with the feet a little below it.
+        assert_eq!(ramp.push([2.0, 2.0], 0.3, 1.0, 1.7), None);
+        assert_eq!(ramp.push([2.0, 2.0], 0.3, 0.7, 1.7), None);
+        // Beside it, where it is 1.5 m up: a wall.
+        let out = ramp.push([3.0, -0.2], 0.3, 0.0, 1.7).expect("pushed");
+        assert!(
+            (out[0] - 3.0).abs() < 1e-9 && (out[1] + 0.3).abs() < 1e-9,
+            "{out:?}"
+        );
+        // At its foot, where it is at the feet: a step onto it.
+        assert_eq!(ramp.push([-0.2, 2.0], 0.3, 0.0, 1.7), None);
+        // Beside its high end, the head by the surface is blocked, a step away not.
+        assert!(ramp.head_blocked([3.0, 0.0, -0.02], 1.5, 0.05));
+        assert!(!ramp.head_blocked([3.0, 0.0, -0.2], 1.5, 0.05));
+        // On the ramp itself, the ground under the head is no wall to it.
+        assert!(!ramp.head_blocked([2.0, 1.6, 2.0], 0.05));
+    }
+
+    #[test]
+    fn what_is_no_triangle_is_no_solid_of_it() {
+        assert!(Solid::from_mesh(&TriMesh::default(), [0.0, 0.0]).is_none());
+        // A corner that is not finite, three corners on a line, an index past the corners:
+        // left out; the one floor triangle is the solid.
+        let bad = TriMesh::new(
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [f64::NAN, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ],
+            vec![0, 1, 2, 3, 4, 5, 0, 4, 9, 0, 6, 7],
+        );
+        let solid = Solid::from_mesh(&bad, [0.0, 0.0]).expect("one triangle is something");
+        assert_eq!(solid.support_top(0.5, 0.5), Some(0.0));
+        assert_eq!(solid.support_top(1.5, 1.5), None);
+        assert_eq!(solid.push([0.5, 0.5], 0.3, 0.0, 1.7), None);
+        // A centre that is not a number gives no solid.
+        let flat = TriMesh::new(
+            vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            vec![0, 1, 2],
+        );
+        assert!(Solid::from_mesh(&flat, [f64::NAN, 0.0]).is_none());
+        // The square of the distance to a triangle, by the region the point lies in.
+        let tri = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 2.0]];
+        assert_eq!(distance_to_triangle([0.5, 3.0, 0.5], tri), Some(9.0));
+        assert_eq!(distance_to_triangle([-1.0, 0.0, 0.0], tri), Some(1.0));
+        assert_eq!(distance_to_triangle([3.0, 1.0, 0.0], tri), Some(2.0));
+        assert_eq!(distance_to_triangle([1.0, 4.0, 1.0], tri), Some(16.0));
+        assert_eq!(distance_to_triangle([1.0, 1.0, 3.0], tri), Some(5.0));
+        assert_eq!(distance_to_triangle([0.0, 0.0, -2.0], tri), Some(4.0));
+        assert_eq!(distance_to_triangle([f64::NAN, 0.0, 0.0], tri), None);
+        let line = [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        assert_eq!(distance_to_triangle([1.0, 0.0, 0.0], line), None);
     }
 }

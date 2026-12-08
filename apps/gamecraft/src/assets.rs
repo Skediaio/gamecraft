@@ -7,7 +7,7 @@
 //! loading itself is plain and is tested natively.
 
 use gamecraft_project::ModelSummary;
-use gamecraft_world::{ModelBounds, ModelBox, ModelCollider, ModelHulls, Socket};
+use gamecraft_world::{ModelBounds, ModelBox, ModelCollider, ModelHulls, ModelMeshes, Socket};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
@@ -30,6 +30,9 @@ pub struct Loaded {
     /// The convex hulls of each model loaded (its `convex` collider), with the notes on
     /// the collision meshes that have none.
     pub hulls: BTreeMap<String, ModelHulls>,
+    /// The triangles of each model's collision meshes (its `trimesh` collider), with the
+    /// notes on the meshes left out.
+    pub meshes: BTreeMap<String, ModelMeshes>,
     /// The collider each model's file declares for a model that says `auto`
     /// (`asset.extras.gamecraft.collider`), for the files that say one.
     pub defaults: BTreeMap<String, ModelCollider>,
@@ -118,6 +121,13 @@ where
                     ModelHulls {
                         hulls: summary.collider.hulls,
                         notes: summary.collider.hull_notes,
+                    },
+                );
+                out.meshes.insert(
+                    asset.clone(),
+                    ModelMeshes {
+                        meshes: summary.collider.meshes,
+                        notes: summary.collider.mesh_notes,
                     },
                 );
                 if let Some(collider) = summary.default_collider {

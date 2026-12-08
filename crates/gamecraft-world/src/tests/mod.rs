@@ -54,6 +54,7 @@ mod task;
 mod team;
 mod terrain;
 mod text;
+mod trimesh;
 mod validation;
 mod vehicle;
 mod vehicle_sound;

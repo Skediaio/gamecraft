@@ -171,6 +171,7 @@ mod tilemap;
 pub mod tiles;
 mod transfer;
 pub mod treatment;
+pub mod trimesh;
 pub mod vault;
 pub mod vehicle;
 pub mod vehicle_nodes;
@@ -288,8 +289,8 @@ pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_CLIP_DURATION_S,
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES,
     MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelClip, ModelClips, ModelCollider,
-    ModelHull, ModelHulls, ModelPart, NodeBounds, NodePart, NodeParts, Nodes, is_asset_path,
-    is_image_path, is_model_path,
+    ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodeBounds, NodePart, NodeParts,
+    Nodes, is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
@@ -334,6 +335,7 @@ pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
+pub use trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 pub use vault::Vault;
 pub use vehicle::{
     AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Vehicle, VehicleZone, Wheel, ZoneBox,

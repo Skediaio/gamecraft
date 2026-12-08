@@ -557,3 +557,156 @@ fn a_file_s_collider_that_is_not_one_is_listed_as_a_warning_and_ignored() {
         Some(1)
     );
 }
+
+#[test]
+fn a_facade_s_collider_nodes_are_a_trimesh_that_meets_a_character_and_a_ray() {
+    let (_dir, mut h) = with_model(
+        "colliders-trimesh",
+        "shed",
+        &facade_made_of(
+            &[0, 1, 2, 3, 4, 5],
+            [Some("mud_brick"), None, Some("concrete_block")],
+        ),
+    );
+    let list = ok(&mut h, "asset.list", json!({}));
+    let collider = &asset(&list, "models/shed.glb")["collider"];
+    // One mesh per collider node, twelve triangles each, listed like the boxes with what
+    // each is made of.
+    let meshes = collider["meshes"].as_array().unwrap();
+    assert_eq!(meshes.len(), 3, "{collider}");
+    for (m, (name, material, triangles)) in meshes.iter().zip([
+        ("left_collider", json!("mud_brick"), 12),
+        ("right-collider", Value::Null, 12),
+        ("Lintel_COLLIDER", json!("concrete_block"), 12),
+    ]) {
+        assert_eq!(m["name"], name, "{m}");
+        assert_eq!(m["material"], material, "{m}");
+        assert_eq!(m["triangles"], triangles, "{m}");
+    }
+    assert_eq!(collider["mesh_notes"], json!([]), "{collider}");
+    // Handed to the session.
+    let handed = h
+        .session()
+        .document()
+        .model_meshes("models/shed.glb")
+        .expect("the meshes were handed over");
+    assert_eq!(handed.meshes.len(), 3);
+    assert_eq!(handed.meshes[0].mesh.triangle_count(), 12);
+    assert_eq!(handed.meshes[2].material.as_deref(), Some("concrete_block"));
+    // A model of it with the `trimesh` collider: a walker goes through the doorway between
+    // the walls and under the lintel, and one at a wall stops a radius from its face.
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "House", "position": AT,
+               "components": [{"type": "model", "asset": "models/shed.glb", "solid": true,
+                               "collider": "trimesh"}]}),
+    );
+    walkers(&mut h);
+    let (through, wall) = (z_of(&mut h, "Through"), z_of(&mut h, "Wall"));
+    assert!(through < AT[2] - 1.0, "through the doorway: z {through}");
+    assert!(
+        (wall - (AT[2] + 0.45)).abs() < 2e-3,
+        "stopped at the wall: z {wall}"
+    );
+    // The wall is a surface, not a solid: a ray from behind it meets its back face where
+    // that is drawn, a ray down the doorway under the lintel meets nothing.
+    let hit = ok(
+        &mut h,
+        "query.raycast",
+        json!({"origin": [AT[0] - 2.5, AT[1] + 1.0, AT[2] - 5.0], "direction": [0, 0, 1], "max_m": 12}),
+    );
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "House");
+    assert!(
+        (hit["distance_m"].as_f64().unwrap() - 4.85).abs() < 1e-6,
+        "{hit}"
+    );
+    let hit = ok(
+        &mut h,
+        "query.raycast",
+        json!({"origin": [AT[0], AT[1] + 1.0, AT[2] - 5.0], "direction": [0, 0, 1], "max_m": 12}),
+    );
+    assert_eq!(hit["hit"], false, "{hit}");
+}
+
+#[test]
+fn a_ramp_s_triangles_and_its_file_s_trimesh_collider_reach_the_list_and_the_session() {
+    let (_dir, mut h) = with_ramp("colliders-trimesh-file", json!("trimesh"));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let collider = &asset(&list, "models/ramp.glb")["collider"];
+    let meshes = collider["meshes"].as_array().unwrap();
+    assert_eq!(meshes.len(), 1, "{collider}");
+    assert_eq!(meshes[0]["name"], "Ramp");
+    assert_eq!(meshes[0]["material"], "wood");
+    assert_eq!(meshes[0]["vertices"], 24);
+    assert_eq!(meshes[0]["triangles"], 8);
+    assert_eq!(collider["mesh_notes"], json!([]), "{collider}");
+    assert_eq!(collider["default"], json!("trimesh"), "{collider}");
+    // The session has them, and the file's collider.
+    let handed = h
+        .session()
+        .document()
+        .model_meshes("models/ramp.glb")
+        .expect("the meshes were handed over");
+    assert_eq!(handed.meshes.len(), 1);
+    assert_eq!(handed.meshes[0].mesh.triangle_count(), 8);
+    assert_eq!(
+        h.session().document().model_default("models/ramp.glb"),
+        Some(&gamecraft_world::ModelCollider::Trimesh)
+    );
+    // A model of it that says `auto` takes the file's collider: the empty corner of the box
+    // is open to a ray, the roof is not, and from inside the wedge the roof is a surface.
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Ramp", "position": AT,
+               "components": [{"type": "model", "asset": "models/ramp.glb", "solid": true}]}),
+    );
+    let e = ok(&mut h, "entity.get", json!({"id": "Ramp"}));
+    assert_eq!(e["components"][0]["collider"], "auto");
+    let hit = over_the_roof(&mut h, AT);
+    assert_eq!(hit["hit"], false, "{hit}");
+    let hit = ok(
+        &mut h,
+        "query.raycast",
+        // The roof meets a ray going north at 0.75 m up, at z = 0.5.
+        json!({"origin": [AT[0] + 1.0, AT[1] + 0.75, AT[2] + 5.0], "direction": [0, 0, -1], "max_m": 12}),
+    );
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Ramp");
+    let hit = ok(
+        &mut h,
+        "query.raycast",
+        // From inside the wedge, 0.25 m up, going north: the roof is 1.5 m from its high
+        // edge at that height, so half a metre on.
+        json!({"origin": [AT[0] + 1.0, AT[1] + 0.25, AT[2] + 1.0], "direction": [0, 0, 1], "max_m": 12}),
+    );
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert!(
+        (hit["distance_m"].as_f64().unwrap() - 0.5).abs() < 1e-6,
+        "{hit}"
+    );
+    // The same from a world file in the pack: the meshes and the default come with the pack.
+    ok(&mut h, "file.save", json!({"path": "demo/ramp.gamecraft"}));
+    ok(&mut h, "file.open", json!({"path": "demo/ramp.gamecraft"}));
+    let hit = over_the_roof(&mut h, AT);
+    assert_eq!(hit["hit"], false, "from the world file: {hit}");
+    assert_eq!(
+        h.session()
+            .document()
+            .model_meshes("models/ramp.glb")
+            .map(|m| m.meshes.len()),
+        Some(1)
+    );
+}

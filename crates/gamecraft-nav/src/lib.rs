@@ -31,8 +31,8 @@ pub mod tile;
 use gamecraft_math::{Portable, StateHasher, deg_to_rad};
 use gamecraft_world::limits::{MAX_DROP_DEFAULT_M, MAX_DROP_MAX_M, MAX_DROP_MIN_M};
 use gamecraft_world::{
-    HeightField, LinkKind, ModelBox, ModelPart, SWIM_FLOAT_DEPTH_DEFAULT_M, ShapeKind, WaterArea,
-    World,
+    HeightField, LinkKind, ModelBox, ModelPart, SWIM_FLOAT_DEPTH_DEFAULT_M, ShapeKind, TriMesh,
+    WaterArea, World,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -484,8 +484,14 @@ pub struct Solid {
     pub panel: bool,
 }
 
-/// The solids of one entity: its solid shape and the boxes of its solid model, as the
-/// simulation collides with them; a character's are left out. Pushed onto `out`, in that order.
+/// How wide the panel a wall of a `trimesh` collider is to the navigation mesh is, metres: a
+/// triangle seen edge-on has no width, and a panel thinner than a voxel takes every column
+/// it crosses.
+pub const WALL_PANEL_M: f64 = 0.04;
+
+/// The solids of one entity: its solid shape and the parts of its solid model (boxes, hulls,
+/// the triangles of a `trimesh` collider), as the simulation collides with them; a
+/// character's are left out. Pushed onto `out`, in that order.
 pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<Solid>) {
     let is_character = entity.character().is_some();
     if let Some(shape) = entity.shape()
@@ -609,8 +615,82 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
             // An upright box is the prism it always was, to the bit; a tipped one stands where
             // the simulation meets it, by its corners turned about its centre.
             ModelPart::Box(b) => box_solid(&b, out),
+            ModelPart::Mesh(mesh) => mesh_solids(mesh, out),
         });
     }
+}
+
+/// The solids of the triangles of a collision mesh (a `trimesh` collider), as the navigation
+/// mesh sees them: a wall (a triangle seen edge-on from above) is a panel [`WALL_PANEL_M`]
+/// wide over its line, from its foot to its top; a flat triangle is a surface to stand on at
+/// its height; a slope is a block over its shadow from its lowest to its highest corner, as a
+/// tipped box is ([`tipped_solid`]). A triangle that is not finite or has no area is left out.
+fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
+    for triangle in mesh.triangles() {
+        let [a, b, c] = triangle;
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let normal = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let norm_sq = normal.iter().map(|v| v * v).sum::<f64>();
+        if !(norm_sq > 0.0) {
+            continue;
+        }
+        let bottom = a[1].min(b[1]).min(c[1]);
+        let top = a[1].max(b[1]).max(c[1]);
+        let shadow = [[a[0], a[2]], [b[0], b[2]], [c[0], c[2]]];
+        let flat = normal[0] * normal[0] + normal[2] * normal[2];
+        if flat <= 1e-12 * norm_sq {
+            // A wall over the line between the two corners the ground plane tells apart.
+            let [s0, s1, s2] = shadow;
+            let (from, to) = if flat2(s0, s1) > 0.0 {
+                (s0, s1)
+            } else {
+                (s0, s2)
+            };
+            let length = flat2(from, to).sqrt();
+            if !(length > 0.0) {
+                continue;
+            }
+            let (nx, nz) = ((to[1] - from[1]) / length, -(to[0] - from[0]) / length);
+            let half = WALL_PANEL_M / 2.0;
+            let ring = vec![
+                [from[0] - nx * half, from[1] - nz * half],
+                [to[0] - nx * half, to[1] - nz * half],
+                [to[0] + nx * half, to[1] + nz * half],
+                [from[0] + nx * half, from[1] + nz * half],
+            ];
+            out.push(Solid {
+                footprint: solid::Footprint::prism(vec![ring]),
+                bottom,
+                top,
+                standable: false,
+                panel: true,
+            });
+            continue;
+        }
+        let outline = convex_outline(&triangle);
+        if outline.len() < 3 {
+            continue;
+        }
+        let flat_triangle = flat == 0.0;
+        out.push(Solid {
+            footprint: solid::Footprint::prism(vec![outline]),
+            bottom,
+            top,
+            // A flat triangle is walked on at its height; a slope is planned round.
+            standable: flat_triangle,
+            panel: false,
+        });
+    }
+}
+
+/// The square of the distance between two points on the ground plane.
+fn flat2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
 }
 
 /// The solids of a model's collider box, as the navigation mesh sees it ([`solids_of`]).

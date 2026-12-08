@@ -21,8 +21,8 @@ use gamecraft_sim::PlantSpecies;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
-    Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider, ModelHulls, Socket,
-    World, WorldError,
+    Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider, ModelHulls, ModelMeshes,
+    Socket, World, WorldError,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -1435,6 +1435,17 @@ impl Session {
     /// from the next tick. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_hulls(&mut self, hulls: BTreeMap<String, ModelHulls>) {
         self.hand_over(|world| world.set_model_hulls(hulls.clone()));
+    }
+
+    /// Hands over the triangles of the collision meshes of the model assets (by asset path,
+    /// each with its name and what it is made of, and why a mesh is left out), which the host
+    /// derived from the assets' bytes for the `trimesh` collider
+    /// ([`gamecraft_world::World::set_model_meshes`]): they replace those of the document, of
+    /// every world in the history and of the running world, where a solid model with a
+    /// `trimesh` collider meets at its own triangles from the next tick. Derived data: neither
+    /// revision changes and nothing is undone by it.
+    pub fn set_model_meshes(&mut self, meshes: BTreeMap<String, ModelMeshes>) {
+        self.hand_over(|world| world.set_model_meshes(meshes.clone()));
     }
 
     /// Hands over the collider each model asset's file declares for a model that says `auto`

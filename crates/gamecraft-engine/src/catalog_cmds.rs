@@ -572,7 +572,11 @@ const MODEL_FIELDS: &[Field] = &[
          {shape: convex, from: mesh}: the convex hull of every collision mesh of the asset, or \
          of the one `from` names (a node's or mesh's name without its `_LOD<n>` suffix), so a \
          ramp is met at its faces and not at the box around it (its bounding box until the \
-         host measured it, and for a mesh with no hull). `none`: nothing. Left out (`auto`): \
+         host measured it, and for a mesh with no hull). `trimesh`: the triangles of every \
+         collision mesh, so a ruin, an arch or an L-shaped wall is met at its own faces and a \
+         bridge deck is walked on; fixed only: a model with a body is refused it (its bounding \
+         box until the host measured it, and for a mesh over the triangle cap, which asset.list \
+         says). `none`: nothing. Left out (`auto`): \
          the collider the asset's file declares in asset.extras.gamecraft.collider, else `box`.",
     ),
     field(
