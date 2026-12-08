@@ -903,6 +903,11 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         crate::effects::tick(session, tick);
         crate::hud_cmds::note(session, &events, &fired);
         crate::ui_cmds::note(session, &events);
+        // What the launchers did, for the pictures of a host that has no window to hand them
+        // over (`Session::shots`): the last second's.
+        session
+            .play_mut()
+            .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
         shots.extend(fired);
         for event in events {
             triggers::happen(session, event.tick, Happening::Sim(event.kind));
