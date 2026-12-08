@@ -5,7 +5,8 @@
 //! not turn with the side's sign, so every side showed as one triangle and a cube as three.
 //! Checked without a GPU, for every side of a box: the cross product of each triangle's edges
 //! points along the side's outward normal, a viewer outside sees it counter-clockwise, and the
-//! two tile the side.
+//! two tile the side; and the box mesh of `common/glb.rs` (`box_mesh`, with its normals and its
+//! indices) is wound and normalised the same way.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +19,10 @@
 #[path = "common/glb.rs"]
 mod glb;
 
-use glb::{SIDES, box_triangles, face_axis, face_normal, face_quad, face_triangles, side};
+use glb::{
+    SIDES, box_mesh, box_triangles, face_axis, face_normal, face_quad, face_triangles, side,
+};
+use serde_json::{Value, json};
 
 type V3 = [f64; 3];
 
@@ -293,4 +297,125 @@ fn the_two_triangles_tile_the_side() {
             );
         }
     }
+}
+
+/// A whole number the JSON holds, as an index.
+fn index(v: &Value) -> usize {
+    usize::try_from(v.as_u64().unwrap()).unwrap()
+}
+
+/// The values of accessor `at` of a GLB under construction: its floats or unsigned shorts.
+fn accessor_values(doc: &Value, bin: &[u8], at: usize) -> Vec<f64> {
+    let a = &doc["accessors"][at];
+    let view = &doc["bufferViews"][index(&a["bufferView"])];
+    let offset = index(&view["byteOffset"]);
+    // The accessor's count is in elements: three numbers for a VEC3, one for a SCALAR.
+    let per = match a["type"].as_str() {
+        Some("VEC3") => 3,
+        Some("SCALAR") => 1,
+        other => panic!("accessor type {other:?}"),
+    };
+    let count = per * index(&a["count"]);
+    (0..count)
+        .map(|i| match a["componentType"].as_u64() {
+            Some(5126) => {
+                let from = offset + 4 * i;
+                f64::from(f32::from_le_bytes(bin[from..from + 4].try_into().unwrap()))
+            }
+            Some(5123) => {
+                let from = offset + 2 * i;
+                f64::from(u16::from_le_bytes(bin[from..from + 2].try_into().unwrap()))
+            }
+            other => panic!("component type {other:?}"),
+        })
+        .collect()
+}
+
+fn vec3s(values: &[f64]) -> Vec<V3> {
+    values.chunks(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+#[test]
+fn box_mesh_winds_its_sides_outward_under_normals_that_point_out_of_the_box() {
+    let (lo, hi, origin) = ([0.1, -0.2, 0.3], [1.4, 0.9, 1.1], [0.75, 0.35, 0.7]);
+    let mut bin = Vec::new();
+    let mut doc = json!({"bufferViews": [], "accessors": [], "materials": [], "meshes": []});
+    let mesh = box_mesh(
+        &mut doc,
+        &mut bin,
+        "probe",
+        (lo, hi, origin),
+        (None, [0.5, 0.5, 0.5]),
+    );
+    assert_eq!(mesh, 0);
+    let prim = &doc["meshes"][0]["primitives"][0];
+    let at = |name: &str| index(&prim["attributes"][name]);
+    let positions = vec3s(&accessor_values(&doc, &bin, at("POSITION")));
+    let normals = vec3s(&accessor_values(&doc, &bin, at("NORMAL")));
+    let indices = accessor_values(&doc, &bin, index(&prim["indices"]));
+    // Four vertices a side, two triangles over them.
+    assert_eq!(
+        (positions.len(), normals.len(), indices.len()),
+        (24, 24, 36)
+    );
+    // The origin is taken off the positions, and the accessor's bounds are the box's (it
+    // subtracts in f32, so to within a millionth).
+    let shift = |p: V3| sub(p, widened(origin));
+    let (want_lo, want_hi) = (shift(widened(lo)), shift(widened(hi)));
+    let bounds = |key: &str| -> V3 {
+        let v = &doc["accessors"][at("POSITION")][key];
+        [
+            v[0].as_f64().unwrap(),
+            v[1].as_f64().unwrap(),
+            v[2].as_f64().unwrap(),
+        ]
+    };
+    let near = |a: V3, b: V3| sub(a, b).iter().all(|d| d.abs() < 1e-6);
+    let (got_lo, got_hi) = (bounds("min"), bounds("max"));
+    assert!(
+        near(got_lo, want_lo) && near(got_hi, want_hi),
+        "the bounds are {got_lo:?} and {got_hi:?}, the box's {want_lo:?} and {want_hi:?}"
+    );
+    let centre = scale(add(want_lo, want_hi), 0.5);
+    let mut sides = Vec::new();
+    // An index as the file holds it: a small whole number.
+    let index_of = |v: f64| usize::try_from(v as u64).unwrap();
+    for tri in indices.chunks(3) {
+        let ids = [index_of(tri[0]), index_of(tri[1]), index_of(tri[2])];
+        let p: [V3; 3] = ids.map(|i| positions[i]);
+        let n = normals[ids[0]];
+        assert!(
+            ids.iter().all(|&i| normals[i] == n),
+            "the triangle {ids:?} has one normal: {:?}",
+            ids.map(|i| normals[i])
+        );
+        assert!(
+            n == [n[0].round(), n[1].round(), n[2].round()] && length(n) == 1.0,
+            "a flat normal along one axis, not {n:?}"
+        );
+        assert!(
+            faces(p, n),
+            "triangle {ids:?} {p:?} of box_mesh faces {:?}, its normal is {n:?}",
+            facing(p)
+        );
+        assert!(
+            dot(n, sub(scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0), centre)) > 0.0,
+            "the normal {n:?} of triangle {p:?} points into the box"
+        );
+        assert!(p.iter().all(|v| {
+            (want_lo.iter().zip(want_hi).zip(*v))
+                .all(|((l, h), c)| (c - l).abs() < 1e-6 || (c - h).abs() < 1e-6)
+        }));
+        sides.push(n);
+    }
+    // Both triangles of each of the six sides, and nothing else.
+    let counted: Vec<usize> = (0..SIDES)
+        .map(|face| {
+            sides
+                .iter()
+                .filter(|n| **n == widened(face_normal(face)))
+                .count()
+        })
+        .collect();
+    assert_eq!(counted, vec![2; SIDES], "{sides:?}");
 }

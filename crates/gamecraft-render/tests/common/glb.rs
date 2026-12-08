@@ -164,7 +164,8 @@ pub fn cube_row(count: usize) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// A box from `lo` to `hi` (24 corners, 12 triangles), every vertex bound to `joint` alone
+/// A box from `lo` to `hi` (24 corners, 12 triangles, its sides wound as [`face_quad`] and
+/// normalised as [`face_normal`]), every vertex bound to `joint` alone
 /// when given (`joint` is a palette row), rigid otherwise; `origin` is taken off the
 /// positions (a rigid item's origin is its socket's point). Appends a mesh named `name` to
 /// the document and gives the mesh's index.
@@ -175,33 +176,16 @@ pub fn box_mesh(
     (lo, hi, origin): ([f32; 3], [f32; 3], [f32; 3]),
     (joint, color): (Option<u16>, [f32; 3]),
 ) -> usize {
-    let corners = |lo: [f32; 3], hi: [f32; 3]| -> Vec<[f32; 3]> {
-        let mut v = Vec::new();
-        for z in [lo[2], hi[2]] {
-            for y in [lo[1], hi[1]] {
-                for x in [lo[0], hi[0]] {
-                    v.push([x - origin[0], y - origin[1], z - origin[2]]);
-                }
-            }
-        }
-        v
-    };
-    let c = corners(lo, hi);
-    // Per face its four corners, wound counter-clockwise from outside.
-    let faces: [([usize; 4], [f32; 3]); 6] = [
-        ([0, 1, 3, 2], [0.0, 0.0, -1.0]),
-        ([4, 6, 7, 5], [0.0, 0.0, 1.0]),
-        ([0, 4, 5, 1], [-1.0, 0.0, 0.0]),
-        ([2, 3, 7, 6], [1.0, 0.0, 0.0]),
-        ([0, 2, 6, 4], [0.0, -1.0, 0.0]),
-        ([1, 5, 7, 3], [0.0, 1.0, 0.0]),
-    ];
-    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::<u16>::new());
-    for (quad, n) in faces {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::<u16>::new();
+    for face in 0..SIDES {
+        // Four corners a side in order round it, each with the side's outward normal; its two
+        // triangles face out of the box.
         let base = u16::try_from(positions.len() / 3).unwrap();
-        for &k in &quad {
-            positions.extend_from_slice(&c[k]);
-            normals.extend_from_slice(&n);
+        for p in face_quad(lo, hi, face) {
+            positions.extend_from_slice(&[p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]]);
+            normals.extend_from_slice(&face_normal(face));
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
