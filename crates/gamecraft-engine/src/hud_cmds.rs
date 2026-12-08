@@ -20,7 +20,7 @@ use gamecraft_project::hud::{
 };
 use gamecraft_project::locale::Fallback;
 use gamecraft_sim::{Event, EventKind, Shots, TICK_HZ};
-use gamecraft_world::{Entity, EntityId, VarValue, World};
+use gamecraft_world::{Entity, EntityId, Seat, VarValue, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -249,9 +249,62 @@ impl Session {
             .map(|e| e.id)
     }
 
-    /// What the HUD shows for character `who` (the default player when `None`) in `view`, with
-    /// `profile` (the one in use when `None`). The renderer draws exactly this, and
-    /// `hud.state` reports it. An unknown profile is an error naming the ones there are.
+    /// The character whose HUD a view that follows `entity` shows (2026-12-08): `entity`
+    /// itself when it is a character, or neither a character nor a vehicle. For a vehicle, the
+    /// character seated in it that the view belongs to: the world's player character
+    /// ([`Session::hud_default_player`], the one the window follows) when it sits in this
+    /// vehicle, else the occupant of the driver's seat, else that of the first occupied seat in
+    /// seat order. `None` for a vehicle nobody sits in: a document's (a kept world has nobody
+    /// seated), one whose seats are free or that has none. [`Session::hud_shown`] then shows
+    /// the player character's, so the window and a picture (`view.render`'s `hud`) draw by one
+    /// rule. A pure read that never fails: an occupant that is gone or no longer a character is
+    /// passed over, whatever became of the seat list.
+    pub fn hud_character_of(&self, entity: EntityId) -> Option<EntityId> {
+        let world = self.current_world();
+        let Some(target) = world.entity(entity) else {
+            return Some(entity);
+        };
+        let Some(vehicle) = target.vehicle().filter(|_| target.character().is_none()) else {
+            return Some(entity);
+        };
+        // While nothing plays nobody sits anywhere.
+        let Some(sim) = self.live() else {
+            return None;
+        };
+        let occupants = sim.seat_occupants(entity);
+        let is_character =
+            |who: EntityId| world.entity(who).is_some_and(|e| e.character().is_some());
+        // The character in the seat at `index`, when there is one and it is a character still.
+        let seated = |index: usize| {
+            occupants
+                .get(index)
+                .copied()
+                .flatten()
+                .filter(|who| is_character(*who))
+        };
+        if let Some(player) = self
+            .hud_default_player()
+            .filter(|player| occupants.contains(&Some(*player)))
+        {
+            return Some(player);
+        }
+        if let Some(driver) = vehicle
+            .seats
+            .iter()
+            .position(Seat::is_driver)
+            .and_then(&seated)
+        {
+            return Some(driver);
+        }
+        (0..occupants.len()).find_map(seated)
+    }
+
+    /// What the HUD shows in `view` for `who`, with `profile` (the one in use when `None`):
+    /// the default player when `who` is `None`, and for a vehicle the character seated in it
+    /// that the view belongs to ([`Session::hud_character_of`]), so a picture whose camera
+    /// follows a vehicle draws the dashboard of whoever sits in it, as the window does for the
+    /// player. The renderer draws exactly this, and `hud.state` reports it. An unknown profile
+    /// is an error naming the ones there are.
     ///
     /// A widget bound to `var.<name>` reads the world variable `name` of the running world
     /// (the document's when nothing is played): null when there is none. A `notices` widget
@@ -274,7 +327,9 @@ impl Session {
                 ids.join(", ")
             )
         })?;
-        let who = who.or_else(|| self.hud_default_player());
+        let who = who
+            .and_then(|followed| self.hud_character_of(followed))
+            .or_else(|| self.hud_default_player());
         let values = who.map_or_else(BTreeMap::new, |who| bindings(self, who));
         // A widget's binding: the character's state by name, else a variable of the world or
         // a record of the player's.
@@ -326,6 +381,17 @@ fn seconds_since(now: u64, then: u64) -> f64 {
 
 /// Kilometres per hour for a metre per second (`vehicle.speed_kmh`).
 pub const KMH_PER_MPS: f64 = 3.6;
+
+/// A number of the dashboard as a binding reads it: `null` when it is not finite, so a speed
+/// or an engine speed the simulation could not make sense of draws nothing, never words that
+/// are not a number and never a panic.
+fn reading(value: f64) -> Value {
+    if value.is_finite() {
+        json!(value)
+    } else {
+        Value::Null
+    }
+}
 
 /// What a `var.<name>` or a `record.<name>` binding reads: the variable `<name>` of the
 /// world, of any kind (a number, a boolean or a text), or the record `<name>` of the player's
@@ -507,11 +573,14 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
         && let Some(seated) = sim.seated(who)
         && let Ok(vehicle) = sim.vehicle(seated.vehicle)
     {
-        set("vehicle.speed_mps", json!(vehicle.speed_mps));
-        set("vehicle.speed_kmh", json!(vehicle.speed_mps * KMH_PER_MPS));
+        set("vehicle.speed_mps", reading(vehicle.speed_mps));
+        set(
+            "vehicle.speed_kmh",
+            reading(vehicle.speed_mps * KMH_PER_MPS),
+        );
         if let Some(drivetrain) = vehicle.drivetrain.as_ref() {
             set("vehicle.gear", json!(drivetrain.gear));
-            set("vehicle.engine_rpm", json!(drivetrain.engine_rpm));
+            set("vehicle.engine_rpm", reading(drivetrain.engine_rpm));
         } else if let Some(block) = sim
             .world()
             .entity(seated.vehicle)
@@ -523,7 +592,7 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
             set("vehicle.gear", json!(0));
             set(
                 "vehicle.engine_rpm",
-                json!(block.engine.idle_rpm_or_first()),
+                reading(block.engine.idle_rpm_or_first()),
             );
         }
     }
@@ -690,8 +759,11 @@ fn state_spec() -> CommandSpec {
             param(
                 "for",
                 T::Entity,
-                "The character whose state the bindings read: its id or name. Default: the \
-                 first character of the world.",
+                "The character whose state the bindings read: its id or name. A vehicle names \
+                 the character seated in it that a view following it belongs to: the player's \
+                 character when it sits in it, else the driver's, else the first occupied \
+                 seat's; nobody in it, the player's character. Default: the first character of \
+                 the world. The answer's `for` says whose it is.",
             ),
             param(
                 "profile",
@@ -883,4 +955,21 @@ fn check(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     session.play_mut().hud.check.insert(id, tick);
     Ok(json!({"entity": id.0, "checking_s": CHECK_S}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reading;
+    use serde_json::{Value, json};
+
+    /// A speed that is not a number is no reading: the binding is null and its widget is not
+    /// drawn, whatever the simulation came to.
+    #[test]
+    fn a_reading_that_is_not_a_number_is_null() {
+        assert_eq!(reading(f64::NAN), Value::Null);
+        assert_eq!(reading(f64::INFINITY), Value::Null);
+        assert_eq!(reading(f64::NEG_INFINITY), Value::Null);
+        assert_eq!(reading(4.5), json!(4.5));
+        assert_eq!(reading(0.0), json!(0.0));
+    }
 }
