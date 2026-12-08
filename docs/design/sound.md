@@ -96,8 +96,21 @@ settings.
 surface that was struck, on the side it was struck from (so the surface it came off is not a
 solid in its way, but is one for whoever is behind it). Its source is the shooter.
 
-**At most 128 sounds start in one tick**, in this order: the shots, then the impacts, then the
-steps. Later ones are left out and counted (`Sim::sounds_dropped`). A crack or a flyby is not a
+**A splash** is something meeting the surface of a water area going down (`water.md`,
+*Splashes*): a round, or a character that lands in it (*The splash*). Its level at 1 m is by
+what went in and how fast it went in: 95 dB for a landing at 5 m/s (a step off a ledge) and
+75 dB for a round at 300 m/s, 20 dB more per tenfold speed, at most 120 dB. Stated figures for
+the first cut, as the crack's and the flyby's are, to be moved by measurements. A round of
+900 m/s is 84.5 dB at 1 m and a body that fell 3 m (7.7 m/s) 98.7: a body moves more water
+than a round does. It starts where it met the surface, its source is the shooter of the round
+or the character that landed, and it **names its surface**: the `material` of the water area
+(`MadeOf`), carried by its `heard` event as `surface`, which a pack's `splash.<material>`
+event switches on (*Layers*). The one who landed hears their own splash (they are in the
+water); the shooter does not hear their round's, as they do not hear its impact.
+
+**At most 128 sounds start in one tick**, in this order: the shots, then the impacts and the
+splashes of rounds, then the steps, then the splashes of landings. Later ones are left out and
+counted (`Sim::sounds_dropped`). A crack or a flyby is not a
 sound that starts: both are heard from the round's flight, and count against the arrivals
 waiting (below).
 
@@ -207,6 +220,44 @@ reference round against 140) and falling as a line of sources does. The simulati
  "kind": "flyby", "level_db": 95.3, "arrive_tick": 42, "arrive_offset_s": 0.0091,
  "distance_m": 3.0, "direction_deg": 90.0, "miss_m": 3.0, "speed_mps": 899.1}
 ```
+
+## The splash
+
+What meets the surface of water going down is said once as a `splash` event (`water.md`,
+*Splashes*): a round on its way, or a character that lands in it faster than 1 m/s. Since
+2026-12-08 the event is two more things:
+
+- **A trigger can wait for it**: `{"event": "splash", "who"?, "target"?, "min_speed_mps"?,
+  "max_speed_mps"?}` (`control-protocol.md`, `trigger.add`). `who` is the shooter of the round
+  or the character that landed, `target` the water area, both by id, name or `tag:<tag>`; the
+  speed bounds, metres a second, are how fast it went in there, which tells a landing (a few
+  metres a second) from a round (hundreds): `{"event": "splash", "max_speed_mps": 50}` fires
+  for a body that falls in and not for a shot into the pond. The bounds are 0 to 100 000, the
+  lowest at most the highest, and `$who` and `$target` are the event's, as for a `hit`.
+- **It is a sound** in a world with settings: a source of the kind `splash` (*What sounds*),
+  heard by every ear its level reaches as any sound is, and listed by `sound.audible` with the
+  water's material as its `surface`. A world without settings stays silent there, as for an
+  impact.
+
+A splash is not a thing a behaviour searches towards: it is the fall's or the shot's
+consequence, as an impact is a shot's (the one who landed hears it, and knows). A `heard`
+trigger fires for it as for any `heard`. Nothing of it is in the state hash: the level rule is
+the engine's, not a setting, and what is on its way to an ear follows from what started, which
+a journal replays. **The window plays** the pack's `splash.<material>` event by the water's
+material, else `splash`, else its own made sample (*The samples a pack gives*). The pack's
+event is taken as the splash of a landing at 5 m/s: what the simulation heard under that (a
+round's, 20 dB below; a slower landing's) is taken off it, as the solids in the way are, and
+a faster landing is no boost (*The mix of layers*).
+
+```json
+{"tick": 44, "event": "heard", "target": 7, "point": [7.0, 1.0, 0.0],
+ "kind": "splash", "level_db": 70.5, "arrive_tick": 44, "arrive_offset_s": 0.0062,
+ "distance_m": 25.0, "direction_deg": 0.0, "surface": "lake"}
+```
+
+The host's ear, 25 m south of a character (7) that fell from 3 m into a lake: no `who`. The
+splash is the landing's, of tick 40; its sound starts with that tick's sounds and reaches the
+ear in tick 44.
 
 ## The echo of a sound
 
@@ -338,9 +389,13 @@ A file that cannot be read is told once and the window's own sample sounds in it
 - **`step` and `impact`**: one sample each for the whole pack. A step on a surface the pack has no
   `step.<surface>` event for sounds `step` (*Layers*); an impact by a material the pack has no
   event for sounds `impact`.
+- **A splash has no entry here**: the engine ships no splash sample, so none is named. A pack
+  gives it as the sound events `splash` and `splash.<material>` under `sounds.events`
+  (*Layers*, 2026-12-08); a world whose packs give neither sounds the window's own made one.
 - **The window's own**: a pack without samples, or without an entry for a sound, sounds the
   window's: a blast with a thump and a burst, a crack as an N-wave with a hiss, a click for a
-  step and a thud for an impact, made from noise and sines at load, the same on every run.
+  step, a thud for an impact and a plop under a spray for a splash, made from noise and sines
+  at load, the same on every run.
 
 Samples are assets like any other: each has its licence, author and source in a
 `<file>.license.json` beside it (`projects.md`, *Assets*).
@@ -427,7 +482,11 @@ hash and no rule moves.
   the window saw nearest the impact (else `impact`, else the first cut's `sounds.impact`); a
   step, `step.<surface>` by the `surface` of the step's event (the material under the foot:
   `step.stone`, `step.grass`), else `step`; a flyby, the event `flyby`, its layers by `miss_m`
-  as a crack's are (a law by the miss distance: 10 dB per tenfold for a flyby, 15 for a crack).
+  as a crack's are (a law by the miss distance: 10 dB per tenfold for a flyby, 15 for a crack);
+  a splash, `splash.<material>` by the `surface` of its event (the material of the water area:
+  `splash.mud`, `splash.lake`), else `splash`, else the window's own sample. A pack's splash
+  event is heard as the splash of a landing at 5 m/s: what the simulation heard under its
+  `loudness_db` at that distance is taken off it, never a boost.
   Every path is under `assets/` and a `.wav` or an `.ogg`; an unknown field is
   refused as the manifest refuses its own, naming it.
 
@@ -835,25 +894,26 @@ range the level falls by only 0.012 dB per metre, and a wall takes about 500 m o
 - **Events.** Every character that hears a sound gets a `heard` event `{who, target, point,
   kind, level_db}`: `who` the listener, `target` the source (the shooter, the character that
   stepped), `point` where the sound started, `kind` one of `blast` (a shot), `crack`, `flyby`,
-  `footstep`, `impact`, `signal`, `echo`, and `level_db` the level at its ear; in a world
+  `footstep`, `impact`, `splash`, `signal`, `echo`, and `level_db` the level at its ear; in a world
   with settings also when
   it arrived, from how far and from where (*When it reaches the ear*), a crack's and a flyby's
   `miss_m` (*The crack*, *The flyby*), a flyby's `speed_mps`, and a step's `surface`, the
-  material under the foot. In a world without settings the
-  event is `{who, target, point}` for a shot only, as it always was. Within a tick's events the
+  material under the foot, or a splash's, the material of its water area. In a world without
+  settings the event is `{who, target, point}` for a shot only, as it always was. Within a tick's events the
   arrivals come last, in the order they arrived. A `heard` trigger fires for each of a
   character's; `who` and `target` filter as before (`control-protocol.md`), and never for the
   host's ear.
 - **Behaviours** react as they did to a shot: a behaviour that is not fighting searches
   towards where the sound started. It goes looking for the steps of a character of another
   team, or of no team; the steps of its own team it lets pass (it knows where its own people
-  walk), and an impact, which is a shot's consequence, does not move it.
+  walk), and an impact or a splash, which are a shot's or a fall's consequence, do not move
+  it.
 - **For agents.** `sound.audible {at: [x, y, z], radius?, at_tick?}` lists what a listener at
   `at` would notice, with when it reaches `at`: the kind, the source, the point, the tick it
   started, the distance, the direction (degrees as a character's `rotation_y_deg`), how many
   solids the line crosses, the level at `at`, `arrive_tick` and `arrive_offset_s` (as a `heard`
-  event's), and a step's `surface`. Left out `at_tick`: the sounds the last 60 ticks started,
-  in the order they started, with when each will arrive. With `at_tick`: the sounds that reach
+  event's), and a step's or a splash's `surface`. Left out `at_tick`: the sounds the last 60
+  ticks started, in the order they started, with when each will arrive. With `at_tick`: the sounds that reach
   `at` within 60 ticks either side of it, in the order they arrive, from every sound still on
   its way (a shot 686 m away arrives two seconds later, at the 120th tick after its own); the
   answer then has `at_tick`, `from_tick` and `to_tick`. A sound stays listed until it has
@@ -864,7 +924,8 @@ range the level falls by only 0.012 dB per metre, and a wall takes about 500 m o
 ## The state hash, the journal
 
 How far each character has gone towards its next step is part of the state hash, under its own
-mark, only in a world with settings: a world without them hashes as it did, always. The flybys
+mark, only in a world with settings: a world without them hashes as it did, always. A
+splash's sound is the engine's rule, not a setting: it adds nothing to any hash. The flybys
 raised are too, under their own mark: which round, which listeners, and only while that round
 flies on after it passed them, so a world where no round passes near a listener hashes as it
 did (the host's ear's flyby is nobody's). What is audible (what `sound.audible` keeps) is not

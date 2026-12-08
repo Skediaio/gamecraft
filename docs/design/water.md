@@ -178,6 +178,14 @@ water unchanged, as before), and a character that lands in water faster than 1 m
 Of several areas that cover the point, the highest surface counts, as for the depth. A rigid
 body meets no water: it falls through and nothing is said.
 
+Since 2026-12-08 a splash is something a scenario and a player can act on and hear
+(`sound.md`, *The splash*): a trigger or a script waits for it with `{"event": "splash",
+"who"?, "target"?, "min_speed_mps"?, "max_speed_mps"?}` (`who` the shooter or the one who
+landed, `target` the water area; the speed tells a landing from a round), and in a world with
+`sound` settings it is a sound, by what went in and how fast, naming the water area's
+`material` as its surface. A pack gives its sample as the sound events `splash` and
+`splash.<material>`: the engine ships none, and the window's own made one sounds without.
+
 ## The picture
 
 Every area of water is drawn (2026-11-26, VisionCraft rev `41e92ca`), each reflecting as well as
@@ -219,7 +227,8 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
 - A river along a line (a flow that turns with it, rapids, a surface that slopes), a flowing
   outlined area drawn flowing (the sea's flow reaches VisionCraft, a pond's does not), a
-  coastline for the endless ground, ice as ground to walk on, the sound of water (a splash of a
-  body that falls in is silent: its burst is drawn, no sound is made of it).
+  coastline for the endless ground, ice as ground to walk on; the sound of water beyond a splash
+  (swimming strokes, rain on water, a current: a splash itself sounds since 2026-12-08,
+  `sound.md`, *The splash*).
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths
   when a second pack needs them.

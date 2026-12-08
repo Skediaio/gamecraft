@@ -825,8 +825,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   what and whether a task is used up or stalled.
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
-  a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by
-  the slots' names); `who` and `target` filter by
+  a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
+  the slots' names) and `splash` (something met the surface of water: `max_speed_mps` 50 waits
+  for a body that falls in and not for a round; the splash is a sound too in a world with
+  `sound` settings: `design/sound.md`, *The splash*); `who` and `target` filter by
   entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.

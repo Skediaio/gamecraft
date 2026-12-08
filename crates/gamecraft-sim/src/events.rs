@@ -325,7 +325,8 @@ pub enum EventKind {
     /// [`crate::water::SPLASH_MIN_MPS`] downwards. `who` is the shooter of the round or the
     /// character that landed, `target` the entity with the `water` component, `point` where it
     /// met the surface and `speed_mps` how fast it was going down there. `projectile` is the
-    /// round's number, `None` for a landing. The splash itself is an effect the engine raises
+    /// round's number, `None` for a landing. In a world with `sound` settings the splash is a
+    /// sound too ([`crate::sound`]), and the event itself is an effect the engine raises
     /// (`docs/design/effects.md`), not simulation state.
     Splash {
         /// The projectile that met it; `None` for a character landing.
@@ -494,7 +495,7 @@ pub enum EventKind {
     },
     /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
     /// with `sound` settings) a step of the character that made it, the impact of the
-    /// shooter's projectile, the crack of a round passing or its flyby ([`crate::sound`]). In a world without settings the event is given
+    /// shooter's projectile, the crack of a round passing or its flyby, or a splash ([`crate::sound`]). In a world without settings the event is given
     /// out with the shot, as it always was; in a world with them it is given out when the
     /// sound reaches the ear, and says when it arrived, from how far and from where. `who` is
     /// absent for the host's ear, a listener without a body ([`crate::Sim::listen`]): its
@@ -504,13 +505,15 @@ pub enum EventKind {
         /// `None` for the host's ear, which is nobody's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityId>,
-        /// The shooter (`$target`); for a step, the character that stepped.
+        /// The shooter (`$target`); for a step, the character that stepped; for a splash of a
+        /// landing, the character that landed.
         target: EntityId,
-        /// Where the sound started: the muzzle, the step, the impact; for a crack, the point
-        /// of the round's path its shock wave came from. World metres.
+        /// Where the sound started: the muzzle, the step, the impact, the surface of the water
+        /// a splash met; for a crack, the point of the round's path its shock wave came from.
+        /// World metres.
         point: [f64; 3],
         /// What reached the ear (`shot` without settings; with them `blast`, `crack`,
-        /// `footstep`, `impact`). Absent in a world without `sound` settings, where only a shot
+        /// `footstep`, `impact`, `splash`, `signal`, `echo`). Absent in a world without `sound` settings, where only a shot
         /// is heard, within the launcher's `sound_range_m`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<SoundKind>,
@@ -545,8 +548,8 @@ pub enum EventKind {
         /// How fast the round went where it passed, metres per second: a flyby only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed_mps: Option<f64>,
-        /// The material of the surface under the foot, as the surface names it: a footstep
-        /// only, while it names one.
+        /// The material of the surface under the foot or of the water area a splash met, as
+        /// the surface names it: a footstep and a splash only, while it names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         surface: Option<String>,
         /// The pack's sound event a command named for the sound (`sound.emit {event}`), as a

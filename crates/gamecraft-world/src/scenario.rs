@@ -15,7 +15,7 @@ use crate::inventory::is_tag;
 use crate::limits::{
     MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPR_CHARS, MAX_NAME_CHARS, MAX_OBJECTIVES,
     MAX_TEXT_CHARS, MAX_TIMERS, MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, TIMER_DURATION_MAX_S,
-    TRIGGER_TIME_MAX_S,
+    TRIGGER_SPEED_MAX_MPS, TRIGGER_TIME_MAX_S,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -492,6 +492,24 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// Something met the surface of water (`docs/design/water.md`): a round, or a character
+    /// or a thing that fell in. `who` is the shooter of the round or the one who landed,
+    /// `target` the water area. By its speed a trigger tells a landing, at a few metres a
+    /// second, from a round, at hundreds.
+    Splash {
+        /// Only this shooter or the one who landed, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this water area, or water areas with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+        /// The lowest speed it went in with, metres a second (0: any).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_speed_mps: Option<f64>,
+        /// The highest speed it went in with, metres a second.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_speed_mps: Option<f64>,
+    },
     /// A character started a vault over or onto a solid. `who` is the character, `target`
     /// the entity the obstacle is on.
     Vault {
@@ -742,6 +760,7 @@ impl When {
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
+            When::Splash { .. } => "splash",
             When::Vault { .. } => "vault",
             When::PickedUp { .. } => "picked_up",
             When::PutDown { .. } => "put_down",
@@ -787,6 +806,7 @@ impl When {
                 | When::Penetrate { .. }
                 | When::Ricochet { .. }
                 | When::Fragment { .. }
+                | When::Splash { .. }
                 | When::Vault { .. }
                 | When::PickedUp { .. }
                 | When::PutDown { .. }
@@ -963,6 +983,36 @@ impl When {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         ),
+                    ));
+                }
+            }
+            When::Splash {
+                who,
+                target,
+                min_speed_mps,
+                max_speed_mps,
+            } => {
+                if let Some(target) = target {
+                    target.validate(ctx, &field("target"))?;
+                }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
+                }
+                for (name, speed) in [
+                    ("min_speed_mps", min_speed_mps),
+                    ("max_speed_mps", max_speed_mps),
+                ] {
+                    if let Some(speed) = speed {
+                        ctx.range(field(name), *speed, 0.0, TRIGGER_SPEED_MAX_MPS, " m/s")?;
+                    }
+                }
+                if let (Some(min), Some(max)) = (min_speed_mps, max_speed_mps)
+                    && *min > *max
+                {
+                    return Err(ctx.invalid(
+                        field("min_speed_mps"),
+                        *min,
+                        format!("at most `when.max_speed_mps` ({max} m/s), or left out"),
                     ));
                 }
             }

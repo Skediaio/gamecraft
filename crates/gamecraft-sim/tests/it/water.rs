@@ -20,7 +20,7 @@ use gamecraft_sim::{
     wade_share,
 };
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, Launcher, Water, World,
+    Character, Component, EntityDraft, EntityId, Health, Launcher, MadeOf, Sound, Water, World,
 };
 
 /// A flat world with a pond: water `level` high (so `level` deep over the flat ground at 0)
@@ -457,4 +457,198 @@ fn a_character_that_lands_in_water_splashes_where_its_feet_went_in() {
     sim.step(30);
     let _ = pos(&sim, id);
     assert!(sim.take_events().iter().all(|e| e.kind.name() != "splash"));
+}
+
+/// What a listener heard of the kind `splash`, with its level, who caused it and the surface
+/// it names; `who` is the listener (`None`: the host's ear).
+fn splash_heard(
+    events: &[Event],
+    who: Option<EntityId>,
+) -> Option<(f64, EntityId, Option<String>)> {
+    events.iter().find_map(|e| match &e.kind {
+        EventKind::Heard {
+            who: listener,
+            kind: Some(kind),
+            level_db: Some(level_db),
+            target,
+            surface,
+            ..
+        } if *listener == who && kind.name() == "splash" => {
+            Some((*level_db, *target, surface.clone()))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn a_splash_is_a_sound_by_what_went_in_and_how_fast() {
+    use gamecraft_math::Portable;
+    use gamecraft_sim::sound::level_db_at;
+
+    // The defaults without the air's absorption, so the levels are exact.
+    let settings = Sound {
+        air_db_per_km: 0.0,
+        ..Sound::default()
+    };
+    let ear = [2.84, 1.65, -25.0];
+    // A round into the pond, an ear 25 m north of where it met the surface.
+    let mut w = pond(1.0);
+    w.sound = Some(settings.clone());
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let listener = add_character(&mut w, [2.84, 0.0, -25.0]);
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    sim.take_events();
+    sim.listen(Some(ear)).unwrap();
+    sim.fire(gun, Some(-90.0), Some(-10.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let (speed, point) = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::Splash {
+                speed_mps, point, ..
+            } => Some((*speed_mps, *point)),
+            _ => None,
+        })
+        .expect("the round splashes");
+    assert!(speed > 900.0, "{speed}");
+    // A round's splash: 75 dB at 1 m for one of 300 m/s, 20 dB more per tenfold speed.
+    let round_db = 75.0 + 20.0 * (speed / 300.0).plog10();
+    assert!(round_db > 84.0 && round_db < 85.0, "{round_db}");
+    let (level, source, surface) = splash_heard(&events, Some(listener)).expect("heard");
+    assert_eq!(source, gun, "the shooter caused it");
+    assert!(surface.is_none(), "the pond names no material");
+    let distance = (point[0] - ear[0])
+        .phypot(point[1] - ear[1])
+        .phypot(point[2] - ear[2]);
+    assert!(
+        (level - level_db_at(round_db, distance, 0, &settings)).abs() < 1e-9,
+        "{level} against {}",
+        level_db_at(round_db, distance, 0, &settings)
+    );
+    // The host's ear hears the same, and `sound.audible` lists it.
+    let (level, ..) = splash_heard(&events, None).expect("the host's ear hears it");
+    assert!((level - level_db_at(round_db, distance, 0, &settings)).abs() < 1e-9);
+    let audible = sim.audible(ear, None);
+    let listed = audible
+        .iter()
+        .find(|a| a.kind.name() == "splash")
+        .expect("the splash is listed");
+    assert_eq!(listed.source, gun);
+    assert!(
+        (listed.distance_m - distance).abs() < 0.01,
+        "{}",
+        listed.distance_m
+    );
+    // The gun is a post, not a character: nobody there hears it as its own.
+
+    // A character dropped 3 m into the pond, the ear 25 m away again: the one who landed
+    // hears its own splash, and it is louder than a round's: 95 dB at 1 m for a landing of
+    // 5 m/s, 20 dB more per tenfold speed.
+    let mut w = pond(1.0);
+    w.sound = Some(settings.clone());
+    let ear = [7.0, 1.65, -25.0];
+    let diver = w
+        .add_entity(EntityDraft {
+            name: "diver".into(),
+            position: [7.0, 3.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Health(Health::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(w).unwrap();
+    sim.listen(Some(ear)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..60 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let (speed, point) = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::Splash {
+                speed_mps, point, ..
+            } => Some((*speed_mps, *point)),
+            _ => None,
+        })
+        .expect("the landing splashes");
+    let landing_db = 95.0 + 20.0 * (speed / 5.0).plog10();
+    assert!(landing_db > round_db + 10.0, "{landing_db} over {round_db}");
+    let (_, source, _) = splash_heard(&events, Some(diver)).expect("the diver hears its own");
+    assert_eq!(source, diver, "the one who landed caused it");
+    let distance = (point[0] - ear[0])
+        .phypot(point[1] - ear[1])
+        .phypot(point[2] - ear[2]);
+    let at_ear = level_db_at(landing_db, distance, 0, &settings);
+    let (level, ..) = splash_heard(&events, None).expect("the host's ear hears it");
+    assert!((level - at_ear).abs() < 1e-9, "{level} against {at_ear}");
+    let audible = sim.audible(ear, None);
+    let listed = audible
+        .iter()
+        .find(|a| a.kind.name() == "splash")
+        .expect("the splash is listed");
+    assert_eq!(listed.source, diver);
+
+    // The water area's material is the surface the splash names.
+    let mut w = pond(1.0);
+    w.sound = Some(settings.clone());
+    w.materials.insert(
+        "lake".into(),
+        serde_json::from_str(
+            "{\"resistance_mpa\": 1.0, \"hard\": false, \"ricochet_deg\": 0.0, \
+             \"deflect_mrad_per_m\": 0.0}",
+        )
+        .unwrap(),
+    );
+    let water = w
+        .entities()
+        .find(|e| e.water().is_some())
+        .map(|e| e.id)
+        .unwrap();
+    w.entity_mut(water)
+        .unwrap()
+        .set_component(Component::Material(MadeOf {
+            material: "lake".into(),
+        }));
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let listener = add_character(&mut w, [2.84, 0.0, -25.0]);
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    sim.take_events();
+    sim.fire(gun, Some(-90.0), Some(-10.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let (_, _, surface) = splash_heard(&events, Some(listener)).expect("heard");
+    assert_eq!(surface.as_deref(), Some("lake"));
+
+    // Without `sound` settings nothing of it sounds, as for an impact.
+    let mut w = pond(1.0);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let listener = add_character(&mut w, [2.84, 0.0, -25.0]);
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    sim.take_events();
+    sim.listen(Some([2.84, 1.65, -25.0])).unwrap();
+    sim.fire(gun, Some(-90.0), Some(-10.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    assert!(
+        events.iter().any(|e| e.kind.name() == "splash"),
+        "the splash is said"
+    );
+    assert!(splash_heard(&events, Some(listener)).is_none());
+    assert!(splash_heard(&events, None).is_none());
 }
