@@ -477,7 +477,7 @@ fn a_bad_flow_is_refused_by_name_and_changes_nothing() {
     refuse(
         &mut s,
         "entity.add",
-        &json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water", "flow": [0, 1e9]}]}),
+        json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water", "flow": [0, 1e9]}]}),
         &["water.flow[1]"],
     );
 }
@@ -581,7 +581,7 @@ fn while_playing_a_wader_is_pushed_by_the_flow_and_the_state_says_it() {
     assert!((x - 3.0 - 10.0 / 3.0).abs() < 1e-6, "x {x}");
     assert_eq!(x_of(&mut s, "Dry"), 20.0);
     let ball = x_of(&mut s, "Ball");
-    assert!(ball > 5.5 && ball <= 15.0, "the ball: x {ball}");
+    assert!((5.5..=15.0).contains(&ball), "the ball: x {ball}");
     // The game master stills the water under the wader's feet: from then on nothing pushes
     // it, and the state says so.
     s.run("water.set", &json!({"id": "Pond", "flow": [0, 0]}))

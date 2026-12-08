@@ -170,7 +170,7 @@ fn a_swimmer_that_holds_still_is_carried_ten_metres_in_ten_seconds_by_a_one_metr
         x.is_finite() && y.is_finite() && z.is_finite(),
         "{x} {y} {z}"
     );
-    assert!(x > 100.0 && x < 100.5, "x {x}");
+    assert!((100.0..100.5).contains(&x), "x {x}");
     assert_eq!(sim.water_flow(id), None, "dry land: no flow");
 }
 
@@ -321,7 +321,7 @@ fn deep_water_ahead_holds_a_wader_on_the_bank_push_included() {
     sim.step(600);
     let [x, y, z] = pos(&sim, id);
     assert!(
-        x > 3.98 && x <= 4.0 + 1e-9,
+        (3.98..=4.0 + 1e-9).contains(&x),
         "held at the pool's edge: x {x}"
     );
     assert!(close(y, 0.0, 1e-9) && close(z, 0.0, 1e-9), "{x} {y} {z}");
@@ -344,7 +344,7 @@ fn deep_water_ahead_holds_a_wader_on_the_bank_push_included() {
     let [x, y, _] = pos(&sim, id);
     // 2.5 s at 2 m/s is 5 m: the pool's edge is at 4 m, and at most one pushed step more
     // lands in it, where it floats from then on.
-    assert!(x >= 4.0 - 1e-9 && x < 4.05, "x {x}");
+    assert!((4.0 - 1e-9..4.05).contains(&x), "x {x}");
     assert!(close(y, 1.0, 1e-9), "y {y}: the pool's float level");
     assert_eq!(sim.water_flow(id), Some([0.0, 0.0]), "the pool is still");
     sim.step(120);
@@ -362,7 +362,7 @@ fn a_dropped_ball_drifts_with_the_flow_and_a_crate_needs_a_faster_one() {
     sim.step(300);
     let [x, y, z] = pos(&sim, ball);
     assert!(
-        x > 1.0 && x < 5.0,
+        (1.0..5.0).contains(&x),
         "5 s in a 1 m/s flow: it drifted, and no faster than the water: x {x}"
     );
     assert!(
@@ -371,7 +371,7 @@ fn a_dropped_ball_drifts_with_the_flow_and_a_crate_needs_a_faster_one() {
     );
     let rolling = sim.rigid_body(ball).unwrap();
     assert!(
-        rolling.velocity_mps[0] > 0.5 && rolling.velocity_mps[0] <= 1.0 + 1e-9,
+        (0.5..=1.0 + 1e-9).contains(&rolling.velocity_mps[0]),
         "rolling with the flow: {:?}",
         rolling.velocity_mps
     );
@@ -556,11 +556,11 @@ fn of_two_areas_that_overlap_the_highest_surface_s_flow_counts() {
     sim.step(240);
     let [x, y, z] = pos(&sim, id);
     assert!(
-        x > 2.45 && x < 2.55,
+        (2.45..2.55).contains(&x),
         "2.5 s in the river at 1 m/s from the pool's edge: x {x}"
     );
     assert!(
-        z > -5.05 && z < -4.99,
+        (-5.05..-4.99).contains(&z),
         "z {z}: out of the pool, the river has no northward flow"
     );
     assert!(close(y, 0.1, 1e-9), "the river's float level: y {y}");

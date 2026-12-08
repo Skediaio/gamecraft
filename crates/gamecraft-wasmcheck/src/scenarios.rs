@@ -3886,7 +3886,7 @@ pub fn water_flow(hashes: &mut Hashes) -> Result<(), String> {
     if !close(still_x, -51.0)
         || !close(carrier_x, 0.0)
         || !close(wader_x, -10.0 + 20.0 / 3.0)
-        || !(ball_x > -14.5 && ball_x <= 5.0)
+        || !(-14.5..=5.0).contains(&ball_x)
     {
         return Err(format!(
             "the water did not carry them as designed: {where_they_ended}"
