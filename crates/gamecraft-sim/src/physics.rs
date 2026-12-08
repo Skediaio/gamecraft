@@ -124,6 +124,8 @@ use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
 
 /// The mark of what a vehicle's drivetrain keeps, in the state hash.
 const HASH_MARK_DRIVETRAIN: u64 = 0xD81E_7A11_D0A1_FF01;
+/// The mark of a vehicle's steering angle (`vehicle.steering`), hashed only while it has one.
+const HASH_MARK_STEERING: u64 = 0x57EE_2121_5EE2_0001;
 /// The mark of what a vehicle's wheels keep of soft ground, in the state hash.
 const HASH_MARK_SOFT_GROUND: u64 = 0x50F7_62D0_D15A_1704;
 
@@ -994,6 +996,9 @@ pub struct VehicleSpec {
     /// `brake_force_n` is not read. `None`: the brake is `brake_force_n`, a force split
     /// evenly over the wheels, as before.
     pub brakes: Option<gamecraft_world::Brakes>,
+    /// How fast the steering wheels move towards the angle asked of them, when the component
+    /// has a `steering` block; `None`: they take the asked angle at once, as before.
+    pub steering: Option<gamecraft_world::Steering>,
     /// Its hit zones, in the order the document lists them ([`crate::vehicle_damage`]): what
     /// each is for and its health whole. Empty: the vehicle is a wall to a round, as before.
     pub zones: Vec<ZoneCard>,
@@ -1048,6 +1053,35 @@ pub struct VehicleInput {
     /// block marks lockable, once when it turns true. Default false.
     #[serde(default, skip_serializing_if = "is_off")]
     pub diff_lock: bool,
+}
+
+/// How fast, metres per second along its facing, a vehicle must go for its brake to win
+/// over a throttle asked the other way: [`crate::drivetrain::REVERSE_MPS`], where an
+/// automatic changes between reverse and a forward gear.
+pub const PEDAL_STOP_MPS: f64 = crate::drivetrain::REVERSE_MPS;
+
+/// What a vehicle asked to brake and to drive at once does while it goes `speed_mps` along
+/// its facing (negative in reverse). The back pedal of a window's driving keys is sent as a
+/// brake and a reverse throttle together: while the vehicle goes forward faster than
+/// [`PEDAL_STOP_MPS`] the brake holds and the engine gives nothing; once it is all but
+/// stopped the throttle has its way and the brake lets go, so it reverses, and while it backs
+/// the reverse throttle goes on. A forward throttle with the brake is the brake alone,
+/// whatever the way it goes and however fast: a brake held is held (2026-12-08; the rule of
+/// the sprint let the throttle go under the brake near a standstill, and so a car asked to
+/// drive and to brake from speed did not brake). A throttle asked alone keeps its meaning (the
+/// engine's drag, then the other way under [`PEDAL_STOP_MPS`]), and the brake alone only
+/// brakes.
+pub fn pedals(input: VehicleInput, speed_mps: f64) -> VehicleInput {
+    let mut out = input;
+    if input.brake <= 0.0 || input.throttle == 0.0 {
+        return out;
+    }
+    if input.throttle < 0.0 && speed_mps <= PEDAL_STOP_MPS {
+        out.brake = 0.0;
+    } else {
+        out.throttle = 0.0;
+    }
+    out
 }
 
 /// Whether a number is 0: only another is written.
@@ -1293,6 +1327,10 @@ pub struct VehicleState {
     /// Why its wheels are not stepped, when the model refuses them at run time; `None`
     /// while they are.
     pub problem: Option<String>,
+    /// How far its steering wheels are turned, degrees, positive to the left: the angle they
+    /// were given this step, the kept one while a `steering` block moves them towards the one
+    /// asked; 0 for a vehicle without steering wheels.
+    pub steer_deg: f64,
     /// Its wheels, in the order the document lists them.
     pub wheels: Vec<WheelState>,
     /// Its drivetrain, when the component has a `drivetrain` block: the engine, the clutch
@@ -1361,8 +1399,39 @@ impl Vehicle {
     /// handbrake a torque on its wheels; without it the handbrake holds the wheels furthest
     /// back with the force of the brakes. The tyre turns a force into a torque about the
     /// axle with its moment arm.
-    fn feed(&mut self, input: &VehicleInput) {
+    fn feed(&mut self, input: &VehicleInput, speed_mps: f64, dt: f64) {
+        // The brake and a throttle the other way: the brake while it still moves ([`pedals`]).
+        let asked = pedals(*input, speed_mps);
+        let input = &asked;
         let wheels = self.spec.wheels.len();
+        // The angle of the steering wheels: the one asked, or with a `steering` block the
+        // angle kept, moved towards the one asked at the block's rate, which falls with the
+        // forward speed (`speed_mps`): nothing asked takes it back to the centre at the same
+        // rate. A step that is not a finite positive time moves it at once.
+        let share = if input.steer.is_finite() {
+            input.steer.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let asked = share * self.spec.max_steer;
+        let angle = match self.spec.steering {
+            Some(steering) => {
+                let step = if dt.is_finite() && dt > 0.0 {
+                    deg_to_rad(steering.rate_dps_at(speed_mps)) * dt
+                } else {
+                    self.spec.max_steer
+                };
+                let difference = asked - self.state.steer_rad;
+                let moved = if difference.abs() <= step {
+                    asked
+                } else {
+                    self.state.steer_rad + difference.signum() * step
+                };
+                self.state.steer_rad = moved;
+                moved
+            }
+            None => asked,
+        };
         let driven = self.spec.wheels.iter().filter(|wheel| wheel.drive).count();
         let share = |force: f64, over: usize| {
             if over == 0 { 0.0 } else { force / over as f64 }
@@ -1410,11 +1479,7 @@ impl Vehicle {
             .zip(self.steer.iter_mut())
             .zip(self.asked.iter_mut());
         for (((index, spec), steer), asked) in zipped {
-            *steer = if spec.steer {
-                input.steer * self.spec.max_steer
-            } else {
-                0.0
-            };
+            *steer = if spec.steer { angle } else { 0.0 };
             asked.steer = *steer;
             asked.drive_force_n = if spec.drive && self.spec.drivetrain.is_none() {
                 input.throttle * share(self.spec.engine_force_n, driven)
@@ -2972,11 +3037,14 @@ impl Physics {
     /// is kept awake: asleep, it would not be stepped until something touched it; one at rest
     /// on all its wheels ([`REST_SPEED_MPS`]) is put back where the step found it, to the bit,
     /// so that the state holds still, unless a wheel is still sinking. Nothing in a world
-    /// without a vehicle. `tick` is the simulation's, for the layer.
+    /// without a vehicle. `tick` is the simulation's, for the layer. `heights` is the ground's
+    /// height field, for what its painted layers are made of under each wheel
+    /// ([`World::ground_material_at`]).
     pub fn step_vehicles(
         &mut self,
         inputs: &BTreeMap<EntityId, VehicleInput>,
         world: &World,
+        heights: Option<&HeightField>,
         ruts: &mut Ruts,
         at_tick: u64,
     ) {
@@ -3049,7 +3117,11 @@ impl Physics {
                 let Some(vehicle) = self.vehicles.get_mut(&id) else {
                     continue;
                 };
-                vehicle.feed(&asked_of);
+                let facing = rotation(stood.rotation).mul_vec3(vector([0.0, 0.0, -1.0]));
+                let speed = facing.x * stood.velocity[0]
+                    + facing.y * stood.velocity[1]
+                    + facing.z * stood.velocity[2];
+                vehicle.feed(&asked_of, speed, dt);
                 // A flat tyre stands lower: at the share of its radius the rule gives.
                 for (index, wheel) in vehicle.model.wheels.iter_mut().enumerate() {
                     if let Some(spec) = vehicle.spec.wheels.get(index) {
@@ -3089,19 +3161,34 @@ impl Physics {
                 .map(|found| found.map(|(plane, _)| plane))
                 .collect();
             // What a tyre finds under each wheel: the material of the entity it stands on
-            // (its `material` component), else the ground's, as the world's `surfaces` and
-            // the rain give it.
+            // (its `material` component), else the ground's where the wheel stands, by the
+            // layer painted there since 2026-12-07 (`World::ground_material_at`), as the
+            // world's `surfaces` and the rain give it.
             let rain = world.environment.rain;
+            let terrain = self.terrain;
             let surfaces: Vec<Option<(Option<String>, Surface)>> = planes
                 .iter()
                 .map(|found| {
-                    found.and_then(|(_, collider)| {
+                    found.and_then(|(plane, collider)| {
+                        let on_the_ground = terrain == Some(collider);
                         let material = self
                             .entity_of_collider(collider)
                             .and_then(|id| world.entity(id))
                             .and_then(|entity| entity.made_of())
                             .map(|made_of| made_of.material.as_str())
-                            .or_else(|| world.ground_material_name());
+                            .or_else(|| {
+                                if on_the_ground {
+                                    heights.and_then(|field| {
+                                        world.ground_material_at(
+                                            field,
+                                            plane.point[0],
+                                            plane.point[2],
+                                        )
+                                    })
+                                } else {
+                                    world.ground_material_name()
+                                }
+                            });
                         Some((
                             material.map(str::to_owned),
                             world.surface(material).wet(rain),
@@ -3285,7 +3372,22 @@ impl Physics {
                 body.set_linvel(Vector::ZERO, false);
                 body.set_angvel(Vector::ZERO, false);
                 for (wheel, before) in vehicle.state.wheels.iter_mut().zip(&held.wheels) {
+                    // What this step learned of the ground stays while the wheel has nothing
+                    // of soft ground yet: the load its tyre gave it, which the soil answers at
+                    // the next (step 4). Held back with the rest, a car at rest never noticed
+                    // that the ground under it turned soft (`surface.set` while it stands): the
+                    // load was nought at every step, the soil answered nothing, and nothing
+                    // moved (2026-12-07). Once the wheel has sunk, the load is held with the
+                    // rest: kept on, it went on following the tyre's load at its rate while
+                    // the car stood still, the soil answered each step another sinkage, and
+                    // a car parked in its ruts in mud never held still to the bit
+                    // (2026-12-08). Neither is hashed while the wheel sank nowhere
+                    // ([`SoftState::is_kept`]).
+                    let load_n = wheel.soft.load_n;
                     *wheel = *before;
+                    if !before.soft.is_kept() {
+                        wheel.soft.load_n = load_n;
+                    }
                 }
                 // What the tick read of a tyred wheel says the same (a tyre-less wheel's sag is
                 // read from the ground each tick and is right as it is).
@@ -3459,6 +3561,19 @@ impl Physics {
 
     /// Puts the dynamic body of entity `id` at `pose` at once, waking it; its velocity stays.
     pub fn teleport(&mut self, id: EntityId, pose: Pose) -> Result<(), SimError> {
+        self.teleport_still(id, pose, false)
+    }
+
+    /// [`Physics::teleport`]; with `still`, the body arrives at rest: its velocity and its
+    /// turn are nought, and a vehicle's wheels stop spinning, forget the slip each tyre
+    /// stored, the ground they sank in and what was lent to the body for its landing (a
+    /// reset after a roll, 2026-12-07). The ruts it left stay in the ground.
+    pub fn teleport_still(
+        &mut self,
+        id: EntityId,
+        pose: Pose,
+        still: bool,
+    ) -> Result<(), SimError> {
         let pose = check_pose(id, pose)?;
         let handle = self.dynamic_handle(id)?;
         let Some(body) = self.world.bodies.get_mut(handle) else {
@@ -3466,6 +3581,27 @@ impl Physics {
         };
         body.set_translation(vector(pose.position), true);
         body.set_rotation(rotation(pose.rotation), true);
+        if !still {
+            return Ok(());
+        }
+        body.set_linvel(Vector::ZERO, true);
+        body.set_angvel(Vector::ZERO, true);
+        body.reset_forces(false);
+        body.reset_torques(false);
+        self.held.retain(|held| held.chassis != handle);
+        self.parked.remove(&id);
+        let Some(vehicle) = self.vehicles.get_mut(&id) else {
+            return Ok(());
+        };
+        let count = vehicle.model.wheels.len();
+        vehicle.state = vehicle.model.new_state();
+        vehicle.ticks = vec![WheelTick::quiet(); count];
+        vehicle.spin = vec![0.0; count];
+        vehicle.spin_step = vec![0.0; count];
+        vehicle.landing = Landing::NONE;
+        vehicle.previous = None;
+        vehicle.sinkage_before = Vec::new();
+        vehicle.soft_changed_at = None;
         Ok(())
     }
 
@@ -4099,6 +4235,14 @@ impl Physics {
                         hasher.write_f64(wheel.soft.load_n);
                     }
                 }
+                // What its steering keeps, under a mark of its own, only while it has a
+                // `steering` block: two runs that agree on the bodies must agree on where
+                // the wheels point too, or they part at the next tick. A world without the
+                // block hashes as before.
+                if vehicle.spec.steering.is_some() {
+                    hasher.write_u64(HASH_MARK_STEERING);
+                    hasher.write_f64(vehicle.state.steer_rad);
+                }
                 // What its drivetrain keeps, under a mark of its own, only while it has one:
                 // two runs that agree on the wheels must agree on the engine, the gear and
                 // the locks too, or they part at the next shift. A world without a drivetrain
@@ -4412,6 +4556,7 @@ impl Physics {
                 state: Dynamics {
                     wheels: Vec::new(),
                     drivetrain: None,
+                    steer_rad: 0.0,
                 },
                 ticks: vec![WheelTick::quiet(); count],
                 frames,
@@ -4702,6 +4847,15 @@ impl Physics {
             substeps: vehicle.model.substeps,
             casts: u32::try_from(vehicle.ticks.len()).unwrap_or(u32::MAX),
             problem: vehicle.problem.clone(),
+            // The angle of the steering wheels: the first steering wheel's (they all take
+            // the same), else 0.
+            steer_deg: vehicle
+                .spec
+                .wheels
+                .iter()
+                .position(|wheel| wheel.steer)
+                .and_then(|index| vehicle.steer.get(index).copied())
+                .map_or(0.0, rad_to_deg),
             wheels,
             drivetrain,
             mounts: Vec::new(),

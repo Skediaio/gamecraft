@@ -1782,6 +1782,7 @@ fn painted_layers_reach_the_chunks_and_the_apron() {
             color: [0.2, 0.2, 0.2],
             roughness: 0.9,
             material: None,
+            made_of: None,
         })
         .collect();
     t.edits = vec![gamecraft_world::TerrainEdit::Paint {

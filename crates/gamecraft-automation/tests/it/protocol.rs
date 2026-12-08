@@ -351,6 +351,33 @@ fn every_listed_example_runs() {
                 json!({"name": "Section", "members": ["Scout"]}),
             );
         }
+        // The material commands' examples but `material.set`'s name the material `drywall`
+        // (as the engine's tests/examples.rs gives it), which the example world has not (giving
+        // it one would change its hash): the session gets one first.
+        if id.starts_with("material.") && id != "material.set" {
+            use gamecraft_world::Material;
+            let mut world = fresh.session().document().clone();
+            world.materials.insert(
+                "drywall".into(),
+                Material {
+                    effect: None,
+                    resistance_mpa: 270.0,
+                    hard: false,
+                    ricochet_deg: 0.0,
+                    deflect_mrad_per_m: 300.0,
+                    density_kg_m3: Some(800.0),
+                    wear: None,
+                },
+            );
+            fresh.session_mut().replace_document(world);
+        }
+        if id.starts_with("surface.") && id != "surface.set" {
+            ok(
+                &mut fresh,
+                "surface.set",
+                json!({"material": "clay", "friction": 0.5}),
+            );
+        }
         // The task examples but `task.add` name the crate, which has no task in the example
         // world (giving it one would change its hash): it gets one first.
         if id.starts_with("task.") && id != "task.add" {
@@ -379,6 +406,16 @@ fn every_listed_example_runs() {
                 },
             );
             fresh.session_mut().replace_document(world);
+        }
+        // `entity.detach`'s example frees the crate, which stands on its own in the example
+        // world (giving it a parent would change its hash): it is attached to the oak first,
+        // as `entity.attach`'s own example does.
+        if id == "entity.detach" {
+            ok(
+                &mut fresh,
+                "entity.attach",
+                json!({"id": "Crate", "parent": "Oak"}),
+            );
         }
         // The sheet and tile map commands' examples name the sheet `town` and the entity
         // `Ground` (as the engine's tests/examples.rs gives them), which the example world has
@@ -693,6 +730,8 @@ fn every_listed_example_runs() {
                 exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
                 yaw_deg: 0.0,
                 camera: None,
+                eye: None,
+                door: true,
                 mount: None,
             };
             crate_.set_component(gamecraft_world::Component::Vehicle(
@@ -723,6 +762,8 @@ fn every_listed_example_runs() {
                     exit: [1.6, 1.0, 0.9],
                     yaw_deg: 0.0,
                     camera: None,
+                    eye: None,
+                    door: true,
                     mount: Some(
                         serde_json::from_value(json!({
                             "ring": "ring", "cradle": "cradle",

@@ -62,6 +62,9 @@ pub struct BodyMotion {
     /// shoulder (`crate::hold`), the bore following `head_pitch_deg`; else it holds it at the
     /// hip.
     pub aiming: bool,
+    /// Where the character sits: in no seat, in the driver's seat or in another
+    /// ([`crate::seated`]).
+    pub seat: crate::seated::Seat,
 }
 
 impl Default for BodyMotion {
@@ -79,6 +82,7 @@ impl Default for BodyMotion {
             grounded: true,
             run: false,
             aiming: false,
+            seat: crate::seated::Seat::None,
         }
     }
 }
@@ -103,6 +107,7 @@ impl BodyMotion {
             turn_rate_deg: self.turn_rate_deg,
             grounded: self.grounded,
             run: self.run,
+            seat: self.seat,
         }
         .sane()
     }

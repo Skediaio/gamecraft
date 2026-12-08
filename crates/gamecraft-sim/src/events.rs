@@ -3,8 +3,8 @@
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
-//! `ricochet`, `fracture`, `wounded`, `bleeding` and `plate_failed`; the combat module writes
-//! those). Pure
+//! `ricochet`, `fracture`, `wounded`, `bleeding`, `plate_failed`, `splash` and `spent`; the
+//! combat module writes those). Pure
 //! functions of the world after a tick, so every platform detects the same events in the
 //! same order. What the detection needs of the world ([`Watch`]) is gathered when the
 //! world is taken over, never per tick.
@@ -15,6 +15,7 @@ use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, EntityId, Limb, ScriptWhen, When, World, ZoneShape};
 use serde::Serialize;
 
+use crate::ballistics::Medium;
 use crate::incapacity::DeathCause;
 use crate::sound::{DistanceBand, SoundKind};
 use crate::treat::{DropReason, InterruptReason, TreatKind};
@@ -182,6 +183,11 @@ pub enum EventKind {
         /// out when no plate that wears was met.
         #[serde(skip_serializing_if = "Option::is_none")]
         plate_failed: Option<bool>,
+        /// The medium the round was flying through where it hit: `water` under the surface of
+        /// a water area (`docs/design/ballistics.md`, *In water*); left out in the air, so
+        /// every hit that is not under water is the JSON it was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        medium: Option<Medium>,
     },
     /// A collider of the rigid body `source`, whose `body` asks for events, began touching
     /// `target`, a body, a solid or (`None`) the terrain, in this tick: where they meet most,
@@ -296,7 +302,8 @@ pub enum EventKind {
         exit_j: Vec<f64>,
     },
     /// A projectile bounced off a surface it met at a grazing angle and flies on: `who` fired
-    /// it, `target` is the entity it bounced off (`None` for the ground).
+    /// it, `target` is the entity it bounced off (`None` for the ground), or the water area
+    /// whose surface it skipped off (`docs/design/ballistics.md`, *In water*).
     Ricochet {
         /// The projectile's number.
         projectile: u64,
@@ -308,8 +315,10 @@ pub enum EventKind {
         point: [f64; 3],
         /// The surface's outward normal there.
         normal: [f64; 3],
-        /// The material the surface is made of, as it names it.
-        material: String,
+        /// The material the surface is made of, as it names it; left out for the surface of
+        /// a water area, which is made of no material of the table.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
         /// Its speed and energy coming in, metres per second and joules.
         entry_speed_mps: f64,
         entry_energy_j: f64,
@@ -325,7 +334,8 @@ pub enum EventKind {
     /// [`crate::water::SPLASH_MIN_MPS`] downwards. `who` is the shooter of the round or the
     /// character that landed, `target` the entity with the `water` component, `point` where it
     /// met the surface and `speed_mps` how fast it was going down there. `projectile` is the
-    /// round's number, `None` for a landing. The splash itself is an effect the engine raises
+    /// round's number, `None` for a landing. In a world with `sound` settings the splash is a
+    /// sound too ([`crate::sound`]), and the event itself is an effect the engine raises
     /// (`docs/design/effects.md`), not simulation state.
     Splash {
         /// The projectile that met it; `None` for a character landing.
@@ -338,6 +348,25 @@ pub enum EventKind {
         point: [f64; 3],
         /// How fast it was going down there, metres per second.
         speed_mps: f64,
+    },
+    /// A round in water slowed below [`crate::ballistics::WATER_SPENT_MPS`] and was spent:
+    /// its flight ended there, without a hit (`docs/design/ballistics.md`, *In water*). `who`
+    /// fired it, `target` is the water area it lies under, `point` where it ended (world
+    /// metres, under the surface) and `speed_mps` how fast it still went. Said after the
+    /// `splash` of the same round. No trigger waits for it.
+    Spent {
+        /// The projectile's number.
+        projectile: u64,
+        /// The entity whose launcher fired it (`$who`).
+        shooter: EntityId,
+        /// The entity with the `water` component it was spent under (`$target`).
+        target: EntityId,
+        /// Where its flight ended, world metres.
+        point: [f64; 3],
+        /// How fast it still went there, metres per second.
+        speed_mps: f64,
+        /// The medium it was spent in: `water` (a round is spent in water only).
+        medium: Medium,
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
     /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
@@ -494,7 +523,7 @@ pub enum EventKind {
     },
     /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
     /// with `sound` settings) a step of the character that made it, the impact of the
-    /// shooter's projectile, the crack of a round passing or its flyby ([`crate::sound`]). In a world without settings the event is given
+    /// shooter's projectile, the crack of a round passing or its flyby, or a splash ([`crate::sound`]). In a world without settings the event is given
     /// out with the shot, as it always was; in a world with them it is given out when the
     /// sound reaches the ear, and says when it arrived, from how far and from where. `who` is
     /// absent for the host's ear, a listener without a body ([`crate::Sim::listen`]): its
@@ -504,13 +533,15 @@ pub enum EventKind {
         /// `None` for the host's ear, which is nobody's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityId>,
-        /// The shooter (`$target`); for a step, the character that stepped.
+        /// The shooter (`$target`); for a step, the character that stepped; for a splash of a
+        /// landing, the character that landed.
         target: EntityId,
-        /// Where the sound started: the muzzle, the step, the impact; for a crack, the point
-        /// of the round's path its shock wave came from. World metres.
+        /// Where the sound started: the muzzle, the step, the impact, the surface of the water
+        /// a splash met; for a crack, the point of the round's path its shock wave came from.
+        /// World metres.
         point: [f64; 3],
         /// What reached the ear (`shot` without settings; with them `blast`, `crack`,
-        /// `footstep`, `impact`). Absent in a world without `sound` settings, where only a shot
+        /// `footstep`, `impact`, `splash`, `signal`, `echo`). Absent in a world without `sound` settings, where only a shot
         /// is heard, within the launcher's `sound_range_m`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<SoundKind>,
@@ -545,8 +576,8 @@ pub enum EventKind {
         /// How fast the round went where it passed, metres per second: a flyby only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed_mps: Option<f64>,
-        /// The material of the surface under the foot, as the surface names it: a footstep
-        /// only, while it names one.
+        /// The material of the surface under the foot or of the water area a splash met, as
+        /// the surface names it: a footstep and a splash only, while it names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         surface: Option<String>,
         /// The pack's sound event a command named for the sound (`sound.emit {event}`), as a
@@ -951,6 +982,7 @@ impl EventKind {
             EventKind::PlateFailed { .. } => "plate_failed",
             EventKind::Ricochet { .. } => "ricochet",
             EventKind::Splash { .. } => "splash",
+            EventKind::Spent { .. } => "spent",
             EventKind::Fragment { .. } => "fragment",
             EventKind::Vault { .. } => "vault",
             EventKind::PickedUp { .. } => "picked_up",
@@ -1028,7 +1060,8 @@ impl EventKind {
             | EventKind::Ricochet { shooter, .. }
             | EventKind::Fragment { shooter, .. }
             | EventKind::PlateFailed { shooter, .. }
-            | EventKind::VehicleHit { shooter, .. } => Some(*shooter),
+            | EventKind::VehicleHit { shooter, .. }
+            | EventKind::Spent { shooter, .. } => Some(*shooter),
             // A splash: the shooter of the round, or the character that landed.
             EventKind::Splash { who, .. } => Some(*who),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
@@ -1061,7 +1094,7 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
-            EventKind::Splash { target, .. } => Some(*target),
+            EventKind::Splash { target, .. } | EventKind::Spent { target, .. } => Some(*target),
             EventKind::BodyHit { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
             EventKind::DoorOpened { target, .. }

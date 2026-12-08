@@ -40,8 +40,13 @@
 //!   event, unless the surface is made of a material and the round goes through it or bounces
 //!   off it ([`crate::penetrate`]: `penetrate` and `ricochet` events, then the same substep
 //!   goes on). A substep whose way crosses the surface of a water area going down says a
-//!   `splash` event where it does ([`crate::water`], *Splashes*) and the round flies on: water
-//!   changes no round's way. The
+//!   `splash` event where it does ([`crate::water`], *Splashes*), and there the substep is
+//!   cut: under the critical angle the round skips off the surface with a `ricochet` event
+//!   and has lost its stability, steeper it goes in and from the surface on it flies through
+//!   water ([`crate::ballistics`], *In water*), which slows it by the drag of its own
+//!   numbers, times the tumble of a round in water, and spends it: below
+//!   [`crate::ballistics::WATER_SPENT_MPS`] its flight ends with a `spent` event and no hit.
+//!   A hit under the surface says `medium: water`. The
 //!   shooter's own capsule and shape are left out for its first [`SELF_HIT_GRACE_S`]. A flight
 //!   also ends, without a hit, after the launcher's `max_flight_s`, below the terrain, farther
 //!   outside the terrain than its size, below [`crate::FALL_FLOOR_M`] without terrain, or
@@ -70,13 +75,16 @@ use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
     AmmoCase, Entity, EntityId, Environment, Fires, Fragmentation, HeightField, Launcher,
-    Penetration, Tracer, World, round_at,
+    Penetration, Tracer, WaterArea, World, round_at,
 };
 use serde::Serialize;
 
 use std::collections::BTreeMap;
 
-use crate::ballistics::{Flight, SUBSTEP_S, advance, air_at};
+use crate::ballistics::{
+    Air, Flight, Medium, SUBSTEP_S, WATER_RICOCHET_DEG, WATER_SPENT_MPS, advance, advance_for,
+    advance_in_water, air_at,
+};
 use crate::bleed::Bleeding;
 use crate::cells::{Capsule, CharacterCells};
 use crate::incapacity::{self, Downed};
@@ -976,26 +984,6 @@ pub(crate) fn impact<'f, 'c>(
     best
 }
 
-/// Where an event a round's way caused happened, when it says: where a round went through,
-/// bounced off or broke a plate.
-fn point_of(kind: &EventKind) -> Option<[f64; 3]> {
-    match kind {
-        EventKind::Penetrate { point, .. } | EventKind::Ricochet { point, .. } => Some(*point),
-        _ => None,
-    }
-}
-
-/// Whether `a` lies nearer to `from` than `b` does: on a substep's way, it came first.
-fn nearer(a: [f64; 3], b: [f64; 3], from: [f64; 3]) -> bool {
-    let d = |p: [f64; 3]| {
-        p.iter()
-            .zip(from)
-            .map(|(x, y)| (x - y) * (x - y))
-            .sum::<f64>()
-    };
-    d(a) <= d(b)
-}
-
 /// Whether a projectile at `p` has left the world: below the terrain, farther outside it than
 /// its size, below the fall floor without terrain, or beyond the coordinate limit.
 fn gone(heights: Option<&HeightField>, p: [f64; 3]) -> bool {
@@ -1021,8 +1009,9 @@ fn gone(heights: Option<&HeightField>, p: [f64; 3]) -> bool {
 }
 
 /// One substep of flight through the air of `env` at the flight's position (with the terrain
-/// height under it from `heights`): the flight model of every projectile and of
-/// [`crate::aim::solve`].
+/// height under it from `heights`): the flight model of every projectile out of the water and
+/// of [`crate::aim::solve`]. In water a stretch of a substep is flown by
+/// [`crate::ballistics::advance_in_water`] instead ([`fly`]).
 pub fn substep(
     env: &Environment,
     heights: Option<&HeightField>,
@@ -1035,25 +1024,147 @@ pub fn substep(
     advance(flight, ballistic_coefficient, &air)
 }
 
+/// The outward normal of the surface of every water area: it is flat and level.
+const SURFACE_UP: [f64; 3] = [0.0, 1.0, 0.0];
+
+/// What the surface of the water does in a substep ([`fly`]): the substep is cut where the
+/// round's way meets the surface, at `share` of it, and each stretch flies in its own medium.
+enum Surface {
+    /// A round of the air goes into the area `area` at `point`, steeper than the critical
+    /// angle (or having met as many surfaces as a round may be turned by).
+    Enter {
+        area: EntityId,
+        point: [f64; 3],
+        share: f64,
+    },
+    /// A round of the air skips off the area `area` at `point`: it came along `way`.
+    Skip {
+        area: EntityId,
+        point: [f64; 3],
+        share: f64,
+        way: [f64; 3],
+    },
+    /// A round under water comes out of it at `point`.
+    Leave { point: [f64; 3], share: f64 },
+}
+
+/// The first stretch of a substep of a round of the air, flying `flight` in `air` with its
+/// `ballistic_coefficient`: to the surface of the water where its way meets it, else to the
+/// end of the substep ([`advance`], as every substep was); and what the surface does there.
+/// A round that has been `turns` times turned by surfaces may not be turned again
+/// ([`penetrate::MAX_SURFACES_PER_ROUND`]): it goes in.
+fn stretch_from_air(
+    flight: Flight,
+    ballistic_coefficient: f64,
+    air: &Air,
+    waters: &Waters,
+    heights: Option<&HeightField>,
+    turns: u32,
+) -> (Flight, Option<Surface>) {
+    let by_air = advance(flight, ballistic_coefficient, air);
+    let Some((area, point)) = waters.crossing(flight.position, by_air.position, heights) else {
+        return (by_air, None);
+    };
+    // (A crossing comes down through the level, so the two heights differ.)
+    let share = (flight.position[1] - point[1]) / (flight.position[1] - by_air.position[1]);
+    let to_surface = advance_for(flight, ballistic_coefficient, air, share * SUBSTEP_S);
+    let way = ray::normalize([
+        by_air.position[0] - flight.position[0],
+        by_air.position[1] - flight.position[1],
+        by_air.position[2] - flight.position[2],
+    ]);
+    let at = Flight {
+        position: point,
+        velocity: to_surface.velocity,
+    };
+    // Under the critical angle it skips off the surface; steeper, it goes in.
+    let surface = match way {
+        Some(way)
+            if turns < penetrate::MAX_SURFACES_PER_ROUND
+                && penetrate::grazes(way, SURFACE_UP, WATER_RICOCHET_DEG) =>
+        {
+            Surface::Skip {
+                area,
+                point,
+                share,
+                way,
+            }
+        }
+        _ => Surface::Enter { area, point, share },
+    };
+    (at, Some(surface))
+}
+
+/// The first stretch of a substep of a round under the surface of the area `area`, flying
+/// `flight` through water: to where its way comes up through the surface, else to the end of
+/// the substep ([`advance_in_water`]); and, when it leaves the water there, that.
+fn stretch_from_water(
+    flight: Flight,
+    ballistic_coefficient: f64,
+    air: &Air,
+    area: &WaterArea,
+) -> (Flight, Option<Surface>) {
+    let by_water = advance_in_water(flight, ballistic_coefficient, air, SUBSTEP_S);
+    // A round under water that comes up through the surface it is under leaves it where its
+    // way crosses the level, while that is still over the area.
+    let leaving = (by_water.position[1] >= area.level && by_water.position[1] > flight.position[1])
+        .then(|| {
+            let share =
+                (area.level - flight.position[1]) / (by_water.position[1] - flight.position[1]);
+            let point = [
+                flight.position[0] + (by_water.position[0] - flight.position[0]) * share,
+                area.level,
+                flight.position[2] + (by_water.position[2] - flight.position[2]) * share,
+            ];
+            area.covers(point[0], point[2]).then_some((point, share))
+        })
+        .flatten();
+    match leaving {
+        Some((point, share)) => {
+            let to_exit = advance_in_water(flight, ballistic_coefficient, air, share * SUBSTEP_S);
+            (
+                Flight {
+                    position: point,
+                    velocity: to_exit.velocity,
+                },
+                Some(Surface::Leave { point, share }),
+            )
+        }
+        None => (by_water, None),
+    }
+}
+
+/// Speed magnitude of velocity `v`, metres per second.
+fn speed_of(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
 /// Flies one projectile one tick (the tick `tick`, counted from 1, is the one being stepped).
 /// The events of its flight, and whether it still flies: the
 /// `penetrate` and `ricochet` events of the surfaces it passed, and, when its flight ended,
-/// the `hit` (with the material it stopped in and how deep, when it did), maybe a `wounded`
+/// the `hit` (with the material it stopped in and how deep, when it did, and `medium: water`
+/// under the surface of a water area), maybe a `wounded`
 /// (the hit started a wound's clock), maybe a `bleeding` (it opened a wound that bleeds) and
 /// maybe a `down`.
 /// Damage is written into `world`, what a body with hit zones lost into its `bodies` (a
 /// limb's function), the clock a hit started into `pending` ([`crate::PendingDown`]) and what
 /// bleeds into `bleeds` ([`crate::bleed`]); a character this flight downs loses the clock and,
 /// dead at once, the bleeding it had, or keeps it down and alive in `downs`
-/// ([`crate::incapacitation`]); a hit on one that is down and alive finishes it when it hurts
+/// ([`crate::incapacity`]); a hit on one that is down and alive finishes it when it hurts
 /// more than its block says. `bodies` are the characters' (their postures), `wear` the damage of
 /// the plates that wear ([`crate::wear`]). The vehicles with hit zones are `zoned`, in id
 /// order: a round meets their zones and not their chassis, and what it took off a zone goes
 /// into `zones` ([`crate::vehicle_damage`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`. The water areas (`waters`) say where a substep's way meets
-/// a surface ([`Waters::crossing`]): a `splash` event, said before what the round met after
-/// it on that substep, and not at all when the round stopped before it came that far.
+/// a surface ([`Waters::crossing`]) and where a round lies under one ([`Waters::submerged`]):
+/// a substep is cut at the surface, each stretch flies in its own medium
+/// (`docs/design/ballistics.md`, *In water*), a `splash` event is said where the way met the
+/// surface going down (before all that happened further on, and not at all when the round
+/// stopped before it came there), a round that meets it under
+/// [`crate::ballistics::WATER_RICOCHET_DEG`] skips off with a `ricochet` event, and a round
+/// that ends a stretch under water slower than [`crate::ballistics::WATER_SPENT_MPS`] is spent
+/// with a `spent` event and no hit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fly(
     world: &mut World,
@@ -1078,100 +1189,183 @@ pub(crate) fn fly(
     let mut wounds = Vec::new();
     let mut zone_hits: Vec<ZoneHit> = Vec::new();
     for _ in 0..PROJECTILE_SUBSTEPS {
-        let next = substep(
-            &world.environment,
-            heights,
-            Flight {
-                position: p.position,
-                velocity: p.velocity,
-            },
-            p.ballistic_coefficient,
-        );
-        if !(next.position.iter().all(|c| c.is_finite())
-            && next.velocity.iter().all(|c| c.is_finite()))
-        {
-            return (events, false);
-        }
-        // Where the way meets the surface of the water, if it does: said before what the
-        // round met further on that substep, and not at all when it stopped before it came
-        // that far.
-        let splash = waters.crossing(p.position, next.position, heights);
-        let before = events.len();
-        let (origin, speed_mps) = (
-            p.position,
-            next.velocity.iter().map(|c| c * c).sum::<f64>().sqrt(),
-        );
-        let (round, shooter) = (p.id, p.shooter);
-        // Says the splash, when the way met a surface, before the first event of this substep
-        // that lies beyond where it did (a round that went on through something under water).
-        let say_splash = |events: &mut Vec<EventKind>| {
-            if let Some((area, point)) = splash {
-                let said = events.get(before..).unwrap_or(&[]);
-                let at = said
-                    .iter()
-                    .position(|e| point_of(e).is_some_and(|q| !nearer(point, q, origin)))
-                    .unwrap_or(said.len())
-                    + before;
-                events.insert(
-                    at,
-                    EventKind::Splash {
-                        projectile: Some(round),
-                        who: shooter,
-                        target: area,
-                        point,
-                        speed_mps,
-                    },
-                );
-            }
+        let [x, _, z] = p.position;
+        let ground = heights.and_then(|h| h.height_at(x, z));
+        let air = air_at(&world.environment, ground, p.position);
+        let flight = Flight {
+            position: p.position,
+            velocity: p.velocity,
         };
-        let Some(mut struck) = penetrate::segment(
-            &Field {
-                world,
-                heights,
-                index,
-                characters,
-                bodies: &*bodies,
-                zoned,
-            },
-            cast,
-            p,
-            next.position,
-            next.velocity,
-            &mut near,
-            tests,
-            &mut events,
-            &mut wounds,
-            &mut zone_hits,
-            wear,
-        ) else {
-            // A body or a zone it went through in this substep lost what it lost all the same.
-            hurt_zones(zones, p, &mut zone_hits, &mut events);
-            for wound in wounds.drain(..) {
-                wound_body(
-                    world,
-                    bodies,
-                    pending,
-                    bleeds,
-                    downs,
-                    p,
-                    tick,
-                    wound,
-                    &mut events,
-                );
+        let bc = p.ballistic_coefficient;
+        // The first stretch of the substep, to the surface of the water where the way meets
+        // it, else to the end of the substep; and what the surface does there.
+        let (first, surface) = match waters.submerged(p.position, heights) {
+            None => stretch_from_air(flight, bc, &air, waters, heights, p.turns),
+            Some(area) => stretch_from_water(flight, bc, &air, area),
+        };
+        // The stretches of the substep, each flown in its own medium until the round stops.
+        let mut struck: Option<penetrate::Struck> = None;
+        let mut end = first;
+        for stretch in 0..2 {
+            if stretch == 1 {
+                // The surface, then the rest of the substep from there.
+                match surface {
+                    None => break,
+                    Some(Surface::Enter { area, point, share }) => {
+                        events.push(EventKind::Splash {
+                            projectile: Some(p.id),
+                            who: p.shooter,
+                            target: area,
+                            point,
+                            speed_mps: speed_of(p.velocity),
+                        });
+                        end = advance_in_water(
+                            Flight {
+                                position: p.position,
+                                velocity: p.velocity,
+                            },
+                            bc,
+                            &air,
+                            (1.0 - share) * SUBSTEP_S,
+                        );
+                    }
+                    Some(Surface::Skip {
+                        area,
+                        point,
+                        share,
+                        way,
+                    }) => {
+                        let speed_in = speed_of(p.velocity);
+                        events.push(EventKind::Splash {
+                            projectile: Some(p.id),
+                            who: p.shooter,
+                            target: area,
+                            point,
+                            speed_mps: speed_in,
+                        });
+                        let (bounced, _speed_kept) = penetrate::skip(way, SURFACE_UP);
+                        let mut rng = Rng::new(world.seed)
+                            .fork(penetrate::LABEL_RICOCHET)
+                            .fork(p.id)
+                            .fork(u64::from(p.turns));
+                        let turned = penetrate::away_from(
+                            penetrate::turn(&mut rng, penetrate::RICOCHET_SCATTER_MRAD, bounced),
+                            SURFACE_UP,
+                        );
+                        let energy_j = 0.5 * p.mass_kg * speed_in * speed_in;
+                        events.push(EventKind::Ricochet {
+                            projectile: p.id,
+                            shooter: p.shooter,
+                            target: Some(area),
+                            point,
+                            normal: SURFACE_UP,
+                            material: None,
+                            entry_speed_mps: speed_in,
+                            entry_energy_j: energy_j,
+                            speed_mps: speed_in,
+                            energy_j,
+                            direction: turned,
+                        });
+                        // The surface turned it: it lost its stability, as after any bounce.
+                        penetrate::upset(p);
+                        p.position = [point[0], point[1] + penetrate::SURFACE_SKIN_M, point[2]];
+                        end = advance_for(
+                            Flight {
+                                position: p.position,
+                                velocity: [
+                                    turned[0] * speed_in,
+                                    turned[1] * speed_in,
+                                    turned[2] * speed_in,
+                                ],
+                            },
+                            p.ballistic_coefficient,
+                            &air,
+                            (1.0 - share) * SUBSTEP_S,
+                        );
+                    }
+                    Some(Surface::Leave { point, share }) => {
+                        // Out of the water through its surface: turned, as a surface turns.
+                        penetrate::upset(p);
+                        p.position = [point[0], point[1] + penetrate::SURFACE_SKIN_M, point[2]];
+                        end = advance_for(
+                            Flight {
+                                position: p.position,
+                                velocity: p.velocity,
+                            },
+                            p.ballistic_coefficient,
+                            &air,
+                            (1.0 - share) * SUBSTEP_S,
+                        );
+                    }
+                }
             }
-            // It flies on: the surface it met is said, and it goes on through the water.
-            say_splash(&mut events);
+            if !(end.position.iter().all(|c| c.is_finite())
+                && end.velocity.iter().all(|c| c.is_finite()))
+            {
+                return (events, false);
+            }
+            let Some(met) = penetrate::segment(
+                &Field {
+                    world,
+                    heights,
+                    index,
+                    characters,
+                    bodies: &*bodies,
+                    zoned,
+                },
+                cast,
+                p,
+                end.position,
+                end.velocity,
+                &mut near,
+                tests,
+                &mut events,
+                &mut wounds,
+                &mut zone_hits,
+                wear,
+            ) else {
+                // A body or a zone it went through in this stretch lost what it lost all the same.
+                hurt_zones(zones, p, &mut zone_hits, &mut events);
+                for wound in wounds.drain(..) {
+                    wound_body(
+                        world,
+                        bodies,
+                        pending,
+                        bleeds,
+                        downs,
+                        p,
+                        tick,
+                        wound,
+                        &mut events,
+                    );
+                }
+                // Spent: a round that ends a stretch under water slower than the water leaves
+                // anything of, ends there, without a hit.
+                if let Some(area) = waters.submerged(p.position, heights)
+                    && speed_of(p.velocity) < WATER_SPENT_MPS
+                {
+                    events.push(EventKind::Spent {
+                        projectile: p.id,
+                        shooter: p.shooter,
+                        target: area.entity,
+                        point: p.position,
+                        speed_mps: speed_of(p.velocity),
+                        medium: Medium::Water,
+                    });
+                    return (events, false);
+                }
+                continue;
+            };
+            struck = Some(met);
+            break;
+        }
+        let Some(mut struck) = struck else {
             p.age_s += SUBSTEP_S;
             if p.age_s >= p.max_flight_s || gone(heights, p.position) {
                 return (events, false);
             }
             continue;
         };
-        // It stopped in this substep: the surface is said only when the round came to it
-        // first, and then before all that happened further on.
-        if splash.is_some_and(|(_, point)| nearer(point, struck.point, origin)) {
-            say_splash(&mut events);
-        }
         // What the bodies and the zones it went through lost comes first: it happened before
         // this hit.
         hurt_zones(zones, p, &mut zone_hits, &mut events);
@@ -1203,6 +1397,9 @@ pub(crate) fn fly(
             plate: struck.plate.clone(),
             plate_wear: struck.plate_wear,
             plate_failed: struck.plate_failed,
+            medium: waters
+                .submerged(struck.point, heights)
+                .map(|_| Medium::Water),
         });
         if let Some(wound) = struck.wound.take() {
             // A body with hit zones: what its zones took.

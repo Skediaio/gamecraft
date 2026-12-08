@@ -239,8 +239,10 @@ pub(crate) fn turn(offset: [f64; 3], yaw_deg: f64) -> [f64; 3] {
 /// frame) relative to a parent at `position` turned by `parent` and of scale `scale`: the
 /// offset is scaled in the parent's own frame, axis by axis, then turned, so an instance's
 /// children follow its scale and its tilt. A scale of 1 on every axis and a parent with only
-/// a yaw leave the offset as it is, to the bit, as they always did.
-pub(crate) fn place_child(
+/// a yaw leave the offset as it is, to the bit, as they always did. The simulation carries
+/// the child of a moving parent with the same function, so it rides where the document places
+/// it.
+pub fn place_child(
     position: [f64; 3],
     parent: Orientation,
     scale: Scale,
@@ -263,8 +265,9 @@ pub(crate) fn same_turn(a: Orientation, b: Orientation) -> bool {
 /// Where a child is relative to its parent: the inverse of [`place_child`] for a parent of
 /// scale 1. The offset is in world metres, turned into the parent's frame but not divided by
 /// the parent's scale. A parent and a child with only a yaw are the subtraction they always
-/// were, to the bit.
-pub(crate) fn relative(
+/// were, to the bit. The simulation measures the place a carried child keeps in its parent's
+/// frame with the same function.
+pub fn relative(
     parent_position: [f64; 3],
     parent: Orientation,
     position: [f64; 3],

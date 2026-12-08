@@ -325,6 +325,7 @@ impl Session {
             settings: self.settings_view(),
             mixer,
             volumes: self.mixer.borrow().player_volumes(),
+            records: self.records.values().clone(),
             words: self.menu_texts(),
             rebinding,
             refusal,

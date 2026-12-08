@@ -63,9 +63,11 @@ Exporting a game), else the engine's example valley.
   --help             print this
   --version          print the version and stop, before a window opens
 
-Keys: W/S forward and back, A/D strafe, Shift run, Space jump, E interact, mouse look (click
-the window to lock the pointer, Esc releases it), F1 first or third person (where the world
-allows the third), F5 quick save, F9 quick load, F6 restart, P pause, M mute.
+Keys: W/S forward and back, A/D strafe, Shift run, Space jump, E or F interact (beside a
+vehicle: get in; seated: get out), mouse look (click the window to lock the pointer, Esc
+releases it), F1 first or third person (where the world allows the third), F5 quick save, F9
+quick load, F6 restart, P pause, M mute. Seated: W drives, S brakes then reverses once
+stopped, A/D steer, Space handbrake, R/T next and previous seat.
 Gamepad: left stick walks, right stick looks, stick click or left trigger runs, south button
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 

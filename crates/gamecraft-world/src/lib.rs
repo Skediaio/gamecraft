@@ -181,6 +181,13 @@ pub mod water;
 mod world;
 mod world_camera;
 
+/// Where a child stands in its parent's frame, and where that frame puts it: the one maths
+/// of the document and of the tick that carries a child ([`place_child`], [`relative`]), so
+/// what either writes agrees to the bit.
+pub mod hierarchy {
+    pub use crate::prefab::{place_child, relative};
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -336,7 +343,7 @@ pub use treatment::{
 };
 pub use vault::Vault;
 pub use vehicle::{
-    AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Vehicle, VehicleZone, Wheel, ZoneBox,
+    AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Steering, Vehicle, VehicleZone, Wheel, ZoneBox,
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};

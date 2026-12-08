@@ -1131,12 +1131,14 @@ fn painted_layers_are_drawn_in_their_colours() {
             color: [0.05, 0.25, 0.05],
             roughness: 0.9,
             material: None,
+            made_of: None,
         },
         gamecraft_world::TerrainLayer {
             name: "paint".into(),
             color: [0.6, 0.05, 0.05],
             roughness: 0.9,
             material: None,
+            made_of: None,
         },
     ]
     .into();

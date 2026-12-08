@@ -16,6 +16,8 @@ use gamecraft_automation::{CameraRequest, CycleState, Host, ShotKind, ShotState,
 use gamecraft_engine::{LooseState, PartState};
 use gamecraft_world::{EntityId, LocalFrame, ModelBounds, NodeBounds, NodePart, Socket};
 use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[test]
 fn without_pictures_a_renderer_is_needed() {
@@ -170,6 +172,81 @@ fn a_first_person_picture_is_aimed_when_the_character_aims() {
     ok(&mut h, "sim.input", json!({"entity": 3, "aiming": false}));
     ok(&mut h, "view.render", eyes);
     assert!(!seen.borrow().last().unwrap().request.aiming);
+}
+
+/// Through the eyes of a body that lies, what it carries rests at the height of its sight, as
+/// the window holds it (`docs/design/held-weapon.md`, *Lying*): the request the renderer is
+/// handed says how far the body lies, the simulation's own share of its posture
+/// (`gamecraft_sim::Posture::lying`), and only in the first person of a running world. Until
+/// 2026-12-08 only the window worked the share out, so a still of a lying character drew its
+/// weapon 20 cm under the eye, under the ground (found by the weapon-stance work, PR #13).
+#[test]
+fn a_first_person_picture_is_handed_how_far_the_followed_body_lies() {
+    let (mut h, seen) = host_with_pictures(host());
+    let eyes = json!({"follow": {"entity": 3, "view": "first_person"}});
+    let behind = json!({"follow": {"entity": 3, "view": "third_person"}});
+    // Not played: the body is the document's, standing.
+    ok(&mut h, "view.render", eyes.clone());
+    assert_eq!(seen.borrow().last().unwrap().request.lying, 0.0);
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "view.render", eyes.clone());
+    assert_eq!(seen.borrow().last().unwrap().request.lying, 0.0, "standing");
+    // Down to the ground: on the way, by share; prone, 1, as the window's own frame has it.
+    ok(&mut h, "sim.input", json!({"entity": 3, "stance": "prone"}));
+    ok(&mut h, "sim.step", json!({"ticks": 60}));
+    ok(&mut h, "view.render", eyes.clone());
+    let going_down = seen.borrow().last().unwrap().request.lying;
+    assert!(
+        going_down > 0.0 && going_down < 1.0,
+        "on the way down, by share: {going_down}"
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 90}));
+    ok(&mut h, "view.render", eyes.clone());
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 1.0, "prone, up on the elbows");
+    // The same share the window works out for its own frame, from the posture the picture
+    // poses the body by.
+    let posture = *h.session().live().unwrap().posture(EntityId(3)).unwrap();
+    assert_eq!(last.lying, posture.lying());
+    let body = last
+        .bodies
+        .iter()
+        .find(|(id, _)| *id == EntityId(3))
+        .map(|(_, body)| body.upright)
+        .unwrap();
+    assert_eq!(body, posture.upright);
+    assert!((body - 0.2).abs() < 1e-9, "{body}");
+    // From behind the body nothing is held in the first person, however far it lies.
+    ok(&mut h, "view.render", behind);
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 0.0, "the third person holds nothing");
+    assert!(
+        last.bodies.iter().any(|(id, _)| *id == EntityId(3)),
+        "the body is still posed lying: {:?}",
+        last.bodies
+    );
+    // The crouch carries the weapon as standing does.
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": 3, "stance": "crouch"}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 120}));
+    ok(&mut h, "view.render", eyes);
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 0.0, "crouched: {:?}", last.bodies);
+    // Stopped, the document stands.
+    ok(&mut h, "sim.input", json!({"entity": 3, "stance": "prone"}));
+    ok(&mut h, "sim.step", json!({"ticks": 150}));
+    ok(&mut h, "sim.stop", json!({}));
+    ok(
+        &mut h,
+        "view.render",
+        json!({"follow": {"entity": 3, "view": "first_person"}}),
+    );
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 0.0, "nothing plays: the document stands");
+    assert!(last.bodies.is_empty());
 }
 
 #[test]
@@ -1019,4 +1096,151 @@ fn configured_picture_cameras_override_the_world_without_editing_it() {
         )
         .contains("height_m")
     );
+}
+
+/// The world of the engine's `vehicle_hud` test helper in a host without file access: a car
+/// with a passenger's, a driver's and a bench seat and a drivetrain, and `Scout` (the player),
+/// `Driver` and `Passenger` beside it.
+fn car_host() -> Host {
+    let mut h = empty_host();
+    for (command, params) in common::vehicle_hud::steps() {
+        ok(&mut h, command, params);
+    }
+    h
+}
+
+/// The id of the entity called `name`.
+fn named(h: &mut Host, name: &str) -> u64 {
+    ok(h, "entity.get", json!({"id": name}))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A picture of the car with the built-in HUD, from `camera` (merged into `view.render`'s
+/// parameters): the answer's `hud`, whose character's HUD the renderer was handed, and each
+/// widget by binding.
+fn picture_of_the_car(
+    h: &mut Host,
+    seen: &Rc<RefCell<Vec<Seen>>>,
+    camera: serde_json::Value,
+) -> (
+    serde_json::Value,
+    Option<EntityId>,
+    Vec<gamecraft_project::hud::Shown>,
+) {
+    let mut params = camera;
+    params["hud"] = json!("builtin");
+    let answer = ok(h, "view.render", params);
+    let seen = seen.borrow();
+    let request = &seen.last().expect("a picture was drawn").request;
+    let hud = request.hud.as_ref().expect("the picture has a HUD");
+    (
+        answer["hud"].clone(),
+        hud.shown.who,
+        hud.shown.shown.clone(),
+    )
+}
+
+/// What the widget bound to `bind` shows in a HUD the renderer was handed.
+fn dashboard_widget<'a>(
+    widgets: &'a [gamecraft_project::hud::Shown],
+    bind: &str,
+) -> &'a gamecraft_project::hud::Shown {
+    widgets
+        .iter()
+        .find(|w| w.bind.as_deref() == Some(bind))
+        .unwrap_or_else(|| panic!("no widget bound to {bind}"))
+}
+
+/// A picture whose camera follows a vehicle draws the HUD of the character seated in it
+/// (2026-12-08): with a driver at the wheel the driver's dashboard, the speed and the gear as
+/// `vehicle.inspect` reads the car, behind the car and on a world camera that follows it; with
+/// nobody in the car the player's on foot, without the dashboard; with no character left,
+/// nobody's, and no error in any case.
+#[test]
+fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it() {
+    let (mut h, seen) = host_with_pictures(car_host());
+    let car = named(&mut h, "Car");
+    let (scout, driver) = (named(&mut h, "Scout"), named(&mut h, "Driver"));
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "vehicle.enter",
+        json!({"entity": "Driver", "vehicle": "Car", "seat": "driver"}),
+    );
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": 1.0, "steer": 0.0, "brake": 0.0}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 120}));
+    let read = ok(&mut h, "vehicle.inspect", json!({"entity": "Car"}));
+    let speed = read["speed_mps"].as_f64().unwrap();
+    assert!(speed > 1.0, "the car gathers way: {read}");
+    let gear = format!("Gear {}", read["drivetrain"]["gear"]);
+    for camera in [
+        json!({"follow": {"entity": "Car"}}),
+        json!({"camera": {"mode": "follow", "target": "Car"}}),
+        json!({"camera": {"mode": "top_down", "target": "Car"}}),
+    ] {
+        let (hud, who, widgets) = picture_of_the_car(&mut h, &seen, camera.clone());
+        assert_eq!(
+            seen.borrow().last().unwrap().request.camera.followed(),
+            Some((EntityId(car), false)),
+            "{camera}"
+        );
+        assert_eq!(hud["profile"], json!("builtin"), "{camera}");
+        assert_eq!(hud["for"], json!(driver), "{camera}");
+        assert!(hud["drawn"].as_u64().unwrap() >= 2, "{hud}");
+        assert_eq!(who, Some(EntityId(driver)), "{camera}");
+        assert_eq!(
+            dashboard_widget(&widgets, "weapon.magazine.rounds").value,
+            json!(12)
+        );
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.speed_kmh").value,
+            json!(speed * 3.6)
+        );
+        assert!(dashboard_widget(&widgets, "vehicle.speed_kmh").drawn);
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.speed_kmh").text,
+            Some(format!("{:.0} km/h", speed * 3.6))
+        );
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.gear").value,
+            read["drivetrain"]["gear"]
+        );
+        assert_eq!(
+            dashboard_widget(&widgets, "vehicle.gear").text,
+            Some(gear.clone())
+        );
+    }
+    // The driver gets out: the car is empty, and the HUD over the picture that follows it is
+    // the player's, on foot: no dashboard, and no error.
+    ok(&mut h, "vehicle.exit", json!({"entity": "Driver"}));
+    let (hud, who, widgets) =
+        picture_of_the_car(&mut h, &seen, json!({"follow": {"entity": "Car"}}));
+    assert_eq!(hud["for"], json!(scout));
+    assert_eq!(who, Some(EntityId(scout)));
+    assert_eq!(
+        dashboard_widget(&widgets, "weapon.magazine.rounds").value,
+        json!(6)
+    );
+    for bind in ["vehicle.speed_kmh", "vehicle.gear"] {
+        let widget = dashboard_widget(&widgets, bind);
+        assert!(
+            widget.value.is_null() && !widget.drawn,
+            "{bind}: drawn over an empty car"
+        );
+    }
+    // A vehicle without seats, in a world without a character: nobody's HUD, and no error.
+    ok(&mut h, "vehicle.set", json!({"entity": "Car", "seats": []}));
+    for name in ["Scout", "Passenger", "Driver"] {
+        ok(&mut h, "entity.remove", json!({"id": name}));
+    }
+    let (hud, who, widgets) =
+        picture_of_the_car(&mut h, &seen, json!({"follow": {"entity": "Car"}}));
+    assert_eq!(hud["for"], serde_json::Value::Null);
+    assert_eq!(who, None);
+    assert!(widgets.iter().all(|w| !w.drawn), "{widgets:?}");
 }

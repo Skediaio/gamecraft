@@ -821,8 +821,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   what and whether a task is used up or stalled.
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
-  a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by
-  the slots' names); `who` and `target` filter by
+  a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
+  the slots' names) and `splash` (something met the surface of water: `max_speed_mps` 50 waits
+  for a body that falls in and not for a round; the splash is a sound too in a world with
+  `sound` settings: `design/sound.md`, *The splash*); `who` and `target` filter by
   entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.
@@ -860,9 +862,9 @@ Everything else is as above: the commands, the units, the errors and the hash.
 ## Known limits of M0
 
 - Shapes are boxes, spheres and cylinders; there are no meshes or scripts yet, and packs hold
-  prefabs and worlds but no assets yet. A prefab's
-  children follow `entity.set`, not the simulation: a character that walks leaves its children
-  where they were.
+  prefabs and worlds but no assets yet. What belongs to an entity (a prefab's children, and
+  since 2026-12-08 anything attached to it with `entity.attach`) follows `entity.set`, and
+  below a rigid body or a character the simulation's tick carries it along.
 - Characters do not collide with each other; spheres block but cannot be stood on; plants are no
   obstacles. Rigid bodies exist since M4 (`body.add`: an entity's shape falls, lands and
   sleeps) but are no obstacle to characters yet, nor characters to them.

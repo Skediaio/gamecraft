@@ -552,7 +552,7 @@ fn a_round_that_meets_a_helmet_at_a_grazing_angle_skips_off() {
         panic!("{:?}", names(&events))
     };
     assert_eq!(off, Some(target));
-    assert_eq!(material, "sheet_steel");
+    assert_eq!(material.as_deref(), Some("sheet_steel"));
     // It keeps its speed along the helmet and a fifth of the little it had into it.
     assert!(
         energy_j > 0.8 * entry_energy_j && energy_j < 0.95 * entry_energy_j,

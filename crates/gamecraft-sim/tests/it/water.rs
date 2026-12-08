@@ -1,7 +1,9 @@
 //! Water in the simulation: a character wades, slower by the depth, at the documented numbers;
 //! deep water is refused; a character in deep water gets out; a world without water is
 //! unchanged; hostile outlines never panic; what meets the surface going down, a round or a
-//! landing, is said once as a `splash` event, where it met it.
+//! landing, is said once as a `splash` event, where it met it; a round in water is slowed by
+//! the water and spent, a grazing one skips off the surface, and a shot that meets no water
+//! is the shot it always was, to the bit (`docs/design/ballistics.md`, *In water`).
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -20,8 +22,10 @@ use gamecraft_sim::{
     wade_share,
 };
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, Launcher, Water, World,
+    Character, Component, EntityDraft, EntityId, Health, Launcher, MadeOf, Shape, ShapeKind, Sound,
+    Water, World,
 };
+use serde_json::json;
 
 /// A flat world with a pond: water `level` high (so `level` deep over the flat ground at 0)
 /// from x = 2 to x = 12, z from -20 to 20. Its west edge is at x = 2.
@@ -322,15 +326,32 @@ fn shoot(world: World, gun: EntityId, yaw_deg: f64, pitch_deg: f64) -> (Sim, Vec
     (sim, all)
 }
 
+/// The first event named `name`, as JSON (a test reads the fields it does not destructure).
+fn named(events: &[Event], name: &str) -> Option<serde_json::Value> {
+    events
+        .iter()
+        .find(|e| e.kind.name() == name)
+        .map(|e| serde_json::to_value(&e.kind).unwrap())
+}
+
+/// The entity with the `water` component of `world`, when it is the only one.
+fn the_water(world: &World) -> EntityId {
+    world
+        .entities()
+        .find(|e| e.water().is_some())
+        .map(|e| e.id)
+        .unwrap()
+}
+
 #[test]
-fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on() {
+fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_goes_into_it() {
     // The pond is 1 m deep from x = 2 to 12. A round from the origin, east and 10 degrees
     // down, leaves the muzzle 1.5 m up and crosses the level 2.84 m along its way.
     let mut w = pond(1.0);
     let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
     let (sim, events) = shoot(w, gun, -90.0, -10.0);
     let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
-    assert_eq!(names, ["splash", "hit"], "{events:?}");
+    assert_eq!(names, ["splash", "spent"], "{events:?}");
     let EventKind::Splash {
         projectile,
         who,
@@ -354,11 +375,15 @@ fn a_round_that_meets_the_surface_of_a_pond_is_said_to_splash_there_and_flies_on
     );
     assert!((point[2]).abs() < 1e-3, "{point:?}");
     assert!(*speed_mps > 900.0 && *speed_mps < 922.0, "{speed_mps}");
-    // It flew on through the water and stopped in the bed under the pond.
-    let EventKind::Hit { point: bed, .. } = &events[1].kind else {
-        panic!("{events:?}")
-    };
-    assert!((bed[0] - 8.5).abs() < 0.1 && bed[1] < 0.01, "{bed:?}");
+    // Ten degrees is over the critical angle: the round went in, and the water spent it
+    // within a metre of the surface. Nothing reached the bed, 5.8 m along its way.
+    let spent = named(&events, "spent").unwrap();
+    let point = spent["point"].as_array().unwrap();
+    let (x, y) = (point[0].as_f64().unwrap(), point[1].as_f64().unwrap());
+    assert!(x > 2.84 && x < 4.2, "{spent}");
+    assert!(y < 1.0 && y > 0.7, "{spent}");
+    assert_eq!(spent["medium"], json!("water"));
+    assert_eq!(spent["shooter"], json!(gun));
     assert!(sim.projectiles().is_empty());
 
     // The same shot outside the pond's outline (30 m to the side): no splash, a hit alone.
@@ -457,4 +482,423 @@ fn a_character_that_lands_in_water_splashes_where_its_feet_went_in() {
     sim.step(30);
     let _ = pos(&sim, id);
     assert!(sim.take_events().iter().all(|e| e.kind.name() != "splash"));
+}
+
+/// A box 2 x 1 x 2 m standing on the ground at (7, 0), with health: a target. Its top lies
+/// 1 m up: 2 m under the surface of a pond 3 m deep.
+fn add_target(w: &mut World) -> EntityId {
+    w.add_entity(EntityDraft {
+        name: "target".into(),
+        position: [7.0, 0.5, 0.0],
+        components: vec![
+            Component::Shape(Shape {
+                visible: true,
+                kind: ShapeKind::Box,
+                size: [2.0, 1.0, 2.0],
+                color: [0.5, 0.5, 0.5],
+                solid: true,
+                ..Shape::default()
+            }),
+            Component::Health(Health::default()),
+        ],
+        ..EntityDraft::default()
+    })
+    .unwrap()
+}
+
+/// The health of `target` now.
+fn health(sim: &Sim, target: EntityId) -> Option<f64> {
+    sim.world()
+        .entity(target)
+        .and_then(|e| e.health())
+        .map(|h| h.current)
+}
+
+/// Where the event `value` happened.
+fn point_of(value: &serde_json::Value) -> [f64; 3] {
+    let point = value["point"].as_array().unwrap();
+    [
+        point[0].as_f64().unwrap(),
+        point[1].as_f64().unwrap(),
+        point[2].as_f64().unwrap(),
+    ]
+}
+
+#[test]
+fn a_round_fired_straight_down_is_spent_before_the_bottom_of_three_metres_of_water() {
+    // 3 m of water over the pond. The gun 10 m up above the pond's centre, its muzzle at
+    // 11.5: the round comes down at 922 m/s and meets the surface without an angle to skip.
+    let mut w = pond(3.0);
+    let gun = add_gun(&mut w, [7.0, 10.0, 0.0]);
+    let (sim, events) = shoot(w, gun, 0.0, -90.0);
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["splash", "spent"], "{events:?}");
+    let spent = named(&events, "spent").unwrap();
+    let [x, y, z] = point_of(&spent);
+    assert!((x - 7.0).abs() < 0.01 && z.abs() < 0.01, "{spent}");
+    // About a metre under the surface (a rifle round is stopped within about a metre of
+    // water), well above the bed: no hit, and nothing is left in flight.
+    let depth = 3.0 - y;
+    assert!(depth > 0.7 && depth < 1.4, "depth {depth}: {spent}");
+    assert!(spent["speed_mps"].as_f64().unwrap() < 30.0, "{spent}");
+    assert_eq!(spent["medium"], json!("water"));
+    assert_eq!(spent["shooter"], json!(gun));
+    assert!(sim.projectiles().is_empty());
+}
+
+#[test]
+fn a_target_two_metres_under_the_surface_is_not_hit_and_on_dry_ground_it_is() {
+    // The round is spent about a metre under the surface: the target's top, 2 m down, is
+    // beyond its reach, and nothing is hit.
+    let mut w = pond(3.0);
+    let target = add_target(&mut w);
+    let gun = add_gun(&mut w, [7.0, 10.0, 0.0]);
+    let (sim, events) = shoot(w, gun, 0.0, -90.0);
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["splash", "spent"], "{events:?}");
+    assert_eq!(health(&sim, target), Some(100.0));
+    // The same target on dry ground, the same shot: a hit, and it hurts.
+    let mut w = flat_world(0.0);
+    let target = add_target(&mut w);
+    let gun = add_gun(&mut w, [7.0, 10.0, 0.0]);
+    let (sim, events) = shoot(w, gun, 0.0, -90.0);
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["hit"], "{events:?}");
+    assert!(health(&sim, target).is_some_and(|h| h < 100.0 && h > 0.0));
+}
+
+#[test]
+fn a_grazing_shot_skips_off_the_surface_and_a_steeper_one_goes_in() {
+    // 1 m of water from x = 2. The gun at the origin, its muzzle 1.5 m up, five degrees down:
+    // the round meets the surface 5.7 m along its way, under the critical angle of 7 degrees.
+    let mut w = pond(1.0);
+    let water = the_water(&w);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let mut sim = Sim::new(w).unwrap();
+    sim.fire(gun, Some(-90.0), Some(-5.0)).unwrap();
+    sim.step(1);
+    let events = sim.take_events();
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["splash", "ricochet"], "{events:?}");
+    let ricochet = named(&events, "ricochet").unwrap();
+    let [x, y, z] = point_of(&ricochet);
+    assert!(
+        (x - 5.7).abs() < 0.05 && (y - 1.0).abs() < 1e-6 && z.abs() < 1e-3,
+        "{ricochet}"
+    );
+    assert_eq!(ricochet["target"], json!(water));
+    assert_eq!(ricochet["shooter"], json!(gun));
+    assert!(ricochet.get("material").is_none(), "water is no material");
+    // It keeps nearly all of its speed and goes up: off at a steeper angle than it came.
+    let direction: Vec<f64> = ricochet["direction"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_f64().unwrap())
+        .collect();
+    assert!(direction[1] > direction[0] * 0.12, "{ricochet}");
+    let (out, in_) = (
+        ricochet["speed_mps"].as_f64().unwrap(),
+        ricochet["entry_speed_mps"].as_f64().unwrap(),
+    );
+    assert!(out > 0.97 * in_ && out <= in_, "{ricochet}");
+    assert!(in_ > 900.0 && in_ < 922.0, "{ricochet}");
+    // The surface turned it: the round lost its stability, as after any bounce, and flies on
+    // over the water.
+    let round = &sim.projectiles()[0];
+    assert_eq!(round.turns, 1);
+    assert!((round.ballistic_coefficient - 54.0).abs() < 1e-9);
+    assert!(round.position[1] > 1.0, "{:?}", round.position);
+    // Ten degrees is over the critical angle: the round goes in.
+    let mut w = pond(1.0);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let (_sim, events) = shoot(w, gun, -90.0, -10.0);
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["splash", "spent"], "{events:?}");
+}
+
+#[test]
+fn a_round_fired_under_water_is_spent_within_its_distance() {
+    // The gun 2 m under the surface of a pond 3 m deep (its muzzle at 2.5), firing level:
+    // no surface is met, and the round is spent about a metre along its way. Nothing is hit.
+    let mut w = pond(3.0);
+    let water = the_water(&w);
+    let gun = add_gun(&mut w, [7.0, 1.0, 0.0]);
+    let (sim, events) = shoot(w, gun, -90.0, 0.0);
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["spent"], "{events:?}");
+    let spent = named(&events, "spent").unwrap();
+    let [x, y, z] = point_of(&spent);
+    assert!(x > 7.5 && x < 8.5, "{spent}");
+    assert!((y - 2.5).abs() < 0.01 && z.abs() < 0.01, "{spent}");
+    assert_eq!(spent["target"], json!(water));
+    assert!(sim.projectiles().is_empty());
+}
+
+#[test]
+fn water_over_everything_never_panics_and_a_round_in_it_is_spent() {
+    // The sea 1000 m up: the whole world is under water. A round fired there is spent at
+    // once, at a finite place.
+    let mut w = flat_world(0.0);
+    w.add_entity(EntityDraft {
+        name: "Sky".into(),
+        position: [0.0, 1000.0, 0.0],
+        components: vec![Component::Water(Water::default())],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let (sim, events) = shoot(w, gun, -90.0, 0.0);
+    let names: Vec<&str> = events.iter().map(|e| e.kind.name()).collect();
+    assert_eq!(names, ["spent"], "{events:?}");
+    let [x, y, z] = point_of(&named(&events, "spent").unwrap());
+    assert!(x.is_finite() && y.is_finite() && z.is_finite() && x > 0.0 && x < 3.0);
+    assert!(sim.projectiles().is_empty());
+}
+
+#[test]
+fn the_same_shot_into_water_twice_ends_on_the_same_hash() {
+    fn run(ticks: u32) -> (u64, Vec<&'static str>) {
+        let mut w = pond(3.0);
+        let gun = add_gun(&mut w, [0.0, 10.0, 0.0]);
+        let mut sim = Sim::new(w).unwrap();
+        sim.fire(gun, Some(-90.0), Some(-70.0)).unwrap();
+        let mut names = Vec::new();
+        for _ in 0..ticks {
+            sim.step(1);
+            names.extend(sim.take_events().iter().map(|e| e.kind.name()));
+        }
+        (sim.state_hash(), names)
+    }
+    let (a, names) = run(30);
+    let (b, again) = run(30);
+    assert_eq!(names, ["splash", "spent"]);
+    assert_eq!(names, again);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_shot_that_meets_no_water_is_the_same_shot_to_the_bit() {
+    // A shot north from the origin, level, in a dry world and in one with a pond east of
+    // its way: every round in flight and every event are the same, tick by tick, to the bit
+    // (the state hash is a world's own: it is not compared between two worlds).
+    let mut dry = flat_world(0.0);
+    let gun = add_gun(&mut dry, [0.0, 0.0, 0.0]);
+    let mut wet = dry.clone();
+    wet.add_entity(EntityDraft {
+        name: "Pond".into(),
+        position: [7.0, 1.0, 0.0],
+        components: vec![Component::Water(Water::new(
+            0.0,
+            vec![[-5.0, -20.0], [5.0, -20.0], [5.0, 20.0], [-5.0, 20.0]],
+        ))],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    let mut sims = [Sim::new(dry).unwrap(), Sim::new(wet).unwrap()];
+    for sim in &mut sims {
+        sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    }
+    for _ in 0..40 {
+        for sim in &mut sims {
+            sim.step(1);
+        }
+        assert_eq!(sims[0].projectiles(), sims[1].projectiles());
+        assert_eq!(sims[0].take_events(), sims[1].take_events());
+    }
+    assert!(sims[0].projectiles().is_empty());
+}
+
+/// What a listener heard of the kind `splash`, with its level, who caused it and the surface
+/// it names; `who` is the listener (`None`: the host's ear).
+fn splash_heard(
+    events: &[Event],
+    who: Option<EntityId>,
+) -> Option<(f64, EntityId, Option<String>)> {
+    events.iter().find_map(|e| match &e.kind {
+        EventKind::Heard {
+            who: listener,
+            kind: Some(kind),
+            level_db: Some(level_db),
+            target,
+            surface,
+            ..
+        } if *listener == who && kind.name() == "splash" => {
+            Some((*level_db, *target, surface.clone()))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn a_splash_is_a_sound_by_what_went_in_and_how_fast() {
+    use gamecraft_math::Portable;
+    use gamecraft_sim::sound::level_db_at;
+
+    // The defaults without the air's absorption, so the levels are exact.
+    let settings = Sound {
+        air_db_per_km: 0.0,
+        ..Sound::default()
+    };
+    let ear = [2.84, 1.65, -25.0];
+    // A round into the pond, an ear 25 m north of where it met the surface.
+    let mut w = pond(1.0);
+    w.sound = Some(settings.clone());
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let listener = add_character(&mut w, [2.84, 0.0, -25.0]);
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    sim.take_events();
+    sim.listen(Some(ear)).unwrap();
+    sim.fire(gun, Some(-90.0), Some(-10.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let (speed, point) = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::Splash {
+                speed_mps, point, ..
+            } => Some((*speed_mps, *point)),
+            _ => None,
+        })
+        .expect("the round splashes");
+    assert!(speed > 900.0, "{speed}");
+    // A round's splash: 75 dB at 1 m for one of 300 m/s, 20 dB more per tenfold speed.
+    let round_db = 75.0 + 20.0 * (speed / 300.0).plog10();
+    assert!(round_db > 84.0 && round_db < 85.0, "{round_db}");
+    let (level, source, surface) = splash_heard(&events, Some(listener)).expect("heard");
+    assert_eq!(source, gun, "the shooter caused it");
+    assert!(surface.is_none(), "the pond names no material");
+    let distance = (point[0] - ear[0])
+        .phypot(point[1] - ear[1])
+        .phypot(point[2] - ear[2]);
+    assert!(
+        (level - level_db_at(round_db, distance, 0, &settings)).abs() < 1e-9,
+        "{level} against {}",
+        level_db_at(round_db, distance, 0, &settings)
+    );
+    // The host's ear hears the same, and `sound.audible` lists it.
+    let (level, ..) = splash_heard(&events, None).expect("the host's ear hears it");
+    assert!((level - level_db_at(round_db, distance, 0, &settings)).abs() < 1e-9);
+    let audible = sim.audible(ear, None);
+    let listed = audible
+        .iter()
+        .find(|a| a.kind.name() == "splash")
+        .expect("the splash is listed");
+    assert_eq!(listed.source, gun);
+    assert!(
+        (listed.distance_m - distance).abs() < 0.01,
+        "{}",
+        listed.distance_m
+    );
+    // The gun is a post, not a character: nobody there hears it as its own.
+
+    // A character dropped 3 m into the pond, the ear 25 m away again: the one who landed
+    // hears its own splash, and it is louder than a round's: 95 dB at 1 m for a landing of
+    // 5 m/s, 20 dB more per tenfold speed.
+    let mut w = pond(1.0);
+    w.sound = Some(settings.clone());
+    let ear = [7.0, 1.65, -25.0];
+    let diver = w
+        .add_entity(EntityDraft {
+            name: "diver".into(),
+            position: [7.0, 3.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Health(Health::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(w).unwrap();
+    sim.listen(Some(ear)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..60 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let (speed, point) = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::Splash {
+                speed_mps, point, ..
+            } => Some((*speed_mps, *point)),
+            _ => None,
+        })
+        .expect("the landing splashes");
+    let landing_db = 95.0 + 20.0 * (speed / 5.0).plog10();
+    assert!(landing_db > round_db + 10.0, "{landing_db} over {round_db}");
+    let (_, source, _) = splash_heard(&events, Some(diver)).expect("the diver hears its own");
+    assert_eq!(source, diver, "the one who landed caused it");
+    let distance = (point[0] - ear[0])
+        .phypot(point[1] - ear[1])
+        .phypot(point[2] - ear[2]);
+    let at_ear = level_db_at(landing_db, distance, 0, &settings);
+    let (level, ..) = splash_heard(&events, None).expect("the host's ear hears it");
+    assert!((level - at_ear).abs() < 1e-9, "{level} against {at_ear}");
+    let audible = sim.audible(ear, None);
+    let listed = audible
+        .iter()
+        .find(|a| a.kind.name() == "splash")
+        .expect("the splash is listed");
+    assert_eq!(listed.source, diver);
+
+    // The water area's material is the surface the splash names.
+    let mut w = pond(1.0);
+    w.sound = Some(settings.clone());
+    w.materials.insert(
+        "lake".into(),
+        serde_json::from_str(
+            "{\"resistance_mpa\": 1.0, \"hard\": false, \"ricochet_deg\": 0.0, \
+             \"deflect_mrad_per_m\": 0.0}",
+        )
+        .unwrap(),
+    );
+    let water = w
+        .entities()
+        .find(|e| e.water().is_some())
+        .map(|e| e.id)
+        .unwrap();
+    w.entity_mut(water)
+        .unwrap()
+        .set_component(Component::Material(MadeOf {
+            material: "lake".into(),
+        }));
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let listener = add_character(&mut w, [2.84, 0.0, -25.0]);
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    sim.take_events();
+    sim.fire(gun, Some(-90.0), Some(-10.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    let (_, _, surface) = splash_heard(&events, Some(listener)).expect("heard");
+    assert_eq!(surface.as_deref(), Some("lake"));
+
+    // Without `sound` settings nothing of it sounds, as for an impact.
+    let mut w = pond(1.0);
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0]);
+    let listener = add_character(&mut w, [2.84, 0.0, -25.0]);
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    sim.take_events();
+    sim.listen(Some([2.84, 1.65, -25.0])).unwrap();
+    sim.fire(gun, Some(-90.0), Some(-10.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        sim.step(1);
+        events.extend(sim.take_events());
+    }
+    assert!(
+        events.iter().any(|e| e.kind.name() == "splash"),
+        "the splash is said"
+    );
+    assert!(splash_heard(&events, Some(listener)).is_none());
+    assert!(splash_heard(&events, None).is_none());
 }

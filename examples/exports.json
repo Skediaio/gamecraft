@@ -78,6 +78,12 @@
       "project": "examples/lamplighter-drift/project",
       "world": "drift",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "ridgeback-run",
+      "project": "examples/ridgeback-run/project",
+      "world": "course",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

@@ -222,6 +222,33 @@ pub struct BodyState {
     pub run: bool,
     /// The input holds `aiming`: a weapon in the character's hands is at its shoulder.
     pub aiming: bool,
+    /// Where the character sits: in no seat, in a seat that is not a driver's, or in the
+    /// driver's ([`SeatState`]).
+    pub seat: SeatState,
+}
+
+/// Where a character sits, as the simulation has it for a picture
+/// (`docs/design/animation.md`, *Sitting*).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeatState {
+    /// On foot, lying, standing or walking.
+    #[default]
+    None,
+    /// In a seat that is not the driver's: a passenger's, a gunner's.
+    Lap,
+    /// In the driver's seat.
+    Wheel,
+}
+
+impl SeatState {
+    /// From what the simulation says of a character ([`gamecraft_sim::Sim::seated_as_driver`]).
+    pub fn of(seated_as_driver: Option<bool>) -> SeatState {
+        match seated_as_driver {
+            None => SeatState::None,
+            Some(false) => SeatState::Lap,
+            Some(true) => SeatState::Wheel,
+        }
+    }
 }
 
 /// A clip a character plays by name (`anim.play`), as the picture draws it
@@ -423,6 +450,16 @@ pub struct RenderRequest {
     /// sights. A renderer applies it to `gamecraft_render::WorldRenderer::set_held`'s pose
     /// (`gamecraft_render::held::Held::lowered`/`running`). `None` when it is up.
     pub down: Option<DownState>,
+    /// How far the character the camera follows in the first person lies, 0 (standing or
+    /// crouched) to 1 (prone), as the simulation says of its posture
+    /// ([`gamecraft_sim::Posture::lying`]): what it carries then rests at the height of its
+    /// sight, where a standing body carries it 20 cm under the eye and the lower part of a
+    /// rifle would be under the ground (`docs/design/held-weapon.md`, *Lying*). The window
+    /// works its own frame's share out by the same function, so a picture and the window
+    /// cannot drift apart. A renderer applies it to
+    /// `gamecraft_render::WorldRenderer::set_held`'s pose (`gamecraft_render::held::Held::lying`).
+    /// 0 in the third person, while nothing plays, and for a body that does not lie.
+    pub lying: f64,
     /// Settled or partial visual focus requested for a first-person picture, 0 to 1.
     /// Focus is window-local, not simulation input.
     pub focus: f64,
