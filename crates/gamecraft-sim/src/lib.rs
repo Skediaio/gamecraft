@@ -7714,51 +7714,47 @@ impl Sim {
     }
 
     /// The prisms on the terrain (`shape.base` `terrain`), whose walls are taken down to
-    /// the ground: the solids the characters meet are made again from another ground
-    /// ([`solid::Solids::set_ground`]), and their colliders ([`colliders::fixed`]) when the
-    /// ground is another field than the one they were made from, in id order, not added
-    /// twice. The ground is the same under a change that does not touch it, so nothing is
-    /// made then.
+    /// the ground. The solids the characters meet are made again from another ground
+    /// ([`solid::Solids::set_ground`]); the colliders are made again when the ground is
+    /// another field than the one they were made from: every fixed collider, in id order,
+    /// as a whole take-over makes them, so the library holds them in the same order after
+    /// either. The ground is the same under a change that does not touch it, and a world
+    /// without a prism on the terrain never makes a collider again for it.
     fn sync_footing(&mut self) {
         let Some(field) = self.heights.clone() else {
             self.feet_of = None;
             return;
         };
-        if let Some(from) = &self.feet_of {
-            if Arc::ptr_eq(from, &field) {
-                return;
-            }
-        } else {
-            // Nothing was kept, or every collider was just made from this ground.
-            self.feet_of = Some(field);
+        if self
+            .feet_of
+            .as_ref()
+            .is_some_and(|from| Arc::ptr_eq(from, &field))
+        {
             return;
         }
-        let on_the_ground: Vec<EntityId> = self
-            .statics
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.world.entity(*id).is_some_and(|e| {
-                    e.shape().is_some_and(|shape| {
-                        shape.kind == gamecraft_world::ShapeKind::Prism && !shape.base.is_flat()
-                    })
-                })
-            })
-            .collect();
-        for id in &on_the_ground {
-            self.physics.remove(*id);
-        }
-        self.statics.retain(|id| !sorted_has(&on_the_ground, *id));
-        for (n, id) in on_the_ground.iter().enumerate() {
-            if let Err(why) = self.try_static(*id) {
-                // No room: this one and the rest wait for the next take-over.
-                let rest = on_the_ground.get(n..).unwrap_or(&[]);
-                self.waiting = waiting_from(std::mem::take(&mut self.waiting), rest);
-                self.problem(why);
-                break;
-            }
-        }
+        // Colliders kept from another ground (after a whole take-over, or one that made
+        // every collider again, nothing was kept: all were made from this ground).
+        let kept = self.feet_of.is_some() && self.statics_made;
         self.feet_of = Some(field);
+        if !kept || !self.stands_on_the_ground() {
+            return;
+        }
+        for id in std::mem::take(&mut self.statics) {
+            self.physics.remove(id);
+        }
+        let order: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
+        let waited = std::mem::take(&mut self.waiting);
+        self.make_statics(&order, true, waited);
+    }
+
+    /// Whether any entity is a prism on the terrain (`shape.base` `terrain`), whose collider
+    /// follows the ground.
+    fn stands_on_the_ground(&self) -> bool {
+        self.world.entities().any(|entity| {
+            entity.shape().is_some_and(|shape| {
+                shape.kind == gamecraft_world::ShapeKind::Prism && !shape.base.is_flat()
+            })
+        })
     }
 
     /// The colliders of the retaining walls of the roads with a `wall`

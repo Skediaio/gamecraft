@@ -264,7 +264,8 @@ fn add_refuses_wrong_components_by_type_and_field() {
             ]}),
         )
         .unwrap();
-    assert_eq!(r, json!({"id": 4, "position": [0.0, 0.0, 0.0]}));
+    assert_eq!(r["id"], json!(4));
+    assert_eq!(r["position"], json!([0.0, 0.0, 0.0]));
     let e = s.document().entity(EntityId(4)).unwrap();
     assert_eq!(e.pitch_deg, 10.0);
     assert!(e.body().is_some());

@@ -263,9 +263,9 @@ impl Entity {
                 "shape.outline",
                 format!("{} points", shape.outline.len()),
                 format!(
-                    "the extrusion of this prism over its height holds no volume ({why}); a \
-                     rigid prism is a solid; give it a wider outline or a height, or take the \
-                     `body` off"
+                    "the hull of this prism's extrusion cannot be built ({why}); a rigid prism \
+                     is a solid, so give it corners that do not lie on one line and a height, \
+                     or take the `body` off"
                 ),
             )),
         }

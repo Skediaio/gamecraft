@@ -236,10 +236,11 @@ impl Solids {
     /// Puts the panel of door `id` where its entity stands in `world`; away when the entity
     /// is no door with a solid box anymore.
     pub(crate) fn set_door(&mut self, world: &World, id: EntityId) {
+        let ground = self.ground.clone();
         match world
             .entity(id)
             .filter(|e| e.door().is_some())
-            .and_then(Solid::from_entity)
+            .and_then(|entity| Solid::from_entity(entity, ground.as_deref()))
         {
             Some(solid) => {
                 self.doors.insert(id, solid);
@@ -1809,7 +1810,7 @@ mod tests {
                 ..gamecraft_world::EntityDraft::default()
             })
             .expect("a prism the document takes");
-        Solid::from_entity(world.entity(id).expect("added")).expect("a solid prism")
+        Solid::from_entity(world.entity(id).expect("added"), None).expect("a solid prism")
     }
 
     #[test]

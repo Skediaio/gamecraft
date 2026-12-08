@@ -2375,9 +2375,9 @@ impl World {
                     keys = merged(keys, self.jointed_to(&changes.removed));
                     keys = merged(keys, self.keyed_to(&changes.removed));
                 }
-                // Another terrain: a prism on it is checked again (its corners may have
-                // left it), so are the entities of a world that lost it.
-                if before.is_some_and(|b| b.terrain != self.terrain) {
+                // A terrain gained or lost: a prism on it is checked again, as it would
+                // stand on nothing (its rule asks only whether there is a terrain).
+                if before.is_some_and(|b| b.terrain.is_some() != self.terrain.is_some()) {
                     keys = merged(keys, self.on_the_ground());
                 }
                 if let Some(before) = before {

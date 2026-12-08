@@ -832,7 +832,7 @@ pub fn bottoms(
 /// The height of the bottom under point `i` of ring `r` ([`Bottoms`]): 0 for a prism on its
 /// base, whose bottoms are empty. `Err`, with the sentence, for bottoms that do not fit the
 /// rings or hold a number that is not finite.
-fn under(bottoms: &Bottoms, r: usize, i: usize) -> Result<f64, String> {
+fn under(bottoms: &[Vec<f64>], r: usize, i: usize) -> Result<f64, String> {
     if bottoms.is_empty() {
         return Ok(0.0);
     }
@@ -909,7 +909,7 @@ impl PrismMesh {
     pub fn build_on(
         rings: &[Vec<Point>],
         height_m: f64,
-        bottoms: &Bottoms,
+        bottoms: &[Vec<f64>],
     ) -> Result<PrismMesh, String> {
         Self::make(rings, height_m, bottoms, true)
     }
@@ -919,7 +919,7 @@ impl PrismMesh {
     pub fn build_surface_on(
         rings: &[Vec<Point>],
         height_m: f64,
-        bottoms: &Bottoms,
+        bottoms: &[Vec<f64>],
     ) -> Result<PrismMesh, String> {
         Self::make(rings, height_m, bottoms, false)
     }
@@ -927,7 +927,7 @@ impl PrismMesh {
     fn make(
         rings: &[Vec<Point>],
         height_m: f64,
-        bottoms: &Bottoms,
+        bottoms: &[Vec<f64>],
         floor: bool,
     ) -> Result<PrismMesh, String> {
         if !(height_m.is_finite() && height_m > 0.0) {

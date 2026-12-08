@@ -16,10 +16,10 @@
 
 use crate::common;
 use common::{add_character, flat_world, pos, prism_distance, walk, world_rings};
-use gamecraft_sim::{Sim, physics::Kind, ray};
+use gamecraft_sim::{Groups, Sim, physics::Kind, ray};
 use gamecraft_world::{
-    Body, Component, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainSource, World,
-    prism::Base,
+    Body, Component, EntityDraft, EntityId, Road, RoadFlatten, RoadProfile, Shape, ShapeKind,
+    Terrain, TerrainSource, World, prism::Base,
 };
 
 const TOL: f64 = 1e-9;
@@ -161,15 +161,23 @@ fn a_rigid_prism_is_the_hull_of_its_extrusion_and_rests() {
             "{id}: {rest:?}"
         );
         assert_eq!(rest.mass_kg, 1.0);
-        assert!(
-            (rest.centre_of_mass[1] - 0.5).abs() < 1e-3,
-            "{id}: {rest:?}"
-        );
+        assert!(rest.sleeping, "{id}: not asleep at rest: {rest:?}");
     }
+    // The wedge's centre of mass is the centroid of its triangle, half way up; the tall
+    // one's is its middle, 1.5 m up.
     let rest = sim.rigid_body(wedge).unwrap();
     assert!(
-        (rest.centre_of_mass[0] - 2.0).abs() < 1e-3 && (rest.centre_of_mass[2] - 1.0).abs() < 1e-3,
+        (rest.centre_of_mass[0] - 2.0).abs() < 1e-3
+            && (rest.centre_of_mass[1] - 0.5).abs() < 1e-3
+            && (rest.centre_of_mass[2] - 1.0).abs() < 1e-3,
         "the centroid of the triangle: {rest:?}"
+    );
+    let rest = sim.rigid_body(tall).unwrap();
+    assert!(
+        (rest.centre_of_mass[0] - 10.0).abs() < 1e-3
+            && (rest.centre_of_mass[1] - 1.5).abs() < 1e-3
+            && rest.centre_of_mass[2].abs() < 1e-3,
+        "the middle of the tall prism: {rest:?}"
     );
     // Without its `body` the same wedge is a fixed surface, as it always was.
     let mut world = flat_world(0.0);
@@ -395,6 +403,97 @@ fn a_body_and_a_ray_meet_a_prism_on_the_terrain_under_its_base() {
     let p = pos(&sim, sent);
     assert!(p[0] + 0.5 <= -2.0 + 0.02, "{p:?}");
     assert!(p[1] >= ground(p[0]) * 2.0 - 0.05, "{p:?}");
+}
+
+#[test]
+fn a_prism_on_the_terrain_follows_a_ground_a_road_levels_under_a_running_world() {
+    // A road that starts to level the ground changes it under a change the take-over keeps
+    // to what was touched: the collider of a prism on the terrain follows, as after a whole
+    // take-over, and the two step to the same state.
+    let mut world = slope_world();
+    let ramp = ramp_prism(&mut world, true);
+    cube(&mut world, [-40.0, ground(-40.0), 40.0]);
+    let mut sim = Sim::new(world).unwrap();
+    let mut whole = Sim::new(sim.world().clone()).unwrap();
+    common::settle(&mut sim);
+    common::settle(&mut whole);
+    assert_eq!(sim.state_hash(), whole.state_hash());
+    let mut next = sim.world().clone();
+    next.add_entity(EntityDraft {
+        name: "level".into(),
+        components: vec![Component::Road(Road {
+            flatten: Some(RoadFlatten {
+                profile: RoadProfile::Balanced,
+                ..RoadFlatten::new(4.0, None)
+            }),
+            ..Road::new(vec![[-20.0, 0.0], [20.0, 0.0]])
+        })],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    sim.replace_world(next.clone()).unwrap();
+    whole.replace_world_whole(next).unwrap();
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    assert_eq!(sim.state_hash(), whole.state_hash());
+    // The bottom of the ramp's low wall (at x = -2, from z = -3 to 3) is straight between
+    // the ground under its ends: at the ground of the slope there before, at the levelled
+    // ground now.
+    let bottom = |sim: &Sim| -> f64 {
+        let field = sim.heights().expect("a ground");
+        let under = |z: f64| field.height_at(-2.0, z).expect("on the terrain");
+        (under(-3.0) + under(3.0)) / 2.0
+    };
+    let before = ground(-2.0);
+    let now = bottom(&sim);
+    assert!(
+        (now - before).abs() > 0.05,
+        "the road did not level the ground at the ramp's wall: {now} against {before}"
+    );
+    assert_eq!(
+        now,
+        bottom(&whole),
+        "the ground of the change is the ground of the whole take-over"
+    );
+    // A ray uphill from x = -5 into the wall of the ramp, in the physics itself: the wall
+    // stands from the new ground up, so a ray under it meets nothing of the ramp and a ray
+    // over it meets the wall 3 m on, as after the whole take-over.
+    let mid = (now + before) / 2.0;
+    for h in [now - 0.05, mid, now + 0.05] {
+        let origin = [-5.0, h, 0.0];
+        let listed =
+            sim.physics()
+                .ray_against(ramp, origin, [1.0, 0.0, 0.0], 10.0, Groups::EVERYWHERE);
+        let entire =
+            whole
+                .physics()
+                .ray_against(ramp, origin, [1.0, 0.0, 0.0], 10.0, Groups::EVERYWHERE);
+        assert_eq!(listed.is_some(), entire.is_some(), "at {h} m");
+        assert_eq!(
+            listed.is_some(),
+            h >= now,
+            "at {h} m, the wall from {now} up"
+        );
+        if let Some(strike) = listed {
+            assert!((strike.at - 3.0).abs() < 1e-3, "at {h} m: {strike:?}");
+            assert!((strike.normal[0] + 1.0).abs() < 1e-6, "{strike:?}");
+        }
+    }
+    // A ray just over the new bottom of the wall, under the old one: the simulation's own
+    // ray, over the ground it was given, meets the wall there too.
+    let hit = ray::cast(
+        sim.world(),
+        sim.heights(),
+        [-5.0, now + 0.05, 0.0],
+        [1.0, 0.0, 0.0],
+        10.0,
+        |_| false,
+    )
+    .expect("the wall goes down to the new ground");
+    assert_eq!(hit.entity, Some(ramp));
+    assert!((hit.hit.distance_m - 3.0).abs() < TOL, "{hit:?}");
+    sim.step(30);
+    whole.step(30);
+    assert_eq!(sim.state_hash(), whole.state_hash());
 }
 
 #[test]

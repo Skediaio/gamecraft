@@ -40,16 +40,20 @@ placed on a hillside at anything but the lowest ground floats over its low corne
   sloped) and over the import's rule of the lowest ground (right for a building, which is
   buried where the ground rises; wrong for a prism an agent places at the mean or the high
   ground, which would float). A corner off the terrain stands on the entity's base; a corner
-  under ground above the roof is buried to the roof and its wall triangles are left out. The
-  world must have a terrain (`shape.base` is refused, naming it), and the prism must stand
-  still.
+  under ground above the roof is buried to the roof and its wall triangles are left out. A
+  wall's bottom is straight between its ends' ground, so the detail of the ground within a
+  wall's length is not followed (a corner goes where the ground turns). The world must have
+  a terrain (`shape.base` is refused, naming it), and the prism must stand still.
 - **One function gives the corners to every reader**: `Shape::bottoms_on`. The collider (the
   triangle mesh of that surface), a ray (`ray::cut_prism_on`), a walking character's solid
   (from the lowest corner up), the navigation raster and the renderer all ask it, so they
   meet and draw the same walls.
-- **The collider and the solid follow the ground.** Under a running world a change of the
-  ground makes them again, in id order (`Sim::sync_footing`, `Solids::set_ground`), reaching
-  the library as a whole take-over of the same change does: both step to the same hash.
+- **The collider and the solid follow the ground.** Another terrain is always taken over
+  whole. The ground also changes under a take-over a change keeps to what it touched, when a
+  road starts or stops levelling it: then every fixed collider is made again, in id order
+  (`Sim::sync_footing`), and the solids of the prisms on it too (`Solids::set_ground`), so
+  the library holds them as a whole take-over of the same change makes them: both step to
+  the same hash.
 - **The renderer never merges a prism on the terrain into a far level.** What it draws follows
   the ground, which a cell's content hash does not hold, so a cached level could be stale
   after a sculpt; its own item draws at every distance, as a cable's does. A flat prism is
