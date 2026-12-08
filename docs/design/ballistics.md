@@ -69,6 +69,12 @@ from the reference and no drift further than 2.2 mm. What separates the two is n
 two models that differ a little: gravity 9.81 against 9.80665 m/s2, dry air 1.2250 against
 1.2255 kg/m3, straight pieces against a spline through the G7 table.
 
+Against published tables (`crates/gamecraft-sim/tests/it/ballistics.rs`, 2026-12-08): a round
+whose drag was measured, as a textbook integrates it; a G1 table of an open solver's test suite;
+two charts of a public calculator. The speed, and the time of flight where the table has one,
+are within 2 % of every row, in G7 and in G1, and a coefficient in the other of its two forms,
+or a drag three times as strong, misses them by 11 % and 55 %: *As checked: the drag*.
+
 ### Flight table
 
 A pure function `gamecraft_sim::ballistics::flight_table(muzzle_velocity_mps,
@@ -1686,6 +1692,12 @@ is the source of what a helmet and a plate cover.
   next): animation, M6. Built otherwise: *Down, revive and die* (2026-12-05).
 - Taking an item out of its slot before treating with it (a slot's `access_s`): today the
   application's `duration_s` is all the time it takes.
+- A launcher or a round card that says which standard projectile its `ballistic_coefficient` is
+  a figure of. Most sporting bullets are published with a G1 figure, and no one number turns
+  it into a G7 one (the form factor changes with the Mach number). The engine has the G1 table
+  (`gamecraft_sim::ballistics::G1`, flown by `advance_by`) and flies every projectile by G7;
+  a field that chooses is a decision to take when a pack needs it (2026-12-08, *As checked:
+  the drag*).
 
 ## As built (2026-11-18)
 
@@ -2084,3 +2096,83 @@ hash did not change.
 - Tests: `crates/gamecraft-world/src/tests/combat.rs`, `crates/gamecraft-sim/tests/barrel.rs`,
   `crates/gamecraft-engine/tests/barrel_velocity.rs` and the `barrel-velocity` scenario of
   `gamecraft-wasmcheck`.
+
+## As checked: the drag (2026-12-08)
+
+A note of 2026-12-07, written while *The barrel* was built, read that a 922 m/s round of G7
+135 kg/m2 loses 16 m/s in its first tick (about 980 m/s2) and takes 0.395 s to 300 m where a
+real round of that coefficient was said to take 0.35 s, and feared the drag about three times
+too strong. Every link was checked against published tables before anything was touched. None
+was wrong, so nothing in the law, the air or the step changed, and no hash moved: what was
+wrong is the figure the note compared with.
+
+**The law.** The engine flies `a = rho v^2 Cd_G7(M) / (2 BC)` with `BC = m / (i A)`, `A` the
+circle of the calibre. The handbooks write the coefficient as a sectional density over a form
+factor, `C = m / (i d^2)`, and their law is `a = (pi/8) rho v^2 Cd_G7(M) / C`. The two are one
+law: `BC = 4 C / pi` (the circle over the square of the calibre), so one coefficient in both
+forms gives one flight, bit for bit. The launcher's 135 for the M855 is 0.151 lb/in2 rounded:
+against the book's figure exactly (135.17 in the launcher's form) the flight differs by 0.4 ms
+and 0.5 m/s at 500 m.
+
+**The conversion.** One lb/in2 is 703.07 kg/m2 in the handbooks' form and 895.2 in the
+launcher's. The M855's 0.151 lb/in2 is a sectional density of 0.176 lb/in2 (62 gr over the
+square of 0.224 in) over a G7 form factor of 1.172, McCoy's Table 6.11, and the launcher's 135
+is that times 895.2. A coefficient of one form in the law of the other is 27 % of drag: 11 %
+of the speed at 300 yd.
+
+**The air.** 1.2250 kg/m3 at 15 C and 1013.25 hPa, dry: the ICAO's. Army Standard Metro, the
+atmosphere of the textbook tables, is 1.6 % thinner (0.0751 lb/ft3), which is 0.1 % of a speed
+at 600 yd.
+
+**The Mach column.** `M = v / c` with `c` 340.3 m/s at 15 C; the 84 points are the BRL's G7
+table, point for point what py-ballisticcalc 3.1.1 tabulates (`TableG7`). Straight pieces
+against the spline of another solver move the coefficient by 1 to 2 % where the curve bends
+most, near Mach 1.
+
+**The step.** Heun's at 1/480 s: 0.001 cm of drop at 300 m against a fourth-order
+Runge-Kutta (*Flight*).
+
+**Where the coefficient enters.** A projectile is made with the card of its shot
+(`combat::Card`: the launcher's own numbers or the round card's), and `combat::substep` hands
+its `ballistic_coefficient` unchanged to `advance` (0.4 of it once the round has tumbled in a
+layer or a body, *Materials*).
+
+**The tables.** Public ones; the tests hold their rows as literals and compute nothing they
+compare against.
+
+| Source | The round | The engine's flight against it |
+|---|---|---|
+| R. L. McCoy, *Modern Exterior Ballistics*, 2nd edition (Schiffer, 1999), Example 6.3, Table 6.7: the 7.62 mm Ball M80 at 2810 ft/s, integrated with the bullet's own zero-yaw drag coefficient, measured in spark-range firings; the book then fits its G7 coefficient, 0.200 lb/in2 (form factor 1.105), over that flight (Table 6.11) | G7 0.200 lb/in2 | the speed at 100 to 600 yd within 0.5 % |
+| py-ballisticcalc 3.1.1, `tests/test_trajectory.py`, `test_path_g1` (LGPL-3.0) | a .308 of 168 gr, G1 0.223, 2750 ft/s | the speed within 0.9 %, the time within 0.6 %, the height within 11 in, at 1000 yd |
+| ShootersCalculator.com, its ballistic trajectory chart (read 2026-12-08): the International Standard Atmosphere at sea level, a level bore, no wind | G7 0.151 lb/in2 at 3051 ft/s (930 m/s); G1 0.462 lb/in2 at 2700 ft/s | the speed within 1.6 % and 0.8 %, the time within 1.4 %, at 100 to 500 yd |
+| Already tests: `test_path_g7` of the same suite; the fixture of six service rounds (RK4 and a spline, py-ballisticcalc 3.1.1); the trade study of *Flight* | | within their tolerances: 1 % and 0.5 %; 5 m |
+
+A drag three times as strong would put the 62 gr round at 986 ft/s at 300 yd where the chart
+says 2175, and a coefficient of the handbooks' form in the engine's law at 1940: the tests say
+so too, so they cannot pass by accident.
+
+**What the note compared with.** 0.35 s is the time that round takes to 300 *yards* (274 m): it
+is the 300 yd row of the chart above. At 300 m (328 yd) it takes 0.39 s, and at 922 m/s the
+engine's 0.395 s is that. Flown at 930 m/s in still standard air the round is at 100 m after
+0.114 s at 825 m/s, at 300 m after 0.391 s at 634 m/s and at 500 m after 0.758 s at 469 m/s.
+At 922 m/s it loses 105 m/s in its first 100 m, and 16.4 m/s in its first tick, which is the
+996 m/s2 the law gives at the muzzle. (One way to arrive at "three times": the delay the drag
+adds over a vacuum is 69 ms here, and a real 0.35 s implies 25 ms. With the true 0.39 s the
+two are one.)
+
+**The zeroed-shot scenario.** Its screens stood 15 m up, and a shape's base is the bottom of
+its position: they spanned y 15 to 45 while the shots left 1.435 m up, so every shot passed
+under them and came down 540 m out, off the range, without a hit. Each `hit at N m` held
+whatever `hit` came first in the steps: the guard's, on the enemy. The screens stand on the
+ground now (y 0 to 30, a centimetre thick) and come one at a time while the world is played,
+the farthest first, since a level look always flies the same path and a nearer screen would
+take every shot. Each shot's own hit is told by its projectile and checked to be on its
+screen, and a shot that lands anywhere else fails the scenario (`gamecraft-wasmcheck`; its
+four hit hashes and its state hashes moved, re-pinned natively on 2026-12-08).
+
+**Built.** `gamecraft_sim::ballistics::G1` (the BRL's G1 table, 79 points, as py-ballisticcalc
+tabulates it), `drag_coefficient(table, mach)` and `advance_by(flight, bc, air, table)`, with
+`advance` as it was, by G7: the flight of every projectile, bit for bit. Tests:
+`crates/gamecraft-sim/tests/it/ballistics.rs` (`a_round_of_measured_drag_matches_its_textbook_table`,
+`a_g1_round_matches_a_published_g1_table`, `two_rounds_match_a_public_calculator`,
+`a_wrong_form_of_the_coefficient_or_a_triple_drag_misses_the_table`).
