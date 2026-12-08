@@ -543,10 +543,10 @@ fn a_limited_container_still_moves_the_item_and_a_copy_is_an_item_like_any_other
     assert_eq!(r["item"], json!(mag));
     let lands = ticks_of(r["done_at_s"].as_f64().unwrap());
     assert_eq!(lands, 30, "0.5 s for the pouch: {r}");
-    assert!(
-        item_ids(&held(&mut s, json!("Locker"))).contains(&mag),
-        "still there until it lands"
-    );
+    // A move under way is in neither slot for queries: the locker lists it under `moving`.
+    let locker_now = held(&mut s, json!("Locker"));
+    assert_eq!(locker_now["moving"][0]["id"], json!(mag), "{locker_now}");
+    assert!(!item_ids(&locker_now).contains(&mag));
     assert!(events_of(&step(&mut s, lands - 1), "item_moved").is_empty());
     let events = step(&mut s, 1);
     let moved = events_of(&events, "item_moved");
