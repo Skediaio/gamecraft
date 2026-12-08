@@ -35,9 +35,14 @@
 //! another's.
 //!
 //! **Retaining walls** (`wall`). Where the ground beside a road with a `wall` would stand more
-//! than `above_m` above or below its bed, the shoulder is not a slope: the ground keeps its
-//! natural height right up to the road's edge, and the step is a wall ([`RetainingWall`]),
-//! drawn and solid. The cap of `max_cut_m` is not needed for it: the step is the wall's.
+//! than `above_m` above or below its bed, the shoulder is not a slope: the ground is levelled
+//! to the bed out to the wall, a terrain cell's reach beyond the edge, and keeps its natural
+//! height from the wall on. The step between the two is a wall ([`RetainingWall`]): a face
+//! where the two grounds meet, and over it the ground at the road's side (the top of a fill,
+//! the held ground over a cut's face), drawn and solid. The wall stands a cell from the road
+//! because the ground is a grid of samples: a step right at the edge would tilt the last
+//! piece of the road's own surface. The cap of `max_cut_m` is not needed for it: the step is
+//! the wall's.
 //!
 //! **The shoulder painted** (`shoulder_layer`). A road that names a terrain layer paints the
 //! ground beside it with it: fully out to half the shoulder, fading to nothing at the
@@ -64,7 +69,7 @@ use crate::grade::limit_grade;
 use crate::junction::{RoadJunction, attach};
 use crate::limits::{
     ROAD_BALANCE_WINDOW_DEFAULT_M, ROAD_BALANCE_WINDOW_MIN_M, ROAD_FLATTEN_SMOOTH_STATIONS,
-    ROAD_FLATTEN_STEP_M, ROAD_FLATTEN_WORK_MAX, ROAD_GRADE_DEFAULT_PCT,
+    ROAD_FLATTEN_STEP_M, ROAD_FLATTEN_WORK_MAX, ROAD_GRADE_DEFAULT_PCT, ROAD_WALL_VERGE_CELLS,
 };
 use crate::prism::PrismMesh;
 use crate::road::{Road, RoadEnds, RoadFlatten, RoadProfile, Segment};
@@ -87,6 +92,9 @@ pub struct Flattener {
     /// Length of the centre line, metres.
     length: f64,
     flatten: RoadFlatten,
+    /// How far beyond its edge the road levels the ground when a wall holds it there (the
+    /// terrain cell's reach); 0 without a wall.
+    verge: f64,
     /// The smallest box around the road's zone (its footprint, its shoulder and the junction
     /// patches it meets).
     pub(crate) zone: Box2,
@@ -125,30 +133,42 @@ struct Span {
 impl Flattener {
     /// The flattening recipe of the road with `segments` ([`crate::Road::segments`]) on its
     /// entity `id`, or `None` for a centre line without a segment or with a number that is not
-    /// finite (nothing to level).
+    /// finite (nothing to level). `wall_reach` is the terrain cell's reach in metres, which a
+    /// wall's ground is levelled over beyond the edge ([`crate::limits::ROAD_WALL_VERGE_CELLS`]).
     pub(crate) fn of(
         id: EntityId,
         tier: u32,
         segments: &[Segment],
         ends: RoadEnds,
         flatten: RoadFlatten,
+        wall_reach: f64,
     ) -> Option<Flattener> {
         let last = segments.len().checked_sub(1)?;
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
         let mut spans = Vec::with_capacity(segments.len());
+        let verge = if flatten.wall.is_some() {
+            wall_reach
+        } else {
+            0.0
+        };
         for (k, seg) in segments.iter().enumerate() {
             let (a, b) = (seg.a.at, seg.b.at);
-            let reach = seg.a.half.max(seg.b.half) + flatten.shoulder_m;
+            let side = if verge > flatten.shoulder_m {
+                verge
+            } else {
+                flatten.shoulder_m
+            };
+            let reach = seg.a.half.max(seg.b.half) + side;
             let reach_box = (
                 [a[0].min(b[0]) - reach, a[1].min(b[1]) - reach],
                 [a[0].max(b[0]) + reach, a[1].max(b[1]) + reach],
             );
-            let finite = [a[0], a[1], b[0], b[1], reach]
+            let finite = [a[0], a[1], b[0], b[1], reach, verge]
                 .iter()
                 .chain(&seg.u)
                 .all(|v| v.is_finite());
-            if !finite || seg.len <= 0.0 {
+            if !finite || seg.len <= 0.0 || verge < 0.0 {
                 return None;
             }
             // The zone is around the footprint and the shoulder (the span's reach box), not
@@ -181,6 +201,7 @@ impl Flattener {
             spans,
             length,
             flatten,
+            verge,
             zone: (lo, hi),
             junctions: Vec::new(),
         })
@@ -333,6 +354,12 @@ impl Flattener {
     ) {
         let shoulder = self.flatten.shoulder_m;
         let wall = self.flatten.wall.as_ref().map(|w| w.above_m);
+        // Out to the shoulder, or out to the wall where there is one further out.
+        let reach = if self.verge > shoulder {
+            self.verge
+        } else {
+            shoulder
+        };
         let area = usize::try_from(rect.area()).unwrap_or(usize::MAX);
         // Per sample the least distance to the road found so far and where it is along the
         // centre line. The first span wins a tie, so the order of the spans decides.
@@ -346,7 +373,7 @@ impl Flattener {
             };
             for (c, r) in cells.samples() {
                 let (d, s) = span.distance(grid.x(c), grid.z(r));
-                if !(d <= 0.0 || d < shoulder) {
+                if !(d <= 0.0 || d < reach) {
                     continue;
                 }
                 let Some(slot) = nearest.get_mut(rect.index(c, r)) else {
@@ -366,9 +393,6 @@ impl Flattener {
             } else {
                 1.0 - smoothstep(d / shoulder)
             };
-            if w <= 0.0 {
-                continue;
-            }
             let Some(before) = field.sample(c, r) else {
                 continue;
             };
@@ -378,27 +402,32 @@ impl Flattener {
                 Some(cap) => natural + (target - natural).clamp(-cap, cap),
                 None => target,
             };
-            // A retaining wall: where the bed stands more than the wall's height difference
-            // from the ground beside it, that ground keeps its natural height up to the edge.
-            let walled = d > 0.0 && wall.is_some_and(|above| (goal - natural).abs() > above);
-            let after = if walled {
-                natural
-            } else if w >= 1.0 {
-                goal
-            } else {
-                natural + (goal - natural) * w
+            // A retaining wall stands where the bed differs more than its height difference
+            // from the ground beside it: there the ground is levelled to the bed out to the
+            // wall (a cell's reach beyond the edge), and keeps its natural height from the
+            // wall on. Nowhere else is there anything to blend.
+            let wall = wall.filter(|above| (goal - natural).abs() > *above);
+            if wall.is_none() && w <= 0.0 {
+                continue;
+            }
+            let walled = wall.is_some() && d > self.verge;
+            let after = match wall {
+                Some(_) if !walled => goal,
+                Some(_) => natural,
+                None if w >= 1.0 => goal,
+                None => natural + (goal - natural) * w,
             };
             field.set_sample(c, r, after);
             stats.samples += 1;
             stats.changed += u64::from(field.sample(c, r) != Some(before));
-            stats.walls += u64::from(walled && (goal - natural).abs() > 0.0);
+            stats.walls += u64::from(walled);
         }
     }
 
     /// Whether the sample (`c`, `r`) of the levelled `field` is held back by the road's wall:
-    /// it lies beyond the footprint, its natural height differs more than the wall's
-    /// `above_m` from the bed there, and it still has its natural height. What [`Plan::walls`]
-    /// reads at the corners of a terrain cell.
+    /// it lies beyond the ground levelled to the bed, its natural height differs more than the
+    /// wall's `above_m` from the bed there, and it still has its natural height. What
+    /// [`Plan::walls`] reads at the corners of a terrain cell.
     fn walled(
         &self,
         profile: &Profile,
@@ -418,7 +447,7 @@ impl Flattener {
             return false;
         }
         let (d, s) = self.distance(grid.x(c), grid.z(r));
-        if d <= 0.0 {
+        if d <= self.verge {
             return false;
         }
         let natural = f64::from(n);
@@ -435,11 +464,19 @@ impl Entity {
     /// its centre line in world coordinates, its tier and the option. `None` for any other
     /// entity, so comparing two tells whether a change moves the ground. Without the
     /// junctions the road meets: those follow from every road of the world
-    /// ([`crate::World::flatteners`]).
-    pub fn flattener(&self) -> Option<Flattener> {
+    /// ([`crate::World::flatteners`]). `wall_reach` is the terrain cell's reach, which a
+    /// wall's ground is levelled over beyond the edge.
+    pub fn flattener(&self, wall_reach: f64) -> Option<Flattener> {
         let road = self.road()?;
         let flatten = road.flatten.clone()?;
-        Flattener::of(self.id, road.tier, &road.segments(self), road.ends, flatten)
+        Flattener::of(
+            self.id,
+            road.tier,
+            &road.segments(self),
+            road.ends,
+            flatten,
+            wall_reach,
+        )
     }
 }
 
@@ -793,23 +830,40 @@ impl Plan {
             for r in rect.r0..=r1 {
                 for c in rect.c0..=c1 {
                     // The four samples of the cell (col, row), each with whether it is on
-                    // the road's ground or held back by its wall, and its levelled height.
-                    let corners: Vec<(usize, usize, bool, bool, f64)> =
+                    // the road's ground (levelled to the bed), whether its ground is held
+                    // back by the road's wall, the road's bed there and the terrain's own
+                    // height there.
+                    let corners: Vec<(usize, usize, bool, bool, f64, f64)> =
                         [[c, r], [c + 1, r], [c + 1, r + 1], [c, r + 1]]
                             .iter()
                             .map(|&[cc, rr]| {
-                                // On the road's footprint the ground is the road's
-                                // bed, whether or not the road moved it there.
-                                let (d, _) = f.distance(grid.x(cc), grid.z(rr));
+                                let (d, s) = f.distance(grid.x(cc), grid.z(rr));
                                 let held = f.walled(profile, natural, field, cc, rr, grid);
-                                let h = f64::from(field.sample(cc, rr).unwrap_or(0.0));
-                                (cc, rr, d <= 0.0, held, h)
+                                let own = f64::from(natural.sample(cc, rr).unwrap_or(0.0));
+                                // On the road's ground the bed is the levelled height, whether
+                                // or not the road moved it there; beyond it, what the road
+                                // would level there, capped as the levelling caps it.
+                                let target = profile.at(s);
+                                let beyond = match f.flatten.max_cut_m {
+                                    Some(cap) => own + (target - own).clamp(-cap, cap),
+                                    None => target,
+                                };
+                                let bed = if d <= f.verge {
+                                    f64::from(field.sample(cc, rr).unwrap_or(0.0))
+                                } else {
+                                    beyond
+                                };
+                                (cc, rr, d <= f.verge, held, bed, own)
                             })
                             .collect();
                     // A corner that is not there (it always is) reads as this cell's first
                     // sample, on no ground.
-                    let corner =
-                        |k: usize| corners.get(k).copied().unwrap_or((c, r, false, false, 0.0));
+                    let corner = |k: usize| {
+                        corners
+                            .get(k)
+                            .copied()
+                            .unwrap_or((c, r, false, false, 0.0, 0.0))
+                    };
                     // The two triangles of the cell, as the height field splits it.
                     for tri in [[0, 1, 2], [0, 3, 2]] {
                         let road = tri.iter().filter(|&&k| corner(k).2).count();
@@ -818,39 +872,45 @@ impl Plan {
                             continue;
                         }
                         let plan = tri.map(|k| [grid.x(corner(k).0), grid.z(corner(k).1)]);
-                        let mut low = f64::INFINITY;
-                        let mut high = f64::NEG_INFINITY;
-                        let mut road_high = 0.0f64;
-                        let mut road_n = 0.0f64;
+                        let bed = tri.map(|k| corner(k).4);
+                        let ground = tri.map(|k| corner(k).5);
+                        let (mut step, mut finite) = (false, 0usize);
                         for k in tri {
-                            let (_, _, on_road, _, h) = corner(k);
-                            low = low.min(h);
-                            high = high.max(h);
-                            if on_road {
-                                road_high += h;
+                            let (b, g) = (corner(k).4, corner(k).5);
+                            step |= b != g;
+                            finite += usize::from(b.is_finite() && g.is_finite());
+                        }
+                        if !(step && finite == 3) {
+                            continue;
+                        }
+                        // The road's ground is the higher one on a fill, the lower one in a
+                        // cut.
+                        let (mut beds, mut owns, mut road_n) = (0.0f64, 0.0f64, 0.0f64);
+                        for k in tri {
+                            if corner(k).2 {
+                                beds += corner(k).4;
+                                owns += corner(k).5;
                                 road_n += 1.0;
                             }
                         }
-                        let rise = high - low;
-                        if !(rise.is_finite() && rise > 0.0) {
-                            continue;
-                        }
-                        let heights = tri.map(|k| corner(k).4);
+                        let road_high = road_n > 0.0 && beds / road_n > owns / road_n;
                         // Counter-clockwise as the algebra counts it: the second triangle of a
-                        // cell is clockwise, and the wall's faces follow the plan's order.
-                        let (plan, heights) = if crate::prism::twice_signed_area(&plan) < 0.0 {
+                        // cell is clockwise, and the wall follows the plan's order.
+                        let (plan, bed, ground) = if crate::prism::twice_signed_area(&plan) < 0.0 {
                             (
                                 [plan[0], plan[2], plan[1]],
-                                [heights[0], heights[2], heights[1]],
+                                [bed[0], bed[2], bed[1]],
+                                [ground[0], ground[2], ground[1]],
                             )
                         } else {
-                            (plan, heights)
+                            (plan, bed, ground)
                         };
                         out.push(RetainingWall {
                             road: f.id,
                             plan,
-                            heights,
-                            road_high: road_n > 0.0 && road_high / road_n > (low + high) / 2.0,
+                            bed,
+                            ground,
+                            road_high,
                         });
                     }
                 }
@@ -861,8 +921,9 @@ impl Plan {
 }
 
 /// A retaining wall of a road that flattens the ground ([`RoadFlatten::wall`]): one triangle
-/// of a terrain cell where the road's ground meets ground the wall held back, between the two
-/// heights. Nothing is stored: [`crate::World::retaining_walls`] finds them from the ground.
+/// of a terrain cell where the ground levelled to the road's bed meets ground the wall held
+/// back, between the two grounds. Nothing is stored: [`crate::World::retaining_walls`] finds
+/// them from the ground.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RetainingWall {
     /// The road.
@@ -870,23 +931,31 @@ pub struct RetainingWall {
     /// The triangle's corners on the ground plane, world `[x, z]`, counter-clockwise as the
     /// algebra counts it.
     pub plan: [[f64; 2]; 3],
-    /// The levelled height at each corner, in the plan's order.
-    heights: [f64; 3],
+    /// The road's bed at each corner, in the plan's order: the levelled height where the
+    /// ground is the road's, what the road would level there beyond it.
+    bed: [f64; 3],
+    /// The terrain's own height at each corner, in the plan's order.
+    ground: [f64; 3],
     /// Whether the road's ground is the higher one: the wall is a fill's, with its top at the
-    /// road's level; else a cut's, with its floor there.
+    /// road's level; else a cut's, with the held ground over its face.
     road_high: bool,
 }
 
 impl RetainingWall {
     /// The wall's foot, metres: the lower of the two grounds.
     pub fn bottom(&self) -> f64 {
-        self.heights.iter().copied().fold(f64::INFINITY, f64::min)
+        self.bed
+            .iter()
+            .chain(self.ground.iter())
+            .copied()
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// The wall's top, metres: the higher of the two grounds.
     pub fn top(&self) -> f64 {
-        self.heights
+        self.bed
             .iter()
+            .chain(self.ground.iter())
             .copied()
             .fold(f64::NEG_INFINITY, f64::max)
     }
@@ -896,17 +965,18 @@ impl RetainingWall {
         self.road_high
     }
 
-    /// The wall's faces as one mesh of triangles in world coordinates: one face between every
-    /// two corners of different grounds, and the ground at the road's side (the top of a fill,
-    /// the floor of a cut). Normals are unit length and point out of the solid; triangles are
-    /// counter-clockwise seen from outside. An error when a corner is not finite.
+    /// The wall as one mesh of triangles in world coordinates: a face on every edge of its
+    /// triangle, between the two grounds, and over them the cap, the ground at the road's side
+    /// (the top of a fill, the held ground over the face of a cut). Normals are unit length
+    /// and point out of the solid; triangles are counter-clockwise seen from outside. An error
+    /// when a corner is not finite.
     pub fn surface(&self) -> Result<PrismMesh, WorldError> {
         self.surface_with_uvs([1.0; 2]).map(|(mesh, _)| mesh)
     }
 
     /// [`Self::surface`] with a texture coordinate per vertex, in tiles of `tile` metres
-    /// (`[along, up]` on the wall's faces, `[x, z]` from the first corner on the ground at
-    /// the road's side): an image of the wall's material covers the faces.
+    /// (`[along, up]` on the wall's faces, `[x, z]` from the first corner on the cap): an
+    /// image of the wall's material covers them.
     pub fn surface_with_uvs(
         &self,
         tile: [f64; 2],
@@ -942,20 +1012,30 @@ impl RetainingWall {
             uvs.push(uv);
             Ok(index)
         };
-        let corners = [
-            (self.plan[0], self.heights[0]),
-            (self.plan[1], self.heights[1]),
-            (self.plan[2], self.heights[2]),
-        ];
-        for ((p, hp), (q, hq), (o, _)) in [
-            (corners[0], corners[1], corners[2]),
-            (corners[1], corners[2], corners[0]),
-            (corners[2], corners[0], corners[1]),
-        ] {
-            if hp == hq {
+        // The cap is the ground at the road's side, the top: the levelled ground of a fill,
+        // the held ground over the face of a cut. The foot of every face is the other ground.
+        let (cap, foot) = if self.road_high {
+            (self.bed, self.ground)
+        } else {
+            (self.ground, self.bed)
+        };
+        let at = |k: usize| self.plan.get(k).copied().unwrap_or([f64::NAN; 2]);
+        let height = |heights: &[f64; 3], k: usize| heights.get(k).copied().unwrap_or(f64::NAN);
+        // A face on every edge of the triangle, between the two grounds: the one where they
+        // meet (a cut's face, a fill's outer side) and the sides that close the wall where
+        // the next one does not stand.
+        for (p, q, o) in [(0usize, 1usize, 2usize), (1, 2, 0), (2, 0, 1)] {
+            let (foot_p, foot_q, cap_p, cap_q) = (
+                height(&foot, p),
+                height(&foot, q),
+                height(&cap, p),
+                height(&cap, q),
+            );
+            if cap_p == foot_p && cap_q == foot_q {
                 continue;
             }
-            let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+            let (p_at, q_at, o_at) = (at(p), at(q), at(o));
+            let (dx, dz) = (q_at[0] - p_at[0], q_at[1] - p_at[1]);
             let length = (dx * dx + dz * dz).sqrt();
             if !(length.is_finite() && length > 0.0) {
                 continue;
@@ -963,18 +1043,18 @@ impl RetainingWall {
             // The right-hand normal of the way p to q, turned round when it points into the
             // triangle (at the third corner): the face looks out of the wall.
             let mut normal = [dz / length, 0.0, -dx / length];
-            let into = normal[0] * (o[0] - p[0]) + normal[2] * (o[1] - p[1]);
+            let into = normal[0] * (o_at[0] - p_at[0]) + normal[2] * (o_at[1] - p_at[1]);
             let flipped = into > 0.0;
             if flipped {
                 normal = [-normal[0], 0.0, -normal[2]];
             }
-            let (low, high) = (hp.min(hq), hp.max(hq));
             let along = length / tile[0];
-            let up = (high - low) / tile[1];
-            let p0 = vertex(&mut mesh, &mut uvs, p, low, normal, [0.0, 0.0])?;
-            let q0 = vertex(&mut mesh, &mut uvs, q, low, normal, [along, 0.0])?;
-            let p1 = vertex(&mut mesh, &mut uvs, p, high, normal, [0.0, up])?;
-            let q1 = vertex(&mut mesh, &mut uvs, q, high, normal, [along, up])?;
+            let up_p = ((cap_p - foot_p) / tile[1]).max(0.0);
+            let up_q = ((cap_q - foot_q) / tile[1]).max(0.0);
+            let p0 = vertex(&mut mesh, &mut uvs, p_at, foot_p, normal, [0.0, 0.0])?;
+            let q0 = vertex(&mut mesh, &mut uvs, q_at, foot_q, normal, [along, 0.0])?;
+            let p1 = vertex(&mut mesh, &mut uvs, p_at, cap_p, normal, [0.0, up_p])?;
+            let q1 = vertex(&mut mesh, &mut uvs, q_at, cap_q, normal, [along, up_q])?;
             // Counter-clockwise seen from where the normal points, as `crate::prism` winds a
             // wall: (a0, b1, b0) and (a0, a1, b1) for its normal.
             if flipped {
@@ -983,33 +1063,17 @@ impl RetainingWall {
                 mesh.indices.extend([p0, q1, q0, p0, p1, q1]);
             }
         }
-        // The ground at the road's side: the top of a fill, the floor of a cut. Counter-
-        // clockwise in (x, z) as the algebra counts it faces down (y is up); the top takes the
-        // triangle reversed.
-        let y = if self.road_high {
-            self.top()
-        } else {
-            self.bottom()
-        };
-        let normal = if self.road_high {
-            [0.0, 1.0, 0.0]
-        } else {
-            [0.0, -1.0, 0.0]
-        };
-        let (first, second, third) = if self.road_high {
-            (self.plan[0], self.plan[2], self.plan[1])
-        } else {
-            (self.plan[0], self.plan[1], self.plan[2])
-        };
-        let at = |p: [f64; 2]| {
-            [
-                (p[0] - self.plan[0][0]) / tile[0],
-                (p[1] - self.plan[0][1]) / tile[1],
-            ]
-        };
-        let v0 = vertex(&mut mesh, &mut uvs, first, y, normal, at(first))?;
-        let v1 = vertex(&mut mesh, &mut uvs, second, y, normal, at(second))?;
-        let v2 = vertex(&mut mesh, &mut uvs, third, y, normal, at(third))?;
+        // The cap. Counter-clockwise in (x, z) as the algebra counts it faces down (y is
+        // up); the top takes the triangle reversed.
+        let (first, second, third) = (at(0), at(2), at(1));
+        let (high_first, high_second, high_third) =
+            (height(&cap, 0), height(&cap, 2), height(&cap, 1));
+        let normal = [0.0, 1.0, 0.0];
+        let origin = self.plan[0];
+        let uv = |p: [f64; 2]| [(p[0] - origin[0]) / tile[0], (p[1] - origin[1]) / tile[1]];
+        let v0 = vertex(&mut mesh, &mut uvs, first, high_first, normal, uv(first))?;
+        let v1 = vertex(&mut mesh, &mut uvs, second, high_second, normal, uv(second))?;
+        let v2 = vertex(&mut mesh, &mut uvs, third, high_third, normal, uv(third))?;
         mesh.indices.extend([v0, v1, v2]);
         Ok((mesh, uvs))
     }
@@ -1019,9 +1083,23 @@ impl World {
     /// Every road of the world that flattens the ground, in the order they are applied: from
     /// the lower tier to the higher, in id order on a tie, each with the junction patches it
     /// meets ([`Self::road_junctions`]). Entities are in id order, so the list of a world that
-    /// did not change is the same each time.
+    /// How far beyond its edge a road with a wall levels the ground to its bed on this
+    /// world's terrain: the cell's diagonal ([`ROAD_WALL_VERGE_CELLS`] cells); 0 without a
+    /// terrain.
+    pub(crate) fn wall_reach(&self) -> f64 {
+        self.terrain
+            .as_ref()
+            .map_or(0.0, |t| t.cell_m * ROAD_WALL_VERGE_CELLS)
+    }
+
+    /// did not change is the same each time. With a terrain, a wall's ground is levelled over
+    /// the terrain cell's reach beyond the edge.
     pub fn flatteners(&self) -> Vec<Flattener> {
-        let mut out: Vec<Flattener> = self.entities().filter_map(Entity::flattener).collect();
+        let wall_reach = self.wall_reach();
+        let mut out: Vec<Flattener> = self
+            .entities()
+            .filter_map(|e| e.flattener(wall_reach))
+            .collect();
         out.sort_by_key(Flattener::tier);
         let roads: BTreeMap<EntityId, &Road> = self
             .entities()

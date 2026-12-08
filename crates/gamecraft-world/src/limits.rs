@@ -477,6 +477,10 @@ pub const ROAD_WALL_MAX_M: f64 = 1000.0;
 /// Least height difference a road's wall stands in for, metres: below a step's height the
 /// ground is a slope however narrow.
 pub const ROAD_WALL_MIN_M: f64 = 0.25;
+/// How far beyond its edge, in terrain cells, a road with a wall levels the ground to its bed
+/// before the wall stands: a cell's diagonal, so that no triangle of the wall holds a piece
+/// of the footprint (the road's own surface stays level to its side).
+pub const ROAD_WALL_VERGE_CELLS: f64 = core::f64::consts::SQRT_2;
 /// The sides of a junction patch's outline: a regular polygon whose chords stay under a
 /// hundredth of its radius from the circle (`road_junctions`, `crate::junction`).
 pub const ROAD_JUNCTION_EDGES: usize = 24;

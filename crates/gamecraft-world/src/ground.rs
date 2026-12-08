@@ -163,9 +163,11 @@ impl World {
     /// in this world and in `other`, or no flattening road in both: what [`World::same_ground`]
     /// asks of the entities a change lists, whose terrain is known to be the same.
     pub fn same_roads(&self, other: &World, touched: &[EntityId]) -> bool {
+        // The terrain is the same on both sides, so the wall's reach is too.
+        let wall_reach = self.wall_reach();
         touched.iter().all(|&id| {
-            self.entity(id).and_then(Entity::flattener)
-                == other.entity(id).and_then(Entity::flattener)
+            self.entity(id).and_then(|e| e.flattener(wall_reach))
+                == other.entity(id).and_then(|e| e.flattener(wall_reach))
         })
     }
 
@@ -561,7 +563,7 @@ fn tile_total(grid: &Grid) -> usize {
 
 /// A flattening road may take at most [`ROAD_FLATTEN_WORK_MAX`] on the terrain's grid.
 pub(crate) fn check_flatten_work(entity: &Entity, grid: &Grid) -> Result<(), WorldError> {
-    let Some(f) = entity.flattener() else {
+    let Some(f) = entity.flattener(grid.cell * crate::limits::ROAD_WALL_VERGE_CELLS) else {
         return Ok(());
     };
     let work = f.work(grid);

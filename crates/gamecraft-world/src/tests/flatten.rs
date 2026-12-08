@@ -192,7 +192,7 @@ fn a_zone_is_the_footprint_and_shoulder_and_is_levelled_whole() {
     );
     world.validate().unwrap();
     assert_eq!(
-        world.entity(id).unwrap().flattener().unwrap().zone(),
+        world.entity(id).unwrap().flattener(0.0).unwrap().zone(),
         ([-111.0, -16.0], [111.0, 6.0])
     );
     let g = ground(&world);
