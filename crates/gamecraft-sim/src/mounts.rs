@@ -433,22 +433,19 @@ impl Sim {
     }
 
     /// The seats of the running world that have a mount, by vehicle in id order and by the
-    /// seat's index.
+    /// seat's index: the vehicles the physics holds ([`Sim::vehicles`]), each looked up once;
+    /// the world is never walked for them (AGENTS.md rule 18).
     fn mount_seats(&self) -> Vec<MountAt> {
-        self.world
-            .entities()
-            .filter_map(|entity| {
-                let vehicle = entity.vehicle()?;
+        self.vehicles()
+            .filter_map(|id| {
+                let vehicle = self.world.entity(id)?.vehicle()?;
                 Some(
                     vehicle
                         .seats
                         .iter()
                         .enumerate()
                         .filter(|(_, seat)| seat.mount.is_some())
-                        .map(move |(seat, _)| MountAt {
-                            vehicle: entity.id,
-                            seat,
-                        }),
+                        .map(move |(seat, _)| MountAt { vehicle: id, seat }),
                 )
             })
             .flatten()
