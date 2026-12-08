@@ -48,6 +48,9 @@
 //!   for that step so that it comes out where the copy did ([`crate::vehicle_dynamics::landing`]).
 //!   The adapter adds the rolling resistance and the drag of the air, and keeps a body on its
 //!   springs awake.
+//! - **Water** ([`Physics::drift`]): the flow of a water area carries a rigid body in it, as a
+//!   drag towards the flow's velocity: an impulse before the step, in the simulation's order
+//!   ([`crate::water`] docs, *Flow*). Nothing floats a body: the water pushes, the bed holds.
 //! - **The work** ([`Work`], [`Physics::last_work`]): what the last step did, counted where a
 //!   clock cannot be read (AGENTS.md rule 18): the dynamic bodies awake and asleep, the contact
 //!   pairs the narrow phase holds and those that touch, the joints solved and the wheel casts
@@ -3435,6 +3438,54 @@ impl Physics {
                 body.apply_torque_impulse(vector(torque), true);
             }
         }
+        Ok(())
+    }
+
+    /// Carries the dynamic body of `id` towards the horizontal velocity `flow` (metres per
+    /// second on the world axes, x and z: the flow of the water it is in) with a drag of `per_s`
+    /// per second: an impulse at its centre of mass that closes `per_s * DT` of what is left
+    /// between the body's own horizontal velocity and the flow's, never more than all of it, so
+    /// the body never overshoots the flow. Its vertical velocity and its spin are not touched,
+    /// and a sleeping body is woken: flowing water does not let what is in it lie still. A
+    /// flow that is not two finite numbers, or a drag that is not a finite number above 0, is
+    /// refused before anything changes; a body is given no speed beyond [`MAX_SPEED_MPS`], so
+    /// the impulse that would give one is left out (the body goes faster than any water could
+    /// carry it).
+    pub fn drift(&mut self, id: EntityId, flow: [f64; 2], per_s: f64) -> Result<(), SimError> {
+        for (axis, v) in ["x", "z"].into_iter().zip(flow) {
+            if !v.is_finite() {
+                return Err(SimError::BadInput(format!(
+                    "the flow of the water on entity {id}: {axis} is not a finite number ({v}); \
+                     give [x, z] in metres per second"
+                )));
+            }
+        }
+        if !(per_s.is_finite() && per_s > 0.0) {
+            return Err(SimError::BadInput(format!(
+                "the drag of the water on entity {id} is {per_s} per second; it must be a finite \
+                 number above 0"
+            )));
+        }
+        let share = (per_s * DT).min(1.0);
+        let [fx, fz] = flow;
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        let v = body.linvel();
+        let mass = body.mass();
+        // The impulse that closes `share` of the difference: the mass times the velocity it
+        // adds.
+        let impulse = vector([mass * (fx - v.x) * share, 0.0, mass * (fz - v.z) * share]);
+        let after = [v.x + impulse.x / mass, v.y, v.z + impulse.z / mass];
+        let speed = (after[0] * after[0] + after[1] * after[1] + after[2] * after[2]).sqrt();
+        if !(mass.is_finite() && mass > 0.0) || speed > MAX_SPEED_MPS {
+            return Ok(());
+        }
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        body.apply_impulse(impulse, true);
         Ok(())
     }
 
