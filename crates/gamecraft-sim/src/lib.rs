@@ -7860,10 +7860,17 @@ impl Sim {
         };
         let trimesh =
             |w: &World| w.model_collider(entity) == Some(&gamecraft_world::ModelCollider::Trimesh);
-        !((convex(&self.world) || convex(before))
-            && before.model_hulls(asset) != self.world.model_hulls(asset))
-            && !((trimesh(&self.world) || trimesh(before))
-                && before.model_meshes(asset) != self.world.model_meshes(asset))
+        if (convex(&self.world) || convex(before))
+            && before.model_hulls(asset) != self.world.model_hulls(asset)
+        {
+            return false;
+        }
+        if (trimesh(&self.world) || trimesh(before))
+            && before.model_meshes(asset) != self.world.model_meshes(asset)
+        {
+            return false;
+        }
+        true
     }
 
     /// The terrain collider, made again when the ground is another height field than the one

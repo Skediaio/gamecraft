@@ -313,12 +313,16 @@ fn triangles_of(mode: gltf::mesh::Mode, indices: &[u32]) -> Option<Vec<u32>> {
     let mut out = Vec::new();
     match mode {
         gltf::mesh::Mode::Triangles => {
-            out.extend(indices.as_chunks::<3>().0.iter().flatten());
+            out.extend(indices.as_chunks::<3>().0.iter().flatten().copied());
         }
         gltf::mesh::Mode::TriangleStrip => {
             for (i, triple) in indices.windows(3).enumerate() {
                 let [a, b, c] = [*triple.first()?, *triple.get(1)?, *triple.get(2)?];
-                out.extend(if i % 2 == 0 { [a, b, c] } else { [b, a, c] });
+                out.extend(if i.is_multiple_of(2) {
+                    [a, b, c]
+                } else {
+                    [b, a, c]
+                });
             }
         }
         gltf::mesh::Mode::TriangleFan => {

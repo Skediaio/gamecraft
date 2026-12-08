@@ -9,6 +9,7 @@
 
 use gamecraft_wasmcheck::{Outcome, SCENARIOS, report, report_json, run_scenario};
 use serde_json::Value;
+use std::fmt::Write as _;
 
 fn outcome(name: &str) -> Outcome {
     let scenario = SCENARIOS
@@ -288,13 +289,11 @@ fn the_trimesh_scenario_hashes_each_second_the_stops_the_ball_the_rounds_and_the
     assert_eq!(labels, expected);
     let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
     if got != TRIMESH_HASHES {
-        panic!(
-            "golden hash changed; pins: [\n{}\n]",
-            got.iter()
-                .map(|h| format!("    \"{h}\","))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        let mut pins = String::new();
+        for h in got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
     }
 }
 

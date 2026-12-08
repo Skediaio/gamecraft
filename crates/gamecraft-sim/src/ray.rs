@@ -826,7 +826,7 @@ pub fn cut_mesh(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option
         .iter()
         .copied()
         .find(|hit| hit.distance_m > entry.distance_m + CUT_SAME_POINT_M)
-        .unwrap_or(RayHit {
+        .unwrap_or_else(|| RayHit {
             distance_m: entry.distance_m + MESH_SURFACE_M,
             normal: [-entry.normal[0], -entry.normal[1], -entry.normal[2]],
         });

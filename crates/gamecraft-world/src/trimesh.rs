@@ -65,7 +65,7 @@ impl TriMesh {
     /// vertex that exists.
     pub fn is_valid(&self) -> bool {
         self.triangle_count() >= 1
-            && self.indices.len() % 3 == 0
+            && self.indices.len().is_multiple_of(3)
             && self.triangle_count() <= MAX_MESH_TRIANGLES
             && self.positions.iter().flatten().all(|v| v.is_finite())
             && self

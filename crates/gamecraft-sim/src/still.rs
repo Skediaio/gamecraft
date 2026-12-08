@@ -410,7 +410,7 @@ impl Still {
         }
         // The triangles the `trimesh` colliders meet: written only when the host handed
         // any over, so a world without them hashes as it did before.
-        let triangled: Vec<(&str, Vec<&gamecraft_world::ModelMesh>)> = self
+        let triangled: Vec<(&str, &[gamecraft_world::ModelMesh])> = self
             .triangled
             .iter()
             .filter_map(|(_, asset)| {

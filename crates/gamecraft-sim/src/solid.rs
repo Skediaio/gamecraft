@@ -670,6 +670,8 @@ impl Solid {
             Footprint::Ball { .. } => false,
             // Solid between the outline and its holes.
             Footprint::Prism(prism) => prism.contains([x, z]),
+            // Asked of a mesh above, by its own surfaces.
+            Footprint::Mesh(_) => false,
             // What stands on a tipped box is its surface right there, not its highest point.
             Footprint::Tilted(tipped) | Footprint::Convex(tipped) => {
                 return tipped.column([x, z]).map(|(_, top)| top);
