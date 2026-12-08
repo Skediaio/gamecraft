@@ -6,6 +6,7 @@ mod colliders;
 #[path = "../common/mod.rs"]
 mod common;
 mod convex;
+mod effects;
 mod features;
 #[allow(
     clippy::unwrap_used,

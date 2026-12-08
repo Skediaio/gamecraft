@@ -221,7 +221,7 @@ fn mixed(seed: u64) -> (World, gamecraft_world::HeightField) {
 }
 
 /// A hit as bits: the distance, the normal and the entity.
-fn bits(found: Option<ray::Found>) -> Option<(u64, [u64; 3], Option<u64>)> {
+fn bits(found: Option<&ray::Found>) -> Option<(u64, [u64; 3], Option<u64>)> {
     found.map(|f| {
         (
             f.hit.distance_m.to_bits(),
@@ -268,7 +268,11 @@ fn rays_find_the_same_through_the_index_as_over_every_entity() {
         let walked = ray::cast(&world, Some(&field), origin, dir, max_m, skip);
         let (found, seen) =
             ray::cast_counted(&world, Some(&field), Some(&index), origin, dir, max_m, skip);
-        assert_eq!(bits(found), bits(walked), "{origin:?} {dir:?} {max_m}");
+        assert_eq!(
+            bits(found.as_ref()),
+            bits(walked.as_ref()),
+            "{origin:?} {dir:?} {max_m}"
+        );
         assert!(seen <= index.len());
         looked += seen;
         hits += usize::from(found.is_some());
@@ -485,7 +489,11 @@ fn a_long_road_is_found_in_the_cells_of_its_segments_not_everywhere() {
             max_m,
             |_| false,
         );
-        assert_eq!(bits(found), bits(walked), "{origin:?} {dir:?}");
+        assert_eq!(
+            bits(found.as_ref()),
+            bits(walked.as_ref()),
+            "{origin:?} {dir:?}"
+        );
         assert!(seen <= 2, "{seen} looked at");
         checked += usize::from(walked.is_some());
     }

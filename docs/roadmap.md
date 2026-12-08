@@ -86,8 +86,11 @@ found these gaps, now part of the milestones named:
   and wheels raise), `effect.emit`/`burst`/`stop`/`clear` while the world plays and
   `query.particles`; the engine keeps runs and never a particle, nothing of it is in the state
   hash, and a window and an offscreen picture of one tick show the same particles
-  ([design](design/effects.md)). Open in it: a pack's own named presets, splashes on water,
-  ricochets, and the window's old emissive impact puffs over the new bursts.
+  ([design](design/effects.md)). **The rest done 2026-12-07:** a pack's own named presets
+  (`effects.json`, layered by id over the engine's four; `effect.presets`), splashes on water
+  (a `splash` event where a round or a landing meets the surface, the burst raised there),
+  ricochets (a short burst at the glancing point, along the new way) and the window's old
+  emissive impact puffs kept only where no burst draws the hit.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
@@ -337,7 +340,10 @@ it started and stopped, outside the document and outside the state hash; `effect
 run them, the journal replays them), `query.particles` lists them, and the window and
 `view.render` step them into particles on the simulation's clock with VisionCraft's stepper, so
 two pictures of one tick are the same picture. The caps are VisionCraft's (4096 particles in a
-run, 16 384 over all, 64 runs), and a run that finds no room says so. Geodata (2026-12-05): `geodata.import` and
+run, 16 384 over all, 64 runs), and a run that finds no room says so. Since 2026-12-07 a pack
+names its own presets in `effects.json`, layered by id over the engine's four; a `splash` event
+of a round or a landing in a water area and a `ricochet` raise a burst where they happen; the
+window's own puff draws a hit only where the engine raises none. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
 over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
@@ -654,9 +660,14 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     placed by the composed transform and drawn as its own item at the socket's full rotation,
     following its entity between ticks. `attachment.add`, `.set`, `.remove` (refuses while the
     attachment holds any, or `cascade`) and `.list` (`design/attachments.md`). The simulation
-    treats an attachment as part of its root entity. Open: a collider and a mass of its own, what
-    else an attachment changes (a suppressor's `silences_db` is built, 2026-11-29:
-    `design/sound.md`), attachments in the far levels of a cell.
+    treats an attachment as part of its root entity: since 2026-12-06 one may declare a
+    collider and a mass of its own (`attachment.add` and `.set`, `collider` and `mass_kg`), which
+    are the root's: its collision (a character stops at a bayonet's tip; a round and
+    `query.raycast` name the mount they hit, `attachment`), its body's mass and centre of mass
+    (a 200 kg rack tips a car), and what a character carries; merged into its cell's far level
+    with its root when it is drawn as far (`design/attachments.md`, *A mount's collider and
+    mass*). Open: what else an attachment changes (a suppressor's `silences_db` is built,
+    2026-11-29: `design/sound.md`).
     A socket declares the nodes a mount on it hides (2026-11-27, after a game asked for it): its
     glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
     levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)

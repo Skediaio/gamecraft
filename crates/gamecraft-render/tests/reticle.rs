@@ -24,6 +24,10 @@ use gamecraft_world::{
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+#[allow(dead_code)]
+#[path = "common/glb.rs"]
+mod glb;
+
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn renderer() -> Option<(
@@ -59,44 +63,6 @@ const APERTURE_M: f64 = 0.013;
 /// The test optic's dot: two degrees of radius, so that it is a dozen pixels wide here.
 const RADIUS_MOA: f64 = 120.0;
 
-/// The 36 corners of a unit cube centred on the origin (each axis from -0.5 to 0.5): two
-/// triangles per side, counter-clockwise from outside, as a triangle list.
-fn cube() -> Vec<[f32; 3]> {
-    let mut out = Vec::new();
-    for (axis, sign) in [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0), (2, 0.0), (2, 1.0)] {
-        let (a, b) = match axis {
-            0 => (1, 2),
-            1 => (2, 0),
-            _ => (0, 1),
-        };
-        let corner = |u: f32, v: f32| {
-            let mut p = [0.0; 3];
-            p[axis] = sign;
-            p[a] = u;
-            p[b] = v;
-            p
-        };
-        let (c00, c10, c11, c01) = (
-            corner(0.0, 0.0),
-            corner(1.0, 0.0),
-            corner(1.0, 1.0),
-            corner(0.0, 1.0),
-        );
-        let quad = if sign == 1.0 {
-            [c00, c10, c11, c00, c11, c01]
-        } else {
-            [c00, c11, c10, c00, c01, c11]
-        };
-        out.extend(quad);
-    }
-    out.iter_mut().for_each(|p| {
-        p[0] -= 0.5;
-        p[1] -= 0.5;
-        p[2] -= 0.5;
-    });
-    out
-}
-
 /// One box of the test optic: a unit cube scaled to `size`, centred on `at`, in its material.
 struct Part {
     name: &'static str,
@@ -113,7 +79,8 @@ fn optic(declared: bool) -> Vec<u8> {
 }
 
 fn optic_with_radius(declared: bool, radius_moa: f64, weapon: bool) -> Vec<u8> {
-    let corners = cube();
+    // A unit cube centred on the origin (each axis from -0.5 to 0.5), two triangles a side.
+    let corners = glb::box_triangles([-0.5; 3], [0.5; 3]);
     let mut bin: Vec<u8> = Vec::new();
     for p in &corners {
         for v in p {
@@ -544,7 +511,7 @@ fn looking_through_an_optic_shows_its_dot_on_the_sight_s_line_and_nothing_else()
 /// A character's body with the optic mounted on its `sight` socket: the socket at the optic's
 /// place, so that the lens is where the static rig has it; the body stands behind the eye.
 fn rig() -> Vec<u8> {
-    let corners = cube();
+    let corners = glb::box_triangles([-0.5; 3], [0.5; 3]);
     let mut bin: Vec<u8> = Vec::new();
     for p in &corners {
         for v in p {

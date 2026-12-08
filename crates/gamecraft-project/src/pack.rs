@@ -8,7 +8,10 @@ use crate::hud::Profile;
 use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
-use crate::{AMMO_FILE, AmmoCatalog, MARKINGS_FILE, MarkingCatalog, ProjectError};
+use crate::{
+    AMMO_FILE, AmmoCatalog, EFFECTS_FILE, MARKINGS_FILE, MarkingCatalog, ProjectError,
+    effects::EffectCatalog,
+};
 use gamecraft_world::format::Format;
 use gamecraft_world::{Component, Prefab, TerrainEdit, validate_ammo_refs};
 use serde_json::{Map, Value};
@@ -40,7 +43,7 @@ pub const MAX_LAYERS: usize = 1024;
 pub struct PackSource {
     /// Where the pack is, for people (a folder path); errors name files as `location/path`.
     pub location: String,
-    /// Path to text: `pack.json`, `ammo.json`, `markings.json`, `prefabs/<id>.json`,
+    /// Path to text: `pack.json`, `ammo.json`, `markings.json`, `effects.json`, `prefabs/<id>.json`,
     /// `worlds/<world>/world.json`,
     /// `worlds/<world>/layers/<layer>.json`, `worlds/<world>/terrain/edits.json`. Other paths
     /// are used when they are vector sheets declared in `pack.json`. Also the licence records (`assets/**.license.json`) and the glTF documents
@@ -91,6 +94,8 @@ pub(crate) struct Pack {
     pub ammo: AmmoCatalog,
     /// The pack's kinds of road marking (`markings.json`), parsed.
     pub markings: crate::marking::MarkingCatalog,
+    /// The pack's effect presets (`effects.json`), parsed, in the order of its file.
+    pub presets: EffectCatalog,
     /// The profile files the manifest names, parsed, in its order.
     pub hud: Vec<std::sync::Arc<Profile>>,
     /// The layout of the inventory screen (`ui/inventory.json`), when the pack has one.
@@ -177,6 +182,12 @@ pub(crate) fn parse_pack(
                 MarkingCatalog::parse(text, &format!("{}/{MARKINGS_FILE}", source.location))?
             }
             None => MarkingCatalog::default(),
+        },
+        presets: match source.files.get(EFFECTS_FILE) {
+            Some(text) => {
+                EffectCatalog::parse(text, &format!("{}/{EFFECTS_FILE}", source.location))?
+            }
+            None => EffectCatalog::default(),
         },
         hud: Vec::new(),
         inventory_ui: None,

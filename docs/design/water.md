@@ -125,6 +125,18 @@ swimming and one wading at the same place would otherwise be the same state.
 - `nav.path` says how many metres of a way are swum (`swim_m`) for an agent that swims
   (`navigation.md`, *Swimming*).
 
+## Splashes
+
+Since 2026-12-07 what meets the surface of an area going down is said as a `splash` event, once
+a crossing, and the engine raises the water's splash where it met it (`effects.md`, *A splash*):
+a projectile whose way in a substep comes down through the level where the ground lies below
+it (said before the hit or the wound of the same substep when the surface came first, and not
+at all when the round stopped before it came that far; the round itself flies on through the
+water unchanged, as before), and a character that lands in water faster than 1 m/s
+(`SPLASH_MIN_MPS`), on the surface it floats at or on the bed under it (said with its `fall`).
+Of several areas that cover the point, the highest surface counts, as for the depth. A rigid
+body meets no water: it falls through and nothing is said.
+
 ## The picture
 
 Every area of water is drawn (2026-11-26, VisionCraft rev `41e92ca`), each reflecting as well as
@@ -162,6 +174,7 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
 - Rivers with a flow along a line (VisionCraft's `Sea` has a flow), a coastline for the endless
-  ground, ice as ground to walk on, the sound of water.
+  ground, ice as ground to walk on, the sound of water (a splash of a body that falls in is
+  silent: its burst is drawn, no sound is made of it).
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths
   when a second pack needs them.

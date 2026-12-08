@@ -844,3 +844,301 @@ fn the_cost_of_a_hull_next_to_a_box() {
     // The time itself is asserted nowhere: under a loaded gate it is three times what it is
     // on an idle machine (measured both ways on 2026-12-07), and the work is what is counted.
 }
+
+/// A socket of the prism at `at`, as the host measured it.
+fn socket(at: [f64; 3]) -> gamecraft_world::Socket {
+    gamecraft_world::Socket {
+        position: at,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        hides: Vec::new(),
+        joint: None,
+        local: Default::default(),
+        covers: Vec::new(),
+    }
+}
+
+/// How the tests below mount a weight on the prism: on a socket of the model's frame, with
+/// a collider of its own (a box of `size`, `offset` from the socket) or without, weighing
+/// what it says or nothing.
+struct Mount {
+    /// The socket it stands on, and where the socket is in the model's frame.
+    socket: (&'static str, [f64; 3]),
+    /// Its collider: `None`, or a box of this size about this offset from the socket.
+    collider: Option<([f64; 3], [f64; 3])>,
+    /// What it weighs, kilograms.
+    mass_kg: Option<f64>,
+}
+
+/// A mount in the empty corner of the prism's box (where the hull is not): `tip` at
+/// (1.5, 0.5, 2.5), its box 0.4 x 1.0 x 0.4 m about the socket, so z from 2.3 to 2.7.
+fn tip(collider: bool) -> Mount {
+    Mount {
+        socket: ("tip", [1.5, 0.5, 2.5]),
+        collider: collider.then_some(([0.4, 1.0, 0.4], [0.0; 3])),
+        mass_kg: None,
+    }
+}
+
+/// The `roof` socket of the prism, in the middle of its roof.
+const ROOF: [f64; 3] = [1.5, 1.0, 0.5];
+
+/// The prism with the collider `own` at `at`, turned by `yaw`, the mount `mount` on it, and
+/// `extra` components beside its model.
+fn with_mount(
+    world: &mut World,
+    mount: Mount,
+    at: [f64; 3],
+    yaw: f64,
+    own: ModelCollider,
+    extra: Vec<Component>,
+) -> EntityId {
+    let Mount {
+        socket: (name, at_socket),
+        collider,
+        mass_kg,
+    } = mount;
+    let collider =
+        collider.map(|(size, offset)| gamecraft_world::AttachmentCollider::at(size, offset));
+    world.set_model_sockets(BTreeMap::from([(
+        PRISM.to_string(),
+        BTreeMap::from([(name.to_string(), socket(at_socket))]),
+    )]));
+    let mut components = vec![Component::Model(Model {
+        asset: PRISM.into(),
+        scale: 1.0,
+        solid: true,
+        collider: own,
+        visible: true,
+        lod_distances_m: None,
+        draw_distance_m: None,
+        attachments: vec![gamecraft_world::Attachment {
+            collider,
+            mass_kg,
+            ..gamecraft_world::Attachment::new(name, "models/weight.glb")
+        }],
+        wears: Vec::new(),
+        emissive: None,
+    })];
+    components.extend(extra);
+    world
+        .add_entity(EntityDraft {
+            name: "wedge".into(),
+            position: at,
+            rotation_y_deg: yaw,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            scale: Scale::ONE,
+            components,
+            layer: None,
+        })
+        .unwrap()
+}
+
+/// A character walking north along x = 1.5, from 5 m south of the prism's mount: where it
+/// stops.
+fn walked_at_the_mount(world: World) -> [f64; 3] {
+    let mut world = world;
+    let id = add_character(&mut world, [1.5, 0.0, 5.0]);
+    let mut sim = Sim::new(world).unwrap();
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    sim.set_input(id, walk(0.0)).unwrap();
+    sim.step(480);
+    pos(&sim, id)
+}
+
+/// A mount's collider is the root's, whatever the root's own collider is: beside the hulls
+/// of a `convex` root the mount's box is met where it stands, in the empty corner of the
+/// root's box, and a ray names it by its path; the root keeps its hull (a ray that misses
+/// the mount is stopped by the hypotenuse, not by the box); a root that is a box meets its
+/// own face first, as before the hulls; and a character stops at the mount's box.
+#[test]
+fn a_mount_s_collider_joins_a_convex_root_and_a_ray_names_it() {
+    let at = [0.0, 0.0, 0.0];
+    // North along x = 1.5, half a metre up: through the empty corner of the prism's box,
+    // where a 0.4 m mount centred at (1.5, 0.5, 2.5) stands, z from 2.3 to 2.7.
+    let (origin, dir) = ([1.5, 0.5, 5.0], [0.0, 0.0, -1.0]);
+    let convex = ModelCollider::Convex { from: None };
+
+    // With the mount: its box is met first, 2.3 m along, and named; out of it at 2.7.
+    let mut world = measured();
+    let prism = with_mount(&mut world, tip(true), at, 0.0, convex.clone(), Vec::new());
+    let strike = ray::strike_in(&world, None, None, origin, dir, 100.0, |_| false)
+        .expect("the ray meets the mount");
+    assert_eq!(strike.found.entity, Some(prism));
+    assert_eq!(
+        strike.found.attachment.as_deref(),
+        Some(&["tip".to_string()][..]),
+        "{strike:?}"
+    );
+    assert!(
+        (strike.found.hit.distance_m - 2.3).abs() < TOL,
+        "{strike:?}"
+    );
+    assert!(
+        (strike.exit.unwrap().distance_m - 2.7).abs() < TOL,
+        "{strike:?}"
+    );
+    for (n, want) in strike.found.hit.normal.into_iter().zip([0.0, 0.0, 1.0]) {
+        assert!((n - want).abs() < TOL, "{strike:?}");
+    }
+
+    // The same root without the mount's collider: the hull is still the root's. The ray goes
+    // on to the hypotenuse (the plane z = x) at z = 1.5, 3.5 m along, and names nothing: the
+    // box around the hull would have stopped it at 3.
+    let mut world = measured();
+    let prism = with_mount(&mut world, tip(false), at, 0.0, convex.clone(), Vec::new());
+    let found =
+        ray::cast(&world, None, origin, dir, 100.0, |_| false).expect("the ray meets the hull");
+    assert_eq!(found.entity, Some(prism));
+    assert_eq!(found.attachment, None, "{found:?}");
+    assert!((found.hit.distance_m - 3.5).abs() < TOL, "{found:?}");
+    let k = 1.0 / 2.0_f64.sqrt();
+    for (n, want) in found.hit.normal.into_iter().zip([-k, 0.0, k]) {
+        assert!((n - want).abs() < TOL, "{found:?}");
+    }
+
+    // A root that is its box: its own face at z = 3, 2 m along, is met before the mount
+    // behind it, and names nothing, as the union always did.
+    let mut world = measured();
+    let prism = with_mount(
+        &mut world,
+        tip(true),
+        at,
+        0.0,
+        ModelCollider::Box,
+        Vec::new(),
+    );
+    let found =
+        ray::cast(&world, None, origin, dir, 100.0, |_| false).expect("the box stops the ray");
+    assert_eq!(found.entity, Some(prism));
+    assert_eq!(found.attachment, None, "{found:?}");
+    assert!((found.hit.distance_m - 2.0).abs() < TOL, "{found:?}");
+
+    // A character stops a radius in front of the mount's box; without the mount's collider
+    // it walks on into the empty corner, past where the box stopped it, to the hull's face.
+    let mut world = measured();
+    with_mount(&mut world, tip(true), at, 0.0, convex.clone(), Vec::new());
+    let stopped = walked_at_the_mount(world);
+    assert!((stopped[2] - (2.7 + R)).abs() < 1e-4, "{stopped:?}");
+    assert!((stopped[0] - 1.5).abs() < 1e-4, "{stopped:?}");
+    let mut world = measured();
+    with_mount(&mut world, tip(false), at, 0.0, convex.clone(), Vec::new());
+    let walked_on = walked_at_the_mount(world);
+    assert!(
+        walked_on[2] < 2.7 + R - 0.1,
+        "the mount's box stopped the character without a collider: {walked_on:?}"
+    );
+}
+
+/// A body of one hull carries the collider and the mass of its mount: the hull stays the
+/// body's shape (it rests on its base at its yaw), the body weighs the hull's volume and the
+/// mount's 200 kg, its centre of mass lies where the mount puts it, and a ray through the
+/// physics meets the mount's box and names it; taken off while the world runs, the body is
+/// the hull's alone again.
+#[test]
+fn a_body_of_one_hull_weighs_its_mount_and_a_ray_through_the_physics_names_the_mount() {
+    // The prism as a body of its hull: 4.5 m3 at 500 kg/m3 is 2250 kg, its centroid 0.5 m up.
+    // The mount, 200 kg in a box 0.4 m tall standing on the hull's roof in the middle of the
+    // roof at (1.5, 0.5) of the model's frame (inside the triangle: the body stands), its
+    // centre 1.2 m up.
+    let (yaw, at) = (30.0, [10.0, 0.5, 10.0]);
+    let convex = ModelCollider::Convex { from: None };
+    let mut world = measured();
+    let prism = with_mount(
+        &mut world,
+        Mount {
+            socket: ("roof", ROOF),
+            collider: Some(([0.4; 3], [0.0, 0.2, 0.0])),
+            mass_kg: Some(200.0),
+        },
+        at,
+        yaw,
+        convex,
+        vec![Component::Body(Body::default())],
+    );
+    let mut sim = Sim::new(world).unwrap();
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    for _ in 0..300 {
+        sim.step(1);
+    }
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    let rest = sim
+        .rigid_body(prism)
+        .expect("the prism is a body of its hull");
+    assert!(rest.sleeping, "{rest:?}");
+    assert!(
+        rest.orientation.yaw_deg > 29.95 && rest.orientation.yaw_deg < 30.05,
+        "{rest:?}"
+    );
+    assert!((rest.mass_kg - 2450.0).abs() < 1e-6, "{rest:?}");
+    // In the body's own frame (it lies a hair tilted): the hull's centroid at (2, 0.5, 1),
+    // the middle of the triangle, half a metre up, and the mount's box at (1.5, 1.2, 0.5).
+    let own_centre = |body: &gamecraft_sim::Rigid| {
+        let from_base = [
+            body.centre_of_mass[0] - body.position[0],
+            body.centre_of_mass[1] - body.position[1],
+            body.centre_of_mass[2] - body.position[2],
+        ];
+        body.orientation.unturn(from_base)
+    };
+    let expected = [
+        (2250.0 * 2.0 + 200.0 * 1.5) / 2450.0,
+        (2250.0 * 0.5 + 200.0 * 1.2) / 2450.0,
+        (2250.0 * 1.0 + 200.0 * 0.5) / 2450.0,
+    ];
+    let loaded = own_centre(&rest);
+    for axis in 0..3 {
+        assert!(
+            (loaded[axis] - expected[axis]).abs() < 1e-6,
+            "{loaded:?} {expected:?}"
+        );
+    }
+    // A ray from above the mount's centre: its top, 1.4 m above the base, naming the mount.
+    let [x, z] = turned([1.5, 0.5], yaw, at);
+    let hit = sim
+        .raycast_moving(
+            [x, 10.0, z],
+            [0.0, -1.0, 0.0],
+            20.0,
+            gamecraft_sim::Groups::EVERYWHERE,
+        )
+        .expect("the ray meets the body");
+    assert_eq!(hit.met, gamecraft_sim::Met::Body(prism));
+    assert!((hit.point[1] - 1.4).abs() < 1e-3, "{hit:?}");
+    assert_eq!(
+        hit.attachment.as_deref(),
+        Some(&["roof".to_string()][..]),
+        "{hit:?}"
+    );
+    // The mount taken off while the world runs: the hull alone, 2250 kg, its centroid at
+    // 0.5 m, and the ray meets the hull's roof at 1.0 m, naming nothing.
+    let mut next = sim.world().clone();
+    next.entity_mut(prism)
+        .unwrap()
+        .model_mut()
+        .unwrap()
+        .attachments
+        .clear();
+    sim.replace_world(next).unwrap();
+    sim.step(300);
+    let again = sim.rigid_body(prism).unwrap();
+    assert!(again.sleeping, "{again:?}");
+    assert!((again.mass_kg - 2250.0).abs() < 1e-6, "{again:?}");
+    let alone = own_centre(&again);
+    for axis in 0..3 {
+        assert!(
+            (alone[axis] - [2.0, 0.5, 1.0][axis]).abs() < 1e-6,
+            "{alone:?}"
+        );
+    }
+    let hit = sim
+        .raycast_moving(
+            [x, 10.0, z],
+            [0.0, -1.0, 0.0],
+            20.0,
+            gamecraft_sim::Groups::EVERYWHERE,
+        )
+        .expect("the ray meets the hull");
+    assert_eq!(hit.attachment, None, "{hit:?}");
+    assert!((hit.point[1] - 1.0).abs() < 1e-3, "{hit:?}");
+}

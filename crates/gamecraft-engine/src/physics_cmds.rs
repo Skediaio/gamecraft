@@ -369,7 +369,9 @@ fn shape_cast_spec() -> CommandSpec {
          (`time_of_impact`, 0 where the shape starts, 1 where it ends), the distance, the \
          point and the surface normal. A shape that starts inside something meets it at \
          once (`inside`). With `layers`, only what is on those collision layers is met. At a \
-         tie the lowest id wins, and an entity wins one with the terrain. Only while a \
+         tie the lowest id wins, and an entity wins one with the terrain. The collider an \
+         attachment of an entity's model declares (attachment.add, collider) is met as part \
+         of the entity, and the answer names it (attachment, its path). Only while a \
          simulation runs (sim.start): it asks the physics' own colliders.",
         vec![
             param("from", T::Point3, "Where the shape's centre starts.")
@@ -397,8 +399,9 @@ fn shape_cast_spec() -> CommandSpec {
             ),
         ],
         "{hit: false} or {hit: true, kind: \"terrain\" | \"solid\" | \"body\" | \"character\", \
-         entity (id, for anything but the terrain), name, time_of_impact (0 to 1), \
-         distance_m, point: [x, y, z], normal: [x, y, z], inside}",
+         entity (id, for anything but the terrain), name, attachment (the path of the \
+         attachment whose collider was met, when it was one: [socket, ...]), time_of_impact \
+         (0 to 1), distance_m, point: [x, y, z], normal: [x, y, z], inside}",
         json!({"from": [0, 2, 0], "to": [10, 2, 0], "shape": {"kind": "sphere", "radius": 0.5}}),
     )
     .play()
@@ -429,6 +432,10 @@ fn shape_cast(session: &mut Session, p: Params<'_>) -> Result<Value, CommandErro
         .sqrt();
     v.insert("hit".into(), json!(true));
     v.extend(met_json(sim, hit.met));
+    // The mount whose collider was swept, when it was one of a model's attachments.
+    if let Some(path) = &hit.attachment {
+        v.insert("attachment".into(), json!(path));
+    }
     v.insert("time_of_impact".into(), json!(hit.at));
     v.insert("distance_m".into(), json!(hit.at * way));
     v.insert("point".into(), json!(hit.point));

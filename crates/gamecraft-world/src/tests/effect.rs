@@ -2,9 +2,12 @@
 //! file format writes only what is set, an emitter as one component of its entity, a
 //! material's effect, and a world whose text does not change without one.
 
-use crate::limits::{EFFECT_BURST_MAX, EFFECT_LIFETIME_MAX_S, EFFECT_RATE_MAX_PER_S};
+use crate::limits::{
+    EFFECT_BURST_MAX, EFFECT_LIFETIME_MAX_S, EFFECT_PRESETS_MAX, EFFECT_RATE_MAX_PER_S,
+};
 use crate::{
-    Blend, Component, Effect, Emitter, EmitterShape, EntityDraft, Material, ParticleSprite, World,
+    Blend, Component, Effect, EffectPreset, Emission, Emitter, EmitterShape, EntityDraft, EntityId,
+    Material, ParticleSprite, World, preset,
 };
 use serde_json::json;
 
@@ -141,7 +144,14 @@ fn the_presets_are_within_their_ranges_and_resolve() {
 #[test]
 fn every_field_of_an_effect_is_checked_and_named() {
     assert!(with(Effect::default()).is_ok());
-    refused(Effect::new("fire"), "effect.preset", "smoke");
+    // A preset that is none of the engine's may be a pack's, which the entity alone cannot
+    // know: the world refuses it where it knows the packs' too.
+    let world = with(Effect::new("fire")).unwrap();
+    let e = world.validate().err().unwrap().to_string();
+    assert!(
+        e.contains("effect.preset is \"fire\"") && e.contains("\"smoke\""),
+        "{e}"
+    );
     refused(Effect::new("dust"), "effect.per_s", "give `per_s`");
     refused(Effect::new("sparks"), "effect.per_s", "is a burst");
     assert!(
@@ -551,4 +561,258 @@ fn a_material_may_say_what_it_raises() {
         .unwrap()
         .to_string();
     assert!(e.contains("emitter.offset_m[0]"), "{e}");
+}
+
+#[test]
+fn a_pack_s_preset_is_named_as_the_engine_s_and_stands_in_for_one_by_id() {
+    let over =
+        |base: &str, fields: Effect| Effect::new(base).with(&fields).resolve().unwrap().unwrap();
+    let campfire = EffectPreset::new(
+        "campfire",
+        "my-pack",
+        over(
+            "smoke",
+            Effect {
+                per_s: Some(30.0),
+                size_m: Some([0.4, 1.6]),
+                ..Effect::default()
+            },
+        ),
+    );
+    let embers = EffectPreset::new(
+        "embers",
+        "my-pack",
+        over(
+            "sparks",
+            Effect {
+                count: Some(20),
+                ..Effect::default()
+            },
+        ),
+    );
+    let sparks = EffectPreset::new(
+        "sparks",
+        "my-mod",
+        over(
+            "sparks",
+            Effect {
+                count: Some(50),
+                color: Some(vec![[1.0, 0.2, 0.1, 1.0]]),
+                ..Effect::default()
+            },
+        ),
+    );
+    let mut world = World::new("w", 1);
+    let text = world.to_json().unwrap();
+    // A preset that is not valid (a burst of nothing, an id with a space in it) is left out.
+    world.set_effect_presets(vec![
+        EffectPreset::new(
+            "nothing",
+            "p",
+            Emitter {
+                emission: Emission::Burst { count: 0 },
+                ..Emitter::default()
+            },
+        ),
+        EffectPreset::new("with space", "p", preset("smoke").unwrap()),
+        campfire,
+        sparks,
+        embers,
+    ]);
+    assert_eq!(
+        world
+            .pack_effect_presets()
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["campfire", "embers", "sparks"]
+    );
+    // The engine's four in their order, the pack's `sparks` in its place, then the pack's own.
+    let listed: Vec<(String, String)> = world
+        .effect_presets()
+        .into_iter()
+        .map(|p| (p.id.clone(), p.pack.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("smoke".into(), "engine".into()),
+            ("dust".into(), "engine".into()),
+            ("sparks".into(), "my-mod".into()),
+            ("splash".into(), "engine".into()),
+            ("campfire".into(), "my-pack".into()),
+            ("embers".into(), "my-pack".into()),
+        ]
+    );
+    // The document's text does not change: the presets are the pack's, not the document's.
+    assert_eq!(world.to_json().unwrap(), text);
+
+    // A component names a pack's preset as it names the engine's, with fields over it.
+    world
+        .add_entity(EntityDraft {
+            name: "Fire".into(),
+            position: [1.0, 0.0, 0.0],
+            components: vec![Component::Effect(Effect::new("campfire").with(&Effect {
+                per_s: Some(12.0),
+                ..Effect::default()
+            }))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    assert!(world.validate().is_ok(), "{:?}", world.validate());
+    let emitter = world
+        .resolve_effect(&Effect::new("campfire"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(emitter.emission, Emission::Rate { per_s: 30.0 });
+    assert_eq!(emitter.size_m, [0.4, 1.6]);
+    assert_eq!(emitter.drag, preset("smoke").unwrap().drag);
+    // A pack's `sparks` is what "sparks" names from now on.
+    let emitter = world
+        .resolve_effect(&Effect::new("sparks"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(emitter.emission, Emission::Burst { count: 50 });
+    assert_eq!(emitter.color, vec![[1.0, 0.2, 0.1, 1.0]]);
+    // A field out of range over it is refused, under the name it was given.
+    let e = world
+        .check_effect(
+            &Effect::new("campfire").with(&Effect {
+                per_s: Some(0.0),
+                ..Effect::default()
+            }),
+            "emitter",
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("emitter.per_s is 0"), "{e}");
+    assert!(
+        world
+            .check_effect(&Effect::new("campfire"), "emitter")
+            .is_ok()
+    );
+
+    // A standing effect over a pack's preset that is a burst is a rate, or refused as the
+    // engine's `dust` is: the world checks the rule where it knows the preset.
+    world
+        .add_entity(EntityDraft {
+            name: "Bad".into(),
+            components: vec![Component::Effect(Effect::new("embers"))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let e = world.validate().unwrap_err().to_string();
+    assert!(
+        e.contains("effect.per_s") && e.contains("\"embers\" is a burst of 20 particles"),
+        "{e}"
+    );
+    // A name that is no preset is refused, naming the engine's and the packs'.
+    world.remove_entity(EntityId(2));
+    world
+        .add_entity(EntityDraft {
+            name: "Weird".into(),
+            components: vec![Component::Effect(Effect::new("fire"))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let e = world.validate().unwrap_err().to_string();
+    assert!(
+        e.contains("effect.preset is \"fire\"")
+            && e.contains("\"smoke\"")
+            && e.contains("campfire")
+            && e.contains("embers"),
+        "{e}"
+    );
+    // A command's emitter: the same, by the world.
+    let e = world
+        .check_effect(&Effect::new("fire"), "emitter")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("emitter.preset is \"fire\"") && e.contains("campfire"),
+        "{e}"
+    );
+    let e = world
+        .resolve_effect(&Effect::new("fire"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("effect.preset is \"fire\""), "{e}");
+    assert_eq!(world.resolve_effect(&Effect::new("none")).unwrap(), None);
+
+    // A world no host handed presets to knows the engine's alone, and says so.
+    let bare = World::new("bare", 1);
+    assert_eq!(bare.effect_presets().len(), 4);
+    assert!(bare.effect_preset("campfire").is_none());
+    assert_eq!(
+        bare.effect_preset("dust").map(|p| p.pack),
+        Some("engine".into())
+    );
+    let e = bare
+        .check_effect(&Effect::new("campfire"), "emitter")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no pack gives another"), "{e}");
+    // A name that is not even shaped like one is refused by the entity alone.
+    refused(
+        Effect::new("my preset"),
+        "effect.preset",
+        "it must name a preset",
+    );
+}
+
+#[test]
+fn an_emitter_is_in_range_or_is_not() {
+    assert!(preset("smoke").unwrap().in_range());
+    assert!(preset("dust").unwrap().in_range());
+    assert!(preset("sparks").unwrap().in_range());
+    assert!(preset("splash").unwrap().in_range());
+    assert!(Emitter::default().in_range());
+    let burst = |count| Emitter {
+        emission: Emission::Burst { count },
+        ..Emitter::default()
+    };
+    assert!(burst(1).in_range());
+    assert!(!burst(0).in_range());
+    assert!(!burst(EFFECT_BURST_MAX + 1).in_range());
+    assert!(
+        !Emitter {
+            size_m: [f64::NAN, 0.3],
+            ..Emitter::default()
+        }
+        .in_range()
+    );
+    assert!(
+        !Emitter {
+            lifetime_s: [2.0, 1.0],
+            ..Emitter::default()
+        }
+        .in_range()
+    );
+    assert!(
+        !Emitter {
+            wind: 1.5,
+            ..Emitter::default()
+        }
+        .in_range()
+    );
+    assert!(
+        !Emitter {
+            color: Vec::new(),
+            ..Emitter::default()
+        }
+        .in_range()
+    );
+    assert!(EffectPreset::new("ok-1", "pack", Emitter::default()).is_valid());
+    assert!(!EffectPreset::new("none", "pack", Emitter::default()).is_valid());
+    assert!(!EffectPreset::new("", "pack", Emitter::default()).is_valid());
+    assert!(!EffectPreset::new("a.b", "pack", Emitter::default()).is_valid());
+    assert!(!EffectPreset::new("ok", "pack", burst(0)).is_valid());
+    // Over the most a host may hand over, the first ones stand.
+    let mut many = World::new("many", 1);
+    many.set_effect_presets(
+        (0..130)
+            .map(|i| EffectPreset::new(&format!("p{i}"), "pack", Emitter::default()))
+            .collect(),
+    );
+    assert_eq!(many.pack_effect_presets().len(), EFFECT_PRESETS_MAX);
+    assert!(many.effect_preset("p127").is_some() && many.effect_preset("p128").is_none());
 }

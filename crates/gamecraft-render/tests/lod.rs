@@ -24,6 +24,10 @@ use gamecraft_world::{Character, Component, EntityDraft, Model, Shape, ShapeKind
 use serde_json::{Value, json};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+#[allow(dead_code)]
+#[path = "common/glb.rs"]
+mod glb;
+
 const CRATE: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
 const ASSET: &str = "models/thing.glb";
 
@@ -67,16 +71,12 @@ fn glb_modes(
     for &count in boxes {
         let offset = bin.len();
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for b in 0..count {
-            for face in 0..6 {
-                for corner in 0..6 {
-                    let p = corner_of(face, corner, b);
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(p[k]);
-                        hi[k] = hi[k].max(p[k]);
-                        bin.extend_from_slice(&p[k].to_le_bytes());
-                    }
-                }
+        // Unit cubes side by side along x from the origin, standing on y = 0.
+        for p in glb::cube_row(count) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+                bin.extend_from_slice(&p[k].to_le_bytes());
             }
         }
         views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
@@ -130,38 +130,6 @@ fn glb_modes(
         doc["extensionsUsed"] = json!(["MSFT_lod"]);
     }
     pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
-}
-
-/// Corner `corner` (0 to 5) of side `face` of a unit cube at x = `b`, standing on y = 0,
-/// counter-clockwise from outside.
-fn corner_of(face: usize, corner: usize, b: usize) -> [f32; 3] {
-    let (axis, sign) = [
-        (0, 0.0f32),
-        (0, 1.0),
-        (1, 0.0),
-        (1, 1.0),
-        (2, 0.0),
-        (2, 1.0),
-    ][face];
-    let (a, c) = match axis {
-        0 => (1, 2),
-        1 => (2, 0),
-        _ => (0, 1),
-    };
-    let (u, v) = [
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 0.0),
-        (0.0, 1.0),
-        (1.0, 1.0),
-    ][corner];
-    let mut p = [0.0; 3];
-    p[axis] = sign;
-    p[a] = u;
-    p[c] = v;
-    p[0] += b as f32;
-    p
 }
 
 /// A thing of three levels named Unity style: 3, 2 and 1 cubes.

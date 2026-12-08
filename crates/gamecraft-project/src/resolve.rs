@@ -251,6 +251,7 @@ pub(crate) fn build_world(
     r: &mut Resolved,
     world_name: &str,
     default_layer: &str,
+    presets: &[gamecraft_world::EffectPreset],
 ) -> Result<World, ProjectError> {
     let entities = typed_entities(r, world_name, default_layer)?;
     // The world's other fields are the small JSON of the world.json files, read once. The
@@ -258,7 +259,7 @@ pub(crate) fn build_world(
     let fields: gamecraft_world::Document =
         serde_json::from_value(Value::Object(world_document(r, world_name)?))
             .map_err(|e| not_valid(r, world_name, e.into()))?;
-    World::from_document(gamecraft_world::Document { entities, ..fields })
+    World::from_document_with(gamecraft_world::Document { entities, ..fields }, presets)
         .map_err(|e| not_valid(r, world_name, e))
 }
 
@@ -503,7 +504,7 @@ mod tests {
             }
         };
         let default_layer = first.1.default_layer();
-        let typed = build_world(&mut first.1, world, &default_layer);
+        let typed = build_world(&mut first.1, world, &default_layer, &[]);
         let legacy = world_through_values(&second.1, world, &default_layer);
         match (typed, legacy) {
             (Ok(t), Ok(l)) => {

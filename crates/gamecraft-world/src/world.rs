@@ -15,7 +15,7 @@ use crate::limits::{
 use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{
-    MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelClip,
+    MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, Model, ModelClip,
     ModelClips, ModelCollider, ModelHull, ModelHulls, ModelPart, NodePart, Nodes,
 };
 use crate::prefab::{check_components, place_child, relative, same_turn};
@@ -190,6 +190,12 @@ pub struct World {
     /// ([`crate::marking::default_marking_kinds`]). Data of the pack, not of the document:
     /// never written to the file; the paint is derived and in no hash.
     markings: BTreeMap<String, MarkingKind>,
+    /// The effect presets the host handed over ([`World::set_effect_presets`]): a pack's
+    /// `effects.json` by id, which the `effect` component, a material's `effect` and the
+    /// commands' `emitter` name beside the engine's own ([`crate::effect::PRESETS`]), and
+    /// stand in for those of the same id. Data of the pack, not of the document: never
+    /// written to the file; no particle is in any hash.
+    presets: BTreeMap<String, crate::effect::EffectPreset>,
 }
 
 /// A world document, typed: the `.gamecraft` file layout, in the order the fields are
@@ -527,6 +533,7 @@ impl World {
 
             ammo: BTreeMap::new(),
             markings: BTreeMap::new(),
+            presets: BTreeMap::new(),
         }
     }
 
@@ -607,28 +614,46 @@ impl World {
         &self.model_part_materials
     }
 
-    /// The boxes the collider of `entity`'s model meets: the bounding box for `box`; every
-    /// part placed for the entity for `mesh` (its bounding box until the host handed the parts
-    /// over); nothing for `none` or without a model. Each usable box goes to `visit`; how many
-    /// were given is returned.
+    /// The boxes the collider of `entity`'s model meets: its own (the bounding box for `box`;
+    /// every part placed for the entity for `mesh`, its bounding box until the host handed
+    /// the parts over; the box around each hull for `convex`; none for `none`), then one per
+    /// attachment of it that declares a collider, where the attachment lands
+    /// ([`crate::attachments::collider`]), in the order the file lists them, whatever the
+    /// model's own collider is: the root's collision is the union of its own and its
+    /// attachments'. Nothing without a model. Each usable box goes to `visit`; how many were
+    /// given is returned.
     pub fn model_boxes(&self, entity: &Entity, visit: &mut impl FnMut(ModelBox)) -> usize {
         self.model_boxes_with_materials(entity, &mut |b, _| visit(b))
     }
 
     /// [`World::model_boxes`], and with each box the material its part is made of: the name
     /// the part's node declares in `extras.gamecraft.material` ([`World::set_model_parts`]),
-    /// `None` for the bounding box and for a part that declares none. A name the world's
-    /// `materials` does not have is given as it is. A convex hull is given as the box around
-    /// it; [`World::model_parts_placed`] gives the hull itself.
+    /// `None` for the bounding box, for a part that declares none and for an attachment's
+    /// box. A name the world's `materials` does not have is given as it is. A convex hull is
+    /// given as the box around it; [`World::model_parts_placed`] gives the hull itself.
     pub fn model_boxes_with_materials<'m>(
         &'m self,
-        entity: &Entity,
+        entity: &'m Entity,
         visit: &mut impl FnMut(ModelBox, Option<&'m str>),
     ) -> usize {
+        self.model_boxes_described(entity, &mut |b, part, _| visit(b, part))
+    }
+
+    /// [`World::model_boxes_with_materials`], and with each box the path of the attachment
+    /// whose collider it is, its socket names from the entity's model down (valid for the
+    /// call: keep a copy to name it later; [`crate::attachments::Attachment::collider`]):
+    /// `None` for the entity's own model's boxes, a hull's box around it included. So a ray,
+    /// a shot or a query that meets a box names what it met (`hit.attachment`). Nothing is
+    /// allocated for an entity without an attachment that has a collider.
+    pub fn model_boxes_described<'m>(
+        &'m self,
+        entity: &'m Entity,
+        visit: &mut impl FnMut(ModelBox, Option<&'m str>, Option<&[&str]>),
+    ) -> usize {
         let mut given = 0;
-        self.model_parts_placed(entity, &mut |part, material| {
+        self.model_parts_described(entity, &mut |part, material, attachment| {
             if let Some(b) = part.box_around(entity) {
-                visit(b, material);
+                visit(b, material, attachment);
                 given += 1;
             }
         });
@@ -653,16 +678,63 @@ impl World {
     /// part that declares no material): the bounding box for `box`; for `mesh` every part
     /// the host handed over, else the bounding box; for `convex` the hull of every collision
     /// mesh of the asset, or of the one `from` names, else the bounding box
-    /// ([`World::model_hull_trouble`] says why); nothing for `none` or without a model. How
-    /// many were given is returned.
+    /// ([`World::model_hull_trouble`] says why); nothing for `none` or without a model; then
+    /// one box per attachment of it that declares a collider, where the attachment lands, of
+    /// what the entity is made. How many were given is returned.
     pub fn model_parts_placed<'m>(
         &'m self,
         entity: &Entity,
         visit: &mut impl FnMut(ModelPart, Option<&'m str>),
     ) -> usize {
+        self.model_parts_described(entity, &mut |part, material, _| visit(part, material))
+    }
+
+    /// [`World::model_parts_placed`], and with each part the path of the attachment whose
+    /// collider it is ([`World::model_boxes_described`]): `None` for the entity's own model's
+    /// parts, its hulls included.
+    pub fn model_parts_described<'m>(
+        &'m self,
+        entity: &Entity,
+        visit: &mut impl FnMut(ModelPart, Option<&'m str>, Option<&[&str]>),
+    ) -> usize {
         let Some(model) = entity.model() else {
             return 0;
         };
+        let own = self.model_parts_own(entity, model, &mut |part, material| {
+            visit(part, material, None)
+        });
+        let mut given = 0;
+        crate::attachments::visit_colliders(
+            entity,
+            model,
+            &self.model_sockets,
+            &mut |path, collider| {
+                let orientation = crate::attachments::collider_orientation(collider.rotation);
+                visit(
+                    ModelPart::Box(ModelBox {
+                        center: collider.center,
+                        half: collider.half,
+                        yaw_deg: orientation.yaw_deg,
+                        pitch_deg: orientation.pitch_deg,
+                        roll_deg: orientation.roll_deg,
+                    }),
+                    None,
+                    Some(path),
+                );
+                given += 1;
+            },
+        );
+        own + given
+    }
+
+    /// The entity's own model's parts, without those of its attachments, as
+    /// [`World::model_parts_placed`] gives them.
+    fn model_parts_own<'m>(
+        &'m self,
+        entity: &Entity,
+        model: &Model,
+        visit: &mut impl FnMut(ModelPart, Option<&'m str>),
+    ) -> usize {
         let collider = self
             .model_collider(entity)
             .unwrap_or(crate::model::the_box());
@@ -1105,6 +1177,116 @@ impl World {
                 self.markings.insert(kind.id.clone(), kind);
             }
         }
+    }
+
+    /// The effect preset with this id: a pack's as the host handed them over
+    /// ([`Self::set_effect_presets`]), else one of the engine's own
+    /// ([`crate::effect::PRESETS`]); `None` for an id there is no preset of (the name that
+    /// turns an effect off included).
+    pub fn effect_preset(&self, id: &str) -> Option<crate::effect::EffectPreset> {
+        if let Some(preset) = self.presets.get(id) {
+            return Some(preset.clone());
+        }
+        crate::effect::preset(id)
+            .map(|emitter| crate::effect::EffectPreset::new(id, "engine", emitter))
+    }
+
+    /// The presets the packs gave or replaced, in order of id ([`Self::set_effect_presets`]).
+    pub fn pack_effect_presets(&self) -> Vec<crate::effect::EffectPreset> {
+        self.presets.values().cloned().collect()
+    }
+
+    /// Every effect preset there are: the engine's four in their order, each replaced in its
+    /// place by a pack's of the same id, then the packs' own in order of id.
+    pub fn effect_presets(&self) -> Vec<crate::effect::EffectPreset> {
+        let mut out: Vec<crate::effect::EffectPreset> = crate::effect::preset_names()
+            .iter()
+            .filter_map(|name| self.effect_preset(name))
+            .collect();
+        for (id, preset) in &self.presets {
+            if crate::effect::preset(id).is_none() {
+                out.push(preset.clone());
+            }
+        }
+        out
+    }
+
+    /// Hands over the effect presets the packs give (their `effects.json`, layered by id, a
+    /// later pack's standing in for an earlier one's and for one of the engine's;
+    /// `docs/design/projects.md`). Data of the packs, not of the document: it is not written
+    /// to the file and does not change the document's text. A preset that is not valid is left
+    /// out, and so is one that repeats an id (the first stands); over
+    /// [`crate::limits::EFFECT_PRESETS_MAX`] the first of them stand.
+    pub fn set_effect_presets(&mut self, presets: Vec<crate::effect::EffectPreset>) {
+        self.presets.clear();
+        for preset in presets {
+            if self.presets.len() >= crate::limits::EFFECT_PRESETS_MAX {
+                break;
+            }
+            if preset.is_valid() && !self.presets.contains_key(&preset.id) {
+                self.presets.insert(preset.id.clone(), preset);
+            }
+        }
+    }
+
+    /// The emitter an effect names with the presets there are ([`Self::effect_preset`]):
+    /// `Ok(None)` for one turned off; the error names a preset there is none of, among them
+    /// all.
+    pub fn resolve_effect(
+        &self,
+        effect: &crate::Effect,
+    ) -> Result<Option<crate::Emitter>, WorldError> {
+        if !effect.is_none() && self.effect_preset(&effect.preset).is_none() {
+            return Err(self.unknown_effect_preset(Ctx::WORLD, "effect.preset", &effect.preset));
+        }
+        effect
+            .resolve_with(|name| self.effect_preset(name).map(|p| p.emitter))
+            .map_err(|(field, expected)| WorldError::Invalid {
+                entity: None,
+                field: format!("effect.{field}"),
+                value: format!("{:?}", effect.preset),
+                expected,
+            })
+    }
+
+    /// [`crate::Effect::check`] with the presets there are: every range a command checks,
+    /// and a preset that is none of them refused, naming them.
+    pub fn check_effect(&self, effect: &crate::Effect, prefix: &str) -> Result<(), WorldError> {
+        self.check_effect_as(Ctx::WORLD, prefix, crate::effect::Place::Bare, effect)
+    }
+
+    /// [`Self::check_effect`] of an effect in a document, under its own `ctx` and name
+    /// (`effect`, `materials.sand.effect`), which says what it may hold: a pack's preset is
+    /// found here, where the world knows it, and a standing emitter's rule is checked over
+    /// the preset it names.
+    pub(crate) fn check_effect_as(
+        &self,
+        ctx: Ctx,
+        prefix: &str,
+        place: crate::effect::Place,
+        effect: &crate::Effect,
+    ) -> Result<(), WorldError> {
+        effect.validate_as(ctx, prefix, place)?;
+        let field = |name: &str| format!("{prefix}.{name}");
+        if !effect.is_none() {
+            let Some(preset) = self.effect_preset(&effect.preset) else {
+                return Err(self.unknown_effect_preset(ctx, &field("preset"), &effect.preset));
+            };
+            if place == crate::effect::Place::Component {
+                effect.check_standing_over(ctx, &field, &preset.emitter)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The error for a preset that names none of the engine's and none of the packs'.
+    fn unknown_effect_preset(&self, ctx: Ctx, field: &str, value: &str) -> WorldError {
+        let packs: Vec<String> = self.presets.keys().cloned().collect();
+        ctx.invalid(
+            field,
+            format!("{value:?}"),
+            crate::effect::unknown_preset_expected(&packs),
+        )
     }
 
     /// The samples of the terrain's heightmap when its source is one; `None` otherwise.
@@ -2265,6 +2447,14 @@ impl World {
                 ));
             }
             material.validate(ctx, &format!("materials.{name}"))?;
+            if let Some(effect) = &material.effect {
+                self.check_effect_as(
+                    ctx,
+                    &format!("materials.{name}.effect"),
+                    crate::effect::Place::Material,
+                    effect,
+                )?;
+            }
         }
         if let Some(name) = self.terrain.as_ref().and_then(|t| t.material.as_deref())
             && !self.materials.contains_key(name)
@@ -2380,6 +2570,9 @@ impl World {
                     ));
                 }
             }
+        }
+        if let Some(effect) = entity.effect() {
+            self.check_effect_as(ectx, "effect", crate::effect::Place::Component, effect)?;
         }
         if let Some(sprite) = entity.sprite() {
             let sheet = self.sheet_of(ectx, "sprite.sheet", &sprite.sheet)?;
@@ -2880,15 +3073,27 @@ impl World {
     /// Optional fields take their defaults; without `next_entity_id` the next id is one more
     /// than the highest entity id.
     pub fn from_json(text: &str) -> Result<World, WorldError> {
+        World::from_json_with(text, &[])
+    }
+
+    /// [`World::from_json`] with the effect presets of the project's packs handed over first:
+    /// [`World::from_document_with`].
+    pub fn from_json_with(
+        text: &str,
+        presets: &[crate::effect::EffectPreset],
+    ) -> Result<World, WorldError> {
         let probe: VersionProbe = serde_json::from_str(text)?;
         let Read::Older(from) = DOCUMENT_FORMAT.check(probe.gamecraft.as_ref())? else {
-            return World::from_document(serde_json::from_str(text)?);
+            return World::from_document_with(serde_json::from_str(text)?, presets);
         };
         let serde_json::Value::Object(mut doc) = serde_json::from_str(text)? else {
             return Err(not_an_object());
         };
         DOCUMENT_FORMAT.migrate(&mut doc, from)?;
-        World::from_document(serde_json::from_value(serde_json::Value::Object(doc))?)
+        World::from_document_with(
+            serde_json::from_value(serde_json::Value::Object(doc))?,
+            presets,
+        )
     }
 
     /// [`World::from_json`] of a document that is already parsed as JSON (`serde_json::Value`):
@@ -2898,14 +3103,26 @@ impl World {
     /// [`World::from_document`] costs no JSON value per entity either: the other fields are
     /// read with this, and the entities put in.
     pub fn from_value(value: serde_json::Value) -> Result<World, WorldError> {
+        World::from_value_with(value, &[])
+    }
+
+    /// [`World::from_value`] with the effect presets of the project's packs handed over
+    /// first: [`World::from_document_with`].
+    pub fn from_value_with(
+        value: serde_json::Value,
+        presets: &[crate::effect::EffectPreset],
+    ) -> Result<World, WorldError> {
         let Read::Older(from) = DOCUMENT_FORMAT.check(value.get("gamecraft"))? else {
-            return World::from_document(serde_json::from_value(value)?);
+            return World::from_document_with(serde_json::from_value(value)?, presets);
         };
         let serde_json::Value::Object(mut doc) = value else {
             return Err(not_an_object());
         };
         DOCUMENT_FORMAT.migrate(&mut doc, from)?;
-        World::from_document(serde_json::from_value(serde_json::Value::Object(doc))?)
+        World::from_document_with(
+            serde_json::from_value(serde_json::Value::Object(doc))?,
+            presets,
+        )
     }
 
     /// The world of a document: its entities placed (the children of a prefab's instances
@@ -2915,6 +3132,17 @@ impl World {
     /// read once from the small JSON they come from ([`World::from_value`] of a document
     /// without its entities, then the entities put in).
     pub fn from_document(document: Document) -> Result<World, WorldError> {
+        Self::from_document_with(document, &[])
+    }
+
+    /// [`Self::from_document`] with the effect presets of the project's packs handed over
+    /// first ([`Self::set_effect_presets`]): an effect that names a pack's preset is valid
+    /// here, as it is in a session that was handed them, and one that no pack gives is refused
+    /// as it is without them.
+    pub fn from_document_with(
+        document: Document,
+        presets: &[crate::effect::EffectPreset],
+    ) -> Result<World, WorldError> {
         // A document handed over typed is of the version this engine reads: the steps that
         // bring an older one up run on the text ([`World::from_json`]), and a newer one is
         // refused by the format's own sentence.
@@ -3014,7 +3242,10 @@ impl World {
 
             ammo: BTreeMap::new(),
             markings: BTreeMap::new(),
+            presets: BTreeMap::new(),
         };
+        let mut world = world;
+        world.set_effect_presets(presets.to_vec());
         world.validate()?;
         Ok(world)
     }

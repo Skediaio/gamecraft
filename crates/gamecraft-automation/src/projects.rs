@@ -461,6 +461,7 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 }
 
 /// Reads the files of the pack in `dir` (resolved, inside `real_root`). Only `pack.json`, `ammo.json`,
+/// `markings.json`, `effects.json`,
 /// `prefabs/*.json`, `worlds/*/world.json`, `worlds/*/layers/*.json`,
 /// `worlds/*/terrain/edits.json`, `ui/inventory.json`, `lang/*.json`, the HUD profiles the
 /// manifest lists and (for the licence gate) the asset records, the `.gltf` documents and
@@ -528,6 +529,18 @@ fn read_pack(
     }
     if worlds && dir.join(gamecraft_project::AMMO_FILE).exists() {
         read_pack_text(dir, cap, gamecraft_project::AMMO_FILE, &mut source, budget)?;
+    }
+    // The pack's effect presets (`effects.json`, `docs/design/effects.md`), checked when the
+    // project is read: small, and read for a world file inside the pack too, whose effects
+    // may name them.
+    if dir.join(gamecraft_project::EFFECTS_FILE).is_file() {
+        read_pack_text(
+            dir,
+            cap,
+            gamecraft_project::EFFECTS_FILE,
+            &mut source,
+            budget,
+        )?;
     }
     // The pack's kinds of road marking (`markings.json`), checked when the project is read.
     if worlds && dir.join(gamecraft_project::MARKINGS_FILE).exists() {
@@ -983,6 +996,10 @@ pub(crate) struct PackAssets {
     /// from ([`gamecraft_project::pack_layer`]): the ambience is the session's
     /// (`audio.ambience.state`) and the whole a window's bank (`Host::sound_files`).
     pub sounds: gamecraft_project::SoundCatalog,
+    /// The effect presets of the packs' `effects.json` files, layered by id
+    /// ([`gamecraft_project::effects::of_packs`]): what the world's effects name beside the
+    /// engine's.
+    pub presets: Vec<gamecraft_world::EffectPreset>,
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -1029,6 +1046,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         warnings,
         ammo,
         sounds: layered.sounds,
+        presets: layered.presets,
     })
 }
 
@@ -1074,6 +1092,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         ammo,
         // The manifest of an export's folder names no sounds: nothing to hand over.
         sounds: layered.sounds,
+        presets: layered.presets,
     })
 }
 
@@ -1580,9 +1599,11 @@ impl Host {
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
         let markings = project.marking_catalog();
+        let presets = project.effect_presets().to_vec();
         self.session.set_hud_catalog(project.hud_catalog());
         self.session.set_graphs(project.graphs());
         self.session.set_marking_catalog(markings.clone());
+        self.session.set_effect_presets(presets.clone());
         // The ambience layers of every pack, layered, are the session's to report from now
         // on, as the window hands them over from its bank (`Session::set_ambience`): a
         // dependency's layer sounds when the root pack does not override it.
@@ -1595,6 +1616,7 @@ impl Host {
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_marking_catalog(markings);
+        world.set_effect_presets(presets);
         world.set_model_bounds(crate::assets::bounds(&assets));
         crate::assets::give_colliders(&mut world, &assets);
         world.set_model_sockets(crate::assets::sockets(&assets));
