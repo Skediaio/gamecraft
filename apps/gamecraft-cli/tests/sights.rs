@@ -7,6 +7,10 @@
 //! picture and the optic's own model left out; they are kept as
 //! `out/t114-scope-evidence/cli-scope-*.png` at the workspace root, to look at.
 //!
+//! Through the eyes of a body lying on the ground a picture rests what it carries at the
+//! height of its sight, as the window does: the stills of that are kept in
+//! `GAMECRAFT_OUT_DIR` as `render-held-*.png`.
+//!
 //! Without an adapter the test prints one line and passes, unless `GAMECRAFT_REQUIRE_GPU=1`,
 //! which turns a missing adapter into a failure.
 #![allow(
@@ -20,8 +24,11 @@
 mod common;
 
 use common::*;
+use gamecraft_math::{DMat4, DVec3};
+use gamecraft_render::held::{Held, root_frame};
+use gamecraft_world::held::Hold;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const RECORD: &str = r#"{"license": "CC0-1.0", "author": "The GameCraft project", "source_url": "https://example.org/models"}"#;
 
@@ -182,6 +189,9 @@ fn glb(parts: &[Part]) -> Vec<u8> {
 
 const GUN: [f64; 3] = [0.16, 0.16, 0.17];
 const GLASS: [f64; 3] = [0.55, 0.7, 0.85];
+/// The magenta of a test weapon that must be told from everything around it: the target is
+/// blue, the soldier green and the ground the terrain's own colour.
+const MAGENTA: [f64; 3] = [0.9, 0.0, 0.9];
 
 /// A soldier 1.8 m tall with `socket_rifle` at its chest.
 fn soldier() -> Vec<u8> {
@@ -193,18 +203,23 @@ fn soldier() -> Vec<u8> {
 
 /// A rifle in the glTF axes (forward -Z) whose receiver declares the hold and names its rear
 /// sight's point, with `socket_rail_top` over the receiver (as `crates/gamecraft-render`'s
-/// held tests build it).
-fn rifle() -> Vec<u8> {
+/// held tests build it): its parts' colour `color`.
+fn rifle_in(color: [f64; 3]) -> Vec<u8> {
     glb(&[
-        Part::cube("receiver", [0.0, 0.017, -0.1], [0.05, 0.07, 0.5], GUN).extras(json!({
+        Part::cube("receiver", [0.0, 0.017, -0.1], [0.05, 0.07, 0.5], color).extras(json!({
             "gamecraft": {"hold": {"hip_deg": [0.0, 2.0, 4.0], "sight": "rear_sight_point"}}
         })),
-        Part::cube("rear_sight", [0.0, 0.06, 0.19], [0.02, 0.055, 0.01], GUN),
+        Part::cube("rear_sight", [0.0, 0.06, 0.19], [0.02, 0.055, 0.01], color),
         Part::empty("rear_sight_point", [0.0, 0.10, 0.19], json!({})),
-        Part::cube("barrel", [0.0, 0.042, -0.425], [0.02, 0.02, 0.15], GUN),
-        Part::cube("stock", [0.0, 0.02, 0.205], [0.04, 0.05, 0.11], GUN),
+        Part::cube("barrel", [0.0, 0.042, -0.425], [0.02, 0.02, 0.15], color),
+        Part::cube("stock", [0.0, 0.02, 0.205], [0.04, 0.05, 0.11], color),
         Part::empty("socket_rail_top", [0.0, 0.083, -0.042], json!({})),
     ])
+}
+
+/// The rifle in the gun's grey.
+fn rifle() -> Vec<u8> {
+    rifle_in(GUN)
 }
 
 impl Part {
@@ -342,6 +357,12 @@ fn pack() -> Vec<u8> {
 /// (its centre at the eye's height) and the rifle in its hands. The reticle image of the
 /// test's scope: none (the lens declares no image), so nothing is handed over for it.
 fn scene(dir: &Temp, s: &mut Server) {
+    scene_with(dir, s, &[]);
+}
+
+/// [`scene`] with more model files beside the rest, `(file, bytes)` under `assets/models/`,
+/// written before the project opens.
+fn scene_with(dir: &Temp, s: &mut Server, extra: &[(&str, Vec<u8>)]) {
     let made = run_in(
         &dir.0,
         &["project", "new", "game", "--id", "game", "--name", "Game"],
@@ -356,6 +377,10 @@ fn scene(dir: &Temp, s: &mut Server) {
         ("optic_4x.glb", optic_4x()),
         ("pack.glb", pack()),
     ] {
+        std::fs::write(models.join(name), bytes).unwrap();
+        std::fs::write(models.join(format!("{name}.license.json")), RECORD).unwrap();
+    }
+    for (name, bytes) in extra {
         std::fs::write(models.join(name), bytes).unwrap();
         std::fs::write(models.join(format!("{name}.license.json")), RECORD).unwrap();
     }
@@ -937,4 +962,225 @@ fn a_lens_shows_at_300_m_what_the_aimed_eye_shows_at_75_m() {
     s.ok("sim.stop", json!({}));
     assert!(s.finish());
     plates(&dir, "lenslod", &["men-bare.png", "men-scoped.png"]);
+}
+
+/// Whether a pixel is the test weapon's magenta: red and blue well over the green, whatever
+/// the light (a face in the sun or in the sky's shade).
+fn is_magenta(c: [u8; 3]) -> bool {
+    let (r, g, b) = (i32::from(c[0]), i32::from(c[1]), i32::from(c[2]));
+    r > 45 && b > 45 && r > g + 30 && b > g + 30
+}
+
+/// Whether two pictures differ at a pixel by more than a little.
+fn differs(a: &[u8], b: &[u8], x: usize, y: usize) -> bool {
+    let i = (y * WIDTH + x) * 4;
+    (0..3).any(|k| a[i + k].abs_diff(b[i + k]) >= 24)
+}
+
+/// The pixel a point of the weapon is seen at through `camera`: `point` is in the weapon's
+/// own axes, on the frame `root` ([`root_frame`]); the renderer's own projection says where
+/// the camera shows it. `None` outside the picture (or behind the eye).
+fn seen_at(camera: &Value, root: DMat4, point: [f64; 3]) -> Option<(usize, usize)> {
+    let v = |k: &str| -> DVec3 {
+        let a = &camera[k];
+        DVec3::new(
+            a[0].as_f64().unwrap(),
+            a[1].as_f64().unwrap(),
+            a[2].as_f64().unwrap(),
+        )
+    };
+    let camera = gamecraft_render::Camera {
+        position: v("position").to_array(),
+        target: v("target").to_array(),
+        fov_y_deg: camera["fov_y_deg"].as_f64().unwrap(),
+    };
+    let [x, y] = camera.project(
+        root.transform_point3(DVec3::from_array(point)).to_array(),
+        WIDTH as f64 / HEIGHT as f64,
+    )?;
+    let column = ((x + 1.0) * 0.5 * WIDTH as f64).round();
+    let row = ((1.0 - y) * 0.5 * HEIGHT as f64).round();
+    Some((
+        usize::try_from(column as isize)
+            .ok()
+            .filter(|c| *c < WIDTH)?,
+        usize::try_from(row as isize).ok().filter(|r| *r < HEIGHT)?,
+    ))
+}
+
+/// Copies stills of `dir` to `GAMECRAFT_OUT_DIR` under the names given, for a person to look
+/// at (CI collects that folder as the `pictures-<shard>` artifact); nothing without it.
+fn keep(dir: &Temp, stills: &[(&str, &str)]) {
+    let Some(out) = std::env::var_os("GAMECRAFT_OUT_DIR") else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    for (name, kept) in stills {
+        std::fs::copy(dir.path(name), out.join(kept)).unwrap();
+    }
+}
+
+/// Through the eyes of a body lying on the ground, a picture rests what it carries at the
+/// height of its sight, as the window does (`docs/design/held-weapon.md`, *Lying*): on the
+/// elbows the eye is 0.33 m up, and the weapon's receiver is level with the horizon line,
+/// whole in the view, where a standing body carries it 20 cm under the eye and the lower
+/// half of it is under the ground. Until 2026-12-08 `view.render` did not hand the renderer
+/// the body's lie share (only the window worked it out), so a still of a lying character drew
+/// the weapon where a standing body holds it (found by the weapon-stance work, PR #13). The
+/// same picture without the weapon says where the weapon is: where the two differ. The
+/// stills are kept as `render-held-standing.png`, `render-held-prone.png` and
+/// `render-held-prone-bare.png`.
+#[test]
+fn a_picture_through_a_lying_body_s_eyes_rests_its_weapon_at_its_sight() {
+    let dir = Temp::new("sights-prone");
+    let mut s = serve(&dir);
+    scene_with(&dir, &mut s, &[("rifle_magenta.glb", rifle_in(MAGENTA))]);
+    let Some(mut s) = warmed(s) else {
+        return;
+    };
+    // The magenta rifle in the Scout's hands, in place of the grey one.
+    s.ok(
+        "attachment.remove",
+        json!({"entity": "Scout", "path": ["rifle"]}),
+    );
+    s.ok(
+        "attachment.add",
+        json!({"entity": "Scout", "socket": "rifle", "asset": "models/rifle_magenta.glb"}),
+    );
+    s.ok("sim.start", json!({}));
+    let standing = shot(&mut s, "standing.png", None);
+    assert_eq!(standing["ok"], true, "{standing}");
+    let up = standing["result"]["camera"]["position"][1]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (up - 1.65).abs() < 1e-6,
+        "standing, the eye is 1.65 m up: {up}"
+    );
+    // Prone, up on the elbows, in time (the body goes down at its stated rate).
+    s.ok("sim.input", json!({"entity": "Scout", "stance": "prone"}));
+    s.ok("sim.step", json!({"ticks": 150}));
+    let state = s.ok("sim.state", json!({"for": "Scout"}));
+    let scout = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Scout")
+        .unwrap();
+    let prone = shot(&mut s, "prone.png", None);
+    assert_eq!(prone["ok"], true, "{prone}");
+    assert_eq!(
+        prone["result"]["problems"],
+        json!([]),
+        "{}",
+        prone["result"]["problems"]
+    );
+    // The same picture with empty hands, at the same tick: where the two differ, the weapon
+    // is.
+    s.ok(
+        "attachment.remove",
+        json!({"entity": "Scout", "path": ["rifle"]}),
+    );
+    let bare = shot(&mut s, "bare.png", None);
+    assert_eq!(bare["ok"], true, "{bare}");
+    assert_eq!(
+        prone["result"]["camera"], bare["result"]["camera"],
+        "the camera does not move when the weapon goes"
+    );
+    assert!(s.finish());
+    keep(
+        &dir,
+        &[
+            ("standing.png", "render-held-standing.png"),
+            ("prone.png", "render-held-prone.png"),
+            ("bare.png", "render-held-prone-bare.png"),
+        ],
+    );
+
+    // The eye on the elbows: 0.33 m over the ground (the upright share of 1.65 m), as the
+    // simulation says of it, and level.
+    let camera = &prone["result"]["camera"];
+    let eye = DVec3::new(
+        camera["position"][0].as_f64().unwrap(),
+        camera["position"][1].as_f64().unwrap(),
+        camera["position"][2].as_f64().unwrap(),
+    );
+    let own = scout["eye"].as_array().unwrap();
+    let own_y = own[1].as_f64().unwrap();
+    assert!(
+        (eye.y - 0.33).abs() < 0.01,
+        "on the elbows: {eye:?} ({own_y})"
+    );
+    assert!(
+        (eye.y - own_y).abs() < 1e-9,
+        "{eye:?} against the simulation's {own_y}"
+    );
+    let target = DVec3::new(
+        camera["target"][0].as_f64().unwrap(),
+        camera["target"][1].as_f64().unwrap(),
+        camera["target"][2].as_f64().unwrap(),
+    );
+    assert!((target.y - eye.y).abs() < 1e-6, "looking level: {target:?}");
+    // The hold the rifle declares (its receiver's `extras.gamecraft.hold`): the hip pose's
+    // defaults, and its rear sight's point 10 cm over the origin and 19 cm behind it.
+    let hold = Hold {
+        sight_m: [0.0, 0.10, 0.19],
+        ..Hold::default()
+    };
+    let ahead = target - eye;
+    let resting = root_frame(eye, ahead, Held::settled(false).lying(1.0), &hold).unwrap();
+    let carried = root_frame(eye, ahead, Held::settled(false), &hold).unwrap();
+    // Points on the weapon in its own axes: the top of the receiver, the middle of it and
+    // further along, the top of the barrel, and the receiver's left side.
+    let tops = [
+        [0.0, 0.087, -0.1],
+        [0.0, 0.087, -0.3],
+        [0.0, 0.052, -0.425],
+        [-0.025, 0.052, -0.2],
+    ];
+    let (w, h, armed) = pixels(&dir, "prone.png");
+    assert_eq!((w as usize, h as usize), (WIDTH, HEIGHT));
+    let (_, _, empty_handed) = pixels(&dir, "bare.png");
+    let mut magenta = 0;
+    for p in tops {
+        let Some(pixel) = seen_at(camera, resting, p) else {
+            panic!("the resting weapon's {p:?} is not in the picture");
+        };
+        let (c, free) = (
+            at(&armed, pixel.0, pixel.1),
+            at(&empty_handed, pixel.0, pixel.1),
+        );
+        println!("resting {p:?} at {pixel:?}: {c:?}, without the weapon {free:?}");
+        assert!(
+            differs(&armed, &empty_handed, pixel.0, pixel.1),
+            "the resting weapon's {p:?} is not drawn at {pixel:?}: {c:?} against {free:?}"
+        );
+        magenta += usize::from(is_magenta(c));
+    }
+    assert!(
+        magenta >= 3,
+        "{magenta} of the resting weapon's four points are its colour"
+    );
+    // The same points of the weapon carried 20 cm under the eye, as a standing body holds
+    // it: none of it is there in the lying body's picture (the ground is, and under the
+    // weapon its shadow, which is not magenta).
+    let mut checked = 0;
+    for p in [tops[0], tops[1], tops[3]] {
+        let Some(pixel) = seen_at(camera, carried, p) else {
+            continue;
+        };
+        let c = at(&armed, pixel.0, pixel.1);
+        println!("carried low {p:?} at {pixel:?}: {c:?}");
+        assert!(
+            !is_magenta(c),
+            "the weapon is drawn 20 cm under the eye, as a standing body carries it: \
+             {p:?} at {pixel:?}: {c:?}"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked == 3,
+        "{checked} of the low weapon's points were in the picture"
+    );
 }

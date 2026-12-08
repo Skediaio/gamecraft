@@ -2477,11 +2477,21 @@ mod tests {
                 .any(|w| matches!(w.kind, Kind::Notices { .. })),
             "the built-in profile shows the notices"
         );
-        // The magazine by feel through a band's key.
+        // The magazine by feel through a band's key: full only of a full magazine (a share
+        // of 1), nearly full from three quarters up (2026-12-08: until then one shot of a full
+        // magazine read full).
         let texts = (&engine, "nl-BE".to_string());
         assert_eq!(
-            profile.magazine_feel(0.9, &texts).as_deref(),
+            profile.magazine_feel(1.0, &texts).as_deref(),
             Some("MAGAZIJN VOL")
+        );
+        assert_eq!(
+            profile.magazine_feel(0.9, &texts).as_deref(),
+            Some("MAGAZIJN BIJNA VOL")
+        );
+        assert_eq!(
+            profile.magazine_feel(0.75, &texts).as_deref(),
+            Some("MAGAZIJN BIJNA VOL")
         );
         assert_eq!(
             profile.magazine_feel(0.2, &texts).as_deref(),

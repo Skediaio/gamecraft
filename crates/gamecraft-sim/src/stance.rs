@@ -336,14 +336,31 @@ impl Posture {
         self.upright * character.eye_height_m
     }
 
+    /// How far the body lies, for what it carries: 0 from the crouch's lowest notch up, where
+    /// the hip carries a weapon as standing does; 1 from prone's highest notch down (up on the
+    /// elbows, and flat); by share in between, as the body goes down and comes up, over the
+    /// range [`Posture::reach`] grows. A first-person view rests a weapon at the height of its
+    /// sight by it (`gamecraft_render::held::Held::lying`), the window and a picture alike
+    /// (`docs/design/held-weapon.md`, *Lying*): one function, so the two cannot drift apart.
+    /// 0 for an upright share that is not a number.
+    pub fn lying(&self) -> f64 {
+        let (prone_high, crouch_low) = (
+            Stance::Prone.upright_of_notch(1),
+            Stance::Crouch.upright_of_notch(0),
+        );
+        match (prone_high, crouch_low) {
+            (Some(low), Some(high)) if high > low && self.upright.is_finite() => {
+                ((high - self.upright) / (high - low)).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
+    }
+
     /// How far the body lies along the ground ahead of its feet, metres: 0 upright, and
     /// `height - 2 * radius` once it is prone up on the elbows (the body's length without its
-    /// head and feet). It grows between the lowest crouch and prone.
+    /// head and feet). It grows between the lowest crouch and prone, by [`Posture::lying`].
     pub fn reach(&self, character: &Character) -> f64 {
-        let (_, prone_high) = Stance::Prone.ends();
-        let (crouch_low, _) = Stance::Crouch.ends();
-        let lying = ((crouch_low - self.upright) / (crouch_low - prone_high)).clamp(0.0, 1.0);
-        lying * (character.height_m - 2.0 * character.radius_m).max(0.0)
+        self.lying() * (character.height_m - 2.0 * character.radius_m).max(0.0)
     }
 
     /// Where the eye is: above the feet by the upright share of `eye_height_m`, ahead by
@@ -588,6 +605,52 @@ mod tests {
         assert_eq!(p.speed_share(), 1.0);
         assert_eq!(p.spread(0.0, 1.6), 1.0);
         assert_eq!(p.reach(&c()), 0.0);
+    }
+
+    #[test]
+    fn the_body_lies_from_prone_down_and_stands_from_the_crouch_up() {
+        assert_eq!(Posture::default().lying(), 0.0);
+        for (upright, wanted) in [
+            (1.0, 0.0),
+            (0.80, 0.0),
+            (0.65, 0.0),
+            (0.45, 0.0),
+            (0.325, 0.5),
+            (0.20, 1.0),
+            (0.10, 1.0),
+        ] {
+            let posture = Posture {
+                upright,
+                ..Posture::default()
+            };
+            assert!(
+                (posture.lying() - wanted).abs() < 1e-9,
+                "{upright}: {}",
+                posture.lying()
+            );
+        }
+        // On the way down, by share: 0.3 upright is 0.6 of the way from the crouch's lowest
+        // notch to prone's highest.
+        let partly = Posture {
+            upright: 0.3,
+            ..Posture::default()
+        };
+        assert!((partly.lying() - 0.6).abs() < 1e-9, "{}", partly.lying());
+        // The reach grows by it: half lying, half of the 1.2 m a 1.8 m body of 0.3 m radius
+        // covers; the same formula, so a picture's weapon rests where the eye moves out to.
+        assert!(
+            (partly.reach(&c()) - 0.6 * 1.2).abs() < 1e-9,
+            "{}",
+            partly.reach(&c())
+        );
+        assert_eq!(
+            Posture {
+                upright: f64::NAN,
+                ..Posture::default()
+            }
+            .lying(),
+            0.0
+        );
     }
 
     #[test]

@@ -1008,6 +1008,7 @@ impl Host {
             // as a picture poses it: lowered, or tilting in a reload.
             reload: None,
             down: None,
+            lying: 0.0,
             shadow_filter: None,
             shadow_radius_m: None,
             exposure: None,
@@ -1574,6 +1575,7 @@ impl Host {
             reloads,
             downs,
             down,
+            lying: 0.0,
             bodies,
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),

@@ -172,6 +172,81 @@ fn a_first_person_picture_is_aimed_when_the_character_aims() {
     assert!(!seen.borrow().last().unwrap().request.aiming);
 }
 
+/// Through the eyes of a body that lies, what it carries rests at the height of its sight, as
+/// the window holds it (`docs/design/held-weapon.md`, *Lying*): the request the renderer is
+/// handed says how far the body lies, the simulation's own share of its posture
+/// (`gamecraft_sim::Posture::lying`), and only in the first person of a running world. Until
+/// 2026-12-08 only the window worked the share out, so a still of a lying character drew its
+/// weapon 20 cm under the eye, under the ground (found by the weapon-stance work, PR #13).
+#[test]
+fn a_first_person_picture_is_handed_how_far_the_followed_body_lies() {
+    let (mut h, seen) = host_with_pictures(host());
+    let eyes = json!({"follow": {"entity": 3, "view": "first_person"}});
+    let behind = json!({"follow": {"entity": 3, "view": "third_person"}});
+    // Not played: the body is the document's, standing.
+    ok(&mut h, "view.render", eyes.clone());
+    assert_eq!(seen.borrow().last().unwrap().request.lying, 0.0);
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "view.render", eyes.clone());
+    assert_eq!(seen.borrow().last().unwrap().request.lying, 0.0, "standing");
+    // Down to the ground: on the way, by share; prone, 1, as the window's own frame has it.
+    ok(&mut h, "sim.input", json!({"entity": 3, "stance": "prone"}));
+    ok(&mut h, "sim.step", json!({"ticks": 60}));
+    ok(&mut h, "view.render", eyes.clone());
+    let going_down = seen.borrow().last().unwrap().request.lying;
+    assert!(
+        going_down > 0.0 && going_down < 1.0,
+        "on the way down, by share: {going_down}"
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 90}));
+    ok(&mut h, "view.render", eyes.clone());
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 1.0, "prone, up on the elbows");
+    // The same share the window works out for its own frame, from the posture the picture
+    // poses the body by.
+    let posture = *h.session().live().unwrap().posture(EntityId(3)).unwrap();
+    assert_eq!(last.lying, posture.lying());
+    let body = last
+        .bodies
+        .iter()
+        .find(|(id, _)| *id == EntityId(3))
+        .map(|(_, body)| body.upright)
+        .unwrap();
+    assert_eq!(body, posture.upright);
+    assert!((body - 0.2).abs() < 1e-9, "{body}");
+    // From behind the body nothing is held in the first person, however far it lies.
+    ok(&mut h, "view.render", behind);
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 0.0, "the third person holds nothing");
+    assert!(
+        last.bodies.iter().any(|(id, _)| *id == EntityId(3)),
+        "the body is still posed lying: {:?}",
+        last.bodies
+    );
+    // The crouch carries the weapon as standing does.
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": 3, "stance": "crouch"}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 120}));
+    ok(&mut h, "view.render", eyes);
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 0.0, "crouched: {:?}", last.bodies);
+    // Stopped, the document stands.
+    ok(&mut h, "sim.input", json!({"entity": 3, "stance": "prone"}));
+    ok(&mut h, "sim.step", json!({"ticks": 150}));
+    ok(&mut h, "sim.stop", json!({}));
+    ok(
+        &mut h,
+        "view.render",
+        json!({"follow": {"entity": 3, "view": "first_person"}}),
+    );
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.lying, 0.0, "nothing plays: the document stands");
+    assert!(last.bodies.is_empty());
+}
+
 #[test]
 fn a_picture_receives_the_live_weapon_switch_and_its_progress() {
     let (mut h, seen) = host_with_pictures(host());
