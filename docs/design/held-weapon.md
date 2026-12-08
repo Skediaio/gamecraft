@@ -416,7 +416,10 @@ unmagnified sight draws all of it as ever: its picture is the eye's own view. Un
 the optic's own model alone was left out, 10 km below the world, which grew the scene's
 bounds, their bottom being the floor the shadow maps are cast down to. Open: a faint,
 defocused silhouette of the weapon instead of nothing, as data on the optic (off by default);
-not built.
+not built. Measured with the mannequin, the gloves and the example weapon (`crates/gamecraft-render/tests/first_person_body.rs`,
+`a_magnified_sight_leaves_the_viewer_s_body_hands_and_weapon_out_of_its_picture`, stills
+`fp-scope-4x.png` and `fp-scope-dot.png`): in the id picture not one pixel inside the eyepiece
+is the body's, the gear's or the weapon's; through the same optic as a red dot they are drawn.
 
 **What a lens shows far away** (2026-12-06, `decisions.md`). The world through the lens is
 the world the aimed eye shows as many times nearer, in what it draws too. A model's levels

@@ -48,9 +48,16 @@ Decisions:
   point's matrix too.
 - **Left out, like the hidden head, is per character, not per model.** Characters drawn
   with one model share its character group and its palette list; the viewer's own row is
-  the one changed. Until today the row was chosen for the whole group when the viewer was
-  in it, so every character drawn with the viewer's model stood headless in a first-person
-  view, and left out per group would have emptied the lens of the viewer's squad mates too.
+  the one changed. Until today the row was chosen for the whole group when the hidden
+  character was in it: the character the camera follows has a group of its own, so the
+  window's first person never showed it, but a character hidden without being followed had
+  every other character of its model in its group, and those stood headless; and left out
+  per group would have emptied the lens of the viewer's squad mates too. Measured on a
+  squad mate (`first_person_body.rs`, followed and not followed), a second bug of the same
+  picture came out and is fixed with it: the renderer keeps the instances of a skinned
+  item sorted by ground cell, and a palette sent on its own went to the list's place, not
+  the sorted one, so two characters of one group in different cells took each other's pose
+  from the second frame on.
 - **The same in a window and in a still**: both paths place the held weapon, skin the bodies
   and draw the eyepiece from one `ScopeFrame`, which now says whether the lens magnifies.
   Measured (`crates/gamecraft-render/tests/held.rs`,

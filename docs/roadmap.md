@@ -1759,8 +1759,10 @@ Pulled forward in part (2026-11-28, play tests):
   `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`, pictures
   `render-held-scope-own-*.png`): red before green, the rifle's grey over the lower half of
   the lens view before, the world to empty hands now; the window's frame and the still
-  agree. Open: a faint, defocused silhouette of the weapon in its place, as data on the
-  optic (off by default).
+  agree. The same with the mannequin, the gloves and the example weapon, a 4x optic on the
+  weapon's sight, in an id picture (`crates/gamecraft-render/tests/first_person_body.rs`,
+  stills `fp-scope-4x.png` and `fp-scope-dot.png`). Open: a faint, defocused silhouette of
+  the weapon in its place, as data on the optic (off by default).
 - ~~**Focus zoom: a click of the aim button toggles the aim, holding it focuses the view**~~:
   done 2026-12-01, from a play test (`design/controls.md`, *A click and a hold on one button*;
   `design/held-weapon.md`, *Focus*). A `click` trigger beside the `hold` on one button: the
