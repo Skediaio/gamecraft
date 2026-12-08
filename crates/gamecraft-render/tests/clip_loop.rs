@@ -513,7 +513,8 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
     let b = animation(&data);
     let plays = layers(b, &[brake]);
     assert_eq!(plays.len(), 1);
-    assert!(!playback::wanted(&plays, 0, 5.3));
+    // Past its end (0.3 s as the file's single precision gives it is a hair over 0.3).
+    assert!(!playback::wanted(&plays, 0, 5.31), "ended over nothing");
     assert!(playback::wanted(&plays, 0, 5.2));
     // A clip of no length, looping, is its one key at any time.
     let still = [by_name("still", 3.0)];
