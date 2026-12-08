@@ -59,6 +59,7 @@ mod lower;
 mod marking_cmds;
 mod menus;
 mod models;
+mod mounts;
 mod music;
 mod nav;
 mod nav_flatten;

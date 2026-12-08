@@ -268,6 +268,7 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
         yaw_deg: 0.0,
         camera: None,
+        mount: None,
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
         gamecraft_world::Vehicle {
@@ -295,6 +296,41 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         )
         .unwrap();
     }
+    s
+}
+
+/// Commands whose example needs a vehicle with a ring mount and Scout serving it:
+/// `vehicle.aim` turns the mount of the seat the gunner sits in.
+const NEEDS_MOUNT: [&str; 1] = ["vehicle.aim"];
+
+/// The crate with seats, playing, given a third seat `gunner` with a ring mount through
+/// `vehicle.set` while it plays, and Scout in it: the ring over its roof, the muzzle a metre
+/// ahead of the trunnion, a launcher without spread.
+fn session_with_mount() -> Session {
+    let mut s = session_with_seats(true, false);
+    let seats = serde_json::json!([
+        {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5],
+         "exit": [-1.6, 1.0, -0.5]},
+        {"id": "passenger", "role": "passenger", "position": [0.4, 0.1, -0.5],
+         "exit": [1.6, 1.0, -0.5]},
+        {"id": "gunner", "role": "gunner", "position": [0.0, 0.6, 0.9], "exit": [1.6, 1.0, 0.9],
+         "mount": {
+             "ring": "ring", "cradle": "cradle",
+             "trunnion": [0.0, 1.1, 0.2], "muzzle": [0.0, 1.2, -0.8],
+             "launcher": {"muzzle_velocity_mps": 800, "ballistic_coefficient": 199.6,
+                          "dispersion_mrad": 0, "magazine": 100}
+         }}
+    ]);
+    s.run(
+        "vehicle.set",
+        &serde_json::json!({"entity": "Crate", "seats": seats}),
+    )
+    .unwrap();
+    s.run(
+        "vehicle.enter",
+        &serde_json::json!({"entity": "Scout", "vehicle": "Crate", "seat": "gunner"}),
+    )
+    .unwrap();
     s
 }
 
@@ -588,6 +624,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_team(scope == Scope::Play)
     } else if NEEDS_SEATS.contains(&name) {
         session_with_seats(scope == Scope::Play, name != "vehicle.enter")
+    } else if NEEDS_MOUNT.contains(&name) {
+        session_with_mount()
     } else if NEEDS_HANDS.contains(&name) {
         session_with_hands(name != "body.pick_up")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {

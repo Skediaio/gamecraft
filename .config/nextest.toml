@@ -49,6 +49,7 @@ binary_id(=gamecraft-render::map_vector) |
 binary_id(=gamecraft-render::markings) |
 binary_id(=gamecraft-render::mocap) |
 binary_id(=gamecraft-render::models) |
+binary_id(=gamecraft-render::mounts) |
 binary_id(=gamecraft-render::night) |
 binary_id(=gamecraft-render::orientation) |
 binary_id(=gamecraft-render::parts) |

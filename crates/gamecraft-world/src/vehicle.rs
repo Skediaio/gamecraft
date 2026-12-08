@@ -1082,6 +1082,11 @@ pub struct Seat {
     /// out: the player's usual camera at the seat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<WorldCamera>,
+    /// The ring mount a gunner seated here traverses and fires (`docs/design/physics.md`,
+    /// *A ring mount*): the nodes of the model that turn, the launcher, the limits and the
+    /// rates. Left out: nobody seated here serves a weapon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<crate::RingMount>,
 }
 
 /// The fields of a seat as a file names them, before they are checked: the camera is read as
@@ -1096,6 +1101,8 @@ struct SeatFields {
     exit: [f64; 3],
     yaw_deg: Option<f64>,
     camera: Option<serde_json::Value>,
+    #[serde(default)]
+    mount: Option<crate::RingMount>,
 }
 
 impl<'de> Deserialize<'de> for Seat {
@@ -1113,6 +1120,7 @@ impl<'de> Deserialize<'de> for Seat {
             exit: fields.exit,
             yaw_deg: fields.yaw_deg.unwrap_or(0.0),
             camera,
+            mount: fields.mount,
         })
     }
 }
@@ -1127,6 +1135,7 @@ impl Seat {
             exit,
             yaw_deg: 0.0,
             camera: None,
+            mount: None,
         }
     }
 
@@ -1193,6 +1202,9 @@ impl Seat {
                 camera
             };
             camera.validate().map_err(|why| prefixed(why, index, ctx))?;
+        }
+        if let Some(mount) = &self.mount {
+            mount.validate(ctx, index)?;
         }
         Ok(())
     }

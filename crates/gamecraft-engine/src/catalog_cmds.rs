@@ -1762,7 +1762,7 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "seats",
-        "[{id, role, position, exit, yaw_deg, camera}]",
+        "[{id, role, position, exit, yaw_deg, camera, mount}]",
         None,
         "0 to 16. Where characters sit: `id` names the seat to vehicle.enter; `role` is \
          driver, gunner, passenger or a pack's own (passenger), and only a driver's seat \
@@ -1770,8 +1770,14 @@ const VEHICLE_FIELDS: &[Field] = &[
          and takes ai.drive; `position` and `exit` are [x, y, z] in the entity's own frame \
          (where the occupant sits and where it steps out); `yaw_deg` -180 to 180 (0) turns it \
          from the entity's facing; `camera` is what the player seated there sees, in the world \
-         camera's format (design/camera.md), its points in the entity's frame. Left out: \
-         nobody can enter. Not written while empty.",
+         camera's format (design/camera.md), its points in the entity's frame; `mount` is \
+         the ring mount the one seated here serves, a gunner's (design/physics.md, *A ring \
+         mount*): {ring, cradle, trunnion, muzzle, launcher, traverse, elevation, \
+         traverse_deg_s, elevation_deg_s}, the nodes of the model that turn, where the \
+         cradle's axis and the muzzle are in the entity's own frame, a `launcher` block, the \
+         ring's sector and the cradle's limits in degrees and their rates in degrees per \
+         second; its occupant turns it with its look (sim.input) or vehicle.aim, and fires it \
+         with `fire`. Left out: nobody can enter. Not written while empty.",
     ),
     field(
         "enter_reach_m",
@@ -2383,7 +2389,8 @@ const KINDS: &[Kind] = &[
                   and its shape or model is the chassis. sim.input drives it by its own id with \
                   `throttle`, `steer` and `brake`, or a character seated in a driver's seat \
                   (vehicle.enter, vehicle.exit); with a `drivetrain` the `handbrake`, the \
-                  `clutch` pedal and the gearbox's and differentials' buttons as well. \
+                  `clutch` pedal and the gearbox's and differentials' buttons as well. A \
+                  seat's `mount` is a ring mount its gunner traverses and fires (vehicle.aim). \
                   vehicle.add, vehicle.set, vehicle.remove and \
                   vehicle.inspect drive it while playing. Its `zones` are where a round can \
                   hurt it: each with armour and health; a wheel at no health goes flat, an \

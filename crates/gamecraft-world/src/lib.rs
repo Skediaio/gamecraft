@@ -145,6 +145,7 @@ pub mod nav_link;
 mod placement;
 mod prefab;
 pub mod prism;
+pub mod ring_mount;
 pub mod road;
 mod scale;
 mod scenario;
@@ -283,6 +284,7 @@ pub use model::{
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
+pub use ring_mount::RingMount;
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
     RoadRuts, RoadUv, RoadWear, RutBand, free_road_tier, raycast_roads, retier_roads,

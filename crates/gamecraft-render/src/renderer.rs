@@ -21,6 +21,7 @@ use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
 use crate::marks;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
+use crate::mounts::MountPose;
 use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
@@ -2738,6 +2739,10 @@ pub struct WorldRenderer {
     /// ([`WorldRenderer::set_wheels`]); a vehicle not in it shows its wheels as the document
     /// has them, at rest.
     wheels: BTreeMap<EntityId, Vec<WheelPose>>,
+    /// What the simulation says of the ring mounts of each vehicle, set by the host
+    /// ([`WorldRenderer::set_mounts`]); a vehicle not in it shows its mounts as the document
+    /// has them, at rest.
+    mounts: BTreeMap<EntityId, Vec<MountPose>>,
     /// The ruts the wheels of the run left in soft ground, as the host last handed them
     /// ([`WorldRenderer::set_ruts`]) and as they are drawn.
     ruts: RutDrawn,
@@ -3426,6 +3431,7 @@ impl WorldRenderer {
             units,
             wheel_meshes,
             wheels: BTreeMap::new(),
+            mounts: BTreeMap::new(),
             ruts: RutDrawn::default(),
             own_field: None,
             terrain_material,
@@ -4310,6 +4316,24 @@ impl WorldRenderer {
     /// said anything.
     pub fn wheel_poses(&self) -> &BTreeMap<EntityId, Vec<WheelPose>> {
         &self.wheels
+    }
+
+    /// Says how the simulation has each vehicle's ring mounts, for the next frame or
+    /// picture: per entity, one [`MountPose`] per seat of its `vehicle` component that has a
+    /// `mount`, in the seats' order (`vehicle.inspect` gives them). A vehicle left out, or a
+    /// mount beyond what was given for it, shows as the document has it: the ring at its
+    /// rest, the cradle level. Nothing is rebuilt: the mounts follow between syncs, as the
+    /// wheels do ([`Self::place_wheels`]).
+    pub fn set_mounts(&mut self, mounts: BTreeMap<EntityId, Vec<MountPose>>) {
+        if self.mounts != mounts {
+            self.mounts = mounts;
+        }
+    }
+
+    /// What was last said of the vehicles' ring mounts ([`Self::set_mounts`]); empty before a
+    /// host said anything.
+    pub fn mount_poses(&self) -> &BTreeMap<EntityId, Vec<MountPose>> {
+        &self.mounts
     }
 
     /// Says where the wheels of the run left ruts in soft ground, for the next frame or
@@ -6670,6 +6694,7 @@ impl WorldRenderer {
             built,
             models,
             wheels,
+            mounts,
             posed,
             hands,
             ..
@@ -6736,6 +6761,68 @@ impl WorldRenderer {
                 }
                 if !drawn && !stuck {
                     cylinders.push(crate::wheels::cylinder_frame(e, wheel, &pose).as_mat4());
+                }
+            }
+            if !hidden.is_empty() {
+                left_out.push((vehicle.entity, hidden));
+            }
+        }
+        // The ring mounts of the seats: their `ring` and `cradle` nodes where the file has
+        // them, turned as the simulation has them (`crate::mounts`); a mount at its rest
+        // draws its nodes as the row would. The node's triangles and those of every node
+        // under it that no other part moves are its mover's (`model::Animation::mover_of`).
+        for vehicle in crate::mounts::vehicles_of(&world) {
+            let Some(e) = world.entity(vehicle.entity) else {
+                continue;
+            };
+            let Some(model) = vehicle.model.as_ref().and_then(|m| {
+                models
+                    .get(&m.asset)
+                    .and_then(|m| m.as_ref().ok())
+                    .map(|resident| (m, resident))
+            }) else {
+                continue;
+            };
+            let mut hidden = Vec::new();
+            for (index, mount) in vehicle.mounts.iter().enumerate() {
+                let pose = mounts
+                    .get(&vehicle.entity)
+                    .and_then(|p| p.get(index).copied())
+                    .unwrap_or(MountPose::AT_REST)
+                    .sane();
+                for (turn, node) in [
+                    (crate::mounts::ring_frame(mount, &pose), mount.ring.as_str()),
+                    (
+                        crate::mounts::cradle_frame(mount, &pose),
+                        mount.cradle.as_str(),
+                    ),
+                ] {
+                    if let Some(item) = built
+                        .wheel_nodes
+                        .iter()
+                        .find(|i| i.asset == model.0.asset && i.node == node)
+                    {
+                        // The node's parts are in model space, brought into the node's own
+                        // frame by `from_node`: the node's origin, turned about the trunnion,
+                        // puts them back where the file has them at rest, and turned with the
+                        // ring and the cradle otherwise, whatever the node's origin is.
+                        let origin = item.from_node.inverse().transform_point3(DVec3::ZERO);
+                        let frame = turn * DMat4::from_translation(origin);
+                        groups
+                            .entry((model.0.asset.clone(), node.to_owned()))
+                            .or_default()
+                            .push(
+                                crate::wheels::node_frame(
+                                    e,
+                                    frame,
+                                    model_size(e, model.0),
+                                    item.from_node,
+                                    item.axes,
+                                )
+                                .as_mat4(),
+                            );
+                        hidden.push(node.to_owned());
+                    }
                 }
             }
             if !hidden.is_empty() {
@@ -8363,8 +8450,19 @@ impl WorldRenderer {
     /// ([`Self::place_wheels`]): for every wheel of every vehicle with a model, the item of
     /// its `wheel_<i>` and of its `hub_<i>` where the file has the node (a part of the model
     /// since the upload read it so, [`separable_of`]), each made once. A wheel without its
-    /// node is drawn as a plain cylinder.
+    /// node is drawn as a plain cylinder. The ring mounts of the seats' `ring` and `cradle`
+    /// nodes are made here too (`crate::mounts`).
     fn wheel_nodes(&mut self, world: &World) {
+        let want = |this: &mut Self, asset: &str, node: &str| {
+            let had = this
+                .built
+                .wheel_nodes
+                .iter()
+                .any(|i| i.asset == asset && i.node == node);
+            if !had && let Some(item) = this.node_item(asset, node) {
+                this.built.wheel_nodes.push(item);
+            }
+        };
         for vehicle in crate::wheels::vehicles_of(world) {
             let Some(model) = &vehicle.model else {
                 continue;
@@ -8374,15 +8472,17 @@ impl WorldRenderer {
                     gamecraft_world::vehicle_nodes::wheel_node(index),
                     gamecraft_world::vehicle_nodes::hub_node(index),
                 ] {
-                    let had = self
-                        .built
-                        .wheel_nodes
-                        .iter()
-                        .any(|i| i.asset == model.asset && i.node == node);
-                    if !had && let Some(item) = self.node_item(&model.asset, &node) {
-                        self.built.wheel_nodes.push(item);
-                    }
+                    want(self, &model.asset, &node);
                 }
+            }
+        }
+        for vehicle in crate::mounts::vehicles_of(world) {
+            let Some(model) = &vehicle.model else {
+                continue;
+            };
+            for mount in &vehicle.mounts {
+                want(self, &model.asset, &mount.ring);
+                want(self, &model.asset, &mount.cradle);
             }
         }
     }
@@ -8687,6 +8787,14 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
             for index in 0..vehicle.wheels.len() {
                 nodes.push(gamecraft_world::vehicle_nodes::wheel_node(index));
                 nodes.push(gamecraft_world::vehicle_nodes::hub_node(index));
+            }
+            // The ring and the cradle of a seat's mount turn as the simulation has them
+            // (`crate::mounts`): they are parts too.
+            for seat in &vehicle.seats {
+                if let Some(mount) = &seat.mount {
+                    nodes.push(mount.ring.clone());
+                    nodes.push(mount.cradle.clone());
+                }
             }
         }
         if let Some(launcher) = e.launcher() {

@@ -89,6 +89,7 @@ pub const RECORDED_PLAY_COMMANDS: [&str; 30] = [
     "vehicle.enter",
     "vehicle.exit",
     "vehicle.repair",
+    "vehicle.aim",
     "ai.drive",
 ];
 

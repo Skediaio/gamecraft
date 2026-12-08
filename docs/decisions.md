@@ -8,6 +8,49 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-07: A ring mount is data of a seat, the gunner's look turns it at its rates, an agent aims it with `vehicle.aim`, and its round carries the vehicle's velocity
+
+Vehicle sprint B (`design/physics.md`, *A ring mount*; `design/camera.md`, *A gunner's
+  camera*): `mount` on a seat of the `vehicle` component, the ring and the cradle turned by the
+gunner's look, `vehicle.aim`, `query.aim` for the mount, the round from the cradle's muzzle, the
+nodes drawn where the simulation has them and the gunner's camera on the cradle. Decisions:
+
+- **The mount is data of the seat, not of the vehicle.** One seat serves one mount; a vehicle
+  with several seats has several mounts, each with its own limits and launcher, and a seat
+  without one is as before. Chosen over a list on the vehicle that seats would name by index:
+  no second reference to keep stable (rule 7), and the fault of a mount is named where it
+  stands, `vehicle.seats[i].mount.<field>`.
+- **The gunner's look is the target, the mount moves towards it.** `sim.input`'s `yaw_deg` and
+  `pitch_deg` are the look in the world, as for a character on foot; each tick the ring and the
+  cradle step towards it at their rates and stop at their limits, and the gunner's body turns
+  with the ring. The sight lags the mouse, as a ring turned by hand does, and the same input
+  serves a player and a script (rule 5). Chosen over a bearing an input would give directly:
+  a player has a mouse, not a bearing, and an agent has `vehicle.aim`.
+- **`vehicle.aim` is a play command that sets the gunner's input**, after checking the look
+  against the limits; it is refused with the nearest reachable look in the vehicle's own frame,
+  and changes nothing. It is recorded in the journal, so a replay turns the mount again.
+- **A sector is `[from, to]`** in the vehicle's own frame, `to` above `from`, at most a turn
+  wide; the rest need not be inside it, and a mount whose sector does not hold its rest swings
+  to the end nearest its rest when its gunner first sits. The ring always takes the shortest
+  way to its target, as `wrap_deg_signed` says.
+- **The round is a normal projectile with the vehicle's velocity added** (`Shot.inherit`): the
+  ballistics, the hits, the events and the sounds are the ones built; `query.aim` solves with
+  `solve_moving` from the mount's muzzle. Nothing is inherited: bit for bit the shot of before.
+- **The cradle takes the kick.** A mount's aim is never kicked and nothing sways; a mount's
+  `launcher` has no `recoil`, `parts`, `ejects` or `drops` read for it, and **no impulse reaches
+  the vehicle's body**: a ring mount light enough to turn by hand does not move a vehicle of
+  tonnes, and an impulse would put the vehicle's hash in the hands of its gunner's rate of fire.
+  Open: a heavy mount's recoil as a force on the body, when a game asks for it.
+- **Hashed only once a gunner has sat**, under `HASH_MARK_MOUNTS`: every pinned hash stayed;
+  `ring-mount` is the wasmcheck oracle, with a hit on a character 100 m ahead.
+- **The gunner's camera rides the cradle** in the window: the view looks where the bore points,
+  so the player feels the lag and the limits; the controls face the bore when the player first
+  sits, so the ring does not slew. Nothing of the camera is simulation state.
+- **Drawn through the wheels' machinery**: the `ring` and `cradle` nodes are parts of the
+  model, turned about the trunnion by the same orientation the simulation gives the bore, so
+  the muzzle the picture draws is the muzzle the round leaves. A vehicle without a model draws
+  no mount (open: a placeholder ring and barrel for a mount on a shape).
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 ### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields

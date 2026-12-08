@@ -102,6 +102,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-suspension-drop",
             "vehicle-seats",
             "vehicle-slope",
+            "ring-mount",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-damage",
@@ -1828,6 +1829,67 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
     assert!(left <= 2_000, "{left}");
     let exit_err: i64 = o.hashes[SEATS_HASHES.len() + 4].1.parse().unwrap();
     assert!(exit_err <= 50, "{exit_err}");
+}
+
+/// The native checkpoints of `ring-mount`, pinned on 2026-12-07: a gunner seated at a mount,
+/// the ring turned 90 degrees to the left at half a degree a tick, an order beyond the sector
+/// refused by name, an order at a character 100 m ahead that brings the ring back, the
+/// cradle's limit refused by name, and a burst that hits the character. They move only when
+/// the Rapier version moves (the root `Cargo.toml`) or when the mount, the tick or the
+/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const RING_HASHES: [&str; 18] = [
+    "c49a7f7f5af0b258",
+    "beb04643c36070fc",
+    "a4cada694bbda7a2",
+    "38ad770446ae1dba",
+    "238123913556c3ee",
+    "2df98dc387840d8a",
+    "24b59b45145a2af8",
+    "24b59b45145a2af8",
+    "98a744285552852f",
+    "df61b0a3be2bbc29",
+    "73e259e44957ad74",
+    "70846406e735ef10",
+    "71b40f4e538ab606",
+    "71b40f4e538ab606",
+    "951980f095b860d7",
+    "1ba1117d2a9e0ec7",
+    "db5112009d42bb81",
+    "5b5e2a7164eeaaa2",
+];
+
+/// The ring mount (`ring-mount`) hashes tick 0, the tick the gunner sat and the tick it
+/// looked, every second while the ring turns, its arrival, each refusal, each order, and the
+/// tick after the burst; the scenario itself checks the bearing after each step, the two
+/// refusals and the hit.
+#[test]
+fn the_ring_mount_scenario_hashes_are_pinned_and_the_mount_did_what_it_says() {
+    let o = outcome("ring-mount");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "gunner seated",
+            "look 90 left",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "ring at 90",
+            "150 refused",
+            "order at the target",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "aimed",
+            "80 up refused",
+            "trigger held",
+            "tick 420",
+            "after the burst",
+            "tick 480",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, RING_HASHES, "golden hash changed");
 }
 
 /// The suspension scene's checkpoints: tick 0 and every 60 for fourteen seconds, and after each

@@ -1110,6 +1110,67 @@ what the window says beside it (`enter_prompt`).
   get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the
   take-over makes the controller again: so it was for part 1).
 
+### A ring mount (2026-12-07)
+
+A ring mount is the weapon a gunner traverses and fires from a seat: a ring that turns about
+the vehicle's own up and a cradle on it that raises and lowers the weapon. It is data of the
+seat it belongs to, `mount` (`control-protocol.md`, `vehicle.add`): `{ring, cradle, trunnion,
+muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}`. `ring` and `cradle`
+name the nodes of the vehicle's model that turn, each with the triangles of its own and of every
+node under it that no other part moves; `trunnion` is
+where the cradle's axis meets the ring's and `muzzle` where a round leaves at rest, both in the
+entity's own frame; `launcher` is a launcher as every other is (`ballistics.md`), so its rate,
+magazine, reloads, zero, dispersion and fire modes are the ones already built. `traverse` is the
+sector the ring moves in, degrees `[from, to]` in the vehicle's own frame (0 forward, positive
+to the left; the front arc `[-120, 120]`, the rear arc `[100, 260]`); left out, the ring goes
+round. `elevation` is `[min, max]` up from level, `[-10, 60]` by default; `traverse_deg_s` 30 and
+`elevation_deg_s` 20 by default (a ring turned by hand, a cradle cranked). Every fault is a
+sentence naming `vehicle.seats[i].mount.<field>` and the nearest valid value.
+
+- **The gunner's look drives it.** A character seated in a seat with a mount aims as a
+  character on foot does: its `sim.input` says `yaw_deg` and `pitch_deg` in the world. Each tick,
+  after the vehicles moved, the ring and the cradle turn towards that look at their rates and
+  within their limits: the sight lags the mouse, by a third of a second over a quarter turn on
+  a manual ring. The gunner's body turns with the ring. A look outside the sector or past the
+  limits brings the target to the nearest point inside: the mount goes as far as it can.
+- **`vehicle.aim`.** An agent gives the look itself: `vehicle.aim {vehicle, seat?, yaw_deg?,
+  pitch_deg?, at?}` with the world look (`yaw_deg`, `pitch_deg`, as `sim.input` names them) or a
+  point to look at (`at`: `[x, y, z]` or an entity, from the mount's muzzle). A look outside the
+  limits changes nothing and is refused with the nearest the mount reaches, in the vehicle's own
+  frame. The gunner's input is set to that look, so the mount keeps going there while the input
+  says the same; a driving vehicle turns under the ring, and the ring follows the look. Nobody
+  seated: refused, naming the seat.
+- **Nothing is hidden.** `vehicle.inspect` and `sim.state` say of each mount its `bearing_deg`
+  (the vehicle's own frame, -180 to 180), `elevation_deg`, where it is going
+  (`target_bearing_deg`, `target_elevation_deg`) and its magazine; `vehicle.aim` needs no
+  arithmetic of its own: `query.aim {from: <gunner>}` solves from the mount's muzzle with the
+  vehicle's velocity added, and its answer is the look to give.
+- **It fires through the ballistics.** `fire` held in the gunner's input fires the mount's
+  launcher from its muzzle along its bore: a normal projectile, with hits, events and sounds,
+  the launcher's rate, magazine and reloads (a press of `reload`, of `fire_mode`, and
+  `zero_adjust` are the mount's while the gunner sits there), its dispersion from the cradle
+  alone (a mount's shot is as steady as a character's standing still and aiming: `aiming`
+  narrows it further), and its zero raising the bore over the look. **The vehicle's velocity is
+  added to the round**, as it is to everything on the vehicle; `query.aim` solves with it. The
+  gunner's own launcher stays quiet while it serves the mount (`sim.fire` on the gunner is
+  refused, naming the mount), and a gunner with a body or a weapon in its hands fires that, not
+  the mount.
+- **The recoil.** The cradle takes the kick: a mount's aim is never kicked, nothing sways, and
+  **nothing of a shot moves the vehicle**: no impulse is given to its body. A mount's
+  `launcher` has no `recoil`, `parts`, `ejects` or `drops` read for it: nothing is thrown.
+- **The state hash.** What a mount keeps (where it stands, where it is going, its magazine, its
+  settings) is in the hash from the tick its gunner first sits there, under `HASH_MARK_MOUNTS`;
+  a mount left by its gunner stays where it was put. A world where nobody serves a mount hashes
+  as it did before mounts existed. The scene `ring-mount` of `gamecraft-wasmcheck` (natively
+  and as wasm, its hashes pinned) turns the ring by the look, refuses what is outside by name
+  and hits a character 100 m ahead with a burst fired as `query.aim` says.
+- **Drawn.** The picture turns the `ring` node by the bearing and the `cradle` node by the
+  elevation about the `trunnion`, as the simulation has them, as it turns the `wheel_<i>` nodes:
+  whatever the nodes' origins, the muzzle the picture draws is the muzzle the round leaves. A
+  vehicle without a mount is drawn as before; a mount on a vehicle without a model draws
+  nothing (open: a plain ring and barrel for it). The gunner's first-person camera rides the
+  cradle (`camera.md`, *A gunner's camera*).
+
 ### Pick up and throw (2026-12-05)
 
 A character with a `throw` block on its `character` component takes a light rigid body in its

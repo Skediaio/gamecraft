@@ -1212,6 +1212,10 @@ pub struct VehicleState {
     /// Its drivetrain, when the component has a `drivetrain` block: the engine, the clutch
     /// and the gear as the last step left them.
     pub drivetrain: Option<DrivetrainStateRead>,
+    /// The ring mounts of its seats ([`crate::mounts`] docs), by the seat's index: the state
+    /// of each seat that has one, `None` for each seat without one. Filled by
+    /// [`crate::Sim::vehicle`].
+    pub mounts: Vec<Option<crate::MountState>>,
 }
 
 /// A vehicle of the physics world: the wheel model over the entity's body, with what it
@@ -4403,6 +4407,7 @@ impl Physics {
             problem: vehicle.problem.clone(),
             wheels,
             drivetrain,
+            mounts: Vec::new(),
         };
         let finite = state.speed_mps.is_finite()
             && state.yaw_rate_dps.is_finite()
