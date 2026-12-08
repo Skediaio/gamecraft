@@ -220,8 +220,12 @@ fn rays_sight_and_steps_on_three_hundred_thousand_entities() {
         let (found, _) =
             ray::cast_counted(world, heights, Some(index), origin, dir, 1000.0, |_| false);
         let as_bits =
-            |f: Option<ray::Found>| f.map(|f| (f.hit.distance_m.to_bits(), f.entity.map(|e| e.0)));
-        assert_eq!(as_bits(found), as_bits(walked), "{origin:?} {dir:?}");
+            |f: Option<&ray::Found>| f.map(|f| (f.hit.distance_m.to_bits(), f.entity.map(|e| e.0)));
+        assert_eq!(
+            as_bits(found.as_ref()),
+            as_bits(walked.as_ref()),
+            "{origin:?} {dir:?}"
+        );
         same += usize::from(found.is_some());
     }
     println!("{same} of 40 rays hit something, the same without the index");

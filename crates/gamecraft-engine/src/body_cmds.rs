@@ -40,7 +40,7 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// The notation of a rigid body in the answers.
 pub(crate) const BODY_DOC: &str = "{id, name, position, rotation_y_deg, pitch_deg, roll_deg, \
-    velocity_mps, angular_velocity_dps, sleeping}";
+    velocity_mps, angular_velocity_dps, sleeping, mass_kg, centre_of_mass}";
 
 /// A body's component as `body.add` hands it back: what is set, and `null` for a default.
 fn component_json(body: &Body) -> Value {
@@ -66,6 +66,10 @@ fn rigid_json(sim: &Sim, rigid: gamecraft_sim::Rigid) -> Value {
         "velocity_mps": rigid.velocity_mps,
         "angular_velocity_dps": rigid.angular_velocity_dps,
         "sleeping": rigid.sleeping,
+        // What it weighs with everything mounted on its model, and where that weighs: the
+        // body's own mass and the attachments' that declare one (attachment.add, mass_kg).
+        "mass_kg": rigid.mass_kg,
+        "centre_of_mass": rigid.centre_of_mass,
     })
 }
 

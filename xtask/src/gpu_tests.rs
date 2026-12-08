@@ -98,6 +98,11 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "animation", 539),
     gpu("gamecraft-render", "attachment_lod", 105),
     gpu("gamecraft-render", "attachments", 275),
+    // An estimate until its first gate reports: five stills of 320x240 and 640x360 (two through
+    // a narrow lens at a far level with and without a mount, one near, and two of a cell with a
+    // plant and the mounts), 40 s on the build server's software adapter for the first three,
+    // times the 1.7 of the hosted runners of 2026-12-07, and half as much again for the last two.
+    gpu("gamecraft-render", "attachment_far", 105),
     gpu("gamecraft-render", "cables", 75),
     gpu("gamecraft-render", "cameras", 55),
     gpu("gamecraft-render", "clips", 60),
@@ -192,6 +197,9 @@ const GPU: &[Gpu] = &[
     // Two renderers (a window's and one made for stills), their syncs with the models, and
     // four pictures of 1280x720 that must be the same to the byte: counted.
     gpu("gamecraft-render", "stills_first", 90),
+    // Four pictures of 640x360 with two shots: 110 to 145 seconds on a software adapter
+    // (2026-12-08); its first gate in CI replaces it with what it reports.
+    gpu("gamecraft", "effect_pictures", 110),
     gpu("gamecraft", "far_levels", 78),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 53),
@@ -277,6 +285,7 @@ pub fn ci_gpu(args: impl Iterator<Item = String>) -> Result<(), String> {
 /// The test files that need no GPU, as (package, file): they run with the rest of the tests.
 const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "base_body"),
+    ("gamecraft-render", "cube_winding"),
     ("gamecraft-render", "graphs"),
     ("gamecraft-render", "locomotion"),
     ("gamecraft-render", "locomotion_equiv"),

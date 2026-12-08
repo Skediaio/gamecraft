@@ -19,17 +19,25 @@
 //! (the window sends the player's movement as zero and no fire meanwhile). After every tick the
 //! screen closes when the player is down or gone, or when the other container went out of the
 //! player's reach, was removed or stopped being lootable to it.
+//!
+//! **A pane's scroll is kept to its own list** (2026-12-08): to the rows a picture draws (a
+//! slot the layout draws in a box is not in the list) and to the rows the pane shows at once,
+//! one rule for `ui.act`, the window's wheel and the picture
+//! ([`gamecraft_project::inventory_ui::scroll_max`]). The scroll the session keeps may run
+//! past a list that shrank under it; what it answers, what it reports and what a picture draws
+//! is the scroll as kept ([`ScreenView::scroll_kept`]).
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::inventory_ui::{
-    ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS, RefusalView, ScreenOp,
-    ScreenView, Scroll, SlotView,
+    DEFAULT_TEXT_SIZE, ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS,
+    RefusalView, ScreenOp, ScreenView, Scroll, SlotView, rows_shown, scroll_max,
 };
 use gamecraft_project::locale::Translate;
 use gamecraft_project::menu::ActionRow;
+use gamecraft_project::settings::DEFAULT_UI_SCALE;
 use gamecraft_sim::{DT, Event, EventKind};
 use gamecraft_world::inventory::NESTING_MAX;
 use gamecraft_world::{Entity, EntityId, MassNotes, World};
@@ -165,6 +173,7 @@ impl Session {
         )
         .ok()?;
         view.refusal = open.refusal.clone();
+        view.scroll = self.ui_scroll_kept(&view, view.scroll);
         Some(view)
     }
 
@@ -194,6 +203,7 @@ impl Session {
             scroll,
         )?;
         view.refusal = open.and_then(|o| o.refusal.clone());
+        view.scroll = self.ui_scroll_kept(&view, view.scroll);
         Ok(view)
     }
 
@@ -281,16 +291,58 @@ impl Session {
     }
 
     /// Moves the list of `pane` `by` rows down (negative: up): row `scroll` of the list is the
-    /// first one a picture draws. Kept to the rows the list has, so the last row can be the
-    /// first one drawn and never further; what the list has too few rows to fill is left
-    /// blank below them.
+    /// first one a picture draws. Kept to the pane's own list and to the rows the pane shows
+    /// at once ([`Self::ui_scroll_max`]), from the scroll as it is kept ([`Self::ui_view`]):
+    /// its last row can be the last one drawn and never further; a list with fewer rows than
+    /// the pane shows leaves the rest of the pane blank and does not scroll.
     fn ui_scroll(&mut self, pane: Pane, by: i64) {
-        let rows = self.ui_view().map(|v| v.pane(pane).rows()).unwrap_or(0);
-        let most = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
-        let now = self.ui.open.as_ref().map_or(0, |o| o.scroll.get(pane));
-        let to = i64::from(now).saturating_add(by).clamp(0, i64::from(most));
+        let Some(view) = self.ui_view() else {
+            return;
+        };
+        let most = i64::try_from(self.ui_scroll_max(&view, pane)).unwrap_or(i64::MAX);
+        let to = i64::from(view.scroll.get(pane))
+            .saturating_add(by)
+            .clamp(0, most);
         if let Some(open) = self.ui.open.as_mut() {
             open.scroll.set(pane, u32::try_from(to).unwrap_or(0));
+        }
+    }
+
+    /// How far the list of `pane` of the screen `view` can be scrolled, in rows: by the rows
+    /// of its own list as a picture counts them (the slots the layout draws in boxes are not
+    /// in it) and by the rows the pane shows at once
+    /// ([`gamecraft_project::inventory_ui::scroll_max`]).
+    fn ui_scroll_max(&self, view: &ScreenView, pane: Pane) -> usize {
+        scroll_max(
+            view.list_rows(pane, self.ui.layout.as_deref()),
+            self.ui_rows_shown(),
+        )
+    }
+
+    /// How many rows of its list a pane shows at once, with the layout's text size and the
+    /// player's ([`rows_shown`]): the same for a window, a headless picture and the engine.
+    fn ui_rows_shown(&self) -> usize {
+        rows_shown(
+            self.ui
+                .layout
+                .as_ref()
+                .map_or(DEFAULT_TEXT_SIZE, |l| l.text_size),
+            self.ui_scale(),
+        )
+    }
+
+    /// `scroll` with each pane kept to its own list ([`ScreenView::scroll_kept`]).
+    fn ui_scroll_kept(&self, view: &ScreenView, scroll: Scroll) -> Scroll {
+        view.scroll_kept(scroll, self.ui.layout.as_deref(), self.ui_scale())
+    }
+
+    /// The player's text size (1: the pack's own sizes); 1 when it is no number.
+    fn ui_scale(&self) -> f64 {
+        let scale = self.settings().ui_scale;
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            DEFAULT_UI_SCALE
         }
     }
 
@@ -1159,7 +1211,9 @@ fn act_spec() -> CommandSpec {
          that takes it, the own container's `pickup_order` first, or the ground for a ground \
          pane), `activate` (a double click: to the other pane), `take` (into the own pane), \
          `take_all` (everything of the other pane, one move each), `drop` (onto the ground), \
-         `scroll` (the list of `pane` moves `by` rows down, negative up) and `fold` (the \
+         `scroll` (the list of `pane` moves `by` rows down, negative up; kept to that pane's \
+         own list and the rows the pane shows at once, so its last row is the last one drawn: \
+         a list that fits does not scroll) and `fold` (the \
          container `item` shows its slots under its row, or folds them into it again: a \
          container shown inside a container starts folded, one row with a count of what it \
          holds, unless its item sets `starts_folded: false`); scroll and fold are the window's \
@@ -1356,11 +1410,17 @@ fn act(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let sent = session.ui_apply(&op).map_err(failed)?;
     let refusal = session.ui.open.as_ref().and_then(|o| o.refusal.clone());
     let folded = session.ui_folded();
-    let scroll = session
-        .ui
-        .open
-        .as_ref()
-        .map_or_else(Scroll::default, |o| o.scroll);
+    // The scroll as kept to each pane's list (one that shrank under it): what `ui.state` says.
+    let scroll = session.ui_view().map_or_else(
+        || {
+            session
+                .ui
+                .open
+                .as_ref()
+                .map_or_else(Scroll::default, |o| o.scroll)
+        },
+        |v| v.scroll,
+    );
     Ok(json!({"sent": sent, "refusal": refusal, "folded": folded,
               "scroll": {"own": scroll.own, "other": scroll.other}}))
 }

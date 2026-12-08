@@ -2868,12 +2868,25 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
     game.fire(true);
     // Level, due north: the wall line 60 m ahead stops the shot.
-    let (mut tracers, mut impacts) = (0, 0);
+    let (mut tracers, mut impacts, mut bursts) = (0, 0, 0);
     for _ in 0..240 {
         game.frame(DT);
         let effects = game.effects();
         tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
         impacts = impacts.max(effects.impacts.len());
+        // What the engine raises where the round hit: the burst of the hit, drawn once.
+        let particles = game
+            .session_mut()
+            .run("query.particles", &json!({}))
+            .unwrap();
+        bursts = bursts.max(
+            particles["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["source"] == "impact")
+                .count(),
+        );
         let streaks = effects
             .tracers
             .iter()
@@ -2894,7 +2907,11 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert_eq!(state["inputs"][0]["fire"], json!(false));
     assert!(tracers >= 1, "a tracer was in the air");
-    assert!(impacts >= 1, "a shot hit the wall or the ground");
+    // The wall is nobody's body: the engine's burst draws the hit and the window's own puff
+    // stays out of it (before the engine raised bursts there, the window drew every hit as a
+    // puff of its own).
+    assert!(bursts >= 1, "the engine raised a burst where the shot hit");
+    assert_eq!(impacts, 0, "the same hit is not drawn twice");
     // A second after the last hit the puffs are gone; a restart clears at once.
     game.restart();
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
@@ -5646,14 +5663,204 @@ fn the_wheel_scrolls_the_list_of_the_pane_under_the_pointer_and_no_further_than_
     game.wheel(false);
     let state = game.session_mut().run("ui.state", &json!({})).unwrap();
     assert_eq!(state["scroll"]["own"], json!(0), "{state}");
-    // ui.act scrolls the same way for an agent, kept to the rows the list has.
+    // ui.act scrolls the same way for an agent: kept to the pane's own list and the rows the
+    // pane shows, as the wheel is (2026-12-08).
+    let window = placed.list(Pane::Other).unwrap();
     let acted = execute(
         &mut game,
         "ui.act",
         json!({"op": "scroll", "pane": "other", "by": 1000}),
     );
-    assert_eq!(acted["scroll"]["other"], json!(24), "{acted}");
+    assert_eq!(
+        acted["scroll"]["other"],
+        json!(window.max_scroll()),
+        "{acted}"
+    );
+    assert_eq!(placed.list(Pane::Other).unwrap().first, window.max_scroll());
     assert_eq!(acted["sent"], json!([]), "{acted}");
+}
+
+/// The scroll of `ui.act` is kept to the pane's own list, counted as the picture counts it (a
+/// slot drawn in a box is not in the list), and to the rows the pane shows at once; the window
+/// draws each list from the row `ui.state` says, with nothing left below its last row (game
+/// request 100, 2026-12-08: 45 was answered where the own list had 25 rows).
+#[test]
+fn a_scroll_by_ui_act_stops_at_its_own_panes_end_and_the_window_draws_what_the_state_says() {
+    use gamecraft_project::inventory_ui::{Layout, Pane, PaneLayout};
+    let mut world = World::new("scroll", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut game = Game::new(world);
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "mag", "name": "Magazine", "components": [
+            {"type": "item", "mass_kg": 0.5, "volume_l": 0.25, "tags": ["magazine"]}]}),
+    );
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "rifle_b", "name": "Rifle B", "components": [
+            {"type": "item", "mass_kg": 3.1, "volume_l": 4.5, "tags": ["weapon.long"]}]}),
+    );
+    // The Marine's rifle sits in `primary`, which a box of the layout draws: the own list is
+    // the 23 rows of `pouches` and its 22 magazines, and the 2 of `hands`.
+    let marine = execute(
+        &mut game,
+        "entity.add",
+        json!({"name": "Marine", "at": [0, 0], "components": [{"type": "character"},
+            {"type": "container", "slots": [
+                {"name": "primary", "accepts": {"all": ["weapon.long"]}, "max_count": 1},
+                {"name": "pouches", "max_count": 64},
+                {"name": "hands", "max_count": 1}]}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let put = |game: &mut Game, prefab: &str, slot: &str| {
+        execute(
+            game,
+            "inventory.spawn",
+            json!({"prefab": prefab, "into": {"container": marine, "slot": slot}}),
+        )
+    };
+    put(&mut game, "rifle_b", "primary");
+    put(&mut game, "mag", "hands");
+    for _ in 0..22 {
+        put(&mut game, "mag", "pouches");
+    }
+    // 21 magazines on the ground within reach: the other pane's list.
+    for i in 0..21 {
+        execute(
+            &mut game,
+            "inventory.spawn",
+            json!({"prefab": "mag", "at": [0.1 * f64::from(i % 5), -0.2 - 0.1 * f64::from(i / 5)]}),
+        );
+    }
+    game.frame(DT);
+    game.session_mut()
+        .set_inventory_layout(Some(Arc::new(Layout {
+            own: PaneLayout {
+                slot_boxes: [("primary".to_string(), [0.60, 0.05, 0.18, 0.10])].into(),
+                ..PaneLayout::default()
+            },
+            ..Layout::default()
+        })));
+    game.session_mut().ui_open(EntityId(marine), None).unwrap();
+    let _ = game.inventory_frame(1280, 720);
+    let placed = game.inventory_placed().unwrap();
+    let (own, other) = (
+        placed.list(Pane::Own).unwrap(),
+        placed.list(Pane::Other).unwrap(),
+    );
+    assert_eq!((own.total, own.fits, own.first), (25, 19, 0), "{own:?}");
+    assert_eq!(
+        (other.total, other.fits, other.first),
+        (21, 19, 0),
+        "{other:?}"
+    );
+    let before = game.session().journal().unwrap().entries.len();
+
+    // A thousand rows down: each pane stops at its own end, its last row at the bottom of the
+    // pane, and the other pane's rows are not counted in.
+    let acted = execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": 1000}),
+    );
+    assert_eq!(acted["scroll"], json!({"own": 6, "other": 0}), "{acted}");
+    let acted = execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 1000}),
+    );
+    assert_eq!(acted["scroll"], json!({"own": 6, "other": 2}), "{acted}");
+    assert_eq!(game.session().journal().unwrap().entries.len(), before);
+    // The window lays each list out from the row `ui.state` says: nothing is left below.
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["scroll"], json!({"own": 6, "other": 2}), "{state}");
+    let placed = game.inventory_placed().unwrap();
+    for pane in [Pane::Own, Pane::Other] {
+        let list = placed.list(pane).unwrap();
+        assert_eq!(json!(list.first), state["scroll"][pane.name()], "{pane:?}");
+        assert_eq!(list.first, list.max_scroll(), "{pane:?}");
+        assert!(
+            !placed.rows.iter().any(|r| r.pane == pane
+                && matches!(r.kind, gamecraft_render::inventory::RowKind::More(_))),
+            "nothing is left below the last row of {pane:?}"
+        );
+    }
+    // The wheel goes on from there: three rows up the own list, and down again to its end.
+    let over = placed.pane_area(Pane::Own).unwrap().centre();
+    game.cursor(
+        f64::from(over[0]) / 2.0,
+        f64::from(over[1]) / 2.0,
+        640.0,
+        360.0,
+    );
+    assert_eq!(game.wheel(true), None);
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["scroll"]["own"], json!(3), "{state}");
+    for _ in 0..3 {
+        game.wheel(false);
+    }
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["scroll"]["own"], json!(6), "{state}");
+    // A thousand rows up: the top.
+    let acted = execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": -1000}),
+    );
+    assert_eq!(acted["scroll"]["own"], json!(0), "{acted}");
+    assert_eq!(
+        game.inventory_placed()
+            .unwrap()
+            .list(Pane::Own)
+            .unwrap()
+            .first,
+        0
+    );
+
+    // A list that shrank under its scroll is kept to what it has: the pouches emptied, the
+    // own list has 3 rows (the pouches, the hands and the magazine in them), fewer than the
+    // pane shows.
+    execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": 1000}),
+    );
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["scroll"]["own"], json!(6), "{state}");
+    let pouches: Vec<u64> = state["panes"]["own"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|slot| slot["slot"] == "pouches")
+        .unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(pouches.len(), 22);
+    for item in pouches {
+        execute(&mut game, "inventory.remove", json!({"item": item}));
+    }
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["scroll"]["own"], json!(0), "{state}");
+    let placed = game.inventory_placed().unwrap();
+    let own = placed.list(Pane::Own).unwrap();
+    assert_eq!((own.total, own.first), (3, 0), "{own:?}");
+    let acted = execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": 1000}),
+    );
+    assert_eq!(acted["scroll"]["own"], json!(0), "{acted}");
 }
 
 /// The window's player with a kit of seven bandages in a pack that shows its slot, the key

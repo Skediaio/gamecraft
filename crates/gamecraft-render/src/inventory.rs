@@ -4,7 +4,10 @@
 //!
 //! [`place`] lays the screen out on a picture, pure and without egui: the two panes, the
 //! slot boxes on the silhouette, the rows of the lists, the moves under way and the refusal
-//! line, each a rectangle in pixels. [`paint`] draws exactly those rectangles with egui
+//! line, each a rectangle in pixels. How many rows a pane's list shows and how far it scrolls
+//! are the engine's rules too (`gamecraft_project::inventory_ui::{rows_shown, scroll_max}`),
+//! so a window, a headless picture and `ui.act` keep the same scroll (2026-12-08).
+//! [`paint`] draws exactly those rectangles with egui
 //! ([`crate::ui`]), and the window hit-tests the same ones ([`Placed::hit`]) to turn a drag,
 //! a double click or a key into an operation of the screen. Without a layout the panes are
 //! plain lists.
@@ -14,7 +17,8 @@ use crate::theme::Theme;
 use crate::ui::{Face, font_id, note_glyphs};
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use gamecraft_project::inventory_ui::{
-    ItemView, Layout, Pane, PaneKind, PaneView, ScreenView, SlotTarget,
+    ItemView, Layout, PANES_Y, Pane, PaneKind, PaneView, ROW_OVER_CAPS, ScreenView, SlotTarget,
+    TITLE_ROWS, rows_shown, scroll_max,
 };
 use gamecraft_project::locale::Translate;
 use gamecraft_project::palette::Chrome;
@@ -22,12 +26,12 @@ use std::sync::Arc;
 
 /// The font's em size over the height of its capitals.
 pub(crate) const EM_OVER_CAPS: f32 = 1.4;
-/// A row's height over the height of the capitals.
-const ROW_OVER_CAPS: f32 = 2.0;
-/// The panes on the picture, shares of its width and height: own left, other right.
+/// The panes on the picture, shares of its width: own left, other right.
 const OWN_X: [f32; 2] = [0.03, 0.49];
 const OTHER_X: [f32; 2] = [0.51, 0.97];
-const PANES_Y: [f32; 2] = [0.06, 0.80];
+/// The panes' top and bottom, the engine's shares of the picture's height ([`PANES_Y`], the
+/// rule for the rows a list shows) in the renderer's arithmetic.
+const PANES_Y_F32: [f32; 2] = [PANES_Y[0] as f32, PANES_Y[1] as f32];
 /// The band of the moves under way under the panes, and the refusal's line under it.
 const MOVING_Y: [f32; 2] = [0.815, 0.905];
 const REFUSAL_Y: f32 = 0.935;
@@ -39,8 +43,6 @@ const MAX_CHARS: usize = 64;
 /// Most characters of a sentence (a refusal names the command, the parameter and the nearest
 /// value); the rest is left out.
 pub(crate) const MAX_SENTENCE_CHARS: usize = 256;
-/// Most rows a pane places; the rest are summed up in one.
-const MAX_ROWS: usize = 256;
 
 /// A rectangle in pixels of the picture: its top left corner and its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -101,7 +103,7 @@ pub struct Row {
 }
 
 /// What the list of a pane shows: the row it is scrolled to (the first one drawn), how many
-/// rows it has, and how many of them the pane holds.
+/// rows it has, and how many of them the pane holds ([`rows_shown`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ListWindow {
     /// The first row drawn, counting the list's rows from 0.
@@ -113,9 +115,10 @@ pub struct ListWindow {
 }
 
 impl ListWindow {
-    /// How far the list can be scrolled before its last row is the last one drawn.
+    /// How far the list can be scrolled before its last row is the last one drawn: the
+    /// engine's rule too ([`scroll_max`]), where the wheel and `ui.act` stop.
     pub fn max_scroll(&self) -> usize {
-        self.total.saturating_sub(self.fits)
+        scroll_max(self.total, self.fits)
     }
 }
 
@@ -287,6 +290,16 @@ fn area_of(size: [f32; 2], xs: [f32; 2], ys: [f32; 2]) -> Area {
     }
 }
 
+/// Where a pane's list starts: the scroll, kept to the list by the engine's rule, and how many
+/// rows the pane shows at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListStart {
+    /// The first row drawn, counting the list's rows from 0.
+    scroll: usize,
+    /// The rows the pane shows.
+    fits: usize,
+}
+
 /// Lays the screen of `view` out on a picture of `size` pixels with `layout` (plain lists
 /// without one); the text's size is the layout's, grown by the text size of `theme`.
 pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2], theme: &Theme) -> Placed {
@@ -301,10 +314,17 @@ pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2], theme: 
     }
     let caps = (theme.scale(layout.text_size as f32) * size[1]).max(1.0);
     out.caps = caps;
-    let row_h = caps * ROW_OVER_CAPS;
+    let row_h = caps * ROW_OVER_CAPS as f32;
+    // The rows a pane's list shows at once are the engine's rule, from the layout's text and
+    // the player's text size (the picture's size plays no part in it), and never more than the
+    // pixels of the pane hold (a picture too small for its text).
+    let fits = rows_shown(layout.text_size, f64::from(theme.ui_scale));
+    // Each pane's scroll as the engine keeps it: a scroll a shrunken list left behind draws
+    // the last rows that fit, as the engine's answer says.
+    let kept = view.scroll_kept(view.scroll, Some(layout), f64::from(theme.ui_scale));
     for (pane, xs) in [(Pane::Own, OWN_X), (Pane::Other, OTHER_X)] {
-        let whole = area_of(size, xs, PANES_Y);
-        let title_h = row_h * 1.3;
+        let whole = area_of(size, xs, PANES_Y_F32);
+        let title_h = row_h * TITLE_ROWS as f32;
         let content = Area {
             x: whole.x,
             y: whole.y + title_h,
@@ -312,6 +332,7 @@ pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2], theme: 
             h: (whole.h - title_h).max(0.0),
         };
         out.panes.push((pane, whole, content));
+        let room = (content.h / row_h).floor().max(0.0) as usize;
         place_pane(
             &mut out,
             view.pane(pane),
@@ -319,7 +340,10 @@ pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2], theme: 
             layout.pane(pane).slot_boxes.iter(),
             content,
             row_h,
-            view.scroll.get(pane) as usize,
+            ListStart {
+                scroll: kept.get(pane) as usize,
+                fits: fits.min(room),
+            },
         );
     }
     let band = area_of(size, [OWN_X[0], OTHER_X[1]], MOVING_Y);
@@ -348,8 +372,9 @@ fn place_pane<'a>(
     boxes: impl Iterator<Item = (&'a String, &'a [f64; 4])>,
     content: Area,
     row_h: f32,
-    scroll: usize,
+    start: ListStart,
 ) {
+    let ListStart { scroll, fits } = start;
     // The boxes of the slots of the pane's top container, on the background.
     let mut boxed: Vec<String> = Vec::new();
     let mut right = 0.0_f32;
@@ -410,7 +435,9 @@ fn place_pane<'a>(
     let list_w = (content.x + content.w - list_x).max(0.0);
     let mut rows: Vec<(RowKind, u32)> = Vec::new();
     for slot in &view.slots {
-        if slot.depth == 0 && boxed.contains(&slot.slot) {
+        // The slots in a box are drawn in it above; the engine counts the same rows
+        // (`PaneView::list_rows`).
+        if !view.in_list(slot, &boxed) {
             continue;
         }
         let target = SlotTarget {
@@ -439,10 +466,11 @@ fn place_pane<'a>(
     }
     // The list is scrolled down `scroll` rows: row `scroll` is the first one drawn. When
     // more remain below the last row that fits, that row says how many.
-    let fits = ((content.h / row_h).floor().max(0.0) as usize).min(MAX_ROWS);
     let total = rows.len();
-    // A scroll past the end (a list that shrank) still draws the last row.
-    let first = scroll.min(total.saturating_sub(1));
+    // The scroll ends where the last row is the last one drawn (`scroll_max`, the engine's
+    // rule): a scroll past it (a list that shrank under it, a text that grew) draws the rows
+    // that fit from there, as the engine keeps it.
+    let first = scroll.min(scroll_max(total, fits));
     let end = first.saturating_add(fits).min(total);
     out.lists.push((pane, ListWindow { first, total, fits }));
     for (i, (kind, depth)) in rows.into_iter().enumerate().take(end).skip(first) {
@@ -946,7 +974,10 @@ pub fn paint(
             text_at(
                 painter,
                 &emptiness,
-                (content.x + caps, content.y + caps * ROW_OVER_CAPS * 0.5),
+                (
+                    content.x + caps,
+                    content.y + caps * ROW_OVER_CAPS as f32 * 0.5,
+                ),
                 caps,
                 dim,
                 content.w,
@@ -991,7 +1022,7 @@ pub fn paint(
         }
     }
     // The rows.
-    let row_h = caps * ROW_OVER_CAPS;
+    let row_h = caps * ROW_OVER_CAPS as f32;
     for row in &placed.rows {
         let mid = row.area.y + row.area.h * 0.5;
         let indent = caps * 1.2 * row.depth as f32;
@@ -1438,27 +1469,100 @@ mod tests {
                 .all(|r| r.area.y + r.area.h <= content.y + content.h + 0.5)
         );
         assert_eq!(list.max_scroll(), 200 - list.fits);
-        // Scrolled to its end: the last rows, and no more to come.
+        // Scrolled to its end, where the wheel and `ui.act` stop (the row that puts the last
+        // row at the bottom of the pane): a page of rows, the last of the list among them,
+        // and nothing more to come (2026-12-08).
         let mut v = view();
         v.other.ground = (0..30).map(|i| item(100 + i, "Thing")).collect();
-        v.scroll.other = 29;
+        let list = place(&v, None, [1280.0, 720.0], &Theme::default())
+            .list(Pane::Other)
+            .unwrap();
+        assert_eq!((list.total, list.fits, list.max_scroll()), (30, 19, 11));
+        v.scroll.other = list.max_scroll() as u32;
         let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
         let other: Vec<&Row> = placed
             .rows
             .iter()
             .filter(|r| r.pane == Pane::Other)
             .collect();
-        assert_eq!(other.len(), 1, "one row is left to draw");
-        assert!(matches!(other[0].kind, RowKind::Item { item: 129, .. }));
-        // A scroll past the end draws the list's last rows.
+        assert_eq!(other.len(), 19, "a page of rows");
+        assert!(matches!(other[0].kind, RowKind::Item { item: 111, .. }));
+        assert!(matches!(
+            other.last().unwrap().kind,
+            RowKind::Item { item: 129, .. }
+        ));
+        assert!(
+            !other.iter().any(|r| matches!(r.kind, RowKind::More(_))),
+            "nothing is left below"
+        );
+        // A scroll past that end (a list that shrank under it, a text that grew) is kept to
+        // it: the same last page, as the engine keeps the scroll it answers.
         v.scroll.other = 500;
         let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        assert_eq!(placed.list(Pane::Other).unwrap().first, 11);
         let other: Vec<&Row> = placed
             .rows
             .iter()
             .filter(|r| r.pane == Pane::Other)
             .collect();
-        assert!(matches!(other[0].kind, RowKind::Item { item: 129, .. }));
+        assert!(matches!(
+            other.last().unwrap().kind,
+            RowKind::Item { item: 129, .. }
+        ));
+    }
+
+    #[test]
+    fn the_rows_a_pane_shows_are_the_engine_s_rule_at_every_text_and_picture_size() {
+        // `fits` comes from the layout's text and the player's text size (rows_shown), the
+        // same number the engine clamps a scroll by; the rows it draws stay inside the pane
+        // at every size of picture, text and scale.
+        for size in [
+            [64.0, 36.0],
+            [640.0, 360.0],
+            [1280.0, 720.0],
+            [1920.0, 1080.0],
+        ] {
+            for text_size in [0.008, 0.012, 0.018, 0.025, 0.04, 0.06] {
+                for scale in [0.75, 1.0, 1.25, 1.5, 2.0] {
+                    let mut v = view();
+                    v.own.ground.clear();
+                    v.other.ground = (0..200).map(|i| item(100 + i, "Thing")).collect();
+                    let layout = Layout {
+                        text_size,
+                        ..Layout::default()
+                    };
+                    let theme = Theme::new(Default::default(), scale);
+                    let placed = place(&v, Some(&layout), size, &theme);
+                    let list = placed.list(Pane::Other).unwrap();
+                    let rule = gamecraft_project::inventory_ui::rows_shown(text_size, scale);
+                    let content = placed.pane_area(Pane::Other).unwrap();
+                    let room = ((content.h / (placed.caps * 2.0)).floor().max(0.0)) as usize;
+                    assert!(
+                        list.fits <= rule,
+                        "{size:?} {text_size} {scale}: {} > {rule}",
+                        list.fits
+                    );
+                    // Where the text is at least a pixel tall the pixels hold exactly the rule.
+                    if text_size * scale * f64::from(size[1]) >= 1.0 {
+                        assert_eq!(
+                            (list.fits, room),
+                            (rule, rule),
+                            "{size:?} {text_size} {scale}"
+                        );
+                    }
+                    assert_eq!(list.max_scroll(), 200 - list.fits);
+                    assert_eq!(list.first, 0);
+                }
+            }
+        }
+        // At the defaults: 19 rows, as the picture has always shown at 1280 x 720.
+        let v = view();
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        assert_eq!(placed.list(Pane::Own).unwrap().fits, 19);
+        assert_eq!(
+            placed.list(Pane::Own).unwrap().max_scroll(),
+            placed.list(Pane::Own).unwrap().total.saturating_sub(19)
+        );
     }
 
     #[test]

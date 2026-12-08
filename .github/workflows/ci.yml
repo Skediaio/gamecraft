@@ -292,6 +292,17 @@ jobs:
           # Two picture tests at a time: with one per core the software adapter's
           # renderers outgrew a hosted runner and it was shut down mid-shard.
           RUST_TEST_THREADS: 2
+          # The pictures the tests keep as evidence, in one place for the artifact below.
+          GAMECRAFT_OUT_DIR: ${{ runner.temp }}/pictures
+      # The evidence pictures of the shard, to look at without a GPU of one's own:
+      # `gh run download <run> -n pictures-<shard>`.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The determinism scenarios natively and as WebAssembly in Node, every hash compared
   # (docs/architecture.md, Determinism).

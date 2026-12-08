@@ -40,8 +40,8 @@
 //! merged, as before.
 
 use super::{
-    CellMeshes, FailedModel, ModelPart, Placed, PlantPart, ResidentModel, asset_material,
-    cell_meshes, merge, placed,
+    CellMeshes, FailedModel, FarMount, IdMap, ModelPart, Placed, PlantPart, ResidentModel,
+    asset_material, cell_meshes, merge, placed,
 };
 use crate::hlod::{Cell, MAX_CELL_VERTICES, Merged};
 use crate::plants::{self, Coarsest};
@@ -765,12 +765,13 @@ impl FarCache {
         members: &[EntityId],
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+        mounts: &IdMap<Vec<FarMount>>,
         coarsest: &mut Coarsest,
     ) -> CellMeshes {
         if self.files.is_none() {
-            return cell_meshes(members, world, resident, coarsest);
+            return cell_meshes(members, world, resident, mounts, coarsest);
         }
-        let (sources, _) = placed(members, world, resident, coarsest);
+        let (sources, _) = placed(members, world, resident, mounts, coarsest);
         self.meshes(cell, false, &sources, resident, coarsest)
     }
 
@@ -905,7 +906,14 @@ mod tests {
 
     fn placed_of(w: &World) -> Vec<Placed> {
         let members: Vec<EntityId> = w.entities().map(|e| e.id).collect();
-        placed(&members, w, &BTreeMap::new(), &mut Coarsest::default()).0
+        placed(
+            &members,
+            w,
+            &BTreeMap::new(),
+            &IdMap::default(),
+            &mut Coarsest::default(),
+        )
+        .0
     }
 
     fn parts(placed: &[Placed]) -> Vec<Part> {

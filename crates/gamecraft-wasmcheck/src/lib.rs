@@ -451,6 +451,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "barrel-velocity",
         run: scenarios::barrel_velocity,
     },
+    Scenario {
+        name: "attachment-body",
+        run: scenarios::attachment_body,
+    },
 ];
 
 /// Plays one scenario.

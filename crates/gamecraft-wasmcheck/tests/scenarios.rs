@@ -138,6 +138,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "convex-hulls",
             "save-resume",
             "barrel-velocity",
+            "attachment-body",
         ]
     );
 }
@@ -173,6 +174,42 @@ fn the_barrel_scenario_hashes_the_answers_the_hits_and_the_refusals() {
     }
     let last = labels.last().unwrap();
     assert!(last.starts_with("tick "), "{last}");
+}
+
+/// The attachment with a collider and a mass (`attachment-body`, 2026-12-07) hashes every
+/// second for 10 s and then what its rays, its bodies and its three actors say. The hashes
+/// are those of the day the scenario was written, natively and as wasm; when the commands,
+/// the colliders or the physics change on purpose, re-pin them then, natively and in CI's
+/// `wasm-hash` job.
+const ATTACHMENT_BODY_HASHES: [&str; 15] = [
+    "75a821a953221674",
+    "12d63c1dbe4c4e94",
+    "b57b40c3a0f5fdc2",
+    "55665b776f1d1729",
+    "806341824e89cb95",
+    "1cebc16a6353b267",
+    "12c83f82ed2a236f",
+    "a86cbd84ca11ceba",
+    "803ed6916fd65a68",
+    "0bfb73abbe50de07",
+    "b3cf93c6e4b33b33",
+    "b6c15b588e966176",
+    "ac24a83cb05e7a02",
+    "8d21f09c81b9c485",
+    "a257dca205619189",
+];
+
+#[test]
+fn the_attachment_body_scenario_hashes_its_ticks_and_names_its_mount() {
+    let o = outcome("attachment-body");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = (0..=8).map(|i| format!("tick {}", i * 60)).collect();
+    expected.extend(["the ray at the bayonet", "the ray without the collider"].map(String::from));
+    expected.extend((9..=10).map(|i| format!("tick {}", i * 60)));
+    expected.extend(["the bodies", "where they ended"].map(String::from));
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, ATTACHMENT_BODY_HASHES, "golden hash changed");
 }
 
 /// The prism scenario (`prism-footprint`) hashes every second for ten seconds, then where
@@ -458,6 +495,14 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// `hit-zones` or `penetration-burst` moved, and no law, drag or step changed. The table
 /// while the world plays (`material-live`) is pinned on 2026-12-07, natively: the hash moves
 /// with each change of the table and comes back when a material that came goes again.
+///
+/// Pinned again on 2026-12-07, for the events of the penetration-burst play only: a
+/// `ricochet` event says the direction the round took afterwards
+/// (`docs/design/effects.md`, *What starts an effect*), so its seventeen events hash to
+/// another value (`635219330c480a37`; it was `b4c1074f275aa38d`); the state at ticks 0, 60
+/// and 120 hashes as it did. The same holds for the seven events of the `material-live` play,
+/// whose last is a bounce (`dc8c960f67843e37`; it was `f70ddfef92381898`), merged from the
+/// other branch on 2026-12-08: every state hash of that play stands.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 4] = [
@@ -490,7 +535,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 120",
                 "97820607121c8857",
                 "17 events",
-                "b4c1074f275aa38d",
+                "635219330c480a37",
             ],
         ),
         (
@@ -552,7 +597,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "materials",
                 "1b5b4c920a8a0dea",
                 "7 events",
-                "f70ddfef92381898",
+                "dc8c960f67843e37",
             ],
         ),
     ];
@@ -1365,10 +1410,15 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
 
 /// Repinned 2026-12-08: since the first body of a running world meets every fixed solid (the
 /// item-tumble merge), the crate is held by every wall, and the scout arrives a little otherwise.
-/// The state hash when the scout is got round the crate and has arrived, and when the second
-/// one's order failed at the gate: the finding, the tries and the failure are the same on
-/// every target (the browser's half is `cargo xtask wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "a6f884ea9449d5c3";
+/// Repinned again 2026-12-08 for the attachment's collider and mass: `sim.state` lists each
+/// body with what it weighs with everything mounted on its model and where that weighs
+/// (`mass_kg`, `centre_of_mass`), and the crate is a body, so the text of the answer changed;
+/// the state hash at every second is what it was.
+/// The hash of `sim.state`'s answer when the scout is got round the crate and has arrived,
+/// and the state hash when the second one's order failed at the gate: the finding, the tries
+/// and the failure are the same on every target (the browser's half is `cargo xtask
+/// wasm-hash`).
+const HELD_BACK_ARRIVED: &str = "70067bff3c30d1d0";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]
@@ -1663,7 +1713,9 @@ fn the_plate_worn_scenario_stops_wears_fails_and_leaves_the_zone_open() {
 
 /// The materials table while the world plays (`material-live`): a hash after each shot and
 /// each change of the table and at the end, the refusal in between; the story is the one told
-/// above, and the hashes are the pinned ones (`materials_without_wear_hash_as_they_did`).
+/// above, and the hashes are the pinned ones (`materials_without_wear_hash_as_they_did`); its
+/// seven events were pinned again on 2026-12-08, the bounced round's `ricochet` event saying
+/// its `direction` (`docs/design/effects.md`).
 #[test]
 fn the_material_live_scenario_changes_what_a_round_meets_between_two_shots() {
     let o = outcome("material-live");
@@ -1675,7 +1727,7 @@ fn the_material_live_scenario_changes_what_a_round_meets_between_two_shots() {
     let events = all.split_off(all.len() - 2).to_vec();
     assert_eq!(
         events,
-        ["7 events", "f70ddfef92381898"],
+        ["7 events", "dc8c960f67843e37"],
         "seven events: through, stopped, stopped, through, hit, hit and bounced"
     );
     assert_eq!(

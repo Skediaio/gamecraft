@@ -3367,7 +3367,8 @@ impl Game {
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
     /// projectile (between its last two ticks, like the characters: a round's tracer in its
     /// colour from where it ignites to where it burnt out, nothing of a round without one, the
-    /// warm streak of every other shot) and a puff for each hit of the last second.
+    /// warm streak of every other shot) and a puff for each hit of the last second that no
+    /// burst draws ([`Game::note_hits`]).
     pub fn effects(&self) -> Effects {
         let Some(sim) = self.session().live() else {
             return Effects::default();
@@ -3530,6 +3531,12 @@ impl Game {
 
     /// Keeps the hits of a `sim.step` answer (its `hit` events) for the puffs, and forgets those
     /// older than a puff lasts.
+    ///
+    /// A hit is drawn once. A projectile's hit on anything but a body is drawn by the burst
+    /// the engine raises there (`query.particles`: dust, sparks, or what the material's
+    /// `effect` says; `none` draws nothing), so the window's own puff is kept for the others
+    /// only: a hit on a character's body, which raises no burst, and the contact of a rigid
+    /// body (`impulse_ns`), which raises none either.
     fn note_hits(&mut self, answer: &Value) {
         let now = self
             .session()
@@ -3542,19 +3549,36 @@ impl Game {
             it.next().is_none().then_some(out)
         };
         let events = answer.get("events").and_then(Value::as_array);
-        for e in events.into_iter().flatten() {
-            if e.get("event").and_then(Value::as_str) != Some("hit") {
-                continue;
-            }
-            if let (Some(point), Some(normal)) = (vec3(e.get("point")), vec3(e.get("normal"))) {
-                self.hits.push((point, normal, now));
+        // What is kept, decided with the world before anything of the window is changed.
+        let world = self.session().current_world();
+        let on_a_body = |e: &Value| {
+            let zone = e.get("zone").is_some_and(|z| !z.is_null());
+            let character = e
+                .get("target")
+                .and_then(Value::as_u64)
+                .and_then(|id| world.entity(gamecraft_world::EntityId(id)))
+                .is_some_and(|hit| hit.character().is_some());
+            zone || character
+        };
+        let kept: Vec<([f64; 3], [f64; 3], Option<String>)> = events
+            .into_iter()
+            .flatten()
+            .filter(|e| e.get("event").and_then(Value::as_str) == Some("hit"))
+            .filter(|e| e.get("impulse_ns").is_some() || on_a_body(e))
+            .filter_map(|e| {
+                let point = vec3(e.get("point"))?;
+                let normal = vec3(e.get("normal"))?;
                 let material = e
                     .get("material")
                     .and_then(Value::as_str)
                     .filter(|m| !m.trim().is_empty())
                     .map(str::to_owned);
-                self.hit_materials.push((point, material, now));
-            }
+                Some((point, normal, material))
+            })
+            .collect();
+        for (point, normal, material) in kept {
+            self.hits.push((point, normal, now));
+            self.hit_materials.push((point, material, now));
         }
         self.hits.retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
         self.hit_materials

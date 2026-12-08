@@ -343,6 +343,11 @@ fn describe(
             v.insert("kind".into(), json!("entity"));
             v.insert("entity".into(), json!(id.0));
             v.insert("name".into(), json!(name));
+            // The mount whose collider was met, when the ray met one of the model's
+            // attachments and not the entity's own shape.
+            if let Some(path) = &found.attachment {
+                v.insert("attachment".into(), json!(path));
+            }
             // Whether it blocks: a solid shape or a model's collider (a body is one while it
             // is a body).
             v.insert(
@@ -401,8 +406,10 @@ fn raycast_spec() -> CommandSpec {
              is what is left at the end, the number query.line_of_sight gives over the same \
              way (design/ballistics.md, Cover in vegetation). With layers, only what is on \
              those collision layers is hit (physics.set names them; an entity is on a layer by \
-             its collision component, else on default). A ray that starts inside a shape hits \
-             it at distance 0. {NOT_HIT}"
+             its collision component, else on default). The collider an attachment of an \
+             entity's model declares (attachment.add, collider) is hit as part of the entity, \
+             and the answer names the attachment (attachment, its path). A ray that starts \
+             inside a shape hits it at distance 0. {NOT_HIT}"
         ),
         vec![
             param(
@@ -451,7 +458,8 @@ fn raycast_spec() -> CommandSpec {
         "{hit: false} or {hit: true, kind: \"terrain\" | \"entity\" | \"body\" | \"character\", \
          entity (id, for anything but the terrain), name, solid (whether it blocks: an \
          entity's or a body's shape does, a character does not), plant (for a plant): {species, \
-         cylinder: \"trunk\" | \"bounding cylinder\"}, \
+         cylinder: \"trunk\" | \"bounding cylinder\"}, attachment (when the ray met the \
+         collider of one of the entity's attachments, attachment.add collider): [socket, ...], \
          point: [x, y, z], normal: [x, y, z], distance_m}; with leaves: true also \
          leaves: [{entity, name, species, enter_m, length_m, leaf_density_per_m, visibility}] \
          (in id order) and visibility (0 to 1, what is left at the end)}",
@@ -616,6 +624,9 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 json!(hit.met.entity().map_or(0, |id| id.0)),
             );
             v.insert("name".into(), json!(entity.map_or("", |e| e.name.as_str())));
+            if let Some(path) = &hit.attachment {
+                v.insert("attachment".into(), json!(path));
+            }
             // A body blocks like a solid; a character does not (walkers pass each other).
             v.insert(
                 "solid".into(),

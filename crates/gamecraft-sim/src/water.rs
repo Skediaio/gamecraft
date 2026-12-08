@@ -52,6 +52,16 @@
 //! The areas come from the world's `water` components ([`gamecraft_world::water_areas`]) in
 //! id order; where several cover a point the highest surface counts. Nothing here has a
 //! state of its own: the depth follows from the character's position.
+//!
+//! # Splashes
+//!
+//! What meets the surface going down is said as a `splash` event ([`crate::EventKind::Splash`]),
+//! and the effect it raises is the engine's (`docs/design/effects.md`, *A splash*): a
+//! projectile whose way crosses the surface of an area, from above, where the ground lies
+//! below the level ([`Waters::crossing`]), flies on through the water unchanged; a character
+//! that lands in water, on the surface it floats at or on the bed under it, faster than
+//! [`SPLASH_MIN_MPS`] ([`Waters::landing`]). A rigid body meets no water: nothing floats it,
+//! so it falls through, and nothing is said of it.
 
 use gamecraft_world::{EntityId, WaterArea, World, depth_at};
 
@@ -63,6 +73,10 @@ pub const WADE_FREE_DEPTH_M: f64 = 0.5;
 pub const WADE_MAX_DEPTH_M: f64 = 1.5;
 /// The share of its speed a character keeps in water [`WADE_MAX_DEPTH_M`] deep and deeper.
 pub const WADE_SLOWEST_SHARE: f64 = 0.4;
+/// Slowest landing in water, metres per second downwards, that raises a splash: below it a
+/// character steps down rather than falls (a step of the height a character walks off without
+/// a jump lands slower, and wading on the bed lands nothing at all).
+pub const SPLASH_MIN_MPS: f64 = 1.0;
 
 /// Every water area of the running world, in id order of their entities.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +120,57 @@ impl Waters {
             return None;
         }
         depth_at(&self.areas, x, z, feet)
+    }
+
+    /// Where the way from `from` to `to` crosses the surface of an area going down, with the
+    /// area: the first surface below `from`'s height and at or above `to`'s that covers the
+    /// crossing and lies over the ground there (`heights`, where there is a terrain: without
+    /// one the whole area is water). `None` when the way meets no surface (it starts under
+    /// it, ends above it, or crosses where the ground is at or above the level).
+    pub(crate) fn crossing(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        heights: Option<&gamecraft_world::HeightField>,
+    ) -> Option<(EntityId, [f64; 3])> {
+        if self.areas.is_empty()
+            || !from.iter().chain(&to).all(|c| c.is_finite())
+            || from[1] <= to[1]
+        {
+            return None;
+        }
+        // The highest surface the way comes down through: of areas that overlap, the one that
+        // counts at the point ([`gamecraft_world::surface_at`]).
+        let best = self
+            .areas
+            .iter()
+            .filter(|area| from[1] > area.level && to[1] <= area.level)
+            .map(|area| {
+                let share = (from[1] - area.level) / (from[1] - to[1]);
+                let point = [
+                    from[0] + (to[0] - from[0]) * share,
+                    area.level,
+                    from[2] + (to[2] - from[2]) * share,
+                ];
+                (area, point)
+            })
+            .filter(|(area, point)| {
+                area.covers(point[0], point[2])
+                    && heights.is_none_or(|h| {
+                        h.height_at(point[0], point[2])
+                            .is_none_or(|g| g < area.level)
+                    })
+            })
+            // The first of the highest, as `surface_at` chooses.
+            .min_by(|(a, _), (b, _)| b.level.total_cmp(&a.level))?;
+        Some((best.0.entity, best.1))
+    }
+
+    /// The water a character landing with its feet at `feet` splashes in: the surface that
+    /// counts at (`x`, `z`) when it lies above the feet, with its level. `None` on dry land.
+    pub(crate) fn landing(&self, x: f64, z: f64, feet: f64) -> Option<(EntityId, f64)> {
+        let area = gamecraft_world::surface_at(&self.areas, x, z)?;
+        (area.level > feet && area.level.is_finite()).then_some((area.entity, area.level))
     }
 }
 
