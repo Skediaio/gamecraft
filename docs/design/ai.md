@@ -362,6 +362,18 @@ rule decides otherwise, the machine is put back in the state of what the brain d
 graph of a pack's gets the same rule. A patrol without the numbers searches towards a shot as
 it always did, and guards are not touched by any of this.
 
+**A stance from alertness** (2026-12-08). A patrol with the numbers can be told to take its
+stance from its mode: `crouch_when_wary` (a flag of the behaviour, `ai.set`, default off).
+While its mode is wary or alert, every input it writes asks for the crouched stance, walking,
+standing, looking and fighting alike and in whatever state it is (a wary patrol that walks on
+crouches, so does one that searches where it last knew an enemy, and one that fires from
+cover); once it is calm again it asks for what it asked before. A stance ordered with
+`gm.order` wins: one ordered to stand or lie keeps that. The flag alone is one of the AI
+numbers (the mode is derived from what the patrol knows, which needs the knowledge), so a
+behaviour that sets only it knows its enemies gradually and has a patrol's mode; a world
+where nobody sets it, or where nobody is ever wary, hashes as it did, since the stance is
+what the input asks for and nothing is kept.
+
 ## Teams
 
 A **team is data**: a `team` component on an entity of its own (made by `team.add`) that lists
@@ -381,6 +393,7 @@ everything, and nothing goes through an id that is not there.
 | `share_delay_s` | 2 | 0 to 3600 | Seconds after a member first knew an enemy before the others are told |
 | `share_loss` | 0.2 | 0 to 1 | What a told knowledge loses (0.2: told at 80 %) |
 | `bound_s` | 20 | 1 to 3600 | Seconds one half moves in the bounding overwatch before they swap |
+| `formation` | `file` | `file`, `wedge`, `line` | The shape the followers keep out of contact |
 
 **Who leads is derived, never stored twice.** The members that can act (there, a character
 with a behaviour, not down) are ranked by id, and the leader named counts with a behaviour or
@@ -397,12 +410,41 @@ turned and fired without any input). Such a leader's side may be left out: a pla
 `team` of its own leads a team of one side. Left out, the first member leads and gets a
 behaviour as any member does; `team.set` never gives the leader one.
 
-**The file.** Out of contact every follower keeps its place `rank * spacing_m` behind the
+**The formation** (2026-12-08). Out of contact every follower keeps its place behind the
 leader, the way the leader faces (rank 1 is the first follower by id), and walks to it, in a
 straight line or over the navigation mesh as its own behaviour asks (`path`), giving way to
 the others as it walks. Within 2 m of its place it walks, from farther it runs. The leader
 acts on its own behaviour: a patrol leads the file along its route, a guard stands with the
-file behind it. A member without a behaviour that decides holds still.
+file behind it. A member without a behaviour that decides holds still. The place is
+`teams::offsets(formation, rank, spacing_m)`: so far back and so far out to the leader's
+right, on the leader's height:
+
+| `formation` | Back | Out | Shape |
+|---|---|---|---|
+| `file` (default) | `rank * spacing_m` | 0 | Each follower behind the one in front of it |
+| `wedge` | `k * spacing_m` | `±k * spacing_m` | Pairs behind the leader: pair `k` (`k` is `(rank + 1) / 2`) a spacing farther back and farther out |
+| `line` | 0 | `±k * spacing_m` | Pairs beside the leader on its line, each a spacing farther out |
+
+Of a pair the follower with the lower id (an odd rank) is on the leader's **right**, the
+forward turned a quarter clockwise seen from above (`teams::place`). `WEDGE_BACK_SHARE`,
+`WEDGE_SIDE_SHARE` and `LINE_SIDE_SHARE` (1 each) are the named constants the offsets are
+shares of. The line of a team is centred on its leader; the `line` of `gm.order` centres the
+whole line on the point, with its first member at an end. `team.add` and `team.set` take
+`formation` by name (`column` is the game master's word for the file, and is taken too);
+`team.inspect` shows it. In contact the formation is left for the bounding overwatch, as the
+file was.
+
+**A leader that waits** (2026-12-08). Out of contact, when a follower that falls in (not a
+guard on its post, not one taken over) is further than `WAIT_FOR_M` (15 m) behind its place,
+counted along the leader's facing (a follower beside its place is not behind), the leader
+stands until that follower is within `WAIT_UNTIL_M` (5 m) of its place, or is no follower that
+falls in any more, or `WAIT_MAX_S` (30 s) passed: then the leader goes on, and waits for that
+follower no more until it has been near its place once, so a member that a wall, a door or an
+order holds up never freezes the team. A leader without a behaviour that decides (a player's,
+one taken over) waits for nobody. `team.inspect` says `waiting_for`: the follower, since which
+tick and how many seconds the leader waits at most from now on; null while it leads on. What a
+leader waits for is simulation state, hashed under the teams' mark only while a leader waits
+or gave a follower up: a world where no leader ever waits hashes as it did.
 
 **A follower with a post keeps it** (2026-12-06). A member whose behaviour is `guard` was
 set to watch from where it stands (a roof, a gate): when the team forms up it does not fall in
@@ -419,6 +461,28 @@ over tells nothing and is told nothing; an enemy that is down or gone is not tol
 knowledge raises no state by itself: it is a threat a cover is weighed against, it makes the
 member aware, and it puts the team in contact. One telling per enemy and per tick: the member
 that knows it best tells (equals: the lower id).
+
+**Contact as an event** (2026-12-08). A game master and a game's scripts need to know when a
+team meets the enemy and when the fight is over, without reading every brain. So the tick a
+team, or a behaviour on its own (in no team), first **reacts to an enemy it can name** (alert,
+engaging, or searching for one it lost) is said once as a `contact` event of `sim.step`:
+`{tick, event: "contact", team, entity, enemy, position}`: `team` the entity with the
+component (left out for a behaviour on its own), `entity` (`$who`) the member that first knew
+the enemy (the one that sees the enemy it reacts to, else the first by id that reacts, else
+the first that knows one), `enemy` (`$target`) the enemy it reacts to, else the one it knows
+best, and `position` where that member last knew the enemy. While any member reacts or knows
+any enemy at all the contact lasts, and whom it is about follows the best informed; once
+nobody knows any enemy any more for `CONTACT_LOST_S` (10 s), that is said once as
+`{tick, event: "contact_lost", team, entity, enemy, position}`: the member that knew an enemy
+last, the enemy and where it last knew it. A contact that returns within the time is the same
+contact (nothing more is said); a new one after a loss is a new `contact`. What is known of an
+enemy fades over `calm_s` before that, and a search for a lost enemy counts as knowing, so a
+peek at a cover, a bound and a search for what was lost are one fight. A contact in which
+nobody can name an enemy (a behaviour without the numbers that only heard a shot) says
+nothing: it is said when one of them can. Triggers wait for both like for any event
+(`{"event": "contact", "who"?, "target"?}`, `{"event": "contact_lost", ...}`), with the member
+and the enemy as `$who` and `$target`. What is kept to say it is a report of the state, never
+a decision: it is in no hash, and a trigger on it changes nothing until it runs.
 
 **Contact and the bounding overwatch.** A team is in contact while any member that decides
 reacts to an enemy (alert, engaging, or searching for one it lost) or knows one well enough
@@ -506,18 +570,20 @@ found when the world is taken over, so a tick never walks the world for them.
   `at`), its members by id, name or `tag:<tag>`; `team.set` changes only the fields given
   (`members` replaces the list, `leader: null` clears the leader), `team.remove` takes the
   component and the entity when it carries nothing else, and `team.inspect` shows the teams:
-  who leads now, every member with whether it is there, down or taken over, its place in the
-  file and its half, and, while playing, whether the team is in contact and its overwatch.
-  All four work on the running world as on the document (rule 6); every refusal names the
-  parameter. The `leader` given gets no behaviour when it has none: it leads by its own
-  input (above).
+  who leads now, every member with whether it is there, down or taken over, its rank in the
+  formation and its half, and, while playing, whether the team is in contact, its overwatch
+  and the follower its leader waits for (`waiting_for`). `formation` names the shape the
+  followers keep (above). All four work on the running world as on the document (rule 6);
+  every refusal names the parameter. The `leader` given gets no behaviour when it has none:
+  it leads by its own input (above).
 - **`ai.set`** sets the numbers, on the document and on the running world (rule 6): a
   character by id or name, `tag:<tag>` or a list of those (a squad in one command), and a
   character without a behaviour gets one with the defaults. The rest of the behaviour (team,
   mode, route, ranges) stays. The numbers of concealment and of a patrol's alertness
   (`concealment_weight`, `concealed_fire_range_m`, `wary_at`, `alert_at`, `wary_pace`,
   `wary_pause_s`, `wary_s`) are set the same way, as are the numbers of its `held` block
-  (`held_after_s`, `held_tries`); `alert_at` below `wary_at` is refused,
+  (`held_after_s`, `held_tries`), and so is `crouch_when_wary`, the stance from alertness
+  (above; one of the numbers, and `ai.inspect` shows it); `alert_at` below `wary_at` is refused,
   naming `behaviour.alert_at`. `graph` names the state machine it decides with (a graph of
   `graph.list` with `behaviour: true`, or `behaviour` for the engine's own): whether it is
   there and can be run is said when the simulation starts, in its problems. Refused, naming
@@ -586,9 +652,11 @@ settles on and for how long, every known enemy with its knowledge, its last know
 whether it is seen, and the cover (point, protection, corners passed, phase and time left).
 
 The teams have a mark of their own (`teams::HASH_MARK_TEAMS`), written only while a team has
-a member that acts: what each team knows (who told what, and since which tick) and its
-overwatch. Who told is left out of the knowledge of the mark above, so telling changes no
-hash where no team acts; a world without teams hashes as it did.
+a member that acts: what each team knows (who told what, and since which tick), its
+overwatch and, only while it is so, the follower its leader waits for and the one it gave up.
+Who told is left out of the knowledge of the mark above, so telling changes no hash where no
+team acts; a world without teams hashes as it did. What is kept to say `contact` and
+`contact_lost` is in no hash.
 
 The patrols have a mark of their own (`patrol::HASH_MARK_PATROL`), written only while some
 patrol remembers something: the shot it heard and for how long, the seconds left of its
@@ -660,6 +728,16 @@ last press of `fire`. A world without rules keeps every hash.
   sides could not go down because a holder fired through a bounding friend).
 - `gamecraft-engine/tests/it/ai_cmds.rs`: the three commands, on the document and on the
   running world, and every refusal naming its parameter.
+- `gamecraft-sim/tests/it/contact.rs` (2026-12-08): a team says `contact` once when it first
+  reacts, by the member that reacts first, with where it knew the enemy, and `contact_lost`
+  once, ten seconds after nobody knows an enemy; a contact that returns within the time is
+  the same contact; a behaviour on its own says both without a team. A leader waits for a
+  follower a wall holds back, for thirty seconds, then goes on and waits for it no more, the
+  same run giving the same hash; it goes on once the follower is within 5 m of its place and
+  the file holds again; it waits for nobody near its place, on a post or driven, and a leader
+  removed while it waits is replaced. A wedge and a line put the followers at their places. A
+  patrol with `crouch_when_wary` asks for the crouch from the shot it hears until it is calm
+  again, in the state it is; without the flag, or ordered to stand, it does not.
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
   hashed every 10 ticks; it stops unless the skilled team knows more at tick 30, has chosen
   cover by then, and hits first.
@@ -678,7 +756,10 @@ last press of `fire`. A world without rules keeps every hash.
   world, every refusal naming its parameter, `ai.inspect` with who told, a squad following
   its leader round a wall over the navigation mesh, and the overwatch through `team.inspect`;
   the player, tagged `player` or named `leader`, gets no behaviour and still leads while
-  playing (2026-12-06). `gamecraft-engine/tests/it/triggers.rs`: a `once` trigger is armed
+  playing (2026-12-06); `formation` by name (2026-12-08), `waiting_for` through the commands,
+  and `contact` and `contact_lost` running triggers with the member and the enemy as `$who`
+  and `$target`. `gamecraft-engine/tests/it/ai_cmds.rs`: `crouch_when_wary` through `ai.set`
+  and `ai.inspect`, and the stance the patrol asks for. `gamecraft-engine/tests/it/triggers.rs`: a `once` trigger is armed
   again by a second `sim.start` and by a `sim.stop` with `keep`, and stays spent over a
   resumed save.
 - The wasmcheck scenario `ai-teams`: two teams of four on a small map with walls of 2.2 m and
@@ -692,13 +773,15 @@ last press of `fire`. A world without rules keeps every hash.
 - **Driving on roads**: the order that drives goes straight to its point over the ground; a
   road network, a navigation mesh for vehicles, going around what stands in the way, reversing
   out of a corner, and a convoy are not here.
-- **More than the file**: formations of other shapes (a line abreast, a wedge), a leader
-  that waits for a follower left behind, and bounding along the relief rather than from cover
-  to cover where there is none.
+- **More than the file, on the move**: keeping the wedge's intervals on broken ground, and
+  bounding along the relief rather than from cover to cover where there is none. Formations
+  and a leader that waits are built (2026-12-08, *Teams*).
 - **Reporting**: a member that sees an enemy first telling it in a sentence an agent reads
-  (`ai.inspect` shows who told; no event yet).
-- **Alertness that changes behaviour** beyond the patrol: reporting contact, a stance from
-  alertness.
+  (`ai.inspect` shows who told; `contact` and `contact_lost` say when a team meets the enemy,
+  2026-12-08; nothing says what was seen in words).
+- **Alertness that changes behaviour** beyond the patrol: a stance from alertness for a guard
+  and a behaviour that ducks behind a low wall (below). A stance from alertness for a patrol
+  is built (2026-12-08).
 - **Crouching in cover**: a behaviour that ducks behind a low wall and stands up to fire, so
   that a wall of 1.5 m is cover (now a place is cover only where nothing sees a standing
   soldier's eyes).

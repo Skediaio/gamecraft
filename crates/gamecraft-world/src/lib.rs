@@ -326,7 +326,7 @@ pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};
 pub use sway::Sway;
 pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
-pub use team::Team;
+pub use team::{Formation, Team};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use throw::Throw;

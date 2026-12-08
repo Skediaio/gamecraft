@@ -1,5 +1,6 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
-//! a character held back on its way over the navigation mesh,
+//! a character held back on its way over the navigation mesh, a team or a behaviour on its
+//! own coming into contact and losing it ([`crate::teams`]),
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
@@ -612,6 +613,43 @@ pub enum EventKind {
         /// Where it stood, world metres.
         at: [f64; 3],
     },
+    /// A team, or a behaviour on its own, first knows an enemy ([`crate::teams`], *Contact
+    /// as an event*; `docs/design/ai.md`, *Teams*): a member reacts to an enemy, or knows
+    /// one well enough to react to it, seen or told. Said once per contact: the next `contact`
+    /// comes after a `contact_lost`. `team` is the entity with the `team` component, left
+    /// out for a behaviour in no team; `entity` (`$who`) is the member that first knew the
+    /// enemy, the one that sees it where one does (equals: the lower id); `enemy` (`$target`)
+    /// the enemy it reacts to, else the one it knows best; `position` where it last knew the
+    /// enemy (its chest), world metres. A trigger waits for it with `{"event": "contact",
+    /// "who"?, "target"?}`.
+    Contact {
+        /// The team, for a member of one; `None` for a behaviour on its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<EntityId>,
+        /// The member that first knew the enemy (`$who`).
+        entity: EntityId,
+        /// The enemy (`$target`).
+        enemy: EntityId,
+        /// Where it last knew the enemy, world metres.
+        position: [f64; 3],
+    },
+    /// Nobody of a team, or a behaviour on its own, knows any enemy any more, and none did
+    /// for [`crate::teams::CONTACT_LOST_S`]: the contact that [`EventKind::Contact`] said is
+    /// over. Said once, after the last `contact`: a contact that returns before the time is
+    /// up says nothing. `entity` (`$who`) is the member that knew an enemy last, `enemy`
+    /// (`$target`) the enemy, `position` where it last knew it. A trigger waits for it with
+    /// `{"event": "contact_lost", "who"?, "target"?}`.
+    ContactLost {
+        /// The team, for a member of one; `None` for a behaviour on its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<EntityId>,
+        /// The member that knew an enemy last (`$who`).
+        entity: EntityId,
+        /// The enemy it knew (`$target`).
+        enemy: EntityId,
+        /// Where it last knew the enemy, world metres.
+        position: [f64; 3],
+    },
     /// The character `who` took the rigid body `target` in its hands
     /// (`crate::throw` docs): by a press of `interact` or by `body.pick_up`. The body meets
     /// nothing until it leaves them.
@@ -1006,6 +1044,8 @@ impl EventKind {
             EventKind::Entered { .. } => "entered",
             EventKind::Exited { .. } => "exited",
             EventKind::NavHeld { .. } => "nav.held",
+            EventKind::Contact { .. } => "contact",
+            EventKind::ContactLost { .. } => "contact_lost",
             EventKind::VehicleHit { .. } => "vehicle_hit",
             EventKind::VehicleDisabled { .. } => "vehicle_disabled",
         }
@@ -1046,6 +1086,8 @@ impl EventKind {
             | EventKind::Exited { who, .. }
             | EventKind::ClipEnded { who, .. }
             | EventKind::NavHeld { who, .. }
+            | EventKind::Contact { entity: who, .. }
+            | EventKind::ContactLost { entity: who, .. }
             | EventKind::VehicleDisabled { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. }
@@ -1118,6 +1160,7 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::NavHeld { target, .. } => *target,
+            EventKind::Contact { enemy, .. } | EventKind::ContactLost { enemy, .. } => Some(*enemy),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }
