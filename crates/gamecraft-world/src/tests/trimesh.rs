@@ -354,15 +354,26 @@ fn a_model_with_a_body_is_refused_the_trimesh_collider() {
 #[test]
 fn a_mesh_with_too_many_triangles_is_not_taken() {
     let mut w = world_with(ruin(ModelCollider::Trimesh), Vec::new()).unwrap();
+    // As many triangles as a collision mesh may hold, over three corners: taken.
+    let full = TriMesh::new(
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        (0..MAX_MESH_TRIANGLES).flat_map(|_| [0, 1, 2]).collect(),
+    );
+    assert!(full.is_valid());
     let mut measured = meshes();
-    let big = TriMesh::new(
+    measured.get_mut(ASSET).unwrap().meshes[0].mesh = full;
+    w.set_model_meshes(measured);
+    assert!(matches!(parts(&w)[0].0, ModelPart::Mesh(_)));
+    // One triangle more: left out whole, and the model is its bounding box, said.
+    let mut measured = meshes();
+    measured.get_mut(ASSET).unwrap().meshes[0].mesh = TriMesh::new(
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
         (0..MAX_MESH_TRIANGLES + 1)
             .flat_map(|_| [0, 1, 2])
             .collect(),
     );
-    measured.get_mut(ASSET).unwrap().meshes[0].mesh = big;
     w.set_model_meshes(measured);
     assert!(matches!(parts(&w)[0].0, ModelPart::Box(_)));
-    assert!(w.model_meshes(ASSET).is_some(), "the note is kept");
+    let trouble = w.model_mesh_trouble(w.entities().next().unwrap()).unwrap();
+    assert!(trouble.contains("bounding box"), "{trouble}");
 }
