@@ -8721,3 +8721,60 @@ recordings are a pack's.
 Out, and left to a game that asks for it: a blend of more than one recording per speed by
 the load, a transmission whine, a turbo, brakes and damage heard, the Doppler of a passing
 vehicle, reverb.
+
+### 2026-12-08: Water is a medium to a round: the air's drag law in the density of water times a tumble, spent under 30 m/s, and off the surface under 7 degrees
+
+The open item of `design/water.md`, *projectiles slow down and lose their way in water*, built
+in `gamecraft-sim` (`design/ballistics.md`, *In water* and *As built: rounds in water*).
+
+- **Where a round is under water is the `water` component's rule, and no second one.** Under
+  the level of an area that covers the point, where the ground lies below the surface: what
+  `query.ground` answers, as `Waters::submerged` says it of a round, beside the `crossing`
+  the splashes already used. A substep of a round's way is cut where it meets the surface, and
+  each stretch flies in its own medium. Chosen over a lookup of the sea level or of the
+  renderer's water: the document is the source of truth (rule 2), and a world where no round
+  meets water flies by the same `advance` as before, to the bit.
+- **The drag is the air's law with 1000 kg/m3 in the place of the air's density, times
+  `WATER_TUMBLE_DRAG` (5).** A rifle round is not stable in water: it tumbles within some
+  10 cm, which is several times the drag of its point. With the point-forward drag alone an
+  M855 at 922 m/s would still go at 325 m/s after a metre; with 5 the round of G7 135 kg/m2
+  is spent in about 1.0 m and the 7.62 mm M80 in 1.2 to 1.3 m (a probe of the closed form,
+  2026-12-08). Public sources put a .30-06 M2 ball, fired straight down, as spent and safe
+  within 3.5 to 4 ft of water and within 2.5 ft at 30 degrees (Hatcher's *Notebook*, as
+  frfrogspad.com quotes it), so 5 is the low end of what the reality gives: a band, not a
+  measurement of one round, chosen so that a swimming character is out of a rifle's reach from
+  the bank and a round is never seen to drift on for minutes under water. A pack that needs
+  a round of its own tumble may name one later.
+- **A stretch in water is integrated in closed form**, quadratic drag over a stretch
+  (`v' = (v + g dt) / (1 + k |v| dt)`, the way covered `ln(1 + k |v| dt) / k`), because Heun's
+  step is not stable where `k v dt` is 9 at the muzzle. In the air nothing changed: the
+  substep is the same function as before, bit for bit.
+- **Spent under `WATER_SPENT_MPS` (30 m/s)**: a round slower than that, at the end of a
+  stretch under water, ends its flight there with a `spent` event and no hit. 30 m/s is about
+  a thousandth of the energy an M855 leaves with, and the slowest a round can be and break
+  skin lies well above it, so nothing a round does past it is a wound. Chosen over letting the
+  round sink on: it would fly at the pace of its fall for as long as `max_flight_s`, in a
+  place nobody sees, for a hash that moves on a round that is out of the fight.
+- **The critical angle on water is 7 degrees** (`WATER_RICOCHET_DEG`, between the path and the
+  surface): Burke and Rowe, *Bullet Ricochet: A Comprehensive Review*, Journal of Forensic
+  Sciences 37(5), 1992, give 6 to 7 degrees for water. Under it a round skips off with its
+  speed, turned by the same seeded scatter as a ricochet, and leaves at
+  `WATER_RICOCHET_TURN` (2) times the angle it came in at: Di Maio, *Gunshot Wounds*, gives
+  two to three times the impact angle. What the splash it throws costs the round is not a
+  number the sources give, so the engine keeps all of its speed; it has lost its stability,
+  as after any bounce, which costs far more. A round that has been turned by as many surfaces
+  as a round may be turned by goes in.
+- **Said, not hidden** (rule 4): `spent` `{projectile, shooter, target (the water area),
+  point, speed_mps, medium}` after the `splash`; `medium: water` on a `hit` under the surface
+  and on a round in flight under it in `sim.state`; a `ricochet` off water has the water area
+  as its `target` and names no material, and raises no burst of its own in the window: the
+  splash beside it is what it throws up.
+
+Why: the state hash is the oracle (rule 3: the same shot into water ends on the same hash),
+whatever the engine knows an agent can ask for (rule 4), units and named constants (rule 8),
+and a capability belongs in the engine, in its general form (rule 16): no round is named.
+
+Out, on purpose: sight under water (rays and lines of sight pass through it unchanged), a
+spent round that sinks or rises by its buoyancy, a round that yaws in water by a number of its
+own card, the sound of a round under water, and a mark where one skipped off.
+

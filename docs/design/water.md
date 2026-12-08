@@ -53,8 +53,9 @@ changes them, as the solids are) and, for each character, the depth at its feet
   or the water rose under it) may move, at the slowest share, and so gets out. There is no
   swimming yet: a character keeps the ground under the water.
 
-Rays, lines of sight and projectiles pass through water unchanged. A world without water moves as
-before, to the bit: the wading code does nothing when the running world has no water.
+Rays and lines of sight pass through water unchanged, and projectiles did until 2026-12-08
+(*Rounds in water*). A world without water moves as before, to the bit: the wading code does
+nothing when the running world has no water.
 
 ## Swimming
 
@@ -130,12 +131,30 @@ swimming and one wading at the same place would otherwise be the same state.
 Since 2026-12-07 what meets the surface of an area going down is said as a `splash` event, once
 a crossing, and the engine raises the water's splash where it met it (`effects.md`, *A splash*):
 a projectile whose way in a substep comes down through the level where the ground lies below
-it (said before the hit or the wound of the same substep when the surface came first, and not
-at all when the round stopped before it came that far; the round itself flies on through the
-water unchanged, as before), and a character that lands in water faster than 1 m/s
+it (said before the `ricochet`, the `spent`, the hit or the wound of the same substep when the
+surface came first, and not at all when the round stopped before it came that far; what the
+water then does to the round is *Rounds in water*), and a character that lands in water faster
+than 1 m/s
 (`SPLASH_MIN_MPS`), on the surface it floats at or on the bed under it (said with its `fall`).
 Of several areas that cover the point, the highest surface counts, as for the depth. A rigid
 body meets no water: it falls through and nothing is said.
+
+## Rounds in water
+
+Since 2026-12-08 projectiles no longer pass through water unchanged (`ballistics.md`, *In
+water*). A substep of a round's way is cut where it meets the surface of an area, and each
+stretch flies in its own medium:
+
+- a round that meets the surface under 7 degrees (between its path and the surface) skips
+  off, with a `splash` and a `ricochet` whose `target` is the water area, and flies on
+  tumbled;
+- a steeper one goes in, with a `splash`, and from the surface on the water slows it by its
+  own drag in water, times 5 for the tumble of a round there, until it is spent: about a metre
+  under the surface for a rifle round, said with a `spent` event and no hit.
+
+A round counts as under water where this file's recipe says so, the same rule `query.ground`
+answers by. `hit` says `medium: water` under the surface, `sim.state` says it of a round in
+flight there. Rays and lines of sight are not changed: sight under water stays open.
 
 ## The picture
 
@@ -170,7 +189,8 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   with the surface, are work on the models, not the simulation.
 - Diving (`breath_s` is data for it), breath, currents, and water that carries a body along;
   boats.
-- Projectiles slow down and lose their way in water; sight under water.
+- Sight under water (rays and lines of sight pass through it unchanged; since 2026-12-08 rounds
+  do not: *Rounds in water*).
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
 - Rivers with a flow along a line (VisionCraft's `Sea` has a flow), a coastline for the endless

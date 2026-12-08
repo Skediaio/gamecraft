@@ -619,8 +619,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
 10. ~~**Water as a surface kind in the simulation**~~: done 2026-11-26: a `water` component (an
     outline and a level, or the sea everywhere), `water.add`/`water.set`, `query.ground` and
     `sim.state` saying where it is water and how deep, a character wading by depth and refused
-    beyond 1.5 m, and the renderer's water for one surface (`design/water.md`). Open: swimming,
-    projectiles in water, several surfaces in one picture, rivers with a flow.
+    beyond 1.5 m, and the renderer's water for one surface (`design/water.md`). Rounds in water
+    since 2026-12-08 (`design/water.md`, *Rounds in water*: slowed, spent, a grazing one skips
+    off). Open: swimming, several surfaces in one picture, rivers with a flow.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
