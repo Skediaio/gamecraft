@@ -39,7 +39,9 @@
 //!   [`Cast::Walk`], over every character; the nearest hit ends the flight with a `hit`
 //!   event, unless the surface is made of a material and the round goes through it or bounces
 //!   off it ([`crate::penetrate`]: `penetrate` and `ricochet` events, then the same substep
-//!   goes on). The
+//!   goes on). A substep whose way crosses the surface of a water area going down says a
+//!   `splash` event where it does ([`crate::water`], *Splashes*) and the round flies on: water
+//!   changes no round's way. The
 //!   shooter's own capsule and shape are left out for its first [`SELF_HIT_GRACE_S`]. A flight
 //!   also ends, without a hit, after the launcher's `max_flight_s`, below the terrain, farther
 //!   outside the terrain than its size, below [`crate::FALL_FLOOR_M`] without terrain, or
@@ -82,6 +84,7 @@ use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
 use crate::vehicle_damage::{ZoneHealth, ZoneHit};
+use crate::water::Waters;
 use crate::wear::WornPlates;
 use crate::zones::Wound;
 use crate::{Body, Cause, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, PendingDown, Posture};
@@ -941,10 +944,7 @@ pub(crate) fn impact<'f, 'c>(
                 .is_none_or(|b| hit.distance_m < b.found.hit.distance_m)
         {
             best = Some(Strike {
-                found: ray::Found {
-                    hit,
-                    entity: Some(id),
-                },
+                found: ray::Found::of(hit, Some(id)),
                 exit: None,
                 material: None,
             });
@@ -974,6 +974,26 @@ pub(crate) fn impact<'f, 'c>(
         }
     }
     best
+}
+
+/// Where an event a round's way caused happened, when it says: where a round went through,
+/// bounced off or broke a plate.
+fn point_of(kind: &EventKind) -> Option<[f64; 3]> {
+    match kind {
+        EventKind::Penetrate { point, .. } | EventKind::Ricochet { point, .. } => Some(*point),
+        _ => None,
+    }
+}
+
+/// Whether `a` lies nearer to `from` than `b` does: on a substep's way, it came first.
+fn nearer(a: [f64; 3], b: [f64; 3], from: [f64; 3]) -> bool {
+    let d = |p: [f64; 3]| {
+        p.iter()
+            .zip(from)
+            .map(|(x, y)| (x - y) * (x - y))
+            .sum::<f64>()
+    };
+    d(a) <= d(b)
 }
 
 /// Whether a projectile at `p` has left the world: below the terrain, farther outside it than
@@ -1031,7 +1051,9 @@ pub fn substep(
 /// order: a round meets their zones and not their chassis, and what it took off a zone goes
 /// into `zones` ([`crate::vehicle_damage`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
-/// tested are counted in `tests`.
+/// tested are counted in `tests`. The water areas (`waters`) say where a substep's way meets
+/// a surface ([`Waters::crossing`]): a `splash` event, said before what the round met after
+/// it on that substep, and not at all when the round stopped before it came that far.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fly(
     world: &mut World,
@@ -1045,6 +1067,7 @@ pub(crate) fn fly(
     zones: &mut impl ZoneHealth,
     zoned: &[EntityId],
     downs: &mut BTreeMap<EntityId, Downed>,
+    waters: &Waters,
     cast: &Cast<'_>,
     tests: &mut u64,
     tick: u64,
@@ -1069,6 +1092,38 @@ pub(crate) fn fly(
         {
             return (events, false);
         }
+        // Where the way meets the surface of the water, if it does: said before what the
+        // round met further on that substep, and not at all when it stopped before it came
+        // that far.
+        let splash = waters.crossing(p.position, next.position, heights);
+        let before = events.len();
+        let (origin, speed_mps) = (
+            p.position,
+            next.velocity.iter().map(|c| c * c).sum::<f64>().sqrt(),
+        );
+        let (round, shooter) = (p.id, p.shooter);
+        // Says the splash, when the way met a surface, before the first event of this substep
+        // that lies beyond where it did (a round that went on through something under water).
+        let say_splash = |events: &mut Vec<EventKind>| {
+            if let Some((area, point)) = splash {
+                let said = events.get(before..).unwrap_or(&[]);
+                let at = said
+                    .iter()
+                    .position(|e| point_of(e).is_some_and(|q| !nearer(point, q, origin)))
+                    .unwrap_or(said.len())
+                    + before;
+                events.insert(
+                    at,
+                    EventKind::Splash {
+                        projectile: Some(round),
+                        who: shooter,
+                        target: area,
+                        point,
+                        speed_mps,
+                    },
+                );
+            }
+        };
         let Some(mut struck) = penetrate::segment(
             &Field {
                 world,
@@ -1104,12 +1159,19 @@ pub(crate) fn fly(
                     &mut events,
                 );
             }
+            // It flies on: the surface it met is said, and it goes on through the water.
+            say_splash(&mut events);
             p.age_s += SUBSTEP_S;
             if p.age_s >= p.max_flight_s || gone(heights, p.position) {
                 return (events, false);
             }
             continue;
         };
+        // It stopped in this substep: the surface is said only when the round came to it
+        // first, and then before all that happened further on.
+        if splash.is_some_and(|(_, point)| nearer(point, struck.point, origin)) {
+            say_splash(&mut events);
+        }
         // What the bodies and the zones it went through lost comes first: it happened before
         // this hit.
         hurt_zones(zones, p, &mut zone_hits, &mut events);
@@ -1130,6 +1192,7 @@ pub(crate) fn fly(
             projectile: p.id,
             shooter: p.shooter,
             target: struck.target,
+            attachment: struck.attachment.clone(),
             point: struck.point,
             normal: struck.normal,
             speed_mps: struck.speed_mps,

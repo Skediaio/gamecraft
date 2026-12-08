@@ -606,8 +606,8 @@ impl Picker<'_> {
             // none where the relief of the terrain blocks.
             let blocker = to_eyes
                 .as_ref()
-                .and_then(|s| s.blocked_by)
-                .or_else(|| to_chest.as_ref().and_then(|s| s.blocked_by))
+                .and_then(|s| s.blocked_by.as_ref())
+                .or_else(|| to_chest.as_ref().and_then(|s| s.blocked_by.as_ref()))
                 .and_then(|found| found.entity);
             if let Some(id) = blocker {
                 *blockers.entry(id).or_default() += 1;

@@ -34,11 +34,13 @@ number from 0.01 to 100 metres"):
 | `seed` | The seed of its chances: the same seed, origin and time give the same particles. | 1 |
 
 An emitter is written as a **preset and its overrides**: the `effect` component, a material's
-`effect` and the commands' `emitter` all take a `preset` (`smoke`, `dust`, `sparks`, `splash`:
-the engine's four, `gamecraft_world::effect::PRESETS`) and any field of the table above over it.
-A preset is the emitter of a slow grey column of smoke, a burst of sand-coloured dust that
-settles, a shower of short-lived embers added over the scene, and a crown of droplets. A world
-file writes an override only when it is set, so `{"type": "effect"}` is whole.
+`effect` and the commands' `emitter` all take a `preset` and any field of the table above over
+it. A preset is one of the engine's four (`smoke`, `dust`, `sparks`, `splash`:
+`gamecraft_world::effect::PRESETS`): the emitter of a slow grey column of smoke, a burst of
+sand-coloured dust that settles, a shower of short-lived embers added over the scene, and a
+crown of droplets; or one a pack names in its `effects.json` (*A pack's presets*, since
+2026-12-07). A world file writes an override only when it is set, so `{"type": "effect"}` is
+whole.
 
 ## Three places
 
@@ -52,10 +54,11 @@ file writes an override only when it is set, so `{"type": "effect"}` is whole.
    on and comes off with the generic component commands (`entity.add`, `entity.set_component`,
    `entity.remove_component`) and is listed by `component.list`.
 2. **A material's `effect`** (`Material.effect`) says what a surface of that material does when
-   something meets it: the burst a projectile's hit raises, and what wheels rolling on it raise
-   when it is not `hard`. `"none"` raises nothing. It is the override of the engine's defaults
-   (below): a pack that gives its materials gives their effects; a mod that changes the
-   `material` component of an entity changes what a hit on it raises.
+   something meets it: the burst a projectile's hit raises, what a splash on it raises when it
+   is the material of a water area, and what wheels rolling on it raise when it is not `hard`.
+   `"none"` raises nothing. It is the override of the engine's defaults (below): a pack that
+   gives its materials gives their effects; a mod that changes the `material` component of an
+   entity changes what a hit on it raises.
 3. **Runs** are session state (`gamecraft_engine::EffectRing`): every emitter the world shows
    at the moment, with the tick it started, the tick it was stopped, and **where it stood at
    every tick since** (its origin history). Filled by the commands, by the defaults and by the
@@ -73,11 +76,34 @@ file writes an override only when it is set, so `{"type": "effect"}` is whole.
   there until `effect.stop`, its `duration_s` or the end of the simulation; attached to an
   entity it follows it. `effect.stop` stops a run (its particles live out) or every run;
   `effect.clear` forgets one or every run at once. Each answers the run's `id`.
-- **A hit** (`hit` event; `design/ballistics.md`). A round that strikes the terrain or
-  something that is not a character raises a burst at the point, along the surface's normal:
-  **sparks** where the surface's material is `hard` (steel, concrete, masonry), **dust**
-  on a soft material and on the ground when the terrain names none, or whatever the material's
-  `effect` says. A wound is another topic: a hit on a character raises nothing.
+- **A hit** (`hit` and `penetrate` events; `design/ballistics.md`). A round that strikes the
+  terrain or something that is not a character raises a burst at the point, along the
+  surface's normal: **sparks** where the surface's material is `hard` (steel, concrete,
+  masonry), **dust** on a soft material and on the ground when the terrain names none, or
+  whatever the material's `effect` says. A round that went through a wall raises one where it
+  went in and one where it came out. A wound is another topic: a hit on a character, or on a
+  plate over one of its zones, raises nothing.
+- **A glancing round** (`ricochet` event; since 2026-12-07). A round that bounces off a
+  surface raises a **short burst at the glancing point**, turned along the way it flies on
+  (its `direction`; a direction that is not usable is up), turned further off the surface as
+  far as it takes for the burst's cone to clear it: every particle goes within `spread_deg`
+  of the burst's way (40 degrees for the sparks), so a skip of a few degrees would else send
+  the better part of its sparks into what it bounced off, where they are not seen (the first
+  picture of it showed 4 of 8). The turn is towards the surface's `normal`, in the vertical
+  plane of the round's new way, so the sparks still skip off to the side the round flies off
+  to; a spread of 90 degrees or more goes straight up. What a hit on the same material
+  raises, with a third of its particles (at least 8: `RICOCHET_SHARE`,
+  `RICOCHET_COUNT_MIN`) and 60 % of their life (`RICOCHET_LIFETIME_SHARE`). A material whose
+  `effect` is `"none"` raises nothing here either.
+- **A splash** (`splash` event; since 2026-12-07). A round that meets the surface of a water
+  area going down, from above, where the ground lies below the level, or a character that lands
+  in one faster than 1 m/s (`SPLASH_MIN_MPS`), raises the water's **splash** where it met it, up: what the
+  material of the water area's `effect` says (a burst with its own count, else a burst of the
+  count below), else the `splash` preset as a burst of 48 droplets for a round
+  (`IMPACT_SPLASH_COUNT`) and 160 for a landing (`LANDING_SPLASH_COUNT`). One event, one
+  burst: a round that crosses the surface in a tick that also ends in a hit below splashes
+  first and hits after, and a landing is said with its `fall`. A surface below the ground is
+  no water and nothing is said.
 - **Wheels on soft ground.** A wheel of a vehicle (`design/physics.md`, *Vehicles*) that
   stands on the terrain while the vehicle goes faster than 1.5 m/s raises a rate emitter of
   **dust** at the wheel's contact point, along the ground's normal, when the terrain's material
@@ -86,8 +112,52 @@ file writes an override only when it is set, so `{"type": "effect"}` is whole.
   settle. A road has no material of its own: it is the terrain's.
 
 These are the engine's **defaults**, and each is data a pack changes: by the material's
-`effect`, or by a scenario script that answers a `hit` with an `effect.burst` of its own (the
+`effect`, by a preset of the pack's own that stands in for one of the engine's (*A pack's
+presets*), or by a scenario script that answers a `hit` with an `effect.burst` of its own (the
 default burst is raised as well; a material's `effect: "none"` is how a pack turns it off).
+
+## A pack's presets
+
+Since 2026-12-07 a pack names its own presets and changes the engine's, in an optional
+`effects.json` at the pack's root (`gamecraft_project::effects`,
+`design/projects.md`), as `ammo.json` names its rounds:
+
+```json
+{"gamecraft_effects": 1,
+ "presets": [
+   {"id": "campfire", "preset": "smoke", "per_s": 30, "size_m": [0.4, 1.6]},
+   {"id": "embers", "preset": "sparks", "count": 20, "color": [[1.0, 0.3, 0.0, 1.0]]},
+   {"id": "sparks", "preset": "sparks", "color": [[1.0, 0.2, 1.0, 1.0]]},
+   {"id": "campfire", "removed": true}
+ ]}
+```
+
+- An entry **builds on a preset that is already there**: its `preset` is always given, one of
+  the engine's four or one of the presets before it in the file, in a pack it depends on, or
+  in an earlier layer; its other fields are overrides, as an `effect` component writes them.
+  So `embers` above is `sparks` with 20 particles in a darker orange, and the entry `sparks`
+  **stands in for the engine's** everywhere "sparks" is named from then on: a hit on steel,
+  a glancing round, `effect.burst`.
+- **Layered by id**, as every card of a pack is (`design/projects.md`): a mod's entry with a
+  pack's id builds on the pack's preset and replaces it; `{"id": "...", "removed": true}`
+  takes a preset of an earlier layer away (exactly its id and nothing else in the entry; the
+  engine's four are never removed: what names them, and every default, must resolve). The
+  layers of a project are applied in their order.
+- **Checked where it is read.** An unknown field, a field out of range, an id that is not a
+  name (letters, digits, `-` and `_`, at most 64: `is_preset_id`; `none` is not one), a base
+  that is not there yet, an id twice, more than 128 entries: each is refused naming the file,
+  the entry (`presets[2] ("embers")`) and the field. An emitter is not allowed an `offset_m`:
+  a preset has no place of its own.
+- **Outside the document and the state hash.** The presets are the packs' data, handed to the
+  session when a project opens (`session.set_effect_presets`) or by a host that loads packs
+  itself; a world file names them and validates against them: an `effect` component, a
+  material's `effect` or a command's `emitter` that names a preset nobody gives is refused,
+  naming the engine's four and the packs'. The journal of a session keeps the presets it was
+  given, so a replay resolves what its entries name. `effect.presets` lists them with their
+  origin (`engine`, or the pack's id) and their emitter whole; `query.particles` with a
+  `preset` answers its `origin` too.
+- A component over a preset that is a burst is still a rate, or refused naming the preset, and
+  a field of a component out of range over a pack's preset is refused as over an engine's.
 
 ## Caps
 
@@ -163,19 +233,45 @@ any order. The state hash does not move: nothing of an effect is simulation stat
   room); a hit raises dust or sparks by the material, up along the surface, and a round that
   went through a wall one at its entry and one at its exit; a trigger runs the commands and
   the journal replays them; the state hash does not move; a wheel on soft ground raises dust
-  that ends when it brakes, and on steel nothing.
+  that ends when it brakes, and on steel nothing. Since 2026-12-07: a pack's preset is named
+  by a component, a material and the commands, a mod's `sparks` stands in for the engine's,
+  the listing tells the origin, bad parameters name the parameter and the presets there, and
+  the journal keeps them; a shot into a pond makes one splash at the surface point, of the
+  water's material or the preset, and a landing a bigger one where the feet went in, and dry
+  land none; a glancing round makes a short burst at the glancing point, turned along the way
+  it flies on, a third of what a hit on that material raises.
+- `gamecraft-project/tests/it/effects.rs`: the file is read and checked field by field
+  (naming the file, the entry and the field); an entry builds on what is there; a mod's entry
+  replaces the pack's by id and may remove the pack's, never the engine's; a world's effect
+  that names a pack's preset is refused until the catalog is handed over.
+- `gamecraft-sim`'s tests (`it/water.rs`, `it/penetration.rs`): the `splash` event is said
+  once, where the round crossed the level, before the hit that follows; not outside the
+  outline, not over a surface below the ground; a landing in water is said with its fall; a
+  ricochet's `direction` is a unit vector off the surface, within its scatter of the mirror
+  of its way in.
+- `apps/gamecraft/tests/effect_pictures.rs` (GPU, four pictures of 640x360:
+  `out/effects-splash-before.png`, `out/effects-splash.png`,
+  `out/effects-ricochet-before.png`, `out/effects-ricochet.png`): through the window's frame
+  path, the splash changes the pixels round the surface point and the glancing burst those
+  round the glancing point, far more than in a patch elsewhere; the window's own puff draws
+  neither.
 - `gamecraft-world`'s tests: a component is a rate, a material's may be a burst, the errors
-  name the field and the nearest valid value, and the wind the particles follow blows from
-  where it comes.
+  name the field and the nearest valid value, the wind the particles follow blows from
+  where it comes, and the presets of packs are resolved, listed and checked as the engine's.
+
+## The window's puffs
+
+Until 2026-12-07 the window drew every `hit` event itself as an emissive puff
+(`gamecraft_render::effects::Impact`, kept a second: `IMPACT_LIFE_S`), above the particle
+burst the engine raised at the same place. Now a hit is drawn once: where the engine raises a
+burst (a projectile's hit on anything but a body, a glancing round, a splash) the window's
+puff stays out of it, and the puff is kept for what raises no burst: a hit on a character's
+body or on a plate over one of its zones, and the contact of a rigid body (`BodyHit`, told
+apart by `impulse_ns`).
 
 ## Left out, open
 
-- A pack's own named presets (a catalog file, as `ammo.json`): until then a pack gives an
-  emitter in full on its entities and materials.
-- Hits on water (a splash), ricochets and the contacts of rigid bodies (`BodyHit`) raise
-  nothing by default.
+- The contacts of rigid bodies (`BodyHit`) raise nothing by default.
 - A road or a surface of the terrain by place (its painted layers) has no material of its
   own for effects; the terrain's one material decides.
-- The window still draws its emissive impact puffs (`gamecraft_render::effects::Impact`)
-  over the particle burst of a hit.
 - A vehicle cannot ask for no dust of its own (a rail car): the ground's material decides.

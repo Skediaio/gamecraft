@@ -270,6 +270,15 @@ impl World {
                 total += f64::from(run.n) * self.cartridge_mass_kg(&run.ammo, notes);
             }
         }
+        // What is mounted on the entity's model weighs too, each attachment what its `mass_kg`
+        // says (`Model::carried_mass_kg`): a suppressor on a rifle. Added only when there is
+        // any, so a world without such a mass counts as it did, to the bit.
+        if let Some(model) = e.model() {
+            let mounted = model.carried_mass_kg();
+            if mounted != 0.0 {
+                total += mounted;
+            }
+        }
         if depth < WALK_CAP
             && let Some(container) = e.container()
         {

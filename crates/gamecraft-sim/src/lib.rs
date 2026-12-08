@@ -362,7 +362,9 @@ pub use vehicle_damage::{
     ZoneRead,
 };
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
-pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
+pub use water::{
+    SPLASH_MIN_MPS, WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share,
+};
 pub use weapon::{Breath, Kick, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
 pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
@@ -621,6 +623,13 @@ pub struct Rigid {
     pub angular_velocity_dps: [f64; 3],
     /// At rest, and not stepped until something touches it.
     pub sleeping: bool,
+    /// What it weighs, kilograms: its own mass and that of every collider mounted on it (the
+    /// colliders of its model's attachments that declare one and a `mass_kg`), as the
+    /// physics holds it.
+    pub mass_kg: f64,
+    /// Where its centre of mass is, metres on the world axes: the body's own and what the
+    /// mounted colliders weigh make it, so a heavy rack on top lifts it.
+    pub centre_of_mass: [f64; 3],
 }
 
 /// What a character keeps facing, turned towards at the start of every tick (see the crate
@@ -4773,6 +4782,7 @@ impl Sim {
                 &mut self.physics,
                 &zoned,
                 &mut self.downs,
+                &self.water,
                 &cast,
                 &mut tests,
                 tick,
@@ -5080,6 +5090,8 @@ impl Sim {
             let mut lower_asks: Vec<EntityId> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
+            // The landings in water, that splash ([`water`], *Splashes*).
+            let mut splashes: Vec<EventKind> = Vec::new();
             let mut pushes = Vec::new();
             // The loose items every character passes over are no obstacle for any walk in
             // this loop, and nothing anybody stands on: out of the solids until it stepped.
@@ -5371,6 +5383,20 @@ impl Sim {
                         .filter(|_| !next.body.swimming)
                         .map(|speed_mps| (id, speed_mps)),
                 );
+                // A landing in water splashes where the feet went in, swimmer or wader alike.
+                if let Some(speed_mps) = landing_mps.filter(|s| *s > water::SPLASH_MIN_MPS)
+                    && let Some((area, level)) =
+                        self.water
+                            .landing(next.position[0], next.position[2], next.position[1])
+                {
+                    splashes.push(EventKind::Splash {
+                        projectile: None,
+                        who: id,
+                        target: area,
+                        point: [next.position[0], level, next.position[2]],
+                        speed_mps,
+                    });
+                }
                 pushes.extend(push);
                 for body in &through {
                     self.solids.update_body(&self.world, *body);
@@ -5498,7 +5524,7 @@ impl Sim {
             for kind in switched.into_iter().chain(kit_said) {
                 self.push_event(tick, kind);
             }
-            for kind in falls {
+            for kind in falls.into_iter().chain(splashes) {
                 self.push_event(tick, kind);
             }
             for kind in self.sounds_of(steps, shots, hits) {
@@ -6972,6 +6998,7 @@ impl Sim {
         self.physics.is_dynamic(id)?;
         let entity = self.world.entity(id)?;
         let rigid = self.physics.rigid(id).ok()?;
+        let (mass_kg, centre_of_mass) = self.physics.mass_properties(id).ok()?;
         Some(Rigid {
             id,
             position: entity.position,
@@ -6979,6 +7006,8 @@ impl Sim {
             velocity_mps: rigid.velocity.linear,
             angular_velocity_dps: degrees_per_second(rigid.velocity.angular),
             sleeping: rigid.sleeping,
+            mass_kg,
+            centre_of_mass,
         })
     }
 
@@ -7597,7 +7626,7 @@ impl Sim {
             let trouble = self.world.model_hull_trouble(entity);
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
-                    .add_dynamic(
+                    .add_dynamic_mounted(
                         id,
                         spec.pose,
                         spec.shape,
@@ -7607,6 +7636,7 @@ impl Sim {
                             velocity: Velocity::ZERO,
                         },
                         spec.material,
+                        &spec.mounted,
                     )
                     .and_then(|()| self.physics.set_groups(id, groups))
                     .map(|()| spec.pose)
@@ -8039,8 +8069,12 @@ impl Sim {
             colliders::Fixed::Shape { pose, shape, at } => {
                 self.physics.add_fixed(id, pose, shape, at, material)
             }
-            colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
-            colliders::Fixed::Hulls(hulls) => self.physics.add_fixed_hulls(id, &hulls, material),
+            colliders::Fixed::Boxes { boxes, own } => self
+                .physics
+                .add_fixed_cuboids_mounted(id, &boxes, own, material),
+            colliders::Fixed::Hulls { hulls, mounted } => {
+                self.physics.add_fixed_hulls(id, &hulls, &mounted, material)
+            }
             colliders::Fixed::Prism { pose, mesh } => {
                 self.physics.add_fixed_prism(id, pose, &mesh, material)
             }

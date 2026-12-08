@@ -54,7 +54,7 @@ impl Met {
 }
 
 /// The first thing a ray or a sweep met.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct QueryHit {
     /// What it met.
     pub met: Met,
@@ -67,18 +67,11 @@ pub struct QueryHit {
     pub normal: [f64; 3],
     /// The ray or the shape started inside what it met, or on its surface: `at` is 0.
     pub inside: bool,
-}
-
-impl QueryHit {
-    fn of(met: Met, strike: Strike) -> QueryHit {
-        QueryHit {
-            met,
-            at: strike.at,
-            point: strike.point,
-            normal: strike.normal,
-            inside: strike.inside,
-        }
-    }
+    /// The attachment of the entity whose collider was met, by its path (the socket names,
+    /// from the entity's model down: `["rail_top", "top"]`), when it was one of the
+    /// attachments that declare a collider; `None` for the entity's own collider, a
+    /// character's capsule and the terrain.
+    pub attachment: Option<Vec<String>>,
 }
 
 /// A collider that touches a body after a step.
@@ -165,6 +158,49 @@ impl Reach {
 }
 
 impl Sim {
+    /// [`QueryHit`] for a strike of the physics on `met`: naming the attachment whose
+    /// collider it met, when it was one ([`Sim::attachment_path`]).
+    fn hit_of(&self, met: Met, strike: Strike) -> QueryHit {
+        QueryHit {
+            attachment: self.attachment_path(met.entity(), strike.mounted),
+            met,
+            at: strike.at,
+            point: strike.point,
+            normal: strike.normal,
+            inside: strike.inside,
+        }
+    }
+
+    /// The path of the collider mounted number `mounted` on entity `id`: that of the
+    /// attachment of its model that declares a collider, counted from 0 in the order the file
+    /// lists the attachments, as the physics numbers the colliders it holds for the entity
+    /// ([`physics::Strike::mounted`]). `None` without an entity, for the entity's own
+    /// collider, and for a model without that attachment.
+    pub(crate) fn attachment_path(
+        &self,
+        id: Option<EntityId>,
+        mounted: Option<u16>,
+    ) -> Option<Vec<String>> {
+        let id = id?;
+        let wanted = mounted?;
+        let entity = self.world.entity(id)?;
+        let model = entity.model()?;
+        let mut found = None;
+        let mut n: u16 = 0;
+        gamecraft_world::visit_colliders(
+            entity,
+            model,
+            self.world.all_model_sockets(),
+            &mut |path, _| {
+                if n == wanted && found.is_none() {
+                    found = Some(path.iter().map(|s| s.to_string()).collect());
+                }
+                n = n.saturating_add(1);
+            },
+        );
+        found
+    }
+
     /// Whether entity `id` has a dynamic body in the physics of the running world.
     pub fn is_body(&self, id: EntityId) -> bool {
         self.physics.is_dynamic(id) == Some(true)
@@ -262,9 +298,9 @@ impl Sim {
                 None
             };
             if let Some((met, strike)) = strike
-                && best.is_none_or(|before| strike.at < before.at)
+                && best.as_ref().is_none_or(|before| strike.at < before.at)
             {
-                best = Some(QueryHit::of(met, strike));
+                best = Some(self.hit_of(met, strike));
             }
         }
         best
@@ -286,15 +322,15 @@ impl Sim {
         for id in self.candidates(self.index.near(reach.centre, reach.reach)) {
             let strike = self.cast_at(id, probe, pose, to, groups)?;
             if let Some((met, strike)) = strike
-                && best.is_none_or(|before| strike.at < before.at)
+                && best.as_ref().is_none_or(|before| strike.at < before.at)
             {
-                best = Some(QueryHit::of(met, strike));
+                best = Some(self.hit_of(met, strike));
             }
         }
         if let Some(strike) = self.sweep_terrain(probe, pose, to, groups)?
-            && best.is_none_or(|before| strike.at < before.at)
+            && best.as_ref().is_none_or(|before| strike.at < before.at)
         {
-            best = Some(QueryHit::of(Met::Terrain, strike));
+            best = Some(self.hit_of(Met::Terrain, strike));
         }
         Ok(best)
     }
@@ -392,8 +428,8 @@ impl Sim {
         let entity = self.world.entity(id)?;
         match colliders::fixed(&self.world, entity)? {
             Fixed::Shape { pose, shape, at } => Some(Standing::one(pose, shape, at)),
-            Fixed::Boxes(boxes) => Some(Standing::boxes(&boxes)),
-            Fixed::Hulls(hulls) => Some(Standing::hulls(&hulls)),
+            Fixed::Boxes { boxes, own } => Some(Standing::boxes(&boxes, own)),
+            Fixed::Hulls { hulls, mounted } => Some(Standing::hulls(&hulls, &mounted)),
             Fixed::Prism { pose, mesh } => Some(Standing::prism(pose, &mesh)),
         }
     }
