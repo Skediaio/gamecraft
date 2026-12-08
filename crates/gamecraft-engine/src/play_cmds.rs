@@ -64,6 +64,7 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
     character stands upright), roll_deg (0), velocity, grounded, \
     water_depth_m: number | null (the water it stands in), swimming?: true | false (only while its \
     `character` has a `swim` block: whether it floats in deep water; `design/water.md`), \
+    diving?: {under, eye_depth_m, breath_left_s, breath_s, share} (a diver: from the tick its eye went under water until its breath is whole again, so every other report reads as it did before diving existed; whether its eye is under the surface now, how deep, the breath it has left and how long it is, and the share of it, 0 to 1: `design/water.md`, *Diving and breath*), \
     health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
     null, parts?: {cover, bolt, selector} (its launcher's held parts; only while it declares \
@@ -219,6 +220,28 @@ pub(crate) fn grace_ticks(entity: &Entity, count: u32) -> Option<u32> {
         .map(|_| count)
 }
 
+/// What a character's report says of its dive, only while it keeps a breath (the same words
+/// as in [`CHARACTERS_DOC`]).
+pub(crate) const DIVING_DOC: &str = "diving?: {under, eye_depth_m, breath_left_s, breath_s, share} (a diver: from the tick its eye went under water until its breath is whole again, so every other report reads as it did before diving existed; whether its eye is under the surface now, how deep, the breath it has left and how long it is, and the share of it, 0 to 1: `design/water.md`, *Diving and breath*)";
+
+/// Puts what is said of a diver in the `fields` of its report, only while it keeps a breath
+/// ([`DIVING_DOC`]). Nothing for every other character.
+pub(crate) fn put_diving(fields: &mut serde_json::Map<String, Value>, sim: &Sim, id: EntityId) {
+    let Some(diving) = sim.diving(id) else {
+        return;
+    };
+    fields.insert(
+        "diving".to_owned(),
+        json!({
+            "under": diving.under,
+            "eye_depth_m": diving.eye_depth_m,
+            "breath_left_s": diving.left_s,
+            "breath_s": diving.breath_s,
+            "share": diving.share,
+        }),
+    );
+}
+
 /// one per character, so the work follows the number of characters, not of entities.
 fn characters(sim: &Sim) -> Vec<Value> {
     sim.bodies()
@@ -285,6 +308,8 @@ fn characters(sim: &Sim) -> Vec<Value> {
             if let Some(swimming) = sim.swimming(id) {
                 fields.insert("swimming".to_owned(), json!(swimming));
             }
+            // Its dive, only while it keeps a breath (`design/water.md`, *Diving and breath*).
+            put_diving(fields, sim, id);
             // The settings of its launcher and its breath, only where there is something to
             // say (a launcher without modes has none, a breath at rest is not kept).
             if let Some(mode) = sim.fire_mode(id) {

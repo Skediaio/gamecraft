@@ -47,11 +47,11 @@
 //!   world without it hashes as it did.
 //!
 //! Nothing of it is stored: whether a character swims follows from where its feet are and
-//! from the water there. There is no diving (the eye stays above the surface: `float_depth_m`
-//! is less than the eye height), no current, no breath (`breath_s` is data for diving, which
-//! nothing reads) and no animation: the pose of a swimming body is work on the models, not
-//! here. A pack sets the numbers; the engine has the mechanism (`docs/design/water.md`,
-//! *Swimming*).
+//! from the water there. A swimmer floats with its eye above the surface (`float_depth_m` is
+//! less than the eye height) and goes under by its input only: diving and the breath it
+//! spends there are [`dive`] (*Diving and breath*). There is no current and no animation: the
+//! pose of a swimming body is work on the models, not here. A pack sets the numbers; the
+//! engine has the mechanism (`docs/design/water.md`, *Swimming*).
 //!
 //! The areas come from the world's `water` components ([`gamecraft_world::water_areas`]) in
 //! id order; where several cover a point the highest surface counts. Nothing here has a

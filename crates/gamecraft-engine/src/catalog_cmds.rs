@@ -298,10 +298,13 @@ const CHARACTER_FIELDS: &[Field] = &[
         it floats in water deeper than it wades, at the surface, and crosses it at `speed_mps` \
          (0.1 to 10; left out: 1), its body hanging `float_depth_m` under the surface (0.1 to \
          5, under eye_height_m, so the eye stays over it; left out: 1.5, the deepest water it \
-         wades). It does not crouch, lie down, sprint, jump or fire while it swims, and a fall \
-         into deep water lands on the surface. `breath_s` (0.1 to 3600) is for diving, which is \
-         not built: nothing reads it. Left out: it does not swim, and deep water is refused. \
-         Reported as `swimming` by sim.state and sim.step while the block is there.",
+         wades). It does not lie down, sprint or fire while it swims, and a fall into deep \
+         water lands on the surface. The crouch input takes it under and the jump brings it up \
+         (design/water.md, Diving and breath), and under water it spends its breath, `breath_s` \
+         in all (0.1 to 3600; left out: 30): out of breath it loses health until it goes down \
+         by drowning. Left out: it does not swim, and deep water is refused. Reported as \
+         `swimming` by sim.state and sim.step while the block is there, and as `diving` while \
+         it keeps a breath.",
     ),
     field(
         "jump",

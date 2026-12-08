@@ -565,6 +565,14 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
             );
         }
     }
+    // The breath of a diver (`design/water.md`, *Diving and breath*), only while it keeps
+    // one: from the tick its eye went under water until it is whole again.
+    if let Some(diving) = sim.and_then(|s| s.diving(who)) {
+        set("breath.under", json!(diving.under));
+        set("breath.eye_depth_m", json!(diving.eye_depth_m));
+        set("breath.left_s", json!(diving.left_s));
+        set("breath.share", json!(diving.share));
+    }
     // The vehicle it is seated in (`vehicle.enter`): the dashboard, as `vehicle.inspect`
     // reads the vehicle.
     if let Some(sim) = sim

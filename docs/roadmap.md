@@ -381,8 +381,9 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
 - Terrain: sculpting as edits over the source, painted material layers, tiles streamed and
   refined by distance, positions relative to the camera.
 - Water: sea level, lakes, rivers, through VisionCraft's water: the sea and lakes as `water`
-  entities since 2026-11-26 (`design/water.md`); rivers with a flow, and several surfaces in one
-  picture, are open.
+  entities since 2026-11-26 (`design/water.md`); a character swims since 2026-12-05 and dives,
+  holds its breath and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and
+  breath*); rivers with a flow, and several surfaces in one picture, are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -629,7 +630,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     `sim.state` saying where it is water and how deep, a character wading by depth and refused
     beyond 1.5 m, and the renderer's water for one surface (`design/water.md`). Rounds in water
     since 2026-12-08 (`design/water.md`, *Rounds in water*: slowed, spent, a grazing one skips
-    off). Open: swimming, several surfaces in one picture, rivers with a flow.
+    off); swimming 2026-12-05 and diving, breath under water and drowning 2026-12-08
+    (`design/water.md`, *Swimming* and *Diving and breath*). Open: rivers with a flow.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
