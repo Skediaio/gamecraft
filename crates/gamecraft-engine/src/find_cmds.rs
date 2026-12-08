@@ -4,7 +4,7 @@ use crate::combat_cmds::{BEHAVIOUR_DOC, behaviour_json, health_json, magazine_js
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::parts_cmds::{LOOSE_DOC, PARTS_DOC};
-use crate::play_cmds::grace_ticks;
+use crate::play_cmds::{DIVING_DOC, grace_ticks};
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_world::gear::{self, Item, Resolved};
@@ -51,7 +51,9 @@ fn get_spec() -> CommandSpec {
              index | null (which child of its parent's prefab it is; such a child is derived \
              data, the file keeps only its changes), children: [ids], layer: name | null (null: the world's default layer), components: [...] (the effective ones), ground_height_m: \
              number | null (null without ground beneath), height_above_ground_m: number | null, \
-             body: null | {{velocity, grounded}} (a character while playing), input: null | \
+             body: null | {{velocity, grounded, off_ground_ticks?: number, {DIVING_DOC}}} (a \
+             character while playing; `off_ground_ticks` only while its jump has a grace after \
+             an edge), input: null | \
              {{forward, right, yaw_deg, pitch_deg, run, jump, interact, fire}} (the input \
              stored for a character while playing), health: null | {{max, current, armor, \
              down}}, behaviour: null | {BEHAVIOUR_DOC} (while playing), magazine: null | \
@@ -140,7 +142,7 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         .ok_or_else(|| failed(format!("no entity has the id {id}")))?;
     let [x, y, z] = entity.position;
     let ground = session.current_heights().and_then(|f| f.height_at(x, z));
-    let body = session.live().and_then(|sim| sim.body(id)).map(|b| {
+    let mut body = session.live().and_then(|sim| sim.body(id)).map(|b| {
         let mut body = json!({"velocity": b.velocity, "grounded": b.grounded});
         // Only a character whose jump has a grace after an edge lists how long its feet
         // have been off it: every other report reads as it did before the grace existed.
@@ -151,6 +153,10 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         body
     });
+    // What a diver keeps, only while it keeps a breath (`design/water.md`, *Diving and breath*).
+    if let (Some(sim), Some(Value::Object(fields))) = (session.live(), body.as_mut()) {
+        crate::play_cmds::put_diving(fields, sim, id);
+    }
     let input = match session.live().and_then(|sim| sim.input(id)) {
         Some(i) => serde_json::to_value(i).map_err(failed)?,
         None => Value::Null,

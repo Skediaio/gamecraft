@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
+
+Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
+breath*). Decisions:
+
+- **The crouch input dives and the jump rises**, at one named speed (`DIVE_SPEED_MPS`,
+  1 m/s), down to the bed and up to the level the body floats at; with neither a diver
+  rises more slowly (`DIVE_BUOYANCY_MPS`, 0.5 m/s). The inputs exist in every harness
+  (rule 1) and a swimmer ignored them until now, so no new input, command or parameter was
+  needed. The water stays ground to the swimmer, from the bed up to the level: the motion is
+  the motion's own and nothing of the dive is kept.
+- **A dive begins at the surface.** A body that finds itself below the level (placed or
+  dropped under water, the water risen under it) floats up in the tick as it always did:
+  whether one is a diver follows from having been asked to go down, or from its eye being
+  under while it swims. Chosen so that every world with the `swim` block made since
+  2026-12-05 plays as it did unless somebody crouches in deep water.
+- **The eye going under starts the breath; only a swimmer's.** `breath_s` (the block's number,
+  left out `SWIM_BREATH_DEFAULT_S`, 30 s) is spent a second a second under water and comes
+  back whole in `BREATH_RECOVER_S` (6 s, as the held breath of a shot). A character that only
+  wades, block or none, drowns not whatever its head is under: the wading depths are one
+  rule for every character, and a short character in chest-deep water must not start dying
+  the day the block exists (*Open* of `design/water.md`).
+- **It drowns through the health it has**, `DROWN_DAMAGE_PER_S` (10) a second once the breath
+  is spent, and goes down by the path every down takes, with `cause: "drowning"` (`who` and
+  `target` the character itself, `delayed: true`): a character with the `incapacitation`
+  block lives on its clock, one without it is dead. A character that is down spends no breath
+  and drowns not.
+- **The breath is state of the simulation, and the hash writes it only while a record
+  exists** (`HASH_MARK_DIVER`), as the held breath of a shot is written: every world where
+  nobody goes under water keeps its hash, and a run that dived is the same state as one that
+  did not once the breath is whole. `sim.state`, `sim.step` and `entity.get` say `diving`
+  only then, and the HUD reads `breath.share`, `breath.left_s`, `breath.under` and
+  `breath.eye_depth_m`.
+- **The edges are events**, `dived` and `surfaced` (`who` the character, `target` the water
+  area), said once a dive, that a trigger or a script waits for: a pack makes a splash of
+  air, a countdown, a gasp at the surface, a rule that drowns faster in cold water.
+
+Why: the engine has the mechanism and a pack the numbers (rule 16); what an agent can see and
+hash it can test (rules 4 and 11); and the three estimates (1 m/s, 0.5 m/s, 10 health a
+second) are named constants, as `WADE_MAX_DEPTH_M` is, until a pack measures them.
+
 ### 2026-12-08: A layer hides what it covers: the regions of the body as one table, the region of a triangle by the joints that weigh most on it, and the slot's usual layer where an item sets none
 
 The roadmap's characters item left "the hidden-under-layer rules" open: where a layer covers
@@ -138,7 +179,6 @@ clips and blends*). Decisions:
   already (`Shots`). The same flash twice is one (`Playback::flash`), so pictures in a row
   change nothing the second time. One second, because the kick is over in half a second and a
   picture is taken within that of the steps it draws.
-
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
 Picture parity, two gaps found on 2026-12-08 ("a picture shows what the window shows").
