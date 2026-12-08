@@ -117,8 +117,10 @@ itself is right all the same. The same in the glTF: a socket's turn is the turns
 chain, whatever scales stand above it.
 
 The simulation treats an attachment as part of its root entity: what it declares of a collider
-and a mass is the root's (*A mount's collider and mass*). The state hash covers the document, so
-a world with attachments hashes as it reads.
+and a mass is the root's (*A mount's collider and mass*), and what it declares of the factors of
+a weapon changes the shots fired with it and the view that aims them (*What an attachment
+changes about its weapon*). The state hash covers the document, so a world with attachments
+hashes as it reads.
 
 ## Asking and changing
 
