@@ -24,7 +24,7 @@ use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::mounts::MountPose;
 use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
-use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
+use crate::playback::{self, Clip, Cycle, NodePlay, Play, Playback, Shot};
 use crate::plays;
 use crate::pose::Motion;
 use crate::reload::ReloadPose;
@@ -6838,10 +6838,15 @@ impl WorldRenderer {
     }
 
     /// Moves instances of the plays that show at `time_s` and of the kicks then: the parts that move with an
-    /// animated node by the clip, from where it stands `time_s` after its start (fitted to
-    /// the simulation's duration, [`playback::fit`]), and what fired a shot by its kick. A
-    /// clip that has not started, or that no model of the entity has, draws nothing; a play
-    /// whose every clip is over is forgotten.
+    /// animated node by the clips, from where they stand `time_s` after each start (fitted to
+    /// the simulation's duration, [`playback::fit`], and looping where the host or the file
+    /// says so), and what fired a shot by its kick. On a node that more than one play keys
+    /// the plays are stacked, oldest first, and a play that starts over another blends in
+    /// from the pose that showed ([`playback::nodes`]; `docs/design/clips.md`, *Looping clips
+    /// and blends*); the clip a model autoplays is under them all, from the start of the
+    /// clock. A clip that has not started, or that no model of the entity has, draws nothing;
+    /// a play whose every clip is over is forgotten, unless a loop under it is still blending
+    /// back from its last pose ([`playback::wanted`]).
     fn pose(&mut self, time_s: f64) {
         let Self {
             renderer,
@@ -6854,46 +6859,64 @@ impl WorldRenderer {
             last_world,
             ..
         } = self;
-        let mut ended = Vec::new();
+        // The plays by entity, in the order of the list.
+        let mut of_entity: BTreeMap<EntityId, Vec<usize>> = BTreeMap::new();
         for (pi, play) in playback.plays().iter().enumerate() {
-            let since = time_s - play.start_s;
-            // A clip that has not started is kept for the frame it starts in; one that is over
-            // (or that no model of the entity has) is forgotten.
-            let mut lives = since.is_finite() && since < 0.0;
-            if since.is_finite() && since >= 0.0 {
-                for row in built.rows_of(
-                    play.entity,
-                    true,
-                    true,
-                    picture_slot(last_world.as_ref(), hands, play.entity),
-                ) {
-                    let Some(Ok(m)) = models.get(row.asset) else {
-                        continue;
-                    };
-                    let Some(animation) = &m.animation else {
+            of_entity.entry(play.entity).or_default().push(pi);
+        }
+        let mut ended = Vec::new();
+        for (entity, pis) in &of_entity {
+            // Which of the entity's plays show in some row of it.
+            let mut shows = vec![false; pis.len()];
+            for row in built.rows_of(
+                *entity,
+                true,
+                true,
+                picture_slot(last_world.as_ref(), hands, *entity),
+            ) {
+                let Some(Ok(m)) = models.get(row.asset) else {
+                    continue;
+                };
+                let Some(animation) = &m.animation else {
+                    continue;
+                };
+                // The row's plays, each with its place among the entity's (`None` for the
+                // model's autoplay clip, which is first and under them all), oldest first.
+                let mut plays: Vec<(NodePlay, Option<usize>)> = Vec::new();
+                if let Some(autoplay) = NodePlay::autoplay(animation) {
+                    plays.push((autoplay, None));
+                }
+                for (at, &pi) in pis.iter().enumerate() {
+                    let Some(play) = playback.plays().get(pi) else {
                         continue;
                     };
                     let name = play.clip.name(|n| animation.clip(n).is_some());
-                    let Some(clip) = animation.clip(name).and_then(|c| animation.clips.get(c))
-                    else {
+                    let Some(clip) = animation.clip(name) else {
                         continue;
                     };
-                    let fit = playback::fit(f64::from(clip.duration), play.fit_s);
-                    if play.looped || !fit.over(since) {
-                        lives = true;
-                        pose_row(
-                            renderer,
-                            row,
-                            &m.movers,
-                            Some((&animation.rig, clip, fit.clip_time(since), play.looped)),
-                            None,
-                            posed,
-                        );
+                    plays.push((NodePlay::of(animation, clip, play), Some(at)));
+                }
+                if plays.iter().all(|(_, of)| of.is_none()) {
+                    continue;
+                }
+                plays.sort_by(|a, b| a.0.start_s.total_cmp(&b.0.start_s));
+                let sorted: Vec<NodePlay> = plays.iter().map(|(play, _)| *play).collect();
+                let locals = playback::nodes(&animation.rig, &sorted, time_s);
+                let space = animation.rig.space(&locals);
+                pose_row_in_space(renderer, row, &m.movers, &space, posed);
+                for (k, (_, of)) in plays.iter().enumerate() {
+                    if let Some(at) = of
+                        && playback::wanted(&sorted, k, time_s)
+                        && let Some(shown) = shows.get_mut(*at)
+                    {
+                        *shown = true;
                     }
                 }
             }
-            if !lives {
-                ended.push(pi);
+            for (shown, &pi) in shows.iter().zip(pis) {
+                if !shown {
+                    ended.push(pi);
+                }
             }
         }
         for pi in ended.into_iter().rev() {
@@ -9883,6 +9906,38 @@ fn pose_row(
             (Some(_), None) => with_kick,
         };
         if matrix != rest {
+            r.set_instance(item.item, index as usize, matrix);
+            posed.push((item.item, index, rest));
+        }
+    }
+}
+
+/// Puts every item of `row` that moves with an animated node where the rig's nodes at
+/// `space` have them (the rest with the nodes moved, as [`Mover::motion`] turns them); the
+/// other items as they are. An instance put anywhere but where its list has it is remembered
+/// in `posed`.
+fn pose_row_in_space(
+    r: &mut vc::Renderer,
+    row: RowRef<'_>,
+    movers: &[Mover],
+    space: &[Mat4],
+    posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
+) {
+    let Some(&rest) = row.instances.get(row.at) else {
+        return;
+    };
+    for item in row.items {
+        let Some(node) = item.mover else {
+            continue;
+        };
+        let Some(mover) = movers.iter().find(|m| m.node == node) else {
+            continue;
+        };
+        let Some(&index) = item.order.get(row.at) else {
+            continue;
+        };
+        let matrix = rest * mover.motion(space);
+        if matrix.is_finite() && matrix != rest {
             r.set_instance(item.item, index as usize, matrix);
             posed.push((item.item, index, rest));
         }

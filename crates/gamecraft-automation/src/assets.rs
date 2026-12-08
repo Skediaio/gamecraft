@@ -516,6 +516,7 @@ fn animations_json(s: &ModelSummary) -> Value {
                     "channels": a.channels,
                     "joints": a.joints,
                     "loop": a.looped,
+                    "blend_s": a.blend_s,
                 })
             })
             .collect(),
@@ -824,7 +825,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               the bind pose is the rest pose; a skin that cannot be read is refused, said in
               its `warnings`, and its meshes are measured as rigid ones;
               `design/characters.md`) and its node animations (`animations`: the name, the
-              duration and the channels of each, and how many joints it moves), or the problem
+              duration and the channels of each, how many joints it moves, whether it loops
+              (`loop`) and over how many seconds it blends, `blend_s`, null for the engine's
+              own), the clip it plays from the start of the world (`autoplay`, the name the
+              asset's `extras.gamecraft.autoplay` gives, else null), or the problem
               that kept it from being read; how \
              many entities of the world shown use it (an entity's attachments' models are the \
              entity's use too, and so are the roads whose material, the decals and the sprites \
@@ -856,7 +860,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               skeleton: \
              {skins: [{name, joints, root, depth, refused: sentence | null}], joints, root, \
              depth, names: [names], influences, bind_is_rest, warnings: [sentences]} | null, \
-             animations: [{name, duration_s, channels, joints}], lods: \
+             animations: [{name, duration_s, channels, joints, loop, blend_s}], autoplay, \
+             lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
@@ -1436,6 +1441,10 @@ impl Host {
                 },
                 "animations": match &a.summary {
                     Some(Ok(s)) => animations_json(s),
+                    _ => Value::Null,
+                },
+                "autoplay": match &a.summary {
+                    Some(Ok(s)) => json!(s.autoplay),
                     _ => Value::Null,
                 },
                 "lods": lods,
