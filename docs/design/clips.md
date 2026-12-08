@@ -273,20 +273,24 @@ over in the picture** (`gamecraft_render::parts`, `decisions.md`, 2026-12-03):
   (`parts::handover`); the turn the same way (a slerp). From `HANDOVER_S` on, and for every
   part that is not the viewer's own, the picture is the simulated pose, bit for bit.
 - **Only while the two ports are within [`HANDOVER_MAX_M`], half a metre.** That is one
-  weapon drawn at two places a hand's width apart: a body that stands, at the hip, aimed or
-  leaning. The simulation stands a carried weapon on the entity's frame whatever the stance,
-  and a crouched or lying body draws it 0.6 m to 1.25 m lower (`held-weapon.md`, *Lying*):
-  there no handover, the part is where the simulation has it from the first frame (*Open*).
+  weapon drawn at two places a hand's width apart: at the hip, aimed, leaning, and since the
+  simulation's carried weapon follows the stance (2026-12-08, `decisions.md`) crouched or
+  lying too: 15 cm between the two ports for the engine's crouched character and 14 cm for a
+  lying one (19 cm for a weapon that declares its sight 18 cm over its origin), against 14 cm
+  at the hip standing (`held-weapon.md`, *Lying*). Further apart the
+  simulation's weapon is not the weapon as drawn (a mount the picture does not know, another
+  model): there no handover, the part is where the simulation has it from the first frame.
 - **The share follows the simulation's clock.** It is taken from the part's age in the
   simulation's seconds (`age_s`, from `born_tick` and the tick), so a picture (`view.render`)
   and the window draw the same part the same way at the same tick, whatever the frame rate or
   a pause.
 - **Nothing moves in the simulation.** Where a part flies, collides and rests is the
-  simulation's and in the state hash; three hashes of a run with loose parts are pinned in
-  `crates/gamecraft-sim/tests/it/parts.rs` for it. The simulation only tells where each part
-  came out of: `Loose::outlet`, the socket's name and its frame in the world at the shot, on
-  the weapon the body carries (`parts_state` hands it to the picture with `id`, `entity` and
-  `age_s`).
+  simulation's and in the state hash; the hashes of a run with loose parts that
+  `crates/gamecraft-sim/tests/it/parts.rs` pins are of standing bodies and did not move when
+  the handover came, nor when the carried weapon's frame followed the stance (2026-12-08). The
+  simulation only tells where each part came out of: `Loose::outlet`, the socket's name and its
+  frame in the world at the shot, as the body carries the weapon in its posture (`parts_state`
+  hands it to the picture with `id`, `entity` and `age_s`).
 - **When nothing is drawn on the held frame** (the third person, a view that holds nothing, a
   weapon put away or gone, a drawn weapon of another model that has no such socket): no
   handover, the part is where the simulation has it. Another character's parts are never
@@ -333,11 +337,15 @@ next**:
   bolt over from its magazine (*The parts of a carried weapon*).
 - A loose part from a slot's `model`: it waits for that model to be drawn (*Open* in
   `held-weapon.md`).
-- A carried weapon's frame that follows the stance: the simulation stands it on the entity's
-  frame whatever the stance (`parts::weapon_of`), so a crouched or lying body's parts leave
-  from where a standing body carries the weapon, 0.6 m to 1.25 m above where the picture
-  draws it, in the third person too; the first person hands nothing over there. A hash
-  change (`decisions.md`, *Open*).
+- ~~A carried weapon's frame that follows the stance: the simulation stands it on the
+  entity's frame whatever the stance (`parts::weapon_of`), so a crouched or lying body's
+  parts leave from where a standing body carries the weapon, 0.6 m to 1.25 m above where the
+  picture draws it, in the third person too; the first person hands nothing over there.~~ Done
+  2026-12-08 (`decisions.md`): `parts::carried` carries the weapon as the body does, as far
+  under its eyes as it stood, and level with the bore when it lies; the first person hands a
+  crouched or lying body's parts over as a standing body's. Open after it: the turn of the
+  weapon with the stance, and a weapon carried by a sling half a metre under the eye, which a
+  crouched body carries at the handover's limit.
 - A change of fire mode blending from where the lever was (it starts at the clip's first
   frame today): the playback's to do, with a clip per pair of modes as the way of last resort.
 - A slower-than-authored clip on request of the data (a `rate` in `extras.gamecraft`), when a

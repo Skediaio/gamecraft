@@ -500,7 +500,11 @@ before, and the flash shows at the drawn muzzle.
 from the crouch's lowest notch up, by share in between as the body goes down and comes up)
 rests its weapon at the height of its sight: the hip pose's height gives way to the sight's,
 so that the sight line is level with the eye, where a standing body carries the weapon 20 cm
-under it and the lower part of a rifle would be under the ground. The muzzle stays
+under it and the lower part of a rifle would be under the ground. The share is the
+simulation's own, `Posture::lying` (since 2026-12-08; `rig::lying` is that), and the
+simulation lifts the weapon a body carries the same way, from the port it throws from to its
+bore (`parts::carried`): a lying body's case leaves where this picture draws the port, and is
+handed over as a standing body's (`clips.md`, *The first person*; `render-fp-loose-lying.png`). The muzzle stays
 `GROUND_CLEARANCE_M` 0.02 m over the ground under it (the heightmap's height at the muzzle's
 place): lacking that, the whole weapon is lifted straight up. The crouch carries the weapon as
 standing does; its eye is high enough.
@@ -643,11 +647,12 @@ charging handle, a trigger, a selector) are nodes of the file by name. Its held 
 opens, the bolt held back on an empty magazine) and its loose ones (spent cases, the magazine
 let fall) are drawn in the first person as in any picture (`clips.md`, *Held part states* and
 *Loose parts*), from the same `PartsState`. The simulation throws a loose part from the
-mounted weapon's socket, on the entity's frame whatever the stance. In the first person, on a
-body that stands, the viewer's own part is drawn as if it left the held weapon's port for its
-first `HANDOVER_S` (the simulated pose moved by the distance between the two ports, a move
-that eases away) and is the simulated pose from there on (`clips.md`, *The first person*);
-crouched or lying the two are too far apart, and the part is where the simulation has it.
+mounted weapon's socket, as the body carries the weapon in its posture (2026-12-08,
+`parts::carried`): as far under the eyes as it stood when the body crouches, level with the
+bore when it lies. In the first person the viewer's own part is drawn as if it left the held
+weapon's port for its first `HANDOVER_S` (the simulated pose moved by the distance between the
+two ports, a move that eases away) and is the simulated pose from there on (`clips.md`, *The
+first person*), for a body that stands, crouches or lies.
 They pose the weapon after it is placed in the hands and
 kicked whole (`place_held`): the kick moves the root, the clip its parts.
 
