@@ -176,7 +176,9 @@ mod tests {
         assert!(!mesh.is_valid());
         // More triangles than a collision mesh may hold.
         mesh.positions[1] = [2.0, 0.0, 0.0];
-        mesh.indices = vec![0, 1, 2; MAX_MESH_TRIANGLES + 1];
+        mesh.indices = (0..MAX_MESH_TRIANGLES + 1)
+            .flat_map(|_| [0, 1, 2])
+            .collect();
         assert!(!mesh.is_valid());
         mesh.indices.truncate(3 * MAX_MESH_TRIANGLES);
         assert!(mesh.is_valid());

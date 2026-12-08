@@ -4,7 +4,8 @@
 //! Built the way Recast and Detour build theirs, in less code and in integers:
 //!
 //! 1. [`raster`]: the ground plane in voxels of [`VOXEL_M`]; per column, the walkable surfaces
-//!    the terrain and the solids there give (the ground, the top of a box or cylinder), with
+//!    the terrain and the solids there give (the ground, the top of a box or cylinder, a
+//!    model's triangles where they lie flat), with
 //!    room to stand and not too deep under water; then eroded by the agent's radius (a distance
 //!    field over the columns) and grouped into regions. For an agent that swims
 //!    ([`Agent::swim`]), water deeper than it wades is a surface too: the level its body hangs

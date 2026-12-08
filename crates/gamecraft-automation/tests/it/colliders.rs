@@ -558,6 +558,10 @@ fn a_file_s_collider_that_is_not_one_is_listed_as_a_warning_and_ignored() {
     );
 }
 
+/// With `_collider` nodes the `trimesh` collider is one mesh per node, listed by `asset.list`
+/// with what each is made of and handed to the session; a walker goes through the doorway
+/// between the walls (where the box of the parts would be is open) and stops at a wall's own
+/// face, and a ray meets a wall's back face where it is drawn.
 #[test]
 fn a_facade_s_collider_nodes_are_a_trimesh_that_meets_a_character_and_a_ray() {
     let (_dir, mut h) = with_model(
@@ -635,6 +639,9 @@ fn a_facade_s_collider_nodes_are_a_trimesh_that_meets_a_character_and_a_ray() {
     assert_eq!(hit["hit"], false, "{hit}");
 }
 
+/// A file may declare `trimesh` as its default collider: `asset.list` says so and lists the
+/// mesh, the session has both, a model with `auto` takes it, and a world file of the pack
+/// keeps them.
 #[test]
 fn a_ramp_s_triangles_and_its_file_s_trimesh_collider_reach_the_list_and_the_session() {
     let (_dir, mut h) = with_ramp("colliders-trimesh-file", json!("trimesh"));

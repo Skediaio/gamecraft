@@ -710,6 +710,10 @@ fn ruin_bounds() -> ModelBounds {
     }
 }
 
+/// The collider is the triangles the host hands over, not the box. As `box` still does, a ray
+/// east from inside the free quadrant of the L's box starts in the solid; handed over, the
+/// quadrant is open and the wall is where its triangles are, while editing and while playing,
+/// and the document never says so (derived data, no revision).
 #[test]
 fn a_trimesh_collider_meets_the_triangles_the_host_hands_over() {
     let mut s = flat();

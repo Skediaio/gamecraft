@@ -255,10 +255,11 @@ fn the_convex_scenario_hashes_each_second_the_stops_the_ball_and_the_rays() {
     assert_eq!(got, CONVEX_HASHES, "golden hash changed");
 }
 
-/// The native checkpoints of `trimesh-walls`, pinned on 2026-12-08: an L-shaped wall and an
-/// arch met at the triangles of their meshes, three walkers, a ball at rest in the corner of
-/// the L, two rounds and four rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare
-/// them with wasm.
+/// The native checkpoints of `trimesh-walls`: an L-shaped wall and an arch met at the
+/// triangles of their meshes, three walkers, a ball at rest in the corner of the L, two rounds
+/// and four rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm.
+/// Pinned from the native run in CI on 2026-12-08 (this worker had no build server: a test
+/// that finds other values prints the pins to paste here).
 const TRIMESH_HASHES: [&str; 11] = [
     "0000000000000000",
     "0000000000000000",

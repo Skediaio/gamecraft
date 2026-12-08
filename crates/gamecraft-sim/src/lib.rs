@@ -149,7 +149,11 @@
 //!    lines of sight and projectiles pass through water unchanged.
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
-//!    its entity. A model whose asset has no bounds does not collide. A solid box, sphere or
+//!    its entity. A model whose asset has no bounds does not collide. With the `trimesh`
+//!    collider a model is the triangles of its collision meshes (`solid::Mesh`), where their
+//!    nodes place them: surfaces to stand on, to be roofed by and to be stopped at. They have
+//!    no inside: a wall pushes a circle off it, and nothing is pushed out of a corner or from
+//!    under a deck. A solid box, sphere or
 //!    cylinder (turned by its entity's yaw, and tipped by its pitch and roll where it has
 //!    them: a tipped box by its corners; sized by `size * scale`, standing on its entity's
 //!    position) whose

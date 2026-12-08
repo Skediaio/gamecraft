@@ -27,6 +27,9 @@
 //!
 //! A `model` component names a glTF asset of a pack; the asset's bounding box is derived data
 //! that the host computes and hands over with [`World::set_model_bounds`] ([`ModelBounds`]).
+//! With the `trimesh` collider the model meets the triangles of its collision meshes, which
+//! the host reads from the same file and hands over the same way
+//! ([`World::set_model_meshes`]).
 //! Attachments, models mounted on a model's named sockets, are [`attachments`]: a tree on the
 //! component, placed by sockets the host measures ([`World::set_model_sockets`]).
 //! What a character carries that way is held relative to the eye in a first-person view

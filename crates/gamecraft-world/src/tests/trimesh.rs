@@ -357,7 +357,9 @@ fn a_mesh_with_too_many_triangles_is_not_taken() {
     let mut measured = meshes();
     let big = TriMesh::new(
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
-        vec![0, 1, 2; MAX_MESH_TRIANGLES + 1],
+        (0..MAX_MESH_TRIANGLES + 1)
+            .flat_map(|_| [0, 1, 2])
+            .collect(),
     );
     measured.get_mut(ASSET).unwrap().meshes[0].mesh = big;
     w.set_model_meshes(measured);

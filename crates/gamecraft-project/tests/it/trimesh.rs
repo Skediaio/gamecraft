@@ -90,7 +90,7 @@ fn glb(prims: &[Prim], nodes: &[Nd], roots: &[usize], asset_extras: Value) -> Ve
         }));
         let mut primitive = json!({"attributes": {"POSITION": accessors.len() - 1}});
         if let Some(indices) = &prim.indices {
-            while bin.len() % 4 != 0 {
+            while !bin.len().is_multiple_of(4) {
                 bin.push(0);
             }
             let offset = bin.len();
