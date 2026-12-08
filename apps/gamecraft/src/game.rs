@@ -3135,21 +3135,14 @@ impl Game {
         let ([eye_pitch, eye_yaw], _) = self.eye_split();
         // The sight line of the simulation stands from the look by the kick and the sway.
         let [offset_pitch, offset_yaw] = offset_deg;
-        let (yaw, pitch) = (
-            self.controls.view_yaw_deg() + eye_yaw + offset_yaw,
-            self.controls.view_pitch_deg() + offset_pitch + eye_pitch,
-        );
-        // A gunner serving a ring mount rides the cradle (`docs/design/physics.md`, *A ring
-        // mount*): the view looks where the bore points, which follows the mouse at the
+        // A gunner serving a ring mount rides the cradle (`docs/design/camera.md`, *A gunner's
+        // camera*): the view looks where the bore points, which follows the mouse at the
         // mount's rates and stops at its limits.
-        let (yaw, pitch) = self
-            .mount_bore()
-            .map_or((yaw, pitch), |[bore_yaw, bore_pitch]| {
-                (
-                    bore_yaw + eye_yaw + offset_yaw,
-                    bore_pitch + offset_pitch + eye_pitch,
-                )
-            });
+        let [yaw, pitch] = rig::looks_along(
+            self.mount_bore(),
+            [self.controls.view_yaw_deg(), self.controls.view_pitch_deg()],
+            [eye_yaw + offset_yaw, eye_pitch + offset_pitch],
+        );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
         // follows the mouse within a tick.
         let eye = rig::eye(&pose, character, self.controls.yaw_deg());

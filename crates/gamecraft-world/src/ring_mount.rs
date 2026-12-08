@@ -32,11 +32,12 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct RingMount {
     /// The name of the ring's node in the vehicle's model: the part that turns with the
-    /// bearing, the cradle among its children. Its origin is on the ring's axis. Required.
+    /// bearing about the `trunnion`, with the triangles of every node under it that no other
+    /// part moves; its origin in the file may be anywhere. Required.
     pub ring: String,
-    /// The name of the cradle's node in the vehicle's model: the part under the ring that
-    /// turns with the elevation, the weapon among its children. Its origin is the `trunnion`.
-    /// Required.
+    /// The name of the cradle's node in the vehicle's model: the part that turns with the
+    /// elevation about the `trunnion`, the weapon among its nodes; its origin in the file may be
+    /// anywhere. Required.
     pub cradle: String,
     /// Where the cradle's axis meets the ring's: the ring turns about the vehicle's +y
     /// through it and the cradle about the ring's +x through it, in the entity's own frame
