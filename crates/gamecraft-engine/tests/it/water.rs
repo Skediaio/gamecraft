@@ -550,8 +550,7 @@ fn a_splash_fires_a_trigger_by_who_target_and_speed() {
     let (events, fired) = step_events(&mut s, 60);
     let splash = events
         .iter()
-        .filter(|e| e["event"] == "splash")
-        .next_back()
+        .rfind(|e| e["event"] == "splash")
         .unwrap_or_else(|| panic!("no splash of the landing: {events:?}"));
     assert_eq!(splash["who"], diver, "{splash}");
     assert!(splash["projectile"].is_null(), "{splash}");
@@ -742,8 +741,7 @@ fn a_splash_is_heard_with_the_level_of_what_went_in_and_the_water_s_material() {
     let (events, _) = step_events(&mut s, 60);
     let splash = events
         .iter()
-        .filter(|e| e["event"] == "splash")
-        .next_back()
+        .rfind(|e| e["event"] == "splash")
         .unwrap_or_else(|| panic!("no splash of the landing: {events:?}"));
     assert_eq!(splash["target"], pond, "{splash}");
     assert_eq!(splash["who"], diver, "{splash}");
