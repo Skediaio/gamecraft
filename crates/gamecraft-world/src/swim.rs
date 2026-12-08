@@ -1,7 +1,7 @@
 //! Swimming: the `swim` block of a `character` component (`docs/design/water.md`,
 //! *Swimming*).
 //!
-//! **The recipe** is a switch and two numbers, with a third for later:
+//! **The recipe** is a switch and three numbers:
 //! `{"type": "character", "swim": {"enabled": true, "speed_mps": 1, "float_depth_m": 1.5,
 //! "breath_s": 30}}`. With the block on, a character whose feet are in water deeper than it
 //! wades floats: its height follows the surface (it hangs `float_depth_m` under it, its eye
@@ -11,8 +11,10 @@
 //!
 //! **Nothing else is stored.** Whether a character swims follows from where it stands and
 //! from the water there; `float_depth_m` is at most just under the character's `eye_height_m`,
-//! so the eye stays above the surface: diving is not built, and `breath_s` is data for it
-//! that nothing reads yet. A pack sets the numbers; the engine has the mechanism.
+//! so the eye stays above the surface while it floats. Diving is by input, built since
+//! 2026-12-08 (`gamecraft_sim::dive`): the crouch input takes a swimmer under, and
+//! `breath_s` is how long it holds its breath there ([`Swim::breath_capacity`]). A pack sets
+//! the numbers; the engine has the mechanism.
 
 use crate::WorldError;
 use crate::error::Ctx;
@@ -30,6 +32,9 @@ pub const SWIM_SPEED_DEFAULT_MPS: f64 = 1.0;
 /// (1.65 over its feet on a 1.8 m character) is 0.15 m above the surface and it wades on until
 /// it floats without a step.
 pub const SWIM_FLOAT_DEPTH_DEFAULT_M: f64 = 1.5;
+/// How long a character whose `swim` block says nothing can hold its breath under water,
+/// seconds: a fit adult's half a minute (`gamecraft_sim::dive`).
+pub const SWIM_BREATH_DEFAULT_S: f64 = 30.0;
 
 fn default_speed() -> f64 {
     SWIM_SPEED_DEFAULT_MPS
@@ -67,13 +72,14 @@ pub struct Swim {
     pub speed_mps: f64,
     /// How deep the body hangs in the water, metres: its feet lie this far under the surface
     /// while it swims, from [`SWIM_FLOAT_DEPTH_MIN_MPS`] to [`SWIM_FLOAT_DEPTH_MAX_M`] and
-    /// less than the character's `eye_height_m`, so the eye stays above the surface. Default
-    /// 1.5. Written only when it is not 1.5.
+    /// less than the character's `eye_height_m`, so the eye stays above the surface while it
+    /// floats (it goes under by the dive input, not by this number). Default 1.5. Written only
+    /// when it is not 1.5.
     #[serde(default = "default_float", skip_serializing_if = "is_default_float")]
     pub float_depth_m: f64,
     /// How long the character can hold its breath under water, seconds, from
-    /// [`SWIM_BREATH_MIN_S`] to [`SWIM_BREATH_MAX_S`]: for diving, which is not built, so
-    /// nothing reads it. Left out: none.
+    /// [`SWIM_BREATH_MIN_S`] to [`SWIM_BREATH_MAX_S`]: what it spends while its eye is under
+    /// the surface ([`Swim::breath_capacity`]). Left out: [`SWIM_BREATH_DEFAULT_S`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub breath_s: Option<f64>,
 }
@@ -99,6 +105,16 @@ impl Swim {
             float_depth_m,
             breath_s: None,
         }
+    }
+
+    /// How long the character can hold its breath under water, seconds: its `breath_s`, and
+    /// the engine's ([`SWIM_BREATH_DEFAULT_S`]) where the block says nothing or nothing
+    /// sensible (the document refuses a breath that is not 0.1 to 3600 s; a world built in
+    /// code may hold one). Always a finite number above 0.
+    pub fn breath_capacity(&self) -> f64 {
+        self.breath_s
+            .filter(|breath| breath.is_finite() && *breath > 0.0)
+            .unwrap_or(SWIM_BREATH_DEFAULT_S)
     }
 
     /// The block switched on, at the engine's numbers.
@@ -130,7 +146,8 @@ impl Swim {
                 self.float_depth_m,
                 format!(
                     "it must be less than character.eye_height_m {eye_height_m}, so the eye \
-                     stays above the surface while it swims (diving is not built)"
+                     stays above the surface while it floats (diving is by the crouch input: \
+                     design/water.md, *Diving and breath*)"
                 ),
             ));
         }
