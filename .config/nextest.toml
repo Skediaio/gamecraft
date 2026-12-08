@@ -82,6 +82,7 @@ binary_id(=gamecraft-render::weapon_states) |
 binary_id(=gamecraft-render::wheels) |
 binary_id(=gamecraft-render::sprites2d) |
 binary_id(=gamecraft-render::stills_first) |
+binary_id(=gamecraft::effect_pictures) |
 binary_id(=gamecraft::far_levels) |
 binary_id(=gamecraft::frame_bench) |
 binary_id(=gamecraft::gm_pictures) |

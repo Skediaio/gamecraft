@@ -197,6 +197,9 @@ const GPU: &[Gpu] = &[
     // Two renderers (a window's and one made for stills), their syncs with the models, and
     // four pictures of 1280x720 that must be the same to the byte: counted.
     gpu("gamecraft-render", "stills_first", 90),
+    // Four pictures of 640x360 with two shots: 110 to 145 seconds on a software adapter
+    // (2026-12-08); its first gate in CI replaces it with what it reports.
+    gpu("gamecraft", "effect_pictures", 110),
     gpu("gamecraft", "far_levels", 78),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 53),

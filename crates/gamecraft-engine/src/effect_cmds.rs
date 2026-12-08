@@ -1,6 +1,6 @@
 //! The effect commands (`docs/design/effects.md`): `effect.emit`, `effect.burst`,
-//! `effect.stop` and `effect.clear` while the world plays, and `query.particles` for what a
-//! host is drawing. The engine keeps runs of emitters, never particles: a host steps them
+//! `effect.stop` and `effect.clear` while the world plays, `effect.presets` for the presets
+//! there are (the engine's and the packs') and `query.particles` for what a host is drawing. The engine keeps runs of emitters, never particles: a host steps them
 //! with VisionCraft's particles when it draws ([`crate::effects`]).
 
 use gamecraft_math::{DQuat, DVec3};
@@ -34,13 +34,18 @@ pub(crate) const SPECS: &[Registration] = &[
         handler: Handler::Play(clear),
     },
     Registration {
+        spec: presets_spec,
+        handler: Handler::Query(presets),
+    },
+    Registration {
         spec: particles_spec,
         handler: Handler::Query(particles),
     },
 ];
 
 const EMITTER_DOC: &str = "The emitter, as the file format writes an effect: `preset` (smoke, \
-     dust, sparks, splash; default smoke) with any field of the emitter over it (`count`, \
+     dust, sparks, splash, or one a pack gives in its effects.json: effect.presets lists them; \
+     default smoke) with any field of the emitter over it (`count`, \
      `per_s`, `duration_s`, `lifetime_s`, `speed_mps`, `spread_deg`, `direction`, `shape`, \
      `radius_m`, `box_m`, `angle_deg`, `gravity`, `drag`, `wind`, `size_m`, `color`, \
      `spin_degps`, `blend`, `sprite`, `lit`, `seed`, `offset_m`), each checked as a \
@@ -164,13 +169,31 @@ fn clear_spec() -> CommandSpec {
     .play()
 }
 
+fn presets_spec() -> CommandSpec {
+    spec(
+        "effect.presets",
+        "Effect Presets",
+        "The effect presets there are: the engine's four (smoke, dust, sparks, splash) and \
+         those of the open project's packs (their effects.json, layered by id: a pack's of the \
+         id of an earlier one's, or of one of the engine's own, stands in its place), in the \
+         engine's order and then by id. Each with the emitter whole, as a picture draws it \
+         when nothing is given over it, and where it comes from. A component, a material and \
+         effect.emit and effect.burst name one by `preset`.",
+        vec![],
+        "{presets: [{id, origin, emitter}]}",
+        json!({}),
+    )
+    .query()
+}
+
 fn particles_spec() -> CommandSpec {
     spec(
         "query.particles",
         "Query Particles",
         &format!(
             "What a host is drawing: with `id`, that run; with `preset`, the emitter of a \
-             preset as a picture draws it (`emitter` gives fields over it); with neither, \
+             preset (the engine's or a pack's) as a picture draws it (`emitter` gives fields \
+             over it); with neither, \
              every run playing with what it asks of the caps ({PARTICLES_PER_RUN} particles in a \
              run, {PARTICLES_TOTAL} over all, {RUNS_MAX} runs), and the runs a cap refused. The \
              runs start and stop with the simulation; nothing of them is in the state hash."
@@ -184,7 +207,8 @@ fn particles_spec() -> CommandSpec {
             param(
                 "preset",
                 T::String,
-                "The name of a preset (smoke, dust, sparks, splash) to show the emitter of.",
+                "The name of a preset (the engine's smoke, dust, sparks, splash, or one a pack \
+                 gives: effect.presets lists them) to show the emitter of.",
             ),
             param(
                 "emitter",
@@ -193,24 +217,35 @@ fn particles_spec() -> CommandSpec {
             ),
         ],
         "{playing, tick, particles, capacity: {per_run, total, runs}, dropped, runs: [{id, \
-         start_s, stop_s?, emitting, over, source, entity?, particles, origins, capped?, \
-         emitter}]} | {run: {...} | null} (with `id`) | {preset, emitter} (with `preset`)",
+         start_s, stop_s?, emitting, over, source, entity?, particles, at?, origins, capped?, \
+         emitter}]} | {run: {...} | null} (with `id`) | {preset, origin, emitter} (with \
+         `preset`)",
         json!({}),
     )
     .query()
 }
 
 /// The emitter of an `emitter` parameter: the file format's effect, checked as a component's
-/// is, resolved over its preset; it may not be `none`.
-fn emitter_of(p: &Params<'_>) -> Result<Emitter, CommandError> {
+/// is over the presets the world has (the engine's and the packs'), resolved over its preset;
+/// it may not be `none`.
+fn emitter_of(session: &Session, p: &Params<'_>) -> Result<Emitter, CommandError> {
     let value = p
         .value("emitter")
         .ok_or_else(|| bad("missing `emitter` (the effect as the file format writes it)"))?;
     let effect: Effect = serde_json::from_value(value.clone())
         .map_err(|e| bad(format!("`emitter` is not an effect: {e}")))?;
-    checked(effect.check("emitter"))?;
-    checked(effect.resolve_or_invalid())?.ok_or_else(|| {
-        bad("`emitter.preset` is \"none\"; name a preset: smoke, dust, sparks or splash")
+    let world = session.current_world();
+    checked(world.check_effect(&effect, "emitter"))?;
+    checked(world.resolve_effect(&effect))?.ok_or_else(|| {
+        let names: Vec<String> = world
+            .effect_presets()
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        bad(format!(
+            "`emitter.preset` is \"none\"; name a preset: {}",
+            names.join(", ")
+        ))
     })
 }
 
@@ -333,6 +368,10 @@ fn run_json_full(run: &Run, tick: u64) -> Value {
     row.insert("source".into(), json!(run.source.name()));
     row.insert("particles".into(), json!(run.demand()));
     row.insert("origins".into(), json!(run.origins.len()));
+    // Where it stands (its last origin): where a hit, a splash or a glancing round put it.
+    if let Some(origin) = run.origins.last() {
+        row.insert("at".into(), json!(origin.position));
+    }
     row.insert("emitter".into(), json!(run.emitter));
     if let Some(stop) = run.end_tick() {
         row.insert("stop_s".into(), json!(stop as f64 * DT));
@@ -340,7 +379,9 @@ fn run_json_full(run: &Run, tick: u64) -> Value {
     if let Some(capped) = &run.capped {
         row.insert("capped".into(), json!(capped));
     }
-    if let Source::Standing(entity) | Source::Wheels(entity, _) = run.source {
+    if let Source::Standing(entity) | Source::Wheels(entity, _) | Source::Splash(entity) =
+        run.source
+    {
         row.insert("entity".into(), json!(entity));
     }
     Value::Object(row)
@@ -350,7 +391,7 @@ fn emit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if session.live().is_none() {
         return Err(not_playing());
     }
-    let mut emitter = emitter_of(&p)?;
+    let mut emitter = emitter_of(session, &p)?;
     let duration = p.f64("duration_s")?;
     if let Some(d) = duration
         && !(d.is_finite() && d > 0.0)
@@ -390,7 +431,7 @@ fn burst(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if session.live().is_none() {
         return Err(not_playing());
     }
-    let mut emitter = emitter_of(&p)?;
+    let mut emitter = emitter_of(session, &p)?;
     if let Emission::Rate { per_s } = emitter.emission {
         if per_s > 0.0 && p.value("emitter").and_then(|v| v.get("per_s")).is_some() {
             return Err(bad(
@@ -442,11 +483,31 @@ fn clear(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let id = p.u64("id")?;
     let cleared = session.play_mut().effects.clear(id);
+    // Every run forgotten: the standing emitters start again at the next tick, as the spec
+    // says (the dust of wheels does so on its own).
+    session.play_mut().standing_dirty |= id.is_none();
     let mut answer = Map::new();
     answer.insert("cleared".into(), json!(cleared));
     answer.insert("runs".into(), json!(session.effects().runs().len()));
     answer.insert("particles".into(), json!(session.effects().demand()));
     Ok(Value::Object(answer))
+}
+
+/// The presets there are, each with its origin and its emitter whole.
+fn presets(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
+    let world = session.current_world();
+    let rows: Vec<Value> = world
+        .effect_presets()
+        .iter()
+        .map(|preset| {
+            json!({
+                "id": preset.id,
+                "origin": preset.pack,
+                "emitter": preset.emitter,
+            })
+        })
+        .collect();
+    Ok(json!({ "presets": rows }))
 }
 
 fn particles(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
@@ -468,11 +529,24 @@ fn particles(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             None => Effect::default(),
         };
         effect.preset = preset.into();
-        checked(effect.check("emitter"))?;
-        let emitter = checked(effect.resolve_or_invalid())?.ok_or_else(|| {
-            bad("`preset` is \"none\"; name a preset: smoke, dust, sparks or splash")
+        let world = session.current_world();
+        checked(world.check_effect(&effect, "emitter"))?;
+        let emitter = checked(world.resolve_effect(&effect))?.ok_or_else(|| {
+            let names: Vec<String> = world
+                .effect_presets()
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            bad(format!(
+                "`preset` is \"none\"; name a preset: {}",
+                names.join(", ")
+            ))
         })?;
-        return Ok(json!({ "preset": preset, "emitter": emitter }));
+        let origin = world
+            .effect_preset(preset)
+            .map(|found| found.pack)
+            .unwrap_or_else(|| "engine".to_owned());
+        return Ok(json!({ "preset": preset, "origin": origin, "emitter": emitter }));
     }
     let tick = session.live().map(Sim::tick).unwrap_or(0);
     let ring = session.effects();

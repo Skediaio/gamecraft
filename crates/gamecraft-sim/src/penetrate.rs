@@ -466,6 +466,7 @@ pub(crate) fn segment<'c>(
                 entry_energy_j: energy_j,
                 speed_mps: speed_out,
                 energy_j: energy_out,
+                direction: turned,
             });
             upset(p);
             pos = [

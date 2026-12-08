@@ -226,7 +226,8 @@ pub use drivetrain::{
     TORQUE_CURVE_DEFAULT, TorquePoint,
 };
 pub use effect::{
-    Blend, Effect, Emission, Emitter, EmitterShape, PRESETS, ParticleSprite, preset, preset_names,
+    Blend, Effect, EffectPreset, Emission, Emitter, EmitterShape, PRESETS, ParticleSprite,
+    is_preset_id, preset, preset_names,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};

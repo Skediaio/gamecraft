@@ -316,6 +316,28 @@ pub enum EventKind {
         /// Its speed and energy after the bounce, metres per second and joules.
         speed_mps: f64,
         energy_j: f64,
+        /// The way it flies on after the bounce, a unit vector (turned by its scatter): the
+        /// sparks of the bounce spray along it.
+        direction: [f64; 3],
+    },
+    /// Something met the surface of a water area going down: a projectile on its way (it
+    /// flies on through the water unchanged) or a character landing in it, at more than
+    /// [`crate::water::SPLASH_MIN_MPS`] downwards. `who` is the shooter of the round or the
+    /// character that landed, `target` the entity with the `water` component, `point` where it
+    /// met the surface and `speed_mps` how fast it was going down there. `projectile` is the
+    /// round's number, `None` for a landing. The splash itself is an effect the engine raises
+    /// (`docs/design/effects.md`), not simulation state.
+    Splash {
+        /// The projectile that met it; `None` for a character landing.
+        projectile: Option<u64>,
+        /// The shooter of the round, or the character that landed (`$who`).
+        who: EntityId,
+        /// The entity with the `water` component (`$target`).
+        target: EntityId,
+        /// Where it met the surface, world metres (on the surface).
+        point: [f64; 3],
+        /// How fast it was going down there, metres per second.
+        speed_mps: f64,
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
     /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
@@ -928,6 +950,7 @@ impl EventKind {
             EventKind::Penetrate { .. } => "penetrate",
             EventKind::PlateFailed { .. } => "plate_failed",
             EventKind::Ricochet { .. } => "ricochet",
+            EventKind::Splash { .. } => "splash",
             EventKind::Fragment { .. } => "fragment",
             EventKind::Vault { .. } => "vault",
             EventKind::PickedUp { .. } => "picked_up",
@@ -1006,6 +1029,8 @@ impl EventKind {
             | EventKind::Fragment { shooter, .. }
             | EventKind::PlateFailed { shooter, .. }
             | EventKind::VehicleHit { shooter, .. } => Some(*shooter),
+            // A splash: the shooter of the round, or the character that landed.
+            EventKind::Splash { who, .. } => Some(*who),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
             EventKind::Fracture { .. } => None,
         }
@@ -1036,6 +1061,7 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
+            EventKind::Splash { target, .. } => Some(*target),
             EventKind::BodyHit { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
             EventKind::DoorOpened { target, .. }

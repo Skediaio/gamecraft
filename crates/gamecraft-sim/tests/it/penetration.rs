@@ -741,6 +741,7 @@ fn the_ground_stops_a_round_names_its_material_and_bounces_one_off_at_a_grazing_
         target,
         material,
         normal,
+        direction,
         ..
     } = grazing[0].kind.clone()
     else {
@@ -749,6 +750,14 @@ fn the_ground_stops_a_round_names_its_material_and_bounces_one_off_at_a_grazing_
     assert_eq!(target, None);
     assert_eq!(material, "earth");
     assert_eq!(normal, [0.0, 1.0, 0.0]);
+    // The way it flies on: a unit vector, on over the ground (north, as it came) and off the
+    // surface, turned by no more than its scatter from the mirror of its way in.
+    let length = direction.iter().map(|c| c * c).sum::<f64>().sqrt();
+    assert!((length - 1.0).abs() < 1e-9, "{direction:?}");
+    assert!(direction[2] < -0.99 && direction[1] > 0.0, "{direction:?}");
+    let (across, up) = (direction[0], direction[1] - 0.0174);
+    let scatter = across.phypot(up).patan2(direction[2].abs());
+    assert!(scatter < 0.05, "{direction:?}: {scatter}");
     assert!(
         grazing.iter().all(|e| e.kind.name() == "ricochet"),
         "{:?}",

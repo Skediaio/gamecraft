@@ -48,6 +48,7 @@ pub mod bake;
 pub mod bvh;
 pub mod canonical;
 pub mod cells;
+pub mod effects;
 mod error;
 pub mod features;
 mod fields;
@@ -94,6 +95,10 @@ pub use assets::{
 };
 pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BAKE_RECORD_FORMAT, BakeRecord};
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
+pub use effects::{
+    EFFECT_PRESETS_MAX, EFFECTS_FILE, EFFECTS_FORMAT, EFFECTS_KEY, EFFECTS_VERSION, EffectCatalog,
+    PresetEntry,
+};
 pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
 pub use fonts::{
