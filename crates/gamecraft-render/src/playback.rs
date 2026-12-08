@@ -270,7 +270,7 @@ pub struct NodePlay<'a> {
     /// Whether it starts over at its end: the host's word, or the file's where the play is as
     /// authored.
     pub looped: bool,
-    /// Seconds it blends in over ([`ClipPlay::blend_s`], [`BLEND_S`]).
+    /// Seconds it blends in over ([`NodeClipPlay::blend_s`], [`BLEND_S`]).
     pub blend_s: f64,
 }
 
@@ -312,6 +312,50 @@ impl<'a> NodePlay<'a> {
             blend_s: f64::from(said.blend_s),
         })
     }
+
+    /// Seconds of clip `since` seconds after the play started; the keys' end holds past the
+    /// clip, unless it loops.
+    pub fn clip_time(&self, since: f64) -> f64 {
+        self.fit.clip_time(since)
+    }
+
+    /// When the play ends on the clock, seconds: its start and its duration. A looping play
+    /// never does, but says it here all the same.
+    pub fn end(&self) -> f64 {
+        self.start_s + self.fit.played_s
+    }
+
+    /// Whether the play has started at `t`: both times finite, and `t` at or past the start.
+    pub fn started(&self, t: f64) -> bool {
+        t.is_finite() && self.start_s.is_finite() && t >= self.start_s
+    }
+
+    /// Whether the play shows at `t` on its own: started, and looping or not over
+    /// ([`Fit::over`]).
+    pub fn live(&self, t: f64) -> bool {
+        self.started(t) && (self.looped || !self.fit.over(t - self.start_s))
+    }
+
+    /// The local transform of `node` of `rig` at `t` under this play alone.
+    fn sample(&self, rig: &keyframes::Rig, node: usize, t: f64) -> Trs {
+        keyframes::sample_node(
+            rig,
+            self.clip,
+            self.clip_time(t - self.start_s),
+            self.looped,
+            node,
+        )
+    }
+
+    /// Whether the clip keys `node`.
+    fn keys(&self, node: usize) -> bool {
+        self.clip.channels.iter().any(|c| c.node == node)
+    }
+
+    /// Whether this clip and `other`'s key a node in common.
+    fn overlaps(&self, other: &NodePlay) -> bool {
+        self.clip.channels.iter().any(|c| other.keys(c.node))
+    }
 }
 
 /// A clip with nothing in it, for a play whose index names no clip of the model.
@@ -321,16 +365,145 @@ static EMPTY_CLIP: keyframes::Clip = keyframes::Clip {
     channels: Vec::new(),
 };
 
-/// The local transform of every node of `rig` at `t` under `plays`, oldest first: ...
+/// The local transform of every node of `rig` at `t` under `plays`, whatever order they are
+/// in: a node no play keys keeps its rest transform. The plays that started by `t` are
+/// stacked on each node they key, oldest first; the newest that shows (looping, or not over)
+/// owns the node, and blends in over its [`NodePlay::blend_s`] from the pose that showed
+/// just before it took over:
+///
+/// - a clip that **starts while another shows the node** blends from that play's pose at
+///   the start (kept where it was), so the node does not jump: a clip starting over nothing
+///   shows from its first key, as clips are authored from the rest pose;
+/// - when a play **ends while a loop shows under it**, the loop takes over from the play's
+///   last pose with its own blend, so the sails do not snap back into step;
+/// - a play that ends with nothing under it is not an owner: the node is at rest, as it was
+///   when the play was forgotten ([`wanted`]).
+///
+/// Each pose a blend starts from is itself the stack below, folded at that instant, so two
+/// clips starting at one instant stack in order, at most [`MAX_LAYERS`] deep. A time that is
+/// not a number, or a play that never started, shows nothing. The translation is on the
+/// line, the rotation along the short arc, with the engine's portable maths
+/// ([`crate::pose::blend_trs`]): the same plays at the same time give the same bits.
 pub fn nodes(rig: &keyframes::Rig, plays: &[NodePlay], t: f64) -> Vec<Trs> {
-    let _ = (plays, t);
-    rig.rest.clone()
+    let mut out = rig.rest.clone();
+    if !t.is_finite() {
+        return out;
+    }
+    // What started, oldest first (two at one instant in the order of the list).
+    let mut order: Vec<&NodePlay> = plays.iter().filter(|p| p.started(t)).collect();
+    order.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    let mut keyed: Vec<usize> = order
+        .iter()
+        .flat_map(|p| p.clip.channels.iter().map(|c| c.node))
+        .collect();
+    keyed.sort_unstable();
+    keyed.dedup();
+    let mut layers = Vec::new();
+    for node in keyed {
+        layers.clear();
+        layers.extend(order.iter().filter(|p| p.keys(node)).copied());
+        if let Some(trs) = out.get_mut(node) {
+            *trs = folded(rig, node, &layers, t, MAX_LAYERS);
+        }
+    }
+    out
 }
 
-/// Whether the play `i` of `plays` is still wanted at `t`: ...
-pub fn wanted(rig: &keyframes::Rig, plays: &[NodePlay], i: usize, t: f64) -> bool {
-    let _ = rig;
-    plays.get(i).is_none_or(|p| p.live(t))
+/// The transform of `node` at `t` under the plays `layers`, which all started by `t` and are
+/// oldest first ([`nodes`]). [`MAX_LAYERS`] folds deep, then a play shows unblended.
+fn folded(rig: &keyframes::Rig, node: usize, layers: &[&NodePlay], t: f64, depth: usize) -> Trs {
+    let rest = || match rig.rest.get(node) {
+        Some(r) if r.is_finite() => *r,
+        _ => Trs::IDENTITY,
+    };
+    // Everything ended, with nothing showing under it: the node is at rest.
+    let Some(at) = layers.iter().rposition(|p| p.live(t)) else {
+        return rest();
+    };
+    let Some(owner) = layers.get(at).copied() else {
+        return rest();
+    };
+    // The instant the owner took over: its own start, or the end of the newest play above it
+    // that ended by now (it owned the node until then).
+    let above = layers.get(at + 1..).unwrap_or(&[]);
+    let (mut since, mut newest) = (owner.start_s, None);
+    for (k, p) in above.iter().enumerate() {
+        if p.end() <= t && p.end() >= since {
+            since = p.end();
+            newest = Some(k);
+        }
+    }
+    let own = || owner.sample(rig, node, t);
+    // A blend of no seconds, one that is over, or a stack too deep: the owner's own pose.
+    let w = (t - since) / owner.blend_s;
+    if !(w < 1.0) || depth == 0 {
+        return own();
+    }
+    let from = match newest {
+        // The owner started over the stack below it: the pose that showed at its start.
+        None if at == 0 => return own(),
+        None => folded(rig, node, layers.get(..at).unwrap_or(&[]), since, depth - 1),
+        // The play above ended at `since`: what it showed at its end.
+        Some(k) => shown(rig, node, layers, at + 1 + k, since, depth - 1),
+    };
+    crate::pose::blend_trs(&from, &own(), w as f32)
+}
+
+/// What the play `layers[j]` showed of `node` at `at`, while it was showing (its start or
+/// later): its own pose, blended in over the stack below it as it was at its start.
+fn shown(
+    rig: &keyframes::Rig,
+    node: usize,
+    layers: &[&NodePlay],
+    j: usize,
+    at: f64,
+    depth: usize,
+) -> Trs {
+    let Some(play) = layers.get(j).copied() else {
+        return Trs::IDENTITY;
+    };
+    let own = || play.sample(rig, node, at);
+    let w = (at - play.start_s) / play.blend_s;
+    if !(w < 1.0) || depth == 0 || j == 0 {
+        return own();
+    }
+    let from = folded(
+        rig,
+        node,
+        layers.get(..j).unwrap_or(&[]),
+        play.start_s,
+        depth - 1,
+    );
+    crate::pose::blend_trs(&from, &own(), w as f32)
+}
+
+/// Whether the play `i` of `plays` is still wanted at `t`, in any order: it has not started;
+/// it shows ([`NodePlay::live`]); or it ended, and a play that started before it shows under
+/// it on a node they both key, within that play's blend of the end, which folds from this
+/// play's last pose ([`nodes`]). A play that ended any other way is forgotten, as one whose
+/// model has no clip is; at a time that is not a number nothing is wanted. `false` for an
+/// index that is no play.
+pub fn wanted(plays: &[NodePlay], i: usize, t: f64) -> bool {
+    if !t.is_finite() {
+        return false;
+    }
+    let Some(p) = plays.get(i) else {
+        return false;
+    };
+    if !p.started(t) {
+        return p.start_s.is_finite();
+    }
+    if p.live(t) {
+        return true;
+    }
+    let ended = p.end();
+    plays.iter().enumerate().any(|(j, q)| {
+        j != i
+            && (q.start_s < p.start_s || (q.start_s == p.start_s && j < i))
+            && q.live(t)
+            && t - ended < q.blend_s
+            && p.overlaps(q)
+    })
 }
 
 /// The colour, flux, reach and width of a muzzle flash.
@@ -450,8 +623,13 @@ impl Playback {
         }
     }
 
-    /// Adds `flash`. `false` while [`MAX_FLASHES`] flash at the same time.
+    /// Adds `flash`. `false` while [`MAX_FLASHES`] flash at the same time. A flash that is
+    /// kept already changes nothing and is not kept twice: a host may hand the same shots
+    /// over with every picture ([`WorldRenderer::shot`]).
     pub fn flash(&mut self, flash: Flash) -> bool {
+        if self.flashes.contains(&flash) {
+            return true;
+        }
         if self
             .flashes
             .iter()
@@ -578,6 +756,17 @@ mod tests {
 
     /// A flash shows for two frames at 60 a second, one at 30, and never before it starts;
     /// 16 show at once, and the oldest end is dropped past 256 kept.
+    #[test]
+    fn the_same_flash_twice_is_one_flash() {
+        let mut p = Playback::default();
+        assert!(p.flash(Flash::muzzle(10.0, [1.0; 3])));
+        assert!(p.flash(Flash::muzzle(10.0, [1.0; 3])));
+        assert_eq!(p.flashes().len(), 1);
+        // Another place is another flash.
+        assert!(p.flash(Flash::muzzle(10.0, [2.0; 3])));
+        assert_eq!(p.flashes().len(), 2);
+    }
+
     #[test]
     fn a_flash_lives_one_or_two_frames() {
         let f = Flash::muzzle(10.0, [1.0, 2.0, 3.0]);

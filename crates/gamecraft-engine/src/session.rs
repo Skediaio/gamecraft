@@ -669,6 +669,15 @@ impl Session {
         self.live().map(crate::parts_state).unwrap_or_default()
     }
 
+    /// What the launchers did in the last second of steps ([`gamecraft_sim::Sim::take_fired`]),
+    /// oldest first: what the window plays from each step's answer (a weapon's clip, the
+    /// kick, the flash), for a host that draws its pictures from the session instead
+    /// (`view.render`, the MCP server). Empty while nothing plays or nothing was fired. A
+    /// picture's only: never hashed, and whether anybody asks changes nothing.
+    pub fn shots(&self) -> &[gamecraft_sim::Shots] {
+        &self.play.shots
+    }
+
     /// Whether a simulation runs.
     pub fn is_playing(&self) -> bool {
         self.live.is_some()

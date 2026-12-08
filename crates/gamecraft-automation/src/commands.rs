@@ -1029,6 +1029,7 @@ impl Host {
                 .unwrap_or_default(),
             tracers: Vec::new(),
             marks: Vec::new(),
+            shots: Vec::new(),
             effects: Vec::new(),
             wind: [0.0; 3],
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
@@ -1231,6 +1232,19 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// What the launchers did in the last second of steps ([`crate::host::ShotState`]), for a
+    /// renderer to play what the window plays of them; nothing when nothing plays.
+    fn live_shots(&self) -> Vec<crate::host::ShotState> {
+        let Some(sim) = self.session.live() else {
+            return Vec::new();
+        };
+        self.session
+            .shots()
+            .iter()
+            .flat_map(|shot| crate::host::ShotState::of(shot, |id| sim.launcher_of(id)))
+            .collect()
     }
 
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
@@ -1589,6 +1603,9 @@ impl Host {
                 .live()
                 .map(|_| self.session.impact_marks().marks().cloned().collect())
                 .unwrap_or_default(),
+            // What the launchers did in the steps: the clips, the kicks and the flashes, as the
+            // window hands them over from each step's answer.
+            shots: self.live_shots(),
             // The particles of the effects: the runs playing on the simulation's clock, or a
             // document's standing emitters warm at the clock of the picture.
             effects: match self.session.live() {

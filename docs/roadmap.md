@@ -651,8 +651,14 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     empty magazine; the simulation tells them in `sim.step`'s `shots` (never hashed). Recoil is
     a short kick on what fired and on the first-person camera, on a damped spring. Muzzle flash
     is a light and an emissive quad for one or two frames. All of it is render-side: no pinned
-    hash moved. Open: a host other than the window handing shots to `view.render` and MCP,
-    looping clips and blends, a play seen in a cell's far level; skinned characters stay in M6.
+    hash moved. Done 2026-12-08 (`design/clips.md`, *Looping clips and blends*): a clip loops
+    and blends where its file says so (`loop`, `blend_s` in `extras.gamecraft`), a model
+    autoplays a clip (`asset.extras.gamecraft.autoplay`), a play starting over another on the
+    same node blends in from the pose that showed over 0.15 s (per clip in the file), and a
+    host without a window (`view.render`, MCP) is handed the steps' shots by the session
+    (`Session::shots`); no pinned hash moved. Open: a play seen in a cell's far level; a
+    play's own blend time from a host (today the file's or the engine's); skinned characters
+    stay in M6.
 14. ~~**Attachments as separate models on sockets**~~: done 2026-11-26: a model's mount points
     are glTF nodes `socket_<name>` (position and full rotation), measured by the host as the
     bounds are; an attachment is a model of its own on the `model` component (`attachments`, a

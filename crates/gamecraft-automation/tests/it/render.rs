@@ -12,7 +12,7 @@
 use crate::common;
 
 use common::*;
-use gamecraft_automation::{CameraRequest, Host, base64};
+use gamecraft_automation::{CameraRequest, CycleState, Host, ShotKind, ShotState, base64};
 use gamecraft_engine::{LooseState, PartState};
 use gamecraft_world::{EntityId, LocalFrame, ModelBounds, NodeBounds, NodePart, Socket};
 use serde_json::json;
@@ -824,6 +824,114 @@ fn a_picture_takes_the_parts_the_simulation_holds_and_throws() {
         .collect();
     assert_eq!(nodes, ["magazine"]);
     assert!(request.parts.out.is_empty(), "{:?}", request.parts.out);
+}
+
+/// A picture takes what the launchers did in the last second of the steps
+/// (`docs/design/animation.md`, *The shot*), for a host that has no window to hand them over
+/// with every step (`view.render`, the MCP server): the shot the simulation reported, at the
+/// tick's time, from the muzzle it named, with the launcher's numbers; the same in every
+/// picture until a second of steps has passed, then nothing.
+#[test]
+fn a_picture_takes_the_shots_of_the_steps_for_a_host_without_a_window() {
+    let (mut h, seen) = host_with_pictures(range());
+    ok(&mut h, "view.render", json!({}));
+    assert!(
+        seen.borrow().last().unwrap().request.shots.is_empty(),
+        "nothing plays"
+    );
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(
+        seen.borrow().last().unwrap().request.shots.is_empty(),
+        "nothing fired"
+    );
+    // A shot by command, told by the step after it: in every picture from then on.
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
+    ok(&mut h, "sim.step", json!({"ticks": 3}));
+    for _ in 0..2 {
+        ok(&mut h, "view.render", json!({}));
+        let request = seen.borrow().last().unwrap().request.clone();
+        let expected = ShotState {
+            entity: EntityId(1),
+            shot: ShotKind::Fire,
+            // The tick it happened in: before the first step.
+            at_s: 0.0,
+            point: h.session().shots()[0].point,
+            cycle: Some(CycleState {
+                rate_s: 0.1,
+                reload_s: 1.0,
+            }),
+        };
+        assert_eq!(request.shots, vec![expected], "{request:?}");
+    }
+    // A second of steps on: gone.
+    ok(&mut h, "sim.step", json!({"seconds": 1.1}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(
+        seen.borrow().last().unwrap().request.shots.is_empty(),
+        "a second old is let go"
+    );
+    assert!(h.session().shots().is_empty());
+    // After the simulation stops, nothing is left to play.
+    ok(&mut h, "sim.stop", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(seen.borrow().last().unwrap().request.shots.is_empty());
+}
+
+/// What a picture plays of a launcher's report: a shot, a dry pull and a move of the selector
+/// lever, each once, with the tick's time, the muzzle and the launcher's numbers; a reload
+/// alone plays nothing (a picture draws it from the simulation's state of it).
+#[test]
+fn a_launcher_s_report_becomes_what_a_picture_plays() {
+    use gamecraft_sim::{DT, Fired, Shots};
+    use gamecraft_world::FireMode;
+    let mut h = range();
+    ok(&mut h, "sim.start", json!({}));
+    let live = h.session().live().unwrap();
+    let launcher = live.launcher_of(EntityId(1)).unwrap();
+    let report = |tick: u64, fired: Fired, selector: Option<FireMode>| Shots {
+        entity: EntityId(1),
+        tick,
+        fired,
+        point: [1.0, 2.0, 3.0],
+        selector,
+        round: None,
+    };
+    let of =
+        |tick, fired, selector| ShotState::of(&report(tick, fired, selector), |_| Some(launcher));
+    let known = |shot: ShotKind, at: f64| ShotState {
+        entity: EntityId(1),
+        shot,
+        at_s: at,
+        point: [1.0, 2.0, 3.0],
+        cycle: Some(CycleState {
+            rate_s: 0.1,
+            reload_s: 1.0,
+        }),
+    };
+    assert_eq!(
+        of(7, Fired::FIRE, None),
+        vec![known(ShotKind::Fire, 7.0 * DT)]
+    );
+    assert!(
+        of(7, Fired::RELOAD, None).is_empty(),
+        "a reload is the simulation's state"
+    );
+    assert_eq!(
+        of(9, Fired::DRY, None),
+        vec![known(ShotKind::Dry, 9.0 * DT)]
+    );
+    assert_eq!(
+        of(2, Fired::SELECTOR, Some(FireMode::Auto)),
+        vec![known(ShotKind::Selector(FireMode::Auto), 2.0 * DT)]
+    );
+    assert!(
+        of(2, Fired::SELECTOR, None).is_empty(),
+        "a lever that names no mode"
+    );
+    // The launcher gone from the world: the clip plays as authored.
+    let gone = ShotState::of(&report(1, Fired::FIRE, None), |_| None);
+    assert_eq!(gone[0].cycle, None);
 }
 
 #[test]

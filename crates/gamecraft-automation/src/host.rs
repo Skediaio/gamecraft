@@ -8,7 +8,7 @@
 
 use gamecraft_engine::Session;
 use gamecraft_project::{MapNotes, MapSheet, Project};
-use gamecraft_world::{CameraMode, EntityId, HeightField, World, WorldCamera};
+use gamecraft_world::{CameraMode, EntityId, FireMode, HeightField, World, WorldCamera};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -254,6 +254,88 @@ impl PlayState {
     }
 }
 
+/// What a launcher did in a step, as the picture plays it
+/// (`docs/design/animation.md`, *The shot*): plain numbers from what the simulation reports
+/// (`gamecraft_sim::Shots`), for a host's renderer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShotState {
+    /// The entity with the launcher.
+    pub entity: EntityId,
+    /// What it did.
+    pub shot: ShotKind,
+    /// Seconds on the simulation's clock when it happened: the tick times the step.
+    pub at_s: f64,
+    /// Where its muzzle was, world metres: where a flash shows.
+    pub point: [f64; 3],
+    /// The launcher's numbers at the time, to fit the clip to ([`ShotKind::Fire`]); `None`
+    /// when the world no longer has a launcher for the entity, and the clip plays as
+    /// authored.
+    pub cycle: Option<CycleState>,
+}
+
+/// What a launcher did, of what a picture plays (`docs/design/animation.md`, *The shot*): a
+/// shot, a pull on an empty magazine, or the selector lever moving to a fire mode. A reload is
+/// not one: the picture draws it from the simulation's state of it
+/// ([`RenderRequest::reloads`]), never from the shot that began it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotKind {
+    /// A projectile left the muzzle: the clip `fire`, a kick and a muzzle flash.
+    Fire,
+    /// The trigger was pulled on an empty magazine: the clip `dry`.
+    Dry,
+    /// The selector lever moved to a fire mode: the clip `selector_<mode>`.
+    Selector(FireMode),
+}
+
+/// A launcher's numbers as the picture takes them (`gamecraft_world::Launcher`): what a shot's
+/// clip and a reload's are fitted to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CycleState {
+    /// Seconds between two shots while firing is held (`rate_s`).
+    pub rate_s: f64,
+    /// Seconds a reload takes (`reload_s`).
+    pub reload_s: f64,
+}
+
+impl ShotState {
+    /// What a picture plays of what the simulation reported of a launcher in `shot`
+    /// (`gamecraft_sim::Sim::take_fired`), `launcher` giving the launcher that acts for the
+    /// entity as the simulation keeps it: one for each thing it did that a picture plays, in
+    /// the order of [`gamecraft_sim::Fired`]; nothing for a report that says no such thing
+    /// (a reload alone).
+    pub fn of(
+        shot: &gamecraft_sim::Shots,
+        launcher: impl FnOnce(EntityId) -> Option<&gamecraft_world::Launcher>,
+    ) -> Vec<ShotState> {
+        let cycle = launcher(shot.entity).map(|l| CycleState {
+            rate_s: l.rate_s,
+            reload_s: l.reload_s,
+        });
+        let mut out = Vec::new();
+        let mut push = |kind: ShotKind| {
+            out.push(ShotState {
+                entity: shot.entity,
+                shot: kind,
+                at_s: shot.tick as f64 * gamecraft_sim::DT,
+                point: shot.point,
+                cycle,
+            });
+        };
+        if shot.fired.fires() {
+            push(ShotKind::Fire);
+        }
+        if shot.fired.is_dry() {
+            push(ShotKind::Dry);
+        }
+        if shot.fired.selects()
+            && let Some(mode) = shot.selector
+        {
+            push(ShotKind::Selector(mode));
+        }
+        out
+    }
+}
+
 /// How far a weapon is down, as the picture draws it (`docs/design/held-weapon.md`, *Lowered
 /// on a toggle* and *The run pose*): 0 (up) to 1, from what the simulation says
 /// ([`DownState::of`]).
@@ -417,6 +499,11 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_held_parts`, `set_loose_parts` and
     /// `set_out_nodes`. Empty when nothing plays.
     pub parts: gamecraft_engine::PartsState,
+    /// What the launchers did in the last second of steps ([`ShotState`]), as the window
+    /// hands each step's `shots` to `gamecraft_render::WorldRenderer::shot`: a weapon's clip
+    /// plays, what fired is kicked and a muzzle flash shows. The same shot in two pictures
+    /// changes nothing the second time. Empty when nothing plays or nothing was fired.
+    pub shots: Vec<ShotState>,
     /// The streaks of the projectiles in flight ([`gamecraft_sim::Projectile::streak`]): a
     /// round's tracer between its ignition and its burnout, the ordinary streak of a shot
     /// that names no round. A renderer applies them as

@@ -17,7 +17,7 @@
 )]
 
 use gamecraft_render::keyframes::Trs;
-use gamecraft_render::model::{self, Animation, ClipPlay, ModelData};
+use gamecraft_render::model::{self, Animation, ModelData, NodeClipPlay};
 use gamecraft_render::playback::{self, BLEND_S, MAX_BLEND_S, MAX_LAYERS, NodePlay};
 use gamecraft_render::{Clip, EntityId, Play};
 use glam::Quat;
@@ -252,9 +252,9 @@ fn pennant(a: &Animation, plays: &[Play], t: f64) -> [f32; 3] {
 /// The file says what loops, over how long a clip blends and which clip plays from the
 /// start: `spin` loops and blends over the engine's 0.15 s, `brake` over the 0.3 s it names,
 /// `wave` neither loops nor is autoplayed, and the asset's `autoplay` is `spin`. A word of
-/// another kind, or a number that is not a positive one, is as good as none; a blend longer
-/// than the most is cut to it; an `autoplay` that names no clip of the file plays nothing and
-/// is said once.
+/// another kind, or a negative number, is as good as none; a blend longer
+/// than the most is cut to it, and 0 is no blend (*below*); an `autoplay` that names no clip
+/// of the file plays nothing and is said once.
 #[test]
 fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
     let data = read(&file());
@@ -267,26 +267,26 @@ fn the_file_says_what_loops_what_blends_and_what_plays_from_the_start() {
     );
     assert_eq!(
         a.play_of(spin),
-        ClipPlay {
+        NodeClipPlay {
             looped: true,
             blend_s: BLEND_S as f32,
         }
     );
     assert_eq!(
         a.play_of(brake),
-        ClipPlay {
+        NodeClipPlay {
             looped: false,
             blend_s: 0.3,
         }
     );
     assert_eq!(
         a.play_of(wave),
-        ClipPlay::DEFAULT,
+        NodeClipPlay::DEFAULT,
         "a clip the file says nothing of"
     );
     assert_eq!(a.autoplay, Some(spin), "the asset autoplays `spin`");
     // A clip that is not: the default, never a panic.
-    assert_eq!(a.play_of(a.clips.len()), ClipPlay::DEFAULT);
+    assert_eq!(a.play_of(a.clips.len()), NodeClipPlay::DEFAULT);
     assert_eq!(a.rig.rest.len(), 3);
     assert_eq!(a.rig.parents, vec![None, Some(0), Some(0)]);
 
@@ -463,9 +463,10 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
     // `brake` takes the sail from the loop at once (no blend yet at its first instant), and
     // the named `spin` takes it from `brake`.
     assert!(near(sail(a, &plays, 5.0), turn(180.0)));
-    // 75 ms on: brake is a quarter of the way from the loop (180) to still (135); the named
-    // spin (at 13.5 degrees) is half way over that: 74.25.
-    assert!(near(sail(a, &plays, 5.075), turn(74.25)));
+    // 75 ms on: the named `spin` (at 13.5 degrees) is half way over the pose that showed
+    // when it took the sail, the loop at 5.0 s kept where it was (180 degrees; `brake` had
+    // not moved it yet): 96.75.
+    assert!(near(sail(a, &plays, 5.075), turn(96.75)));
     assert!(
         near(sail(a, &plays, 5.3), turn(54.0)),
         "the named spin from its blend's end"
@@ -477,31 +478,28 @@ fn plays_stack_in_order_and_an_ended_one_stays_only_for_the_hand_over() {
     let plays = layers(a, &[wave, brake]);
     assert_eq!(plays.len(), 3, "the autoplay, then the two plays");
     assert!(
-        !playback::wanted(&a.rig, &plays, 1, 8.0),
+        !playback::wanted(&plays, 1, 8.0),
         "`wave` ended: nothing under it"
     );
-    assert!(!playback::wanted(&a.rig, &plays, 1, 8.5));
-    assert!(playback::wanted(&a.rig, &plays, 1, 7.5), "`wave` plays");
-    assert!(playback::wanted(&a.rig, &plays, 1, 6.0), "not started yet");
+    assert!(!playback::wanted(&plays, 1, 8.5));
+    assert!(playback::wanted(&plays, 1, 7.5), "`wave` plays");
+    assert!(playback::wanted(&plays, 1, 6.0), "not started yet");
     assert!(
-        playback::wanted(&a.rig, &plays, 2, 5.3),
+        playback::wanted(&plays, 2, 5.3),
         "`brake` just ended over the loop"
     );
-    assert!(playback::wanted(&a.rig, &plays, 2, 5.449));
+    assert!(playback::wanted(&plays, 2, 5.449));
+    assert!(!playback::wanted(&plays, 2, 5.45), "the hand-over is over");
     assert!(
-        !playback::wanted(&a.rig, &plays, 2, 5.45),
-        "the hand-over is over"
-    );
-    assert!(
-        !playback::wanted(&a.rig, &plays, 2, f64::NAN),
+        !playback::wanted(&plays, 2, f64::NAN),
         "no time: nothing is kept"
     );
     // Without the autoplay, `brake` ending has nothing under it.
     let b = animation(&read(&windmill(&[], json!({}))));
     let plays = layers(b, &[brake]);
     assert_eq!(plays.len(), 1);
-    assert!(!playback::wanted(&b.rig, &plays, 0, 5.3));
-    assert!(playback::wanted(&b.rig, &plays, 0, 5.2));
+    assert!(!playback::wanted(&plays, 0, 5.3));
+    assert!(playback::wanted(&plays, 0, 5.2));
     // A clip of no length, looping, is its one key at any time.
     let still = [by_name("still", 3.0)];
     assert!(near(sail(a, &still, 3.2), turn(45.0)));
@@ -541,7 +539,7 @@ fn a_hostile_clip_or_time_gives_a_finite_pose() {
         near(sail(a, &[nan.clone()], 5.0), turn(180.0)),
         "only the autoplay"
     );
-    assert!(!playback::wanted(&a.rig, &plays, 1, 5.0));
+    assert!(!playback::wanted(&plays, 1, 5.0));
     // A time that is not a number: the rest pose.
     assert_eq!(playback::nodes(&a.rig, &plays, f64::NAN), a.rig.rest);
     // A stack deeper than the most: the pose stays finite.
@@ -570,7 +568,7 @@ fn a_hostile_clip_or_time_gives_a_finite_pose() {
         assert_eq!(out.len(), a.rig.rest.len());
         assert!(out.iter().all(Trs::is_finite), "{t}: {out:?}");
         for i in 1..plays.len() {
-            let _ = playback::wanted(&a.rig, &plays, i, t);
+            let _ = playback::wanted(&plays, i, t);
         }
     }
 }
