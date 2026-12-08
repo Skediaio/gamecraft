@@ -15,8 +15,9 @@ use crate::transfer::{id_of, item_of, loot_world, pickup_order_wearing};
 
 use gamecraft_engine::{CommandError, Session};
 use gamecraft_project::hud::Words;
-use gamecraft_project::inventory_ui::{Layout, Pane, ScreenOp, SlotTarget};
+use gamecraft_project::inventory_ui::{Layout, Pane, PaneLayout, ScreenOp, SlotTarget};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
@@ -326,20 +327,22 @@ fn a_pane_with_more_rows_than_fit_scrolls_and_the_state_says_how_far() {
         json!({"op": "scroll", "pane": "own", "by": 2}),
     );
     assert_eq!(hash(&mut s), hash_before);
-    // Kept to the rows the list has: the last row can be the first one drawn, no further.
+    // Kept to the pane's own list and the rows the pane shows at once (19 at the default
+    // text size): its last row is the last one drawn, no further (2026-12-08).
     let acted = run(
         &mut s,
         "ui.act",
         json!({"op": "scroll", "pane": "other", "by": 1000}),
     );
-    assert_eq!(acted["scroll"]["other"], json!(ground - 1), "{acted}");
+    assert_eq!(acted["scroll"]["other"], json!(ground - 19), "{acted}");
     let acted = run(
         &mut s,
         "ui.act",
         json!({"op": "scroll", "pane": "other", "by": -1000}),
     );
     assert_eq!(acted["scroll"]["other"], json!(0), "{acted}");
-    // The own pane: its rows are the slots and their items (2 slots and 6 items here).
+    // The own pane: its rows are the slots and their items, fewer than the pane shows, so
+    // its list does not scroll.
     let state = run(&mut s, "ui.state", json!({}));
     let rows: usize = state["panes"]["own"]["slots"]
         .as_array()
@@ -347,12 +350,13 @@ fn a_pane_with_more_rows_than_fit_scrolls_and_the_state_says_how_far() {
         .iter()
         .map(|slot| 1 + slot["items"].as_array().unwrap().len())
         .sum();
+    assert!(rows < 19, "{rows} rows");
     let acted = run(
         &mut s,
         "ui.act",
         json!({"op": "scroll", "pane": "own", "by": 1000}),
     );
-    assert_eq!(acted["scroll"]["own"], json!(rows - 1), "{acted}");
+    assert_eq!(acted["scroll"]["own"], json!(0), "{acted}");
     // A new screen starts unscrolled.
     run(&mut s, "ui.close", json!({}));
     run(
@@ -378,6 +382,160 @@ fn a_pane_with_more_rows_than_fit_scrolls_and_the_state_says_how_far() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("by"), "{e}");
+}
+
+/// A scroll is kept to the pane's own list, counted as the picture counts it (a slot drawn in
+/// a box of the layout is not in the list), and to the rows the pane shows at once (game
+/// request 100, 2026-12-08: `ui.act {op: "scroll", pane: "own", by: 1000}` answered 45 where
+/// the own list had 25 rows and the other 21).
+#[test]
+fn a_scroll_is_kept_to_its_own_panes_list_and_to_the_rows_the_pane_shows() {
+    let mut s = looting();
+    let marine = id_of(&s, "Marine");
+    let vest = item_of(&mut s, "Marine", "vest_a");
+    let pack = item_of(&mut s, "Marine", "pack_a");
+    // A layout that draws three slots of the Marine in boxes: their rows are not in the list.
+    let boxed = ["primary", "uniform", "hands"];
+    let boxes: BTreeMap<String, [f64; 4]> = [
+        ("primary".into(), [0.60, 0.05, 0.18, 0.10]),
+        ("uniform".into(), [0.60, 0.20, 0.18, 0.10]),
+        ("hands".into(), [0.60, 0.35, 0.18, 0.10]),
+    ]
+    .into();
+    s.set_inventory_layout(Some(Arc::new(Layout {
+        own: PaneLayout {
+            slot_boxes: boxes,
+            ..PaneLayout::default()
+        },
+        ..Layout::default()
+    })));
+    run(
+        &mut s,
+        "ui.open",
+        json!({"screen": "inventory", "for": marine}),
+    );
+    // The own list: 25 rows. The vest and the pack unfolded: the vest's two slots with three
+    // magazines and a grenade, the pack's slot with fifteen grenades; the slots in boxes (the
+    // rifle, the shirt, the empty hands) are 5 rows more that the list does not count.
+    unfold(&mut s, &[vest, pack]);
+    for _ in 0..15 {
+        run(
+            &mut s,
+            "inventory.spawn",
+            json!({"prefab": "grenade_a", "into": {"container": pack, "slot": "main"}}),
+        );
+    }
+    // The other pane, the ground within reach: 21 items (the world's own radio and twenty).
+    for i in 0..20 {
+        run(
+            &mut s,
+            "prefab.spawn",
+            json!({"prefab": "radio_a", "name": format!("Radio {i}"),
+                   "at": [-0.3 + 0.05 * f64::from(i % 10), 0.1 + 0.05 * f64::from(i / 10)]}),
+        );
+    }
+    let state = run(&mut s, "ui.state", json!({}));
+    let own: usize = state["panes"]["own"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|slot| !(slot["depth"] == 0 && boxed.contains(&slot["slot"].as_str().unwrap())))
+        .map(|slot| 1 + slot["items"].as_array().unwrap().len())
+        .sum();
+    let other = state["panes"]["other"]["ground"].as_array().unwrap().len();
+    assert_eq!((own, other), (25, 21), "{state}");
+    assert_eq!(state["scroll"], json!({"own": 0, "other": 0}), "{state}");
+    let before = s.journal().unwrap().entries.len();
+    let hash_before = hash(&mut s);
+
+    // Down by a thousand rows: the own pane stops where its last row is the last one the pane
+    // shows (19 rows at the default text size), and the other pane's rows are not counted in.
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": 1000}),
+    );
+    assert_eq!(
+        acted["scroll"],
+        json!({"own": 25 - 19, "other": 0}),
+        "{acted}"
+    );
+    assert_eq!(acted["sent"], json!([]), "{acted}");
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 1000}),
+    );
+    assert_eq!(
+        acted["scroll"],
+        json!({"own": 25 - 19, "other": 21 - 19}),
+        "{acted}"
+    );
+    assert_eq!(
+        run(&mut s, "ui.state", json!({}))["scroll"],
+        json!({"own": 25 - 19, "other": 21 - 19})
+    );
+    assert_eq!(s.journal().unwrap().entries.len(), before);
+    assert_eq!(hash(&mut s), hash_before, "the scroll is the window's");
+    // Up by a thousand: the top of each list.
+    run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": -1000}),
+    );
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": -1000}),
+    );
+    assert_eq!(acted["scroll"], json!({"own": 0, "other": 0}), "{acted}");
+
+    // A pane whose list has fewer rows than the pane shows does not scroll: the vest and the
+    // pack folded again, the own list has 5 rows.
+    unfold(&mut s, &[vest, pack]);
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": 1000}),
+    );
+    assert_eq!(acted["scroll"]["own"], json!(0), "{acted}");
+    unfold(&mut s, &[vest, pack]);
+
+    // A list that shrank under its scroll keeps it to what it has now: in `ui.state`, in the
+    // answer and for the scroll that follows.
+    run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 1000}),
+    );
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(state["scroll"]["other"], json!(21 - 19), "{state}");
+    let radios: Vec<u64> = state["panes"]["other"]["ground"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_u64().unwrap())
+        .collect();
+    for radio in radios.iter().skip(2) {
+        run(&mut s, "inventory.remove", json!({"item": radio}));
+    }
+    assert_eq!(
+        run(&mut s, "ui.state", json!({}))["scroll"],
+        json!({"own": 0, "other": 0}),
+        "two rows fit: nothing to scroll"
+    );
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 3}),
+    );
+    assert_eq!(acted["scroll"]["other"], json!(0), "{acted}");
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": -3}),
+    );
+    assert_eq!(acted["scroll"]["other"], json!(0), "{acted}");
 }
 
 #[test]
