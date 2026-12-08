@@ -218,6 +218,7 @@ const MODULES: &[&[Registration]] = &[
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,
     crate::ambience_cmds::SPECS,
+    crate::engine_sound_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::anim_cmds::SPECS,
     crate::prefab_cmds::SPECS,
@@ -1125,6 +1126,33 @@ impl Session {
         self.mixer
             .borrow_mut()
             .ambience_json(self.current_world(), at, environment)
+    }
+
+    /// A tick of the simulation ran (or a run began): the engines and tyres of the running
+    /// world's vehicles keep their speed and load for the arrival time, and what began or
+    /// ended is a one-shot (`audio.vehicle.state`). Like music, in no state hash.
+    pub(crate) fn engines_tick(&mut self) {
+        let now = self.mixer.borrow().now();
+        if let Some(sim) = self.live.as_ref() {
+            self.mixer.get_mut().engines.tick(sim, now);
+        }
+    }
+
+    /// `audio.vehicle.state` for the `listener`: the loops of the vehicles' `sound` blocks
+    /// (engines by speed and load, tyres by the ground and the speed) with their share, pitch
+    /// and level at the ear, and the one-shots on their way. `only` names one vehicle. The
+    /// load fades from where the last ask left it; a window asks every frame. In no state
+    /// hash and in no journal.
+    pub fn vehicle_sound(
+        &self,
+        listener: crate::engine_sound::VehicleListener,
+        only: Option<gamecraft_world::EntityId>,
+    ) -> Value {
+        let now = self.mixer.borrow().now();
+        self.mixer
+            .borrow_mut()
+            .engines
+            .state(self.live.as_ref(), listener, only, now)
     }
 
     /// Advances timed annotations and the mixer's music and fades on the window's edit

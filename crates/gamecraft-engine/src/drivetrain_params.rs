@@ -77,7 +77,7 @@ pub(crate) fn brakes_of(value: &Value) -> Result<Brakes, CommandError> {
 
 /// The block `value` gives, read as a document reads it. `name` is the parameter, `notation`
 /// how the documentation writes the block.
-fn block<T: DeserializeOwned>(
+pub(crate) fn block<T: DeserializeOwned>(
     value: &Value,
     name: &str,
     notation: &str,
@@ -120,6 +120,10 @@ fn sentence<T: DeserializeOwned>(block: &Value, name: &str, error: &str) -> Stri
             (Some("axles"), "wheels") => {
                 "the places of its one or two driven wheels in the vehicle's `wheels`, such \
                  as [2, 3]"
+            }
+            (Some("engine"), "loops") => {
+                "1 to 16 loops, each recorded at one engine speed, such as [{\"rpm\": 800, \
+                 \"off_load\": \"assets/sounds/veh/800_off.wav\"}]"
             }
             _ => "a value",
         };
