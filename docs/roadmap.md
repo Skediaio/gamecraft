@@ -645,9 +645,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     around it), for a character's circle, rays, projectiles, swept shapes and rigid bodies; a
     model with `body` and one hull is a body of that hull. A collider left out is `auto`: the
     default its file declares in `asset.extras.gamecraft.collider`, else `box`
-    (`decisions.md`). Open: convex decomposition (an L-shaped wall still fills its corner: use
-    the `mesh` collider with `*_collider` nodes for it), trimesh colliders for a model (a prism
-    is one since 2026-12-06, item 22).
+    (`decisions.md`). The `trimesh` collider (2026-12-08): every triangle of each collision
+    mesh, placed where the entity places it, for models that never move (with `body` it is
+    refused, naming `convex`): a character's circle, rays, lines of sight, projectiles, swept
+    shapes and rigid bodies meet the triangles from either side, and an L-shaped wall leaves
+    its inner corner free (`decisions.md`, `design/physics.md`; the oracle across targets is
+    `trimesh-walls` of `gamecraft-wasmcheck`). A file may declare it for its models. Open:
+    convex decomposition for a *moving* body (a model with `body` that is not convex takes the
+    `convex` hull of its mesh), vaulting over a mesh wall, and a slope of a mesh as a walkable
+    way to the navigation mesh (today it is a block, as a tipped box is).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
