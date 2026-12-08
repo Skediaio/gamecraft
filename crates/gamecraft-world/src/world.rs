@@ -15,7 +15,7 @@ use crate::limits::{
 use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{
-    MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelClip,
+    MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, Model, ModelClip,
     ModelClips, ModelCollider, ModelHull, ModelHulls, ModelPart, NodePart, Nodes,
 };
 use crate::prefab::{check_components, place_child, relative, same_turn};
@@ -607,28 +607,46 @@ impl World {
         &self.model_part_materials
     }
 
-    /// The boxes the collider of `entity`'s model meets: the bounding box for `box`; every
-    /// part placed for the entity for `mesh` (its bounding box until the host handed the parts
-    /// over); nothing for `none` or without a model. Each usable box goes to `visit`; how many
-    /// were given is returned.
+    /// The boxes the collider of `entity`'s model meets: its own (the bounding box for `box`;
+    /// every part placed for the entity for `mesh`, its bounding box until the host handed
+    /// the parts over; the box around each hull for `convex`; none for `none`), then one per
+    /// attachment of it that declares a collider, where the attachment lands
+    /// ([`crate::attachments::collider`]), in the order the file lists them, whatever the
+    /// model's own collider is: the root's collision is the union of its own and its
+    /// attachments'. Nothing without a model. Each usable box goes to `visit`; how many were
+    /// given is returned.
     pub fn model_boxes(&self, entity: &Entity, visit: &mut impl FnMut(ModelBox)) -> usize {
         self.model_boxes_with_materials(entity, &mut |b, _| visit(b))
     }
 
     /// [`World::model_boxes`], and with each box the material its part is made of: the name
     /// the part's node declares in `extras.gamecraft.material` ([`World::set_model_parts`]),
-    /// `None` for the bounding box and for a part that declares none. A name the world's
-    /// `materials` does not have is given as it is. A convex hull is given as the box around
-    /// it; [`World::model_parts_placed`] gives the hull itself.
+    /// `None` for the bounding box, for a part that declares none and for an attachment's
+    /// box. A name the world's `materials` does not have is given as it is. A convex hull is
+    /// given as the box around it; [`World::model_parts_placed`] gives the hull itself.
     pub fn model_boxes_with_materials<'m>(
         &'m self,
-        entity: &Entity,
+        entity: &'m Entity,
         visit: &mut impl FnMut(ModelBox, Option<&'m str>),
     ) -> usize {
+        self.model_boxes_described(entity, &mut |b, part, _| visit(b, part))
+    }
+
+    /// [`World::model_boxes_with_materials`], and with each box the path of the attachment
+    /// whose collider it is, its socket names from the entity's model down (valid for the
+    /// call: keep a copy to name it later; [`crate::attachments::Attachment::collider`]):
+    /// `None` for the entity's own model's boxes, a hull's box around it included. So a ray,
+    /// a shot or a query that meets a box names what it met (`hit.attachment`). Nothing is
+    /// allocated for an entity without an attachment that has a collider.
+    pub fn model_boxes_described<'m>(
+        &'m self,
+        entity: &'m Entity,
+        visit: &mut impl FnMut(ModelBox, Option<&'m str>, Option<&[&str]>),
+    ) -> usize {
         let mut given = 0;
-        self.model_parts_placed(entity, &mut |part, material| {
+        self.model_parts_described(entity, &mut |part, material, attachment| {
             if let Some(b) = part.box_around(entity) {
-                visit(b, material);
+                visit(b, material, attachment);
                 given += 1;
             }
         });
@@ -653,16 +671,63 @@ impl World {
     /// part that declares no material): the bounding box for `box`; for `mesh` every part
     /// the host handed over, else the bounding box; for `convex` the hull of every collision
     /// mesh of the asset, or of the one `from` names, else the bounding box
-    /// ([`World::model_hull_trouble`] says why); nothing for `none` or without a model. How
-    /// many were given is returned.
+    /// ([`World::model_hull_trouble`] says why); nothing for `none` or without a model; then
+    /// one box per attachment of it that declares a collider, where the attachment lands, of
+    /// what the entity is made. How many were given is returned.
     pub fn model_parts_placed<'m>(
         &'m self,
         entity: &Entity,
         visit: &mut impl FnMut(ModelPart, Option<&'m str>),
     ) -> usize {
+        self.model_parts_described(entity, &mut |part, material, _| visit(part, material))
+    }
+
+    /// [`World::model_parts_placed`], and with each part the path of the attachment whose
+    /// collider it is ([`World::model_boxes_described`]): `None` for the entity's own model's
+    /// parts, its hulls included.
+    pub fn model_parts_described<'m>(
+        &'m self,
+        entity: &Entity,
+        visit: &mut impl FnMut(ModelPart, Option<&'m str>, Option<&[&str]>),
+    ) -> usize {
         let Some(model) = entity.model() else {
             return 0;
         };
+        let own = self.model_parts_own(entity, model, &mut |part, material| {
+            visit(part, material, None)
+        });
+        let mut given = 0;
+        crate::attachments::visit_colliders(
+            entity,
+            model,
+            &self.model_sockets,
+            &mut |path, collider| {
+                let orientation = crate::attachments::collider_orientation(collider.rotation);
+                visit(
+                    ModelPart::Box(ModelBox {
+                        center: collider.center,
+                        half: collider.half,
+                        yaw_deg: orientation.yaw_deg,
+                        pitch_deg: orientation.pitch_deg,
+                        roll_deg: orientation.roll_deg,
+                    }),
+                    None,
+                    Some(path),
+                );
+                given += 1;
+            },
+        );
+        own + given
+    }
+
+    /// The entity's own model's parts, without those of its attachments, as
+    /// [`World::model_parts_placed`] gives them.
+    fn model_parts_own<'m>(
+        &'m self,
+        entity: &Entity,
+        model: &Model,
+        visit: &mut impl FnMut(ModelPart, Option<&'m str>),
+    ) -> usize {
         let collider = self
             .model_collider(entity)
             .unwrap_or(crate::model::the_box());

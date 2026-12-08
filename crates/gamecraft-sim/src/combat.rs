@@ -941,10 +941,7 @@ pub(crate) fn impact<'f, 'c>(
                 .is_none_or(|b| hit.distance_m < b.found.hit.distance_m)
         {
             best = Some(Strike {
-                found: ray::Found {
-                    hit,
-                    entity: Some(id),
-                },
+                found: ray::Found::of(hit, Some(id)),
                 exit: None,
                 material: None,
             });
@@ -1130,6 +1127,7 @@ pub(crate) fn fly(
             projectile: p.id,
             shooter: p.shooter,
             target: struck.target,
+            attachment: struck.attachment.clone(),
             point: struck.point,
             normal: struck.normal,
             speed_mps: struck.speed_mps,

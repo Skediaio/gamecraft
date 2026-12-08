@@ -654,9 +654,14 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     placed by the composed transform and drawn as its own item at the socket's full rotation,
     following its entity between ticks. `attachment.add`, `.set`, `.remove` (refuses while the
     attachment holds any, or `cascade`) and `.list` (`design/attachments.md`). The simulation
-    treats an attachment as part of its root entity. Open: a collider and a mass of its own, what
-    else an attachment changes (a suppressor's `silences_db` is built, 2026-11-29:
-    `design/sound.md`), attachments in the far levels of a cell.
+    treats an attachment as part of its root entity: since 2026-12-06 one may declare a
+    collider and a mass of its own (`attachment.add` and `.set`, `collider` and `mass_kg`), which
+    are the root's: its collision (a character stops at a bayonet's tip; a round and
+    `query.raycast` name the mount they hit, `attachment`), its body's mass and centre of mass
+    (a 200 kg rack tips a car), and what a character carries; merged into its cell's far level
+    with its root when it is drawn as far (`design/attachments.md`, *A mount's collider and
+    mass*). Open: what else an attachment changes (a suppressor's `silences_db` is built,
+    2026-11-29: `design/sound.md`).
     A socket declares the nodes a mount on it hides (2026-11-27, after a game asked for it): its
     glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
     levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)

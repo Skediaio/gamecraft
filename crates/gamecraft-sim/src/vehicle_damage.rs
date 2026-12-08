@@ -570,6 +570,7 @@ pub(crate) fn meet(
     let ends = |normal: [f64; 3]| {
         ZoneMet::Ends(Box::new(Struck {
             target: Some(face.vehicle),
+            attachment: None,
             point,
             normal,
             speed_mps: speed,

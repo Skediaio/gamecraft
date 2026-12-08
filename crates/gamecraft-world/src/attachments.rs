@@ -17,16 +17,22 @@
 //! maths, the same bits on every platform: the entity's frame (its position, yaw and scale,
 //! and the model's scale), then for each step of the chain the socket's frame in the parent's
 //! asset and the attachment's scale. The simulation treats an attachment as part of its root
-//! entity (it has no collider of its own); the renderer draws it as its own item at the full
-//! rotation. A world without attachments keeps its text and its hash: the field is written
-//! only when there is one.
+//! entity: it may declare a **collider** (a box, [`AttachmentCollider`]) and a **mass**
+//! ([`Attachment::mass_kg`]), and what it declares is the root's ([`collider`],
+//! [`collider_below`]: its box among the root's, its weight in the root's mass and centre of
+//! mass and in what a character carries); without them it has no collider and no mass of its
+//! own. The renderer draws it as its own item at the full rotation. A world without
+//! attachments keeps its text and its hash: the field is written only when there is one.
 
 use crate::error::{Ctx, Field};
 use crate::held_view::HeldView;
-use crate::limits::{SCALE_MAX, SCALE_MIN, SILENCING_MAX_DB};
+use crate::limits::{
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, SCALE_MAX, SCALE_MIN, SHAPE_SIZE_MAX_M,
+    SHAPE_SIZE_MIN_M, SILENCING_MAX_DB,
+};
 use crate::model::{Model, is_model_path};
 use crate::{Entity, WorldError};
-use gamecraft_math::{DMat4, DQuat, DVec3};
+use gamecraft_math::{DMat4, DQuat, DVec3, Orientation};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +51,66 @@ pub const MAX_HIDDEN_NODES: usize = 32;
 pub const MAX_NODE_NAME_CHARS: usize = 128;
 /// Most other sockets of its model a socket covers while something is mounted on it.
 pub const MAX_COVERED_SOCKETS: usize = 32;
+
+/// What an attachment collides as: a box in the attachment's own frame (its origin where it
+/// meets its socket, its axes the socket's), before the attachment's `scale`, the scales of
+/// the chain below it and the entity's, as its model is scaled: what is drawn is what
+/// collides. The box is part of the **root entity's** collision ([`crate::World::model_boxes`]
+/// visits it after the root's own, with the attachment's path): a solid root blocks with it,
+/// a ray, a projectile and a query hit it and name the attachment (`hit.attachment`), and the
+/// body of a root with a `body` carries it. A collider without a [`Attachment::mass_kg`]
+/// weighs nothing. A box alone: a sphere or a cylinder comes when a pack needs one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentCollider {
+    /// The box's extent `[x, y, z]` in metres, each 0.001 to 10000 (as a `shape`'s `size`).
+    pub size: [f64; 3],
+    /// Where the box's centre is, metres in the attachment's frame: `[0, 0, 0]` (the socket)
+    /// when left out; written only when it is not that.
+    #[serde(default = "zero_offset", skip_serializing_if = "is_zero_offset")]
+    pub offset: [f64; 3],
+}
+
+impl AttachmentCollider {
+    /// A box of `size` centred where the attachment meets its socket.
+    pub fn of(size: [f64; 3]) -> AttachmentCollider {
+        AttachmentCollider {
+            size,
+            offset: [0.0; 3],
+        }
+    }
+
+    /// The box of `size` with its centre at `offset` in the attachment's frame.
+    pub fn at(size: [f64; 3], offset: [f64; 3]) -> AttachmentCollider {
+        AttachmentCollider { size, offset }
+    }
+}
+
+fn zero_offset() -> [f64; 3] {
+    [0.0; 3]
+}
+
+fn is_zero_offset(offset: &[f64; 3]) -> bool {
+    *offset == [0.0; 3]
+}
+
+/// An attachment's collider placed in a frame: where its centre is, its half extents along the
+/// box's own axes and how it is turned there ([`collider`], [`collider_below`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColliderBox {
+    /// The centre of the box, metres in the frame it is placed in.
+    pub center: [f64; 3],
+    /// Half the box's extents along its own x, y and z, metres.
+    pub half: [f64; 3],
+    /// The box's turn in that frame, a unit quaternion `[x, y, z, w]`: the entity's turn and
+    /// every socket's turn of the chain, multiplied.
+    pub rotation: [f64; 4],
+}
+
+/// Below this a pitch or a roll read back from an attachment's turn is no tilt: the turn of
+/// an upright entity through a socket that turns by nothing is read back as one with angles
+/// of about 1e-14 degrees, which are the rounding of the reading and not a tilt.
+pub const BOX_ANGLE_NOISE_DEG: f64 = 1e-9;
 
 /// An attachment: a model mounted on a named socket of its parent entity's model, or of
 /// another attachment's.
@@ -86,6 +152,16 @@ pub struct Attachment {
     /// Default none; written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_view: Option<HeldView>,
+    /// What it collides as, a box in its own frame ([`AttachmentCollider`]): part of its root
+    /// entity's collision, never a body of its own. Default none; written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collider: Option<AttachmentCollider>,
+    /// How much it weighs, kilograms, 0.001 to 1e9: counted in what a character carries (the
+    /// `load` curve) and, on a root with a `body`, in the body's mass and centre of mass (a
+    /// mass without a collider sits where the attachment meets its socket). Default none;
+    /// written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_kg: Option<f64>,
 }
 
 /// How far an attachment is drawn from the camera: the value of [`Attachment::draw_distance`],
@@ -156,6 +232,23 @@ impl Attachment {
             draw_distance: DrawDistance::Own,
             silences_db: None,
             held_view: None,
+            collider: None,
+            mass_kg: None,
+        }
+    }
+
+    /// The attachment `asset` on the socket `socket` with the collider `collider` and the
+    /// mass `mass_kg`, as [`Attachment::new`] otherwise.
+    pub fn with_body(
+        socket: impl Into<String>,
+        asset: impl Into<String>,
+        collider: AttachmentCollider,
+        mass_kg: f64,
+    ) -> Attachment {
+        Attachment {
+            collider: Some(collider),
+            mass_kg: Some(mass_kg),
+            ..Attachment::new(socket, asset)
         }
     }
 
@@ -230,6 +323,35 @@ impl Attachment {
         }
         if let Some(view) = &self.held_view {
             view.validate(ctx, field)?;
+        }
+        if let Some(collider) = &self.collider {
+            for (axis, &size) in collider.size.iter().enumerate() {
+                ctx.range(
+                    || format!("{field}.collider.size[{axis}]"),
+                    size,
+                    SHAPE_SIZE_MIN_M,
+                    SHAPE_SIZE_MAX_M,
+                    " metres",
+                )?;
+            }
+            for (axis, &offset) in collider.offset.iter().enumerate() {
+                ctx.range(
+                    || format!("{field}.collider.offset[{axis}]"),
+                    offset,
+                    -MAX_COORDINATE_M,
+                    MAX_COORDINATE_M,
+                    " m",
+                )?;
+            }
+        }
+        if let Some(mass_kg) = self.mass_kg {
+            ctx.range(
+                format!("{field}.mass_kg"),
+                mass_kg,
+                BODY_MASS_MIN_KG,
+                BODY_MASS_MAX_KG,
+                " kilograms",
+            )?;
         }
         for (i, child) in self.attachments.iter().enumerate() {
             child.validate(ctx, depth + 1, &format!("{field}.attachments[{i}]"), count)?;
@@ -557,6 +679,226 @@ fn placed(frame: DMat4, rotation: DQuat) -> Option<Placed> {
         scale,
         matrix,
     })
+}
+
+/// The collider of the attachment at `path` below `model`, where the attachment lands in the
+/// world ([`place`]): its centre, its half extents along its own axes (its `size`, half each,
+/// times the scale of the chain, the model's and the entity's, axis by axis) and its turn.
+/// `None` for an empty `path`, an attachment without a collider, a path that names no
+/// attachment, a socket of the chain that was not measured, or a number that is not finite.
+pub fn collider(
+    entity: &Entity,
+    model: &Model,
+    sockets: &Sockets,
+    path: &[String],
+) -> Option<ColliderBox> {
+    let mut found = None;
+    visit_colliders(entity, model, sockets, &mut |of, collider| {
+        if found.is_none() && of.iter().copied().eq(path.iter().map(String::as_str)) {
+            found = Some(collider);
+        }
+    });
+    found
+}
+
+/// Calls `visit` with every attachment of `model` that declares a collider, depth first in
+/// the order the file lists them ([`shown`]'s order): its path (the socket names, from the
+/// entity's model down) and its box where it lands in the world, as [`collider`] gives the
+/// one at a path. Nothing is allocated: an entity without such an attachment costs a walk
+/// over its mount tree. A socket of a chain that was not measured ends its branch, as
+/// [`collider`] gives `None` there.
+pub fn visit_colliders<'m>(
+    entity: &Entity,
+    model: &'m Model,
+    sockets: &Sockets,
+    visit: &mut impl FnMut(&[&'m str], ColliderBox),
+) {
+    visit_from(
+        entity_frame(entity, model),
+        entity.orientation().quaternion(),
+        &model.asset,
+        &model.attachments,
+        sockets,
+        Path::new(),
+        visit,
+    );
+}
+
+/// [`collider_below`] for every attachment that declares a collider, as [`visit_colliders`]
+/// visits them: the path and the box in the entity's own frame.
+pub fn visit_colliders_below<'m>(
+    entity: &Entity,
+    model: &'m Model,
+    sockets: &Sockets,
+    visit: &mut impl FnMut(&[&'m str], ColliderBox),
+) {
+    visit_from(
+        DMat4::from_scale(DVec3::from_array(entity.scale.times([model.scale; 3]))),
+        DQuat::IDENTITY,
+        &model.asset,
+        &model.attachments,
+        sockets,
+        Path::new(),
+        visit,
+    );
+}
+
+/// The path of the attachment a walk of the mount tree is at: the socket names from the
+/// model down, as many as [`Path::depth`] says, without an allocation.
+struct Path<'m> {
+    names: [&'m str; MAX_ATTACHMENT_DEPTH],
+    depth: usize,
+}
+
+impl<'m> Path<'m> {
+    /// The path of the model itself: empty.
+    fn new() -> Path<'m> {
+        Path {
+            names: [""; MAX_ATTACHMENT_DEPTH],
+            depth: 0,
+        }
+    }
+
+    /// The names of the attachment the walk is at.
+    fn as_slice(&self) -> &[&'m str] {
+        self.names.get(..self.depth).unwrap_or(&[])
+    }
+
+    /// The path of a mount on the attachment the walk is at: its name after theirs; `None`
+    /// at the deepest the tree may be ([`MAX_ATTACHMENT_DEPTH`]).
+    fn below(&self, socket: &'m str) -> Option<Path<'m>> {
+        let depth = self
+            .depth
+            .checked_add(1)
+            .filter(|d| *d <= MAX_ATTACHMENT_DEPTH)?;
+        let mut below = Path {
+            names: self.names,
+            depth,
+        };
+        *below.names.get_mut(self.depth)? = socket;
+        Some(below)
+    }
+}
+
+/// [`visit_colliders`] below the model `parent_asset`: `frame` and `turn` are the entity's
+/// (or, below, its scale alone) with every attachment of the chain so far in them already;
+/// for each mount the socket's frame and its scale are multiplied in for it and for what is
+/// mounted on it, and its socket's name follows those of `path`.
+fn visit_from<'m>(
+    frame: DMat4,
+    turn: DQuat,
+    parent_asset: &str,
+    mounts: &'m [Attachment],
+    sockets: &Sockets,
+    path: Path<'m>,
+    visit: &mut impl FnMut(&[&'m str], ColliderBox),
+) {
+    let Some(measured) = sockets.get(parent_asset) else {
+        return;
+    };
+    for attachment in mounts {
+        let Some(socket) = measured.get(&attachment.socket) else {
+            continue;
+        };
+        let mount_frame =
+            frame * socket_frame(socket) * DMat4::from_scale(DVec3::splat(attachment.scale));
+        let mut mount_turn = turn * DQuat::from_array(socket.rotation);
+        // A turn is a unit quaternion; the sockets' turns are too, up to rounding.
+        let length_sq = mount_turn.length_squared();
+        if !length_sq.is_finite() || length_sq <= 0.0 {
+            continue;
+        }
+        if length_sq != 1.0 {
+            mount_turn *= 1.0 / length_sq.sqrt();
+        }
+        let Some(below) = path.below(&attachment.socket) else {
+            continue;
+        };
+        if let Some(collider) = &attachment.collider
+            && let Some(placed) = collider_in(&mount_frame, mount_turn, collider)
+        {
+            visit(below.as_slice(), placed);
+        }
+        visit_from(
+            mount_frame,
+            mount_turn,
+            &attachment.asset,
+            &attachment.attachments,
+            sockets,
+            below,
+            visit,
+        );
+    }
+}
+
+/// [`collider`] in the entity's own frame (its base the origin, unturned): what a body of
+/// the entity is built from, as the entity's `shape` is. `None` as [`collider`].
+pub fn collider_below(
+    entity: &Entity,
+    model: &Model,
+    sockets: &Sockets,
+    path: &[String],
+) -> Option<ColliderBox> {
+    let mut found = None;
+    visit_colliders_below(entity, model, sockets, &mut |of, collider| {
+        if found.is_none() && of.iter().copied().eq(path.iter().map(String::as_str)) {
+            found = Some(collider);
+        }
+    });
+    found
+}
+
+/// A collider in the frame `frame` (the attachment's model-to-frame matrix, scales and
+/// turns of the whole chain in it) turned by `turn`: its centre where the frame sends its
+/// offset, its half extents its size's half times the length of each of the frame's axes (a
+/// frame skewed by a scale per axis under a turn that is not a right angle gives the lengths
+/// all the same: an approximation, as [`Placed::scale`] says), its turn the unit `turn`.
+/// `None` when a number is not finite or a half extent is not above 0.
+fn collider_in(frame: &DMat4, turn: DQuat, collider: &AttachmentCollider) -> Option<ColliderBox> {
+    let centre = frame.transform_point3(DVec3::from_array(collider.offset));
+    let axis_length = |axis: DVec3| (axis.x * axis.x + axis.y * axis.y + axis.z * axis.z).sqrt();
+    let (x, y, z) = (
+        axis_length(frame.x_axis.truncate()),
+        axis_length(frame.y_axis.truncate()),
+        axis_length(frame.z_axis.truncate()),
+    );
+    let half = [
+        collider.size[0] * 0.5 * x,
+        collider.size[1] * 0.5 * y,
+        collider.size[2] * 0.5 * z,
+    ];
+    let rotation = turn.to_array();
+    let finite = centre
+        .to_array()
+        .iter()
+        .chain(&half)
+        .chain(&rotation)
+        .all(|v| v.is_finite());
+    (finite && half.iter().all(|h| *h > 0.0)).then_some(ColliderBox {
+        center: centre.to_array(),
+        half,
+        rotation,
+    })
+}
+
+/// How a collider placed by [`collider`] is turned, as the angles a `ModelBox` is turned by
+/// ([`Orientation::of_quaternion`]), with a pitch or a roll below [`BOX_ANGLE_NOISE_DEG`]
+/// read as none: an attachment on an upright entity, on a socket that turns by nothing, is
+/// an upright box.
+pub(crate) fn collider_orientation(rotation: [f64; 4]) -> Orientation {
+    let orientation = Orientation::of_quaternion(DQuat::from_array(rotation));
+    let noise = |angle: f64| {
+        if angle.abs() < BOX_ANGLE_NOISE_DEG {
+            0.0
+        } else {
+            angle
+        }
+    };
+    Orientation {
+        yaw_deg: orientation.yaw_deg,
+        pitch_deg: noise(orientation.pitch_deg),
+        roll_deg: noise(orientation.roll_deg),
+    }
 }
 
 /// One attachment of a model, by its path: what shows its asset.

@@ -621,6 +621,13 @@ pub struct Rigid {
     pub angular_velocity_dps: [f64; 3],
     /// At rest, and not stepped until something touches it.
     pub sleeping: bool,
+    /// What it weighs, kilograms: its own mass and that of every collider mounted on it (the
+    /// colliders of its model's attachments that declare one and a `mass_kg`), as the
+    /// physics holds it.
+    pub mass_kg: f64,
+    /// Where its centre of mass is, metres on the world axes: the body's own and what the
+    /// mounted colliders weigh make it, so a heavy rack on top lifts it.
+    pub centre_of_mass: [f64; 3],
 }
 
 /// What a character keeps facing, turned towards at the start of every tick (see the crate
@@ -6972,6 +6979,7 @@ impl Sim {
         self.physics.is_dynamic(id)?;
         let entity = self.world.entity(id)?;
         let rigid = self.physics.rigid(id).ok()?;
+        let (mass_kg, centre_of_mass) = self.physics.mass_properties(id).ok()?;
         Some(Rigid {
             id,
             position: entity.position,
@@ -6979,6 +6987,8 @@ impl Sim {
             velocity_mps: rigid.velocity.linear,
             angular_velocity_dps: degrees_per_second(rigid.velocity.angular),
             sleeping: rigid.sleeping,
+            mass_kg,
+            centre_of_mass,
         })
     }
 
@@ -7597,7 +7607,7 @@ impl Sim {
             let trouble = self.world.model_hull_trouble(entity);
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
-                    .add_dynamic(
+                    .add_dynamic_mounted(
                         id,
                         spec.pose,
                         spec.shape,
@@ -7607,6 +7617,7 @@ impl Sim {
                             velocity: Velocity::ZERO,
                         },
                         spec.material,
+                        &spec.mounted,
                     )
                     .and_then(|()| self.physics.set_groups(id, groups))
                     .map(|()| spec.pose)
@@ -8039,8 +8050,12 @@ impl Sim {
             colliders::Fixed::Shape { pose, shape, at } => {
                 self.physics.add_fixed(id, pose, shape, at, material)
             }
-            colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
-            colliders::Fixed::Hulls(hulls) => self.physics.add_fixed_hulls(id, &hulls, material),
+            colliders::Fixed::Boxes { boxes, own } => self
+                .physics
+                .add_fixed_cuboids_mounted(id, &boxes, own, material),
+            colliders::Fixed::Hulls { hulls, mounted } => {
+                self.physics.add_fixed_hulls(id, &hulls, &mounted, material)
+            }
             colliders::Fixed::Prism { pose, mesh } => {
                 self.physics.add_fixed_prism(id, pose, &mesh, material)
             }
