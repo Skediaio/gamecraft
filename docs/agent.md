@@ -522,6 +522,11 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   name"}` or `agent {swim: true}` crosses water deeper than 1.5 m, the surface is walkable to it
   where it floats, the answer's `swim_m` says how many metres of the way are swum, and a patrol
   walks into the water and out again by itself (`sim.state` says `swimming: true` meanwhile).
+- Water with a `flow` (`water.add {flow: [x, z]}`, m/s) carries what is in it: a swimming
+  character at the whole flow, a wading one by a share that grows with the depth, a loose body
+  by drag. `query.ground`'s `water_flow_mps`, and a character's own `water_flow_mps` in
+  `sim.state` while it stands in flowing water, say how the water moves there
+  (`design/water.md`, *Flow*).
 - The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit
   touches that tile. `nav.build {cells, cell_size_m}` does the work ahead of time for cells of
   the project (`{tiles, built, kept, ms}`), `nav.info` says what is kept and each tile's hash.

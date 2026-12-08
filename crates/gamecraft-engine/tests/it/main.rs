@@ -25,6 +25,7 @@ mod common;
 mod concealment;
 mod debug_draw;
 mod decals;
+mod dive;
 mod doors;
 mod down_after;
 mod drivetrain;

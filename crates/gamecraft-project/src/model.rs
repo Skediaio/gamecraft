@@ -42,12 +42,13 @@ use crate::lod::{self, colliders, levels_of};
 pub use crate::lod::{COLLIDER_SUFFIXES, is_collider_name};
 use gamecraft_math::DQuat;
 use gamecraft_world::hull::decimate;
+use gamecraft_world::trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 use gamecraft_world::{
     ConvexHull, MAX_HULL_POINTS, MAX_MODEL_NODES, ModelBounds, ModelBox, ModelCollider, ModelHull,
-    NodeBounds, NodePart, NodeParts, is_asset_path,
+    ModelMesh, NodeBounds, NodePart, NodeParts, is_asset_path,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Deepest chain of nodes followed below a scene's roots.
 pub const MAX_NODE_DEPTH: usize = 64;
@@ -83,7 +84,8 @@ pub struct ModelSummary {
     /// How the levels were found; `None` for a model with one level.
     pub lod_source: Option<crate::lod::LodSource>,
     /// The collision parts of the `mesh` collider, and where they come from; with them the
-    /// convex hulls the `convex` collider takes.
+    /// convex hulls the `convex` collider takes and the triangles the `trimesh` collider
+    /// takes.
     pub collider: Collider,
     /// The collider the file says a model of this asset takes when its component says `auto`
     /// (`asset.extras.gamecraft.collider`); `None` when the file says nothing.
@@ -182,6 +184,15 @@ pub struct Collider {
     /// Why a collision mesh has no hull, one sentence each naming the mesh (its points are in
     /// one plane or on one line, or its hull has too many corners). Empty when nothing is.
     pub hull_notes: Vec<String>,
+    /// The triangles of the same collision meshes, for the `trimesh` collider: one per mesh
+    /// with a triangle, where its node places them, in the order of the parts, each with the
+    /// name the hulls use and what it is made of. A mesh with more triangles than
+    /// [`MAX_MESH_TRIANGLES`] is left out whole (a note says so), and so is every mesh beyond
+    /// [`MAX_MODEL_TRIANGLES`] triangles together.
+    pub meshes: Vec<ModelMesh>,
+    /// Why a collision mesh is no trimesh, one sentence each naming the mesh. Empty when
+    /// nothing is.
+    pub mesh_notes: Vec<String>,
 }
 
 impl Collider {
@@ -194,7 +205,53 @@ impl Collider {
             note,
             hulls: Vec::new(),
             hull_notes: Vec::new(),
+            meshes: Vec::new(),
+            mesh_notes: Vec::new(),
         }
+    }
+
+    /// The triangles of the collision meshes from the triangles the walk placed for each node,
+    /// in the order of the parts, for the `trimesh` collider: a mesh over
+    /// [`MAX_MESH_TRIANGLES`] (in `left_out`, said why by the caller's note) is not among
+    /// `built`, and a mesh is left out when it would take the asset past
+    /// [`MAX_MODEL_TRIANGLES`]. No more meshes than parts.
+    fn with_meshes(
+        mut self,
+        built: BTreeMap<usize, TriMesh>,
+        names: &BTreeMap<usize, String>,
+        nodes: Option<&Vec<Value>>,
+        mut left_out: Vec<String>,
+    ) -> Collider {
+        let mut total = 0usize;
+        for (node, mesh) in built {
+            if self.meshes.len() >= MAX_MODEL_PARTS {
+                break;
+            }
+            let count = mesh.triangle_count();
+            if count == 0 {
+                continue;
+            }
+            let Some(name) = names.get(&node) else {
+                continue;
+            };
+            if total.saturating_add(count) > MAX_MODEL_TRIANGLES {
+                left_out.push(format!(
+                    "the mesh `{name}` is left out: with it the asset has more than \
+                     {MAX_MODEL_TRIANGLES} triangles for the `trimesh` collider; give the file \
+                     fewer or smaller collision meshes"
+                ));
+                continue;
+            }
+            total = total.saturating_add(count);
+            self.meshes.push(ModelMesh {
+                name: name.clone(),
+                material: crate::lod::node_material(nodes, node, &mut Vec::new()),
+                mesh,
+            });
+        }
+        left_out.truncate(MAX_MODEL_PARTS);
+        self.mesh_notes = left_out;
+        self
     }
 
     /// The hulls of the collision meshes from the points the walk placed for each node, in
@@ -226,6 +283,62 @@ impl Collider {
         }
         self
     }
+}
+
+/// The indices of a primitive of the reader `r`, as the `trimesh` collider reads its
+/// triangles and its triangles are counted: those of the file when it has them, each checked
+/// to name one of its `n` vertices (an error, never a panic, for one past them), else 0 to
+/// `n` in order.
+fn read_indices<'a, 's, F>(r: &gltf::mesh::Reader<'a, 's, F>, n: u64) -> Result<Vec<u32>, String>
+where
+    F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+{
+    match r.read_indices() {
+        Some(indices) => {
+            let mut list = Vec::new();
+            for i in indices.into_u32() {
+                if u64::from(i) >= n {
+                    return Err(format!(
+                        "an index {i} points past the {n} vertices of a primitive"
+                    ));
+                }
+                list.push(i);
+            }
+            Ok(list)
+        }
+        None => Ok((0..n.min(u64::from(u32::MAX))).map(|i| i as u32).collect()),
+    }
+}
+
+/// The triangles of a primitive of `mode` over `indices`: three indices per triangle, a strip
+/// or a fan cut as the renderer draws them (every other triangle of a strip reversed, so they
+/// face the same way). A mode that draws no triangles gives `None`. A trailing index or two
+/// name no triangle.
+fn triangles_of(mode: gltf::mesh::Mode, indices: &[u32]) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    match mode {
+        gltf::mesh::Mode::Triangles => {
+            out.extend(indices.as_chunks::<3>().0.iter().flatten().copied());
+        }
+        gltf::mesh::Mode::TriangleStrip => {
+            for (i, triple) in indices.windows(3).enumerate() {
+                let [a, b, c] = [*triple.first()?, *triple.get(1)?, *triple.get(2)?];
+                out.extend(if i.is_multiple_of(2) {
+                    [a, b, c]
+                } else {
+                    [b, a, c]
+                });
+            }
+        }
+        gltf::mesh::Mode::TriangleFan => {
+            let first = *indices.first()?;
+            for pair in indices.get(1..).unwrap_or(&[]).windows(2) {
+                out.extend([first, *pair.first()?, *pair.get(1)?]);
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
 }
 
 /// How a sentence names the mesh a hull is of, and what the collider's `from` names: the
@@ -558,6 +671,43 @@ fn inspect_inner(
     let from_colliders = !plan.colliders.is_empty();
     let mut part_lo: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
     let mut part_hi: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
+    // The triangles of the `trimesh` collider: by node, the triangles of its mesh's
+    // primitives where the node places them. A node whose mesh has more triangles than a
+    // collision mesh may hold is left out whole (nothing of it is kept), with a note.
+    let mut mesh_triangles: BTreeMap<usize, TriMesh> = BTreeMap::new();
+    let mut mesh_left: BTreeSet<usize> = BTreeSet::new();
+    let mut mesh_left_out: Vec<String> = Vec::new();
+    let keep_triangles = |mesh_triangles: &mut BTreeMap<usize, TriMesh>,
+                          mesh_left: &mut BTreeSet<usize>,
+                          mesh_left_out: &mut Vec<String>,
+                          node: usize,
+                          name: String,
+                          mode: gltf::mesh::Mode,
+                          placed: &[[f64; 3]],
+                          indices: &[u32]| {
+        if mesh_left.contains(&node) {
+            return;
+        }
+        let Some(triangles) = triangles_of(mode, indices) else {
+            return;
+        };
+        let held = mesh_triangles.get(&node).map_or(0, TriMesh::triangle_count);
+        if held.saturating_add(triangles.len() / 3) > MAX_MESH_TRIANGLES {
+            mesh_triangles.remove(&node);
+            mesh_left.insert(node);
+            mesh_left_out.push(format!(
+                "the mesh `{name}` has more than {MAX_MESH_TRIANGLES} triangles for the \
+                 `trimesh` collider and is left out; give the file a `*_collider` node with \
+                 fewer triangles"
+            ));
+            return;
+        }
+        let mesh = mesh_triangles.entry(node).or_default();
+        let base = u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX);
+        mesh.positions.extend_from_slice(placed);
+        mesh.indices
+            .extend(triangles.into_iter().map(|i| i.saturating_add(base)));
+    };
     // The convex hulls: by node, the vertices of its mesh where the node places them, kept
     // within four times [`MAX_HULL_POINTS`] as they come (decimated when they outgrow it), so
     // a mesh of millions of vertices is no hull's memory.
@@ -586,6 +736,11 @@ fn inspect_inner(
     // primitive is measured in the bind pose.
     let has_skins = doc.skins().next().is_some();
     let visits = crate::lod::walk(doc, &plan)?;
+    // How a sentence names the mesh of a node: what the notes of the `trimesh` collider say.
+    let mesh_names: BTreeMap<usize, String> = doc
+        .nodes()
+        .map(|node| (node.index(), hull_name(node)))
+        .collect();
     let collider_visits = if from_colliders || has_skins {
         colliders(doc, &plan)?
     } else {
@@ -635,21 +790,10 @@ fn inspect_inner(
                 "the model has more than {MAX_MODEL_VERTICES} vertices to read"
             ));
         }
-        let drawn = match r.read_indices() {
-            Some(indices) => {
-                let mut count = 0u64;
-                for i in indices.into_u32() {
-                    if u64::from(i) >= n {
-                        return Err(format!(
-                            "an index {i} points past the {n} vertices of a primitive"
-                        ));
-                    }
-                    count += 1;
-                }
-                count_of(count)
-            }
-            None => count_of(n),
-        };
+        // The indices as the triangles of the `trimesh` collider need them: every one checked
+        // to name a vertex, as the count below always did.
+        let indices = read_indices(&r, n)?;
+        let drawn = count_of(indices.len() as u64);
         if drawn == 0 {
             continue;
         }
@@ -669,6 +813,16 @@ fn inspect_inner(
             let hi = part_hi.entry(visit.node).or_insert([f64::NEG_INFINITY; 3]);
             measure(visit.node, &p, &visit.world, &positions, lo, hi);
             let mut placed = placed_points(&skeleton, visit.node, &p, &visit.world, &positions);
+            keep_triangles(
+                &mut mesh_triangles,
+                &mut mesh_left,
+                &mut mesh_left_out,
+                visit.node,
+                mesh_names.get(&visit.node).cloned().unwrap_or_default(),
+                p.mode(),
+                &placed,
+                &indices,
+            );
             keep_hull_points(&mut hull_points, visit.node, &mut placed);
         }
         named.measure(visit.node, &mut |lo, hi| {
@@ -688,6 +842,16 @@ fn inspect_inner(
             let hi = part_hi.entry(visit.node).or_insert([f64::NEG_INFINITY; 3]);
             measure(visit.node, p, &visit.world, &positions, lo, hi);
             let mut placed = placed_points(&skeleton, visit.node, p, &visit.world, &positions);
+            keep_triangles(
+                &mut mesh_triangles,
+                &mut mesh_left,
+                &mut mesh_left_out,
+                visit.node,
+                mesh_names.get(&visit.node).cloned().unwrap_or_default(),
+                p.mode(),
+                &placed,
+                &read_indices(&r, positions.len() as u64)?,
+            );
             keep_hull_points(&mut hull_points, visit.node, &mut placed);
         }
     }
@@ -763,7 +927,10 @@ fn inspect_inner(
             ]),
             hulls: Vec::new(),
             hull_notes: Vec::new(),
+            meshes: Vec::new(),
+            mesh_notes: Vec::new(),
         }
+        .with_meshes(mesh_triangles, &mesh_names, nodes, mesh_left_out)
         .with_hulls(
             hull_points
                 .into_iter()

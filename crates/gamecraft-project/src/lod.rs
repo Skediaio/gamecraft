@@ -727,13 +727,15 @@ impl Plan {
                         Ok(collider @ gamecraft_world::ModelCollider::Convex { .. })
                         | Ok(collider @ gamecraft_world::ModelCollider::Box)
                         | Ok(collider @ gamecraft_world::ModelCollider::Mesh)
+                        | Ok(collider @ gamecraft_world::ModelCollider::Trimesh)
                         | Ok(collider @ gamecraft_world::ModelCollider::None) => {
                             self.collider = Some(collider);
                         }
                         Ok(gamecraft_world::ModelCollider::Auto) | Err(_) => self.warn(format!(
-                            "`{field}` ({}) is not a collider: `box`, `mesh`, `none`, `convex` or \
-                         {{\"shape\": \"convex\", \"from\": \"<a mesh of this file>\"}}; it \
-                         is ignored",
+                            "`{field}` ({}) is not a collider: `box`, `mesh`, `convex`, `trimesh`, \
+                             `none` or {{\"shape\": \"convex\", \"from\": \"<a mesh of this \
+                             file>\"}}; it \
+                             is ignored",
                             short(value)
                         )),
                     }

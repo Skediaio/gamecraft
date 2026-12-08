@@ -1,9 +1,11 @@
 # Water
 
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
-Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7). Decisions in
-`decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the
-character, and deep water as ground to it*).
+Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
+carries bodies along, and diving and breath, built 2026-12-08 (roadmap M3, water). Decisions in
+`decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the character,
+and deep water as ground to it*, *Water with a flow carries what is in it*, *A diver is a swimmer
+below the level it floats at; the breath is state, hashed only while it is kept*).
 
 ## The recipe
 
@@ -11,7 +13,7 @@ An entity with a `water` component is an area of water: a flat surface at one le
 outline of the ground plane, or over everything (the sea out to the horizon).
 
 ```json
-{"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]]}
+{"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}
 ```
 
 - `level_m`: the height of the surface above the entity's position, metres. Default 0, written
@@ -19,19 +21,24 @@ outline of the ground plane, or over everything (the sea out to the horizon).
 - `outline`: the outline of the area, `[x, z]` offsets from the entity's position (turned by its
   `rotation_y_deg`, times its scale), as a road's points are: 3 to 64 points, consecutive
   points (the last and the first included) at least 0.01 m apart. Left out: water everywhere.
+- `flow`: how the water moves over the ground, `[x, z]` in metres per second on the **world
+  axes** (not the entity's frame: a river goes where it goes, however the entity that holds its
+  outline is turned or scaled), each within ±20 (`WATER_FLOW_MAX_MPS`). Default `[0, 0]`: still
+  water, which carries nothing; written only when it is not that.
 
-`water.add {name, level_m, outline, layer}` takes the level as a world height and the outline in
-world metres, and places the entity at the outline's centre on the surface; `water.set {id,
-level_m?, outline?}` changes either (the level moves the surface, the outline stays in the
-entity's frame) or gives water to an entity without one. `entity.add` and
+`water.add {name, level_m, outline, flow, layer}` takes the level as a world height, the outline
+in world metres and the flow as it is, and places the entity at the outline's centre on the
+surface; `water.set {id, level_m?, outline?, flow?}` changes any of them (the level moves the
+surface, the outline stays in the entity's frame, the flow is on the world's axes) or gives water
+to an entity without one. Both answer `flow_mps`. `entity.add` and
 `entity.set_component` take the component as given. Water is removed with `entity.remove` or
 `entity.remove_component {type: "water"}`.
 
 Nothing else is stored. **A point is under water** when an area covers it (the even-odd rule over
 the outline, the renderer's own rule, so the picture and the simulation agree) and the ground
 there lies below the surface; the depth is the surface minus the ground. Where areas overlap the
-highest surface counts (a lake in a flooded plain is the lake). All of it is `f64` with `+`, `-`,
-`*` and `/` only (`gamecraft_world::water`).
+highest surface counts (a lake in a flooded plain is the lake), for its flow as for its depth.
+All of it is `f64` with `+`, `-`, `*` and `/` only (`gamecraft_world::water`).
 
 `environment.sea_level_m` is not a surface: it says how high world y = 0 is above sea level, for
 the density of the air projectiles fly through (`ballistics.md`). A map whose ground is in metres
@@ -50,8 +57,8 @@ changes them, as the solids are) and, for each character, the depth at its feet
   beyond: `1 - 0.6 * clamp((depth - 0.5) / 1.0, 0, 1)`.
 - **Deeper than 1.5 m is refused**: a character on dry or wadeable ground does not step into it,
   as a wall blocks it; the step is not taken. A character that is in it (placed or dropped there,
-  or the water rose under it) may move, at the slowest share, and so gets out. There is no
-  swimming yet: a character keeps the ground under the water.
+  or the water rose under it) may move, at the slowest share, and so gets out. Without the
+  `swim` block a character keeps the ground under the water (*Swimming*).
 
 Rays and lines of sight pass through water unchanged, and projectiles did until 2026-12-08
 (*Rounds in water*). A world without water moves as before, to the bit: the wading code does
@@ -72,12 +79,13 @@ is one more of them, and the wading depths are the same for every character.
 - `speed_mps`: its speed over the water plane, 0.1 to 10. Default 1
   (`gamecraft_world::SWIM_SPEED_DEFAULT_MPS`), a steady breaststroke, slower than the walk.
 - `float_depth_m`: how deep its body hangs under the surface while it swims, 0.1 to 5 and less
-  than the character's `eye_height_m`, so the eye stays over the water (there is no diving).
-  Default 1.5 (`SWIM_FLOAT_DEPTH_DEFAULT_M`), the deepest water a character wades
-  (`WADE_MAX_DEPTH_M`): its feet are 1.5 m under the surface, its eye (1.65 over its feet) 0.15 m
-  over it, and it wades on until it floats, without a step in height.
-- `breath_s`: how long it can hold its breath, 0.1 to 3600 s. Data for diving, which is not
-  built: nothing reads it.
+  than the character's `eye_height_m`, so the eye stays over the water while it floats (it goes
+  under by the crouch input: *Diving and breath*). Default 1.5 (`SWIM_FLOAT_DEPTH_DEFAULT_M`),
+  the deepest water a character wades (`WADE_MAX_DEPTH_M`): its feet are 1.5 m under the
+  surface, its eye (1.65 over its feet) 0.15 m over it, and it wades on until it floats,
+  without a step in height.
+- `breath_s`: how long it holds its breath under water, 0.1 to 3600 s. Left out: 30
+  (`SWIM_BREATH_DEFAULT_S`). Read by diving: *Diving and breath*.
 
 Each number is written only where it is not the default, so a document says no more than it
 means. A pack sets the numbers; the engine has the mechanism (`gamecraft_world::swim`).
@@ -90,11 +98,12 @@ means. A pack sets the numbers; the engine has the mechanism (`gamecraft_world::
   whatever its `float_depth_m`. The water is ground to it at the level its body hangs at.
 - **It moves at `speed_mps`** along its facing or its course. What it asks about running or its
   pace does not count; a wound to the legs slows it as it slows a walk.
-- **It does not crouch, lie down, sprint, jump or fire while it swims.** The stance is
+- **It does not lie down, sprint or fire while it swims.** A stance other than a crouch is
   *ignored*, as for a body on a vault: it stands up as it goes, and the stance it asks for
-  counts again on the shore. The jump is *refused*, as it is for a body that crouches. A press
-  of `fire` does nothing, as on a vault: it keeps its weapon up and fires again on the shore
-  with the trigger held. It gives no footsteps.
+  counts again on the shore. A crouch takes it under and a jump brings it up (*Diving and
+  breath*); at the surface a jump is *refused*, as it is for a body that crouches. A press of
+  `fire` does nothing, as on a vault: it keeps its weapon up and fires again on the shore with
+  the trigger held. It gives no footsteps.
 - **No water is refused to it**: it steps from a bank into deep water whatever the level of the
   surface, and floats up in the tick it enters.
 - **It walks out where the water is wadeable again**: the bed takes over from the surface where
@@ -109,20 +118,117 @@ means. A pack sets the numbers; the engine has the mechanism (`gamecraft_world::
   is there and it is not in deep water); a character without the block has no `swimming` at all.
   The state hash writes who swims, only while the document has the block: every world without
   one keeps its hash. (A world with the block hashes another anyway: the hash counts the
-  document, on or off.)
+  document, on or off.) A diver's `diving` is said while it keeps a breath: *Diving and
+  breath*.
+
+## Diving and breath
+
+Since 2026-12-08 a swimmer goes under the surface by its input and holds its breath there
+(`gamecraft_sim::dive`; the M3 item *Diving, breath under water and drowning*). Nothing of it is
+in the document but `breath_s`: the rest follows from where the character is and what its input
+asks, as swimming does.
+
+**A diver is a swimmer whose feet are below the level it floats at.** There the water is ground
+to it from the bed up to that level:
+
+- **The crouch input takes it down and the jump input brings it up**, each at `DIVE_SPEED_MPS`
+  (1 m/s): a held `stance: "crouch"` (or `stance_adjust` down), and a held `jump`. Both held is
+  up, as a `jump` stands a crouched body up.
+- **With neither it rises** at `DIVE_BUOYANCY_MPS` (0.5 m/s), a body full of air being buoyant,
+  back to the level it floats at, where it is a swimmer at the surface again.
+- **It goes no lower than the bed and no higher than the level.** Over the bed it swims on at
+  `speed_mps`, as at the surface, and walks out where the water is wadeable, from the bed.
+- **A dive begins at the surface.** A body that merely finds itself below the level (placed or
+  dropped under water, the water risen under it) is no diver: it floats up to the level in the
+  tick, as it always did.
+- Where the level it would float at lies under the bed (a `float_depth_m` past the depth of the
+  water) it wades, as before: there is nothing to dive in.
+
+A diver's eye is 0.15 m over the water at the level it floats at (a default character: 1.65 m at
+the eye, 1.5 m under the surface), so it goes under in the first 9 ticks of a dive.
+
+**Its eye going under starts the breath.** From the tick a swimming character's eye is under the
+surface (`dived`) to the tick it comes out (`surfaced`), and until its breath is whole again, it
+keeps a breath:
+
+- Under water it spends a second of breath a second: `breath_s` in all, the block's number (left
+  out: 30 s, `SWIM_BREATH_DEFAULT_S`).
+- Out of the water the breath comes back, the whole of it in `BREATH_RECOVER_S` (6 s), however
+  long it is: a long breath comes back faster, per second, than a short one.
+- **Out of breath it drowns**: it loses `DROWN_DAMAGE_PER_S` (10) health a second through the
+  health every wound goes by, and when its health is used up it goes down with `cause:
+  "drowning"` in its `down` event (`who` and `target` the character itself, `delayed: true` as
+  for one that bled out). A character whose `health` has its `incapacitation` block on lives on
+  its clock as after any down; one without it is dead.
+- **A character that is down spends no breath and drowns not**: a drowned body rises as any
+  body without an input does, to the level it floats at.
+- A character that only wades, block or none, drowns not, whatever its head is under: the breath
+  is a diver's (*Open*).
+
+**It shows, and it hashes only where it is.** `sim.state`, `sim.step` and `entity.get` give a
+diver `diving: {under, eye_depth_m, breath_left_s, breath_s, share}` from the tick its eye went
+under until its breath is whole again, and say nothing otherwise. The state hash counts the
+breath that is left and whether the eye is under only while such a record exists, as it counts
+the held breath of a shot: a world where nobody goes under water reads and hashes as it did. The
+HUD reads it as `breath.share`, `breath.left_s`, `breath.under` and `breath.eye_depth_m`
+(`hud.md`, *Bindings*). A trigger or a script waits for the edges, each said once a dive, with
+`{"event": "dived", "who"?, "target"?}` and `{"event": "surfaced", "who"?, "target"?}` (`who`
+the character, `target` the water area; `control-protocol.md`).
+
+**The numbers** are the engine's, in `gamecraft_sim`: `DIVE_SPEED_MPS` 1, `DIVE_BUOYANCY_MPS`
+0.5, `DROWN_DAMAGE_PER_S` 10 (three estimates, to be measured) and `BREATH_RECOVER_S` 6 (as long
+as the held breath of a shot takes, `ballistics.md`); `SWIM_BREATH_DEFAULT_S` 30 is
+`gamecraft_world`'s. A pack sets `breath_s`; the rest moves when a pack needs it.
 
 Nothing of it is stored: whether a character swims follows from where its feet are and from the
 water there (`Sim::swimming`). The hash counts the block because two runs that ended with one
 swimming and one wading at the same place would otherwise be the same state.
 
+## Flow
+
+A `flow` on the water makes it carry what is in it (2026-12-08, `gamecraft_sim::water`,
+*Flow*). It is one velocity for the whole area, a constant of its own: it does not follow the
+outline, run faster where the area narrows or change over time. At a point it is the flow of the
+surface that counts there, as the level is: of two areas that overlap the higher one's, of two as
+high the first in id order.
+
+- **A swimming character is carried by the whole flow**: it moves at its swimming velocity plus
+  the flow. One that holds still drifts with the water; one that swims across a river lands
+  downstream; one that swims against a flow faster than it swims loses ground. Out of the water
+  nothing carries it: it stops a pushed step past the edge.
+- **A wading character is pushed by a share of the flow that grows with the depth**
+  (`WADE_FLOW_SHARE`, 0.5, times the depth over 1.5 m): nothing at the surface, a sixth of the
+  flow when knee-deep (0.5 m), a third when waist-deep (1 m), half from 1.5 m on, as its feet
+  hold the bed against the rest. The push is part of its step and is not slowed by the water
+  (what its legs ask is, as before); so water too deep to wade holds a character without a
+  `swim` block on the bank, as a wall does, whatever the flow.
+- **A rigid body in the water** (its base under the surface: a dropped item, a crate, a barrel)
+  is carried by drag towards the flow's velocity (`Physics::drift`, behind the physics adapter,
+  at `FLOW_DRAG_PER_S`): an impulse at its centre of mass that closes a share of what is left
+  between its own velocity and the flow's each tick, never more than all of it, so a body never
+  overshoots the water. A light ball rolls along with it; a crate on the bed only creeps in a
+  slow current, its friction taking most of the drag (0.13 m in 5 s where the water went 2 m),
+  and slides in a fast one. A body above the surface is not in the water yet: nothing pushes
+  it until its base is under. Flowing water wakes what sleeps in it.
+- **Still water changes nothing, to the bit.** A flow is written only where it is not 0, and a
+  world without a flowing area takes none of this path: its file and every state hash are as
+  they were.
+
+All of it is `f64` with `+`, `-`, `*` and `/` only, in id order, so the state hash is the oracle:
+`gamecraft-wasmcheck`'s `water-flow` scenario plays it natively and as wasm.
+
 ## Asking
 
 - `query.ground {points}` and `query.ground_height {x, z}` say of each point whether the surface
   there is `ground` or `water` (water when the ground is below the surface), with
-  `water_level_m` and `water_depth_m` (null on dry land, and without ground): for the generator
-  of a map, before anything is simulated.
-- `sim.state` gives each character's `water_depth_m` while playing, and `swimming` while its
-  `character` has a `swim` block.
+  `water_level_m`, `water_depth_m` and `water_flow_mps` (the flow of the water there, `[0, 0]`
+  where it is still; all null on dry land, and without ground): for the generator of a map,
+  before anything is simulated.
+- `sim.state` and `sim.step` give each character's `water_depth_m` while playing, and
+  `water_flow_mps` only while it stands in water that flows (how fast the water carries it;
+  absent in still water and on dry land, so a world without a flow lists what it always did),
+  `swimming` while its `character` has a `swim` block, and `diving` while it keeps a breath
+  (*Diving and breath*), as `entity.get` does of its body.
 - `nav.path` says how many metres of a way are swum (`swim_m`) for an agent that swims
   (`navigation.md`, *Swimming*).
 
@@ -189,20 +295,33 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   wavelength of 39 times the height (at least 3 m); a pond's ripples are the renderer's own (the
   wind's tilt);
 - the waves travel with the wind; the colour is open coastal water's deep blue, foam as for the
-  sea state.
+  sea state;
+- **a flow reaches the picture as the sea's** (2026-12-08): the sea's `flow` is passed to
+  VisionCraft (`Sea.flow`: it draws a sea that flows as a river); an outlined area that flows is
+  drawn as the pond it is, still, because a pond's material has no flow.
 
 ## Open
 
 - The pose of a swimming body (M6): the model stands as it swims; a stroke, and a body level
   with the surface, are work on the models, not the simulation.
-- Diving (`breath_s` is data for it), breath, currents, and water that carries a body along;
-  boats.
+- Currents (a flow that varies over an area: faster mid-stream, an eddy behind a rock, a flow
+  that changes over time); boats.
+- The pose of a diver (the model stands as it goes under), and a drowned body at the surface:
+  it floats feet 1.5 m under, a standing body's depth, so a body lying there keeps its head
+  under.
+- The breath of a character that wades with its head under water (a short character in its
+  deepest wading water): it drowns not, with the block or without; per-character wading depths
+  when a pack needs them.
+- The numbers of a dive (1 m/s down and up, 0.5 m/s buoyant, 10 health a second out of breath)
+  are estimates, to be measured.
 - Sight under water (rays and lines of sight pass through it unchanged; since 2026-12-08 rounds
   do not: *Rounds in water*).
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
-- Rivers with a flow along a line (VisionCraft's `Sea` has a flow), a coastline for the endless
-  ground, ice as ground to walk on; the sound of water beyond a splash (swimming strokes, rain
-  on water, a current: a splash itself sounds since 2026-12-08, `sound.md`, *The splash*).
+- A river along a line (a flow that turns with it, rapids, a surface that slopes), a flowing
+  outlined area drawn flowing (the sea's flow reaches VisionCraft, a pond's does not), a
+  coastline for the endless ground, ice as ground to walk on; the sound of water beyond a splash
+  (swimming strokes, rain on water, a current: a splash itself sounds since 2026-12-08,
+  `sound.md`, *The splash*).
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths
   when a second pack needs them.
