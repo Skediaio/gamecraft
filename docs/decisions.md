@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: Water with a flow carries what is in it: a swimmer at the whole flow, a wader by a share that grows with the depth, a loose body by drag
+
+The roadmap's water item left "rivers with a flow" open. Water can flow now, and it carries
+what is in it, while nobody plays and while everybody does (`design/water.md`, *Flow*): a `flow`
+on a `water` component, `[x, z]` metres per second, set with `water.add` and `water.set` and by
+a game master on a running world. Decisions:
+
+- **The flow is one velocity of the area, on the world's axes, at most 20 m/s**
+  (`WATER_FLOW_MAX_MPS`). Chosen over a flow that follows the outline or a spline: a river reach
+  is one area with one flow today, and a flow along a line can be built over it later, as areas
+  in sequence. It is not turned or scaled with the entity, as a road's points are: the water
+  goes where it goes.
+- **Of overlapping areas the highest surface's flow counts**, as its depth does, so one rule
+  says of a point both how deep the water is and how it moves (two as high: the first in id
+  order).
+- **A swimmer is carried at the whole flow, a wader by a share that grows with the depth**
+  (`WADE_FLOW_SHARE`, 0.5, times the depth over 1.5 m). The wader's feet hold the bed against
+  the rest. The push is part of the step, so water too deep to wade still holds a character
+  without a `swim` block on the bank, whatever the flow: a river cannot push a wader into the
+  deep.
+- **A loose rigid body is dragged behind the physics adapter** (`Physics::drift` in
+  `gamecraft-sim/src/physics.rs`, the one file that names Rapier; `FLOW_DRAG_PER_S`, 10): an
+  impulse that closes a share of what is left between the body's velocity and the flow's each
+  tick, so a body never goes faster than the water and never overshoots it. Chosen over a
+  buoyancy model: the body is not lifted, only carried; floating is open.
+- **Still water changes nothing, to the bit.** The flow is written only where it is not 0, a
+  world without a flowing area takes none of the new path, and the state hash does not change:
+  no pinned hash moved. All of it is `f64` with `+`, `-`, `*` and `/` only, in id order;
+  `gamecraft-wasmcheck`'s `water-flow` scenario plays it natively and as wasm.
+- **The picture gets the sea's flow only.** The render adapter hands `flow` to VisionCraft's
+  `Sea.flow` (a sea that flows is drawn as a river). An outlined area that flows is drawn as the
+  pond it is, still: VisionCraft's pond material has no flow. A renderer feature the game needs
+  is built in VisionCraft, not copied here (`AGENTS.md`, rule 13).
+
+Open after this: a river along a line, currents that vary over an area or over time, floating
+bodies, a flowing pond in the picture.
+
 ### 2026-12-08: A container with endless stock copies an item when it is taken out, and the original never leaves its slot
 
 The sandbox game asked for an arsenal (game request 102): a crate the game master places with

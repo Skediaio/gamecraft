@@ -1,9 +1,10 @@
 # Water
 
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
-Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7). Decisions in
-`decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the
-character, and deep water as ground to it*).
+Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
+carries bodies along built 2026-12-08 (roadmap M3, water). Decisions in `decisions.md` (*Water is
+a component: an outline and a level*, *A `swim` block on the character, and deep water as ground
+to it*, *Water with a flow carries what is in it*).
 
 ## The recipe
 
@@ -19,19 +20,24 @@ outline of the ground plane, or over everything (the sea out to the horizon).
 - `outline`: the outline of the area, `[x, z]` offsets from the entity's position (turned by its
   `rotation_y_deg`, times its scale), as a road's points are: 3 to 64 points, consecutive
   points (the last and the first included) at least 0.01 m apart. Left out: water everywhere.
+- `flow`: how the water moves over the ground, `[x, z]` in metres per second on the **world
+  axes** (not the entity's frame: a river goes where it goes, however the entity that holds its
+  outline is turned or scaled), each within ±20 (`WATER_FLOW_MAX_MPS`). Default `[0, 0]`: still
+  water, which carries nothing; written only when it is not that.
 
-`water.add {name, level_m, outline, layer}` takes the level as a world height and the outline in
-world metres, and places the entity at the outline's centre on the surface; `water.set {id,
-level_m?, outline?}` changes either (the level moves the surface, the outline stays in the
-entity's frame) or gives water to an entity without one. `entity.add` and
+`water.add {name, level_m, outline, flow, layer}` takes the level as a world height, the outline
+in world metres and the flow as it is, and places the entity at the outline's centre on the
+surface; `water.set {id, level_m?, outline?, flow?}` changes any of them (the level moves the
+surface, the outline stays in the entity's frame, the flow is on the world's axes) or gives water
+to an entity without one. Both answer `flow_mps`. `entity.add` and
 `entity.set_component` take the component as given. Water is removed with `entity.remove` or
 `entity.remove_component {type: "water"}`.
 
 Nothing else is stored. **A point is under water** when an area covers it (the even-odd rule over
 the outline, the renderer's own rule, so the picture and the simulation agree) and the ground
 there lies below the surface; the depth is the surface minus the ground. Where areas overlap the
-highest surface counts (a lake in a flooded plain is the lake). All of it is `f64` with `+`, `-`,
-`*` and `/` only (`gamecraft_world::water`).
+highest surface counts (a lake in a flooded plain is the lake), for its flow as for its depth.
+All of it is `f64` with `+`, `-`, `*` and `/` only (`gamecraft_world::water`).
 
 `environment.sea_level_m` is not a surface: it says how high world y = 0 is above sea level, for
 the density of the air projectiles fly through (`ballistics.md`). A map whose ground is in metres
@@ -114,14 +120,49 @@ Nothing of it is stored: whether a character swims follows from where its feet a
 water there (`Sim::swimming`). The hash counts the block because two runs that ended with one
 swimming and one wading at the same place would otherwise be the same state.
 
+## Flow
+
+A `flow` on the water makes it carry what is in it (2026-12-08, `gamecraft_sim::water`,
+*Flow*). It is one velocity for the whole area, a constant of its own: it does not follow the
+outline, run faster where the area narrows or change over time. At a point it is the flow of the
+surface that counts there, as the level is: of two areas that overlap the higher one's, of two as
+high the first in id order.
+
+- **A swimming character is carried by the whole flow**: it moves at its swimming velocity plus
+  the flow. One that holds still drifts with the water; one that swims across a river lands
+  downstream; one that swims against a flow faster than it swims loses ground. Out of the water
+  nothing carries it: it stops a pushed step past the edge.
+- **A wading character is pushed by a share of the flow that grows with the depth**
+  (`WADE_FLOW_SHARE`, 0.5, times the depth over 1.5 m): nothing at the surface, a sixth of the
+  flow when knee-deep (0.5 m), a third when waist-deep (1 m), half from 1.5 m on, as its feet
+  hold the bed against the rest. The push is part of its step and is not slowed by the water
+  (what its legs ask is, as before); so water too deep to wade holds a character without a
+  `swim` block on the bank, as a wall does, whatever the flow.
+- **A rigid body in the water** (its base under the surface: a dropped item, a crate, a barrel)
+  is carried by drag towards the flow's velocity (`Physics::drift`, behind the physics adapter,
+  at `FLOW_DRAG_PER_S`): an impulse at its centre of mass that closes a share of what is left
+  between its own velocity and the flow's each tick, never more than all of it, so a body never
+  overshoots the water. A light ball rolls along with it; a crate on the bed is held by its
+  friction against a slow current and slides in a fast one. A body above the surface is not in
+  the water yet: nothing pushes it until its base is under. Flowing water wakes what sleeps in
+  it.
+- **Still water changes nothing, to the bit.** A flow is written only where it is not 0, and a
+  world without a flowing area takes none of this path: its file and every state hash are as
+  they were.
+
+All of it is `f64` with `+`, `-`, `*` and `/` only, in id order, so the state hash is the oracle:
+`gamecraft-wasmcheck`'s `water-flow` scenario plays it natively and as wasm.
+
 ## Asking
 
 - `query.ground {points}` and `query.ground_height {x, z}` say of each point whether the surface
   there is `ground` or `water` (water when the ground is below the surface), with
-  `water_level_m` and `water_depth_m` (null on dry land, and without ground): for the generator
-  of a map, before anything is simulated.
-- `sim.state` gives each character's `water_depth_m` while playing, and `swimming` while its
-  `character` has a `swim` block.
+  `water_level_m`, `water_depth_m` and `water_flow_mps` (the flow of the water there, `[0, 0]`
+  where it is still; all null on dry land, and without ground): for the generator of a map,
+  before anything is simulated.
+- `sim.state` and `sim.step` give each character's `water_depth_m` and `water_flow_mps` while
+  playing (the flow of the water it stands in: `[0, 0]` where it is still, null on dry land),
+  and `swimming` while its `character` has a `swim` block.
 - `nav.path` says how many metres of a way are swum (`swim_m`) for an agent that swims
   (`navigation.md`, *Swimming*).
 
@@ -162,19 +203,23 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   wavelength of 39 times the height (at least 3 m); a pond's ripples are the renderer's own (the
   wind's tilt);
 - the waves travel with the wind; the colour is open coastal water's deep blue, foam as for the
-  sea state.
+  sea state;
+- **a flow reaches the picture as the sea's** (2026-12-08): the sea's `flow` is passed to
+  VisionCraft (`Sea.flow`: it draws a sea that flows as a river); an outlined area that flows is
+  drawn as the pond it is, still, because a pond's material has no flow.
 
 ## Open
 
 - The pose of a swimming body (M6): the model stands as it swims; a stroke, and a body level
   with the surface, are work on the models, not the simulation.
-- Diving (`breath_s` is data for it), breath, currents, and water that carries a body along;
-  boats.
+- Diving (`breath_s` is data for it), breath, currents (a flow that varies over an area: faster
+  mid-stream, an eddy behind a rock, a flow that changes over time); boats.
 - Projectiles slow down and lose their way in water; sight under water.
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
-- Rivers with a flow along a line (VisionCraft's `Sea` has a flow), a coastline for the endless
-  ground, ice as ground to walk on, the sound of water (a splash of a body that falls in is
-  silent: its burst is drawn, no sound is made of it).
+- A river along a line (a flow that turns with it, rapids, a surface that slopes), a flowing
+  outlined area drawn flowing (the sea's flow reaches VisionCraft, a pond's does not), a
+  coastline for the endless ground, ice as ground to walk on, the sound of water (a splash of a
+  body that falls in is silent: its burst is drawn, no sound is made of it).
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths
   when a second pack needs them.
