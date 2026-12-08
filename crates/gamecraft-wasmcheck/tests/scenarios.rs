@@ -1283,10 +1283,12 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
+/// Repinned 2026-12-08: since the first body of a running world meets every fixed solid (the
+/// item-tumble merge), the crate is held by every wall, and the scout arrives a little otherwise.
 /// The state hash when the scout is got round the crate and has arrived, and when the second
 /// one's order failed at the gate: the finding, the tries and the failure are the same on
 /// every target (the browser's half is `cargo xtask wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "e5ada036144df9f5";
+const HELD_BACK_ARRIVED: &str = "a6f884ea9449d5c3";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]
