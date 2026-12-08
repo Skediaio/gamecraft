@@ -158,7 +158,11 @@ from the paper; `ATTRIBUTION.md` names it.
   (the 16 largest, each thinned to 64 points), as offsets from the mean of the outline's
   points, where the entity stands on the lowest ground under them, as high as `height` says (a
   number of metres, `12`, `12.5` or `12 m`), else `building:levels` times 3 m, else the
-  default; a footprint with a side under 0.5 m is skipped. The engine's own check
+  default; a footprint with a side under 0.5 m is skipped. Its bottom stays flat (`base` is
+  left out): standing on the lowest ground, it is buried where the ground rises and never
+  floats. `base: "terrain"`, which takes the walls down to the ground under each corner
+  (2026-12-08; `design/physics.md`), is for a prism an agent places at another height on a
+  slope. The engine's own check
   (`gamecraft_world::prism::check`) decides: a hole it refuses is left out and counted
   (`building_holes_dropped`), and an outline it refuses (it crosses itself, is too thin, or
   holds no area) is no prism: the least rectangle around the convex hull of the footprint
