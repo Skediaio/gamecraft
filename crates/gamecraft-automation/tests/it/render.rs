@@ -1052,7 +1052,7 @@ fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it(
     }
     // A vehicle without seats, in a world without a character: nobody's HUD, and no error.
     ok(&mut h, "vehicle.set", json!({"entity": "Car", "seats": []}));
-    for name in ["Scout", "Passenger"] {
+    for name in ["Scout", "Passenger", "Driver"] {
         ok(&mut h, "entity.remove", json!({"id": name}));
     }
     let (hud, who, widgets) =
