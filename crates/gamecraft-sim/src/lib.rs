@@ -3742,6 +3742,7 @@ impl Sim {
         let elevation_deg = self.cached_elevation(zero);
         let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
         let sway = self.sway_mrad(id);
+        let factors = self.weapon_factors(id);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if kit::is_kit(entity) || (entity.item().is_some() && entity.launcher().is_some()) {
             return Err(SimError::NotReady(format!(
@@ -3879,15 +3880,17 @@ impl Sim {
             magazine,
             weapons::is_fresh(&magazine, capacity),
         );
-        // A round that left kicked the aim where the launcher has recoil ([`weapon::Kick`]).
+        // A round that left kicked the aim where the launcher has recoil ([`weapon::Kick`]),
+        // by the share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
         if fired.fires()
             && let Some(recoil) = recoil
         {
             let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
-            self.kicks
-                .entry(id)
-                .or_default()
-                .kicked(up, side, recoil.recovery_s);
+            self.kicks.entry(id).or_default().kicked(
+                up * factors.recoil_scale,
+                side * factors.recoil_scale,
+                recoil.recovery_s,
+            );
         }
         let flies = matches!(pulled, combat::Pulled::Projectile(_));
         let blank = matches!(pulled, combat::Pulled::Blank);
@@ -4469,6 +4472,7 @@ impl Sim {
             let elevation_deg = self.cached_elevation(zero);
             let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
             let sway = self.sway_mrad(id);
+            let factors = self.weapon_factors(id);
             let Some(keeping) = self.acting_slot(id) else {
                 continue;
             };
@@ -4666,15 +4670,17 @@ impl Sim {
                 }
                 self.record(id, self.tick.saturating_add(1), fired, point, round.clone());
                 // The shot kicked the shooter's aim where its launcher has recoil: the next
-                // leaves along it, and it comes back from now ([`weapon::Kick`]).
+                // leaves along it, and it comes back from now ([`weapon::Kick`]), by the
+                // share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
                 if fired.fires()
                     && let Some(recoil) = recoil
                 {
                     let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
-                    self.kicks
-                        .entry(id)
-                        .or_default()
-                        .kicked(up, side, recoil.recovery_s);
+                    self.kicks.entry(id).or_default().kicked(
+                        up * factors.recoil_scale,
+                        side * factors.recoil_scale,
+                        recoil.recovery_s,
+                    );
                 }
                 // The held parts move with what it did, and a launcher that throws parts
                 // throws them: once the shooter is no longer borrowed.
@@ -4994,8 +5000,9 @@ impl Sim {
     }
 
     /// The amplitude of the sway of the sight line of the character `id`, milliradians: its
-    /// `sway` by the stance it is in, times what its load does to its aim and the share of
-    /// its dispersion its breath leaves ([`sway`] docs). 0 for anything that is not a
+    /// `sway` by the stance it is in, times what its load does to its aim, the share of
+    /// its dispersion its breath leaves, the run it took and what the mounts of its weapon
+    /// leave of it ([`sway`] docs; [`Sim::weapon_factors`]). 0 for anything that is not a
     /// character with a body, or with its sway set to nothing.
     pub fn sway_amplitude_mrad(&self, id: EntityId) -> f64 {
         let Some(body) = self.bodies.get(&id) else {
@@ -5014,7 +5021,10 @@ impl Sim {
         // After a run the sway is greater by the run's factor, in the share of it the
         // character still carries ([`Sim::after_run`]).
         let after_run = 1.0 + (sway.after_run - 1.0) * self.after_run(id);
-        let amplitude = stance * self.breath_share(id) * load.sway * after_run;
+        // What the mounts of the weapon in the hands leave of the sway: 1 without such a
+        // mount, and then the product is the one it was, bit for bit.
+        let sway_scale = self.weapon_factors(id).sway_scale;
+        let amplitude = stance * self.breath_share(id) * load.sway * after_run * sway_scale;
         if amplitude.is_finite() {
             amplitude.max(0.0)
         } else {

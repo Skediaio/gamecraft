@@ -33,21 +33,34 @@
 //! query.raycast meet the box and name the attachment, `hit.attachment`), the body of the root
 //! weighs it all with the centre of mass where that lies (a vehicle with a heavy rack tips
 //! as it would), and what a character carries counts it.
+//!
+//! A mount may also declare what it changes about the weapon it is mounted on
+//! (`docs/design/attachments.md`, *What an attachment changes about its weapon*): a share of
+//! the recoil of its shots (`recoil_scale`), of the sway of the sight line of whoever shoots
+//! it (`sway_scale`) and a magnification of the aim (`aim_zoom`). The factors of every mount of
+//! a weapon's tree multiply, each mount then what is mounted on it, in the order of the file;
+//! [`Factors::of`] combines them, the simulation applies them where it computes the kick and
+//! the sway, and the window and `view.render` narrow the view by the zoom while the character
+//! aims. Every answer about a mount says what it declares, and `entity.get` and `sim.state`
+//! say of a weapon what its mounts leave, combined ([`put_factors`], [`factors_of`]).
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
+use gamecraft_sim::Sim;
 use gamecraft_world::attachments::{
     self, Attachment, AttachmentCollider, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS,
     MAX_SOCKET_NAME_CHARS, Placed, SOCKET_PREFIX, hidden_nodes, in_the_way, is_socket_name,
     list_sockets, place, walk,
 };
+use gamecraft_world::held::{LENS_MAGNIFICATION_MAX, LENS_MAGNIFICATION_MIN};
 use gamecraft_world::held_view::HeldView;
 use gamecraft_world::limits::{
-    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, MOUNT_FACTOR_MAX, MOUNT_FACTOR_MIN,
+    SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
 };
-use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
+use gamecraft_world::{Component, Entity, EntityId, Factors, Model, Socket, is_model_path};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -182,6 +195,139 @@ fn collider_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
 fn mass_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
     // attachment.set also takes null, which takes the mass off.
     param("mass_kg", if clearing { T::Any } else { T::Number }, doc)
+}
+
+const FACTORS_DOC: &str = "The factors of every mount of a weapon multiply, each mount then \
+ what is mounted on it, in the order of the file; one that declares nothing counts for one \
+ (design/attachments.md, *What an attachment changes about its weapon*). sim.state and \
+ entity.get say of a weapon what its mounts leave, combined (attachment_factors).";
+const RECOIL_SCALE_DOC: &str = concat!(
+    "How much of the recoil this mount leaves of the launcher of the entity it is mounted on: \
+ the kick of each of its shots is multiplied by it (0.8: a muzzle brake or a foregrip leaves \
+ four fifths of the kick; 1.2: a light barrel gives a fifth more). 0.1 to 10. ",
+    FACTORS_DOC
+);
+const SWAY_SCALE_DOC: &str = concat!(
+    "How much of the sway of the sight line this mount leaves of the character that shoots the \
+ launcher it is mounted on (a bipod, a foregrip: 0.6): the wander of its aim is multiplied by \
+ it. 0.1 to 10. ",
+    FACTORS_DOC
+);
+const AIM_ZOOM_DOC: &str = concat!(
+    "The magnification this mount gives the aim while the character aims through it (a \
+ telescopic sight: 4): the field of view of the first-person view and of a first-person \
+ view.render narrows through the tangent by it, as a lens's magnification does \
+ (design/held-weapon.md, *Magnification*), met along the aim's way. 1 to 50. ",
+    FACTORS_DOC
+);
+const RECOIL_SCALE_SET_DOC: &str = "Its new recoil_scale, as attachment.add takes it. Unchanged \
+ when left out; null takes it off.";
+const SWAY_SCALE_SET_DOC: &str = "Its new sway_scale, as attachment.add takes it. Unchanged \
+ when left out; null takes it off.";
+const AIM_ZOOM_SET_DOC: &str = "Its new aim_zoom, as attachment.add takes it. Unchanged when \
+ left out; null takes it off (1).";
+
+fn recoil_scale_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
+    // attachment.set also takes null, which takes the factor off.
+    param(
+        "recoil_scale",
+        if clearing { T::Any } else { T::Number },
+        doc,
+    )
+}
+
+fn sway_scale_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
+    param("sway_scale", if clearing { T::Any } else { T::Number }, doc)
+}
+
+fn aim_zoom_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
+    param("aim_zoom", if clearing { T::Any } else { T::Number }, doc)
+}
+
+/// One of the three factors of a mount (`recoil_scale`, `sway_scale`, `aim_zoom`) as the
+/// commands take it: left out is nothing to change, null takes it off (only attachment.set
+/// takes that), a finite number within `min..=max` is the factor, and anything else is an
+/// error naming the parameter and its range.
+fn factor_of(
+    p: Params<'_>,
+    name: &'static str,
+    min: f64,
+    max: f64,
+) -> Result<Option<Option<f64>>, CommandError> {
+    if p.is_null(name) {
+        return Ok(Some(None));
+    }
+    let Some(v) = p.f64(name)? else {
+        return Ok(None);
+    };
+    if !(v.is_finite() && (min..=max).contains(&v)) {
+        return Err(bad(format!(
+            "`{name}` is {v}; it must be from {min} to {max}"
+        )));
+    }
+    Ok(Some(Some(v)))
+}
+
+/// The recoil factor of a mount: 0.1 to 10, the sway factor the same, the aim zoom 1 to 50
+/// (a lens's range).
+fn recoil_scale_of(p: Params<'_>) -> Result<Option<Option<f64>>, CommandError> {
+    factor_of(p, "recoil_scale", MOUNT_FACTOR_MIN, MOUNT_FACTOR_MAX)
+}
+
+fn sway_scale_of(p: Params<'_>) -> Result<Option<Option<f64>>, CommandError> {
+    factor_of(p, "sway_scale", MOUNT_FACTOR_MIN, MOUNT_FACTOR_MAX)
+}
+
+fn aim_zoom_of(p: Params<'_>) -> Result<Option<Option<f64>>, CommandError> {
+    factor_of(
+        p,
+        "aim_zoom",
+        LENS_MAGNIFICATION_MIN,
+        LENS_MAGNIFICATION_MAX,
+    )
+}
+
+/// What the mounts of a weapon leave of it, as `entity.get` and `sim.state` say it:
+/// `{recoil_scale, sway_scale, aim_zoom}`.
+pub(crate) fn factors_json(factors: Factors) -> Value {
+    json!({
+        "recoil_scale": factors.recoil_scale,
+        "sway_scale": factors.sway_scale,
+        "aim_zoom": factors.aim_zoom,
+    })
+}
+
+pub(crate) const FACTORS_FIELD_DOC: &str = "attachment_factors?: {recoil_scale, sway_scale, \
+ aim_zoom} (what the mounts of its weapon change about it: the share of the kick of its shots, \
+ of the wander of its sight line and the magnification of its aim while it aims, the factors of \
+ every mount of the weapon's tree multiplied in the order of the tree; only while a mount \
+ declares one: design/attachments.md, *What an attachment changes about its weapon*)";
+
+/// `attachment_factors` in what `sim.state` says of the character `id`: the factors of the
+/// launcher it acts with ([`Sim::weapon_factors`]), only while a mount of it declares one.
+pub(crate) fn put_factors(fields: &mut Map<String, Value>, sim: &Sim, id: EntityId) {
+    let factors = sim.weapon_factors(id);
+    if factors.declared {
+        fields.insert("attachment_factors".to_owned(), factors_json(factors));
+    }
+}
+
+/// `attachment_factors` for `entity.get` (`docs/control-protocol.md`): of a character while
+/// the world plays, the factors of the weapon it acts with, as [`put_factors`] says them; of
+/// anything else with a `model`, what the mounts on that model declare, combined
+/// ([`Factors::of`]) whichever hands hold it. `None` while no mount declares a factor, and
+/// for a character that is not playing.
+pub(crate) fn factors_of(session: &Session, id: EntityId, entity: &Entity) -> Option<Value> {
+    let factors = if entity.character().is_some() {
+        session
+            .live()
+            .map_or(Factors::NONE, |sim| sim.weapon_factors(id))
+    } else {
+        entity
+            .model()
+            .map_or(Factors::NONE, |model| Factors::of(&model.attachments))
+    };
+    factors.declared.then(|| factors_json(factors))
 }
 
 /// The three numbers of `value`, an axis each, as the parameter `field` names them: an error
@@ -359,7 +505,22 @@ fn placed_json(
         object.insert("held_view".into(), json!(view));
     }
     put_body(&mut object, attachment);
+    put_declared(&mut object, attachment);
     Value::Object(object)
+}
+
+/// The factors a mount declares of its weapon (`recoil_scale`, `sway_scale`, `aim_zoom`), as
+/// every answer about a mount says them; nothing for one that declares none.
+fn put_declared(object: &mut Map<String, Value>, attachment: &Attachment) {
+    if let Some(recoil_scale) = attachment.recoil_scale {
+        object.insert("recoil_scale".into(), json!(recoil_scale));
+    }
+    if let Some(sway_scale) = attachment.sway_scale {
+        object.insert("sway_scale".into(), json!(sway_scale));
+    }
+    if let Some(aim_zoom) = attachment.aim_zoom {
+        object.insert("aim_zoom".into(), json!(aim_zoom));
+    }
 }
 
 /// `collider` and `mass_kg` of an attachment that declares them, as every answer about a
@@ -379,7 +540,11 @@ fn put_body(object: &mut Map<String, Value>, attachment: &Attachment) {
 const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, draw_distance: \"own\" \
      | \"root\", silences_db? (when the mount silences a shot), held_view? (when looking \
      through it is a view of its own), collider? ({size: [x, y, z], offset: [x, y, z]}, when \
-     it collides as a box of its own), mass_kg? (when it weighs something), position, rotation \
+     it collides as a box of its own), mass_kg? (when it weighs something), recoil_scale? | \
+     sway_scale? | aim_zoom? (when it declares what it leaves of its weapon's recoil, of the \
+     sway of its sight line, or the magnification it gives the aim: the factors of every mount \
+     of a weapon multiply, each mount then what is mounted on it; design/attachments.md, *What \
+     an attachment changes about its weapon*), position, rotation \
      ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names], covers: [names]}: \
      where the attachment landed (world_scale is null when the entity is scaled per axis and a \
      socket of the chain turns by another angle than a right angle: the frame is skewed then, \
@@ -454,7 +619,12 @@ fn add_spec() -> CommandSpec {
          or on one this one covers (a carry handle over the whole top rail: its socket covers the \
          rail's own); the error names that mount. With `collider` the mount collides as a box \
          of its own and with `mass_kg` it weighs something: both for its root entity (its \
-         collision, the body's mass and centre of mass, the load of a character carrying it).",
+         collision, the body's mass and centre of mass, the load of a character carrying it). \
+         With `silences_db` it silences a shot of the entity's launcher, and with `recoil_scale`, \
+         `sway_scale` and `aim_zoom` it changes what its weapon does: a share of the kick of its \
+         shots, of the sway of its sight line, and a magnification of the aim while the shooter \
+         aims, from the next shot, the next tick and the next frame on. The factors of every \
+         mount of a weapon multiply, each mount then what is mounted on it.",
         vec![
             entity_param(),
             path_param(false),
@@ -466,6 +636,9 @@ fn add_spec() -> CommandSpec {
             held_view_param(HELD_VIEW_DOC, false),
             collider_param(COLLIDER_DOC, false),
             mass_param(MASS_DOC, false),
+            recoil_scale_param(RECOIL_SCALE_DOC, false),
+            sway_scale_param(SWAY_SCALE_DOC, false),
+            aim_zoom_param(AIM_ZOOM_DOC, false),
         ],
         PLACED,
         json!({"entity": "Rifle", "socket": "rail_left", "asset": "models/torch.glb"}),
@@ -477,7 +650,8 @@ fn set_spec() -> CommandSpec {
         "attachment.set",
         "Swap Attachment",
         "Swaps the model of the attachment at `path`, and sets its `scale`, its draw distance \
-         (`draw_distance`), its silencing, its collider or its mass when one is given. What it \
+         (`draw_distance`), its silencing, its collider, its mass or what it changes about its \
+         weapon (`recoil_scale`, `sway_scale`, `aim_zoom`) when one is given. What it \
          holds on its own sockets stays, on the new \
          model's sockets: refused when that model lacks one of them (the error names it), or \
          when its sockets are not known. The nodes the mount hides stay hidden, as its socket \
@@ -497,6 +671,9 @@ fn set_spec() -> CommandSpec {
             held_view_param(HELD_VIEW_SET_DOC, true),
             collider_param(COLLIDER_SET_DOC, true),
             mass_param(MASS_SET_DOC, true),
+            recoil_scale_param(RECOIL_SCALE_SET_DOC, true),
+            sway_scale_param(SWAY_SCALE_SET_DOC, true),
+            aim_zoom_param(AIM_ZOOM_SET_DOC, true),
         ],
         PLACED,
         json!({"entity": "Rifle", "path": ["rail_top", "top"], "asset": "models/suppressor.glb"}),
@@ -533,7 +710,8 @@ fn list_spec() -> CommandSpec {
          mounted on it), or of every entity with a model and attachments. Each attachment with \
          its path (the chain of socket names from the entity's model), its model, its scale, how \
          far it is drawn (draw_distance), what it collides as and what it weighs (collider, \
-         mass_kg; attachment.add) when it declares them, where it landed (position, rotation as \
+         mass_kg; attachment.add) and what it changes about its weapon (recoil_scale, \
+         sway_scale, aim_zoom) when it declares them, where it landed (position, rotation as \
          [x, y, z, w], world scale), the nodes of the model it is mounted on that it hides (`hides`) and the \
          sockets of that model it covers (`covers`), as its socket declares, the nodes of its \
          own model hidden by what is mounted on it \
@@ -550,7 +728,8 @@ fn list_spec() -> CommandSpec {
         )],
         "{entities: [{entity, name, asset, sockets: [names], hidden: [names], under_joint: \
          {socket: joint}, attachments: [{path, socket, asset, scale, draw_distance, collider?, \
-         mass_kg?, position, rotation, world_scale, sockets, hidden: [names], under_joint: \
+         mass_kg?, recoil_scale?, sway_scale?, aim_zoom? (when it declares them), position, \
+         rotation, world_scale, sockets, hidden: [names], under_joint: \
          {socket: joint}, hides: \
          [names], covers: [names], held_view? (a view of its own), attachments: [...]}]}]}",
         json!({}),
@@ -749,6 +928,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     };
     let collider = collider_of(p)?;
     let mass_kg = mass_of(p)?;
+    let recoil_scale = recoil_scale_of(p)?;
+    let sway_scale = sway_scale_of(p)?;
+    let aim_zoom = aim_zoom_of(p)?;
     let (model, chain) = chain(edit, id, &path)?;
     if path.len() >= MAX_ATTACHMENT_DEPTH {
         return Err(failed(format!(
@@ -808,9 +990,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         held_view,
         collider: collider.flatten(),
         mass_kg: mass_kg.flatten(),
-        recoil_scale: None,
-        sway_scale: None,
-        aim_zoom: None,
+        recoil_scale: recoil_scale.flatten(),
+        sway_scale: sway_scale.flatten(),
+        aim_zoom: aim_zoom.flatten(),
     };
     let mut edited = model_of(edit, id)?;
     // The list of what is mounted on the attachment at `path`, or the model's own list.
@@ -940,6 +1122,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let held_view = held_view_of(p)?;
     let collider = collider_of(p)?;
     let mass_kg = mass_of(p)?;
+    let recoil_scale = recoil_scale_of(p)?;
+    let sway_scale = sway_scale_of(p)?;
+    let aim_zoom = aim_zoom_of(p)?;
     let (_, chain) = chain(edit, id, &path)?;
     let socket = chain
         .last()
@@ -1020,6 +1205,16 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         Some(Some(mass_kg)) => target.mass_kg = Some(mass_kg),
         Some(None) => target.mass_kg = None,
         None => {}
+    }
+    // A factor given replaces the one it declared, null takes it off.
+    if let Some(recoil_scale) = recoil_scale {
+        target.recoil_scale = recoil_scale;
+    }
+    if let Some(sway_scale) = sway_scale {
+        target.sway_scale = sway_scale;
+    }
+    if let Some(aim_zoom) = aim_zoom {
+        target.aim_zoom = aim_zoom;
     }
     let entity = edit
         .world
@@ -1110,6 +1305,7 @@ fn tree(
                 entry.insert("held_view".into(), json!(view));
             }
             put_body(&mut entry, a);
+            put_declared(&mut entry, a);
             Value::Object(entry)
         })
         .collect::<Vec<_>>()

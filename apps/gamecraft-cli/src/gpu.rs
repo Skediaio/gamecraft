@@ -432,14 +432,21 @@ impl GpuPictures {
                     || (Default::default(), Default::default()),
                     |carried| (carried.focus_hip, carried.focus_sight),
                 );
+                // ...and through what the mounts of the weapon declare (`aim_zoom`) the
+                // picture that is left is magnified, met along the aim's way
+                // (`docs/design/attachments.md`, *What an attachment changes about its weapon*).
                 Camera {
-                    fov_y_deg: gamecraft_render::held::fov_lens_deg(
-                        camera.fov_y_deg,
+                    fov_y_deg: gamecraft_render::held::fov_zoomed_deg(
+                        gamecraft_render::held::fov_lens_deg(
+                            camera.fov_y_deg,
+                            held.aim,
+                            request.focus,
+                            hip,
+                            sight,
+                            lens,
+                        ),
                         held.aim,
-                        request.focus,
-                        hip,
-                        sight,
-                        lens,
+                        request.aim_zoom,
                     ),
                     ..camera
                 }

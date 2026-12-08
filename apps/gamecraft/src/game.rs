@@ -31,7 +31,8 @@ use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
-    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
+    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, fov_zoomed_deg,
+    steadied,
 };
 use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
@@ -3022,18 +3023,26 @@ impl Game {
         // aim button held past a click narrows it further by what is carried
         // (`docs/design/held-weapon.md`, *Focus*): the base times the aim's share times the
         // focus's. A telescopic lens aimed through magnifies the tangent of that field by its
-        // magnification (*Magnification*); a held view raised narrows towards its item's own
-        // field (while raised the window sends no `aiming`, so the two never narrow at once).
+        // magnification (*Magnification*), and so does what the mounts of the weapon declare
+        // (`aim_zoom`, read from the running world every frame: a mount taken off while aiming
+        // widens the view at once; `docs/design/attachments.md`, *What an attachment changes
+        // about its weapon*); a held view raised narrows towards its item's own field (while
+        // raised the window sends no `aiming`, so the two never narrow at once).
+        let aim_zoom = session.live().map_or(1.0, |sim| sim.aim_zoom(entity.id));
         let camera = if self.view == ViewMode::FirstPerson {
             let carried = self.carried();
             Camera {
-                fov_y_deg: self.held_view_fov_deg(fov_lens_deg(
-                    camera.fov_y_deg,
+                fov_y_deg: self.held_view_fov_deg(fov_zoomed_deg(
+                    fov_lens_deg(
+                        camera.fov_y_deg,
+                        self.aim.amount(),
+                        self.focus.amount(),
+                        self.view_focus.0,
+                        self.view_focus.1,
+                        carried.as_ref().and_then(|carried| carried.lens.as_ref()),
+                    ),
                     self.aim.amount(),
-                    self.focus.amount(),
-                    self.view_focus.0,
-                    self.view_focus.1,
-                    carried.as_ref().and_then(|carried| carried.lens.as_ref()),
+                    aim_zoom,
                 )),
                 ..camera
             }

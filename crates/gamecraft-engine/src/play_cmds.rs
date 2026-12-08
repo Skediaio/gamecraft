@@ -59,7 +59,8 @@ pub(crate) const SPECS: &[Registration] = &[
 /// Below this horizontal distance, metres, a `face` point is the character's own position.
 const MIN_FACE_DISTANCE_M: f64 = 1e-9;
 
-const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg (the same \
+const CHARACTERS_DOC: &str = concat!(
+    "[{id, name, position, rotation_y_deg, heading_deg (the same \
     facing as a compass bearing: degrees clockwise from north, 0 to 359), pitch_deg (always 0: a \
     character stands upright), roll_deg (0), velocity, grounded, \
     water_depth_m: number | null (the water it stands in), swimming?: true | false (only while its \
@@ -93,7 +94,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      `design/ballistics.md`, *Treatment and healing*), \
      fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
      zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
-     it holds its breath or gets it back), sway_mrad?: [pitch, yaw] (where its sight line \
+     it holds its breath or gets it back), ",
+    crate::attachment_cmds::FACTORS_FIELD_DOC,
+    ", sway_mrad?: [pitch, yaw] (where its sight line \
      wanders from its look this tick, milliradians: by stance, its breath, its load and the run \
      it took; what its shots leave along; only while it has a launcher to act and any sway: \
      `design/ballistics.md`, *The sway of the sight line*), kick_mrad?: [up, side] (how far the \
@@ -116,7 +119,8 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      seated?: {vehicle, seat, role, throttle, steer, brake, handbrake?, clutch?, gear_up?, \
      gear_down?, diff_lock?} (only while it sits in a seat of a \
      vehicle: which, and what its input asks of the vehicle, which drives it from a driver's \
-     seat; `design/physics.md`, *Seats*)]";
+     seat; `design/physics.md`, *Seats*)]"
+);
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -261,10 +265,12 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 fields.insert("limbs".to_owned(), limbs_json(body.limbs));
             }
             // Only a launcher with held parts lists their state; only a character whose
-            // plate took something, its plates.
+            // plate took something, its plates; only a weapon with a mount that declares a
+            // factor, what its mounts leave of it.
             if let Value::Object(fields) = &mut listed {
                 crate::parts_cmds::put_parts(fields, sim, e.id);
                 crate::plate_cmds::put_plates(fields, sim, e.id);
+                crate::attachment_cmds::put_factors(fields, sim, e.id);
             }
             // Only while it holds a body in its hands: what, and how far a throw is charged
             // (`docs/design/physics.md`, *Pick up and throw*).
