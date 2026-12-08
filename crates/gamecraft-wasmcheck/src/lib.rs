@@ -96,6 +96,12 @@
 //! the stops, the ball and the rays. So the hull a platform builds from a mesh is the same
 //! hull on every target: its own quickhull decides where a character stops.
 //!
+//! The ring mount (`ring-mount`, 2026-12-07): a car with a gunner's seat that has a mount; the
+//! gunner looks 90 degrees to the left and the ring turns at its rate and stops there in three
+//! seconds; an order beyond the sector and one above the cradle's limit are refused by name; an
+//! order at a character 100 m ahead brings the ring back; and a burst fired as `query.aim` says
+//! hits the character. The hash at every second and after each order.
+//!
 //! Held back by what the mesh does not know (`held-back`, 2026-12-06): a crate dropped on a
 //! scout's way after the mesh was built holds it, it says so by that crate and is got round
 //! it; a guard in the only gate holds a second one and its order fails. Hashes every second,
@@ -294,6 +300,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "vehicle-slope",
         run: scenarios::vehicle_slope,
+    },
+    Scenario {
+        name: "ring-mount",
+        run: scenarios::ring_mount,
     },
     Scenario {
         name: "vehicle-drivetrain",
