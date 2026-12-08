@@ -496,11 +496,14 @@ example, a test of what it does, a test that bad parameters name the parameter a
   a `mass_kg` is 0.001 to 1e9, a friction 0 to 2. A body is the entity's `shape` (a box, a
   cylinder, a sphere, as the characters see it) or, without one, its `model`'s bounding box
   (whatever the model's collider; a model whose asset is not measured yet becomes a body once
-  the host hands the box over). A character cannot be a body, nor a prefab's child, nor an
-  entity with children: they would not follow the physics, and a solid child became a fixed
-  collider inside the body, shoving it. The document refuses the component on such an
-  entity (naming it and the child), and `prefab.spawn` refuses an instance that would be
-  one, the `body` being the prefab's or an `overrides`' (review fix, 2026-11-29).
+  the host hands the box over). A character cannot be a body, nor a prefab's child (it is
+  moved by its parent). A body may have children: while the world plays the tick carries
+  them at their place in its frame (`hierarchy.rs`, *Any entity's parent* in the journal,
+  2026-12-08). What is refused, on the entity the body is given to and naming the child, is
+  a child that holds a collider (a solid child became a fixed collider inside the body and
+  shoved it: the review fix of 2026-11-29, kept) or, below a rigid body, a character; and
+  `prefab.spawn` refuses an instance that would be one, the `body` being the prefab's or an
+  `overrides`'.
   `lock_rotation`, `ccd`, `gravity_scale` and `damping` wait for a pack that needs them.
 - ~~`body.set_velocity {id, velocity_mps?, angular_velocity_dps?}`, `body.impulse {id, impulse_ns?,
   torque_nms?, at?}` (applied in the next tick), `body.teleport {id, position?, pitch_deg?,

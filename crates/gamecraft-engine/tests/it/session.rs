@@ -79,7 +79,7 @@ fn bad_parameters_name_the_command_and_the_parameter() {
         &[
             "entity.add: bad parameters: unknown parameter `positon`",
             "did you mean `position`",
-            "name, position, at",
+            "name, parent, position, at",
         ],
     );
     refuse(

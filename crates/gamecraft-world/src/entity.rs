@@ -106,8 +106,9 @@ pub struct Entity {
     /// ([`crate::Prefab::effective`]); the file keeps only the overrides. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<String>,
-    /// The entity this one belongs to (a prefab's child): it moves with it and is removed with
-    /// it. Default none.
+    /// The entity this one belongs to: a prefab's child, an entity added below another, or one
+    /// attached to it. It moves with it ([`crate::World::place_entity_oriented`], and the tick
+    /// of a simulation that moves the parent) and is removed with it. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<EntityId>,
     /// The layer of its world the entity belongs to: in a project, the layer file it is saved
@@ -129,10 +130,11 @@ pub struct Entity {
 
 impl Entity {
     /// The rules of a `body` component on this entity: it is no character (one stands upright
-    /// and moves by its input), no child of an instance (one moves with its parent), it has a
-    /// `shape` or a `model` to be the body of, and the mass it takes when none is given (its
-    /// shape's volume at the default density) is one a body can have. That it has no children
-    /// is the world's check ([`crate::World::validate`]): the children do not follow a body.
+    /// and moves by its input), no child (one is moved by its parent, a body by the physics),
+    /// it has a `shape` or a `model` to be the body of, and the mass it takes when none is
+    /// given (its shape's volume at the default density) is one a body can have. It may have
+    /// children: they ride with it, and what they may be is the world's check
+    /// ([`crate::World::validate`]).
     fn check_body(&self, ctx: Ctx, body: &Body) -> Result<(), WorldError> {
         if self.character().is_some() {
             return Err(ctx.invalid(

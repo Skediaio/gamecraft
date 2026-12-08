@@ -1589,6 +1589,198 @@ impl World {
         self.place_tree(id, position, orientation, scale, &below)
     }
 
+    /// Adds an entity below `parent` under the next free id and returns that id: as
+    /// [`World::add_entity`], with the draft's `position` and turn read where the entity
+    /// stands in the parent's frame, as a prefab child's `offset` and `rotation_y_deg` are
+    /// (scaled by the parent's scale, turned by its turn, at its base: -Z the parent's
+    /// forward, +X its right, degrees), and with `parent` for its parent. Its scale is its
+    /// own. The entity, its place below the parent and the chain of parents above are checked
+    /// first ([`World::validate`]); an error uses up no id.
+    pub fn add_entity_under(
+        &mut self,
+        draft: EntityDraft,
+        parent: EntityId,
+    ) -> Result<EntityId, WorldError> {
+        if self.entities.len() >= MAX_ENTITIES {
+            return Err(WorldError::TooManyEntities {
+                count: self.entities.len().saturating_add(1),
+                max: MAX_ENTITIES,
+            });
+        }
+        let Some(above) = self.entities.get(parent) else {
+            return Err(Ctx::WORLD.invalid(
+                "parent",
+                parent,
+                "no entity has that id; a parent must exist (entity.find, world.inspect list \
+                 the entities)",
+            ));
+        };
+        let (at, turn, scale) = (above.position, above.orientation(), above.scale);
+        let id = self.next_entity_id;
+        let next = id.0.checked_add(1).ok_or(WorldError::IdsExhausted)?;
+        let local = Orientation {
+            yaw_deg: draft.rotation_y_deg,
+            pitch_deg: draft.pitch_deg,
+            roll_deg: draft.roll_deg,
+        };
+        let (position, orientation) = place_child(at, turn, scale, draft.position, local);
+        let mut entity = draft.into_entity(id);
+        entity.position = position;
+        entity.set_orientation(orientation);
+        entity.parent = Some(parent);
+        entity.validate()?;
+        self.check_parent(&entity)?;
+        self.check_child(&entity)?;
+        entity.wind_prisms();
+        self.entities.insert(id, entity);
+        self.next_entity_id = EntityId(next);
+        Ok(id)
+    }
+
+    /// Makes entity `id` belong to entity `parent`: from then on it moves with it
+    /// ([`World::place_entity_oriented`], and the tick of a simulation that moves the
+    /// parent), and it is removed with it. Where it stands in the world stays as it is (its
+    /// place in the parent's frame follows from where both stand), unless `keep_world` is
+    /// false: then its `position` and turn are read as its place in the parent's frame, as a
+    /// prefab child's `offset` and `rotation_y_deg` are, and it moves to where the parent
+    /// puts it. Its scale stays its own, and a child of a prefab attached elsewhere is an
+    /// entity of its own from then on. Nothing changes on an error: an entity or a parent
+    /// that does not exist, a parent that is the entity itself or below it at any depth, a
+    /// chain of parents deeper than [`MAX_HIERARCHY_DEPTH`], an entity that sits in a slot,
+    /// or what the document refuses a child ([`World::validate`]: a rigid body, and below a
+    /// mover a collider or a character).
+    pub fn attach(
+        &mut self,
+        id: EntityId,
+        parent: EntityId,
+        keep_world: bool,
+    ) -> Result<(), WorldError> {
+        let Some(entity) = self.entities.get(id) else {
+            return Err(Ctx::WORLD.invalid(
+                "id",
+                id,
+                "no entity has that id; refer to an entity of this world (entity.find)",
+            ));
+        };
+        let Some(above) = self.entities.get(parent) else {
+            return Err(Ctx::WORLD.invalid(
+                "parent",
+                parent,
+                "no entity has that id; a parent must exist (entity.find, world.inspect list \
+                 the entities)",
+            ));
+        };
+        let ctx = Ctx::entity(id);
+        if self.inside(id).is_some() {
+            return Err(ctx.invalid(
+                "parent",
+                parent,
+                "the entity sits in a slot and has no place of its own in the world; take it \
+                 out of the container first (inventory.move, inventory.drop)",
+            ));
+        }
+        // The cycle: `parent` is `id`, or stands below it.
+        let mut at = Some(parent);
+        for _ in 0..=MAX_HIERARCHY_DEPTH {
+            let Some(there) = at else {
+                break;
+            };
+            if there == id {
+                return Err(ctx.invalid(
+                    "parent",
+                    parent,
+                    format!(
+                        "entity {parent} is below entity {id} already: an entity cannot be its \
+                         own parent, nor below itself at any depth; attach it to another entity, \
+                         or detach what is below entity {id} first (entity.detach)"
+                    ),
+                ));
+            }
+            at = self.entities.get(there).and_then(|e| e.parent);
+        }
+        let mut moved = entity.clone();
+        moved.parent = Some(parent);
+        moved.prefab_child = None;
+        if !keep_world {
+            let (position, orientation) = place_child(
+                above.position,
+                above.orientation(),
+                above.scale,
+                moved.position,
+                moved.orientation(),
+            );
+            moved.position = position;
+            moved.set_orientation(orientation);
+        }
+        moved.validate()?;
+        self.check_parent(&moved)?;
+        self.check_child(&moved)?;
+        // What is below it comes along: each of it is checked as a child below the parent it
+        // is about to have, and the error is the attached entity's.
+        for below in self.descendants(id) {
+            let Some(child) = self.entities.get(below) else {
+                continue;
+            };
+            if let Some((mover, body, levels, collider)) =
+                self.child_foul(child, Some((id, parent)))
+            {
+                let mover_kind = if body { "a rigid body" } else { "a character" };
+                let up = if levels == 1 {
+                    String::new()
+                } else {
+                    format!(", {levels} levels below it")
+                };
+                let comes = format!(
+                    "it comes to entity {parent} with what is below it, and entity {} would \
+                     stand below {mover_kind} (entity {mover}){up}, where a child ",
+                    child.id
+                );
+                return Err(ctx.invalid(
+                    "parent",
+                    parent,
+                    match collider {
+                        Some(part) => format!(
+                            "{comes}holds no collider: take `solid` off entity {}'s `{part}`, or \
+                             attach entity {id} elsewhere",
+                            child.id
+                        ),
+                        None => format!(
+                            "{comes}is no character: take the `character` off entity {}, or \
+                             attach entity {id} elsewhere",
+                            child.id
+                        ),
+                    },
+                ));
+            }
+        }
+        self.entities.insert(id, moved);
+        Ok(())
+    }
+
+    /// Makes entity `id` stand on its own: it loses its parent and stays where it is, turned
+    /// as it is, and is no longer removed with it. It was the child of a prefab: from then on
+    /// it is an entity of its own (a child that places a prefab stays an instance of it). An
+    /// error, changing nothing, when it has no parent or does not exist.
+    pub fn detach(&mut self, id: EntityId) -> Result<(), WorldError> {
+        let Some(entity) = self.entities.get_mut(id) else {
+            return Err(Ctx::WORLD.invalid(
+                "id",
+                id,
+                "no entity has that id; refer to an entity of this world (entity.find)",
+            ));
+        };
+        if entity.parent.is_none() {
+            return Err(Ctx::entity(id).invalid(
+                "parent",
+                "null",
+                "the entity has no parent: it stands on its own already",
+            ));
+        }
+        entity.parent = None;
+        entity.prefab_child = None;
+        Ok(())
+    }
+
     /// Where entity `id` stands, how it is turned and how large it is ([`WorldError::NotFound`]
     /// without it).
     fn placement_of(&self, id: EntityId) -> Result<Pose, WorldError> {
@@ -1866,28 +2058,23 @@ impl World {
             components: p.effective(&spawn.overrides),
         };
         root.validate()?;
-        // The instance would be a body above the prefab's children: refused here, where they
-        // are placed under it, as a document refuses a body on an entity with children.
-        if root.body().is_some()
-            && let Some(child) = p.children.first()
-        {
-            return Err(Ctx::entity(root_id).invalid(
-                "components",
-                "{\"type\": \"body\"}",
-                format!(
-                    "a rigid body is a free entity: the physics moves it, and its children \
-                     would not follow it; prefab \"{}\" places {} children under its instance \
-                     (the first is \"{}\"), which has a `body`: remove the `body` from the \
-                     prefab's components or from the `overrides`, or remove the children",
-                    p.id,
-                    p.children.len(),
-                    child.name
-                ),
-            ));
-        }
         let mut next = first.saturating_add(1);
         let mut placed = vec![root.clone()];
         crate::instance::spawn_children(&lookup, &root, &mut next, &mut placed, 1)?;
+        // The instance is a rigid body: what the prefab places below it is checked as a
+        // child below a mover ([`World::check_child`]), here where it is placed under the
+        // instance, so that nothing is placed when one of them is refused.
+        if root.body().is_some() {
+            for entity in placed.iter().skip(1) {
+                let collider = holds_collider(entity);
+                if collider.is_none() && entity.character().is_none() {
+                    continue;
+                }
+                if let Some(levels) = levels_below(&placed, entity, root_id) {
+                    return Err(below_mover(entity, root_id, true, levels, collider, true));
+                }
+            }
+        }
         let children = placed
             .iter()
             .filter(|e| e.parent == Some(root_id))
@@ -2195,6 +2382,10 @@ impl World {
                     }
                 }
                 self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_below(
+                    before,
+                    keys.iter().filter_map(|key| self.entities.get(*key)),
+                )?;
                 self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_doors(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 layers::check_entity_layers(
@@ -2212,6 +2403,7 @@ impl World {
                     }
                 }
                 self.check_bodies(self.entities.values())?;
+                self.check_below(Some(self), self.entities.values())?;
                 self.check_joints(self.entities.values())?;
                 self.check_doors(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
@@ -2431,50 +2623,132 @@ impl World {
         Ok(())
     }
 
-    /// No entity with a `body` component has children: they would not follow the physics,
-    /// and a solid child would be a fixed collider inside the body. Of `checked` (every
-    /// entity of a full check, or those a change touched), a child below a body is refused at
-    /// once, and when one has a `body` the entities are walked once more by their `parent`
-    /// only, to find its children. The error names the body and says why.
+    /// No entity with a `body` component sits in a slot: an item in a slot is carried, not
+    /// moved by the physics, and a body on it would stand at a position that means nothing
+    /// while it is stowed. A pick up takes the `body` off ([`crate::World::stow`]); a document
+    /// that keeps one is refused here. Of `checked` (every entity of a full check, or those a
+    /// change touched).
     fn check_bodies<'a>(
         &self,
         checked: impl Iterator<Item = &'a Entity>,
     ) -> Result<(), WorldError> {
-        let mut bodies: Vec<EntityId> = Vec::new();
         for entity in checked {
-            if let Some(parent) = entity.parent
-                && self
-                    .entities
-                    .get(parent)
-                    .is_some_and(|above| above.body().is_some())
+            if entity.body().is_some()
+                && let Some(inside) = self.inside(entity.id)
+                && let Err(e) = self.check_not_stowed_body(entity, inside)
             {
-                return Err(body_with_children(parent, entity));
-            }
-            if entity.body().is_some() {
-                // An item in a slot is carried, not moved by the physics: a body on it would
-                // stand at a position that means nothing while it is stowed. A pick up takes
-                // the `body` off ([`crate::World::stow`]); a document that keeps one is
-                // refused here.
-                if let Some(inside) = self.inside(entity.id)
-                    && let Err(e) = self.check_not_stowed_body(entity, inside)
-                {
-                    return Err(e);
-                }
-                bodies.push(entity.id);
-            }
-        }
-        if bodies.is_empty() {
-            return Ok(());
-        }
-        bodies.sort_unstable();
-        for entity in self.entities.values() {
-            if let Some(parent) = entity.parent
-                && bodies.binary_search(&parent).is_ok()
-            {
-                return Err(body_with_children(parent, entity));
+                return Err(e);
             }
         }
         Ok(())
+    }
+
+    /// What may be below the movers among `checked` ([`is_mover`]): every entity of a full
+    /// check, or those a change touched. Each is checked as a child ([`World::check_child`]),
+    /// and one that is a mover now and was none in `before` has everything below it checked
+    /// too ([`World::check_mover`]): what stands below it is not among the entities a change
+    /// touched, and the mover is what the change made. A full check passes itself as
+    /// `before`: there every entity is a checked child already.
+    fn check_below<'a>(
+        &self,
+        before: Option<&World>,
+        checked: impl Iterator<Item = &'a Entity>,
+    ) -> Result<(), WorldError> {
+        for entity in checked {
+            self.check_child(entity)?;
+            if is_mover(entity)
+                && !before.is_some_and(|b| b.entities.get(entity.id).is_some_and(is_mover))
+            {
+                self.check_mover(entity)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything below the mover `entity` is checked against that mover, at however many
+    /// levels: what the change made a mover is responsible for all of it, also below a mover
+    /// of its own that was one before (a character below a character stands; below the rigid
+    /// body the character has come under, it does not). The error is the first child's that is
+    /// not allowed, on its `parent`, the sentence a whole check gives for the same world: so a
+    /// change and a whole check report the same first error.
+    fn check_mover(&self, entity: &Entity) -> Result<(), WorldError> {
+        let body = entity.body().is_some();
+        for below in self.descendants(entity.id) {
+            let Some(child) = self.entities.get(below) else {
+                continue;
+            };
+            let collider = holds_collider(child);
+            if collider.is_none() && (!body || child.character().is_none()) {
+                continue;
+            }
+            if let Some(levels) = self.levels_under(child, entity.id) {
+                return Err(below_mover(child, entity.id, body, levels, collider, false));
+            }
+        }
+        Ok(())
+    }
+
+    /// How many levels up the root `root` is above `entity` in this world: `None` when it is
+    /// not below it, or not within [`MAX_HIERARCHY_DEPTH`].
+    fn levels_under(&self, entity: &Entity, root: EntityId) -> Option<usize> {
+        let mut levels = 1;
+        let mut above = entity.parent?;
+        while levels <= MAX_HIERARCHY_DEPTH {
+            if above == root {
+                return Some(levels);
+            }
+            above = self.entities.get(above)?.parent?;
+            levels += 1;
+        }
+        None
+    }
+
+    /// What `entity` may be below the first mover above it ([`World::child_foul`]), when it
+    /// has a parent: below a rigid body or a character a child holds no collider (a `shape`
+    /// that is solid, or a `model` that is: it would be a collider where the mover is moved,
+    /// and shove the body or stop the character), and below a rigid body a child is no
+    /// character (its capsule would stand inside the body and shove it: a character rides in
+    /// a seat, or stands on the body, whose tick carries it). A child with a `body` of its own
+    /// is refused whatever is above it ([`Entity::validate`]). The error is the child's, on
+    /// its `parent`.
+    fn check_child(&self, entity: &Entity) -> Result<(), WorldError> {
+        match self.child_foul(entity, None) {
+            None => Ok(()),
+            Some((above, body, levels, collider)) => {
+                Err(below_mover(entity, above, body, levels, collider, false))
+            }
+        }
+    }
+
+    /// Why `entity` may not stand where it does ([`World::check_child`]): the mover above it,
+    /// whether that is a rigid body, how many levels up it is, and the part of the entity
+    /// that is a collider ([`holds_collider`]; `None` with a character below a rigid body).
+    /// `None` when it may. The chain of parents is walked as the world has it, except that it
+    /// leaves `via` for the parent it is about to have (`(entity, parent)`), for an entity
+    /// that is being attached with what is below it.
+    fn child_foul(
+        &self,
+        entity: &Entity,
+        via: Option<(EntityId, EntityId)>,
+    ) -> Option<(EntityId, bool, usize, Option<&'static str>)> {
+        let collider = holds_collider(entity);
+        if collider.is_none() && entity.character().is_none() {
+            return None;
+        }
+        let mut above = entity.parent;
+        for levels in 1..=MAX_HIERARCHY_DEPTH {
+            let parent = self.entities.get(above?)?;
+            if is_mover(parent) {
+                let body = parent.body().is_some();
+                // A character below a character walks there, and is carried: not foul.
+                return (collider.is_some() || body).then_some((parent.id, body, levels, collider));
+            }
+            above = match via {
+                Some((from, to)) if parent.id == from => Some(to),
+                _ => parent.parent,
+            };
+        }
+        None
     }
 
     /// The error for a `body` on the item `entity`, which sits in the slot `inside`: an item
@@ -3029,18 +3303,104 @@ const COUNTED: [Counted; 4] = [
     },
 ];
 
-/// The error for a `body` on entity `parent`, which has `child` below it.
-fn body_with_children(parent: EntityId, child: &Entity) -> WorldError {
-    Ctx::entity(parent).invalid(
-        "components",
-        "{\"type\": \"body\"}",
-        format!(
-            "a rigid body is a free entity: the physics moves it, and its children would not \
-             follow it (entity {} is below it); remove the `body` component, or the child's \
-             `parent`",
-            child.id
+/// Whether the ticks of a simulation move an entity by themselves: it has a `body` or a
+/// `character` component. What may stand below such an entity is [`World::check_child`]'s.
+fn is_mover(entity: &Entity) -> bool {
+    entity.body().is_some() || entity.character().is_some()
+}
+
+/// What of `entity` is a collider in the simulation: a `shape` that is solid, or a `model`
+/// that is (its boxes, its hulls); `None` when nothing is.
+fn holds_collider(entity: &Entity) -> Option<&'static str> {
+    if entity.shape().is_some_and(|shape| shape.solid) {
+        return Some("shape");
+    }
+    entity
+        .model()
+        .is_some_and(|model| model.solid)
+        .then_some("model")
+}
+
+/// The error for `child`, which stands below the mover `above`: a rigid body when `body`,
+/// else a character, `levels` up from the child. `collider` is the part of the child that is
+/// one ([`holds_collider`]); `None` with a child that is a character below a rigid body. Said
+/// of the mover (`of_mover`: the error is its `components`, for a change or a prefab that made
+/// it a mover above this child) or of the child (its `parent`).
+fn below_mover(
+    child: &Entity,
+    above: EntityId,
+    body: bool,
+    levels: usize,
+    collider: Option<&'static str>,
+    of_mover: bool,
+) -> WorldError {
+    let mover = if body { "a rigid body" } else { "a character" };
+    let component = if body { "body" } else { "character" };
+    let up = if levels == 1 {
+        String::new()
+    } else {
+        format!(", {levels} levels up")
+    };
+    let (what, fix) = match collider {
+        Some(part) => (
+            format!(
+                "below {mover} a child holds no collider: its `{part}` would be one where \
+                 entity {above} is moved, and shove it"
+            ),
+            format!(
+                "take `solid` off entity {}'s `{part}`, or the `parent` off it, or leave the \
+                 `{component}` off entity {above}",
+                child.id
+            ),
         ),
+        None => (
+            format!(
+                "below a rigid body a child is no character: its capsule would stand inside \
+                 entity {above} and shove it; a character rides in a seat (vehicle.enter), or \
+                 stands on the body, whose tick carries it"
+            ),
+            format!(
+                "take the `character` off entity {}, or the `parent` off it, or leave the \
+                 `{component}` off entity {above}",
+                child.id
+            ),
+        ),
+    };
+    if of_mover {
+        return Ctx::entity(above).invalid(
+            "components",
+            format!("{{\"type\": \"{component}\"}}"),
+            format!(
+                "an entity with a `{component}` may have children, which ride with it while \
+                 the world plays, but not this one (entity {} is below it{up}): {what}; {fix}",
+                child.id
+            ),
+        );
+    }
+    Ctx::entity(child.id).invalid(
+        "parent",
+        child
+            .parent
+            .map_or_else(|| "null".to_owned(), |p| p.to_string()),
+        format!("{what}{up}; {fix}"),
     )
+}
+
+/// How many levels up the root `root` is above `entity` among `placed` (the entities a prefab
+/// places, none in the world yet): `None` when it is not below it, or not within
+/// [`MAX_HIERARCHY_DEPTH`].
+fn levels_below(placed: &[Entity], entity: &Entity, root: EntityId) -> Option<usize> {
+    let mut levels = 1;
+    let mut above = entity.parent?;
+    while levels <= MAX_HIERARCHY_DEPTH {
+        if above == root {
+            return Some(levels);
+        }
+        let parent = placed.iter().find(|e| e.id == above)?;
+        levels += 1;
+        above = parent.parent?;
+    }
+    None
 }
 
 /// Two lists of ids in id order, each without a double, as one list in id order without

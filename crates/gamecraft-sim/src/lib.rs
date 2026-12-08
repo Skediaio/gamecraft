@@ -40,7 +40,8 @@
 //! input of their characters), the characters move (a character that is down takes no input; a
 //! landing from a fall costs health: [`falls`]), the rigid bodies move (one step of the
 //! physics, then each body's pose is written into its entity; [`physics`], *Rigid bodies*
-//! below), the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles
+//! below), the children of what moved are carried at their place in its frame (`hierarchy`),
+//! the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles
 //! fly ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`; the characters a
 //! segment may hit are found through the cells of the tick, [`cells`]). Then the events
 //! above are detected. The events of a tick are the scenario events above, then the `down` of
@@ -265,6 +266,7 @@ pub mod drivetrain;
 mod events;
 pub mod falls;
 pub mod held_back;
+mod hierarchy;
 mod incapacity;
 pub mod index;
 mod kit;
@@ -1577,6 +1579,18 @@ pub struct Sim {
     physics: physics::Physics,
     /// The entities of the running world with a `body` component, in id order.
     rigids: Vec<EntityId>,
+    /// The entities of the running world that have a parent, by parent: the children of
+    /// each, in id order ([`hierarchy`]). Brought up to date for the entities a take-over
+    /// touched, made again by a whole one.
+    children: BTreeMap<EntityId, Vec<EntityId>>,
+    /// The children the ticks carry ([`hierarchy`]): the children of the movers first, then
+    /// theirs, at most [`gamecraft_world::limits::MAX_HIERARCHY_DEPTH`] levels, each level
+    /// in id order. Made again at every take-over, from the movers and `children`.
+    carried_levels: Vec<Vec<EntityId>>,
+    /// How each carried child stands in its parent's frame, and where it and its parent
+    /// stood at the last pass ([`hierarchy`]): by entity. In the state hash under a mark,
+    /// through where each child stands.
+    carries: BTreeMap<EntityId, hierarchy::Carry>,
     /// The entities with a joint, in id order ([`Sim::sync_joints`]).
     joints: Vec<EntityId>,
     /// What each joint measures from: the frames it was made with, kept from one take-over
@@ -1884,6 +1898,9 @@ impl Sim {
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Vec::new(),
+            children: BTreeMap::new(),
+            carried_levels: Vec::new(),
+            carries: BTreeMap::new(),
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
@@ -5514,6 +5531,8 @@ impl Sim {
             let actions = self.sync_actions();
             // The mounts turn towards where their gunners look, now the vehicles moved.
             self.step_mounts();
+            // Now that every mover has stepped, the children of what moved are carried.
+            self.carry_children();
             let shots = self.shoot();
             let hits = self.fly();
             // Who a round hit or a fall hurt in this tick, before the events go their way:
@@ -6926,6 +6945,8 @@ impl Sim {
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
         self.move_door_colliders();
+        // The children the ticks carry, below the movers of the world taken over.
+        self.sync_carries(&running, touched.as_deref());
         // A body in somebody's hands that the change made again is where the world puts it
         // now: it leaves the hands, said as the tick that just ended.
         for body in std::mem::take(&mut self.unheld) {
@@ -8179,7 +8200,8 @@ impl Sim {
     /// ([`treat`]), the slot in the hands of the characters that carry `weapons` where it is
     /// not the document's, their switches under way and what each slot keeps
     /// ([`weapons`] docs), and what the behaviours that set a skill number know and feel
-    /// ([`ai`]). Events waiting to be
+    /// ([`ai`]), and the children the ticks carry, each with its parent and where it stands
+    /// ([`hierarchy`]). Events waiting to be
     /// taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
@@ -8362,6 +8384,7 @@ impl Sim {
         self.hash_climb(&mut hasher);
         self.hash_swim(&mut hasher);
         self.hash_doors(&mut hasher);
+        self.hash_carried(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
         hasher.finish()

@@ -380,6 +380,16 @@ fn every_listed_example_runs() {
             );
             fresh.session_mut().replace_document(world);
         }
+        // `entity.detach`'s example frees the crate, which stands on its own in the example
+        // world (giving it a parent would change its hash): it is attached to the oak first,
+        // as `entity.attach`'s own example does.
+        if id == "entity.detach" {
+            ok(
+                &mut fresh,
+                "entity.attach",
+                json!({"id": "Crate", "parent": "Oak"}),
+            );
+        }
         // The sheet and tile map commands' examples name the sheet `town` and the entity
         // `Ground` (as the engine's tests/examples.rs gives them), which the example world has
         // not (giving it either would change its hash): the session gets them first.
