@@ -62,7 +62,9 @@ const MIN_FACE_DISTANCE_M: f64 = 1e-9;
 const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg (the same \
     facing as a compass bearing: degrees clockwise from north, 0 to 359), pitch_deg (always 0: a \
     character stands upright), roll_deg (0), velocity, grounded, \
-    water_depth_m: number | null (the water it stands in), swimming?: true | false (only while its \
+    water_depth_m: number | null (the water it stands in), water_flow_mps: [x, z] | null (how that \
+    water moves, metres per second on the world's axes; [0, 0] when it is still), \
+    swimming?: true | false (only while its \
     `character` has a `swim` block: whether it floats in deep water; `design/water.md`), \
     health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
@@ -236,6 +238,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "velocity": body.velocity,
                 "grounded": body.grounded,
                 "water_depth_m": sim.water_depth(e.id),
+                "water_flow_mps": sim.water_flow(e.id),
                 "health": health_json(e),
                 "behaviour": behaviour_json(sim, e.id),
                 "magazine": magazine_json(sim, e.id),

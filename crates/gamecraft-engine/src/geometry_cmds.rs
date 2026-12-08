@@ -126,8 +126,9 @@ fn ground_height_spec() -> CommandSpec {
         "Ground Height",
         "The terrain's height, surface normal and slope at a point of the ground plane of the \
          current world, and whether the point is under water (a `water` component: the surface \
-         there is \"water\" and `water_depth_m` how deep the ground is under it, else the \
-         surface is \"ground\" and both are null). A rut the wheels of the run left in soft \
+         there is \"water\", `water_depth_m` how deep the ground is under it and \
+         `water_flow_mps` how that water moves, else the surface is \"ground\" and all three \
+         are null). A rut the wheels of the run left in soft \
          ground (`design/vehicle-dynamics.md`, *Step 4*) is taken off the height, and \
          `rut_depth_m` says how deep: 0 where none is. Terrain only (shapes are not ground); \
          null outside the terrain or without one.",
@@ -141,7 +142,7 @@ fn ground_height_spec() -> CommandSpec {
         ],
         "{x, z, height_m: number | null, normal: [x, y, z] | null, slope_deg: number | null, \
          surface: \"ground\" | \"water\" | null, water_level_m: number | null, water_depth_m: \
-         number | null, rut_depth_m: number | null}",
+         number | null, water_flow_mps: [x, z] | null, rut_depth_m: number | null}",
         json!({"x": 8, "z": -10}),
     )
     .query()
@@ -162,7 +163,10 @@ fn ground_point(
     let slope = normal.map(|[nx, ny, nz]| rad_to_deg((nx * nx + nz * nz).sqrt().patan2(ny)));
     // Under water when a water area covers the point and its surface is above the ground.
     let wet = height.and_then(|h| depth_at(areas, x, z, h));
-    let level = wet.and_then(|_| surface_at(areas, x, z)).map(|a| a.level);
+    let surface = wet.and_then(|_| surface_at(areas, x, z));
+    let level = surface.map(|a| a.level);
+    // How the water there moves, [x, z] metres per second: [0, 0] where it is still.
+    let flow = surface.map(|a| a.flow);
     json!({
         "x": x,
         "z": z,
@@ -172,6 +176,7 @@ fn ground_point(
         "surface": height.map_or(Value::Null, |_| if wet.is_some() { json!("water") } else { json!("ground") }),
         "water_level_m": level,
         "water_depth_m": wet,
+        "water_flow_mps": flow,
         "rut_depth_m": height.map(|_| rut_m),
     })
 }
@@ -208,7 +213,8 @@ fn ground_spec() -> CommandSpec {
         ],
         "{points: [{x, z, height_m: number | null, normal: [x, y, z] | null, slope_deg: \
          number | null, surface: \"ground\" | \"water\" | null, water_level_m: number | null, \
-         water_depth_m: number | null, rut_depth_m: number | null}, ...]}: one per point \
+         water_depth_m: number | null, water_flow_mps: [x, z] | null, rut_depth_m: number | \
+         null}, ...]}: one per point \
          given, in order",
         json!({"points": [[8, -10], [12, -4], [500, 500]]}),
     )
