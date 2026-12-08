@@ -743,6 +743,27 @@ fn the_heavy_four_by_four_is_driven_by_input_records_through_the_commands() {
         "vehicle.enter",
         json!({"entity": "Driver", "vehicle": "4x4"}),
     );
+    // At rest the dashboard reads the automatic's first gear and 0 km/h (for a vehicle that
+    // was never stepped the bindings read neutral and the idle from its component).
+    {
+        let widgets = run(&mut s, "hud.state", json!({"for": "Driver"}))["widgets"].clone();
+        let of = |bind: &str| {
+            widgets
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["bind"] == bind)
+                .map(|w| w["value"].clone())
+        };
+        assert_eq!(of("vehicle.gear"), Some(json!(1)), "{widgets}");
+        let speed = widgets
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["bind"] == "vehicle.speed_kmh")
+            .map(|w| w["text"].clone());
+        assert_eq!(speed, Some(json!("0 km/h")), "{widgets}");
+    }
     let look = |s: &mut Session| run(s, "vehicle.inspect", json!({"entity": "4x4"}));
     let speed_kmh = |s: &mut Session| {
         run(s, "vehicle.inspect", json!({"entity": "4x4"}))["speed_mps"]
