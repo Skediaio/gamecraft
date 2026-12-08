@@ -817,6 +817,61 @@ pub enum EventKind {
         /// Where it stands now, world metres.
         at: [f64; 3],
     },
+    /// The round `projectile` of the launcher of `shooter` met the zone `zone` of the vehicle
+    /// `target` ([`crate::vehicle_damage`]): at `point`, on the surface whose outward normal
+    /// is `normal`, with `speed_mps` and `energy_j` going in. It went through the zone's
+    /// armour (`penetrated`, with `outcome: through`) and took `damage` off the zone's health,
+    /// or it did not: `ricochet` (it bounced off, and flies on) or `stopped` (its flight ended
+    /// there). A trigger waits for it with `{"event": "vehicle_hit", "who"?, "target"?}`.
+    VehicleHit {
+        /// The projectile's number.
+        projectile: u64,
+        /// The entity whose launcher fired it (`$who`).
+        shooter: EntityId,
+        /// The vehicle (`$target`).
+        target: EntityId,
+        /// The zone, by its name.
+        zone: String,
+        /// Where, world metres.
+        point: [f64; 3],
+        /// The surface's outward normal there.
+        normal: [f64; 3],
+        /// The round's speed going in, metres per second.
+        speed_mps: f64,
+        /// Its energy going in, joules.
+        energy_j: f64,
+        /// Whether it went through the zone's armour.
+        penetrated: bool,
+        /// The health it took off the zone (0 when it did not go through).
+        damage: f64,
+        /// What it did there.
+        outcome: VehicleOutcome,
+    },
+    /// The zone `zone` of the vehicle `target` reached no health ([`crate::vehicle_damage`]):
+    /// from now a wheel's tyre is flat, an engine gives no torque or a tank leaks, until
+    /// `vehicle.repair` mends it. `who` is the shooter whose round did it. It comes after that
+    /// round's `vehicle_hit`. A trigger waits for it with `{"event": "vehicle_disabled",
+    /// "who"?, "target"?}`.
+    VehicleDisabled {
+        /// The shooter whose round disabled it (`$who`).
+        who: EntityId,
+        /// The vehicle (`$target`).
+        target: EntityId,
+        /// The zone, by its name.
+        zone: String,
+    },
+}
+
+/// What a round did at the armour of a zone of a vehicle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleOutcome {
+    /// It bounced off the surface and flies on.
+    Ricochet,
+    /// It stopped at the armour: its flight ended there.
+    Stops,
+    /// It went through.
+    Through,
 }
 
 /// A slot of a container, as an event names where an item came from.
@@ -891,6 +946,8 @@ impl EventKind {
             EventKind::Entered { .. } => "entered",
             EventKind::Exited { .. } => "exited",
             EventKind::NavHeld { .. } => "nav.held",
+            EventKind::VehicleHit { .. } => "vehicle_hit",
+            EventKind::VehicleDisabled { .. } => "vehicle_disabled",
         }
     }
 
@@ -928,7 +985,8 @@ impl EventKind {
             | EventKind::Entered { who, .. }
             | EventKind::Exited { who, .. }
             | EventKind::ClipEnded { who, .. }
-            | EventKind::NavHeld { who, .. } => Some(*who),
+            | EventKind::NavHeld { who, .. }
+            | EventKind::VehicleDisabled { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. }
             | EventKind::DoorOpened { who, .. }
@@ -941,7 +999,8 @@ impl EventKind {
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. }
             | EventKind::Fragment { shooter, .. }
-            | EventKind::PlateFailed { shooter, .. } => Some(*shooter),
+            | EventKind::PlateFailed { shooter, .. }
+            | EventKind::VehicleHit { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
             EventKind::Fracture { .. } => None,
         }
@@ -991,6 +1050,9 @@ impl EventKind {
             | EventKind::Revived { target, .. }
             | EventKind::Entered { target, .. }
             | EventKind::Exited { target, .. } => Some(*target),
+            EventKind::VehicleHit { target, .. } | EventKind::VehicleDisabled { target, .. } => {
+                Some(*target)
+            }
             EventKind::NavHeld { target, .. } => *target,
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }

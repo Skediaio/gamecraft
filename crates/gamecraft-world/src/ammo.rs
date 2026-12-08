@@ -80,6 +80,13 @@ pub struct Ammo {
     /// Tissue penetration depth, metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tissue_depth_m: Option<f64>,
+    /// The round's penetration of armour, millimetres of rolled homogeneous armour equivalent
+    /// at `penetration_ref_mps` ([`Launcher::penetration_mm`]); both together or neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_mm: Option<f64>,
+    /// The speed `penetration_mm` is given at, metres per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration_ref_mps: Option<f64>,
     /// How the projectile fragments in tissue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fragmentation: Option<Fragmentation>,
@@ -292,6 +299,8 @@ impl Ammo {
                 ("ballistic_coefficient", self.ballistic_coefficient),
                 ("diameter_mm", self.diameter_mm),
                 ("tissue_depth_m", self.tissue_depth_m),
+                ("penetration_mm", self.penetration_mm),
+                ("penetration_ref_mps", self.penetration_ref_mps),
             ] {
                 if let Some(value) = value
                     && !(value.is_finite() && value >= 0.0)
@@ -340,6 +349,8 @@ impl Ammo {
             diameter_mm: self.diameter_mm,
             penetrator: self.penetrator,
             tissue_depth_m: self.tissue_depth_m,
+            penetration_mm: self.penetration_mm,
+            penetration_ref_mps: self.penetration_ref_mps,
             fragmentation: self.fragmentation.clone(),
             sound_event: self.sound_event.clone(),
             ..Launcher::default()

@@ -1320,6 +1320,23 @@ const LAUNCHER_FIELDS: &[Field] = &[
          zone of a body it enters (design/ballistics.md, Bodies). Left out: not said.",
     ),
     field(
+        "penetration_mm",
+        "number",
+        Some("mm"),
+        "The round's penetration of armour at the speed `penetration_ref_mps` names, above 0 \
+         and at most 1000, in millimetres of rolled homogeneous armour equivalent: its card. \
+         Against armour it goes `penetration_mm x (speed / penetration_ref_mps)^2` deep, by \
+         its energy as through a material (design/physics.md, *Vehicle damage*). Both together \
+         or neither. Left out: the round goes through no armour. Written only when set.",
+    ),
+    field(
+        "penetration_ref_mps",
+        "number",
+        Some("m/s"),
+        "The speed the round's `penetration_mm` is given at, above 0 and at most 3000. Needs \
+         `penetration_mm`. Left out with it. Written only when set.",
+    ),
+    field(
         "fragmentation",
         "{reliable_above_mps, none_below_mps, after_depth_m, fragments, point_share, spread_m, \
          fragment_depth_m}",
@@ -1822,6 +1839,33 @@ const VEHICLE_FIELDS: &[Field] = &[
          `handbrake_torque_nm` 0 to 1e5 at a full handbrake (twice the brake's torque). Left \
          out: the brake is `brake_force_n`. Written only when given.",
     ),
+    field(
+        "zones",
+        "[{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
+health?, capacity_l?, leak_l_per_s?}]",
+        None,
+        "The vehicle's hit zones, 0 to 32: the parts a round can meet, each with its armour \
+and its health (design/physics.md, *Vehicle damage*). `name` is how the events and \
+vehicle.repair name it (1 to 64 characters, a lowercase letter, then lowercase letters, \
+digits and `_`). A zone is a wheel's tyre (`wheel`: its place in `wheels`) or `box` {at, \
+size}: a box in the entity's own frame, `at` its centre and `size` its extent, metres; or \
+`node`: a named node of the entity's model (`engine`, or `engine_collider` where the model \
+follows the convention of its collision nodes), the box around its triangles as the host \
+measured the asset, placed as the model is (a node the asset does not have gives no shape to \
+meet). Exactly one of the three. `part` is what it is for: `engine` (no torque at no health), `fuel` (a tank at no health \
+leaks `leak_l_per_s` litres per second, 0 to 100, 0.1, of the `capacity_l` litres it starts \
+full with, above 0 to 1e5; at 0 the engine gives no torque) or `crew` (a round that goes \
+through goes on into the cabin); any other text is a pack's own. `armour_mm` 0 to 1000, \
+millimetres of rolled homogeneous armour equivalent (0), on every face `faces_mm` does not \
+name: {front, back, left, right, top, bottom} in the entity's own frame (front is -z, right \
++x). A round meets the armour of the face it enters, thicker along its path as the path is \
+more oblique (`thickness / cos(angle)`): it goes through what its launcher's card lets at \
+its speed (`penetration_mm`), and stops otherwise; below `ricochet_deg` (0 to 90, 20) \
+between its path and the surface it bounces off. A round that goes in takes `health` (above \
+0 to 1e6, 100) off the zone; at 0 the zone is disabled. A vehicle with zones is not a wall to \
+a round: the round meets its zones and passes where there is none. Left out: none. Not \
+written while empty.",
+    ),
 ];
 
 const JOINT_FIELDS: &[Field] = &[
@@ -2072,7 +2116,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "raise_s": 0.3, "muzzle_velocity_mps": 790, "barrel_m": 0.508, "reference_barrel_m": 0.508, "velocity_per_barrel_m": 300, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
+        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "raise_s": 0.3, "muzzle_velocity_mps": 790, "barrel_m": 0.508, "reference_barrel_m": 0.508, "velocity_per_barrel_m": 300, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "penetration_mm": 20, "penetration_ref_mps": 800, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
     },
     Kind {
         kind: "weapons",
@@ -2341,7 +2385,10 @@ const KINDS: &[Kind] = &[
                   (vehicle.enter, vehicle.exit); with a `drivetrain` the `handbrake`, the \
                   `clutch` pedal and the gearbox's and differentials' buttons as well. \
                   vehicle.add, vehicle.set, vehicle.remove and \
-                  vehicle.inspect drive it while playing. Taking the entity or its body away \
+                  vehicle.inspect drive it while playing. Its `zones` are where a round can \
+                  hurt it: each with armour and health; a wheel at no health goes flat, an \
+                  engine gives no torque, a tank leaks, and vehicle.repair mends them. Taking \
+                  the entity or its body away \
                   takes the vehicle, its seats and its input along.",
         fields: VEHICLE_FIELDS,
         minimal: || json!({"type": "vehicle", "wheels": [{"position": [0.0, 0.0, -1.0]}]}),
@@ -2360,26 +2407,35 @@ const KINDS: &[Kind] = &[
                 wheel
             };
             json!({"type": "vehicle", "wheels": [
-            wheel([-0.8, 0.0, -1.3], true, false),
-            wheel([0.8, 0.0, -1.3], true, false),
-            wheel([-0.8, 0.0, 1.3], false, true),
-            wheel([0.8, 0.0, 1.3], false, true)
-        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0, "wheel_substeps": 12, "anti_roll": [
-            {"wheels": [0, 1], "n_per_m": 60000.0}
-        ], "seats": [
-            {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
-            {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
-        ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck", "drivetrain": {
-            "engine": {"torque_curve": [
-                {"rpm": 700, "torque_nm": 260.0}, {"rpm": 1400, "torque_nm": 480.0},
-                {"rpm": 2200, "torque_nm": 520.0}, {"rpm": 3200, "torque_nm": 400.0}],
-                "inertia_kg_m2": 0.6, "braking_nm": 90.0},
-            "clutch": {"torque_nm": 650.0},
-            "gearbox": {"ratios": [4.2, 2.4, 1.5, 1.0, 0.72], "reverse": 3.8, "final_drive": 4.1,
-                "mode": "manual", "shift_time_s": 0.35},
-            "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
-        }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
-            "handbrake_torque_nm": 2500.0}})
+                wheel([-0.8, 0.0, -1.3], true, false),
+                wheel([0.8, 0.0, -1.3], true, false),
+                wheel([-0.8, 0.0, 1.3], false, true),
+                wheel([0.8, 0.0, 1.3], false, true)
+            ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0, "wheel_substeps": 12, "anti_roll": [
+                {"wheels": [0, 1], "n_per_m": 60000.0}
+            ], "seats": [
+                {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
+                {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
+            ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck", "drivetrain": {
+                "engine": {"torque_curve": [
+                    {"rpm": 700, "torque_nm": 260.0}, {"rpm": 1400, "torque_nm": 480.0},
+                    {"rpm": 2200, "torque_nm": 520.0}, {"rpm": 3200, "torque_nm": 400.0}],
+                    "inertia_kg_m2": 0.6, "braking_nm": 90.0},
+                "clutch": {"torque_nm": 650.0},
+                "gearbox": {"ratios": [4.2, 2.4, 1.5, 1.0, 0.72], "reverse": 3.8, "final_drive": 4.1,
+                    "mode": "manual", "shift_time_s": 0.35},
+                "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
+            }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
+                "handbrake_torque_nm": 2500.0}, "zones": [
+                {"name": "front_left", "wheel": 0},
+                {"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]},
+                 "part": "engine", "armour_mm": 6.0, "health": 800.0},
+                {"name": "tank", "box": {"at": [-0.5, 0.7, 1.4], "size": [0.8, 0.6, 0.8]},
+                 "part": "fuel", "armour_mm": 6.0, "capacity_l": 95.0, "leak_l_per_s": 0.2},
+                {"name": "cabin", "box": {"at": [0.0, 1.2, -0.5], "size": [1.8, 0.9, 1.8]},
+                 "part": "crew", "armour_mm": 10.0, "faces_mm": {"front": 12.0},
+                 "ricochet_deg": 25.0}
+            ]})
         },
     },
     Kind {

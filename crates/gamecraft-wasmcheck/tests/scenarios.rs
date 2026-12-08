@@ -104,6 +104,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-slope",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
+            "vehicle-damage",
             "character-body-lanes",
             "vault-wall",
             "recoil-and-sway",
@@ -2415,4 +2416,88 @@ fn recoil_and_sway_hashes_as_pinned() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// The vehicle damage scene's (`vehicle-damage`) checkpoints: tick 0, after each command and
+/// every second to the seventh.
+const VEHICLE_DAMAGE_HASHES: usize = 14;
+
+/// The native hashes of the vehicle damage scene (`vehicle-damage`).
+const VEHICLE_DAMAGE_PINS: [&str; VEHICLE_DAMAGE_HASHES] = [
+    "dbae0def9ccbce03",
+    "2838ab726925b9a0",
+    "171ab64725ecfefa",
+    "8e01f2e38d0bbe7b",
+    "6f8347ada86c00ba",
+    "c0159a10df275775",
+    "6f7e90042e26f85e",
+    "2efe530b12edd791",
+    "446dd06c58bdbd8c",
+    "1e68f5d3bdf869a3",
+    "88184441d4b6c85e",
+    "aec0d8e715cc07ec",
+    "2c5061c3b737728e",
+    "0b23f3e58e185e37",
+];
+
+/// The vehicle damage scene (`vehicle-damage`, `docs/design/physics.md`, *Vehicle damage*):
+/// a heavy round kills the engine and the car stays under an open throttle, a pistol-class
+/// round flattens the rear-left tyre, the engine mended the car drives and pulls to the left,
+/// and every zone mended it brakes.
+#[test]
+fn the_vehicle_damage_scene_hashes_are_pinned_a_dead_engine_stays_and_a_flat_tyre_pulls() {
+    let o = outcome("vehicle-damage");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(VEHICLE_DAMAGE_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "the metres the base went with a dead engine under an open throttle, thousandths",
+            "the metres the base went left in four seconds on a flat rear-left tyre, thousandths",
+            "the metres the base went in four seconds on a flat rear-left tyre, thousandths",
+            "whether the engine ran again once mended, with the tyre still flat",
+            "the speed at the end of the drive, thousandths of a metre per second",
+            "6 events",
+        ],
+        "{readings:?}"
+    );
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "driver seated",
+            "tick 1",
+            "the heavy round fired, the throttle open",
+            "tick 60",
+            "the pistol round fired",
+            "tick 120",
+            "engine mended",
+            "tick 180",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "every zone mended",
+            "tick 420",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..VEHICLE_DAMAGE_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, VEHICLE_DAMAGE_PINS, "golden hash changed: {got:#?}");
+    let values: Vec<&str> = o.hashes[VEHICLE_DAMAGE_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let dead: i64 = values[0].parse().unwrap();
+    assert!(
+        dead.abs() < 100,
+        "a dead engine: {dead} thousandths of a metre"
+    );
+    let left: i64 = values[1].parse().unwrap();
+    assert!(left < -5, "a flat rear-left tyre pulls to the left: {left}");
+    let went: i64 = values[2].parse().unwrap();
+    assert!(went < -1000, "it drives once the engine is mended: {went}");
+    assert_eq!(values[3], "true", "{}", values[3]);
 }

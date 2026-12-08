@@ -76,6 +76,7 @@ mod timers;
 mod tourniquet;
 mod tyre_grip;
 mod vault;
+mod vehicle_damage;
 mod vehicles;
 mod walk;
 mod water;

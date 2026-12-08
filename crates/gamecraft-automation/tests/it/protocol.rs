@@ -719,16 +719,24 @@ fn every_listed_example_runs() {
                 steer: z < 0.0,
                 ..gamecraft_world::Wheel::at([x, 0.0, z])
             };
-            crate_.set_component(gamecraft_world::Component::Vehicle(
-                gamecraft_world::Vehicle::on(vec![
-                    wheel(-0.8, -1.3),
-                    wheel(0.8, -1.3),
-                    wheel(-0.8, 1.3),
-                    wheel(0.8, 1.3),
-                ]),
-            ));
+            let mut vehicle = gamecraft_world::Vehicle::on(vec![
+                wheel(-0.8, -1.3),
+                wheel(0.8, -1.3),
+                wheel(-0.8, 1.3),
+                wheel(0.8, 1.3),
+            ]);
+            // `vehicle.repair` mends hit zones: its example needs one to mend, and the
+            // simulation running.
+            if id == "vehicle.repair" {
+                vehicle.zones = vec![gamecraft_world::VehicleZone::boxed(
+                    "engine",
+                    [0.0, 0.5, -1.6],
+                    [1.4, 0.8, 1.0],
+                )];
+            }
+            crate_.set_component(gamecraft_world::Component::Vehicle(vehicle));
             fresh.session_mut().replace_document(world);
-            if id == "vehicle.inspect" {
+            if id == "vehicle.inspect" || id == "vehicle.repair" {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }

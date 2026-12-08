@@ -955,6 +955,106 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   library resolves against it). A vehicle on a character's capsule pushes it as a body does.
   No nav mesh for vehicles (`decisions.md`, *Seats*).
 
+### Vehicle damage (2026-12-08)
+
+A vehicle takes hits by zone: the `vehicle` component lists `zones: [{name, wheel | box: {at,
+size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, capacity_l?, leak_l_per_s?}]`,
+at most 32, in the entity's own frame (the format is `control-protocol.md`, `vehicle.add`). A
+zone is a wheel's tyre (`wheel`: its place in `wheels`, a cylinder of the wheel's radius about
+its axle, standing where the component hangs it at rest), `box` {at, size} (a box, metres
+before the entity's scale, as its `shape`) or `node` (a named node of the entity's model,
+`engine` or `engine_collider` where it follows the convention of its collision nodes: the box
+the host measured around its triangles, [`NodePart`], placed as the model is; a node the asset
+does not have gives no shape to meet), exactly one of the three. Its `name` is how the events
+and `vehicle.repair` name it.
+`part` says what it is for: `engine`, `fuel` or `crew` (a pack may name its own, understood no
+further): the engine gives no torque at no health, a tank at no health leaks `leak_l_per_s`
+(0.1 l/s) of the `capacity_l` litres it starts full with, and a round that goes through the
+cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
+
+- **Meeting a zone.** A vehicle with zones is no wall to a round: the chassis is left out of
+  what a round meets (`combat::Field::zoned`), and the round meets the zones instead, the
+  nearest face first, as it meets surfaces ([`penetrate::segment`]): each face it enters. The
+  face it leaves a hollow zone (`crew`) through is no meeting: a round inside the cabin pays
+  nothing to get out, and goes on from just inside the wall it came in by (the same face is
+  not met twice). Where there is no zone the round passes, out of the far side or into
+  whatever is behind. Inside the cabin it meets the seated characters as it meets any body
+  (their hit zones, or a body without zones). A round that starts inside a zone (a muzzle in
+  the cabin) pays nothing to enter.
+- **The rule of the armour.** A round meets the armour of the face it enters: `armour_mm`
+  (0), or what `faces_mm` says of that face ({front, back, right, left, top, bottom}; front is
+  -z, right +x). Along its path the armour is thicker as the path is more oblique:
+  `armour_mm / cos(angle)`, the cosine rule of every armour manual (a path within about 1
+  degree of the surface never goes through). The round goes through what its card lets at its
+  speed: `penetration_mm x (speed / penetration_ref_mps)^2`, the launcher's or its round's
+  (`Launcher::penetration_mm`, `Ammo::penetration_mm`; `design/ballistics.md`, *As built:
+  a round's penetration card*): a card in millimetres of rolled homogeneous armour equivalent
+  at one speed, scaled by the square of the speed, the simplest published law and the one a
+  card gives for free (de Marre's law of 1886, the first of them, puts the exponent on the
+  speed at 1.43 for full-calibre steel shot; the square is the brief's choice, and it is the
+  energy rule a material's layer follows in this design). A round without a card goes through
+  no armour, but none at all. Below `ricochet_deg` (20; 0: never) between its path and the
+  surface it bounces off, as off a material (`RICOCHET_RESTITUTION`, the seeded scatter), and
+  flies on; else, where it does not go through, it stops there. Through, it comes out with the
+  share of its energy the armour left (`(penetration - armour) / penetration`), turned by a
+  seeded cone of 2 mrad per millimetre it went through (at most
+  `penetrate::MAX_DEFLECTION_MRAD`), and from then on it tumbles as after any surface. What
+  it left in the zone is its damage: all it had where it ends (a solid zone: the round's flight
+  ends there, `hit` says the vehicle and the zone), the share the armour took where it goes on
+  (the cabin): `energy x damage_per_joule`, off the zone's health.
+- **What a hurt zone does** (`vehicle_damage::VehicleDamage`, kept by the entity's vehicle, not
+  its body: it outlives a body made again by `vehicle.set` while the zones are the same, and
+  goes with the component). A zone at no health is disabled, until `vehicle.repair` mends it:
+  - a wheel's tyre is flat: it stands at `FLAT_RADIUS_SHARE` (0.75) of its radius from the next
+    tick, keeps `FLAT_GRIP_SHARE` (0.6) of what the surface under it leaves of its grip, and
+    drags back with `FLAT_DRAG_SHARE` (0.06, four times a tyre on tarmac) of its load, as an
+    impulse at its wheel against the way the vehicle moves, never more than what stops it: a
+    wheel on one side turns the vehicle to its side (a flat front-left tyre pulls it left by
+    more than a metre in fifty);
+  - an engine gives no torque: the throttle is not read (0 to the wheels and to the
+    drivetrain), so the vehicle coasts;
+  - a tank leaks `leak_l_per_s` a second; at 0 litres the engine gives no torque as well, and
+    nothing more comes out.
+- **Commands and state.** `vehicle.add` and `vehicle.set` take `zones` (null takes them away);
+  `vehicle.repair {entity, zone?}` is a play command (journaled, allowed in a trigger's `do`)
+  that mends one zone by name or every one: health whole again and a tank full. Refused, naming
+  `zone` and the nearest, for a zone the vehicle does not have. `vehicle.inspect` and
+  `sim.state` list `zones` (each its `name`, `part`, `hollow`, `health`, `health_max`, and for
+  a tank `fuel_l` and `leaked_l`), `engine_runs`, and each wheel's `flat`. The state hash
+  writes what is hurt, only while anything is (`HASH_MARK_VEHICLE_DAMAGE`): a vehicle whose
+  zones are whole moves as one without zones, to the bit (their state hashes differ in the
+  world's own text alone, which lists the zones).
+- **Events.** `vehicle_hit {projectile, shooter, target, zone, point, normal, speed_mps,
+  energy_j, penetrated, damage, outcome: ricochet | stopped | through}` for every face of a
+  zone a round meets, and
+  `vehicle_disabled {who, target, zone}` when a zone reaches no health, after that round's
+  `vehicle_hit`; a trigger waits for either (`scenario.md`).
+- **Proven by.** The sim's `vehicle_damage` tests: a pistol-class round (a card of 10 mm at
+  360 m/s) does not go through 10 mm at 50 m and a heavy machine gun's ball round (20 mm at
+  800 m/s) does at 100 m, losing what the armour took; a round along the chassis outside every
+  zone passes through the vehicle; a round at 10 degrees off the cabin's flank bounces off; a
+  round through the cabin goes on into the driver seated there; a dead engine coasts to rest
+  under an open throttle and drives again once repaired; a flat front-left tyre pulls the
+  vehicle more than a metre left in fifty where the whole one holds its line; a dead tank
+  leaks its rate, the engine stops at 0 litres, and a repair refills it; the same shots give
+  the same hash and a whole-zoned vehicle drives to the same place as one without zones, to
+  the bit. The unit tests of `vehicle_damage`: the card's rule at its speeds, never a number
+  that is not finite, a card that fits no damage, a tank's leak, and a zone that is a named
+  node of the model met where the same box is, from every side. The engine's
+  `vehicle_damage` tests: the refusals by name (a field that is not a zone's with the nearest,
+  a wrong shape, the document's check, a half-given card), `vehicle.inspect` and `sim.state`
+  before and after, `vehicle.repair` by name and all, its refusals, a trigger on
+  `vehicle_hit` and one whose `do` repairs, the journal and its replay.
+- **Open.** Fire: a tank at no health leaks, and whether it burns is an event and a point a
+  game decides (a `vehicle_disabled` is what a trigger has today). No spall behind armour, no
+  overpressure, no cumulation: a shaped charge's card would be a number at one speed like any
+  other, but the rule of a hollow charge is not a round's. A zone's health is one number: no
+  partial damage of an engine (less torque) or of a wheel (a slow puncture). A round's
+  deflection in armour is a seeded cone, not a function of the obliquity. Nothing of it is in
+  the document: a kept world has every zone whole. A vehicle without a dynamic body (a static
+  prop with a `vehicle` component) keeps a chassis that stops rounds: the zones are met only
+  of a vehicle the physics drives.
+
 ### Seats (2026-12-05)
 
 A seat is data of the `vehicle` component: `seats: [{id, role, position, exit, yaw_deg?,

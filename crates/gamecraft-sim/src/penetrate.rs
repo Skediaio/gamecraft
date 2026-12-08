@@ -26,7 +26,10 @@
 //!   world does not have, and the ground (which has no far side): the round stops there, as
 //!   every round did before materials. A character's body is not a material: a round stops in
 //!   it ([`crate::combat`]), unless the character has hit zones, and then
-//!   [`zones`](crate::zones) walks it through them (a plate is a layer like any other).
+//!   [`zones`](crate::zones) walks it through them (a plate is a layer like any other). A
+//!   vehicle with hit zones is met the same way, zone by zone ([`crate::vehicle_damage`]):
+//!   its chassis is left out of the solids, and each zone's armour has its own rule, a card
+//!   in millimetres at a reference speed.
 //!
 //! Every draw comes from the world's seed, forked by a label, the round's id and its number of
 //! turns, so a replay gives the same flight on every platform. A round goes on from a surface
@@ -43,6 +46,7 @@ use crate::cells::Capsule;
 use crate::combat::{Cast, Field, Projectile, cone_offset, impact};
 use crate::events::EventKind;
 use crate::ray;
+use crate::vehicle_damage::{self, ZoneHit};
 use crate::wear::WornPlates;
 use crate::zones::{self, Met, Wound};
 
@@ -252,13 +256,15 @@ fn speed_of(v: [f64; 3]) -> f64 {
 }
 
 /// Flies one projectile over one substep: from where it is to where the flight model puts it
-/// (`end`, with `end_velocity`), meeting what lies on the segment. `Some` when its flight ends
-/// at a surface it could not pass ([`Struck`]), with the `penetrate` and `ricochet` events of
-/// the surfaces it did pass before it in `events` and what those cost the bodies they went
-/// through in `wounds`; `None` when it flies on, and then it is at the end of what is left of
-/// the segment. With nothing on the segment it is exactly where the flight model puts it, as
-/// every round always was. What a plate that wears took off a round is written into `wear`
-/// ([`crate::wear`]).
+/// (`end`, with `end_velocity`), meeting what lies on the segment: the surfaces of the solids,
+/// the bodies of the characters with hit zones and the zones of the vehicles that have them
+/// ([`crate::vehicle_damage`]), the nearest first. `Some` when its flight ends at a surface it
+/// could not pass ([`Struck`]), with the `penetrate`, `ricochet` and `vehicle_hit` events of
+/// the surfaces it did pass before it in `events`, what those cost the bodies they went
+/// through in `wounds` and the zones in `zone_hits`; `None` when it flies on, and then it is
+/// at the end of what is left of the segment. With nothing on the segment it is exactly where
+/// the flight model puts it, as every round always was. What a plate that wears took off a
+/// round is written into `wear` ([`crate::wear`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn segment<'c>(
     field: &Field<'_>,
@@ -270,6 +276,7 @@ pub(crate) fn segment<'c>(
     tests: &mut u64,
     events: &mut Vec<EventKind>,
     wounds: &mut Vec<Wound>,
+    zone_hits: &mut Vec<ZoneHit>,
     wear: &mut BTreeMap<EntityId, WornPlates>,
 ) -> Option<Struck> {
     let start = p.position;
@@ -287,21 +294,83 @@ pub(crate) fn segment<'c>(
     // after a surface it flies at the speed it came out with.
     let (mut here, mut there) = (speed_of(p.velocity), speed_of(end_velocity));
     let mut met = 0usize;
-    while let Some(strike) = impact(field, cast, pos, dir, remaining, skip, near, tests) {
+    loop {
+        // The nearest solid, the chassis of a vehicle with zones left out: a round meets its
+        // zones instead.
+        let solid = impact(field, cast, pos, dir, remaining, skip, near, tests);
+        // The nearest face of a zone of a vehicle with zones: one it enters, or one it leaves
+        // a hollow zone through.
+        let face = vehicle_damage::next(field, pos, dir, remaining);
+        let face_first = face.as_ref().is_some_and(|face| {
+            solid
+                .as_ref()
+                .is_none_or(|s| face.at_m <= s.found.hit.distance_m)
+        });
+        // The round's speed at a distance `t` along the segment, interpolated while nothing
+        // turned it yet.
+        let first = met == 0;
+        let speed_at = |t: f64| {
+            if first {
+                let k = if len > 0.0 {
+                    (t / len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                here + k * (there - here)
+            } else {
+                here
+            }
+        };
+        if face_first {
+            let Some(face) = face else {
+                break;
+            };
+            met += 1;
+            let speed = speed_at(face.at_m);
+            // Too many faces in one substep, or in this round's flight: the next one stops it,
+            // as a wall would.
+            if met > MAX_SURFACES_PER_SUBSTEP || p.turns >= MAX_SURFACES_PER_ROUND {
+                let energy_j = 0.5 * p.mass_kg * speed * speed;
+                return Some(Struck {
+                    target: Some(face.vehicle),
+                    point: ray::along(pos, dir, face.at_m),
+                    normal: face.normal,
+                    speed_mps: speed,
+                    energy_j,
+                    material: None,
+                    depth_m: None,
+                    zone: None,
+                    plate: None,
+                    plate_wear: None,
+                    plate_failed: None,
+                    wound: None,
+                });
+            }
+            match vehicle_damage::meet(field, p, face, pos, dir, speed, events, zone_hits) {
+                vehicle_damage::ZoneMet::Ends(struck) => return Some(*struck),
+                vehicle_damage::ZoneMet::GoesOn {
+                    used,
+                    point,
+                    dir: on,
+                    speed_mps: out,
+                } => {
+                    pos = point;
+                    dir = on;
+                    remaining = (remaining - used).max(0.0);
+                    here = out;
+                    there = out;
+                    continue;
+                }
+            }
+        }
+        let Some(strike) = solid else {
+            break;
+        };
         met += 1;
         let t = strike.found.hit.distance_m;
         let hit = strike.found.hit;
         let point = ray::along(pos, dir, t);
-        let speed = if met == 1 {
-            let k = if len > 0.0 {
-                (t / len).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            here + k * (there - here)
-        } else {
-            here
-        };
+        let speed = speed_at(t);
         let energy_j = 0.5 * p.mass_kg * speed * speed;
         let name = strike.material;
         let struck = |depth_m: Option<f64>| Struck {

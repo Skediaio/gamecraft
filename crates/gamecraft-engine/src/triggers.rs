@@ -53,8 +53,9 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
 /// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
-/// again, or orders a driver to drive (simulation state, as a world command is).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 15] = [
+/// again, orders a driver to drive, or mends a vehicle's hit zones (simulation state, as a
+/// world command is).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 16] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -69,6 +70,7 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 15] = [
     "effect.clear",
     "vehicle.enter",
     "vehicle.exit",
+    "vehicle.repair",
     "ai.drive",
 ];
 
@@ -315,6 +317,8 @@ impl Happening {
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
             | (Happening::Sim(EventKind::Entered { .. }), When::Entered { .. })
             | (Happening::Sim(EventKind::Exited { .. }), When::Exited { .. })
+            | (Happening::Sim(EventKind::VehicleHit { .. }), When::VehicleHit { .. })
+            | (Happening::Sim(EventKind::VehicleDisabled { .. }), When::VehicleDisabled { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
@@ -949,6 +953,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Interact { target, who }
         | When::Entered { who, target }
         | When::Exited { who, target }
+        | When::VehicleHit { who, target }
+        | When::VehicleDisabled { who, target }
         | When::Hit { who, target }
         | When::Down { who, target }
         | When::Died { who, target }

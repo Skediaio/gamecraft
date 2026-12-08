@@ -202,6 +202,39 @@ fn session_with_vehicle(playing: bool) -> Session {
     s
 }
 
+/// The command whose example needs a vehicle with hit zones: `vehicle.repair` mends them.
+const NEEDS_ZONES: &str = "vehicle.repair";
+
+fn session_with_zones(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.set_component(gamecraft_world::Component::Body(
+        gamecraft_world::Body::default(),
+    ));
+    let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..gamecraft_world::Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = gamecraft_world::Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.zones = vec![gamecraft_world::VehicleZone::boxed(
+        "engine",
+        [0.0, 0.5, -1.6],
+        [1.4, 0.8, 1.0],
+    )];
+    crate_.set_component(gamecraft_world::Component::Vehicle(vehicle));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a vehicle with seats and Scout beside it: `vehicle.enter`
 /// seats it, and `vehicle.exit` and `ai.drive` need it seated already.
 const NEEDS_SEATS: [&str; 3] = ["vehicle.enter", "vehicle.exit", "ai.drive"];
@@ -563,6 +596,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_task(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_ZONES) {
+        session_with_zones(scope == Scope::Play)
     } else if name.starts_with(NEEDS_VEHICLE) {
         session_with_vehicle(scope == Scope::Play)
     } else if name.starts_with(NEEDS_DOOR) && name != "door.add" {

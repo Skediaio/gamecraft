@@ -67,8 +67,8 @@
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
-    AmmoCase, Entity, EntityId, Environment, Fires, Fragmentation, HeightField, Launcher, Tracer,
-    World, round_at,
+    AmmoCase, Entity, EntityId, Environment, Fires, Fragmentation, HeightField, Launcher,
+    Penetration, Tracer, World, round_at,
 };
 use serde::Serialize;
 
@@ -81,6 +81,7 @@ use crate::incapacity::{self, Downed};
 use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
+use crate::vehicle_damage::{ZoneHealth, ZoneHit};
 use crate::wear::WornPlates;
 use crate::zones::Wound;
 use crate::{Body, Cause, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, PendingDown, Posture};
@@ -152,6 +153,11 @@ pub struct Projectile {
     /// the muzzle); `None` draws none of its own. Not part of the state hash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracer: Option<Tracer>,
+    /// The round's penetration card, from the launcher or its round
+    /// ([`crate::vehicle_damage`]): `None`, it goes through no armour. Not part of the state
+    /// hash (it follows from the shot).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub penetration: Option<Penetration>,
 }
 
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
@@ -474,6 +480,9 @@ pub struct Card {
     pub(crate) fragmentation: Option<Fragmentation>,
     /// The tracer the round shows, if any.
     pub(crate) tracer: Option<Tracer>,
+    /// The round's penetration card: how far it goes into armour at which speed
+    /// ([`crate::vehicle_damage`]); `None`, it goes through no armour.
+    pub(crate) penetration: Option<Penetration>,
 }
 
 impl Card {
@@ -489,6 +498,7 @@ impl Card {
             tissue_depth_m: launcher.tissue_depth_m,
             fragmentation: launcher.fragmentation.clone(),
             tracer: None,
+            penetration: launcher.penetration(),
         }
     }
 
@@ -553,6 +563,10 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
                             tissue_depth_m: ammo.tissue_depth_m,
                             fragmentation: ammo.fragmentation.clone(),
                             tracer: ammo.tracer.clone(),
+                            penetration: penetration_of(
+                                ammo.penetration_mm,
+                                ammo.penetration_ref_mps,
+                            ),
                         },
                         case,
                     )
@@ -694,7 +708,16 @@ pub(crate) fn launch(
         round,
         muzzle: shot.from,
         tracer: card.tracer.clone(),
+        penetration: card.penetration,
     }
+}
+
+/// The penetration card of two optional numbers, when both are there and above 0 (the
+/// document refused anything else).
+fn penetration_of(mm: Option<f64>, ref_mps: Option<f64>) -> Option<Penetration> {
+    let (mm, ref_mps) = (mm?, ref_mps?);
+    (mm.is_finite() && mm > 0.0 && ref_mps.is_finite() && ref_mps > 0.0)
+        .then_some(Penetration { mm, ref_mps })
 }
 
 /// The running world as a shot meets it: its entities, who is a character (few, and they move
@@ -707,6 +730,9 @@ pub(crate) struct Field<'a> {
     pub(crate) characters: &'a [EntityId],
     /// The bodies of those characters: where each posture puts its eyes and its hit volume.
     pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
+    /// The vehicles with hit zones, in id order ([`crate::vehicle_damage`]): their chassis is
+    /// left out of what a round meets, and it meets their zones instead.
+    pub(crate) zoned: &'a [EntityId],
 }
 
 impl<'a> Field<'a> {
@@ -857,10 +883,11 @@ pub(crate) fn heard_within(
 }
 
 /// The nearest hit along the segment from `from` with unit `dir` and length `len`: terrain,
-/// shapes, collider boxes and character capsules, leaving out `skip`; with what a round needs
-/// of it ([`Strike`]: the exit of the solid, the material the surface names). The characters
-/// are found through `cast`, with `near` as scratch. Counts the characters whose capsule was
-/// tested in `tests`.
+/// shapes, collider boxes and character capsules, leaving out `skip` and the chassis of the
+/// vehicles with hit zones ([`Field::zoned`]: a round meets their zones instead,
+/// [`crate::vehicle_damage`]); with what a round needs of it ([`Strike`]: the exit of the
+/// solid, the material the surface names). The characters are found through `cast`, with
+/// `near` as scratch. Counts the characters whose capsule was tested in `tests`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn impact<'f, 'c>(
     field: &Field<'f>,
@@ -873,6 +900,7 @@ pub(crate) fn impact<'f, 'c>(
     tests: &mut u64,
 ) -> Option<Strike<'f>> {
     let world = field.world;
+    let left_out = |id: EntityId| Some(id) == skip || field.zoned.contains(&id);
     let mut best = ray::strike_in(
         world,
         field.heights,
@@ -880,14 +908,14 @@ pub(crate) fn impact<'f, 'c>(
         from,
         dir,
         len,
-        |id| Some(id) == skip,
+        left_out,
     );
     // The characters' capsules, in id order. The walk over every character of before, and
     // the same walk over the ones near the segment: the same test, and the same choice, so
     // the same hit. A capsule never displaces what stands at the same distance (a walk in id
     // order kept the first it met: the terrain or a shape above, then the lowest id).
     let mut test = |id: EntityId, capsule: ([f64; 3], [f64; 3], f64)| {
-        if Some(id) == skip {
+        if left_out(id) {
             return;
         }
         *tests = tests.saturating_add(1);
@@ -986,7 +1014,9 @@ pub fn substep(
 /// dead at once, the bleeding it had, or keeps it down and alive in `downs`
 /// ([`crate::incapacitation`]); a hit on one that is down and alive finishes it when it hurts
 /// more than its block says. `bodies` are the characters' (their postures), `wear` the damage of
-/// the plates that wear ([`crate::wear`]). The characters are
+/// the plates that wear ([`crate::wear`]). The vehicles with hit zones are `zoned`, in id
+/// order: a round meets their zones and not their chassis, and what it took off a zone goes
+/// into `zones` ([`crate::vehicle_damage`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`.
 #[allow(clippy::too_many_arguments)]
@@ -999,6 +1029,8 @@ pub(crate) fn fly(
     pending: &mut BTreeMap<EntityId, PendingDown>,
     bleeds: &mut BTreeMap<EntityId, Bleeding>,
     wear: &mut BTreeMap<EntityId, WornPlates>,
+    zones: &mut impl ZoneHealth,
+    zoned: &[EntityId],
     downs: &mut BTreeMap<EntityId, Downed>,
     cast: &Cast<'_>,
     tests: &mut u64,
@@ -1008,6 +1040,7 @@ pub(crate) fn fly(
     let mut events = Vec::new();
     let mut near = Vec::new();
     let mut wounds = Vec::new();
+    let mut zone_hits: Vec<ZoneHit> = Vec::new();
     for _ in 0..PROJECTILE_SUBSTEPS {
         let next = substep(
             &world.environment,
@@ -1030,6 +1063,7 @@ pub(crate) fn fly(
                 index,
                 characters,
                 bodies: &*bodies,
+                zoned,
             },
             cast,
             p,
@@ -1039,9 +1073,11 @@ pub(crate) fn fly(
             tests,
             &mut events,
             &mut wounds,
+            &mut zone_hits,
             wear,
         ) else {
-            // A body it went through in this substep lost what it lost all the same.
+            // A body or a zone it went through in this substep lost what it lost all the same.
+            hurt_zones(zones, p, &mut zone_hits, &mut events);
             for wound in wounds.drain(..) {
                 wound_body(
                     world,
@@ -1061,7 +1097,9 @@ pub(crate) fn fly(
             }
             continue;
         };
-        // What the bodies it went through lost comes first: it happened before this hit.
+        // What the bodies and the zones it went through lost comes first: it happened before
+        // this hit.
+        hurt_zones(zones, p, &mut zone_hits, &mut events);
         for wound in wounds.drain(..) {
             wound_body(
                 world,
@@ -1138,6 +1176,29 @@ pub(crate) fn fly(
         return (events, false);
     }
     (events, true)
+}
+
+/// What the zones of vehicles a round went through in a substep lost
+/// ([`crate::vehicle_damage`]): the health off each, and a `vehicle_disabled` event for a zone
+/// that reached no health, after the `vehicle_hit` that said the round went in.
+fn hurt_zones(
+    zones: &mut impl ZoneHealth,
+    p: &Projectile,
+    zone_hits: &mut Vec<ZoneHit>,
+    events: &mut Vec<EventKind>,
+) {
+    for hit in zone_hits.drain(..) {
+        if let Some((before, after)) = zones.hurt_zone(hit.vehicle, hit.zone, hit.damage)
+            && before > 0.0
+            && after <= 0.0
+        {
+            events.push(EventKind::VehicleDisabled {
+                who: p.shooter,
+                target: hit.vehicle,
+                zone: hit.name,
+            });
+        }
+    }
 }
 
 /// Writes what a round cost a character with hit zones (`wound`, from [`crate::zones`]), in
