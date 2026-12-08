@@ -28,8 +28,9 @@
 //!
 //! A `body` component makes the entity's shape or model a rigid body while a simulation runs:
 //! the physics moves it, and every tick its pose is written back into the entity ([`Body`]).
-//! A character cannot be a body, nor can a prefab's child or an entity with children
-//! ([`Body`]).
+//! A character cannot be a body, nor can a prefab's child: a parent moves both ([`Body`]). A
+//! body may have children: while the world plays the tick carries them, and below the body
+//! none of them holds a collider.
 
 use crate::WorldError;
 use crate::entity::is_plain_name;
@@ -892,8 +893,9 @@ pub const EVENT_IMPULSE_MAX_NS: f64 = 1.0e9;
 /// sphere) or, without one, its `model`'s bounding box is a dynamic body of the physics. It
 /// falls, tumbles, lands and sleeps, and every tick its position and its three angles are
 /// written back into the entity. A character cannot be a body (it stands upright and moves by
-/// its input), nor can a prefab's child (it moves with its parent), nor can an entity with
-/// children (they would not follow the physics).
+/// its input), nor can a child (it is moved by its parent). A body may have children: while a
+/// simulation runs they ride with it, and none of them may hold a collider or be a character
+/// ([`crate::World::attach`]).
 ///
 /// The body is homogeneous: with `mass_kg` it has that mass at the one density its shape
 /// needs; without it, it has the mass of its shape's volume at [`DEFAULT_DENSITY_KG_M3`].

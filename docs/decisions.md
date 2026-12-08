@@ -2875,8 +2875,11 @@ tested:
   character cannot be a body (it stands upright), nor a prefab's child (it moves with its
   parent). A body with children was allowed at first, as a walking character is; **refused
   since the review of 2026-11-29**: its children do not follow the physics, and a solid child
-  became a fixed collider inside the body, shoving it. The document refuses the component on
-  an entity with children, and `prefab.spawn` an instance that would be one.
+  became a fixed collider inside the body, shoving it. The document refused the component on
+  an entity with children, and `prefab.spawn` an instance that would be one. From 2026-12-08
+  a body rides its children again, under rules that keep the review's finding: the tick
+  carries them, and below a body a child holds no collider (*A body rides its children*,
+  below).
 - **`body.add` and `body.remove` are World commands on the component; the other three are
   play commands that act at once.** The component (`mass_kg`?, `friction`?, `restitution`?,
   written only when set) is document data, so adding it is one undo step while editing and a
@@ -8603,3 +8606,59 @@ recordings are a pack's.
 Out, and left to a game that asks for it: a blend of more than one recording per speed by
 the load, a transmission whine, a turbo, brakes and damage heard, the Doppler of a passing
 vehicle, reverb.
+
+
+### 2026-12-08: Any entity can belong to another; a body and a character carry their children, and below them a child holds no collider
+
+**Decided 2026-12-08 by the orchestrator** (roadmap item *any entity can belong to another,
+and moves with it while the world is played*; it lifts part of the refusal of 2026-11-29
+above, *Rigid bodies stand on the entity's base*). Until now only a prefab's child had a
+`parent`: `entity.add` could not place an entity below one, no command made an entity that
+exists belong to another, and the simulation never moved a child. So a body above children
+was refused, and a walking character left its children where they stood.
+
+- **The rules of a prefab's child are the rules of any child.** `entity.add {parent}` places
+  in the parent's frame (`position` as a child's `offset`: -Z forward, +X right, metres, the
+  parent's scale; `at`, `span` and `offset_m` are errors with it).
+  `entity.attach {id, parent, keep_world? = true}` makes an entity that exists belong to
+  another: it keeps its world pose, or with `keep_world: false` takes its `position` and
+  turn as its place in the parent's frame. `entity.detach {id}` makes it stand on its own,
+  where it is. It moves with `entity.set`, is removed with its parent, is at most 16 levels
+  below the root, is never below itself, and leaves a slot before it is attached. Each is
+  one undo step, and on the running world a whole take-over (a parent changed is no change
+  of a listed field).
+- **While a simulation runs, a mover carries its children.** A mover is an entity with a
+  `body` or a `character`. After the movers of a tick stepped, and before the launchers
+  fire, every child of a mover is placed at its place in the parent's frame, level by level
+  and in id order, with the document's own maths (`gamecraft_world::hierarchy`), so the tick
+  and `entity.set` agree to the bit. A child that moved itself keeps what it walked, on the
+  platform. A prefab's child that stands where its prefab puts it is carried as that child
+  and stays derived data. A door is no mover: its children stay, as before.
+- **What a child of a mover may be.** A rigid body is never a child (as before: the physics
+  moves it). Below a rigid body or a character a child holds no collider: a solid `shape` or
+  a solid `model` would be a collider where the mover is moved, and would shove the body or
+  stop the character (the review's finding, kept). Below a rigid body a child is no
+  character: it rides in a seat or stands on the body. The rules are checked on the entity a
+  command changes (`entity.attach`, `entity.add`, `body.add`, `prefab.spawn` with a body),
+  the sentence names the mover and the child and says what to take off.
+- **The state hash gains a section of its own.** After the doors' section the carried
+  children are hashed under their own mark (`HASH_MARK_CARRIED`): a world without a child
+  below a mover hashes as before, and no pinned hash moved. The document is untouched while
+  the world plays, as for anything else the simulation moves.
+- **One tick late for what met before.** The carry runs after the bodies and before the
+  shots of the tick, so a ray or a round of this tick met a carried solid where it stood
+  after the tick before. Carrying before the bodies instead would have moved a child of a
+  body the body was about to move again.
+
+Why: rule 6 (a running world takes the same commands, and what belongs to an entity belongs
+to it while it plays), rule 2 (the parent is the document's; a child's place is derived from
+it and the parent's pose) and rule 3 (id order, level by level, the document's maths; the
+hash is the oracle). The refusal of 2026-11-29 was right about the collider and went further
+than it needed to: a child that holds nothing the simulation meets has no reason to stop a
+body above it.
+
+Out, and left to a game or a pack that asks for it: a child with a dynamic body of its own
+that follows a parent by a joint (`joint.add` between two bodies), a collider that is
+carried (a lift's platform is a body of its own with a joint), the pitch and roll of a
+character's children, a door that carries its children, and a carried child seen by the
+queries of the same tick.

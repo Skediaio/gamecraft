@@ -82,6 +82,28 @@ fn session_with_body(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs an entity that belongs to another: the example world has
+/// none (giving it one would change its hash), so they run on the example world with the
+/// crate attached under the oak, added to the document before the session starts, which is no
+/// undo step (`entity.detach` detaches it).
+const NEEDS_PARENT: &str = "entity.detach";
+
+fn session_with_parent(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world
+        .attach(
+            gamecraft_world::EntityId(1),
+            gamecraft_world::EntityId(2),
+            true,
+        )
+        .unwrap();
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a light body within Scout's reach and a `throw` block on it:
 /// the example world's crate has no body and stands 7 m away (giving it one would change the
 /// hash), so they run on the example world with the crate given a body of 5 kg, a metre in
@@ -679,6 +701,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_seats(scope == Scope::Play, name != "vehicle.enter")
     } else if NEEDS_MOUNT.contains(&name) {
         session_with_mount()
+    } else if name.starts_with(NEEDS_PARENT) {
+        session_with_parent(scope == Scope::Play)
     } else if NEEDS_HANDS.contains(&name) {
         session_with_hands(name != "body.pick_up")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {

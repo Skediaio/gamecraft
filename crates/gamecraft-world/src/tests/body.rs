@@ -384,11 +384,11 @@ fn table_prefab() -> Prefab {
 }
 
 #[test]
-fn a_body_has_no_children() {
-    // The children of an entity do not follow its body (and a solid child would be a fixed
-    // collider inside the body), so a body on an entity with children is refused: the error
-    // names the entity and says why, in a document, in a change of a valid one, and from a
-    // file; and a prefab whose instance would be a body above children places nothing.
+fn a_body_rides_its_children_but_no_collider() {
+    // A body may have children: while the world plays they ride with it. What a child may be
+    // is checked below the first mover above it: no collider (it would be one where the body
+    // is moved, and shove it) and no character (its capsule would stand inside it). In a
+    // document, in a change of a valid one, from a file, and where a prefab places them.
     let mut w = World::new("w", 1);
     w.put_prefab(table_prefab()).unwrap();
     let table = w.spawn_prefab("table", crate::Spawn::default()).unwrap().id;
@@ -402,24 +402,74 @@ fn a_body_has_no_children() {
     assert!(
         e.contains(&format!("entity {table}"))
             && e.contains("children")
+            && e.contains("collider")
             && e.contains(&format!("entity {leg}")),
         "{e}"
     );
     let e = w.validate_change(&valid).unwrap_err().to_string();
     assert!(
-        e.contains(&format!("entity {table}")) && e.contains("children"),
+        e.contains(&format!("entity {table}"))
+            && e.contains("collider")
+            && e.contains(&format!("entity {leg}")),
         "{e}"
     );
-    // The other way round, as a file says it: a child under a body.
+    // With a leg nothing meets, the table is a body above its child: valid, as a document and
+    // as a change.
+    let mut marker = w.entity(leg).unwrap().shape().cloned().unwrap();
+    marker.solid = false;
+    w.entity_mut(leg)
+        .unwrap()
+        .set_component(Component::Shape(marker));
+    w.validate().unwrap();
+    w.validate_change(&valid).unwrap();
+    // The other way round, as a file says it: a solid child under a body. The error is the
+    // child's, on its `parent`, and names both.
     let text = r#"{"gamecraft": 1, "next_entity_id": 3, "entities": [
         {"id": 1, "name": "Slab", "components": [{"type": "shape", "kind": "box", "size": [2, 1, 2]}, {"type": "body"}]},
         {"id": 2, "name": "Lid", "position": [0, 1, 0], "parent": 1, "components": [{"type": "shape", "kind": "box", "size": [1, 0.2, 1]}]}
     ]}"#;
     let e = World::from_json(text).unwrap_err().to_string();
-    assert!(e.contains("entity 1") && e.contains("children"), "{e}");
-    // A prefab whose instance would be a body above its children: nothing is placed, the
-    // body being the prefab's or an override's.
+    assert!(
+        e.contains("entity 2") && e.contains("entity 1") && e.contains("collider"),
+        "{e}"
+    );
+    // A lid nothing meets: a valid document, written again as it reads.
+    let text = text.replace(
+        r#""size": [1, 0.2, 1]}"#,
+        r#""size": [1, 0.2, 1], "solid": false}"#,
+    );
+    let w = World::from_json(&text).unwrap();
+    assert_eq!(w.entity(EntityId(2)).unwrap().parent, Some(EntityId(1)));
+    let again = w.to_json().unwrap();
+    assert_eq!(World::from_json(&again).unwrap().to_json().unwrap(), again);
+    // A character below a rigid body is refused: it rides in a seat, or stands on the body.
     let mut w = World::new("w", 2);
+    let slab = w
+        .add_entity(EntityDraft {
+            name: "Slab".into(),
+            components: vec![shape(ShapeKind::Box), Component::Body(Body::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let e = w
+        .add_entity_under(
+            EntityDraft {
+                name: "Rider".into(),
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            },
+            slab,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("no character") && e.contains(&format!("entity {slab}")),
+        "{e}"
+    );
+    assert_eq!(w.entity_count(), 1, "an error adds nothing");
+    // A prefab whose instance is a body above a child that holds a collider: nothing is
+    // placed, the body being the prefab's or an override's.
+    let mut w = World::new("w", 3);
     w.put_prefab(Prefab {
         id: "crate".into(),
         name: "Crate".into(),
@@ -437,7 +487,7 @@ fn a_body_has_no_children() {
         .spawn_prefab("crate", crate::Spawn::default())
         .unwrap_err()
         .to_string();
-    assert!(e.contains("children") && e.contains("free entity"), "{e}");
+    assert!(e.contains("children") && e.contains("collider"), "{e}");
     assert_eq!(w.entity_count(), 0, "all or nothing");
     assert_eq!(w.next_entity_id(), EntityId(1));
     w.put_prefab(table_prefab()).unwrap();
@@ -446,13 +496,34 @@ fn a_body_has_no_children() {
         ..crate::Spawn::default()
     };
     let e = w.spawn_prefab("table", spawn).unwrap_err().to_string();
-    assert!(e.contains("children") && e.contains("free entity"), "{e}");
+    assert!(e.contains("children") && e.contains("collider"), "{e}");
     assert_eq!(w.entity_count(), 0, "all or nothing");
     assert_eq!(w.next_entity_id(), EntityId(1));
-    // Without the body the table is placed, and it is a valid document.
-    let table = w.spawn_prefab("table", crate::Spawn::default()).unwrap().id;
-    assert_eq!(w.children(table).len(), 1);
+    // A child nothing meets: the crate is a body above its lid, a valid document that reads
+    // back as it was written.
+    w.put_prefab(Prefab {
+        id: "crate_open".into(),
+        name: "Crate".into(),
+        components: vec![shape(ShapeKind::Box), Component::Body(Body::default())],
+        children: vec![crate::PrefabChild {
+            name: "Lid".into(),
+            offset: [0.0, 0.6, 0.0],
+            rotation_y_deg: 0.0,
+            prefab: None,
+            components: vec![Component::Shape(Shape {
+                solid: false,
+                ..Shape::default()
+            })],
+        }],
+    })
+    .unwrap();
+    let placed = w
+        .spawn_prefab("crate_open", crate::Spawn::default())
+        .unwrap();
+    assert_eq!(placed.children.len(), 1);
     w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert_eq!(World::from_json(&text).unwrap().to_json().unwrap(), text);
 }
 
 #[test]

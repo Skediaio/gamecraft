@@ -1,8 +1,12 @@
 //! Entities: `entity.add`, `entity.set`, `entity.remove`, `entity.remove_many`,
-//! `entity.set_component`, `entity.remove_component`, `entity.snap_to_ground`.
+//! `entity.set_component`, `entity.remove_component`, `entity.snap_to_ground`,
+//! `entity.attach` and `entity.detach`.
 //!
 //! `entity.add` places its entity by `position`, by `at` (the ground under it, with an
-//! `offset_m`) or by `span`, a deck between two ground points (`span.rs`).
+//! `offset_m`), by `span`, a deck between two ground points (`span.rs`), or below a `parent`,
+//! in its frame. `entity.attach` makes an entity that exists belong to another and
+//! `entity.detach` makes it stand on its own (`docs/design/journal.md`, *Any entity's
+//! parent*).
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::{Params, component};
@@ -31,6 +35,14 @@ pub(crate) const SPECS: &[Registration] = &[
     Registration {
         spec: remove_many_spec,
         handler: Handler::World(remove_many),
+    },
+    Registration {
+        spec: attach_spec,
+        handler: Handler::World(attach),
+    },
+    Registration {
+        spec: detach_spec,
+        handler: Handler::World(detach),
     },
     Registration {
         spec: set_component_spec,
@@ -189,6 +201,20 @@ pub(crate) fn placement(edit: &Edit<'_>, p: &Params<'_>) -> Result<Option<[f64; 
     }
 }
 
+/// The `parent` parameter of `entity.add`: the entity the new one belongs to.
+fn parent_param() -> crate::spec::ParamSpec {
+    param(
+        "parent",
+        T::Entity,
+        "The entity the new one belongs to: its id or name. It must exist. With it, `position` \
+         is where the entity stands in the parent's frame, as a prefab child's `offset` is \
+         (-Z the parent's forward, +X its right, metres, scaled by the parent's scale), and \
+         `rotation_y_deg`, `pitch_deg` and `roll_deg` its turn in that frame, in degrees. It \
+         moves with its parent (`entity.set`, and every tick of a simulation that moves it) \
+         and is removed with it.",
+    )
+}
+
 /// The `span` parameter of a command that places one thing, an entity or an instance.
 pub(crate) fn span_param() -> crate::spec::ParamSpec {
     param(
@@ -260,7 +286,11 @@ fn add_spec() -> CommandSpec {
         "entity.add",
         "Add Entity",
         "Adds an entity with a name, a placement and components. Give `position`, `at` or \
-         `span`.",
+         `span`; or `parent` with `position`: the entity then belongs to that entity, and \
+         `position` and the turn are where it stands and how it is turned in the parent's \
+         frame, as a prefab child's `offset` and `rotation_y_deg` are (-Z the parent's \
+         forward, +X its right, metres, scaled by the parent's scale, degrees). It moves with \
+         its parent and is removed with it.",
         vec![
             param(
                 "name",
@@ -268,7 +298,14 @@ fn add_spec() -> CommandSpec {
                 "Its name, at most 200 characters; need not be unique.",
             )
             .default(json!("")),
-            position_param(),
+            parent_param(),
+            param(
+                "position",
+                T::Point3,
+                "Where the entity's base stands, [x, y, z]: in the world, or in the parent's \
+         frame with `parent`. Give this or `at`, not both; with `parent` it is needed.",
+            )
+            .unit("m"),
             at_param(),
             offset_param(),
             param(
@@ -298,9 +335,11 @@ fn add_spec() -> CommandSpec {
             )
             .default(json!([])),
         ],
-        "{id, position, span?, notes?}: with `span`, what it placed: {from, to, length_m, scale, ends: \
-         [{point, ground_m, gap_m}, {point, ground_m, gap_m}]}: where each end of the deck \
-         stands, the ground under it and how far above it (0 on level ground)",
+        "{id, position, span?, notes?, parent?}: `position` is where the entity stands in the \
+         world; `parent` when one was given; with `span`, what it placed: {from, to, \
+         length_m, scale, ends: [{point, ground_m, gap_m}, {point, ground_m, gap_m}]}: where \
+         each end of the deck stands, the ground under it and how far above it (0 on level \
+         ground)",
         json!({
             "name": "Rock",
             "at": [10, 5],
@@ -363,7 +402,40 @@ pub(crate) fn scale_param_doc() -> String {
 
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let components = components_of(&p)?;
-    let (position, orientation, scale, span) = if p.has("span") {
+    let parent = p.entity_named("parent", &edit.world)?;
+    let (position, orientation, scale, span) = if parent.is_some() {
+        if p.has("span") {
+            return Err(bad(
+                "`span` places the entity between two ground points of the world; with \
+         `parent`, `position` says where it stands in the parent's frame: give one of \
+         them, not both",
+            ));
+        }
+        if p.has("at") {
+            return Err(bad(
+                "with `parent`, `position` says where the entity stands in the parent's frame; \
+         `at` names a place on the ground of the world: give one of them, not both",
+            ));
+        }
+        if p.has("offset_m") {
+            return Err(bad(
+                "`offset_m` goes with `at`; with `parent`, the height above the parent's base \
+         is the y of `position`",
+            ));
+        }
+        let position = p.point3("position")?.ok_or_else(|| {
+            bad(
+                "missing `position`: with `parent` it is where the entity stands in the parent's \
+                 frame, [x, y, z]",
+            )
+        })?;
+        (
+            position,
+            new_orientation(&p)?.unwrap_or_default(),
+            scale_of(&p)?.unwrap_or(Scale::ONE),
+            None,
+        )
+    } else if p.has("span") {
         span_alone(&p, "entity")?;
         let measured = gamecraft_world::components_box(&components, edit.world.all_model_bounds())
             .map(Measured::of_box);
@@ -405,13 +477,19 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         components,
         layer: layer_of(p)?.flatten(),
     };
-    let id = edit
-        .world
-        .add_entity(draft)
-        .map_err(|e| bad(e.to_string()))?;
+    let id = match parent {
+        Some(parent) => edit.world.add_entity_under(draft, parent),
+        None => edit.world.add_entity(draft),
+    }
+    .map_err(|e| bad(e.to_string()))?;
+    // Where it stands in the world (with a parent, its place in the parent's frame placed).
+    let position = edit.world.entity(id).map_or(position, |e| e.position);
     let mut out = Map::new();
     out.insert("id".into(), json!(id.0));
     out.insert("position".into(), json!(position));
+    if let Some(parent) = parent {
+        out.insert("parent".into(), json!(parent.0));
+    }
     if let Some(report) = span {
         out.insert("span".into(), report);
     }
@@ -419,6 +497,76 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         out.insert("notes".into(), json!(notes));
     }
     Ok(Value::Object(out))
+}
+
+fn attach_spec() -> CommandSpec {
+    spec(
+        "entity.attach",
+        "Attach Entity",
+        "Makes an entity belong to another: from then on it moves with its parent (`entity.set`, \
+         and every tick of a simulation that moves the parent: a vehicle's body, a character) \
+         and is removed with it. The entity stays where it stands in the world (its place in \
+         the parent's frame follows from where both stand), unless `keep_world` is false: then \
+         its `position` and turn are taken as its place in the parent's frame, as a prefab \
+         child's `offset` and `rotation_y_deg` are, and it moves to where the parent puts it. \
+         Refused, changing nothing: an entity below itself at any depth, a parent that does \
+         not exist, a chain of parents deeper than 16, an entity that sits in a slot, a rigid \
+         body (the physics moves it, not a parent), and below a rigid body or a character a \
+         child that holds a collider, or below a rigid body a character: the sentence names \
+         the entities and what to take off, or that the parent is below the entity already.",
+        vec![
+            param("id", T::Entity, ID_DOC).required(),
+            param(
+                "parent",
+                T::Entity,
+                "The entity it will belong to: its id or name. It must exist, and it cannot be \
+                 the entity itself nor anything below it.",
+            )
+            .required(),
+            param(
+                "keep_world",
+                T::Boolean,
+                "true (left out): the entity keeps its place in the world, and its place in the \
+                 parent's frame is worked out. false: its `position` and turn are read as its \
+                 place in the parent's frame (metres of that frame: -Z the parent's forward, \
+                 +X its right; degrees) and it moves to where the parent puts it.",
+            )
+            .default(json!(true)),
+        ],
+        "{id, parent, position}: `position` is where the entity stands in the world afterwards",
+        json!({"id": "Crate", "parent": "Oak"}),
+    )
+}
+
+fn attach(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let id = p.required_entity("id", &edit.world)?;
+    let parent = p.required_entity("parent", &edit.world)?;
+    let keep_world = p.bool("keep_world")?.unwrap_or(true);
+    edit.world
+        .attach(id, parent, keep_world)
+        .map_err(|e| bad(e.to_string()))?;
+    let position = edit.world.entity(id).map_or([0.0; 3], |e| e.position);
+    Ok(json!({"id": id.0, "parent": parent.0, "position": position}))
+}
+
+fn detach_spec() -> CommandSpec {
+    spec(
+        "entity.detach",
+        "Detach Entity",
+        "Makes an entity stand on its own: it loses its parent and stays where it is, turned as \
+         it is, and is no longer removed with it. It was the child of a prefab: from then on it \
+         is an entity of its own. An error, changing nothing, when the entity has no parent.",
+        vec![param("id", T::Entity, ID_DOC).required()],
+        "{id, parent: null, position}: where the entity stands, where it was",
+        json!({"id": "Crate"}),
+    )
+}
+
+fn detach(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let id = p.required_entity("id", &edit.world)?;
+    edit.world.detach(id).map_err(|e| bad(e.to_string()))?;
+    let position = edit.world.entity(id).map_or([0.0; 3], |e| e.position);
+    Ok(json!({"id": id.0, "parent": null, "position": position}))
 }
 
 fn set_spec() -> CommandSpec {

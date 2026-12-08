@@ -119,11 +119,12 @@ fn add_spec() -> CommandSpec {
          position and three angles are written back into the entity. A field left out keeps \
          what the component had, else its default: the mass of the shape's volume at 500 \
          kg/m3 (a box of 1 m is 500 kg), friction 0.5, no bounce. While editing, the body \
-         starts moving when a simulation starts. Refused for a character (one stands upright \
-         and moves by its input), for a prefab's child, for an entity with children (they \
-         would not follow the physics), and for an entity with neither a `shape` nor a \
-         `model`. A world holds at most {} rigid bodies: one more is refused, naming the \
-         entity and the limit.",
+         starts moving when a simulation starts, and its children ride with it (none of them \
+         may hold a collider or be a character: entity.attach). Refused for a character (one \
+         stands upright and moves by its input), for a child (its parent moves it), for an \
+         entity with a child that holds a collider or is a character, and for an entity with \
+         neither a `shape` nor a `model`. A world holds at most {} rigid bodies: one more is \
+         refused, naming the entity and the limit.",
             gamecraft_world::limits::MAX_RIGID_BODIES
         ),
         vec![
