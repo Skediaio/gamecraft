@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 /// `wheels` and the seats' `id`s are read for a check; the rest are the component's own,
 /// `wheel_substeps` and `anti_roll` (vehicle dynamics step 1) among them. Every parameter of
 /// `vehicle.add` but its `entity` is among them, and a test keeps it so.
-const VEHICLE_FIELDS: [&str; 15] = [
+const VEHICLE_FIELDS: [&str; 16] = [
     "type",
     "wheels",
     "max_steer_deg",
