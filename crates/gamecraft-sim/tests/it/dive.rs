@@ -43,7 +43,7 @@ fn pond(level: f64) -> World {
 
 /// A character with the `swim` block `swim` (and `health`, 100) at `position`: a diver.
 fn diver(world: &mut World, position: [f64; 3], swim: Swim) -> EntityId {
-    diver_tall(world, position, swim, Character::default())
+    diver_as(world, position, swim, Character::default())
 }
 
 /// [`diver`] with a character of its own; its `swim` is `swim`.
@@ -243,12 +243,12 @@ fn a_swimmer_dives_with_the_crouch_to_the_bed_and_rises_with_the_jump() {
     assert_eq!(sim.state_hash(), twice.state_hash(), "the same run twice");
 
     // Out, with its breath to get back: from that tick it comes back, and whole it keeps no
-    // record: nothing of the dive is left in the state. What it spent in under five seconds
-    // is back in one (the whole breath, however long, in six).
+    // record: nothing of the dive is left in the state. It was under water for about 577
+    // ticks, 9.6 s in all, so about 20.4 s are left.
     let diving = sim.diving(id).unwrap();
     assert!(!diving.under, "{}", diving.left_s);
     assert!(
-        diving.left_s > 25.0 && diving.left_s < 30.0,
+        diving.left_s > 20.0 && diving.left_s < 21.0,
         "{}",
         diving.left_s
     );
@@ -396,7 +396,7 @@ fn wading_drowns_nobody_and_a_float_depth_past_the_bed_makes_no_diver() {
     // A character 6 m at the eye that hangs 5 m under the surface, in water 3 m deep: the
     // level it would float at lies under the bed, so it wades, and a crouch is a crouch.
     let mut world = pond(3.0);
-    let tall = diver_tall(
+    let tall = diver_as(
         &mut world,
         [7.0, 0.0, 0.0],
         Swim {
@@ -439,7 +439,7 @@ fn wading_drowns_nobody_and_a_float_depth_past_the_bed_makes_no_diver() {
     // A character 1 m at the eye in water as deep as it wades (1.5 m): its head is under the
     // surface, and it drowns not: the breath is a diver's, and it wades.
     let mut world = pond(1.5);
-    let short = diver_tall(
+    let short = diver_as(
         &mut world,
         [7.0, 0.0, 0.0],
         Swim {

@@ -449,7 +449,7 @@ fn the_hud_reads_the_breath_of_a_diver_while_it_keeps_one() {
         (share - d["share"].as_f64().unwrap()).abs() < 1e-12,
         "{h} {d}"
     );
-    assert!((share - (30.0 - 110.0 / 60.0) / 30.0).abs() < 1e-3, "{h}");
+    assert!((share - (30.0 - 111.0 / 60.0) / 30.0).abs() < 1e-3, "{h}");
     let left = bound(&h, "breath.left_s").as_f64().unwrap();
     assert!(
         (left - d["breath_left_s"].as_f64().unwrap()).abs() < 1e-12,

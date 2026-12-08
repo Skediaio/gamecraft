@@ -209,7 +209,7 @@ impl Sim {
         if self.swimmers.is_empty() || (self.water.is_empty() && self.divers.is_empty()) {
             return Vec::new();
         }
-        let ids: Vec<EntityId> = self.swimmers.iter().copied().collect();
+        let ids: Vec<EntityId> = self.swimmers.clone();
         let mut events = Vec::new();
         for id in ids {
             let Some(capacity) = self.swim_block(id).map(Swim::breath_capacity) else {
