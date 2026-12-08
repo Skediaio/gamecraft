@@ -70,7 +70,7 @@ fn renderer() -> Option<WorldRenderer> {
         }
         Err(error) => panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {error}"),
     };
-    let mut renderer = WorldRenderer::new(device, queue);
+    let mut renderer = WorldRenderer::new_for_stills(device, queue);
     let _ = renderer.sync(&World::new("sheet", 1), None);
     Some(renderer)
 }

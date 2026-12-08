@@ -299,7 +299,7 @@ fn held_out_and_loose_parts_show_in_the_picture() {
     let Some((_guard, device, queue)) = gpu() else {
         return;
     };
-    let mut r = WorldRenderer::new(device, queue);
+    let mut r = WorldRenderer::new_for_stills(device, queue);
     r.provide_asset(ASSET, weapon());
     let (w, id) = world("front_sight");
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
@@ -587,7 +587,7 @@ fn a_selector_change_plays_its_clip_and_then_the_state_holds_it() {
         return;
     };
     let (w, id) = world("front_sight");
-    let mut r = WorldRenderer::new(device, queue);
+    let mut r = WorldRenderer::new_for_stills(device, queue);
     r.provide_asset(ASSET, weapon());
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
     let camera = lever();

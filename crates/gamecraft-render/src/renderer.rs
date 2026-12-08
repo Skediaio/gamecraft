@@ -64,6 +64,8 @@ use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
 
+use crate::picture_log;
+
 /// The output format: sRGB-encoded RGBA8.
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The size of the renderer's live targets until [`WorldRenderer::resize`]. Pictures are
@@ -142,6 +144,7 @@ const HELD_LENS_BELOW_M: f32 = 10_000.0;
 /// A device without a window (native), or an error that says why there is none.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let _timer = picture_log::scope("adapter", None);
     pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
 }
 
@@ -3255,20 +3258,52 @@ impl ResidentModel {
     }
 }
 
+/// A live frame's camera and clock are as a frame needs them: the camera is one the
+/// renderer can look through, and `time_s` a finite number of seconds.
+fn check_frame(camera_view: &CameraView, time_s: f64) -> Result<(), RenderError> {
+    camera_view.camera.validate()?;
+    if !time_s.is_finite() {
+        return Err(RenderError::BadRequest(format!(
+            "time_s {time_s} is not a finite number of seconds; use for example 0"
+        )));
+    }
+    Ok(())
+}
+
 impl WorldRenderer {
     /// A renderer on `device`, with the physical sky, the three terrain layers and the unit
     /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
     /// takes a moment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        Self::start(device, queue, vc::Quality::LOW)
+    }
+
+    /// A renderer that only makes pictures, as the CLI's `serve` and the picture tests: the
+    /// same as [`WorldRenderer::new`], with the scene's pipelines made for the quality a
+    /// picture is drawn at. A picture is always drawn at the highest quality, and a renderer
+    /// that lives at another quality (one made with `new`, before or without a live frame)
+    /// compiles the still's pipelines again at every picture: VisionCraft builds them when a
+    /// still's quality differs from the renderer's and keeps none, which is 45 to 100 s per
+    /// picture on a software adapter, nearly all of what a picture test cost (2026-12-07).
+    /// Here a picture is about a second. A live frame at another quality compiles its own set
+    /// then, as the first frame of a window does for a renderer that started at another
+    /// quality; two sets then, close to 700 MB more for as long as the renderer lives
+    /// (`docs/decisions.md`, 2026-12-03).
+    pub fn new_for_stills(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        Self::start(device, queue, vc::Quality::HIGH)
+    }
+
+    /// [`WorldRenderer::new`] with the scene's pipelines made for `start`.
+    fn start(device: wgpu::Device, queue: wgpu::Queue, start: vc::Quality) -> WorldRenderer {
+        let _timer = picture_log::scope("renderer", None);
         // The scene's pipelines are made for the quality the renderer starts with. Made for
-        // another one, the `set_quality` below makes this set beside it and keeps that one for
-        // a change back: every pipeline twice, for as long as the renderer lives (close to
+        // another one, a change of quality makes that set beside it and keeps this one for a
+        // change back: every pipeline twice, for as long as the renderer lives (close to
         // 700 MB a set on the software adapter; `docs/decisions.md`, 2026-12-03).
-        let mut renderer =
-            vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, vc::Quality::LOW);
+        let mut renderer = vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start);
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
         let blit = Blit::new(&device);
-        renderer.set_quality(vc::Quality::LOW);
+        renderer.set_quality(start);
         let mut setup_problems = Vec::new();
         if let Err(e) = renderer.set_sky(&vc::Sky::Physical) {
             setup_problems.push(format!("The physical sky could not be set up: {e}."));
@@ -3541,6 +3576,7 @@ impl WorldRenderer {
     /// a character that only walks or turns moves its instance, cheap enough for every frame,
     /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
+        let _timer = picture_log::scope("sync", None);
         // An item in a slot has no place in the world: it is not drawn. The scene is made of
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
@@ -5010,34 +5046,10 @@ impl WorldRenderer {
         target: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), RenderError> {
-        let camera = &camera_view.camera;
-        camera.validate()?;
-        if !time_s.is_finite() {
-            return Err(RenderError::BadRequest(format!(
-                "time_s {time_s} is not a finite number of seconds; use for example 0"
-            )));
-        }
+        let _timer = picture_log::scope("frame", Some(self.size));
+        check_frame(camera_view, time_s)?;
         let format = Blit::check_target(&self.device, target)?;
-        let aspect = f64::from(self.size.0) / f64::from(self.size.1);
-        let cascades =
-            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
-        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
-        let field = Self::view_field_scale(camera_view);
-        self.renderer.set_view_distance(field);
-        let lod_scale = self.lod_scale * field;
-        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
-        self.restore_poses();
-        self.place_held(camera, time_s);
-        self.place_tracers();
-        let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
-        self.pose(time_s);
-        self.restore_bone_frames(bone_frames);
-        self.show_flashes(time_s, view, eye);
-        self.place_far_cells(lod_distance, lod_scale, false);
-        self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
-        self.set_stars();
-        self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        let (view, proj, eye) = self.step_view(camera_view, time_s)?;
         self.renderer.set_camera(view, proj, eye);
         let sights = if self.crosshair {
             effects::crosshair_segments_view(camera_view, self.size.1)
@@ -5059,6 +5071,57 @@ impl WorldRenderer {
             forward_triangles: forward_triangles(&stats),
         });
         Ok(())
+    }
+
+    /// Runs a live frame of `camera_view` at `time_s` without drawing it: everything
+    /// [`Self::draw_view`] does before it draws is done, so the frame drawn after it is the
+    /// one that would have followed the frames not drawn. The characters' clips, poses and
+    /// what they hold are where a frame would show them ([`Self::character_palette`],
+    /// [`Self::locomotion_of_all`]), the eye has adapted to the light over the clock since
+    /// the frame before, and the far cells a frame settles over several are as far on. For a
+    /// host that plays a world before it looks (a walk of a hundred frames, then a picture)
+    /// and for a test that reads the state of the last frame alone: on a software adapter a
+    /// frame costs seconds, this costs the scene's work alone. Unlike [`Self::advance`], the
+    /// clock of a picture, which leaves the eye's adaptation as it was.
+    pub fn advance_view(
+        &mut self,
+        camera_view: &CameraView,
+        time_s: f64,
+    ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("advance", Some(self.size));
+        self.step_view(camera_view, time_s).map(|_| ())
+    }
+
+    /// What a live frame does before it draws: poses the scene at `time_s` from
+    /// `camera_view` and returns its view, projection and eye for the drawing.
+    fn step_view(
+        &mut self,
+        camera_view: &CameraView,
+        time_s: f64,
+    ) -> Result<(Mat4, Mat4, Vec3), RenderError> {
+        check_frame(camera_view, time_s)?;
+        let camera = &camera_view.camera;
+        let aspect = f64::from(self.size.0) / f64::from(self.size.1);
+        let cascades =
+            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
+        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
+        let field = Self::view_field_scale(camera_view);
+        self.renderer.set_view_distance(field);
+        let lod_scale = self.lod_scale * field;
+        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
+        self.restore_poses();
+        self.place_held(camera, time_s);
+        self.place_tracers();
+        let lod_distance = LodDistance::for_projection(proj, eye);
+        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
+        self.pose(time_s);
+        self.restore_bone_frames(bone_frames);
+        self.show_flashes(time_s, view, eye);
+        self.place_far_cells(lod_distance, lod_scale, false);
+        self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
+        self.set_stars();
+        self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        Ok((view, proj, eye))
     }
 
     /// The environment of the last sync with whether lamps shone, or the defaults before one.
@@ -5531,6 +5594,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("pose", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let aspect = f64::from(request.width) / f64::from(request.height);
@@ -7687,6 +7751,7 @@ impl WorldRenderer {
     /// adapter a picture costs seconds, this costs the posing alone.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn advance(&mut self, camera: Camera, time_s: f64) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("advance", None);
         let camera = CameraView::from(camera);
         camera.validate()?;
         if !time_s.is_finite() {
@@ -7719,6 +7784,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<Picture, RenderError> {
+        let _timer = picture_log::scope("picture", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let (width, height) = (request.width, request.height);

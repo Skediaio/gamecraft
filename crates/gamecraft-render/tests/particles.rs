@@ -56,7 +56,12 @@ fn gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
 
 fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    gpu().map(|(device, queue)| (guard, WorldRenderer::new(device.clone(), queue.clone())))
+    gpu().map(|(device, queue)| {
+        (
+            guard,
+            WorldRenderer::new_for_stills(device.clone(), queue.clone()),
+        )
+    })
 }
 
 const WIDTH: u32 = 960;
@@ -379,7 +384,7 @@ fn the_same_runs_at_the_same_clock_are_the_same_picture() {
     let _ = picture(&mut warm, &runs, 3.5);
     let stepped = picture(&mut warm, &runs, 4.0);
     let (device, queue) = gpu().expect("the adapter was found before");
-    let mut cold = WorldRenderer::new(device.clone(), queue.clone());
+    let mut cold = WorldRenderer::new_for_stills(device.clone(), queue.clone());
     cold.sync(&world, Some(&hf));
     let cold_picture = picture(&mut cold, &runs, 4.0);
     println!(

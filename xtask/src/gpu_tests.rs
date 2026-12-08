@@ -69,130 +69,147 @@ const fn gpu(package: &'static str, file: &'static str, weight: u32) -> Gpu {
 /// three binaries filled a shard each (`skinned`, `pose_gear` and `first_person_arms`; split by
 /// subject since), until 2026-12-07 `skinned_clips` too (a picture a frame to run the renderer's
 /// clock; it uses `WorldRenderer::advance` now). The binaries over 25 minutes by weight are the
-/// floor of the gate: they are named, with why, in the test that keeps that list.
+/// floor of the gate: they are named, with why, in the test that keeps that list. In the evening
+/// of 2026-12-07 the weights of the picture tests were counted after their renderers were made
+/// for stills, and their total went from 46 037 s to 14 873 s. The count stays at sixteen until
+/// a gate has timed the counted weights: a shard that is too short costs runners, not time.
 pub const SHARD_COUNT: usize = 16;
 
 /// The GPU-heavy test files with their weight: the seconds the binary's tests take on a typical
-/// hosted runner with the GPU job's two test threads. Since 2026-12-07 the weights are the
+/// hosted runner with the GPU job's two test threads. On 2026-12-07 the weights were the
 /// `finished in Ns` times of the ci runs 47785629405 and 47790062849 (the larger of the two
-/// where a binary ran in both), rounded to the nearest second: the runners of that day (image
-/// ubuntu-26.04) took about 1.7 times the weights of 2026-12-05 for most binaries, and far more
-/// for a few that had grown (`gear_worn`, `mocap`, `first_person_place`, `offscreen`). Two are
-/// estimates, said where they stand. Hosted runners differ in speed, so a weight balances rather
-/// than precisely predicting a job. A new file that draws goes here with the seconds its first
-/// gate reports, until then those of a comparable file. Old notes beside a weight say how it
-/// was first estimated; the number is the measured one.
+/// where a binary ran in both): the runners of that day (image ubuntu-26.04) took about 1.7
+/// times the weights of 2026-12-05 for most binaries, and far more for a few that had grown.
+/// In the evening of that day the weights of the binaries whose renderers are made for stills
+/// became counts (every file of `gamecraft-render` but those that change the quality or draw a
+/// live frame, every file of `gamecraft-cli`, and the window's `offscreen`): a picture of such
+/// a renderer is about a second where one of a renderer made with `new` compiled the pipelines
+/// again, which was nearly all of the time of the gate (`docs/decisions.md`). From what
+/// `GAMECRAFT_PICTURE_LOG` says a binary does (`docs/development.md`): 20 s a renderer (its one
+/// set of pipelines, with two test threads compiling beside each other), 1 s a picture, 8 s a
+/// sync with models uploaded and 0.1 s one without, 0.3 s a live frame of the window, and 30 s
+/// a binary for the rest. The next gate replaces the counts by its own times. Hosted runners
+/// differ in speed, so a weight balances rather than precisely predicting a job. A new file
+/// that draws goes here with the seconds its first gate reports, until then counted that way.
+/// Old notes beside a weight say how it was first estimated; the number is the measured or the
+/// counted one.
 const GPU: &[Gpu] = &[
-    gpu("gamecraft-render", "anim_play", 328),
+    gpu("gamecraft-render", "anim_play", 85),
     gpu("gamecraft-render", "animation", 539),
-    gpu("gamecraft-render", "attachment_lod", 274),
-    gpu("gamecraft-render", "attachments", 886),
-    gpu("gamecraft-render", "cables", 135),
-    gpu("gamecraft-render", "cameras", 72),
-    gpu("gamecraft-render", "clips", 114),
-    gpu("gamecraft-render", "colliders", 294),
-    // Measured at 1065 s before two tests came on 2026-12-07 (a decal at 50 to 1 500 m, a tide
-    // mark: 15 syncs and 33 frames more, some 326 s more by their first estimate).
-    gpu("gamecraft-render", "decals", 1391),
-    gpu("gamecraft-render", "depth", 637),
-    gpu("gamecraft-render", "echo", 74),
-    gpu("gamecraft-render", "emissive", 145),
+    gpu("gamecraft-render", "attachment_lod", 105),
+    gpu("gamecraft-render", "attachments", 275),
+    gpu("gamecraft-render", "cables", 75),
+    gpu("gamecraft-render", "cameras", 55),
+    gpu("gamecraft-render", "clips", 60),
+    gpu("gamecraft-render", "colliders", 105),
+    gpu("gamecraft-render", "decals", 195),
+    gpu("gamecraft-render", "depth", 155),
+    gpu("gamecraft-render", "echo", 55),
+    gpu("gamecraft-render", "emissive", 80),
     gpu("gamecraft-render", "far_cache", 482),
     gpu("gamecraft-render", "far_cells", 147),
     gpu("gamecraft-render", "far_cells_bench", 0),
     gpu("gamecraft-render", "far_items", 51),
     gpu("gamecraft-render", "far_shadows", 60),
-    gpu("gamecraft-render", "flashlight", 67),
-    gpu("gamecraft-render", "first_person_body", 1087),
-    gpu("gamecraft-render", "first_person_place", 702),
-    gpu("gamecraft-render", "first_person_stills", 2205),
-    gpu("gamecraft-render", "first_person_view", 1429),
-    gpu("gamecraft-render", "fp_loose", 421),
-    gpu("gamecraft-render", "foot_ik", 193),
-    gpu("gamecraft-render", "glow", 267),
+    gpu("gamecraft-render", "flashlight", 55),
+    gpu("gamecraft-render", "first_person_body", 215),
+    gpu("gamecraft-render", "first_person_place", 175),
+    gpu("gamecraft-render", "first_person_stills", 240),
+    gpu("gamecraft-render", "first_person_view", 205),
+    gpu("gamecraft-render", "fp_loose", 115),
+    gpu("gamecraft-render", "foot_ik", 90),
+    gpu("gamecraft-render", "glow", 175),
     gpu("gamecraft-render", "gpu", 976),
-    gpu("gamecraft-render", "ground_bounce", 231),
-    gpu("gamecraft-render", "held", 804),
-    gpu("gamecraft-render", "held_item", 175),
-    gpu("gamecraft-render", "held_view", 475),
+    gpu("gamecraft-render", "ground_bounce", 105),
+    gpu("gamecraft-render", "held", 325),
+    gpu("gamecraft-render", "held_item", 80),
+    gpu("gamecraft-render", "held_view", 115),
     // An estimate (300 s on 2026-12-05 by its picture count, times the 1.7 of the runners of
     // 2026-12-07) until its first gate reports.
     gpu("gamecraft-render", "hlod_plants", 510),
     gpu("gamecraft-render", "horizon_blocks", 220),
-    gpu("gamecraft-render", "impact_marks", 479),
-    gpu("gamecraft-render", "import", 338),
-    gpu("gamecraft-render", "lamp_metering", 57),
-    gpu("gamecraft-render", "lens_lod", 227),
+    gpu("gamecraft-render", "impact_marks", 155),
+    gpu("gamecraft-render", "import", 100),
+    gpu("gamecraft-render", "lamp_metering", 55),
+    gpu("gamecraft-render", "lens_lod", 105),
     gpu("gamecraft-render", "lod", 878),
-    gpu("gamecraft-render", "lod_twins", 117),
-    gpu("gamecraft-render", "map", 338),
-    gpu("gamecraft-render", "map_tiles", 164),
-    gpu("gamecraft-render", "map_vector", 125),
-    gpu("gamecraft-render", "markings", 284),
+    gpu("gamecraft-render", "lod_twins", 75),
+    gpu("gamecraft-render", "map", 180),
+    gpu("gamecraft-render", "map_tiles", 80),
+    gpu("gamecraft-render", "map_vector", 80),
+    gpu("gamecraft-render", "markings", 105),
     // An estimate until its first gate reports: four stills and some 120 small pictures.
     // An estimate: until 2026-12-07 it drew a picture a frame to run the clock (2468 s); it
     // now advances the clock without drawing (438 s on the build server's software adapter).
-    gpu("gamecraft-render", "mocap", 1300),
-    gpu("gamecraft-render", "models", 316),
+    gpu("gamecraft-render", "mocap", 70),
+    gpu("gamecraft-render", "models", 215),
+    gpu("gamecraft-render", "night", 55),
+    gpu("gamecraft-render", "orientation", 55),
+    gpu("gamecraft-render", "parts", 85),
+    gpu("gamecraft-render", "particles", 145),
+    gpu("gamecraft-render", "weapon_pose", 65),
+    gpu("gamecraft-render", "weapon_pose_switch", 290),
+    gpu("gamecraft-render", "picture_state_hash", 55),
+    // `gear_worn` was split by subject on 2026-12-07, at 4965 s the floor of the gate. Counted
+    // the same day, on renderers made for stills: 19, 24 and 26 pictures of 1280x720, with
+    // four, one and three renderers.
+    gpu("gamecraft-render", "gear_worn", 265),
+    gpu("gamecraft-render", "gear_poses", 215),
+    gpu("gamecraft-render", "helmet_look", 170),
     // Three pictures of 480 x 320: an estimate at the wheels' (its first gate replaces it).
     gpu("gamecraft-render", "mounts", 60),
-    gpu("gamecraft-render", "night", 124),
-    gpu("gamecraft-render", "orientation", 108),
-    gpu("gamecraft-render", "parts", 164),
-    gpu("gamecraft-render", "particles", 321),
-    gpu("gamecraft-render", "weapon_pose", 912),
-    gpu("gamecraft-render", "weapon_pose_switch", 1072),
-    gpu("gamecraft-render", "picture_state_hash", 1423),
-    gpu("gamecraft-render", "gear_worn", 4965),
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
-    gpu("gamecraft-render", "ruts", 127),
-    gpu("gamecraft-render", "shadow_in_the_air", 87),
+    gpu("gamecraft-render", "ruts", 55),
+    gpu("gamecraft-render", "shadow_in_the_air", 55),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
     gpu("gamecraft-render", "ssao", 308),
-    gpu("gamecraft-render", "skinned_poses", 2014),
-    gpu("gamecraft-render", "skinned_gear", 413),
+    gpu("gamecraft-render", "skinned_poses", 395),
+    gpu("gamecraft-render", "skinned_gear", 175),
     // An estimate since 2026-12-07: it drew a picture a frame to run the clock (5001 s
     // measured); it now advances the clock without drawing and draws its four stills only
     // (515 s on a software adapter of the build server, about three times that on a hosted
     // runner).
-    gpu("gamecraft-render", "skinned_clips", 1500),
-    gpu("gamecraft-render", "skinned_lod", 544),
-    gpu("gamecraft-render", "slots", 1301),
-    gpu("gamecraft-render", "stowed_items", 86),
-    gpu("gamecraft-render", "sync_cost", 37),
+    gpu("gamecraft-render", "skinned_clips", 70),
+    gpu("gamecraft-render", "skinned_lod", 285),
+    gpu("gamecraft-render", "slots", 345),
+    gpu("gamecraft-render", "stowed_items", 55),
+    gpu("gamecraft-render", "sync_cost", 115),
     // Nine pictures of 960x540, two live frames and, since the merge with the markings (three
     // pictures of a lane's lines in its ruts), three more: the first nine and the frames were
     // measured on a software adapter, the three are estimated at the others' 40 s.
-    gpu("gamecraft-render", "terrain_detail", 918),
-    gpu("gamecraft-render", "top_round", 59),
-    gpu("gamecraft-render", "tracers", 170),
-    gpu("gamecraft-render", "vault_picture", 44),
+    gpu("gamecraft-render", "terrain_detail", 160),
+    gpu("gamecraft-render", "top_round", 55),
+    gpu("gamecraft-render", "tracers", 85),
+    gpu("gamecraft-render", "vault_picture", 50),
     gpu("gamecraft-render", "water", 68),
-    gpu("gamecraft-render", "weapon_states", 1086),
-    gpu("gamecraft-render", "wheels", 396),
+    gpu("gamecraft-render", "weapon_states", 445),
+    gpu("gamecraft-render", "wheels", 115),
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate
     // replaces it with what it reports.
-    gpu("gamecraft-render", "sprites2d", 1007),
+    gpu("gamecraft-render", "sprites2d", 230),
+    // Two renderers (a window's and one made for stills), their syncs with the models, and
+    // four pictures of 1280x720 that must be the same to the byte: counted.
+    gpu("gamecraft-render", "stills_first", 90),
     gpu("gamecraft", "far_levels", 78),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 53),
-    gpu("gamecraft", "offscreen", 1977),
-    gpu("gamecraft-cli", "attachment_textures", 131),
-    gpu("gamecraft-cli", "courier_pictures", 167),
-    gpu("gamecraft-cli", "debug_draw", 64),
-    gpu("gamecraft-cli", "geodata_picture", 111),
-    gpu("gamecraft-cli", "gpu", 3745),
-    gpu("gamecraft-cli", "guide", 70),
-    gpu("gamecraft-cli", "mirror_garden_pictures", 106),
-    gpu("gamecraft-cli", "lamplighter_pictures", 133),
-    gpu("gamecraft-cli", "reimport", 138),
-    gpu("gamecraft-cli", "skyllop_pictures", 201),
-    gpu("gamecraft-cli", "sights", 150),
-    gpu("gamecraft-cli", "stackfall_pictures", 68),
-    gpu("gamecraft-cli", "tumble_pictures", 58),
-    gpu("gamecraft-cli", "world_file_pack", 102),
+    gpu("gamecraft", "offscreen", 420),
+    gpu("gamecraft-cli", "attachment_textures", 80),
+    gpu("gamecraft-cli", "courier_pictures", 125),
+    gpu("gamecraft-cli", "debug_draw", 50),
+    gpu("gamecraft-cli", "geodata_picture", 115),
+    gpu("gamecraft-cli", "gpu", 810),
+    gpu("gamecraft-cli", "guide", 90),
+    gpu("gamecraft-cli", "mirror_garden_pictures", 60),
+    gpu("gamecraft-cli", "lamplighter_pictures", 55),
+    gpu("gamecraft-cli", "reimport", 55),
+    gpu("gamecraft-cli", "skyllop_pictures", 120),
+    gpu("gamecraft-cli", "sights", 105),
+    gpu("gamecraft-cli", "stackfall_pictures", 55),
+    gpu("gamecraft-cli", "tumble_pictures", 75),
+    gpu("gamecraft-cli", "world_file_pack", 135),
 ];
 
 pub fn nextest_filter() -> String {
@@ -835,29 +852,12 @@ mod tests {
     const TARGET_S: u32 = 1500;
 
     /// The GPU binaries over [`TARGET_S`], each with why it stays one binary: they are the floor
-    /// of the gate, and nothing shorter can be promised while they are.
-    /// Since 2026-12-07, when the weights became that day's hosted times, five binaries are
-    /// over it; each draws many pictures and is to be made cheaper (smaller pictures, the clock
-    /// advanced without drawing, one renderer for several checks), not split blindly.
-    const OVER_TARGET: &[(&str, &str)] = &[
-        (
-            "gear_worn",
-            "measured at 4965 s on 2026-12-07 against 383 s two days before: to be cut",
-        ),
-        (
-            "gpu",
-            "gamecraft-cli's pictures through every command path, 3745 s: to be cut",
-        ),
-        (
-            "first_person_stills",
-            "the first-person stills at 1280x720, 2205 s: to be cut",
-        ),
-        ("skinned_poses", "2014 s on 2026-12-07: to be cut"),
-        (
-            "offscreen",
-            "the window's offscreen frames, 1977 s against 285 s two days before: to be cut",
-        ),
-    ];
+    /// of the gate, and nothing shorter can be promised while they are. None since the evening
+    /// of 2026-12-07, when the weights of the picture tests were counted after their renderers
+    /// were made for stills; that morning five were over it (`gear_worn`, split in three that
+    /// day, the command line's `gpu`, `first_person_stills`, `skinned_poses` and the window's
+    /// `offscreen`).
+    const OVER_TARGET: &[(&str, &str)] = &[];
 
     /// No picture binary weighs more than [`TARGET_S`] on its own, but those said why: split a
     /// heavier file by subject (`skinned`, `pose_gear` and `first_person_arms` were, on

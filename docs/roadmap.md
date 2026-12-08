@@ -153,7 +153,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07; since that evening the picture tests draw only what they look at and their renderers are made for stills, a picture having been a pipeline compile, and their weights are counted with `GAMECRAFT_PICTURE_LOG`: the total went from 46 037 s to 14 873 s, `decisions.md`) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -1237,7 +1237,8 @@ helmet floating over a head that aims low, and a second of the player's helmet o
 walking head in a third-person picture of a headless session). Its frame is the joint's row of
 the palette over the socket's rest frame, the one a vertex of the head bound to the joint
 gets, in the frame that drew the picture and in the picture itself: `gamecraft-render`'s
-`gear_worn` asks it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
+`gear_worn`, `helmet_look` and `gear_poses` (one file, `gear_worn`, split by subject on
+2026-12-07) ask it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
 degrees down, level and up, of a squad of four sharing one item, and of one walking under
 gear whose own file carries a rig; the CLI's `gpu` tests ask it through the protocol
 (`sim.input`, `sim.step`, `attachment.posed`, `view.render`), through an aim and a look, and
