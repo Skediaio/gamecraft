@@ -655,6 +655,7 @@ fn every_listed_example_runs() {
                 exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
                 yaw_deg: 0.0,
                 camera: None,
+                eye: None,
             };
             crate_.set_component(gamecraft_world::Component::Vehicle(
                 gamecraft_world::Vehicle {

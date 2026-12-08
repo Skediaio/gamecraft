@@ -26,7 +26,7 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a seat in the parameters' documentation.
-pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera}";
+pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye}";
 
 /// The doc of the `seats` parameter of vehicle.add and vehicle.set.
 pub(crate) fn seats_param_doc() -> String {
@@ -37,7 +37,9 @@ pub(crate) fn seats_param_doc() -> String {
          `position` (required) is where the occupant sits, `exit` (required) where it steps \
          out, both [x, y, z] in the entity's own frame from its base; `yaw_deg` (-180 to 180, \
          0) turns the occupant from the entity's facing; `camera` is what the player seated \
-         there sees, a world camera block in the entity's own frame (design/camera.md). `seats` \
+         there sees, a world camera block in the entity's own frame (design/camera.md); `eye` is \
+         where that player's eyes are, [x, y, z] in the entity's own frame (left out, a standing \
+         eye over `position`): its first-person camera stands there. `seats` \
          replaces the whole list; without seats nobody can enter."
     )
 }

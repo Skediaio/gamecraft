@@ -837,22 +837,35 @@ fn reverse_and_back_again() {
         powered(0.5),
         [0.0, REST_M + RADIUS_M, 0.0],
     );
+    // Seven tenths of the throttle, a driver's reverse. Floored from rest, the launch brings
+    // the engine to where it pulls most, 130 N.m where it once gave its idle's 95, or 5.1 kN
+    // at the wheels, and the driven axle unloads in reverse to 4.8 kN of grip: the car
+    // light at the back then spins its wheels.
     drive(
         &mut sim,
         car,
         VehicleInput {
-            throttle: -1.0,
+            throttle: -0.7,
             ..VehicleInput::ZERO
         },
     );
     let mut ticks_to_reverse = None;
-    for tick in 1..=165 {
+    // Fifteen of these ticks go to the launch: under an open throttle the clutch waits for
+    // the engine to come up to where it pulls most before it bites.
+    let mut reached = None;
+    for tick in 1..=600 {
         sim.step(1);
         let drivetrain = gear_box(&sim, car);
         if drivetrain.gear == -1 && drivetrain.shifting.is_none() && ticks_to_reverse.is_none() {
             ticks_to_reverse = Some(tick);
         }
+        if speed(&sim, car) < -5.0 && drivetrain.gear == -1 && drivetrain.shifting.is_none() {
+            reached = Some(tick);
+            break;
+        }
     }
+    let reached = reached.expect("it never reached 5 m/s backwards");
+    assert!(reached <= 240, "{reached} ticks to 5 m/s backwards");
     let ticks_to_reverse = ticks_to_reverse.expect("it never gets into reverse");
     assert!(
         ticks_to_reverse <= 30,
@@ -1205,6 +1218,7 @@ fn spec_of(vehicle: &Vehicle) -> gamecraft_sim::physics::VehicleSpec {
             }
         }),
         brakes: vehicle.brakes.clone(),
+        steering: vehicle.steering,
     }
 }
 

@@ -325,8 +325,9 @@ pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
     AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse, JointSpec,
-    JointState, Kind, Link, Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec,
-    VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
+    JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
+    VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
+    pedals,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
@@ -446,6 +447,8 @@ const HASH_MARK_INSIDE: u64 = 0x5A0E_5A0E_5A0E_5A0E;
 const HASH_MARK_HELD: u64 = 0x1A7E_1A7E_1A7E_1A7E;
 /// Marks the held facings in the state hash.
 const HASH_MARK_FACE: u64 = 0xFACE_FACE_FACE_FACE;
+/// Marks the seat buttons held at the end of a tick in the state hash (only while any is).
+const HASH_MARK_SEAT_BUTTONS: u64 = 0x5EA7_5EA7_0000_0005;
 /// Marks the timers that were started in the state hash.
 const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
 /// Marks the stance, the lean and the free look of characters that are not at the default
@@ -759,6 +762,14 @@ pub struct Input {
     /// Of a seated driver: the differential lock button, a toggle on the press.
     #[serde(default, skip_serializing_if = "is_off")]
     pub diff_lock: bool,
+    /// Of a character seated in a vehicle: the button that moves it to the next seat of the
+    /// vehicle, once, when it turns true ([`seats`], *Changing seats*).
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub seat_next: bool,
+    /// Of a character seated in a vehicle: the button that moves it to the previous seat,
+    /// once, when it turns true.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub seat_previous: bool,
 }
 
 impl Input {
@@ -818,6 +829,8 @@ impl Input {
             && self.throttle == 0.0
             && self.steer == 0.0
             && self.brake == 0.0
+            && !self.seat_next
+            && !self.seat_previous
     }
 }
 
@@ -894,6 +907,8 @@ impl Default for Input {
             gear_up: false,
             gear_down: false,
             diff_lock: false,
+            seat_next: false,
+            seat_previous: false,
         }
     }
 }
@@ -1297,6 +1312,9 @@ pub struct Sim {
     inside: BTreeSet<(EntityId, EntityId)>,
     /// Characters whose input held `interact` at the end of the last tick.
     held: BTreeSet<EntityId>,
+    /// For each character whose input held a seat button at the end of the last tick, which:
+    /// [`Input::seat_next`], [`Input::seat_previous`]. A button acts when it turns true, once.
+    seat_held: BTreeMap<EntityId, [bool; 2]>,
     /// The weapons that are lowered on a toggle or down by a run, coming up, or have a shot
     /// asked for while down ([`lower`] docs).
     pub(crate) lower: lower::State,
@@ -1715,6 +1733,7 @@ impl Sim {
             watch: events::Watch::default(),
             inside: BTreeSet::new(),
             held: BTreeSet::new(),
+            seat_held: BTreeMap::new(),
             lower: lower::State::default(),
             events: Vec::new(),
             dropped_events: 0,
@@ -5981,6 +6000,7 @@ impl Sim {
         found.extend(self.advance_clips());
         let now = events::memberships(&self.world, characters, &self.watch.zones);
         let mut held = BTreeSet::new();
+        let mut seat_held = BTreeMap::new();
         for &id in characters {
             let mut mine: Vec<(EntityId, u8, EventKind)> = Vec::new();
             for &(who, zone) in self
@@ -5995,6 +6015,26 @@ impl Sim {
                 if !self.inside.contains(&(who, zone)) {
                     mine.push((zone, 1, EventKind::Enter { who, zone }));
                 }
+            }
+            // The seat buttons act when they turn true: a seated character moves to the
+            // next or the previous seat of its vehicle ([`Sim::change_seat`]), or the problem
+            // says why not. Both at once is the next.
+            let buttons = self
+                .inputs
+                .get(&id)
+                .map_or([false; 2], |i| [i.seat_next, i.seat_previous]);
+            let before = self.seat_held.get(&id).copied().unwrap_or([false; 2]);
+            if buttons != [false; 2] {
+                seat_held.insert(id, buttons);
+            }
+            if (buttons[0] && !before[0] || buttons[1] && !before[1])
+                && self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some())
+                && let Err(why) = self.change_seat(id, buttons[0] && !before[0])
+            {
+                self.problem(why.to_string());
             }
             let pressing = self.inputs.get(&id).is_some_and(|i| i.interact);
             if pressing {
@@ -6066,6 +6106,7 @@ impl Sim {
         }
         self.inside = now;
         self.held = held;
+        self.seat_held = seat_held;
         let tick = self.tick;
         for kind in found {
             self.push_event(tick, kind);
@@ -6523,6 +6564,8 @@ impl Sim {
                 .is_some_and(|before| before.on != light.on)
         });
         self.held.retain(|who| self.bodies.contains_key(who));
+        self.seat_held
+            .retain(|who, _| self.bodies.contains_key(who));
         self.lower
             .retain(|who| self.bodies.contains_key(&who) && world.entity(who).is_some());
         // The damage of a plate goes with the character that still wears that plate: a plate
@@ -7787,6 +7830,15 @@ impl Sim {
         self.hash_doors(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
+        // Last, and only while a seat button is held, so that every other world hashes as
+        // before the buttons existed.
+        if !self.seat_held.is_empty() {
+            hasher.write_u64(HASH_MARK_SEAT_BUTTONS);
+            for (id, buttons) in &self.seat_held {
+                hasher.write_u64(id.0);
+                hasher.write_u8(u8::from(buttons[0]) | (u8::from(buttons[1]) << 1));
+            }
+        }
         hasher.finish()
     }
 
@@ -9142,6 +9194,7 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
             given: given.clone(),
         }),
         brakes: vehicle.brakes.clone(),
+        steering: vehicle.steering,
     }
 }
 

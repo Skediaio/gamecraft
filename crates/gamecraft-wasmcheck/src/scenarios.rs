@@ -7101,6 +7101,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             exit: [-1.6, 0.0, -0.5],
             yaw_deg: 0.0,
             camera: None,
+            eye: None,
         },
         Seat {
             id: "passenger".to_owned(),
@@ -7109,6 +7110,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             exit: [1.6, 0.0, -0.5],
             yaw_deg: 0.0,
             camera: None,
+            eye: None,
         },
     ];
     let car = world

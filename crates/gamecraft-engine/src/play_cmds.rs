@@ -1118,6 +1118,20 @@ fn input_spec() -> CommandSpec {
                  pressed again between two ticks included.",
             ),
             param(
+                "seat_next",
+                T::Boolean,
+                "Of a character seated in a vehicle: the button that moves it to the next \
+                seat of the vehicle, the first free one round the list: a press, when it turns \
+                true, let go and pressed again between two ticks included. Refused by name for \
+                a character on foot.",
+            ),
+            param(
+                "seat_previous",
+                T::Boolean,
+                "Of a character seated in a vehicle: the button that moves it to the seat \
+                before, round the list; a press, as `seat_next`.",
+            ),
+            param(
                 "right",
                 T::Number,
                 "-1 (left) to 1 (right), across the facing.",
@@ -1651,6 +1665,8 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         ("gear_up", &mut record.gear_up),
         ("gear_down", &mut record.gear_down),
         ("diff_lock", &mut record.diff_lock),
+        ("seat_next", &mut record.seat_next),
+        ("seat_previous", &mut record.seat_previous),
     ] {
         if let Some(v) = p.bool(name)? {
             *field = v;

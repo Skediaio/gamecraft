@@ -380,6 +380,63 @@ impl Sim {
         Ok(())
     }
 
+    /// Moves the character `who`, seated in a vehicle, to the next seat of the vehicle
+    /// (`forward`) or the one before, round the list from the seat it is in: the first free
+    /// one met, as a press of `seat_next` or `seat_previous` in its input asks. It keeps the
+    /// vehicle's speed and faces the new seat's way, as entering a seat does. The id of the
+    /// seat it sits in now. Refused for a character on foot or down, for a vehicle of one
+    /// seat, and when every other seat is taken.
+    pub fn change_seat(&mut self, who: EntityId, forward: bool) -> Result<String, SimError> {
+        let seated = self
+            .bodies
+            .get(&who)
+            .and_then(|b| b.seated)
+            .ok_or_else(|| {
+                SimError::BadInput(format!(
+                    "entity {who} sits in no seat; there is no other seat to take"
+                ))
+            })?;
+        let vehicle = seated.vehicle;
+        let entity = self
+            .world
+            .entity(vehicle)
+            .ok_or(SimError::NoVehicle(vehicle))?;
+        let component = entity.vehicle().ok_or(SimError::NotAVehicle(vehicle))?;
+        let count = component.seats.len();
+        if count < 2 {
+            return Err(SimError::BadInput(format!(
+                "entity {vehicle} has one seat, {:?}; there is no other to take",
+                component.seats.first().map_or("", |seat| &seat.id)
+            )));
+        }
+        if let Some(me) = self.world.entity(who)
+            && me.is_down()
+        {
+            return Err(SimError::BadInput(format!(
+                "entity {who} is down and takes no other seat; revive it first"
+            )));
+        }
+        let occupants = self.seat_occupants(vehicle);
+        // Backwards by one is forwards by one less than the list.
+        let step = if forward { 1 } else { count - 1 };
+        let mut index = seated.index;
+        for _ in 1..count {
+            index = (index + step) % count;
+            if occupants.get(index).copied().flatten().is_none() {
+                let id = component
+                    .seats
+                    .get(index)
+                    .map_or(String::new(), |seat| seat.id.clone());
+                self.sit(who, vehicle, index)?;
+                return Ok(id);
+            }
+        }
+        Err(SimError::BadInput(format!(
+            "entity {vehicle} has {count} seats and every other is taken; vehicle.exit lets it \
+             leave"
+        )))
+    }
+
     /// Takes the character `who` out of its seat: onto its seat's exit point when the
     /// character stands there, else the nearest free ground beside it. Where it stands now.
     pub fn exit(&mut self, who: EntityId) -> Result<[f64; 3], SimError> {
@@ -634,6 +691,14 @@ impl Sim {
     /// Whether the input may carry `throttle`, `steer` and `brake`: only a character seated
     /// in a driver's seat may, each finite and within its range.
     pub(crate) fn check_seat_input(&self, id: EntityId, input: &Input) -> Result<(), SimError> {
+        if (input.seat_next || input.seat_previous)
+            && self.bodies.get(&id).and_then(|b| b.seated).is_none()
+        {
+            return Err(SimError::BadInput(format!(
+                "`seat_next` and `seat_previous` of the input move a character to another seat \
+                 of the vehicle it sits in; entity {id} sits in no seat"
+            )));
+        }
         if input.throttle == 0.0
             && input.steer == 0.0
             && input.brake == 0.0
