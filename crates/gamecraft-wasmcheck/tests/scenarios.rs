@@ -1142,10 +1142,10 @@ fn the_lamplighter_crash_script_loses() {
     assert_eq!(lost, "failed");
 }
 
-/// The state hash after the Ridgeback Run playthrough and 97 s in all, as the CLI test of the
+/// The state hash after the Ridgeback Run playthrough and 95 s in all, as the CLI test of the
 /// example pins it (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world,
-/// the same nine hundred inputs and the scripts.
-const RIDGEBACK_END_HASH: &str = "800a584399d44b84";
+/// the same 930 inputs and the scripts.
+const RIDGEBACK_END_HASH: &str = "4fcd89f63040e207";
 /// After the script that puts the car on its roof, which runs to 14 s (the CLI test plays it
 /// to 13 s and the script's own steps go on to tick 840).
 const RIDGEBACK_ROOFED_HASH: &str = "aa19e8a704a23350";
@@ -1153,9 +1153,9 @@ const RIDGEBACK_ROOFED_HASH: &str = "aa19e8a704a23350";
 #[test]
 fn the_ridgeback_run_playthrough_is_won() {
     let o = outcome("ridgeback-run-playthrough");
-    assert_eq!(o.hashes.len(), 97 + 1 + 1, "{:?}", labels(&o));
-    assert_eq!(o.hashes[97].0, "tick 5820");
-    assert_eq!(o.hashes[97].1, RIDGEBACK_END_HASH, "golden hash changed");
+    assert_eq!(o.hashes.len(), 95 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[95].0, "tick 5700");
+    assert_eq!(o.hashes[95].1, RIDGEBACK_END_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective course");
     assert_eq!(won, "done");

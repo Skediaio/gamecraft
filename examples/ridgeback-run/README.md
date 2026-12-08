@@ -37,7 +37,7 @@ the HUD, the menus and the words are data.
   is kept per weather (`records.json`, beside the saves): the HUD shows the best of the
   weather the player drives in.
 
-A first lap takes two to four minutes. The planned laps take 94.1 s dry and 109.9 s in the
+A first lap takes two to four minutes. The planned laps take 95.0 s dry and 115.5 s in the
 rain.
 
 ## Controls
@@ -136,8 +136,8 @@ committed world). Run cargo on a build server.
 world over `gamecraft-cli serve`, reads the car's state and the road's samples, and sends
 `sim.input` and `sim.step` line by line: a pure-pursuit driver on a bicycle model that
 brakes for the corners from the curvature of the road ahead, holds the throttle back when a
-wheel slips, and reverses when it faces the wrong way. It wins in 94.1 s; `--wet` starts in
-the rain and wins in 109.9 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
+wheel slips, and reverses when it faces the wrong way. It wins in 95.0 s; `--wet` starts in
+the rain and wins in 115.5 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
 that lose and the ones that test the rules: `lose-rolled.json` rolls the car and leaves it
 there (lost at 13 s), `lose-clock.json` never touches the throttle (lost at 242 s),
 `miss-gate.json` drives past a gate's radius and `reset.json` presses R. `tools/check.py`

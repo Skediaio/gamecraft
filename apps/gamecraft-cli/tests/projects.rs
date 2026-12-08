@@ -1303,7 +1303,7 @@ fn the_skyllop_project_is_the_committed_world_and_plays_the_same() {
 /// not the lone world's (`RIDGEBACK_WON_HASH` in `prototypes.rs`): a project's world.json names
 /// the camera's target (`Car`) where the world file gives its id, and the camera is document
 /// text, hashed as every camera field is.
-const RIDGEBACK_PROJECT_HASH: &str = "cd4dc9ab6fef30fd";
+const RIDGEBACK_PROJECT_HASH: &str = "2359ae16ccaacc36";
 
 /// Ridgeback Run as a project: the camera behind the car came along, the ground with its
 /// edits and its layers too, it is the committed world and it plays the same race.

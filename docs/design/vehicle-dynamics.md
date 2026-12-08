@@ -516,8 +516,8 @@ roof for ten seconds has lost. Dry and in the rain, with a best time per weather
   in the loop (pure pursuit on a bicycle model, a corner speed from the curvature of the road
   ahead, the throttle held back while a wheel slips) and writes what it sent; `play` replays
   it to one state hash, natively and as wasm (`gamecraft-wasmcheck`:
-  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 94.1 s
-  dry and 109.9 s in the rain.
+  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 95.0 s
+  dry and 115.5 s in the rain.
 - **What the game asked of the engine**, built with it: the material and surface commands and
   a layer's `made_of`; a vehicle held at rest noticing ground that turns soft under it;
   `body.teleport {still: true}`, which a rule may run (the reset key, `decisions.md`); the
