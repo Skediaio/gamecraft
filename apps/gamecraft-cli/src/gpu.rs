@@ -89,9 +89,12 @@ struct Gpu {
 }
 
 fn open_gpu() -> Result<Gpu, String> {
+    // The command line only makes pictures and poses: its renderer is made for stills, with
+    // the pictures' pipelines compiled once (2026-12-07; a window's renderer compiles the
+    // live view's set first and the pictures' at its first picture).
     match headless_gpu() {
         Ok((device, queue)) => Ok(Gpu {
-            renderer: WorldRenderer::new(device, queue),
+            renderer: WorldRenderer::new_for_stills(device, queue),
             synced: None,
             far_cache: None,
             followed: None,
@@ -108,41 +111,18 @@ fn open_gpu() -> Result<Gpu, String> {
     }
 }
 
-impl Pictures for GpuPictures {
-    fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
-        match &mut self.gpu {
-            // A file handed over an open device replaces what the renderer read before: a
-            // model rewritten in place (asset.reimport) is uploaded again at the next sync.
-            Some(Ok(gpu)) => {
-                gpu.renderer.provide_asset(path, bytes);
-                gpu.assets_given = true;
-            }
-            _ => self.pending.push((path.to_string(), bytes)),
-        }
-    }
-
-    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
-        let gpu = self.gpu.as_ref()?.as_ref().ok()?;
-        let report = gpu.renderer.locomotion_of(entity)?;
-        // The one JSON of `graph.state`: a window's own frames answer from the same method.
-        Some(report.to_json(entity))
-    }
-
-    fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
-        self.far_cache = cache.map(|dir| (dir.to_path_buf(), writable));
-    }
-
-    fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
-        self.fonts = Some((body.map(str::to_string), title.map(str::to_string)));
-    }
-
-    fn render(
+impl GpuPictures {
+    /// What a picture of `world` needs before it is drawn, and with `draw` the picture
+    /// itself; without it the clock and the pose of a picture at `request`'s time, drawing
+    /// nothing (`WorldRenderer::advance`). `None` when nothing was drawn.
+    fn scene(
         &mut self,
         world: &World,
         heights: Option<&HeightField>,
         view_revision: u64,
         request: &RenderRequest,
-    ) -> Result<Rendered, String> {
+        draw: bool,
+    ) -> Result<Option<Rendered>, String> {
         let gpu = match self.gpu.get_or_insert_with(open_gpu) {
             Ok(gpu) => gpu,
             Err(why) => return Err(why.clone()),
@@ -558,6 +538,7 @@ impl Pictures for GpuPictures {
         let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
+            gpu.renderer.set_natural_heights(request.natural.as_ref());
             gpu.renderer.sync(world, heights);
             scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);
             gpu.synced = Some(view_revision);
@@ -618,6 +599,14 @@ impl Pictures for GpuPictures {
             }
             gpu.renderer.set_feet_ground(feet);
         }
+        if !draw {
+            // The picture's clock and pose at this instant, with nothing drawn: the bodies,
+            // their hands and what they hold are where the picture would show them.
+            gpu.renderer
+                .advance(camera, request.time_s)
+                .map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
         // The picture's own sun shadow filter, over the highest quality's.
         let shadow_filter = request
             .shadow_filter
@@ -660,7 +649,7 @@ impl Pictures for GpuPictures {
         {
             info.insert("settings".into(), json!(settings));
         }
-        Ok(Rendered {
+        Ok(Some(Rendered {
             png,
             info: json!({
                 "renderer": "gpu",
@@ -722,7 +711,47 @@ impl Pictures for GpuPictures {
                 "exposure": json!(exposure),
                 "problems": Value::from(picture.problems),
             }),
-        })
+        }))
+    }
+}
+
+impl Pictures for GpuPictures {
+    fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
+        match &mut self.gpu {
+            // A file handed over an open device replaces what the renderer read before: a
+            // model rewritten in place (asset.reimport) is uploaded again at the next sync.
+            Some(Ok(gpu)) => {
+                gpu.renderer.provide_asset(path, bytes);
+                gpu.assets_given = true;
+            }
+            _ => self.pending.push((path.to_string(), bytes)),
+        }
+    }
+
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let gpu = self.gpu.as_ref()?.as_ref().ok()?;
+        let report = gpu.renderer.locomotion_of(entity)?;
+        // The one JSON of `graph.state`: a window's own frames answer from the same method.
+        Some(report.to_json(entity))
+    }
+
+    fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
+        self.far_cache = cache.map(|dir| (dir.to_path_buf(), writable));
+    }
+
+    fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
+        self.fonts = Some((body.map(str::to_string), title.map(str::to_string)));
+    }
+
+    fn render(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        view_revision: u64,
+        request: &RenderRequest,
+    ) -> Result<Rendered, String> {
+        self.scene(world, heights, view_revision, request, true)?
+            .ok_or_else(|| "view.render: the picture was not drawn".to_owned())
     }
 
     fn pose(
@@ -733,12 +762,15 @@ impl Pictures for GpuPictures {
         request: &RenderRequest,
         ask: &PoseRequest<'_>,
     ) -> Result<PoseAnswer, String> {
-        // The body is posed as a picture poses it: the smallest picture there is, drawn for
-        // its pose alone and kept by nobody.
+        // The body is posed as a picture poses it, and nothing is drawn
+        // (`WorldRenderer::advance`): the camera is the one of the smallest picture there is,
+        // which only says what the view frames. Until 2026-12-07 that picture (16 x 16) was
+        // drawn for its pose alone and kept by nobody: the fixed cost of a picture on a
+        // software adapter, some seconds, for a frame's worth of maths.
         let mut request = request.clone();
         request.width = 16;
         request.height = 16;
-        self.render(world, heights, view_revision, &request)?;
+        self.scene(world, heights, view_revision, &request, false)?;
         let Some(Ok(gpu)) = self.gpu.as_ref() else {
             return Err("the GPU was lost between two pictures".into());
         };

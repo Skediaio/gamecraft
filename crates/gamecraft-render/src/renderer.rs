@@ -64,6 +64,8 @@ use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
 
+use crate::picture_log;
+
 /// The output format: sRGB-encoded RGBA8.
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The size of the renderer's live targets until [`WorldRenderer::resize`]. Pictures are
@@ -134,14 +136,10 @@ const LYING_DEG: f64 = 90.0;
 /// How far one picture's clock runs a character's locomotion at most, seconds: the time since
 /// the picture before, cut here, so that a pause or a hitch does not make the clips race on.
 const POSE_DT_MAX_S: f64 = 0.25;
-/// How far below the world the model of a telescopic optic is put while the eye looks through
-/// it ([`crate::scope`]), metres: out of every cascade and every frustum, back in place the
-/// frame the eye leaves its line.
-const HELD_LENS_BELOW_M: f32 = 10_000.0;
-
 /// A device without a window (native), or an error that says why there is none.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let _timer = picture_log::scope("adapter", None);
     pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
 }
 
@@ -2038,14 +2036,28 @@ fn as_slices<'a>(given: &'a [Cow<'a, [Mat4]>]) -> Vec<&'a [Mat4]> {
 }
 
 /// Each palette in its place ([`vc::Renderer::set_instance_palette`]): how many were given
-/// when one is refused.
+/// when one is refused. The `k`-th palette is the `k`-th instance of the list the item was
+/// last given whole, which the renderer keeps sorted by ground cell: `order` says where that
+/// instance is ([`vc::Renderer::instance_order`]). Numbered as listed, a character would take
+/// the pose of the one the sort put in its place (until 2026-12-08: any two of a group's
+/// characters in different cells, posed apart, took each other's pose every frame after the
+/// first).
 fn send_palettes(
     renderer: &mut vc::Renderer,
     item: vc::ItemId,
+    order: &[u32],
     given: &[&[Mat4]],
 ) -> Result<usize, String> {
-    for (i, palette) in given.iter().enumerate() {
-        renderer.set_instance_palette(item, i, palette)?;
+    if order.len() != given.len() {
+        return Err(format!(
+            "{} palettes for the {} instances the item keeps",
+            given.len(),
+            order.len()
+        ));
+    }
+    for (k, palette) in given.iter().enumerate() {
+        let index = order.get(k).copied().unwrap_or(0) as usize;
+        renderer.set_instance_palette(item, index, palette)?;
     }
     Ok(given.len())
 }
@@ -2158,31 +2170,34 @@ fn ends_of(row: &ModelItem) -> Vec<f32> {
 /// The palettes `given` (one per listed instance, `instances` in the same order) to the
 /// skinned item `item` of the level `level`, of the instances whose level `levels` says is
 /// that one: with their matrices when `resend` (the list or the levels changed since the
-/// frame before), each in its place otherwise. With every instance at one level this is what
-/// one item of a model without levels was given; a list whose palettes do not match its
-/// instances (a wearer not posed this frame) goes whole to the finest level, as before.
+/// frame before), each in its place otherwise ([`send_palettes`]: `order` says where the
+/// renderer keeps each instance of the list the item was last given whole). Given whole, the
+/// list is sorted by ground cell again: where each instance is now is returned, for the item
+/// to keep. With every instance at one level this is what one item of a model without levels
+/// was given; a list whose palettes do not match its instances (a wearer not posed this
+/// frame) goes whole to the finest level, as before.
 fn send_at_level(
     renderer: &mut vc::Renderer,
     item: vc::ItemId,
     (level, levels): (usize, &[usize]),
     instances: &[Mat4],
+    order: &[u32],
     given: &[Cow<'_, [Mat4]>],
     resend: bool,
-) -> Result<usize, String> {
+) -> Result<(usize, Option<Vec<u32>>), String> {
     let places = skinned_lod::at_level(levels, level);
     let whole = places.len() == instances.len() && places.len() == given.len();
     let matched = levels.len() == instances.len() && given.len() == instances.len();
     if whole || !matched {
         if !whole && level != 0 {
-            return Ok(0);
+            return Ok((0, None));
         }
-        return if resend {
-            renderer
+        if resend {
+            return renderer
                 .set_skinned_instances(item, instances, &as_slices(given))
-                .map(|_| given.len())
-        } else {
-            send_palettes(renderer, item, &as_slices(given))
-        };
+                .map(|_| (given.len(), Some(vc::Renderer::instance_order(instances))));
+        }
+        return send_palettes(renderer, item, order, &as_slices(given)).map(|n| (n, None));
     }
     let mine: Vec<&[Mat4]> = places
         .iter()
@@ -2195,9 +2210,9 @@ fn send_at_level(
             .collect();
         renderer
             .set_skinned_instances(item, &at, &mine)
-            .map(|_| mine.len())
+            .map(|_| (mine.len(), Some(vc::Renderer::instance_order(&at))))
     } else {
-        send_palettes(renderer, item, &mine)
+        send_palettes(renderer, item, order, &mine).map(|n| (n, None))
     }
 }
 
@@ -2232,6 +2247,19 @@ fn character_pose(e: &Entity, body: Body) -> Mat4 {
     } else {
         placement_of(e, [scale; 3])
     }
+}
+
+/// The palette of a body drawn as the viewer's own in the first person: the skin of the head
+/// and of the neck ([`Skeleton::head_and_neck`]) shrinks to a point at each of their joints
+/// ([`Skeleton::palette_hiding`]), the rest of the body as it is posed under `fit`.
+fn palette_hiding_head(rig: &CharacterRig, globals: &[Mat4], fit: Mat4) -> Vec<Mat4> {
+    let mut flags = vec![false; rig.skeleton.joints.len()];
+    for j in rig.skeleton.head_and_neck() {
+        if let Some(flag) = flags.get_mut(j) {
+            *flag = true;
+        }
+    }
+    rig.skeleton.palette_hiding(globals, fit, &flags)
 }
 
 /// The sprites the renderer is given of `sprites`: those that are shown, at most
@@ -2778,15 +2806,21 @@ pub struct WorldRenderer {
     /// What the hidden character carries (its weapon, how it is held, its sight), worked out
     /// at the last sync ([`held::carried`]).
     carried: Option<Carried>,
-    /// The eyepiece of a telescopic sight the eye looks through, as the last placing of the
-    /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else, and
-    /// cleared before every placing, so it belongs to the last frame or picture alone (a
-    /// view that holds nothing, or is not through a character's eyes, leaves none).
+    /// The eyepiece of a telescopic or a magnified sight the eye looks through, as the last
+    /// placing of the held weapon left it ([`crate::scope`]); `None` when it looks at anything
+    /// else, and cleared before every placing, so it belongs to the last frame or picture
+    /// alone (a view that holds nothing, or is not through a character's eyes, leaves none).
     scope: Option<ScopeFrame>,
     /// The optic looked through, where it would be drawn if it were (its group, its place in
     /// the group's list, its matrix), as the last [`Self::place_held`] left it: the model is
     /// out of the picture, but its dot is drawn from there, on the sight's line.
     held_lens_frame: Option<(usize, usize, Mat4)>,
+    /// What the hidden character shows on its weapon that the last [`Self::place_held`] left
+    /// out of the picture ([`crate::scope::left_out`]): the optic looked through, and through
+    /// a magnified one everything on the held frame ([`crate::scope::ScopeFrame::magnified`]).
+    /// Each as its group and its place in the group's list ([`Self::held_groups`]). No dot is
+    /// drawn of them but the optic's.
+    held_out: Vec<(usize, usize)>,
     /// For every model shown on the hidden character's weapon, its frame relative to the
     /// weapon's own ([`attachments::relative`]), by mount, at the last sync: the weapon itself
     /// at the identity, and what is mounted on it. A slot's model has nothing mounted on it.
@@ -2805,9 +2839,11 @@ pub struct WorldRenderer {
     /// hidden character then has no quad.
     held_muzzle: Option<[f64; 3]>,
     /// The frame of the held weapon at the last frame or picture placed: world space from the
-    /// weapon's own axes, as what it carries was drawn on ([`Self::place_held`], with the
-    /// kick of its latest shot); `None` when nothing was drawn on the held frame. The loose
-    /// parts of the hidden character are handed over from its sockets
+    /// weapon's own axes, where what it carries is held ([`Self::place_held`], with the kick
+    /// of its latest shot); `None` when nothing was placed on the held frame. Through a
+    /// magnified sight the picture leaves the weapon out ([`crate::scope::ScopeFrame::magnified`])
+    /// and the frame is where it is held all the same: its flash shows at its muzzle and the
+    /// loose parts of the hidden character are handed over from its sockets
     /// ([`Self::held_frame`]).
     held_frame: Option<DMat4>,
     /// Where the eye of the view was at the last frame or picture placed, world space
@@ -3058,6 +3094,9 @@ pub struct WorldRenderer {
     /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
     /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
     decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// The terrain's own height field under the ground of the last sync
+    /// ([`Self::set_natural_heights`]): what the retaining walls of the roads are read from.
+    natural: Option<std::sync::Arc<HeightField>>,
     /// The images the world's sheets show, by path, kept from one rebuild to the next; or why
     /// one cannot be drawn ([`Scene::sheets`]).
     sheet_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
@@ -3353,20 +3392,52 @@ impl ResidentModel {
     }
 }
 
+/// A live frame's camera and clock are as a frame needs them: the camera is one the
+/// renderer can look through, and `time_s` a finite number of seconds.
+fn check_frame(camera_view: &CameraView, time_s: f64) -> Result<(), RenderError> {
+    camera_view.camera.validate()?;
+    if !time_s.is_finite() {
+        return Err(RenderError::BadRequest(format!(
+            "time_s {time_s} is not a finite number of seconds; use for example 0"
+        )));
+    }
+    Ok(())
+}
+
 impl WorldRenderer {
     /// A renderer on `device`, with the physical sky, the three terrain layers and the unit
     /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
     /// takes a moment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        Self::start(device, queue, vc::Quality::LOW)
+    }
+
+    /// A renderer that only makes pictures, as the CLI's `serve` and the picture tests: the
+    /// same as [`WorldRenderer::new`], with the scene's pipelines made for the quality a
+    /// picture is drawn at. A picture is always drawn at the highest quality, and a renderer
+    /// that lives at another quality (one made with `new`, before or without a live frame)
+    /// compiles the still's pipelines again at every picture: VisionCraft builds them when a
+    /// still's quality differs from the renderer's and keeps none, which is 45 to 100 s per
+    /// picture on a software adapter, nearly all of what a picture test cost (2026-12-07).
+    /// Here a picture is about a second. A live frame at another quality compiles its own set
+    /// then, as the first frame of a window does for a renderer that started at another
+    /// quality; two sets then, close to 700 MB more for as long as the renderer lives
+    /// (`docs/decisions.md`, 2026-12-03).
+    pub fn new_for_stills(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+        Self::start(device, queue, vc::Quality::HIGH)
+    }
+
+    /// [`WorldRenderer::new`] with the scene's pipelines made for `start`.
+    fn start(device: wgpu::Device, queue: wgpu::Queue, start: vc::Quality) -> WorldRenderer {
+        let _timer = picture_log::scope("renderer", None);
         // The scene's pipelines are made for the quality the renderer starts with. Made for
-        // another one, the `set_quality` below makes this set beside it and keeps that one for
-        // a change back: every pipeline twice, for as long as the renderer lives (close to
+        // another one, a change of quality makes that set beside it and keeps this one for a
+        // change back: every pipeline twice, for as long as the renderer lives (close to
         // 700 MB a set on the software adapter; `docs/decisions.md`, 2026-12-03).
-        let mut renderer =
-            vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, vc::Quality::LOW);
+        let mut renderer = vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start);
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
         let blit = Blit::new(&device);
-        renderer.set_quality(vc::Quality::LOW);
+        renderer.set_quality(start);
         let mut setup_problems = Vec::new();
         if let Err(e) = renderer.set_sky(&vc::Sky::Physical) {
             setup_problems.push(format!("The physical sky could not be set up: {e}."));
@@ -3518,6 +3589,7 @@ impl WorldRenderer {
             held_frames: Vec::new(),
             hands: BTreeMap::new(),
             held_groups: Vec::new(),
+            held_out: Vec::new(),
             held_muzzle: None,
             scene: None,
             ground: None,
@@ -3611,6 +3683,7 @@ impl WorldRenderer {
             water_problems: Vec::new(),
             cable_problems: Vec::new(),
             decal_images: BTreeMap::new(),
+            natural: None,
             sheet_images: BTreeMap::new(),
             sprite_problem: None,
             room_atlases: RoomAtlases::default(),
@@ -3639,6 +3712,7 @@ impl WorldRenderer {
     /// a character that only walks or turns moves its instance, cheap enough for every frame,
     /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
+        let _timer = picture_log::scope("sync", None);
         // An item in a slot has no place in the world: it is not drawn. The scene is made of
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
@@ -4434,6 +4508,14 @@ impl WorldRenderer {
         &self.mounts
     }
 
+    /// The terrain's own height field under the ground handed to [`Self::sync`]: while roads
+    /// with a `wall` flatten the ground, their retaining walls stand between that field and
+    /// the levelled one, so the host that has both hands the terrain's own over here before
+    /// every sync ([`gamecraft_world::Ground::natural`]). Without it no wall is drawn.
+    pub fn set_natural_heights(&mut self, natural: Option<&std::sync::Arc<HeightField>>) {
+        self.natural = natural.cloned();
+    }
+
     /// Says where the wheels of the run left ruts in soft ground, for the next frame or
     /// picture: the simulation's deformation layer ([`gamecraft_sim::Sim::ruts`]) as it
     /// stands at `tick`, or `None` when nothing plays. The cells are read again only when the
@@ -4791,6 +4873,7 @@ impl WorldRenderer {
             ..
         } = self;
         let lens_frame = self.held_lens_frame;
+        let held_out = &self.held_out;
         let eye = DVec3::from_array(camera.position);
         let kick_of = |entity: EntityId| -> Mat4 {
             playback
@@ -4847,13 +4930,19 @@ impl WorldRenderer {
                         if let Some(listed) = group.listed_at(at)
                             && held_groups.contains(&(g, listed))
                         {
+                            // Out of the picture ([`crate::scope::left_out`]): no dot of it,
+                            // but the optic looked through has its dot where the optic would
+                            // be.
+                            if held_out.contains(&(g, listed)) {
+                                if let Some((lg, la, plain)) = lens_frame
+                                    && lg == g
+                                    && la == listed
+                                {
+                                    frames.push((id, plain, true));
+                                }
+                                continue;
+                            }
                             if let Some(&frame) = group.instances.get(listed) {
-                                // The optic looked through is drawn far below the world, and
-                                // its dot would be too: it is drawn where the optic would be.
-                                let frame = match lens_frame {
-                                    Some((lg, la, plain)) if lg == g && la == listed => plain,
-                                    _ => frame,
-                                };
                                 frames.push((id, frame, true));
                             }
                             continue;
@@ -5108,34 +5197,10 @@ impl WorldRenderer {
         target: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), RenderError> {
-        let camera = &camera_view.camera;
-        camera.validate()?;
-        if !time_s.is_finite() {
-            return Err(RenderError::BadRequest(format!(
-                "time_s {time_s} is not a finite number of seconds; use for example 0"
-            )));
-        }
+        let _timer = picture_log::scope("frame", Some(self.size));
+        check_frame(camera_view, time_s)?;
         let format = Blit::check_target(&self.device, target)?;
-        let aspect = f64::from(self.size.0) / f64::from(self.size.1);
-        let cascades =
-            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
-        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
-        let field = Self::view_field_scale(camera_view);
-        self.renderer.set_view_distance(field);
-        let lod_scale = self.lod_scale * field;
-        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
-        self.restore_poses();
-        self.place_held(camera, time_s);
-        self.place_tracers();
-        let lod_distance = LodDistance::for_projection(proj, eye);
-        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
-        self.pose(time_s);
-        self.restore_bone_frames(bone_frames);
-        self.show_flashes(time_s, view, eye);
-        self.place_far_cells(lod_distance, lod_scale, false);
-        self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
-        self.set_stars();
-        self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        let (view, proj, eye) = self.step_view(camera_view, time_s)?;
         self.renderer.set_camera(view, proj, eye);
         let sights = if self.crosshair {
             effects::crosshair_segments_view(camera_view, self.size.1)
@@ -5157,6 +5222,57 @@ impl WorldRenderer {
             forward_triangles: forward_triangles(&stats),
         });
         Ok(())
+    }
+
+    /// Runs a live frame of `camera_view` at `time_s` without drawing it: everything
+    /// [`Self::draw_view`] does before it draws is done, so the frame drawn after it is the
+    /// one that would have followed the frames not drawn. The characters' clips, poses and
+    /// what they hold are where a frame would show them ([`Self::character_palette`],
+    /// [`Self::locomotion_of_all`]), the eye has adapted to the light over the clock since
+    /// the frame before, and the far cells a frame settles over several are as far on. For a
+    /// host that plays a world before it looks (a walk of a hundred frames, then a picture)
+    /// and for a test that reads the state of the last frame alone: on a software adapter a
+    /// frame costs seconds, this costs the scene's work alone. Unlike [`Self::advance`], the
+    /// clock of a picture, which leaves the eye's adaptation as it was.
+    pub fn advance_view(
+        &mut self,
+        camera_view: &CameraView,
+        time_s: f64,
+    ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("advance", Some(self.size));
+        self.step_view(camera_view, time_s).map(|_| ())
+    }
+
+    /// What a live frame does before it draws: poses the scene at `time_s` from
+    /// `camera_view` and returns its view, projection and eye for the drawing.
+    fn step_view(
+        &mut self,
+        camera_view: &CameraView,
+        time_s: f64,
+    ) -> Result<(Mat4, Mat4, Vec3), RenderError> {
+        check_frame(camera_view, time_s)?;
+        let camera = &camera_view.camera;
+        let aspect = f64::from(self.size.0) / f64::from(self.size.1);
+        let cascades =
+            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
+        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
+        let field = Self::view_field_scale(camera_view);
+        self.renderer.set_view_distance(field);
+        let lod_scale = self.lod_scale * field;
+        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
+        self.restore_poses();
+        self.place_held(camera, time_s);
+        self.place_tracers();
+        let lod_distance = LodDistance::for_projection(proj, eye);
+        let bone_frames = self.skin(time_s, lod_distance, lod_scale);
+        self.pose(time_s);
+        self.restore_bone_frames(bone_frames);
+        self.show_flashes(time_s, view, eye);
+        self.place_far_cells(lod_distance, lod_scale, false);
+        self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
+        self.set_stars();
+        self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        Ok((view, proj, eye))
     }
 
     /// The environment of the last sync with whether lamps shone, or the defaults before one.
@@ -5629,6 +5745,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("pose", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let aspect = f64::from(request.width) / f64::from(request.height);
@@ -5641,6 +5758,10 @@ impl WorldRenderer {
             vc::Quality::HIGH.cascades,
         );
         let lod_distance = LodDistance::for_projection(proj, eye);
+        // The held weapon is not placed here ([`Self::place_held`]), so the sight of the frame
+        // or picture before is nobody's: the viewer's body is posed as it is, not left out of
+        // a magnified picture that is not being drawn.
+        self.scope = None;
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.restore_bone_frames(bone_frames);
         Ok(())
@@ -5785,6 +5906,12 @@ impl WorldRenderer {
         // What the held view drew this frame: the viewer's own weapon, where it is.
         let (held_frame, held) = (self.held_frame, self.held);
         let view_eye = self.view_eye;
+        // The picture of a magnified sight leaves the viewer's own body and what it wears
+        // out of it with the weapon ([`crate::scope::ScopeFrame::magnified`]), as the last
+        // placing of the held weapon ([`Self::place_held`]) decided: the body into a point
+        // at the eye, a rigid item worn on its bones there too.
+        let own_out = self.scope.as_ref().is_some_and(|scope| scope.magnified);
+        let out_of_view = own_out.then(|| crate::scope::left_out(view_eye.as_vec3()));
         let Self {
             renderer,
             built,
@@ -5827,14 +5954,12 @@ impl WorldRenderer {
             let Some(rig) = &m.rig else {
                 continue;
             };
-            // The joints of this body its viewer's first person hides, the head and the neck
-            // (the rest of it is drawn, as a body seen from outside): none when nobody looks
-            // through it.
-            let own_hidden: Option<Vec<usize>> = group
-                .ids
-                .iter()
-                .any(|id| Some(*id) == *hidden)
-                .then(|| rig.skeleton.head_and_neck());
+            // The joints of its body the viewer's first person hides, the head and the neck
+            // (the rest of it is drawn, as a body seen from outside), per character below:
+            // only the one the view looks through, not the others of the same model in this
+            // group (until 2026-12-08 the whole group lost its heads when the hidden
+            // character was in it: the character the camera follows has a group of its own,
+            // but one hidden without being followed did not).
             group.last.clear();
             group.posed.clear();
             for (at, id) in group.ids.iter().enumerate() {
@@ -5981,17 +6106,27 @@ impl WorldRenderer {
                 }
                 let globals = rig.skeleton.globals(&drawn.pose);
                 group.posed.push(Some((drawn.fit, globals.clone())));
-                group.last.push(match &own_hidden {
-                    Some(hidden) => {
-                        let mut flags = vec![false; rig.skeleton.joints.len()];
-                        for j in hidden {
-                            if let Some(flag) = flags.get_mut(*j) {
-                                *flag = true;
-                            }
+                let viewer = *hidden == Some(*id);
+                group.last.push(match (viewer, out_of_view) {
+                    // The viewer's own body in the picture of a magnified sight: nothing, a
+                    // point at the eye, in the axes of the instance that draws the body
+                    // (a body the instance cannot place, of no size, is drawn as the viewer's
+                    // body always is).
+                    (true, Some(_)) => {
+                        let own = world
+                            .and_then(|w| w.entity(*id))
+                            .map(|e| character_pose(e, group.body))
+                            .filter(|own| own.determinant().abs() > 1e-6)
+                            .map(|own| own.inverse());
+                        match own {
+                            Some(inverse) => rig
+                                .skeleton
+                                .palette_left_out(inverse.transform_point3(view_eye.as_vec3())),
+                            None => palette_hiding_head(rig, &globals, drawn.fit),
                         }
-                        rig.skeleton.palette_hiding(&globals, drawn.fit, &flags)
                     }
-                    None => drawn.palette(&rig.skeleton),
+                    (true, None) => palette_hiding_head(rig, &globals, drawn.fit),
+                    (false, _) => drawn.palette(&rig.skeleton),
                 });
                 bodies_posed.insert(*id, gi);
             }
@@ -6006,7 +6141,7 @@ impl WorldRenderer {
                     listed.push(palette.as_slice());
                 }
             }
-            for item in group.items.iter().filter(|item| item.skin.is_some()) {
+            for item in group.items.iter_mut().filter(|item| item.skin.is_some()) {
                 let Some(skin) = item.skin else {
                     continue;
                 };
@@ -6016,16 +6151,18 @@ impl WorldRenderer {
                 let Some(given) = remapped_from(&listed, &bound.names, &rig.skeleton) else {
                     continue;
                 };
-                let outcome = send_at_level(
+                match send_at_level(
                     renderer,
                     item.item,
                     (skin.level, &group.skin_levels),
                     &group.instances,
+                    &item.order,
                     &given,
                     group.resend || moved,
-                );
-                if let Err(e) = outcome {
-                    refused = Some(e);
+                ) {
+                    Ok((_, Some(order))) => item.order = order,
+                    Ok(_) => {}
+                    Err(e) => refused = Some(e),
                 }
             }
         }
@@ -6108,6 +6245,8 @@ impl WorldRenderer {
         let mut bone_frames = Vec::new();
         let mut holds_now: BTreeMap<EntityId, HeldPose> = BTreeMap::new();
         let mut gear_now: BTreeMap<(EntityId, usize), Mat4> = BTreeMap::new();
+        // Per group given whole, per item: where the renderer keeps each of its instances now.
+        let mut gear_orders: Vec<(usize, usize, Vec<u32>)> = Vec::new();
         for (group_index, group) in characters.iter().enumerate() {
             let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
                 continue;
@@ -6168,7 +6307,10 @@ impl WorldRenderer {
                     }
                 }
                 let moved = gear_moved.get(group_index).copied().unwrap_or(false);
-                for item in &group.items {
+                // Given whole, the renderer sorts the instances again by ground cell: where
+                // each is then is kept per item after the groups.
+                let mut orders: Vec<(usize, Vec<u32>)> = Vec::new();
+                for (item_index, item) in group.items.iter().enumerate() {
                     let given = item.skin.and_then(|s| per_skin.get(&s.skin));
                     let outcome = match (item.skin, given) {
                         (Some(s), Some(given)) => send_at_level(
@@ -6176,18 +6318,24 @@ impl WorldRenderer {
                             item.item,
                             (s.level, &group.skin_levels),
                             &group.instances,
+                            &item.order,
                             given,
                             group.resend || moved,
                         ),
                         (None, _) if group.resend => {
                             renderer.set_instances(item.item, &group.instances);
-                            Ok(0)
+                            Ok((0, None))
                         }
-                        _ => Ok(0),
+                        _ => Ok((0, None)),
                     };
-                    if let Err(e) = outcome {
-                        refused = Some(e);
+                    match outcome {
+                        Ok((_, Some(order))) => orders.push((item_index, order)),
+                        Ok(_) => {}
+                        Err(e) => refused = Some(e),
                     }
+                }
+                for (item_index, order) in orders {
+                    gear_orders.push((group_index, item_index, order));
                 }
                 continue;
             }
@@ -6309,6 +6457,12 @@ impl WorldRenderer {
                 };
                 let frame = ((own * fit * moved).as_dmat4() * held::lowered(rel, lower) * grip_inv)
                     .as_mat4();
+                // The viewer's own rigid gear in the picture of a magnified sight: out of it,
+                // a point at the eye, as its body is ([`crate::scope::ScopeFrame::magnified`]).
+                let frame = match out_of_view {
+                    Some(out_of_view) if self.hidden == Some(*id) => out_of_view,
+                    _ => frame,
+                };
                 if let Some(report) = held_now.get(id)
                     && joint == hold::RIGHT_HAND
                 {
@@ -6346,6 +6500,14 @@ impl WorldRenderer {
             {
                 restore.push((group, listed, *instance));
                 *instance = frame;
+            }
+        }
+        for (group, item, order) in gear_orders {
+            if let Some(item) = characters
+                .get_mut(group)
+                .and_then(|group| group.items.get_mut(item))
+            {
+                item.order = order;
             }
         }
         for group in &mut characters {
@@ -6475,6 +6637,7 @@ impl WorldRenderer {
     fn place_held(&mut self, camera: &Camera, time_s: f64) {
         self.held_groups.clear();
         self.held_lens_frame = None;
+        self.held_out.clear();
         // Nothing held from here on: the muzzle of what was held the frame before is not
         // where a flash of this frame shows.
         self.held_muzzle = None;
@@ -6507,10 +6670,13 @@ impl WorldRenderer {
         let Some(root) = held::root_frame(eye, ahead, held, &sight) else {
             return;
         };
-        // The eyepiece of a telescopic sight the eye is on the line of, if any: what is
-        // looked through is not drawn ([`Self::scope_frame`]).
+        // The eyepiece of a telescopic or a magnified sight the eye is on the line of, if
+        // any: what is looked through is not drawn ([`Self::scope_frame`]), and through one
+        // that magnifies nothing of the viewer's weapon is: the picture is the lens's alone.
         self.scope = self.scope_frame(&carried, camera, eye, root);
         let looking_through = self.scope.is_some();
+        let own_out = self.scope.as_ref().is_some_and(|scope| scope.magnified);
+        let out_of_view = crate::scope::left_out(eye.as_vec3());
         let (pitch, back) = self.playback.recoil_of(hidden, time_s);
         let kick = Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
             * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
@@ -6536,7 +6702,7 @@ impl WorldRenderer {
         let left_out: Option<&Mount> = looking_through
             .then_some(&carried)
             .and_then(|carried| carried.lens_model.as_ref());
-        let moved: Vec<(usize, usize, Mat4, Option<Mat4>)> = self
+        let moved: Vec<(usize, usize, Mat4, Option<Mat4>, bool)> = self
             .built
             .characters
             .iter()
@@ -6554,25 +6720,35 @@ impl WorldRenderer {
                             .find(|(m, _)| m == mount)
                             .map(|(_, f)| *f)?;
                         let plain = (root * frame).as_mat4() * kick;
-                        // The optic looked through is out of the picture: far below the world.
-                        // Where it would be is kept for its dot.
-                        let matrix = if looking_through && left_out == Some(mount) {
-                            Mat4::from_translation(Vec3::new(0.0, -HELD_LENS_BELOW_M, 0.0)) * plain
-                        } else {
-                            plain
-                        };
-                        let looked_through = (matrix != plain).then_some(plain);
-                        Some((g, group.listed_at(at)?, matrix, looked_through))
+                        // The optic looked through is out of the picture, and through a
+                        // magnified one the whole weapon is with it: drawn into a point at
+                        // the eye ([`crate::scope::left_out`]). Where the optic would be is
+                        // kept for its dot.
+                        let optic = looking_through && left_out == Some(mount);
+                        let matrix = if own_out || optic { out_of_view } else { plain };
+                        Some((
+                            g,
+                            group.listed_at(at)?,
+                            matrix,
+                            optic.then_some(plain),
+                            matrix != plain,
+                        ))
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.held_groups = moved.iter().map(|(g, at, _, _)| (*g, *at)).collect();
+        self.held_groups = moved.iter().map(|(g, at, _, _, _)| (*g, *at)).collect();
         self.held_lens_frame = moved
             .iter()
-            .find_map(|(g, at, _, plain)| plain.map(|plain| (*g, *at, plain)));
-        // Where the weapon itself was drawn, for the parts that come loose from it: only when
-        // something was drawn on the frame.
+            .find_map(|(g, at, _, optic, _)| optic.map(|plain| (*g, *at, plain)));
+        self.held_out = moved
+            .iter()
+            .filter(|(_, _, _, _, out)| *out)
+            .map(|(g, at, _, _, _)| (*g, *at))
+            .collect();
+        // Where the weapon itself was placed, for the parts that come loose from it and for
+        // its flash: only when something was placed on the held frame. A magnified sight
+        // leaves the weapon out of the picture; the frame is where it is held all the same.
         self.held_frame = (!moved.is_empty()).then_some(root * weapon_frame * kick_d);
         let Self {
             renderer,
@@ -6580,7 +6756,7 @@ impl WorldRenderer {
             posed,
             ..
         } = self;
-        for (g, at, matrix, _) in moved {
+        for (g, at, matrix, _, _) in moved {
             let Some(group) = built.characters.get_mut(g) else {
                 continue;
             };
@@ -6605,9 +6781,12 @@ impl WorldRenderer {
     }
 
     /// The eyepiece of the sight of `carried` the eye looks through, for a weapon drawn on
-    /// `root` ([`held::root_frame`]) and a camera at `eye`: a telescopic lens
-    /// ([`Lens::is_telescopic`]) whose sight point is on the view's axis
-    /// ([`held::eye_at_the_eyepiece`]); `None` for anything else.
+    /// `root` ([`held::root_frame`]) and a camera at `eye`: a lens that is telescopic
+    /// ([`Lens::is_telescopic`]) or magnified ([`held::lens_magnifies`], over the engine's
+    /// first-person field, as the reticle image's size is) whose sight point is on the view's
+    /// axis ([`held::eye_at_the_eyepiece`]); `None` for anything else. A lens that magnifies
+    /// makes the frame [`ScopeFrame::magnified`]: the viewer's own weapon, hands and body are
+    /// left out of the picture.
     fn scope_frame(
         &self,
         carried: &Carried,
@@ -6615,7 +6794,13 @@ impl WorldRenderer {
         eye: DVec3,
         root: DMat4,
     ) -> Option<ScopeFrame> {
-        let lens = carried.lens.as_ref().filter(|lens| lens.is_telescopic())?;
+        let magnifies = |lens: &gamecraft_world::held::Lens| {
+            held::lens_magnifies(Some(lens), crate::camera::FIRST_PERSON_FOV_DEG)
+        };
+        let lens = carried
+            .lens
+            .as_ref()
+            .filter(|lens| lens.is_telescopic() || magnifies(lens))?;
         let forward = DVec3::from_array(camera.target) - eye;
         if !held::eye_at_the_eyepiece(eye, forward, root, carried.sight_m) {
             return None;
@@ -6627,6 +6812,7 @@ impl WorldRenderer {
             eye_relief_m: carried.hold.eye_relief_m,
             camera: *camera,
             sight,
+            magnified: magnifies(lens),
         })
     }
 
@@ -7785,6 +7971,7 @@ impl WorldRenderer {
     /// adapter a picture costs seconds, this costs the posing alone.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn advance(&mut self, camera: Camera, time_s: f64) -> Result<(), RenderError> {
+        let _timer = picture_log::scope("advance", None);
         let camera = CameraView::from(camera);
         camera.validate()?;
         if !time_s.is_finite() {
@@ -7817,6 +8004,7 @@ impl WorldRenderer {
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<Picture, RenderError> {
+        let _timer = picture_log::scope("picture", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let (width, height) = (request.width, request.height);
@@ -8396,7 +8584,14 @@ impl WorldRenderer {
             cascades: self.cascades,
             cache: &mut self.far_cache,
         };
-        scene.roads(world, field.as_deref(), &self.surfaces, &self.decal_images);
+        let natural = self.natural.clone();
+        scene.roads(
+            world,
+            field.as_deref(),
+            natural.as_deref(),
+            &self.surfaces,
+            &self.decal_images,
+        );
         match field.as_deref() {
             Some(h) => {
                 let plane = border_mean(h);
@@ -9207,10 +9402,15 @@ fn upload_surfaces(
 ) {
     let mut wanted: BTreeSet<crate::roads::RoadSurface> = BTreeSet::new();
     for e in world.entities() {
-        if let Some(road) = e.road()
-            && let RoadLook::Textured(surface) = RoadLook::of(road)
-        {
-            wanted.insert(surface);
+        if let Some(road) = e.road() {
+            if let RoadLook::Textured(surface) = RoadLook::of(road) {
+                wanted.insert(surface);
+            }
+            if let Some(wall) = road.flatten.as_ref().and_then(|f| f.wall.as_ref())
+                && let RoadLook::Textured(surface) = RoadLook::of_wall(wall)
+            {
+                wanted.insert(surface);
+            }
         }
     }
     for surface in wanted {
@@ -10988,13 +11188,15 @@ impl Scene<'_> {
         &mut self,
         world: &World,
         field: Option<&HeightField>,
+        natural: Option<&HeightField>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
         images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
     ) {
-        let built = crate::roads::road_meshes(world, field);
+        let built = crate::roads::road_meshes_over(world, field, natural);
         self.problems.extend(built.problems);
         let mut materials: BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId> =
             BTreeMap::new();
+        self.walls(built.walls, surfaces, &mut materials);
         for chunk in built.chunks {
             let what = format!("the roads of chunk {:?}", chunk.chunk);
             let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
@@ -11012,6 +11214,32 @@ impl Scene<'_> {
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
         }
         self.markings(built.markings, images);
+    }
+
+    /// The wall chunks of [`Scene::roads`]: one item each, the material of their look, as a
+    /// road's (a colour, or its uploaded surface).
+    fn walls(
+        &mut self,
+        chunks: Vec<crate::roads::WallChunk>,
+        surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+        materials: &mut BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId>,
+    ) {
+        for chunk in chunks {
+            let what = format!("the retaining walls of chunk {:?}", chunk.chunk);
+            let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
+                continue;
+            };
+            let key = (chunk.look.clone(), None);
+            let material = match materials.get(&key) {
+                Some(&m) => m,
+                None => {
+                    let m = self.road_material(&chunk.look, None, surfaces);
+                    materials.insert(key, m);
+                    m
+                }
+            };
+            self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+        }
     }
 
     /// The marking chunks of [`Scene::roads`]: one item each, a material per look.

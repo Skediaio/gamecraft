@@ -715,6 +715,144 @@ pub fn road_flatten(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Three roads that flatten the ground meet where two of them cross and a third begins
+/// (`road.add` with `flatten`, `docs/decisions.md`, 2026-12-07): the junction patch, a road
+/// that balances its cut and fill under a grade and keeps a wall. The whole ground is hashed
+/// as it stands after the edits and as the saved document builds it in one go (the two must
+/// be the same bits), then the answers of the three road queries and, with a crate tipped
+/// over the wall into the cut, a second of play in both sessions.
+pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
+    const TAN_20: f64 = 0.363_970_234_266_202_34;
+    let h = 256.0 * TAN_20;
+    let mut session = Session::new(World::new("junctions", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "grid", "cols": 2, "rows": 2, "heights": [-h, -h, h, h],
+                "size_m": 512, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "main", "points": [[-200, 0], [200, 0]], "width_m": 6,
+                "flatten": {"shoulder_m": 4}}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "north", "points": [[0, 0], [0, 200]], "width_m": 5, "ends": "flat",
+                "flatten": {"shoulder_m": 3, "profile": "balanced", "max_grade": 8,
+                            "balance_window_m": 60, "wall": {"above_m": 0.5}}}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "south", "points": [[0, 0], [0, -200]], "width_m": 4,
+                "flatten": {"shoulder_m": 4, "profile": "balanced", "max_grade": 6}}),
+    )?;
+    let ground = |session: &Session| -> Result<[u64; 2], String> {
+        let field = session
+            .document_heights()
+            .ok_or_else(|| "the slope has no ground".to_owned())?;
+        let mut all = StateHasher::new();
+        for v in field.heights() {
+            all.write_f32(*v);
+        }
+        let mut points = StateHasher::new();
+        for x in [-6.0, -3.0, -1.0, 0.0, 1.0, 3.0, 6.0] {
+            for z in [-6.0, -3.0, -1.0, 0.0, 1.0, 3.0, 6.0, 60.0, 120.0] {
+                let g = field
+                    .height_at(x, z)
+                    .ok_or_else(|| format!("no ground at [{x}, {z}]"))?;
+                points.write_f64(g);
+            }
+        }
+        Ok([all.finish(), points.finish()])
+    };
+    let [edited, points] = ground(&session)?;
+    hashes.push(("ground after the edits".to_owned(), hex(edited)));
+    hashes.push((
+        "height_at in and around the junction".to_owned(),
+        hex(points),
+    ));
+    for (command, params) in [
+        ("query.road_junctions", json!({})),
+        ("query.road_walls", json!({})),
+        ("query.road_profile", json!({"id": "north"})),
+        ("query.road_profile", json!({"id": "main"})),
+    ] {
+        let answer = run(&mut session, command, &params)?;
+        hashes.push((
+            format!("{command} {}", params),
+            hash_text(&answer.to_string()),
+        ));
+    }
+    // A crate on the held ground behind the wall of the north road's cut (the wall stands at
+    // x = 4, two metres of cells; the upper half of that road is cut, its lower half filled),
+    // its weight over the wall: it tips into the cut. Three seconds: it hangs a moment on the
+    // crest of the wall first.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Crate", "position": [3.9, 150.0 * TAN_20 + 0.5, 150.0], "components": [
+            {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+            {"type": "body", "mass_kg": 50}
+        ]}),
+    )?;
+    let text = session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the document does not serialise: {e}"))?;
+    let [whole, _] = ground(&Session::new(
+        World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
+    ))?;
+    hashes.push(("ground built in one go".to_owned(), hex(whole)));
+    let place = |play: &Play<'_>| -> Result<[f64; 3], String> {
+        play.session
+            .live()
+            .and_then(|sim| sim.world().entities().find(|e| e.name == "Crate"))
+            .map(|e| e.position)
+            .ok_or_else(|| "the crate is gone".to_owned())
+    };
+    let (ta, ha, pa) = {
+        let mut edited = Play::start(session.document().clone(), hashes)?;
+        edited.step(180)?;
+        let (tick, hash) = edited.state()?;
+        (tick, hash, place(&edited)?)
+    };
+    let (tb, hb, pb) = {
+        let mut built = Play::start(
+            World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
+            hashes,
+        )?;
+        built.step(180)?;
+        let (tick, hash) = built.state()?;
+        (tick, hash, place(&built)?)
+    };
+    if (ta, ha) != (tb, hb) {
+        return Err(format!(
+            "the two sessions part: tick {ta} hash {ha:x} against tick {tb} hash {hb:x}"
+        ));
+    }
+    if pa != pb {
+        return Err("the crates stand apart".to_owned());
+    }
+    if ta != 180 || pa.get(1).copied().unwrap_or(f64::NAN) > 150.0 * TAN_20 - 1.0 {
+        return Err(format!(
+            "the crate did not fall into the cut: tick {ta}, {pa:?}"
+        ));
+    }
+    let mut crate_at = StateHasher::new();
+    for v in pa {
+        crate_at.write_f64(v);
+    }
+    hashes.push((
+        "crate over the wall, tick 180".to_owned(),
+        hex(crate_at.finish()),
+    ));
+    Ok(())
+}
+
 /// The navigation mesh of a small built world (`docs/design/navigation.md`): flat ground with
 /// a wall, stairs, a platform and deep water; every tile's hash, then the answers of two
 /// paths, one of them for another agent. The tiles are integers from the ground up, so their
@@ -1593,11 +1731,50 @@ fn is_hit(event: &&Value) -> bool {
     event.get("event").is_some_and(|e| e == "hit")
 }
 
+/// The first `hit` event of the steps of one `sim.step` answer that ended the projectile
+/// `projectile` (the id `sim.fire` answered); `None` without one.
+fn own_hit<'a>(answer: &'a Value, projectile: &Value) -> Option<&'a Value> {
+    answer
+        .get("events")?
+        .as_array()?
+        .iter()
+        .find(|event| is_hit(event) && event.get("projectile") == Some(projectile))
+}
+
+/// The first `hit` event of the steps of one `sim.step` answer whose target is `target`;
+/// `None` without one.
+fn hit_on(answer: &Value, target: u64) -> Option<&Value> {
+    answer
+        .get("events")?
+        .as_array()?
+        .iter()
+        .find(|event| is_hit(event) && event.get("target").is_some_and(|t| t == target))
+}
+
+/// The three coordinates of the `point` of an event; `None` if it is not one.
+fn coordinates(point: &Value) -> Option<[f64; 3]> {
+    let [x, y, z] = point.as_array()?.as_slice() else {
+        return None;
+    };
+    Some([x.as_f64()?, y.as_f64()?, z.as_f64()?])
+}
+
 /// A launcher with a sight and a far zero (`docs/design/ballistics.md`, *The sight*) on a flat
 /// range: the elevation of its zero (as JSON, so every bit of it counts), `query.aim`'s
 /// answer for a target, shots at a level look hitting screens 100 to 400 m away, and a guard
 /// with the same zeroed launcher firing at an enemy 100 m north, hashed every second for three
 /// seconds, with the point its first shot hit.
+///
+/// The screens stand on the ground and come one at a time while the world is played, the
+/// farthest first, and stay: a shape's base is the bottom centre of its position, so a screen
+/// at y 0 spans y 0 to 30, a centimetre thick with its face at the range it stands for. A
+/// level look always flies the same path (1.435 m up at the muzzle, crossing the sight line,
+/// 1.5 m up, at 300 m), so a nearer screen would take every shot: the farthest stands first.
+/// Each `hit at N m` is the hit of that shot, told by the projectile `sim.fire` answered, and
+/// a shot that lands anywhere but on its screen fails the scenario. (Until 2026-12-08 the four
+/// screens stood 15 m up from the start, y 15 to 45: every shot passed under them and came
+/// down 540 m out, off the range, without a hit, so each checkpoint held whatever `hit` came
+/// first in the steps: the guard's, on the enemy.)
 pub fn zeroed(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(World::new("zeroed", 21));
     run(
@@ -1622,17 +1799,6 @@ pub fn zeroed(hashes: &mut Hashes) -> Result<(), String> {
         "entity.add",
         &json!({"name": "Post", "at": [0, 0], "components": [round.clone()]}),
     )?;
-    for range in [100, 200, 300, 400] {
-        run(
-            &mut session,
-            "entity.add",
-            &json!({
-                "name": format!("Screen {range}"),
-                "position": [0, 15, -(f64::from(range) + 0.005)],
-                "components": [{"type": "shape", "kind": "box", "size": [40, 30, 0.01], "solid": true}],
-            }),
-        )?;
-    }
     // The guard's: the same round and zero, with a soldier's spread.
     let mut rifle = round.clone();
     if let Some(fields) = rifle.as_object_mut() {
@@ -1690,38 +1856,56 @@ pub fn zeroed(hashes: &mut Hashes) -> Result<(), String> {
         &json!({"from": "Post", "to": [0, 1.5, -250]}),
     )?;
     hashes.push(("query.aim".to_owned(), hash_text(&answer.to_string())));
-    for range in [100, 200, 300, 400] {
+    // The guard's first hit on the enemy, in whichever step it comes.
+    let mut first = None;
+    for range in [400, 300, 200, 100] {
         run(
+            &mut play,
+            "entity.add",
+            &json!({
+                "name": format!("Screen {range}"),
+                "position": [0, 0, -(f64::from(range) + 0.005)],
+                "components": [{"type": "shape", "kind": "box", "size": [40, 30, 0.01], "solid": true}],
+            }),
+        )?;
+        let fired = run(
             &mut play,
             "sim.fire",
             &json!({"entity": "Post", "yaw_deg": 0, "pitch_deg": 0}),
         )?;
+        let projectile = fired
+            .get("projectile")
+            .cloned()
+            .ok_or_else(|| format!("sim.fire answered no projectile: {fired}"))?;
         let mut point = None;
         for _ in 0..90 {
             let answer = run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
-            if let Some(hit) = first_hit(&answer) {
+            if first.is_none() {
+                first = hit_on(&answer, enemy).and_then(|e| e.get("point").cloned());
+            }
+            if let Some(hit) = own_hit(&answer, &projectile) {
                 point = hit.get("point").cloned();
                 break;
             }
         }
         let point =
             point.ok_or_else(|| format!("the shot at the screen {range} m away hit nothing"))?;
+        // The screen stands on the ground, 40 m wide and 30 m high, a centimetre thick, its
+        // face at the range it stands for: the shot is on it, or it went elsewhere.
+        let on_screen = coordinates(&point).is_some_and(|[x, y, z]| {
+            x.abs() <= 20.0 && (0.0..=30.0).contains(&y) && (z + f64::from(range)).abs() <= 0.011
+        });
+        if !on_screen {
+            return Err(format!(
+                "the shot at the screen {range} m away hit {point}, not its screen"
+            ));
+        }
         hashes.push((format!("hit at {range} m"), hash_text(&point.to_string())));
     }
-    let mut first = None;
     for _ in 0..3 {
         let answer = run(&mut play, "sim.step", &json!({"ticks": 60}))?;
         if first.is_none() {
-            first = answer
-                .get("events")
-                .and_then(Value::as_array)
-                .and_then(|events| {
-                    events.iter().find(|e| {
-                        e.get("event").is_some_and(|kind| kind == "hit")
-                            && e.get("target").is_some_and(|target| target == enemy)
-                    })
-                })
-                .and_then(|e| e.get("point").cloned());
+            first = hit_on(&answer, enemy).and_then(|e| e.get("point").cloned());
         }
         checkpoint(&play, hashes)?;
     }

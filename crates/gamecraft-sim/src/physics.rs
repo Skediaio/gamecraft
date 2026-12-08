@@ -2649,6 +2649,24 @@ impl Physics {
         false
     }
 
+    /// Whether entity `id` has a ground in the world, a fixed triangle mesh that is nobody's
+    /// collider ([`Self::add_fixed_trimesh`]).
+    #[cfg(test)]
+    pub(crate) fn has_ground(&self, id: EntityId) -> bool {
+        self.grounds.contains_key(&id)
+    }
+
+    /// Takes the ground of entity `id` out of the world, a fixed triangle mesh that is
+    /// nobody's collider ([`Self::add_fixed_trimesh`]); whether there was one. A body of the
+    /// same entity stays.
+    pub fn remove_ground(&mut self, id: EntityId) -> bool {
+        if let Some(handle) = self.grounds.remove(&id) {
+            self.world.remove_collider(handle);
+            return true;
+        }
+        false
+    }
+
     /// Takes every fixed collider out of the world, the terrain with them: what a world
     /// without a dynamic body keeps of its solids. The dynamic bodies and the grounds handed
     /// over by entity stay.

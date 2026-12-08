@@ -695,13 +695,17 @@ const ROAD_FIELDS: &[Field] = &[
     ),
     field(
         "flatten",
-        "{shoulder_m, max_cut_m?}",
+        "{shoulder_m, max_cut_m?, profile?, max_grade?, balance_window_m?, wall?, shoulder_layer?}",
         None,
         "Level the ground under the road: shoulder_m (0 to 1000) is how far beyond each edge \
          the ground blends back to the terrain, max_cut_m (0 to 1000, left out: no limit) the \
          most the ground may be raised or lowered; the ground takes the height of the centre \
-         line across the road's width, smoothed along the road (road.flatten). Written only \
-         when set.",
+         line across the road's width, smoothed along the road (road.flatten); profile \
+         \"balanced\" takes the mean ground over balance_window_m (default 100 m) as the \
+         centre line's height, brought under max_grade percent (default 8) so cut and fill \
+         balance; wall {above_m, color?, material?} holds the ground beside a deeper cut or \
+         higher fill and stands a retaining wall in between; shoulder_layer paints the terrain \
+         layer of that name on the shoulder. Written only when set.",
     ),
     field(
         "ruts",

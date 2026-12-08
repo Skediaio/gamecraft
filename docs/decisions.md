@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: The drag of a round stands: the law is the published one, the launcher's kg/m2 stays the circle's form, and a G1 table joins the engine for the tests only
+
+A note of 2026-12-07 feared the drag about three times too strong (`design/ballistics.md`,
+*As checked: the drag*). Checked link by link against published tables before anything was
+touched: the law, the conversion, the air, the Mach column, the step and the path of the
+coefficient into the flight are right, and the figure the note compared with (0.35 s to 300 m)
+is the time to 300 yards. Decisions:
+
+- **Nothing is tuned.** A fix would have been a law that matches published tables; the law
+  does: the M80 of a textbook table integrated with its measured drag (speed within 0.5 %), a
+  G1 table of py-ballisticcalc's test suite (0.9 %), two charts of a public calculator
+  (1.6 %), beside the oracles that stood. A fitted factor would have made it wrong.
+- **The launcher's form of the coefficient stays** (mass over the form factor times the circle
+  of the calibre: 895.2 kg/m2 to one lb/in2), as every world since 2026-11-18 carries it, and
+  its doc says where it comes from. The handbooks' form (703.07) in the engine's law is 27 %
+  of drag: a test says so, so the two forms are never mixed unnoticed.
+- **A drag function is a table, and G1 is in the engine** (`ballistics::G1`,
+  `drag_coefficient`, `advance_by`): the oracles need it, since the most published figures are
+  G1 and the engine's substep flies by it. No document field chooses a table: every
+  projectile flies by G7 as before, bit for bit, and no hash moved. A launcher or a card that
+  says which standard projectile its figure is of is *Open* in `design/ballistics.md`, for
+  when a pack needs it.
+- **An oracle is a literal.** The tests hold the rows of the public tables and compute nothing
+  they compare against; each says its source and what was seen when written.
+- **The `zeroed-shot` scenario's screens stand on the ground.** They stood 15 m up, above
+  every shot, and its `hit at N m` checkpoints held the guard's hits on the enemy. Now the
+  screens come one at a time while the world is played, the farthest first (a level look
+  always flies the same path), each shot's own hit is told by its projectile and checked to be
+  on its screen. Its `tick 0`, its four hit hashes, its three state hashes and its `guard's
+  first hit` (the guard's first hit now, not its first after the shots) moved and were
+  re-pinned natively (2026-12-08); no hash of any other scenario or example did.
+
 ### 2026-12-07: A ring mount is data of a seat, the gunner's look turns it at its rates, an agent aims it with `vehicle.aim`, and its round carries the vehicle's velocity
 
 Vehicle sprint B (`design/physics.md`, *A ring mount*; `design/camera.md`, *A gunner's
@@ -88,6 +120,120 @@ table while the world plays*):
 - **`world.inspect` lists a material's `effect`**, which it left out although it says every
   field.
 
+### 2026-12-07: A renderer that only makes pictures is made for stills, because a picture of a renderer at another quality compiled the pipelines again
+
+The picture tests are nearly all of the time of the gate, and what a picture cost was not
+its pixels. VisionCraft's `render_still` builds the still's pipelines when the still's
+quality differs from the renderer's and keeps none (`offscreen_pipelines`, its `still.rs`); a
+picture is always drawn at the highest quality and a renderer made with `WorldRenderer::new`
+lives at the live view's, so every picture of such a renderer compiled the whole family
+again: 45 to 100 s per picture on the software adapter, whatever its size (a picture of
+64 x 64 as much as one of 1280 x 720), and 13.5 to 17.8 s on a hosted runner. Counted with
+`GAMECRAFT_PICTURE_LOG` (`docs/development.md`) on the same file and the same pictures:
+`first_person_place` 55 to 95 s a picture against 0.7 to 1.4 s, `first_person_body` 90.5 s
+against 0.6 s, `first_person_view` 69 s against 0.7 s.
+
+- **`WorldRenderer::new_for_stills`** is `new` with the scene's pipelines made for the
+  quality a picture is drawn at. Every renderer of the picture tests that only makes pictures
+  (all but those that draw a live frame or change the quality) and the command line's
+  `serve` are made with it. The pictures are the same to the byte (`tests/stills_first.rs`).
+  A live frame at another quality compiles its own set then.
+- **A pose is read, not drawn.** `WorldRenderer::advance` and `attachment.posed` run the
+  clock without a picture, and a test draws the pictures it looks at. That was cut first, on
+  the same day: it was the smaller half.
+- **A renderer made costs what it did**: 14 to 43 s on the software adapter, its one set of
+  pipelines, and its first sync of a world with models 8 to 27 s. With a picture at a
+  second those are what is left, so a renderer per test is the next thing to share.
+- **What stays slow**: a window's `view.render` compiles at every picture until VisionCraft
+  keeps a still's pipelines, and the tests that change the quality (`lod`, `far_cells`,
+  `ssao`, ...) keep renderers made with `new`.
+- **The weights of the shards are counts now** (`xtask/src/gpu_tests.rs`): 20 s a renderer,
+  1 s a picture, 8 s a sync with models uploaded and 30 s a binary for the rest, from what
+  `GAMECRAFT_PICTURE_LOG` says each binary does, until the next gate times them. The total of
+  the picture tests went from 46 037 s to 14 873 s, and no binary is over 25 minutes by
+  weight; sixteen shards stay until a gate has timed the counted weights.
+
+### 2026-12-07: The gear of a wearer is three picture test files, split from `gear_worn` by subject
+
+`gear_worn` took 4965 s on a hosted runner, more than any other binary and the floor of the
+gate, and its cost was not in the clock pictures that had just been cut. It is split by
+subject into three of about the same cost: `gear_worn` (the gear on the wearer: the vest, the
+helmet on the head socket, `third_only`, a model that does not fit, and a bare soldier's
+helmet through a look), `helmet_look` (the helmet of a soldier with a weapon, at the hip and
+aimed, standing) and `gear_poses` (the crouched soldier's helmet, the squad and the gear with
+a rig of its own). A rigid helmet followed through a look drew two thirds of the file's
+pictures (four per stance and pitch, with and without the helmet, from two views), so that
+test's four soldiers are shared out over the three, by `helmet_follows_the_head` in
+`tests/common/gear.rs`; every assertion stays, each run once. Each is listed with a third of
+the weight until the gate weighs it by its own hosted time (by pictures counted they are about
+equal: 19, 24 and 26, with four, one and three renderers).
+
+### 2026-12-08: Through a magnified sight the viewer's own weapon is out of the picture, drawn into a point at the eye
+
+A game's request (its number 101): since the first-person held model was built, the lens view
+of a magnified optic (a 4x prism sight) drew the rifle's own front sight post sharp and
+magnified in front of the objective, over the lower half of the picture, where the release
+before the held model had shown the lens alone (`design/held-weapon.md`, *Magnification*).
+Decisions:
+
+- **"Magnified" is the lens's magnification over the aimed view**: `magnification` with
+  `field_of_view_deg` as the field of view is computed from them
+  (`gamecraft_render::held::lens_magnifies`, the magnification the picture is drawn at being
+  above 1). Not `is_telescopic` (a `reticle_image` or an `eyepiece_diameter_m` declared): that
+  says the optic is looked through and gets an eyepiece drawn, and a telescope at 1x is
+  looked through with both eyes open and shows the weapon as the eye does. So a red dot and a
+  1x tube keep the held model; anything above 1x leaves it out.
+- **The whole first-person held model of the viewer goes, not the front sight alone**: the
+  weapon with its attachments, the hands, the body and what it wears. What the eye sees
+  behind a magnified optic focused at range is the lens's picture; which part of the weapon
+  would still show depends on the mount, the eye relief and the sight's height, none of which
+  the engine knows for a game's models. (A real prism sight shows a blurred shadow of the
+  housing at the edge; open, below.)
+- **Left out means drawn as nothing, by its list, not removed from the scene.** Each rigid
+  item keeps its instance and its dot's frame; its matrix becomes `left_out(eye)`, a
+  translation to the eye times a scale of `LEFT_OUT_SCALE` (1e-5), and a skinned body's
+  palette becomes that of every joint (`Skeleton::palette_left_out`), in the axes of the
+  instance that draws the body. The model lands in a point at the eye: nearer than the near
+  plane of every view through the eyes (1 cm) and too small for a shadow's texel, so it draws
+  nowhere. Why not taken out of the lists (a `drawn` flag, or an empty instance buffer): the
+  frame after puts back, item by index, what a play or a kick moved, the held pass reports
+  the weapon's frame from them for the muzzle flash and the loose parts, and the reticle
+  dots are placed from them. Why not moved far away, as the optic's own model was (10 km below
+  the world until today): `set_instance` marks the item moved and the scene's bounds grow to
+  include it, and the bottom of those bounds is the floor the shadow maps are cast down to.
+- **A body the instance cannot place is drawn as the viewer's body always was** (without its
+  head and neck): the palette shrinks the body into a point at the eye in the instance's own
+  axes, so it needs the instance's matrix to be invertible; a zero scale has none. Gear
+  skinned on that body goes with its palette; a rigid item worn on a bone socket gets the
+  point's matrix too.
+- **Left out, like the hidden head, is per character, not per model.** Characters drawn
+  with one model share its character group and its palette list; the viewer's own row is
+  the one changed. Until today the row was chosen for the whole group when the hidden
+  character was in it: the character the camera follows has a group of its own, so the
+  window's first person never showed it, but a character hidden without being followed had
+  every other character of its model in its group, and those stood headless; and left out
+  per group would have emptied the lens of the viewer's squad mates too. Measured on a
+  squad mate (`first_person_body.rs`, followed and not followed), a second bug of the same
+  picture came out and is fixed with it: the renderer keeps the instances of a skinned
+  item sorted by ground cell, and a palette sent on its own went to the list's place, not
+  the sorted one, so two characters of one group in different cells took each other's pose
+  from the second frame on.
+- **The same in a window and in a still**: both paths place the held weapon, skin the bodies
+  and draw the eyepiece from one `ScopeFrame`, which now says whether the lens magnifies.
+  Measured (`crates/gamecraft-render/tests/held.rs`,
+  `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`): before, 4 995
+  pixels of the rifle's grey in the 4x picture; now none where it stood, and the world there
+  is the picture to empty hands, pixel for pixel; through the red dot the rifle is still
+  drawn; the window's own frame shows the same. With the mannequin, the gloves and the
+  example weapon, a 4x optic on the weapon's sight (`first_person_body.rs`): before, 3 177
+  pixels of the gear and 1 602 of the weapon inside the eyepiece (the front sight post
+  over the lower half, the receiver, a glove); now none, and through the optic as a red
+  dot all of them are drawn.
+
+Open: a faint, defocused silhouette of the weapon instead of nothing, as data on the optic
+(off by default). It is a blur of the model over the lens's edge, a pass of its own; nothing
+asks for it yet.
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 ### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields
@@ -145,6 +291,65 @@ twenty times smaller than XML. Decisions:
   more than 256 (the most 506: TMC location codes). A cap that refuses a country is wrong;
   the memory it bounds is two string indices a tag, and the importer reads a handful of keys.
   The same read then agreed with libosmium's counts, element for element.
+
+### 2026-12-07: Junction patches are found from the roads, a road may balance cut and fill under a grade, a deep cut or a high fill gets a wall, and a road's shoulder may be painted
+
+The flattening of 2026-11-28 left four things open, all of them in the way of a road network
+that looks built: where three or more roads met, each went its own way with a step between
+them; a road over a hill climbed the hill as it was; a road cut deep into a slope left a wall
+of ground at the steepness of the terrain; and the ground beside a road stayed grass up to its
+edge. Decisions:
+
+- **Junction patches are found from the roads, never stored, and need no road graph.** The
+  ends of every flattening road and the points where two of them cross are gathered into
+  places (points within 2 m of one another are one place, and a road whose centre line passes
+  within 2 m of the place's centre meets there too). Where three or more roads meet at one
+  place it is a junction (`World::road_junctions`, `gamecraft-world/src/junction.rs`): a disc
+  round the centre that covers every end that meets there, levelled to one height, the mean of
+  its roads' profiles at the centre, and blended from that level into the ground the roads made
+  over the widest shoulder among them, after every road is applied (`crate::flatten`). The
+  patch is drawn with the look of the road that draws on top among them, a tier's step above
+  every road that meets and their paint, so the roads pass under its rim: one surface, no gap,
+  no two surfaces in one plane. Two roads that meet keep the tier rule. Chosen over a road
+  graph (a thing kept in the document, which a moved road would stale) and over blending the
+  profiles (kinks where three roads meet): the roads are the truth, and the patch follows from
+  them bit for bit. The patch and its blend lie in the zone of every road that meets there, so
+  a change to one of them rebuilds the whole patch and is the whole build again.
+- **A road may balance cut and fill.** `road.flatten.profile = "balanced"` (default `follow`,
+  not written) gives the road a profile of its own: at every station the mean ground over
+  `balance_window_m` (default 100, 8 to 10000) centred there, the ground mirrored beyond the
+  ends, so what is cut within the window balances what is filled; then brought under
+  `max_grade` (default 8 percent, above 0 to 100): of the profiles that keep the grade, the one
+  nearest to that mean (`gamecraft-world/src/grade.rs`), found as the one answer of a convex
+  problem, with whole stretches moved before single increments so a few sweeps reach it. A hill
+  is cut at the top and filled on its flanks, the same on both sides, as much cut as filled; a
+  road over ground that keeps the grade is the mean itself. The profile starts at the ground at
+  its first station, so the flats round a hill stay; a profile the limit holds at every step (a
+  road that climbs or falls at the grade from end to end, touching the ground nowhere) is
+  lifted into the middle of the ground, so that it cuts what it fills. Chosen over a profile
+  free at both ends (2026-12-07): that one spreads a hill's surplus as a fill over every flat
+  of the road, a lift of the whole ground for the sake of the least squares. Both options are read only with this profile and refused
+  with `follow`. Nothing is stored, and a world that leaves them out is the world it was.
+- **A retaining wall stands in for a deep cut or a high fill.** `road.flatten.wall = {above_m,
+  color?, material?}`: where the ground beside the road would stand more than `above_m` (0.25
+  to 1000) above or below its bed, the shoulder is not a slope: the ground is levelled to the
+  bed out to the wall and keeps its natural height from the wall on, and the step between the
+  two is a wall: one prism per triangle of a terrain cell between the two grounds
+  (`World::retaining_walls`), a face where they meet and over it the ground at the road's side
+  (the top of a fill, the held ground over the face of a cut), drawn with the `color` or the
+  `material` (as a road's material names images), with a fixed triangle mesh for a collider
+  per road. Left out, a slope everywhere as before. The wall stands a terrain cell's diagonal
+  from the road's edge, not at it (`ROAD_WALL_VERGE_CELLS`, 2026-12-08): the ground is a grid
+  of samples, and the road's own surface is draped on it: a step at the edge itself would
+  raise the road's rim by half the wall's height over the last piece of its width. So the
+  road runs level to its side, a strip of its bed stands between it and the wall, and no
+  triangle of the wall holds a piece of the footprint.
+- **The shoulder may be painted.** `road.flatten.shoulder_layer` names a terrain layer
+  (`terrain.layers`); the ground beside the road takes it fully out to half the shoulder and
+  fading to nothing at the shoulder's end. The weight is derived with the others when the
+  ground is built; a layer the terrain does not have paints nothing.
+- **Read, not hidden.** `query.road_junctions`, `query.road_walls` and `query.road_profile` show
+  the patches, the walls and a road's profile with the ground under it as JSON.
 
 ### 2026-12-07: A clip played by name is a layer over the locomotion on the simulation's clock, and a planted foot is pinned on the capture's contacts
 

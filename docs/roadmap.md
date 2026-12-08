@@ -153,7 +153,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07; since that evening the picture tests draw only what they look at and their renderers are made for stills, a picture having been a pipeline compile, and their weights are counted with `GAMECRAFT_PICTURE_LOG`: the total went from 46 037 s to 14 873 s, `decisions.md`) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -314,9 +314,16 @@ pack in tiles*). Flattening under a road (2026-11-28): a road with `flatten` lev
 across its width and blends back over a shoulder, a layer derived over the terrain's own field
 and rebuilt tile by tile, bit for bit the whole build (`road.add`, `road.set {flatten}`;
 `decisions.md`, *A road can level the ground under it*). Open: streaming cells near the player in
-the renderer and the simulation, derived children in layer files, cooking projects. Open after
-the flattening: junction patches where three or more roads meet, cut and fill balanced along a
-road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
+the renderer and the simulation, derived children in layer files, cooking projects. After the
+flattening (2026-12-07), done: junction patches where three or more roads meet, cut and fill
+balanced along a road, a retaining wall at a deep cut, and the shoulder painted as dirt by the
+flattening itself. Where three or more flattening roads meet the ground is one level patch,
+found from the roads and drawn with the look of the road on top; `flatten.profile = "balanced"`
+gives a road the window mean of the ground under `max_grade`, as much cut as filled;
+`flatten.wall` keeps the ground beside a deep cut or a high fill with a wall, solid in the
+simulation; `flatten.shoulder_layer` paints the shoulder (`query.road_junctions`,
+`query.road_walls`, `query.road_profile`; done 2026-12-07, the wall set back from the road's
+edge 2026-12-08; `design/roads.md`; `decisions.md`, 2026-12-07).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
@@ -1242,7 +1249,8 @@ helmet floating over a head that aims low, and a second of the player's helmet o
 walking head in a third-person picture of a headless session). Its frame is the joint's row of
 the palette over the socket's rest frame, the one a vertex of the head bound to the joint
 gets, in the frame that drew the picture and in the picture itself: `gamecraft-render`'s
-`gear_worn` asks it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
+`gear_worn`, `helmet_look` and `gear_poses` (one file, `gear_worn`, split by subject on
+2026-12-07) ask it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
 degrees down, level and up, of a squad of four sharing one item, and of one walking under
 gear whose own file carries a rig; the CLI's `gpu` tests ask it through the protocol
 (`sim.input`, `sim.step`, `attachment.posed`, `view.render`), through an aim and a look, and
@@ -1774,6 +1782,23 @@ Pulled forward in part (2026-11-28, play tests):
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
   its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
   not kept out of a wall.
+- ~~**The magnified picture of an optic draws the shooter's own front sight**~~ (a game's
+  request 101): done 2026-12-08 (`design/held-weapon.md`, *Magnification*;
+  `decisions.md`). Since the held model was built, aiming through a 4x prism sight drew the
+  rifle's front sight post sharp and magnified in front of the objective, over the lower
+  half of the lens, where the release before the held model had shown the lens alone. A lens
+  that magnifies (its `magnification` over the aimed view above 1,
+  `gamecraft_render::held::lens_magnifies`) leaves the viewer's whole held model out of its
+  picture: the weapon and its attachments, the hands, the body and what it wears, each drawn
+  into a point at the eye; a red dot or a 1x tube keeps them, its picture being the eye's
+  own. Checked on the GPU (`crates/gamecraft-render/tests/held.rs`,
+  `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`, pictures
+  `render-held-scope-own-*.png`): red before green, the rifle's grey over the lower half of
+  the lens view before, the world to empty hands now; the window's frame and the still
+  agree. The same with the mannequin, the gloves and the example weapon, a 4x optic on the
+  weapon's sight, in an id picture (`crates/gamecraft-render/tests/first_person_body.rs`,
+  stills `fp-scope-4x.png` and `fp-scope-dot.png`). Open: a faint, defocused silhouette of
+  the weapon in its place, as data on the optic (off by default).
 - ~~**Focus zoom: a click of the aim button toggles the aim, holding it focuses the view**~~:
   done 2026-12-01, from a play test (`design/controls.md`, *A click and a hold on one button*;
   `design/held-weapon.md`, *Focus*). A `click` trigger beside the `hold` on one button: the
@@ -1909,6 +1934,15 @@ length. A card or a launcher without the fields flies and hashes as it did. Bad 
 refused naming the card and the field, and a round that would leave a barrel at nothing is
 refused naming the round and the barrel. Open: the zero of a launcher that names a round of
 another card is still its own round's; a table for a card whose speed curves with the barrel.
+
+Checked 2026-12-08: **the drag of a round is the published one** (`design/ballistics.md`, *As
+checked: the drag*; `decisions.md`, 2026-12-08). A note of the day before feared it three
+times too strong; every link was checked against published tables and none was wrong: the
+law, the launcher's form of the coefficient, the air, the Mach column and the step stand, and
+no hash moved. The oracles are literals now, in G7 and in G1 (a round of measured drag from a
+textbook, an open solver's table, a public calculator's charts), within 2 %, and a G1 table
+is in the engine for them; no document field chooses it yet (open). The `zeroed-shot`
+scenario's screens stand on the ground, so its hits are on them (re-pinned).
 
 Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
 done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,

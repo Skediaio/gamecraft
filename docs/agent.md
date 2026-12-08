@@ -427,9 +427,20 @@ tier, length_m}`:
   caps how far the ground moves, so a road across a steep slope keeps part of its slope instead
   of a deep cut. The road's surface, the simulation, `query.raycast` and a picture all stand on
   that ground, and only the tiles the change touches are rebuilt. Where two flattening roads
-  meet, the one with the higher `tier` sets the ground. `road.set {id, "flatten": null}` lays
-  the road on the terrain as it is again. Characters walk on the terrain beneath the surface
-  (a few centimetres higher), levelled or not.
+  meet, the one with the higher `tier` sets the ground; where three or more meet, the ground is
+  one level patch, the mean of their heights there (`query.road_junctions {}` lists them).
+  `road.set {id, "flatten": null}` lays the road on the terrain as it is again. Characters walk
+  on the terrain beneath the surface (a few centimetres higher), levelled or not.
+- `flatten: {shoulder_m: 4, profile: "balanced", max_grade: 8}` balances cut and fill along the
+  road: the centre line takes the mean height of the ground over `balance_window_m` (default
+  100 m) around each station, brought under `max_grade` percent (default 8) as the nearest
+  profile that keeps it, so the road no longer follows every bump of the terrain; add
+  `wall: {above_m: 0.5}` and where the ground beside the road would stand more than `above_m`
+  metres from the road's bed, the terrain keeps its height and a retaining wall stands between
+  the two (solid in the simulation, `query.road_walls {id?}` lists them).
+  `query.road_profile {id}` gives the profile station by station, with the steepest grade and
+  the cut and fill in cubic metres; `shoulder_layer: "dirt"` paints that terrain layer on the
+  shoulder. Nothing of this is stored: it all follows from the road.
 - A road needs a terrain: without one, or beyond its edge, nothing is drawn or hit. One road
   covers at most 16.7 million terrain triangles; split a longer one.
 
