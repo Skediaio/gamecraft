@@ -50,14 +50,15 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a zone in the parameters' documentation.
-const ZONE_NOTATION: &str = "{name, wheel | box: {at, size}, part?, armour_mm?, faces_mm?, \
+const ZONE_NOTATION: &str = "{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, \
      ricochet_deg?, health?, capacity_l?, leak_l_per_s?}";
 
 /// The fields of a zone, as its object in `zones` may name them.
-const ZONE_FIELDS: [&str; 10] = [
+const ZONE_FIELDS: [&str; 11] = [
     "name",
     "wheel",
     "box",
+    "node",
     "part",
     "armour_mm",
     "faces_mm",
@@ -68,12 +69,16 @@ const ZONE_FIELDS: [&str; 10] = [
 ];
 
 const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, *Vehicle \
-     damage*): an array of {name, wheel | box: {at, size}, part?, armour_mm?, faces_mm?, \
+     damage*): an array of {name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, \
      ricochet_deg?, health?, capacity_l?, leak_l_per_s?}, 0 to 32; `zones` replaces the whole \
      list. `name` names the zone to the events and to vehicle.repair (a lowercase letter, then \
      lowercase letters, digits and `_`). A zone is a wheel's tyre (`wheel`: its place in \
-     `wheels`) or `box` {at, size}, a box in the entity's own frame: `at` its centre [x, y, z] \
-     and `size` its extent, metres from the entity's base before its scale. `part` is what it \
+     `wheels`), `box` {at, size}, a box in the entity's own frame (`at` its centre [x, y, z] \
+     and `size` its extent, metres from the entity's base before its scale), or `node`, a named \
+     node of the entity's model (`engine`, or `engine_collider` where the model follows the \
+     convention of its collision nodes): the box around its triangles as the host measured the \
+     asset, placed as the model is; a node the asset does not have gives no shape to meet. \
+     `part` is what it \
      is for: `engine` (no torque at no health), `fuel` (at no health the tank leaks \
      `leak_l_per_s` litres per second, 0 to 100 (0.1), of the `capacity_l` litres it starts \
      full with, above 0 to 1e5; at 0 litres the engine gives no torque) or `crew` (a round that \
@@ -266,8 +271,8 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
      friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera}], \
-     zones: [{name, wheel | box: {at, size}, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, \
-     capacity_l?, leak_l_per_s?}], \
+     zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
+     health?, capacity_l?, leak_l_per_s?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
      enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes}";
 

@@ -1054,6 +1054,8 @@ pub const SEAT_ROLE_MAX_CHARS: usize = 32;
 pub const VEHICLE_ZONES_MAX: usize = 32;
 /// Most characters in the name of a zone's `part`.
 pub const ZONE_PART_MAX_CHARS: usize = 32;
+/// Most characters in the name of the model node a zone is.
+pub const ZONE_NODE_MAX_CHARS: usize = 128;
 /// What a zone of a vehicle is for, as its `part` names it: the engine gives no torque when
 /// the `engine` is at no health, a `fuel` tank at no health leaks, and a round that goes
 /// through `crew` goes on into the cabin. A zone with a `wheel` is a wheel's tyre whatever its

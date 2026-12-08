@@ -35,8 +35,8 @@ use crate::limits::{
     WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M,
     WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
     WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M, ZONE_ARMOUR_MAX_MM, ZONE_BOX_MAX_M,
-    ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_PART_MAX_CHARS, ZONE_PART_WHEEL,
-    ZONE_PARTS, ZONE_RICOCHET_DEFAULT_DEG,
+    ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS, ZONE_PART_MAX_CHARS,
+    ZONE_PART_WHEEL, ZONE_PARTS, ZONE_RICOCHET_DEFAULT_DEG,
 };
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
 use serde::{Deserialize, Serialize};
@@ -714,6 +714,14 @@ pub struct VehicleZone {
     /// not written.
     #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
     pub boxed: Option<ZoneBox>,
+    /// The named node of the entity's model it is: `engine`, or `engine_collider` where the
+    /// model follows the convention of its collision nodes. The zone is the box around that
+    /// node's triangles where the rest pose has them, as the host measured the asset
+    /// ([`crate::NodePart`]), placed and scaled as the entity's model is; a node the asset
+    /// does not have gives the zone no shape: a round passes it. One of `wheel`, `box` and
+    /// this, not two. Left out: not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     /// What it is for: `engine`, `fuel`, `crew` or a pack's own ([`crate::limits::ZONE_PARTS`]);
     /// a zone with a `wheel` is a wheel's tyre whatever this says. Left out: a part with
     /// health and armour only. Written only when given.
@@ -766,6 +774,7 @@ impl VehicleZone {
             name: name.to_owned(),
             wheel: None,
             boxed: Some(ZoneBox { at, size }),
+            node: None,
             part: None,
             armour_mm: 0.0,
             faces_mm: None,
@@ -782,6 +791,17 @@ impl VehicleZone {
         VehicleZone {
             wheel: Some(wheel),
             boxed: None,
+            ..VehicleZone::boxed(name, [0.0; 3], [1.0; 3])
+        }
+    }
+
+    /// A zone called `name` that is the named node `node` of the entity's model, everything
+    /// else as it comes.
+    pub fn of_node(name: &str, node: &str) -> VehicleZone {
+        VehicleZone {
+            wheel: None,
+            boxed: None,
+            node: Some(node.to_owned()),
             ..VehicleZone::boxed(name, [0.0; 3], [1.0; 3])
         }
     }
@@ -824,8 +844,20 @@ impl VehicleZone {
                  digits and `_`, such as \"engine\"",
             ));
         }
-        match (self.wheel, &self.boxed) {
-            (Some(wheel), None) => {
+        // The shape: one of a wheel's tyre, a box and a model's node.
+        let shapes = usize::from(self.wheel.is_some())
+            + usize::from(self.boxed.is_some())
+            + usize::from(self.node.is_some());
+        if shapes > 1 {
+            return Err(ctx.invalid(
+                at("box"),
+                "set",
+                "a zone is a wheel's tyre (`wheel`), a box (`box`) or a named node of the \
+                 model (`node`): give one",
+            ));
+        }
+        match (self.wheel, &self.boxed, &self.node) {
+            (Some(wheel), None, None) => {
                 if wheel >= wheels {
                     return Err(ctx.invalid(
                         at("wheel"),
@@ -838,7 +870,7 @@ impl VehicleZone {
                     ));
                 }
             }
-            (None, Some(ZoneBox { at: centre, size })) => {
+            (None, Some(ZoneBox { at: centre, size }), None) => {
                 for (axis, &v) in centre.iter().enumerate() {
                     ctx.range(
                         || at(&format!("box.at[{axis}]")),
@@ -858,22 +890,28 @@ impl VehicleZone {
                     )?;
                 }
             }
-            (Some(_), Some(_)) => {
-                return Err(ctx.invalid(
-                    at("box"),
-                    "set",
-                    "a zone is a wheel's tyre (`wheel`) or a box (`box`), not both; give one",
-                ));
+            (None, None, Some(node)) => {
+                ctx.text(at("node"), node, ZONE_NODE_MAX_CHARS)?;
+                if node.trim() != node || node.is_empty() {
+                    return Err(ctx.invalid(
+                        at("node"),
+                        node,
+                        "it must be the name of a node of the entity's model, such as \"engine\" \
+                         or \"engine_collider\"",
+                    ));
+                }
             }
-            (None, None) => {
+            (None, None, None) => {
                 return Err(ctx.invalid(
                     at("box"),
                     "absent",
-                    "a zone needs a shape: give `box` ({at, size} in the entity's own frame) or \
-                     `wheel` (the place of a wheel in `wheels`)",
+                    "a zone needs a shape: give `box` ({at, size} in the entity's own frame), `wheel` \
+                     (the place of a wheel in `wheels`) or `node` (a named node of the model)",
                 ));
             }
+            _ => {}
         }
+
         if let Some(part) = &self.part {
             if self.wheel.is_some() && part != ZONE_PART_WHEEL {
                 return Err(ctx.invalid(

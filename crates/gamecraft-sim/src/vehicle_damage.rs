@@ -2,8 +2,9 @@
 //! vehicle while it is driven (`docs/design/physics.md`, *Vehicle damage*).
 //!
 //! - **Meeting a zone.** A vehicle with zones is not a wall to a round: its chassis is left out
-//!   of what a round meets, and the round meets the zones instead, each the box or the wheel's
-//!   cylinder the component describes, turned and placed as the entity is ([`next`]). A zone
+//!   of what a round meets, and the round meets the zones instead: each the box, the wheel's
+//!   cylinder or the named node of the entity's model the component describes, turned and
+//!   placed as the entity is ([`next`]; a node is the box the host measured around it). A zone
 //!   that is the cabin (`part: crew`) is hollow: a round that goes through its wall goes on
 //!   inside it, where it meets the characters seated there as it meets any body, and leaves
 //!   through a wall again, paying for it as for the first ([`meet`]). Where there is no zone the
@@ -29,7 +30,7 @@
 
 use gamecraft_math::{Orientation, Rng, StateHasher};
 use gamecraft_world::limits::{ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL};
-use gamecraft_world::{Entity, EntityId, Penetration, VehicleZone};
+use gamecraft_world::{Entity, EntityId, Penetration, VehicleZone, World};
 
 use crate::combat::{Field, Projectile};
 use crate::events::{EventKind, VehicleOutcome};
@@ -334,8 +335,33 @@ pub(crate) struct Face<'a> {
     pub leaving: bool,
 }
 
-/// The cut of a zone of `entity` by the ray from `origin` along the unit `dir`.
-fn cut_of(entity: &Entity, zone: &VehicleZone, origin: [f64; 3], dir: [f64; 3]) -> Option<Cut> {
+/// The cut of a zone of `entity` by the ray from `origin` along the unit `dir`. A zone that is
+/// a named node of the entity's model is the box the host measured around that node, placed
+/// as the model is; `None` where the entity has no model, the asset was not measured or has
+/// no such node (`engine`, or `engine_collider` where it follows the convention).
+fn cut_of(
+    world: &World,
+    entity: &Entity,
+    zone: &VehicleZone,
+    origin: [f64; 3],
+    dir: [f64; 3],
+) -> Option<Cut> {
+    if let Some(node) = &zone.node {
+        let asset = &entity.model()?.asset;
+        let nodes = world.model_nodes(asset)?;
+        let part = nodes
+            .get(node)
+            .or_else(|| nodes.get(&format!("{node}_collider")))?;
+        let bounds = part.bounds.as_ref().filter(|b| b.is_valid())?;
+        let placed = gamecraft_world::ModelBox::part(entity, bounds.center(), bounds.half())?;
+        return ray::cut_box_oriented(
+            origin,
+            dir,
+            placed.center,
+            placed.half,
+            placed.orientation(),
+        );
+    }
     let orientation = entity.orientation();
     // World from the entity's own frame: turned as the entity is, from its base.
     let to_world = |local: [f64; 3]| {
@@ -409,7 +435,7 @@ pub(crate) fn next<'a>(
             continue;
         };
         for (index, zone) in vehicle.zones.iter().enumerate() {
-            let Some(cut) = cut_of(entity, zone, pos, dir) else {
+            let Some(cut) = cut_of(field.world, entity, zone, pos, dir) else {
                 continue;
             };
             let inside = cut.hit.distance_m <= SAME_M;

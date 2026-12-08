@@ -151,13 +151,9 @@ fn vehicle(
         ..Vehicle::default()
     };
     if let Some(at) = seat {
-        component.seats = vec![gamecraft_world::Seat {
-            id: "driver".into(),
-            role: "driver".into(),
-            position: at,
-            exit: [TRACK_M / 2.0 + 0.8, 0.0, 0.0],
-            ..gamecraft_world::Seat::default()
-        }];
+        let mut seat = gamecraft_world::Seat::at("driver", at, [TRACK_M / 2.0 + 0.8, 0.0, 0.0]);
+        seat.role = "driver".into();
+        component.seats = vec![seat];
     }
     w.add_entity(EntityDraft {
         name: name.into(),
@@ -328,7 +324,7 @@ fn scene(
 fn named(sim: &Sim, name: &str) -> EntityId {
     sim.world()
         .entities()
-        .find(|e| e.name() == name)
+        .find(|e| e.name == name)
         .map(|e| e.id)
         .unwrap_or_else(|| panic!("no entity {name}"))
 }
@@ -340,7 +336,8 @@ fn a_pistol_round_does_not_go_through_ten_mm_and_a_heavy_round_does() {
         add_gun(w, [0.0, 0.0, 50.0], pistol(1.0, 1.0));
     });
     let before = sim.state_hash();
-    let events = shoot(&mut sim, named(&sim, "gun"), 0.0);
+    let gun = named(&sim, "gun");
+    let events = shoot(&mut sim, gun, 0.0);
     let EventKind::VehicleHit {
         target,
         zone,
@@ -378,7 +375,8 @@ fn a_pistol_round_does_not_go_through_ten_mm_and_a_heavy_round_does() {
     let (mut sim, car) = scene([0.0, START_Y, 0.0], |w, _| {
         add_gun(w, [0.0, 0.0, 100.0], heavy(1.0, 0.1));
     });
-    let events = shoot(&mut sim, named(&sim, "gun"), 0.0);
+    let gun = named(&sim, "gun");
+    let events = shoot(&mut sim, gun, 0.0);
     let EventKind::VehicleHit {
         penetrated,
         damage,
@@ -436,7 +434,8 @@ fn a_grazing_round_bounces_off_the_armour() {
         // (the cabin's right face) at the cabin's middle.
         add_gun(w, [4.53, 0.0, 19.9], heavy(0.96, 0.1));
     });
-    let events = shoot(&mut sim, named(&sim, "gun"), 10.0);
+    let gun = named(&sim, "gun");
+    let events = shoot(&mut sim, gun, 10.0);
     let EventKind::VehicleHit {
         zone,
         penetrated,
@@ -542,6 +541,7 @@ fn a_dead_engine_gives_no_torque_and_the_vehicle_coasts_to_rest() {
     }
     let before = speed(&sim, car);
     assert!(before > 5.0, "{} m/s after 20 m", before);
+    let gun = named(&sim, "gun");
     let events = shoot(&mut sim, gun, 180.0);
     let EventKind::VehicleDisabled { target, zone, .. } = one(&events, "vehicle_disabled") else {
         panic!("a vehicle_disabled: {:?}", names(&events))
@@ -599,7 +599,7 @@ fn a_dead_engine_gives_no_torque_and_the_vehicle_coasts_to_rest() {
 #[test]
 fn a_flat_wheel_pulls_the_vehicle_to_its_side() {
     // The drive: half throttle, no steering, straight north for 50 m.
-    let drive = |mut sim: Sim, car: EntityId| -> ([f64; 3], f64) {
+    let drive = |mut sim: Sim, car: EntityId| -> (Sim, [f64; 3], f64) {
         sim.set_vehicle_input(
             car,
             VehicleInput {
@@ -618,7 +618,8 @@ fn a_flat_wheel_pulls_the_vehicle_to_its_side() {
                 break;
             }
         }
-        (farthest, speed(&sim, car))
+        let pace = speed(&sim, car);
+        (sim, farthest, pace)
     };
     let wheels_only = |gun: bool| {
         let mut w = range();
@@ -638,14 +639,15 @@ fn a_flat_wheel_pulls_the_vehicle_to_its_side() {
     };
     // Whole, it holds its line.
     let (sim, car) = wheels_only(false);
-    let (at, _) = drive(sim, car);
+    let (_, at, _) = drive(sim, car);
     assert!(
         at[0].abs() < 0.3 && at[2] <= -50.0,
         "it drives straight: {at:?}"
     );
     // The front-left tyre at no health: one pistol-class round, 500 J, more than its 100.
     let (mut sim, car) = wheels_only(true);
-    let events = shoot(&mut sim, named(&sim, "gun"), 180.0);
+    let gun = named(&sim, "gun");
+    let events = shoot(&mut sim, gun, 180.0);
     let EventKind::VehicleDisabled { zone, .. } = one(&events, "vehicle_disabled") else {
         panic!("a vehicle_disabled: {:?}", names(&events))
     };
@@ -656,10 +658,10 @@ fn a_flat_wheel_pulls_the_vehicle_to_its_side() {
     let state = sim.vehicle(car).unwrap();
     assert!(state.wheels[0].compression_m > state.wheels[1].compression_m);
     // And it pulls to that side: more than a metre off its line to the left (-x) in 50 m.
-    let (at, speed) = drive(sim, car);
+    let (sim, at, pace) = drive(sim, car);
     assert!(
         at[0] < -1.0 && at[2] <= -50.0,
-        "it pulls to the left: {at:?} at {speed} m/s"
+        "it pulls to the left: {at:?} at {pace} m/s"
     );
     // Mended, it holds its line again (from wherever it stands).
     let names = sim.vehicle_zone_names(car);
@@ -699,6 +701,7 @@ fn a_dead_tank_leaks_its_rate_and_the_engine_stops_when_it_is_empty() {
             .unwrap()
     };
     assert_eq!(tank(&sim).fuel_l, Some(95.0));
+    let gun = named(&sim, "gun");
     let events = shoot(&mut sim, gun, 0.0);
     assert!(matches!(
         one(&events, "vehicle_disabled"),
@@ -779,7 +782,8 @@ fn the_same_shots_give_the_same_hash_and_a_whole_vehicle_hashes_as_one_without_z
         let (mut sim, car) = scene([0.0, START_Y, 0.0], |w, _| {
             add_gun(w, [0.0, 0.0, 100.0], heavy(1.0, 0.1));
         });
-        shoot(&mut sim, named(&sim, "gun"), 0.0);
+        let gun = named(&sim, "gun");
+        shoot(&mut sim, gun, 0.0);
         if mend {
             let names = sim.vehicle_zone_names(car);
             let engine = names.iter().position(|name| *name == "engine").unwrap();

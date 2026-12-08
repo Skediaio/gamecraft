@@ -1841,15 +1841,18 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "zones",
-        "[{name, wheel | box: {at, size}, part?, armour_mm?, faces_mm?, ricochet_deg?, \
+        "[{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
 health?, capacity_l?, leak_l_per_s?}]",
         None,
         "The vehicle's hit zones, 0 to 32: the parts a round can meet, each with its armour \
 and its health (design/physics.md, *Vehicle damage*). `name` is how the events and \
 vehicle.repair name it (1 to 64 characters, a lowercase letter, then lowercase letters, \
 digits and `_`). A zone is a wheel's tyre (`wheel`: its place in `wheels`) or `box` {at, \
-size}: a box in the entity's own frame, `at` its centre and `size` its extent, metres. \
-`part` is what it is for: `engine` (no torque at no health), `fuel` (a tank at no health \
+size}: a box in the entity's own frame, `at` its centre and `size` its extent, metres; or \
+`node`: a named node of the entity's model (`engine`, or `engine_collider` where the model \
+follows the convention of its collision nodes), the box around its triangles as the host \
+measured the asset, placed as the model is (a node the asset does not have gives no shape to \
+meet). Exactly one of the three. `part` is what it is for: `engine` (no torque at no health), `fuel` (a tank at no health \
 leaks `leak_l_per_s` litres per second, 0 to 100, 0.1, of the `capacity_l` litres it starts \
 full with, above 0 to 1e5; at 0 the engine gives no torque) or `crew` (a round that goes \
 through goes on into the cabin); any other text is a pack's own. `armour_mm` 0 to 1000, \

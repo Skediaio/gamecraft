@@ -958,11 +958,15 @@ them: off they are nothing, on they are refused, by name, where there is nothing
 ### Vehicle damage (2026-12-08)
 
 A vehicle takes hits by zone: the `vehicle` component lists `zones: [{name, wheel | box: {at,
-size}, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, capacity_l?, leak_l_per_s?}]`, at
-most 32, in the entity's own frame (the format is `control-protocol.md`, `vehicle.add`). A zone
-is a wheel's tyre (`wheel`: its place in `wheels`, a cylinder of the wheel's radius about its
-axle, standing where the component hangs it at rest) or `box` {at, size} (a box, metres before
-the entity's scale, as its `shape`). Its `name` is how the events and `vehicle.repair` name it.
+size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, capacity_l?, leak_l_per_s?}]`,
+at most 32, in the entity's own frame (the format is `control-protocol.md`, `vehicle.add`). A
+zone is a wheel's tyre (`wheel`: its place in `wheels`, a cylinder of the wheel's radius about
+its axle, standing where the component hangs it at rest), `box` {at, size} (a box, metres
+before the entity's scale, as its `shape`) or `node` (a named node of the entity's model,
+`engine` or `engine_collider` where it follows the convention of its collision nodes: the box
+the host measured around its triangles, [`NodePart`], placed as the model is; a node the asset
+does not have gives no shape to meet), exactly one of the three. Its `name` is how the events
+and `vehicle.repair` name it.
 `part` says what it is for: `engine`, `fuel` or `crew` (a pack may name its own, understood no
 further): the engine gives no torque at no health, a tank at no health leaks `leak_l_per_s`
 (0.1 l/s) of the `capacity_l` litres it starts full with, and a round that goes through the
