@@ -6,8 +6,10 @@
 //! dashboard has a gear. Its seats, in seat order: a passenger's (`passenger`), the driver's
 //! (`driver`) and a bench behind them (`bench`), so the driver's seat is not the first of the
 //! list. Three characters stand beside it, `Scout` first in id order (so the world's player
-//! character, the one the window follows), then `Driver` and `Passenger`; each has a health of
-//! its own, so a HUD says whose it is by `health.share`. The simulation is not started.
+//! character, the one the window follows), then `Driver` and `Passenger`; each carries a
+//! launcher whose magazine holds 6, 12 and 3 rounds, so the built-in HUD says whose it is by
+//! `weapon.magazine.rounds` (the dashboard is the car's, the same for whoever sits in it). The
+//! simulation is not started.
 
 use serde_json::{Value, json};
 
@@ -39,17 +41,20 @@ pub fn steps() -> Vec<(&'static str, Value)> {
         (
             "entity.add",
             json!({"name": "Scout", "at": [0, 23], "components": [
-                {"type": "character"}, {"type": "health", "max": 100, "current": 25}]}),
+                {"type": "character"},
+                {"type": "launcher", "dispersion_mrad": 10, "rate_s": 0.2, "magazine": 6}]}),
         ),
         (
             "entity.add",
             json!({"name": "Driver", "at": [-1.6, 19.5], "components": [
-                {"type": "character"}, {"type": "health", "max": 100, "current": 75}]}),
+                {"type": "character"},
+                {"type": "launcher", "dispersion_mrad": 10, "rate_s": 0.2, "magazine": 12}]}),
         ),
         (
             "entity.add",
             json!({"name": "Passenger", "at": [1.6, 19.5], "components": [
-                {"type": "character"}, {"type": "health", "max": 100, "current": 50}]}),
+                {"type": "character"},
+                {"type": "launcher", "dispersion_mrad": 10, "rate_s": 0.2, "magazine": 3}]}),
         ),
     ]
 }

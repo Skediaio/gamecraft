@@ -1011,8 +1011,8 @@ fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it(
         assert!(hud["drawn"].as_u64().unwrap() >= 2, "{hud}");
         assert_eq!(who, Some(EntityId(driver)), "{camera}");
         assert_eq!(
-            dashboard_widget(&widgets, "health.share").value,
-            json!(0.75)
+            dashboard_widget(&widgets, "weapon.magazine.rounds").value,
+            json!(12)
         );
         assert_eq!(
             dashboard_widget(&widgets, "vehicle.speed_mps").value,
@@ -1044,8 +1044,8 @@ fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it(
     assert_eq!(hud["for"], json!(scout));
     assert_eq!(who, Some(EntityId(scout)));
     assert_eq!(
-        dashboard_widget(&widgets, "health.share").value,
-        json!(0.25)
+        dashboard_widget(&widgets, "weapon.magazine.rounds").value,
+        json!(6)
     );
     for bind in ["vehicle.speed_mps", "vehicle.speed_kmh", "vehicle.gear"] {
         let widget = dashboard_widget(&widgets, bind);

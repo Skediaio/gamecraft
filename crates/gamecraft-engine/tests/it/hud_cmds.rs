@@ -707,7 +707,7 @@ fn car_speed(s: &mut Session) -> f64 {
 /// The HUD of a camera that follows a vehicle is the character's seated in it that the view
 /// belongs to: the player's character when it sits in the vehicle, even on the bench behind
 /// the driver, else the driver's. Its bindings are that character's: the car's dashboard (the
-/// speed and the gear as `vehicle.inspect` reads the car, in words) and its own health.
+/// speed and the gear as `vehicle.inspect` reads the car, in words) and its own magazine.
 #[test]
 fn a_vehicle_s_hud_is_the_player_s_seated_in_it_and_else_the_driver_s() {
     let mut s = car_world();
@@ -733,7 +733,7 @@ fn a_vehicle_s_hud_is_the_player_s_seated_in_it_and_else_the_driver_s() {
     assert!(speed > 1.0, "the car gathers way: {car}");
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(scout));
-    assert_eq!(bound(&hud, "health.share"), json!(0.25));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(6));
     assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(speed));
     assert_eq!(bound(&hud, "vehicle.speed_kmh"), json!(speed * 3.6));
     assert_eq!(bound(&hud, "vehicle.gear"), car["drivetrain"]["gear"]);
@@ -758,7 +758,7 @@ fn a_vehicle_s_hud_is_the_player_s_seated_in_it_and_else_the_driver_s() {
     car_run(&mut s, "vehicle.exit", json!({"entity": "Scout"}));
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(driver));
-    assert_eq!(bound(&hud, "health.share"), json!(0.75));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
     assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(car_speed(&mut s)));
     let own = car_run(&mut s, "hud.state", json!({"for": "Driver"}));
     assert_eq!(own["widgets"], hud["widgets"]);
@@ -786,7 +786,7 @@ fn a_vehicle_s_hud_is_the_driver_s_and_else_the_first_occupied_seat_s() {
     car_run(&mut s, "sim.step", json!({"ticks": 120}));
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(passenger));
-    assert_eq!(bound(&hud, "health.share"), json!(0.5));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(3));
     assert_eq!(bound(&hud, "vehicle.speed_mps"), json!(car_speed(&mut s)));
     assert_eq!(bound(&hud, "vehicle.gear"), json!(1));
     assert_eq!(
@@ -801,7 +801,7 @@ fn a_vehicle_s_hud_is_the_driver_s_and_else_the_first_occupied_seat_s() {
     sit(&mut s, "Driver", "driver");
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(driver));
-    assert_eq!(bound(&hud, "health.share"), json!(0.75));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
     // The driver takes the passenger's seat and the passenger the bench: with nobody in the
     // driver's seat, the first occupied seat in seat order is the passenger's, so the driver's.
     car_run(&mut s, "vehicle.exit", json!({"entity": "Driver"}));
@@ -810,7 +810,7 @@ fn a_vehicle_s_hud_is_the_driver_s_and_else_the_first_occupied_seat_s() {
     sit(&mut s, "Driver", "passenger");
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(driver));
-    assert_eq!(bound(&hud, "health.share"), json!(0.75));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
 }
 
 /// What cannot be, handled: a character removed from the world while seated, the seats taken
@@ -829,7 +829,7 @@ fn a_vehicle_s_hud_survives_a_gone_occupant_an_empty_seat_list_and_no_character_
     car_run(&mut s, "entity.remove", json!({"id": "Scout"}));
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], json!(driver));
-    assert_eq!(bound(&hud, "health.share"), json!(0.75));
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), json!(12));
     // The driver too: the player's character is now the passenger, on foot.
     car_run(&mut s, "entity.remove", json!({"id": "Driver"}));
     let hud = car_hud(&mut s);
@@ -846,7 +846,7 @@ fn a_vehicle_s_hud_survives_a_gone_occupant_an_empty_seat_list_and_no_character_
     car_run(&mut s, "entity.remove", json!({"id": "Passenger"}));
     let hud = car_hud(&mut s);
     assert_eq!(hud["for"], Value::Null);
-    assert_eq!(bound(&hud, "health.share"), Value::Null);
+    assert_eq!(bound(&hud, "weapon.magazine.rounds"), Value::Null);
     assert_eq!(bound(&hud, "vehicle.gear"), Value::Null);
     assert!(
         hud["widgets"]
