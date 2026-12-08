@@ -8,6 +8,58 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A layer hides what it covers: the regions of the body as one table, the region of a triangle by the joints that weigh most on it, and the slot's usual layer where an item sets none
+
+The roadmap's characters item left "the hidden-under-layer rules" open: where a layer covers
+another, the one under it poked through when the skin moved (a shirt's chest through a vest
+at a shoulder, in a crouch), because the two are weighted to different joints and the vest
+could only hide the body's own nodes by name (`design/characters.md`, *Layers hide what they
+cover*). Decisions:
+
+- **The regions an item covers are its `hides`**, the field it had since 2026-12-03 ("the
+  body regions it hides fully"), not a new `covers`: `covers` is the list of sockets whose
+  lower items are dropped, and a garment saying what it covers in one word for the body and
+  for the layers under it is one rule, not two. The list is the sixteen of `skeleton.md`
+  (`gamecraft_world::gear::REGIONS`, every canonical joint in exactly one, held to
+  `tools/characters/canonical-humanoid.json` by a test) and the mannequin's region nodes are
+  named by it, so a garment's `hides` hides the body's nodes by name as before *and* the
+  triangles of every lower layer by their region.
+- **A triangle's region is where its corners weigh most**, summed per region over the three
+  corners, the lowest region on a tie: the rule of `tools/characters/base_body.py`, so a body
+  the script split and the same body's triangles at run time agree. A palette row counts for
+  the canonical joint it follows (the rig check's name: a joint map applied, an extra joint
+  under its nearest canonical ancestor). A rigid part, a triangle the lists do not hold
+  whole, a weight that is not a number and a joint the table does not name are of no region
+  and are drawn. One function decides ([`Regions::hides`]), in `gamecraft-world`, with no
+  GPU; the renderer filters each skinned prim's indices through it in a variant of the model.
+- **Only a higher layer hides; equal layers both draw.** For each worn item the regions of
+  the items above it are left out of its triangles; the body is under everything (the union,
+  as before). An item hides nothing of itself.
+- **An item whose `layer` is 0 takes the usual layer of its slot** (the *Layer* column of the
+  gear table: `uniform_top` 20, `armour` 40, ...), so a pack that names slots and no layers
+  gets clothing under a vest under plates. Chosen over keeping 0: the brief's "base clothing
+  1, vest 2, plates 3, pouches 4" is the table's own order, and an explicit layer still wins.
+  The order within the list is unchanged for any list that set layers, as every example did.
+- **A `hides` entry that is no region is refused** by the world's validation, naming the
+  field, the value and the nearest region: it was a silent no-op before (nothing was hidden),
+  and rule 4 asks for a sentence. A list that never went through validation resolves without
+  a panic and hides nothing by such a name.
+- **Nothing hidden, nothing hashed.** `entity.get` answers `gear` with each item's layer, the
+  regions it hides, those a higher layer hides of it and by which; `view.render`'s model rows
+  carry `covered_triangles`. It is all render-side: `wears` is data as before, the
+  `postcard` form of the component does not change, and no pinned hash moves (the full gate's
+  wasm-hash job names none).
+- **Not done:** a partial cover (a short sleeve, a low-cut vest) still needs the lower item's
+  `deflated` variant or a finer split of the regions; a gear attachment on a socket (the
+  older path) hides the body by its file's declaration and has no layer; the regions are the
+  canonical body's.
+
+Evidence: `gamecraft-world`'s `gear::tests` (the triangle's region from its weights, a vest
+over a shirt hiding the shirt's torso and not its sleeves, equal layers both drawing, the
+nearest region), `gamecraft-engine`'s `tests/it/models.rs` (`entity.get`'s `gear`, the
+refusal), and the GPU test `gear_worn::a_vest_hides_the_shirt_under_it` with its stills
+`gear-layers-before.png` and `gear-layers-after.png`, crouched.
+
 ### 2026-12-08: Water with a flow carries what is in it: a swimmer at the whole flow, a wader by a share that grows with the depth, a loose body by drag
 
 The roadmap's water item left "rivers with a flow" open. Water can flow now, and it carries
