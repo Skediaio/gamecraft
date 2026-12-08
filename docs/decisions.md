@@ -8,6 +8,39 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A splash is a trigger event and a sound; its level is the engine's rule by what went in and how fast, and no splash sample ships
+
+Roadmap M3, *Effects* (`design/sound.md`, *The splash*; `design/water.md`, *Splashes*). The
+`splash` event existed since 2026-12-07 as a drawn burst. Decisions:
+
+- **A trigger waits for a splash as for a hit.** `{"event": "splash", "who"?, "target"?,
+  "min_speed_mps"?, "max_speed_mps"?}`: `who` is the shooter of the round or the character
+  that landed, `target` the water area, `$who` and `$target` as for a `hit`. The speed bounds
+  (0 to 100 000 m/s, the lowest at most the highest) are what tells a landing, at a few metres
+  a second, from a round, at hundreds: a scenario wants one or the other, never both. An
+  unknown field is refused by name, as every `when` is.
+- **The level is by what went in and how fast**: 95 dB at 1 m for a landing at 5 m/s and
+  75 dB for a round at 300 m/s, 20 dB more per tenfold speed, at most 120 dB. A body moves more
+  water than a round does, and the same tenfold law as the spreading holds a splash to one
+  line. Stated figures for the first cut, as the crack's and the flyby's are, to be moved by
+  measurements. They are the engine's constants, not `sound` settings: no world's file or
+  hash moves, and a world without settings stays silent there, as for an impact.
+- **It is a consequence, not a thing to search towards.** A behaviour does not go looking
+  for a splash, as it does not for an impact: the shot or the fall was heard or was not. The
+  one who landed hears their own splash; the shooter does not hear their round's.
+- **The water's material is its surface.** The `heard` event carries the `material` of the
+  water area as `surface`, as a step carries the material under the foot, and the window
+  plays `splash.<material>`, else `splash`.
+- **No splash sample ships.** The window's own is made from noise and a sine at load, as its
+  other stand-ins are. A pack gives the real thing as the sound events `splash` and
+  `splash.<material>` under `sounds.events`, layered by id through the catalog and CC0 or
+  CC-BY with its licence file like every asset. The pack's event is heard as the splash of a
+  landing at 5 m/s: what the simulation heard under that is taken off it (a round's is 20 dB
+  below), never a boost, as the solids in the way are taken off any sound.
+- **Why not a setting per kind**: a second kind of what goes in (a stone, a vehicle) would each
+  ask for a figure, and a pack's event `loudness_db` already is the place a game sets how loud
+  its water sounds. The simulation keeps one rule for all.
+
 ### 2026-12-08: A pane's scroll ends where its last row is the last one the pane shows, by one rule for `ui.act`, the wheel and the picture
 
 A game asked (request 100): `ui.act {op: "scroll", pane: "own", by: 1000}` on the inventory
