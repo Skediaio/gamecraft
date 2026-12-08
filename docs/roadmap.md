@@ -1777,6 +1777,23 @@ Pulled forward in part (2026-11-28, play tests):
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
   its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
   not kept out of a wall.
+- ~~**The magnified picture of an optic draws the shooter's own front sight**~~ (a game's
+  request 101): done 2026-12-08 (`design/held-weapon.md`, *Magnification*;
+  `decisions.md`). Since the held model was built, aiming through a 4x prism sight drew the
+  rifle's front sight post sharp and magnified in front of the objective, over the lower
+  half of the lens, where the release before the held model had shown the lens alone. A lens
+  that magnifies (its `magnification` over the aimed view above 1,
+  `gamecraft_render::held::lens_magnifies`) leaves the viewer's whole held model out of its
+  picture: the weapon and its attachments, the hands, the body and what it wears, each drawn
+  into a point at the eye; a red dot or a 1x tube keeps them, its picture being the eye's
+  own. Checked on the GPU (`crates/gamecraft-render/tests/held.rs`,
+  `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`, pictures
+  `render-held-scope-own-*.png`): red before green, the rifle's grey over the lower half of
+  the lens view before, the world to empty hands now; the window's frame and the still
+  agree. The same with the mannequin, the gloves and the example weapon, a 4x optic on the
+  weapon's sight, in an id picture (`crates/gamecraft-render/tests/first_person_body.rs`,
+  stills `fp-scope-4x.png` and `fp-scope-dot.png`). Open: a faint, defocused silhouette of
+  the weapon in its place, as data on the optic (off by default).
 - ~~**Focus zoom: a click of the aim button toggles the aim, holding it focuses the view**~~:
   done 2026-12-01, from a play test (`design/controls.md`, *A click and a hold on one button*;
   `design/held-weapon.md`, *Focus*). A `click` trigger beside the `hold` on one button: the
