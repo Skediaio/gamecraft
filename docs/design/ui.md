@@ -58,10 +58,23 @@ window's like the screen (not in the world, the hash or the journal): row `scrol
 one drawn, and when rows remain below the last one drawn that row says `+N more`. The wheel
 over a pane scrolls its list three rows a notch, no further than the row that puts its last row
 at the bottom of the pane. `ui.act {op: "scroll", pane, by}` scrolls the same way for a test or
-an agent (`by` rows down, negative up), kept to the rows the list has, so its last row can be
-the first one drawn and no further; it sends nothing to the world. `ui.state` reports `scroll:
-{own, other}`, `ui.act` answers it, and a picture of the open screen (`view.render` with `ui`)
-draws the scrolled list.
+an agent (`by` rows down, negative up) and stops at the same row; it sends nothing to the
+world. `ui.state` reports `scroll: {own, other}`, `ui.act` answers it, and a picture of the
+open screen (`view.render` with `ui`) draws the scrolled list.
+
+**One rule for the end of the scroll** (2026-12-08; a game's request, 100: `ui.act` answered
+45 for a list of 25 rows). A pane's scroll ends where its last row is the last one the pane
+shows: the rows of *its own* list, counted as the picture counts them (one per slot in the
+list and one per item in it; a slot the layout draws in a box is not in the list), minus the
+rows the pane shows at once. How many rows a pane shows follows the layout's text size and the
+player's text size, not the picture's size (the pane's room and a row are both shares of the
+picture's height), so a window, a headless picture and the engine agree:
+`gamecraft_project::inventory_ui::{rows_shown, scroll_max}` is the one place the engine's
+`ui.act`, the window's wheel and the renderer's layout read. A list with fewer rows than the
+pane shows does not scroll. A list that shrank under its scroll (items moved, a container
+folded), or a text that grew, leaves the scroll it had only in memory: what `ui.act` answers,
+what `ui.state` reports, the row a picture draws from and where the wheel goes on are the
+scroll as kept to the list (`ScreenView::scroll_kept`).
 
 ## Commands
 

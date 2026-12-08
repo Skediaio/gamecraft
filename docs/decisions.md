@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A pane's scroll ends where its last row is the last one the pane shows, by one rule for `ui.act`, the wheel and the picture
+
+A game asked (request 100): `ui.act {op: "scroll", pane: "own", by: 1000}` on the inventory
+screen answered `scroll {own: 45}` where the own list had 25 rows and the other 21. The engine
+clamped by the pane's rows less one, counting every slot, the ones a layout draws in boxes
+included, which the list does not show; the wheel and the picture each had a clamp of their
+own. Decisions (`design/ui.md`, *One rule for the end of the scroll*):
+
+- **The end is the scroll that puts the last row at the bottom of the pane**, not the one that
+  makes it the first row drawn (the rule of 2026-12-04): a list that fits does not scroll.
+  Chosen because it is where the wheel already stopped, and a scroll past it leaves the pane
+  blank below its last row for nothing.
+- **The rows are the pane's own, as the picture counts them**, boxes left out: what a person
+  sees is what an agent is answered.
+- **How many rows a pane shows is a property of the text, not of the picture** (the pane's
+  room and a row are both shares of the picture's height): `rows_shown(text_size, ui_scale)`
+  and `scroll_max(total, fits)` live in `gamecraft-project` (`inventory_ui`), the lowest layer
+  both the engine and the renderer reach. The renderer takes the panes' geometry from there
+  too and keeps only a cap in pixels for a picture too small for its text; it works out no
+  limit of its own.
+- **A scroll a shrunken list left behind is kept lazily** (`ScreenView::scroll_kept`): the
+  stored scroll stays as it is and every reader (the answer of `ui.act`, `ui.state`, the view
+  a picture draws, the next scroll) keeps it to the list, so the wheel, which sends `by` from
+  the row it draws, goes on from where the list is now.
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 ### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields
