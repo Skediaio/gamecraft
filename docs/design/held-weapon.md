@@ -396,6 +396,28 @@ in a window and in a still alike, it draws what the eye sees:
    the whole picture and show nothing the black does not, and the black is what an eye at the
    eyepiece sees. The HUD and a held view stay on top of it.
 
+**The viewer's own weapon** (2026-12-08, a game's request; `decisions.md` of that date).
+What makes a sight a magnified one is a field of its lens's data: `magnification` (with
+`field_of_view_deg`, as above) over the view aimed through it,
+`gamecraft_render::held::lens_magnifies`, true when `lens_magnification` is above 1. A 4x
+prism sight is one; a red dot is not, nor a telescope that declares 1x. Through one that is,
+the picture is the lens's alone: the first person leaves out the held model of the one looking
+through it, all the first-person held pass draws for that character: the weapon with
+everything mounted on it, the hands, the body and what it wears. A real eye focused at range
+behind a magnified optic sees none of it; before that day the rifle's own front sight post
+stood sharp and magnified in front of the objective, over the lower half of the lens. Each is
+drawn as nothing, by the list it is in: the instance matrix of a rigid item, and every joint's
+row of a skinned body's palette, become a model shrunk into a point at the eye
+(`gamecraft_render::pose::LEFT_OUT_SCALE`, `scope::left_out`), nearer than the near plane of
+every view through the eyes (1 cm) and too small for a shadow's texel. It stays in the
+scene's lists, so the weapon's flash still shows at its muzzle and the loose parts still hand
+over from its sockets; of what is left out no reticle dot is drawn but the optic's own. An
+unmagnified sight draws all of it as ever: its picture is the eye's own view. Until that day
+the optic's own model alone was left out, 10 km below the world, which grew the scene's
+bounds, their bottom being the floor the shadow maps are cast down to. Open: a faint,
+defocused silhouette of the weapon instead of nothing, as data on the optic (off by default);
+not built.
+
 **What a lens shows far away** (2026-12-06, `decisions.md`). The world through the lens is
 the world the aimed eye shows as many times nearer, in what it draws too. A model's levels
 end and it stops drawing where the rule puts them in its reference view (60 degrees,
@@ -802,8 +824,9 @@ path an entity's own mounts go through: an optic on the rifle's rail is the rifl
 red dot is looked through), what it hides of the rifle is hidden, and the hold, the sight, the
 muzzle, the held frame and the picture are those of the same weapon mounted on a plain
 `launcher` character, number for number and pixel for pixel; a telescopic optic is looked
-through as *Magnification* says, its model the one left out of the first person, below the
-slot. A slot without a model holds what
+through as *Magnification* says, its model the one left out of the first person (through one
+that magnifies, the whole held model of the viewer), each drawn into a point at the eye. A
+slot without a model holds what
 the character's own model mounts at its `held_socket` (else `hand_r`), as a `launcher`
 character's weapon is held, and draws nothing when nothing is mounted there. A slot held
 without a `held_socket` is at `hand_r`. In first person the selected model uses its own hold,
@@ -877,5 +900,8 @@ takes the launcher and model of the slot in the hands.
 - A telescopic sight's eyepiece is a flat disc at one eye relief: the lens's distortion, a
   depth of field and the parallax of a reticle image are not drawn; the edge of the eyecup
   is black (*Magnification*).
+- A magnified sight leaves the viewer's own weapon, hands and body out of its picture
+  entirely (2026-12-08): a faint, defocused silhouette of the weapon in their place, as data
+  on the optic (off by default), is not built.
 - Several things mounted on one character's model are all drawn on the one held frame: a
   sidearm beside a rifle needs a second hold (a name in the declaration) when a pack has both.

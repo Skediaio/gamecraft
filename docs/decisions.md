@@ -8,6 +8,61 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: Through a magnified sight the viewer's own weapon is out of the picture, drawn into a point at the eye
+
+A game's request (its number 101): since the first-person held model was built, the lens view
+of a magnified optic (a 4x prism sight) drew the rifle's own front sight post sharp and
+magnified in front of the objective, over the lower half of the picture, where the release
+before the held model had shown the lens alone (`design/held-weapon.md`, *Magnification*).
+Decisions:
+
+- **"Magnified" is the lens's magnification over the aimed view**: `magnification` with
+  `field_of_view_deg` as the field of view is computed from them
+  (`gamecraft_render::held::lens_magnifies`, the magnification the picture is drawn at being
+  above 1). Not `is_telescopic` (a `reticle_image` or an `eyepiece_diameter_m` declared): that
+  says the optic is looked through and gets an eyepiece drawn, and a telescope at 1x is
+  looked through with both eyes open and shows the weapon as the eye does. So a red dot and a
+  1x tube keep the held model; anything above 1x leaves it out.
+- **The whole first-person held model of the viewer goes, not the front sight alone**: the
+  weapon with its attachments, the hands, the body and what it wears. What the eye sees
+  behind a magnified optic focused at range is the lens's picture; which part of the weapon
+  would still show depends on the mount, the eye relief and the sight's height, none of which
+  the engine knows for a game's models. (A real prism sight shows a blurred shadow of the
+  housing at the edge; open, below.)
+- **Left out means drawn as nothing, by its list, not removed from the scene.** Each rigid
+  item keeps its instance and its dot's frame; its matrix becomes `left_out(eye)`, a
+  translation to the eye times a scale of `LEFT_OUT_SCALE` (1e-5), and a skinned body's
+  palette becomes that of every joint (`Skeleton::palette_left_out`), in the axes of the
+  instance that draws the body. The model lands in a point at the eye: nearer than the near
+  plane of every view through the eyes (1 cm) and too small for a shadow's texel, so it draws
+  nowhere. Why not taken out of the lists (a `drawn` flag, or an empty instance buffer): the
+  frame after puts back, item by index, what a play or a kick moved, the held pass reports
+  the weapon's frame from them for the muzzle flash and the loose parts, and the reticle
+  dots are placed from them. Why not moved far away, as the optic's own model was (10 km below
+  the world until today): `set_instance` marks the item moved and the scene's bounds grow to
+  include it, and the bottom of those bounds is the floor the shadow maps are cast down to.
+- **A body the instance cannot place is drawn as the viewer's body always was** (without its
+  head and neck): the palette shrinks the body into a point at the eye in the instance's own
+  axes, so it needs the instance's matrix to be invertible; a zero scale has none. Gear
+  skinned on that body goes with its palette; a rigid item worn on a bone socket gets the
+  point's matrix too.
+- **Left out, like the hidden head, is per character, not per model.** Characters drawn
+  with one model share its character group and its palette list; the viewer's own row is
+  the one changed. Until today the row was chosen for the whole group when the viewer was
+  in it, so every character drawn with the viewer's model stood headless in a first-person
+  view, and left out per group would have emptied the lens of the viewer's squad mates too.
+- **The same in a window and in a still**: both paths place the held weapon, skin the bodies
+  and draw the eyepiece from one `ScopeFrame`, which now says whether the lens magnifies.
+  Measured (`crates/gamecraft-render/tests/held.rs`,
+  `a_magnified_sight_leaves_the_viewer_s_own_weapon_out_of_its_picture`): before, 4 995
+  pixels of the rifle's grey in the 4x picture; now none where it stood, and the world there
+  is the picture to empty hands, pixel for pixel; through the red dot the rifle is still
+  drawn; the window's own frame shows the same.
+
+Open: a faint, defocused silhouette of the weapon instead of nothing, as data on the optic
+(off by default). It is a blur of the model over the lens's edge, a pass of its own; nothing
+asks for it yet.
+
 ### 2026-12-07: A test runs the renderer's clock without drawing
 
 ### 2026-12-07: The PBF reader of extracts is our own, the format is told by the file's first bytes, and a PBF yields what the XML yields
