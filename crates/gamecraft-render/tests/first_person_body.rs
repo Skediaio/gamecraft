@@ -3,8 +3,9 @@
 //! head, a helmet skinned to it and a rigid one on `socket_head` draw nothing in the first
 //! person (the helmet is drawn again from the side); looking down 60 degrees with the rifle
 //! at the hip shows the chest and the carrier as closed surfaces (not one pixel of the ground
-//! where the body is), with the hands on the weapon; and through a sight that magnifies the
-//! viewer's own body, hands, gear and weapon draw nothing. The stills `fp-look-down.png`,
+//! where the body is), with the hands on the weapon; through a sight that magnifies the
+//! viewer's own body, hands, gear and weapon draw nothing; and another character drawn with
+//! the viewer's model keeps its head in the viewer's own view. The stills `fp-look-down.png`,
 //! `fp-scope-4x.png` and `fp-scope-dot.png` are written to `out/` (or `GAMECRAFT_OUT_DIR`).
 //! The tests skip without a GPU adapter and fail with `GAMECRAFT_REQUIRE_GPU=1`. What the
 //! view leaves free is `tests/first_person_view.rs`; the stills of every state are
@@ -29,6 +30,7 @@ use gamecraft_world::Component;
 use gamecraft_world::attachments::Attachment;
 use gamecraft_world::gear::{FirstPerson, Worn};
 use gamecraft_world::held::{Focus, Lens};
+use gamecraft_world::{Character, EntityDraft, Model};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -345,4 +347,58 @@ fn a_magnified_sight_leaves_the_viewer_s_body_hands_and_weapon_out_of_its_pictur
         weapon > 500,
         "{weapon} pixels of the weapon through the red dot"
     );
+}
+
+/// Another character drawn with the hidden character's model keeps its head (2026-12-08): the
+/// hidden head is the hidden character's own row of the model's palette list. Until that day
+/// it was every row of the group when the hidden character was in it: the character the camera
+/// follows has a group of its own, so the window's first person never showed it, but a
+/// character hidden without being followed had every character of its model in its group, and
+/// those stood headless. In the id picture a squad mate two metres ahead, seen from behind,
+/// is magenta above the eye's line where its head is, whether the viewer is followed or not.
+#[test]
+fn a_squad_mate_of_the_viewer_s_model_keeps_its_head_in_the_first_person() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let mut r = adapter.renderer_ids();
+    let (mut world, hf, id) = soldier(vec![]);
+    world
+        .add_entity(EntityDraft {
+            name: "Mate".into(),
+            position: [0.0, 0.0, -2.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of("characters/mannequin.glb")),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let camera = eyes(0.0, 0.0);
+    let mut t = 0.0;
+    for (still, followed) in [("followed", Some(id)), ("unfollowed", None)] {
+        r.set_followed_character(followed);
+        r.set_hidden_character(Some(id));
+        r.set_held(Some(Held::HIP));
+        r.set_bodies(BTreeMap::from([(id, body(false, 0.0))]));
+        let _ = r.sync(&world, Some(&hf));
+        for _ in 0..6 {
+            t += 0.2;
+            r.advance(camera, t).unwrap();
+        }
+        let p = picture(&mut r, camera, t);
+        save(&format!("fp-squad-mate-{still}-id.png"), &p);
+        // The mate's head: 1.5 to 1.8 m up, 2 m ahead, is 38 pixels above and below the
+        // middle of 720 at 70 degrees, 45 to each side; a square over the crown of it.
+        let (cx, cy) = ((W / 2) as usize, (H / 2) as usize);
+        let [head, gear, weapon, _, total] = ids_in(&p, cx, cy - 20, 15.0);
+        println!(
+            "over the mate's head ({still}): {head} pixels of the body, {gear} of the gear, \
+             {weapon} of the weapon, of {total}"
+        );
+        assert!(
+            head > 300,
+            "{still}: {head} of {total} pixels over the mate's head are its head"
+        );
+    }
 }

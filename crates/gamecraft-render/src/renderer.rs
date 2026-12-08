@@ -1934,14 +1934,28 @@ fn as_slices<'a>(given: &'a [Cow<'a, [Mat4]>]) -> Vec<&'a [Mat4]> {
 }
 
 /// Each palette in its place ([`vc::Renderer::set_instance_palette`]): how many were given
-/// when one is refused.
+/// when one is refused. The `k`-th palette is the `k`-th instance of the list the item was
+/// last given whole, which the renderer keeps sorted by ground cell: `order` says where that
+/// instance is ([`vc::Renderer::instance_order`]). Numbered as listed, a character would take
+/// the pose of the one the sort put in its place (until 2026-12-08: any two of a group's
+/// characters in different cells, posed apart, took each other's pose every frame after the
+/// first).
 fn send_palettes(
     renderer: &mut vc::Renderer,
     item: vc::ItemId,
+    order: &[u32],
     given: &[&[Mat4]],
 ) -> Result<usize, String> {
-    for (i, palette) in given.iter().enumerate() {
-        renderer.set_instance_palette(item, i, palette)?;
+    if order.len() != given.len() {
+        return Err(format!(
+            "{} palettes for the {} instances the item keeps",
+            given.len(),
+            order.len()
+        ));
+    }
+    for (k, palette) in given.iter().enumerate() {
+        let index = order.get(k).copied().unwrap_or(0) as usize;
+        renderer.set_instance_palette(item, index, palette)?;
     }
     Ok(given.len())
 }
@@ -2054,31 +2068,34 @@ fn ends_of(row: &ModelItem) -> Vec<f32> {
 /// The palettes `given` (one per listed instance, `instances` in the same order) to the
 /// skinned item `item` of the level `level`, of the instances whose level `levels` says is
 /// that one: with their matrices when `resend` (the list or the levels changed since the
-/// frame before), each in its place otherwise. With every instance at one level this is what
-/// one item of a model without levels was given; a list whose palettes do not match its
-/// instances (a wearer not posed this frame) goes whole to the finest level, as before.
+/// frame before), each in its place otherwise ([`send_palettes`]: `order` says where the
+/// renderer keeps each instance of the list the item was last given whole). Given whole, the
+/// list is sorted by ground cell again: where each instance is now is returned, for the item
+/// to keep. With every instance at one level this is what one item of a model without levels
+/// was given; a list whose palettes do not match its instances (a wearer not posed this
+/// frame) goes whole to the finest level, as before.
 fn send_at_level(
     renderer: &mut vc::Renderer,
     item: vc::ItemId,
     (level, levels): (usize, &[usize]),
     instances: &[Mat4],
+    order: &[u32],
     given: &[Cow<'_, [Mat4]>],
     resend: bool,
-) -> Result<usize, String> {
+) -> Result<(usize, Option<Vec<u32>>), String> {
     let places = skinned_lod::at_level(levels, level);
     let whole = places.len() == instances.len() && places.len() == given.len();
     let matched = levels.len() == instances.len() && given.len() == instances.len();
     if whole || !matched {
         if !whole && level != 0 {
-            return Ok(0);
+            return Ok((0, None));
         }
-        return if resend {
-            renderer
+        if resend {
+            return renderer
                 .set_skinned_instances(item, instances, &as_slices(given))
-                .map(|_| given.len())
-        } else {
-            send_palettes(renderer, item, &as_slices(given))
-        };
+                .map(|_| (given.len(), Some(vc::Renderer::instance_order(instances))));
+        }
+        return send_palettes(renderer, item, order, &as_slices(given)).map(|n| (n, None));
     }
     let mine: Vec<&[Mat4]> = places
         .iter()
@@ -2091,9 +2108,9 @@ fn send_at_level(
             .collect();
         renderer
             .set_skinned_instances(item, &at, &mine)
-            .map(|_| mine.len())
+            .map(|_| (mine.len(), Some(vc::Renderer::instance_order(&at))))
     } else {
-        send_palettes(renderer, item, &mine)
+        send_palettes(renderer, item, order, &mine).map(|n| (n, None))
     }
 }
 
@@ -5742,8 +5759,9 @@ impl WorldRenderer {
             // The joints of its body the viewer's first person hides, the head and the neck
             // (the rest of it is drawn, as a body seen from outside), per character below:
             // only the one the view looks through, not the others of the same model in this
-            // group (until 2026-12-08 every character of the viewer's model was drawn
-            // without a head in a first-person view).
+            // group (until 2026-12-08 the whole group lost its heads when the hidden
+            // character was in it: the character the camera follows has a group of its own,
+            // but one hidden without being followed did not).
             group.last.clear();
             group.posed.clear();
             for (at, id) in group.ids.iter().enumerate() {
@@ -5925,7 +5943,7 @@ impl WorldRenderer {
                     listed.push(palette.as_slice());
                 }
             }
-            for item in group.items.iter().filter(|item| item.skin.is_some()) {
+            for item in group.items.iter_mut().filter(|item| item.skin.is_some()) {
                 let Some(skin) = item.skin else {
                     continue;
                 };
@@ -5935,16 +5953,18 @@ impl WorldRenderer {
                 let Some(given) = remapped_from(&listed, &bound.names, &rig.skeleton) else {
                     continue;
                 };
-                let outcome = send_at_level(
+                match send_at_level(
                     renderer,
                     item.item,
                     (skin.level, &group.skin_levels),
                     &group.instances,
+                    &item.order,
                     &given,
                     group.resend || moved,
-                );
-                if let Err(e) = outcome {
-                    refused = Some(e);
+                ) {
+                    Ok((_, Some(order))) => item.order = order,
+                    Ok(_) => {}
+                    Err(e) => refused = Some(e),
                 }
             }
         }
@@ -6027,6 +6047,8 @@ impl WorldRenderer {
         let mut bone_frames = Vec::new();
         let mut holds_now: BTreeMap<EntityId, HeldPose> = BTreeMap::new();
         let mut gear_now: BTreeMap<(EntityId, usize), Mat4> = BTreeMap::new();
+        // Per group given whole, per item: where the renderer keeps each of its instances now.
+        let mut gear_orders: Vec<(usize, usize, Vec<u32>)> = Vec::new();
         for (group_index, group) in characters.iter().enumerate() {
             let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
                 continue;
@@ -6087,7 +6109,10 @@ impl WorldRenderer {
                     }
                 }
                 let moved = gear_moved.get(group_index).copied().unwrap_or(false);
-                for item in &group.items {
+                // Given whole, the renderer sorts the instances again by ground cell: where
+                // each is then is kept per item after the groups.
+                let mut orders: Vec<(usize, Vec<u32>)> = Vec::new();
+                for (item_index, item) in group.items.iter().enumerate() {
                     let given = item.skin.and_then(|s| per_skin.get(&s.skin));
                     let outcome = match (item.skin, given) {
                         (Some(s), Some(given)) => send_at_level(
@@ -6095,18 +6120,24 @@ impl WorldRenderer {
                             item.item,
                             (s.level, &group.skin_levels),
                             &group.instances,
+                            &item.order,
                             given,
                             group.resend || moved,
                         ),
                         (None, _) if group.resend => {
                             renderer.set_instances(item.item, &group.instances);
-                            Ok(0)
+                            Ok((0, None))
                         }
-                        _ => Ok(0),
+                        _ => Ok((0, None)),
                     };
-                    if let Err(e) = outcome {
-                        refused = Some(e);
+                    match outcome {
+                        Ok((_, Some(order))) => orders.push((item_index, order)),
+                        Ok(_) => {}
+                        Err(e) => refused = Some(e),
                     }
+                }
+                for (item_index, order) in orders {
+                    gear_orders.push((group_index, item_index, order));
                 }
                 continue;
             }
@@ -6271,6 +6302,14 @@ impl WorldRenderer {
             {
                 restore.push((group, listed, *instance));
                 *instance = frame;
+            }
+        }
+        for (group, item, order) in gear_orders {
+            if let Some(item) = characters
+                .get_mut(group)
+                .and_then(|group| group.items.get_mut(item))
+            {
+                item.order = order;
             }
         }
         for group in &mut characters {
