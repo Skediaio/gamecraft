@@ -91,7 +91,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "cameras", 72),
     gpu("gamecraft-render", "clips", 114),
     gpu("gamecraft-render", "colliders", 294),
-    gpu("gamecraft-render", "decals", 1065),
+    // Measured at 1065 s before two tests came on 2026-12-07 (a decal at 50 to 1 500 m, a tide
+    // mark: 15 syncs and 33 frames more, some 326 s more by their first estimate).
+    gpu("gamecraft-render", "decals", 1391),
     gpu("gamecraft-render", "depth", 637),
     gpu("gamecraft-render", "echo", 74),
     gpu("gamecraft-render", "emissive", 145),
@@ -113,6 +115,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "held", 804),
     gpu("gamecraft-render", "held_item", 175),
     gpu("gamecraft-render", "held_view", 475),
+    // An estimate (300 s on 2026-12-05 by its picture count, times the 1.7 of the runners of
+    // 2026-12-07) until its first gate reports.
+    gpu("gamecraft-render", "hlod_plants", 510),
     gpu("gamecraft-render", "horizon_blocks", 220),
     gpu("gamecraft-render", "impact_marks", 479),
     gpu("gamecraft-render", "import", 338),

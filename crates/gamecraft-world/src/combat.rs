@@ -17,7 +17,7 @@ use crate::limits::{
     SELECT_RULES_MAX, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M,
     ZERO_RANGE_MAX_M,
 };
-use crate::{AmmoRun, WorldError};
+use crate::{Ammo, AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -62,8 +62,11 @@ fn above_zero(ctx: Ctx, field: &str, value: f64, max: f64, unit: &str) -> Result
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Launcher {
-    /// Speed of the projectile leaving the muzzle, metres per second, above 0 and at most
-    /// 3000. Default 800.
+    /// Speed of the launcher's own projectile leaving the muzzle, metres per second, above 0
+    /// and at most 3000: as it is, or at `barrel_m` where its own card says at which
+    /// `reference_barrel_m` the number holds and how it changes
+    /// ([`Launcher::own_muzzle_velocity_mps`]). A launcher that names ammunition fires the
+    /// round's card instead, at the launcher's barrel. Default 800.
     pub muzzle_velocity_mps: f64,
     /// Mass of one projectile, kilograms, above 0 and at most 1000. Default 0.01.
     pub mass_kg: f64,
@@ -223,6 +226,28 @@ pub struct Launcher {
     /// *Lowered on a toggle*). Left out: 0.25 s. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raise_s: Option<f64>,
+    /// The length of its rifled barrel, metres, above 0 and at most 20: the barrel its shot's
+    /// speed is taken at, where the round's card says at which barrel its number holds and how
+    /// it changes (`docs/design/ballistics.md`, *The barrel*). A suppressor or a muzzle device
+    /// adds no rifled length: only a longer barrel by the maker does. Left out: the card's
+    /// reference barrel, so the shot leaves at the speed it always did, bit for bit. Written
+    /// only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barrel_m: Option<f64>,
+    /// The barrel the launcher's own `muzzle_velocity_mps` is given at, metres, above 0 and at
+    /// most 20: as a catalog round's `reference_barrel_m` is for its card
+    /// ([`Ammo::reference_barrel_m`]). It counts for the launcher's own round only (a launcher
+    /// that names ammunition fires the round's card, its reference and its change). Left out,
+    /// or set without `velocity_per_barrel_m`: the round's speed does not change with the
+    /// barrel. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_barrel_m: Option<f64>,
+    /// How much the speed of the launcher's own round changes per metre of barrel, metres per
+    /// second per metre, signed, from `reference_barrel_m` (as a card's
+    /// `velocity_per_barrel_m`). Needs `reference_barrel_m`. Left out: the speed does not
+    /// change with the barrel. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity_per_barrel_m: Option<f64>,
 }
 
 /// Most weapons a character can carry.
@@ -577,6 +602,9 @@ impl Default for Launcher {
             recoil: None,
             start_mode: None,
             raise_s: None,
+            barrel_m: None,
+            reference_barrel_m: None,
+            velocity_per_barrel_m: None,
         }
     }
 }
@@ -632,6 +660,34 @@ impl Launcher {
                 .get(usize::from(zero).min(zeros.len().saturating_sub(1)))
                 .copied(),
             None => self.zero_m,
+        }
+    }
+
+    /// The speed of the launcher's own round leaving its barrel, metres per second
+    /// (`gamecraft_world::velocity_at_barrel`): `muzzle_velocity_mps` as it is, or at
+    /// `barrel_m` where its own card says at which barrel the number holds and how it changes.
+    /// What its zero's elevation and a behaviour's allowance are solved for.
+    pub fn own_muzzle_velocity_mps(&self) -> f64 {
+        crate::barrel::velocity_at_barrel(
+            self.muzzle_velocity_mps,
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            self.barrel_m,
+        )
+    }
+
+    /// The speed the round `round` of the catalog leaves this launcher's barrel at, metres per
+    /// second: the round's card, at the launcher's `barrel_m`.
+    pub fn muzzle_velocity_of(&self, round: &Ammo) -> f64 {
+        round.muzzle_velocity_at(self.barrel_m)
+    }
+
+    /// The speed of the launcher's next shot, metres per second: the round's where it names
+    /// one (`round`), the launcher's own at its barrel otherwise.
+    pub fn shot_velocity_mps(&self, round: Option<&Ammo>) -> f64 {
+        match round {
+            Some(round) => self.muzzle_velocity_of(round),
+            None => self.own_muzzle_velocity_mps(),
         }
     }
 }
@@ -710,6 +766,14 @@ impl Launcher {
                 " seconds",
             )?;
         }
+        crate::barrel::validate(
+            ctx,
+            |field| format!("launcher.{field}"),
+            self.muzzle_velocity_mps,
+            self.reference_barrel_m,
+            self.velocity_per_barrel_m,
+            self.barrel_m,
+        )?;
         ctx.range(
             "launcher.damage_per_joule",
             self.damage_per_joule,
@@ -1765,6 +1829,13 @@ pub struct Behaviour {
     /// `semi`, a burst's time and a shot's in `burst`. Written only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shot_interval_s: Option<f64>,
+    /// What it does when something the navigation mesh does not know holds its character
+    /// back (`docs/design/navigation.md`, *Held back by what the mesh does not know*): how
+    /// long before it says so and how many times it tries to get round it
+    /// (`gamecraft_world::HeldRule`). Read by a behaviour with `path: "nav"`. Default none:
+    /// the engine's numbers; written only when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<crate::held_rule::HeldRule>,
 }
 
 /// One rule of a [`Behaviour::select`]: the fire mode to use within a range.
@@ -1922,6 +1993,7 @@ impl Default for Behaviour {
             wary_s: DEFAULT_WARY_S,
             select: Vec::new(),
             shot_interval_s: None,
+            held: None,
         }
     }
 }
@@ -2091,6 +2163,9 @@ impl Behaviour {
                      this rule covers, or move it to the end",
                 ));
             }
+        }
+        if let Some(held) = &self.held {
+            held.validate(ctx)?;
         }
         if self.wary_at.rank() > self.alert_at.rank() {
             return Err(ctx.invalid(

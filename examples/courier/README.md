@@ -86,11 +86,11 @@ bash examples/courier/tools/make_project.sh         # writes project/worlds/
 ## Play in the CLI
 
 ```sh
-# The scripted courier wins: both objectives "done", the hash cf7c7380a0ada92e at 290 s.
+# The scripted courier wins: both objectives "done", the hash 74662e7c2dd26ec1 at 290 s.
 gamecraft-cli play examples/courier/world.gamecraft \
     --script examples/courier/playthrough.json --seconds 290
 # The project folder plays the same game with the pack's sounds, HUD, menus and key
-# (its entities are numbered by layer there, so its hash is its own: ddff0abaa08c3a3b).
+# (its entities are numbered by layer there, so its hash is its own: 2733bb7699a7a5fd).
 gamecraft-cli play examples/courier/project \
     --script examples/courier/playthrough.json --seconds 290
 # Caught three times (at 29 s, 35 s and 36 s: the watch comes for the courier again as they
@@ -148,7 +148,7 @@ crosses town once per area; the shift is six minutes for a playthrough of 277 s;
 ## Tests
 
 - `apps/gamecraft-cli/tests/prototypes.rs`: the world is what `build.json` builds, the
-  playthrough wins with hash `cf7c7380a0ada92e` and repeats it, the losing script loses with
+  playthrough wins with hash `74662e7c2dd26ec1` and repeats it, the losing script loses with
   `209e5ad364be398c`.
 - `apps/gamecraft-cli/tests/projects.rs`: the project is the committed world and plays the same
   game, with its own hash.

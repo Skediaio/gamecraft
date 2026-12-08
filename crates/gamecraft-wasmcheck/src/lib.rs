@@ -93,6 +93,18 @@
 //! the stacking, nothing a quarter of a second after the last shot; then the breath held on the
 //! sights for half a second and let go.
 //!
+//! The hulls (`convex-hulls`, 2026-12-07): two models with the `convex` collider whose hulls
+//! the host hands over, a wedge and a ramp; two characters stop a radius from a face of the
+//! wedge, one square at its slanted face; a ball rolls off the ramp's sloped face; and three
+//! rays cross the wedge's empty corner and meet its slanted face and the ramp's roof. The hash every second for ten seconds, then
+//! the stops, the ball and the rays. So the hull a platform builds from a mesh is the same
+//! hull on every target: its own quickhull decides where a character stops.
+//!
+//! Held back by what the mesh does not know (`held-back`, 2026-12-06): a crate dropped on a
+//! scout's way after the mesh was built holds it, it says so by that crate and is got round
+//! it; a guard in the only gate holds a second one and its order fails. Hashes every second,
+//! the two orders, the state at the arrival and at the failure.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -214,6 +226,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "walk-the-mesh",
         run: scenarios::walking,
+    },
+    Scenario {
+        name: "held-back",
+        run: scenarios::held_back,
     },
     Scenario {
         name: "steer-the-mesh",
@@ -368,6 +384,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::ai_teams,
     },
     Scenario {
+        name: "ai-bound-depth",
+        run: scenarios::ai_bound_depth,
+    },
+    Scenario {
         name: "ai-vegetation",
         run: scenarios::ai_vegetation,
     },
@@ -388,8 +408,16 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::prism_footprint,
     },
     Scenario {
+        name: "convex-hulls",
+        run: scenarios::convex_hulls,
+    },
+    Scenario {
         name: "save-resume",
         run: save_resume::scenario,
+    },
+    Scenario {
+        name: "barrel-velocity",
+        run: scenarios::barrel_velocity,
     },
 ];
 

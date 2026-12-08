@@ -1,6 +1,7 @@
 //! Unit tests of the crate, one file per area.
 
 mod ambient_occlusion;
+mod ammo_meta;
 mod attachments;
 mod audio;
 mod bake;

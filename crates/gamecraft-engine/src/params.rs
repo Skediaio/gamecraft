@@ -310,6 +310,10 @@ fn wrong_field(object: &Map<String, Value>, kind: &str, field: &str, fallback: &
                 m.insert("sheet".into(), Value::from("town"));
                 m.insert("size_m".into(), Value::from([1.0, 1.0]));
             }
+            "decal" => {
+                m.insert("image".into(), Value::from("decals/dirt.png"));
+                m.insert("size_m".into(), Value::from([1.0, 1.0]));
+            }
             "tilemap" => {
                 m.insert("sheet".into(), Value::from("town"));
                 m.insert("cells".into(), Value::from([2, 1]));

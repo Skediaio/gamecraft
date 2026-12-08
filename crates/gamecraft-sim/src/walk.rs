@@ -239,6 +239,9 @@ pub struct Walk {
     pub(crate) corner: usize,
     /// The link being crossed, while the character is between its start and its landing.
     pub(crate) crossing: Option<Crossing>,
+    /// What was tried against what held the character back, for this route
+    /// ([`crate::held_back`]): empty for a route planned for any other reason.
+    pub(crate) chain: crate::held_back::Chain,
 }
 
 impl Walk {
@@ -251,7 +254,14 @@ impl Walk {
             next: 0,
             corner: 0,
             crossing: None,
+            chain: crate::held_back::Chain::default(),
         }
+    }
+
+    /// What was tried against what held the character back, for this route
+    /// ([`crate::held_back`]): empty until the engine planned a way round a blocker.
+    pub fn chain(&self) -> &crate::held_back::Chain {
+        &self.chain
     }
 
     /// The link that starts at the corner to walk to next, if any.
@@ -471,6 +481,17 @@ impl Sim {
     /// point of the route, a blocked stretch has no corner, every corner is finite, and there
     /// are at most [`MAX_WALK_CORNERS`]. On an error nothing changes.
     pub fn set_walk(&mut self, id: EntityId, stretches: Vec<Stretch>) -> Result<(), SimError> {
+        self.set_walk_inner(id, stretches, crate::held_back::Chain::default())
+    }
+
+    /// [`Sim::set_walk`] with the chain of tries against what held the character
+    /// ([`Sim::set_walk_chained`]).
+    pub(crate) fn set_walk_inner(
+        &mut self,
+        id: EntityId,
+        stretches: Vec<Stretch>,
+        chain: crate::held_back::Chain,
+    ) -> Result<(), SimError> {
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if entity.character().is_none() {
             return Err(SimError::NotACharacter(id));
@@ -529,7 +550,13 @@ impl Sim {
                 )));
             }
         }
-        self.walks.insert(id, Walk::new(route.clone(), stretches));
+        self.walks.insert(
+            id,
+            Walk {
+                chain,
+                ..Walk::new(route.clone(), stretches)
+            },
+        );
         Ok(())
     }
 

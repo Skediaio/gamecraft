@@ -140,18 +140,18 @@ fn third_only_gear_is_not_drawn_in_the_first_person() {
     let (world, hf, id) = dressed(vec![vest_item(), helmet_item()]);
     let camera = views(0.95, 0.0, 3.0)[0].1;
     r.sync(&world, Some(&hf));
-    picture(&mut r, camera, 0.0);
+    r.advance(camera, 0.0).unwrap();
     assert!(r.worn_frame_of(id, 1).is_some());
     r.set_hidden_character(Some(id));
     r.sync(&world, Some(&hf));
-    picture(&mut r, camera, 0.1);
+    r.advance(camera, 0.1).unwrap();
     assert!(
         r.worn_frame_of(id, 1).is_none(),
         "the helmet is not in his own view"
     );
     r.set_hidden_character(None);
     r.sync(&world, Some(&hf));
-    picture(&mut r, camera, 0.2);
+    r.advance(camera, 0.2).unwrap();
     assert!(r.worn_frame_of(id, 1).is_some());
 }
 
@@ -267,7 +267,19 @@ fn settled(
     let problems = r.sync(world, Some(hf));
     assert!(problems.is_empty(), "{problems:?}");
     r.set_bodies(BTreeMap::from([(id, motion)]));
-    settle(r, wide(), T0).1
+    settle_clock(r, T0)
+}
+
+/// The clock from `t0` until the clips have faded in (as [`settle`] waits), drawing nothing:
+/// the time reached. Only the pictures that are looked at are drawn.
+fn settle_clock(r: &mut WorldRenderer, t0: f64) -> f64 {
+    let mut t = t0;
+    r.advance(wide(), t).unwrap();
+    for _ in 0..6 {
+        t += 0.2;
+        r.advance(wide(), t).unwrap();
+    }
+    t
 }
 
 /// The oracle of the worn helmet: the index of the head joint among the mannequin's, and the
@@ -634,12 +646,12 @@ fn gear_with_a_rig_of_its_own_follows_the_wearer_s_pose() {
         println!("gear with a rig of its own, its row {order}: {problems:?}");
         assert_eq!(r.skinned_items(), 2, "the body's item and the gear's");
         r.set_bodies(BTreeMap::from([(id, motion)]));
-        let (_, mut t) = settle(&mut r, wide(), T0);
+        let mut t = settle_clock(&mut r, T0);
         let mut stills = Vec::new();
         let mut worst = 0.0f32;
         let mut moved = 0.0f32;
         for _ in 0..6 {
-            let _ = picture(&mut r, wide(), t);
+            r.advance(wide(), t).unwrap();
             let frame = r.worn_frame_of(id, 1).expect("the helmet is drawn");
             let palette = r.character_palette(id).expect("the body is posed");
             let row = palette.get(head).expect("the head's row");

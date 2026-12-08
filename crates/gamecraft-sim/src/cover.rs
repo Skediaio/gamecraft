@@ -9,8 +9,11 @@
 //!
 //! 1. **Candidates**, at most [`MAX_COVER_CANDIDATES`], in this order: where it stands; eight
 //!    points [`COVER_CLEARANCE_M`] beyond its radius around every solid shape and solid model
-//!    near it (a box's four sides and four corners, eight points around a round solid), in
-//!    the solids' id order; for at most [`MAX_PLANT_CANDIDATES`] plants near it whose crown
+//!    near it (a box's four sides and four corners, eight points around a round solid), the
+//!    solids nearest it first and by id among equals (so the cap leaves out the farthest, not
+//!    the ones made last; asked for a bound, a solid counts nearer by half of how far it lies
+//!    on towards the place to make progress towards, so that the cap keeps the solids ahead
+//!    too); for at most [`MAX_PLANT_CANDIDATES`] plants near it whose crown
 //!    covers a standing character's chest (a bush, a hedge: not a tree whose leaves begin
 //!    above it, nor grass), in the plants' id order, the plant's own position (in it) and a
 //!    point clear of its crown on the side away from the first threat (behind it); and two
@@ -35,20 +38,32 @@
 //!    crowding`, with `w` the ask's `concealment_weight` (a behaviour's: 0.5 by default, so
 //!    that what hides it fully is worth half a wall), and crowding the sum over the friends
 //!    of `1 - distance / FRIEND_SPACING_M` within [`FRIEND_SPACING_M`].
-//! 5. **The way there**, for the [`MAX_PATH_CHECKS`] best: clear at knee height
-//!    ([`KNEE_HEIGHT_M`], against solids only), straight or round one or two corners of the
-//!    solid in the way; the distance is then the length of that way, and a point it cannot
-//!    reach scores [`UNREACHABLE_PENALTY`] less.
-//! 6. **A peek**, for the [`MAX_PEEK_CHECKS`] best it can reach: the point itself when its
-//!    eyes see the first threat over the cover (it stands up to fire), else the first point
-//!    stepped sideways by [`PEEK_STEPS_M`] (left, then right) from which they do, tested
+//! 5. **The way there**, for the [`MAX_PATH_CHECKS`] best, and, when the ask names a place
+//!    `towards` (a team's bound, [`CoverAsk::towards`]), for as many more among the covers
+//!    to bound to that gain the most ground towards it, in steps of
+//!    [`crate::teams::BOUND_BAND_M`], of equal step the nearer (the best covers by score are
+//!    the nearest ones, and a row of cover ahead never was among them: a team could not bound
+//!    through two rows, 2026-12-07): clear at knee height ([`KNEE_HEIGHT_M`], against solids
+//!    only), straight or round one or two corners of the solid in the way; the distance is
+//!    then the length of that way, and a point it cannot reach scores [`UNREACHABLE_PENALTY`]
+//!    less.
+//! 6. **A peek**, for the best it can reach among those ([`MAX_PEEK_CHECKS`] at least; with
+//!    `towards`, every one of them whose way was checked): the point itself when its eyes see
+//!    the first threat over the cover (it stands up to fire), else the first point stepped
+//!    sideways by [`PEEK_STEPS_M`] (left, then right) from which they do, tested
 //!    [`PEEK_MARGIN_M`] short of it so that it also sees from where it stops; a point with a
 //!    peek scores 1 more.
+//!
+//! Every candidate says which shape protects it ([`CoverPoint::protected_by`]: the solid that
+//!    blocks the lines of the most threats it is hidden from; none for the relief of the
+//!    terrain, and for a place no threat is hidden from).
 //!
 //! The candidates come back best first (equal scores keep the order they were made in). A
 //! behaviour chooses among them with cover before concealment ([`crate::ai::keep_or_switch`]):
 //! the best reachable candidate that protects from any threat, and only without one the best
-//! that conceals at least [`MIN_CONCEALMENT`]. A read: nothing of it is in the state hash.
+//! that conceals at least [`MIN_CONCEALMENT`]. A member of a team that bounds chooses among
+//! them by what bounding needs ([`crate::behaviour`], *Teams*). A read: nothing of it is in
+//! the state hash.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,6 +166,12 @@ pub struct CoverAsk<'a> {
     /// How much concealment counts against protection in the score: the behaviour's
     /// `concealment_weight` ([`DEFAULT_CONCEALMENT_WEIGHT`] without one).
     pub concealment_weight: f64,
+    /// A place to make progress towards, the next cover of a team's bound looked for (a
+    /// threat's last known place): besides the best candidates by score, the way to and the
+    /// peek of the [`MAX_PATH_CHECKS`] that gain the most ground towards it among the covers
+    /// to bound to are looked for, and the solids ahead count nearer when the candidates are
+    /// capped. `None` for the cycle of a character on its own and for `query.cover`.
+    pub towards: Option<[f64; 3]>,
 }
 
 /// One scored candidate.
@@ -178,6 +199,45 @@ pub struct CoverPoint {
     pub crowding: f64,
     /// The score; higher is better.
     pub score: f64,
+    /// The solid that protects it: the entity whose shape or model blocks the lines of the
+    /// most threats it is hidden from (`None` where the terrain does, or no threat is hidden;
+    /// before the point is weighed, always).
+    pub protected_by: Option<EntityId>,
+    /// The solid the point was made around (`source: Solid`); `None` for every other source.
+    pub around: Option<EntityId>,
+}
+
+/// The unit bearing on the ground from `from` to `to`; `None` for a `to` that is not finite
+/// or lies where `from` stands. Progress towards a place is measured along it, not as the
+/// distance closed to that place: the distance closed favours every step in on it, and the
+/// members of a team converged on the place an enemy was seen at (2026-12-07).
+pub(crate) fn bearing(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 2]> {
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let d = (dx * dx + dz * dz).sqrt();
+    (d.is_finite() && d > 0.0).then_some([dx / d, dz / d])
+}
+
+/// How far behind its solid a candidate lies as `threat` sees it: metres along the threat's
+/// line to the point, positive where the solid stands between the threat and the point (a
+/// point on the solid's far side), negative on its near side, about nought beside its ends.
+/// `None` for a point that rings no solid or a threat at the point itself.
+pub(crate) fn shelter_m(
+    solids: &crate::solid::Solids,
+    c: &CoverPoint,
+    threat: [f64; 3],
+) -> Option<f64> {
+    let solid = solids
+        .with_owners()
+        .find(|(id, _)| Some(*id) == c.around)
+        .map(|(_, s)| s)?;
+    let [cx, cz] = solid.centre();
+    let (vx, vz) = (c.point[0] - threat[0], c.point[2] - threat[2]);
+    let len = (vx * vx + vz * vz).sqrt();
+    if !(len.is_finite() && len > 0.0) {
+        return None;
+    }
+    let along = ((c.point[0] - cx) * vx + (c.point[2] - cz) * vz) / len;
+    along.is_finite().then_some(along)
 }
 
 fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -264,12 +324,16 @@ impl Picker<'_> {
         let mut points: Vec<CoverPoint> = self
             .candidates()
             .into_iter()
-            .filter_map(|(xz, source)| self.weigh(xz, source))
+            .filter_map(|(xz, source, around)| self.weigh(xz, source, around))
             .collect();
         sort_best_first(&mut points);
         let search = self.ask.search_m;
         let w = self.concealment_weight();
-        for c in points.iter_mut().take(MAX_PATH_CHECKS) {
+        let checked = self.checked(&points);
+        for &i in &checked {
+            let Some(c) = points.get_mut(i) else {
+                continue;
+            };
             let (reachable, via, length) = self.way(c.point);
             c.reachable = Some(reachable);
             c.via = via;
@@ -280,15 +344,21 @@ impl Picker<'_> {
                 - if reachable { 0.0 } else { UNREACHABLE_PENALTY };
         }
         sort_best_first(&mut points);
-        let mut peeks = 0;
-        for c in &mut points {
-            if peeks >= MAX_PEEK_CHECKS {
-                break;
-            }
+        // The peeks, best first, of the candidates whose way was checked and that can be
+        // reached: at most [`MAX_PEEK_CHECKS`], and with a `towards` every one of them (the
+        // budget of a bound is at most twice the cycle's).
+        let mut order: Vec<(f64, usize)> = checked
+            .into_iter()
+            .filter_map(|i| points.get(i).map(|c| (score_key(c), i)))
+            .collect();
+        order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, i) in order {
+            let Some(c) = points.get_mut(i) else {
+                continue;
+            };
             if c.reachable != Some(true) {
                 continue;
             }
-            peeks += 1;
             c.peek = self.peek(c.point);
             if c.peek.is_some() {
                 c.score += W_PEEK;
@@ -298,17 +368,96 @@ impl Picker<'_> {
         points
     }
 
-    /// The candidate points `[x, z]`, in the order of the module docs.
-    fn candidates(&self) -> Vec<([f64; 2], CoverSource)> {
+    /// Whether a candidate is a cover to bound to: it rings a solid and lies at least
+    /// [`crate::teams::BOUND_BEHIND_M`] behind the solid's centre as `threat` sees it (that it
+    /// is protected is asked in the score, and by the member that chooses). A point on the
+    /// enemy's side of a wall is protected too where a further row shades it, and by progress
+    /// it comes first: a bound there is a bound past the row, into the open.
+    fn a_bound_cover(&self, c: &CoverPoint, threat: [f64; 3]) -> bool {
+        c.around.is_some()
+            && shelter_m(self.solids, c, threat).is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
+    }
+
+    /// The candidates whose way is checked (and whose peek is looked for when they can be
+    /// reached): the [`MAX_PATH_CHECKS`] best by score, and, when the ask names a `towards`
+    /// (the next cover of a team's bound), as many more among the covers to bound to
+    /// ([`Picker::a_bound_cover`]) that gain the most ground towards it: by step of
+    /// [`crate::teams::BOUND_BAND_M`] of progress, of equal step the nearer, then the order
+    /// they were made in. The best by score are the nearest: with cover in depth, the row
+    /// ahead was never among them, and its way was never checked (2026-12-07).
+    fn checked(&self, points: &[CoverPoint]) -> Vec<usize> {
+        let mut checked: Vec<usize> = (0..points.len().min(MAX_PATH_CHECKS)).collect();
+        let Some(towards) = self.ask.towards.filter(|p| p.iter().all(|v| v.is_finite())) else {
+            return checked;
+        };
+        let Some(bearing) = bearing(self.ask.feet, towards) else {
+            return checked;
+        };
+        let progress = |c: &CoverPoint| {
+            (c.point[0] - self.ask.feet[0]) * bearing[0]
+                + (c.point[2] - self.ask.feet[2]) * bearing[1]
+        };
+        // Progress in steps of [`crate::teams::BOUND_BAND_M`]: covers that gain as much count
+        // as equals, and the nearest is checked first, as the member chooses (a bound takes
+        // the shorter way, the taking of cover the nearest). Not by score: a member's own wall
+        // points, crowded by the covers next to them, lost the forward set to the far ones
+        // (2026-12-07).
+        let band = |p: f64| (p / crate::teams::BOUND_BAND_M).floor();
+        let mut forward: Vec<(f64, f64, usize)> = points
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| self.a_bound_cover(c, towards))
+            .map(|(i, c)| (band(progress(c)), c.distance_m, i))
+            .collect();
+        forward.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        });
+        for (_, _, i) in forward.into_iter().take(MAX_PATH_CHECKS) {
+            if !checked.contains(&i) {
+                checked.push(i);
+            }
+        }
+        checked.sort_unstable();
+        checked
+    }
+
+    /// The candidate points `[x, z]` with their source and, around a solid, that solid, in
+    /// the order of the module docs.
+    fn candidates(&self) -> Vec<([f64; 2], CoverSource, Option<EntityId>)> {
         let [fx, _, fz] = self.ask.feet;
         let search = self.ask.search_m;
-        let mut out = vec![([fx, fz], CoverSource::Here)];
+        let mut out = vec![([fx, fz], CoverSource::Here, None)];
         let within = |p: [f64; 2]| {
             let (dx, dz) = (p[0] - fx, p[1] - fz);
             (dx * dx + dz * dz).sqrt() <= search
         };
         let clearance = self.ask.radius_m + COVER_CLEARANCE_M;
-        for (_, s) in self.solids.with_owners() {
+        // The solids nearest the character first (equals: the lower id). Where more solids
+        // are near than the cap has points for, it is the farthest that go without, not the
+        // ones made last (2026-12-07: the last row of a team's three rows of walls was made
+        // last, and was never a candidate). Asked for a bound ([`CoverAsk::towards`]), a solid
+        // counts nearer by half of how far it lies on towards the place to make progress
+        // towards: from behind the second of three rows every wall of the two rows behind and
+        // beside was nearer than the row ahead, took the whole cap, and the query never saw
+        // the cover to bound to (2026-12-07).
+        let bearing = self.ask.towards.and_then(|t| bearing(self.ask.feet, t));
+        let mut near: Vec<(f64, EntityId, &crate::solid::Solid)> = self
+            .solids
+            .with_owners()
+            .filter_map(|(id, s)| {
+                let [cx, cz] = s.centre();
+                let d = horizontal(self.ask.feet, [cx, self.ask.feet[1], cz]);
+                let d = match bearing {
+                    Some([ux, uz]) if d.is_finite() => d - ((cx - fx) * ux + (cz - fz) * uz) / 2.0,
+                    _ => d,
+                };
+                d.is_finite().then_some((d, id, s))
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (_, owner, s) in near {
             let [cx, cz] = s.centre();
             let (dx, dz) = (cx - fx, cz - fz);
             if (dx * dx + dz * dz).sqrt() > search + s.reach() + clearance {
@@ -319,7 +468,7 @@ impl Picker<'_> {
                     return out;
                 }
                 if within(p) {
-                    out.push((p, CoverSource::Solid));
+                    out.push((p, CoverSource::Solid, Some(owner)));
                 }
             }
         }
@@ -357,7 +506,7 @@ impl Picker<'_> {
                         return out;
                     }
                     if within(p) {
-                        out.push((p, CoverSource::Plant));
+                        out.push((p, CoverSource::Plant, None));
                     }
                 }
             }
@@ -369,7 +518,7 @@ impl Picker<'_> {
                 }
                 let angle = std::f64::consts::TAU * i as f64 / RING_SAMPLES as f64;
                 let (s, c) = angle.psin_cos();
-                out.push(([fx + r * c, fz + r * s], CoverSource::Ring));
+                out.push(([fx + r * c, fz + r * s], CoverSource::Ring, None));
             }
         }
         out
@@ -420,11 +569,16 @@ impl Picker<'_> {
         })
     }
 
-    /// A candidate with its protection, crowding and first score; `None` where it cannot
-    /// stand. Two lines are cast per threat (eyes and chest), twice the rays of the chest
-    /// alone: a query stays well within its budget ([`MAX_COVER_CANDIDATES`] candidates,
-    /// [`MAX_COVER_THREATS`] threats).
-    fn weigh(&self, xz: [f64; 2], source: CoverSource) -> Option<CoverPoint> {
+    /// A candidate with its protection, the shape that gives it, crowding and first score;
+    /// `None` where it cannot stand. Two lines are cast per threat (eyes and chest), twice the
+    /// rays of the chest alone: a query stays well within its budget ([`MAX_COVER_CANDIDATES`]
+    /// candidates, [`MAX_COVER_THREATS`] threats).
+    fn weigh(
+        &self,
+        xz: [f64; 2],
+        source: CoverSource,
+        around: Option<EntityId>,
+    ) -> Option<CoverPoint> {
         let feet = self.stand(xz);
         if !feet.iter().all(|v| v.is_finite()) || self.blocked(feet) {
             return None;
@@ -432,13 +586,38 @@ impl Picker<'_> {
         let chest = [feet[0], feet[1] + self.ask.chest_m, feet[2]];
         let eyes = [feet[0], feet[1] + self.ask.eye_m, feet[2]];
         // Seen as the simulation sees a character: by its eyes or by its chest. What hides
-        // one only is no cover.
-        let hidden = self
-            .threats
-            .iter()
-            .filter(|t| !self.sees(t, chest) && !self.sees(t, eyes))
-            .count();
+        // one only is no cover. Of a threat it is hidden from, the solid that hides it: the
+        // one in the way of the line to its eyes, else the one in the way of the line to its
+        // chest.
+        let mut hidden = 0usize;
+        let mut blockers: BTreeMap<EntityId, usize> = BTreeMap::new();
+        for t in self.threats {
+            let to_eyes = self.sight(t, eyes);
+            let to_chest = self.sight(t, chest);
+            // Hidden as `sees` is false: blocked by a solid or by the relief, or a line too
+            // far to measure.
+            let hidden_from =
+                |s: &Option<ray::Sight>| !s.as_ref().is_some_and(|s| s.blocked_by.is_none());
+            if !(hidden_from(&to_eyes) && hidden_from(&to_chest)) {
+                continue;
+            }
+            hidden += 1;
+            // The solid in the way of the line to its eyes, else of the line to its chest;
+            // none where the relief of the terrain blocks.
+            let blocker = to_eyes
+                .as_ref()
+                .and_then(|s| s.blocked_by)
+                .or_else(|| to_chest.as_ref().and_then(|s| s.blocked_by))
+                .and_then(|found| found.entity);
+            if let Some(id) = blocker {
+                *blockers.entry(id).or_default() += 1;
+            }
+        }
         let protection = hidden as f64 / self.threats.len().max(1) as f64;
+        let protected_by = blockers
+            .iter()
+            .max_by(|(id_a, a), (id_b, b)| a.cmp(b).then(id_b.cmp(id_a)))
+            .map(|(id, _)| *id);
         let concealment = self.concealment(chest);
         let crowding: f64 = self
             .ask
@@ -464,17 +643,24 @@ impl Picker<'_> {
             peek: None,
             crowding,
             score,
+            protected_by,
+            around,
+        })
+    }
+
+    /// The threat's line of sight to `to` ([`ray::line_of_sight_in`]): the solid in the way,
+    /// if a shape or model blocks it. The threat and the character itself block nothing.
+    fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
+        let me = self.ask.me;
+        ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
+            Some(id) == me || Some(id) == t.entity
         })
     }
 
     /// Whether the threat sees `to`: a clear line of sight, the threat and the character
     /// itself blocking nothing.
     fn sees(&self, t: &Threat, to: [f64; 3]) -> bool {
-        let me = self.ask.me;
-        ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
-            Some(id) == me || Some(id) == t.entity
-        })
-        .is_some_and(|s| s.blocked_by.is_none())
+        self.sight(t, to).is_some_and(|s| s.blocked_by.is_none())
     }
 
     /// What the plants take away from the threats' sight of a character standing with its
@@ -633,14 +819,14 @@ impl Picker<'_> {
 /// Sorts best first; equal scores (and any score that is not a number, last) keep their
 /// order.
 fn sort_best_first(points: &mut [CoverPoint]) {
-    points.sort_by(|a, b| {
-        let key = |c: &CoverPoint| {
-            if c.score.is_nan() {
-                f64::NEG_INFINITY
-            } else {
-                c.score
-            }
-        };
-        key(b).total_cmp(&key(a))
-    });
+    points.sort_by(|a, b| score_key(b).total_cmp(&score_key(a)));
+}
+
+/// A candidate's score as it ranks: a score that is not a number ranks last.
+fn score_key(c: &CoverPoint) -> f64 {
+    if c.score.is_nan() {
+        f64::NEG_INFINITY
+    } else {
+        c.score
+    }
 }

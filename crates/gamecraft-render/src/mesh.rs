@@ -660,8 +660,17 @@ pub fn unit_box() -> MeshData {
 
 /// The quad a decal is drawn with ([`crate::decals`]): a metre wide and high, centred on the
 /// origin in the plane z = 0, facing +Z, with texture coordinates: the image's top-left at
-/// the top-left corner, v running downwards.
+/// the top-left corner, v running downwards, the image once over the quad
+/// ([`decal_quad_repeating`] with 1 and 1).
 pub fn decal_quad() -> MeshData {
+    decal_quad_repeating(1.0, 1.0)
+}
+
+/// [`decal_quad`] with its texture coordinates spanning the image `u` times along the quad's
+/// width and `v` times along its height (a decal's `repeat_m`: the image repeats every so many
+/// metres along a stain at a wall's foot). The texture is sampled to repeat outside 0..1; a
+/// last repeat that does not fit shows the part of the image that falls on the quad.
+pub fn decal_quad_repeating(u: f32, v: f32) -> MeshData {
     let mut mesh = MeshData::default();
     let n = [0.0, 0.0, 1.0];
     // Bottom-left, bottom-right, top-right, top-left.
@@ -671,7 +680,7 @@ pub fn decal_quad() -> MeshData {
     let d = mesh.vertex([-0.5, 0.5, 0.0], n);
     mesh.triangle(a, b, c);
     mesh.triangle(a, c, d);
-    mesh.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+    mesh.uvs = Some(vec![[0.0, v], [u, v], [u, 0.0], [0.0, 0.0]]);
     mesh
 }
 

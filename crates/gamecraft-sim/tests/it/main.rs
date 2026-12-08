@@ -4,6 +4,7 @@ mod aiming;
 mod at_scale;
 mod ballistics;
 mod ballistics_rounds;
+mod barrel;
 mod behaviour_graph;
 mod bleed_out;
 mod bleed_walk;
@@ -16,6 +17,7 @@ mod combat;
 #[path = "../common/mod.rs"]
 mod common;
 mod concealment;
+mod convex;
 mod cover;
 mod cover_plants;
 mod determinism;
