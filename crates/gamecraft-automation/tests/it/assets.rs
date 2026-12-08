@@ -1371,6 +1371,124 @@ fn write_levels(dir: &Path, object: &str, boxes: &[usize], roots: &[usize], extr
     .unwrap();
 }
 
+/// A model of one triangle with two node animations (`design/clips.md`, *Looping clips and
+/// blends*): `spin` (the node's rotation, 2 s) and `wave` (its translation, 1 s), as a GLB in
+/// `dir`. `spin`'s `extras.gamecraft` says it loops and blends over 0.3 s; the asset's names
+/// `autoplay` as the clip that plays from the start of the world.
+fn write_windmill(dir: &Path, autoplay: &str) {
+    let f32s = |values: &[f32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut push = |bytes: &[u8], kind: &str, count: usize, bounds: Option<Value>| -> usize {
+        let at = bin.len();
+        bin.extend_from_slice(bytes);
+        views.push(json!({"buffer": 0, "byteOffset": at, "byteLength": bytes.len()}));
+        let mut accessor = json!({
+            "bufferView": views.len() - 1, "componentType": 5126, "count": count, "type": kind,
+        });
+        if let Some(bounds) = bounds {
+            accessor["min"] = bounds[0].clone();
+            accessor["max"] = bounds[1].clone();
+        }
+        accessors.push(accessor);
+        accessors.len() - 1
+    };
+    let position = push(
+        &f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        "VEC3",
+        3,
+        Some(json!([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]])),
+    );
+    let spin_times = push(&f32s(&[0.0, 2.0]), "SCALAR", 2, None);
+    let spin_keys = push(
+        &f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]),
+        "VEC4",
+        2,
+        None,
+    );
+    let wave_times = push(&f32s(&[0.0, 1.0]), "SCALAR", 2, None);
+    let wave_keys = push(&f32s(&[0.0, 0.0, 0.0, 0.0, 0.2, 0.0]), "VEC3", 2, None);
+    let doc = json!({
+        "asset": {"version": "2.0", "extras": {"gamecraft": {"autoplay": autoplay}}},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "sail", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": position}}]}],
+        "animations": [
+            {
+                "name": "spin",
+                "extras": {"gamecraft": {"loop": true, "blend_s": 0.3}},
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+                "samplers": [{"input": spin_times, "output": spin_keys, "interpolation": "LINEAR"}],
+            },
+            {
+                "name": "wave",
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+                "samplers": [{"input": wave_times, "output": wave_keys, "interpolation": "LINEAR"}],
+            },
+        ],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("windmill.glb"),
+        glb(&serde_json::to_vec(&doc).unwrap(), &bin),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("windmill.glb.license.json"),
+        r#"{"license": "CC0-1.0", "author": "a", "source_url": "u"}"#,
+    )
+    .unwrap();
+}
+
+/// A model's row says what its clips and its asset declare in `extras.gamecraft`
+/// (`design/clips.md`, *Looping clips and blends*): whether each animation loops and over how
+/// many seconds it blends (`blend_s`, null for the engine's own), and the clip the asset
+/// autoplays (`autoplay`: the name as the file gives it, whether or not the file has a clip
+/// of it; null for none).
+#[test]
+fn a_model_s_row_says_what_its_clips_loop_and_blend_and_what_it_autoplays() {
+    let dir = TempDir::new("assets-clips");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let models = dir.join("demo/assets/models");
+    let row_of = |h: &mut Host| {
+        ok(h, "project.open", json!({"path": "demo"}));
+        let list = ok(h, "asset.list", json!({}));
+        list["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["path"] == "models/windmill.glb")
+            .cloned()
+            .unwrap_or_else(|| panic!("no windmill: {list}"))
+    };
+    write_windmill(&models, "spin");
+    let mut h = host_in(&dir);
+    let row = row_of(&mut h);
+    assert_eq!(
+        row["animations"],
+        json!([
+            {"name": "spin", "duration_s": 2.0, "channels": 1, "joints": 0, "loop": true, "blend_s": 0.3},
+            {"name": "wave", "duration_s": 1.0, "channels": 1, "joints": 0, "loop": false, "blend_s": null}
+        ]),
+        "{row}"
+    );
+    assert_eq!(row["autoplay"], json!("spin"), "{row}");
+    // The name is the file's, whether or not the file has a clip of it.
+    write_windmill(&models, "spn");
+    let row = row_of(&mut h);
+    assert_eq!(row["autoplay"], json!("spn"), "{row}");
+}
+
 /// Corner `corner` (0 to 5) of side `face` of a unit cube at `x = b`, standing on y = 0.
 fn cube_corner(face: usize, corner: usize, b: usize) -> [f32; 3] {
     let (axis, sign) = [
@@ -1643,9 +1761,12 @@ fn asset_list_shows_a_model_s_skeleton_and_its_animations() {
     );
     assert_eq!(
         plank["animations"],
-        json!([{"name": "nod", "duration_s": 1.5, "channels": 1, "joints": 1, "loop": false}]),
+        json!([
+            {"name": "nod", "duration_s": 1.5, "channels": 1, "joints": 1, "loop": false, "blend_s": null}
+        ]),
         "{plank}"
     );
+    assert_eq!(plank["autoplay"], json!(null), "{plank}");
     // Measured in the bind pose, which is the rest pose here: the raw positions (single
     // precision, as the file gives them).
     let max = plank["bounds"]["max"].as_array().unwrap();
