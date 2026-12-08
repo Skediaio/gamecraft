@@ -48,7 +48,10 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   else its pull on an empty magazine, with the tick, the time and the muzzle. It is never part
   of the state hash, and whether anybody asks changes nothing.
 - The window hands each shot to the renderer ([`WorldRenderer::shot`]): the clips play, a shot
-  kicks what fired it and lights a muzzle flash at the point the simulation names.
+  kicks what fired it and lights a muzzle flash at the point the simulation names. A host that
+  has no window to do so with every frame (`view.render`, the MCP server) gets the last
+  second's shots from the session (`Session::shots`, `RenderRequest::shots`) and hands them
+  over with every picture (`clips.md`, *A host without a window*, 2026-12-08).
 - **The kick**: what fired turns up 2 degrees and slides back 5 cm, at the top of the kick, on
   a spring of 8 Hz damped by half: back through rest in 60 ms, a small dip the other way, at
   rest from half a second on. It moves what the entity holds (its attachments) and, when the

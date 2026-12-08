@@ -197,8 +197,13 @@ pub struct AnimationSummary {
     /// How many joints of the model's skins its channels move.
     pub joints: usize,
     /// Whether the file says it loops (`extras.gamecraft.loop`): what `anim.play` lets it do
-    /// by default.
+    /// by default, and what loops a play of the model's nodes.
     pub looped: bool,
+    /// What the file says of the clip's blend (`extras.gamecraft.blend_s`, seconds): over how
+    /// long a play of it blends in over what shows under it on the same node
+    /// (`docs/design/clips.md`, *Looping clips and blends*). `None` where it says nothing: the
+    /// engine's own time then.
+    pub blend_s: Option<f64>,
 }
 
 /// The node tree of a file: each node's parent (the last node that lists it, as the
@@ -1022,34 +1027,41 @@ where
                 channels,
                 joints: moved.iter().filter(|j| joints.contains(*j)).count(),
                 looped: false,
+                blend_s: None,
             }
         })
         .collect()
 }
 
-/// Says of each animation in `animations` whether it loops, as [`ModelSummary::animations`]
-/// lists them: what `extras.gamecraft` declares of the clip of that name.
+/// Says of each animation in `animations` whether it loops and how long it blends, as
+/// [`ModelSummary::animations`] lists them: what `extras.gamecraft` declares of the clip of
+/// that name ([`clip_extras_of`]).
 pub fn mark_loops(animations: &mut [AnimationSummary], root: &serde_json::Value) {
     let said = clip_extras_of(root);
     for a in animations {
-        a.looped = said
+        let of = said
             .iter()
             .find(|(name, _)| name == &a.name)
-            .and_then(|(_, said)| said.looped)
-            .unwrap_or(false);
+            .map(|(_, said)| *said);
+        a.looped = of.and_then(|said| said.looped).unwrap_or(false);
+        a.blend_s = of.and_then(|said| said.blend_s);
     }
 }
 
 /// What the file says of a clip in `extras.gamecraft` (`docs/design/animation.md`, *The
-/// file*): the speed a moving clip was captured at, and whether it loops. A value of another
-/// kind than the format asks (`speed_mps` a number above 0, `loop` true or false) is as good
-/// as one that is absent.
+/// file*, and `docs/design/clips.md`, *Looping clips and blends*): the speed a moving clip
+/// was captured at, whether it loops, and how long a play of it blends in. A value of another
+/// kind than the format asks (`speed_mps` a number above 0, `blend_s` one from 0, `loop` true
+/// or false) is as good as one that is absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipExtras {
     /// `speed_mps`: the speed the clip was captured at, metres per second.
     pub speed_mps: Option<f64>,
     /// `loop`: whether the clip loops.
     pub looped: Option<bool>,
+    /// `blend_s`: over how many seconds a play of the clip blends in over what shows under
+    /// it on the same node.
+    pub blend_s: Option<f64>,
 }
 
 /// What the file says of each of its animations in `extras.gamecraft`
@@ -1089,10 +1101,30 @@ pub fn clip_extras_of(root: &serde_json::Value) -> Vec<(String, ClipExtras)> {
                         .and_then(|v| v.as_f64())
                         .filter(|v| v.is_finite() && *v > 0.0),
                     looped: field("loop").and_then(|v| v.as_bool()),
+                    blend_s: field("blend_s")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v >= 0.0),
                 },
             )
         })
         .collect()
+}
+
+/// The clip an asset names in `asset.extras.gamecraft.autoplay`
+/// (`docs/design/clips.md`, *Looping clips and blends*): the one that plays from the start of
+/// the world on every entity that shows the model. Its name as the file gives it, trimmed;
+/// `None` for a file that names none, names one of another kind than a string, or names an
+/// empty string. Whether the file has a clip of that name is for the reader of the animation
+/// to say.
+pub fn autoplay(root: &serde_json::Value) -> Option<String> {
+    root.get("asset")
+        .and_then(|a| a.get("extras"))
+        .and_then(|e| e.get("gamecraft"))
+        .and_then(|g| g.get("autoplay"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
 }
 
 /// The state machine graph a character's model names in

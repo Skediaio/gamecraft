@@ -277,7 +277,16 @@ pub(crate) struct PlayLog {
     /// What the HUD's bindings remember of the last seconds: shots, hits, checks. Never
     /// hashed.
     pub(crate) hud: crate::hud_cmds::Memory,
+    /// What the launchers did in the last [`SHOTS_KEPT_S`] of steps, oldest first
+    /// ([`Self::note_shots`]): what a host without a window plays in its pictures
+    /// ([`crate::Session::shots`]). Never hashed.
+    pub(crate) shots: Vec<gamecraft_sim::Shots>,
 }
+
+/// How long the launchers' shots are kept for a picture: the kick of a shot is over in half a
+/// second and the lever's clip in a quarter, and a picture is taken within that of the steps
+/// it draws. As long as the window keeps its own.
+pub(crate) const SHOTS_KEPT_S: f64 = 1.0;
 
 impl PlayLog {
     /// A log nothing played in yet: the standing emitters of the world are not read.
@@ -286,6 +295,14 @@ impl PlayLog {
             standing_dirty: true,
             ..Self::default()
         }
+    }
+
+    /// Keeps what the launchers did in a tick ([`gamecraft_sim::Sim::take_fired`]) for the
+    /// pictures of a host without a window, and lets go of what is [`SHOTS_KEPT_S`] old.
+    pub(crate) fn note_shots(&mut self, fired: &[gamecraft_sim::Shots], now_s: f64) {
+        self.shots.extend(fired.iter().cloned());
+        self.shots
+            .retain(|s| now_s - s.tick as f64 * gamecraft_sim::DT < SHOTS_KEPT_S);
     }
 }
 

@@ -549,6 +549,28 @@ impl GpuPictures {
         // another tick.
         gpu.renderer
             .set_reveals(request.reveals.iter().copied(), request.tick);
+        // What the launchers did in the steps, as the window hands them over from each step's
+        // answer: the clips, the kicks and the flashes (`docs/design/animation.md`, *The
+        // shot*). The same shot again changes nothing.
+        for shot in &request.shots {
+            let kind = match shot.shot {
+                gamecraft_automation::ShotKind::Fire => gamecraft_render::Shot::Fire,
+                gamecraft_automation::ShotKind::Dry => gamecraft_render::Shot::Dry,
+                gamecraft_automation::ShotKind::Selector(mode) => {
+                    gamecraft_render::Shot::Selector(mode)
+                }
+            };
+            gpu.renderer.shot(
+                shot.entity,
+                kind,
+                shot.at_s,
+                shot.point,
+                shot.cycle.map(|c| gamecraft_render::Cycle {
+                    rate_s: c.rate_s,
+                    reload_s: c.reload_s,
+                }),
+            );
+        }
         let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
