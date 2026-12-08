@@ -305,7 +305,7 @@ fn still_used(name: &str, users: &MaterialUsers, world: &World) -> String {
     format!(
         "the material \"{name}\" is still made into {} surface{}: {}; point those at another \
          material or take them off first (entity.set_component, entity.remove_component, \
-         terrain.layers, terrain.set), then remove it",
+         terrain.set), then remove it",
         users.len(),
         if users.len() == 1 { "" } else { "s" },
         said.join("; ")
