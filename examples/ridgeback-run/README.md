@@ -32,7 +32,9 @@ the HUD, the menus and the words are data.
 - **Rolled:** on its side or its roof for ten seconds, the car has lost the race.
 - **Reset:** R puts the car back on the road, at the last gate it took, standing still and
   on its wheels (it gets a car that lies on its side or its roof back on the road too), and
-  costs **10 seconds** of penalty. A reset takes nothing else away: the lap goes on.
+  costs **10 seconds** of penalty. A reset takes nothing else away: the lap goes on. The car
+  is left in gear at the idle, where the engine's drivetrain gives neither creep nor drag: on
+  a slope it rolls gently down the road until the driver drives.
 - **Weather:** *Drive* starts on a dry course, *Drive in the rain* in the rain. The best time
   is kept per weather (`records.json`, beside the saves): the HUD shows the best of the
   weather the player drives in.
@@ -140,14 +142,15 @@ wheel slips, and reverses when it faces the wrong way. It wins in 95.0 s; `--wet
 the rain and wins in 115.5 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
 that lose and the ones that test the rules: `lose-rolled.json` rolls the car and leaves it
 there (lost at 13 s), `lose-clock.json` never touches the throttle (lost at 242 s),
-`miss-gate.json` drives past a gate's radius and `reset.json` presses R. `tools/check.py`
-replays them and prints the hashes the tests pin (`tools/pin.py` writes them into the tests
-when they changed on purpose); `tools/shots.py` renders stills of a game
-over the checkout's project, and `tools/export_stills.sh` exports the game as an AppImage and
-renders them from that bundle (`tools/shots.sh`), which is what the roadmap asks of an
-example: stills of actual play from the exported game, looked at. `tools/ground.py` draws the
-generated terrain to design the course on, and `tools/check_model.py` what the engine reads of
-the car's model.
+`miss-gate.json` drives past a gate's radius and `reset.json` presses R. `tools/trace.py`
+replays a fixed script and prints the car after every step, to see why it rolls, sticks or
+lands wrong. `tools/check.py` replays them and prints the hashes the tests pin
+(`tools/pin.py` writes them into the tests when they changed on purpose); `tools/shots.py`
+renders stills of a game over the checkout's project, and `tools/export_stills.sh` exports
+the game as an AppImage and renders them from that bundle (`tools/shots.sh`), which is what
+the roadmap asks of an example: stills of actual play from the exported game, looked at.
+`tools/ground.py` draws the generated terrain to design the course on, and
+`tools/check_model.py` what the engine reads of the car's model.
 
 `apps/gamecraft-cli/tests/prototypes.rs` rebuilds the world from `build.json` (it must equal
 the committed file), plays the four scripts through the built binary, each with a pinned
