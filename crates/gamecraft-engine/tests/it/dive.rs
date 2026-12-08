@@ -151,10 +151,15 @@ fn a_swimmer_dives_by_the_crouch_and_rises_by_the_jump_and_its_dive_is_said_and_
     // dives, tick for tick, is the hash to compare with.
     let mut s = pond_with_diver(6.0, [7.0, 4.5, 0.0], None);
     let mut calm = pond_with_diver(6.0, [7.0, 4.5, 0.0], None);
-    ticks(&mut s, 1);
-    ticks(&mut calm, 1);
+    // Placed at the level it floats at, it lands on it the tick after the next.
+    ticks(&mut s, 2);
+    ticks(&mut calm, 2);
     let d = state_of(&mut s, "Diver");
     assert_eq!(d["swimming"], true, "{d}");
+    assert!(
+        (d["position"][1].as_f64().unwrap() - 4.5).abs() < 1e-9,
+        "{d}"
+    );
     assert!(
         d.get("diving").is_none(),
         "no breath kept while it floats: {d}"
@@ -174,8 +179,8 @@ fn a_swimmer_dives_by_the_crouch_and_rises_by_the_jump_and_its_dive_is_said_and_
     let diver = s.run("entity.get", &json!({"id": "Diver"})).unwrap()["id"].clone();
     let pond = s.run("entity.get", &json!({"id": "Pond"})).unwrap()["id"].clone();
     assert!(
-        (10..=11).contains(&dived[0]["tick"].as_u64().unwrap()),
-        "0.15 m at 1 m/s, the tick after the one it starts in: {:?}",
+        (11..=12).contains(&dived[0]["tick"].as_u64().unwrap()),
+        "0.15 m at 1 m/s, nine or ten ticks after the crouch starts in tick 3: {:?}",
         dived[0]
     );
     assert_eq!(dived[0]["who"], diver, "{dived:?}");

@@ -47,7 +47,7 @@ fn diver(world: &mut World, position: [f64; 3], swim: Swim) -> EntityId {
 }
 
 /// [`diver`] with a character of its own; its `swim` is `swim`.
-fn diver_tall(world: &mut World, position: [f64; 3], swim: Swim, character: Character) -> EntityId {
+fn diver_as(world: &mut World, position: [f64; 3], swim: Swim, character: Character) -> EntityId {
     world
         .add_entity(EntityDraft {
             name: "diver".into(),
@@ -114,6 +114,9 @@ fn a_swimmer_dives_with_the_crouch_to_the_bed_and_rises_with_the_jump() {
     let mut twice = Sim::new(world).unwrap();
     for s in [&mut sim, &mut twice] {
         settle(s);
+        // Placed at the level it floats at, it lands on it the next tick.
+        let (ticks, _) = until(s, 10, |s| s.body(id).is_some_and(|b| b.grounded));
+        assert_eq!(ticks, 1, "it lands on the surface the next tick");
     }
     assert!((pos(&sim, id)[1] - 4.5).abs() < 1e-9);
     assert_eq!(sim.swimming(id), Some(true));
