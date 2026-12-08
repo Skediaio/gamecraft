@@ -1,0 +1,556 @@
+//! A river along a line: the `river` block of a `water` component ([`crate::Water`]).
+//!
+//! **The recipe** ([`River`]) is a polyline in the ground plane (`points`, `[x, z]` offsets from
+//! the entity's position, turned by its `rotation_y_deg` and times its scale, as a road's points
+//! are) with the height of the surface at each of its points (`levels_m`, above the entity's
+//! position, times its scale along y), a `width_m` and a `speed_mps` mid-stream. The first point
+//! is the source and the last the mouth: the surface never rises from one point to the next, and
+//! the water runs from the source to the mouth.
+//!
+//! **A point is in the river** when it lies within half the width of the course
+//! ([`RiverCourse::place`]): the nearest piece of the course says so. The surface there stands at
+//! the level of the course at the foot of the perpendicular on that piece, linear between the
+//! piece's ends, so the surface falls along the course; the water runs along the piece, at
+//! `speed_mps` in mid-stream and [`RIVER_BANK_FLOW_SHARE`] of it at the banks ([`flow_profile`]).
+//! Where two pieces are as near (a bend: the point lies beyond both cross-sections), the one
+//! downstream counts: at the outer bank of a bend the water turns with the river and carries what
+//! is there on, not into the bank. Where the course comes back on itself (a crossing), the
+//! downstream of two pieces as near counts too: the lower surface of the two.
+//!
+//! **What follows is derived** ([`River::course_in_world`]) and nothing is stored: the course in
+//! world axes is made from the entity's position, yaw and scale when the areas of a world are
+//! read ([`crate::water_areas`]), as an outline is. Everything is `f64` with `+`, `-`, `*`, `/`
+//! and `sqrt` only (`sqrt` is exact to the last bit on every platform): deterministic on every
+//! platform. A course that cannot be read (fewer than two
+//! points, a width of 0, a number that is not finite) covers nothing and raises nothing.
+
+use crate::error::Ctx;
+use crate::limits::{
+    MAX_COORDINATE_M, RIVER_POINTS_MAX, RIVER_WIDTH_DEFAULT_M, RIVER_WIDTH_MAX_M,
+    RIVER_WIDTH_MIN_M, WATER_FLOW_MAX_MPS, WATER_POINT_GAP_MIN_M,
+};
+use crate::{Entity, HeightField, WorldError};
+use gamecraft_math::{Portable, deg_to_rad};
+use serde::{Deserialize, Serialize};
+
+/// The share of a river's mid-stream speed that its water still runs at the bank: a bank is
+/// shallow and rough, not a wall, so a quarter of the current is left there and the share rises
+/// smoothly to the whole of it in mid-stream ([`flow_profile`]).
+pub const RIVER_BANK_FLOW_SHARE: f64 = 0.25;
+
+/// Stations along a way at which a river's surface is looked for when something comes down
+/// through it ([`RiverCourse::crossing`]): a round's stretch is shorter than a river is wide, so
+/// eight stations part a stretch finer than the bank of any river, and the stretch between the
+/// last dry station and the first wet one is then halved [`RIVER_CROSSING_HALVINGS`] times.
+pub const RIVER_CROSSING_STATIONS: usize = 8;
+/// Halvings of the stretch between the last dry station and the first wet one: to a part in
+/// 4 000 million of the stretch, under a nanometre of a round's way.
+pub const RIVER_CROSSING_HALVINGS: usize = 32;
+
+/// A river: a strip of water of one width along a course, whose surface falls from point to
+/// point and whose water runs along the course. The `river` block of a `water` component; a
+/// water is an area (`level_m`, `outline`, `flow`) or a river, never both.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct River {
+    /// The course, `[x, z]` offsets from the entity's position in metres (turned by its
+    /// `rotation_y_deg`, times its scale along x and z), 2 to [`RIVER_POINTS_MAX`] points,
+    /// consecutive points at least 0.01 m apart. The source first and the mouth last: the
+    /// water runs from the one to the other. Required.
+    pub points: Vec<[f64; 2]>,
+    /// The height of the surface above the entity's position (times its scale along y) at each
+    /// point of the course, metres: exactly one per point, each at most the one before it. A
+    /// level is chosen over a fall per metre because a river follows a valley, whose fall is not
+    /// the same everywhere: a pool, a rapids, a weir. Required.
+    pub levels_m: Vec<f64>,
+    /// Width, metres, [`RIVER_WIDTH_MIN_M`] to [`RIVER_WIDTH_MAX_M`] (times the middle of the
+    /// entity's scale). Default [`RIVER_WIDTH_DEFAULT_M`].
+    #[serde(default = "default_width")]
+    pub width_m: f64,
+    /// How fast the water runs in mid-stream, metres per second, 0 to
+    /// [`WATER_FLOW_MAX_MPS`]; [`RIVER_BANK_FLOW_SHARE`] of it at the banks. Default 0: still
+    /// water (a canal), which carries nothing; written only when it is not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speed_mps: f64,
+}
+
+fn default_width() -> f64 {
+    RIVER_WIDTH_DEFAULT_M
+}
+
+// Bit equality: only the exact 0 is left out, so every other value reads back the same.
+fn is_zero(v: &f64) -> bool {
+    v.to_bits() == 0f64.to_bits()
+}
+
+impl River {
+    /// A river along `points`, its surface at `levels_m` (one per point),
+    /// [`RIVER_WIDTH_DEFAULT_M`] wide and still.
+    pub fn new(points: Vec<[f64; 2]>, levels_m: Vec<f64>) -> River {
+        River {
+            points,
+            levels_m,
+            width_m: RIVER_WIDTH_DEFAULT_M,
+            speed_mps: 0.0,
+        }
+    }
+
+    /// The same river `width_m` wide.
+    pub fn with_width(mut self, width_m: f64) -> River {
+        self.width_m = width_m;
+        self
+    }
+
+    /// The same river running at `speed_mps` in mid-stream.
+    pub fn with_speed(mut self, speed_mps: f64) -> River {
+        self.speed_mps = speed_mps;
+        self
+    }
+
+    /// The river on `e` in world axes: every point turned by its yaw, scaled and moved to its
+    /// position, every level raised by its position and scaled along y, the width times the
+    /// middle of its scale. `None` when the entity's position is not a number or a point of the
+    /// course does not lie within the world's coordinate limit: then it has no surface, as an
+    /// area whose level lies beyond the limit has none.
+    pub fn course_in_world(&self, e: &Entity) -> Option<RiverCourse> {
+        let [px, py, pz] = e.position;
+        let scale = e.scale.middle();
+        if !px.is_finite() || !py.is_finite() || !pz.is_finite() || !scale.is_finite() {
+            return None;
+        }
+        let (sin, cos) = deg_to_rad(e.rotation_y_deg).psin_cos();
+        let mut points = Vec::with_capacity(self.points.len());
+        for (&[x, z], &level) in self.points.iter().zip(&self.levels_m) {
+            let (lx, lz) = (x * e.scale.x, z * e.scale.z);
+            // Local to world: counter-clockwise seen from above, as the simulation's solids
+            // and an area's outline turn.
+            let point = [
+                px + lx * cos + lz * sin,
+                py + level * e.scale.y,
+                pz - lx * sin + lz * cos,
+            ];
+            if !point
+                .iter()
+                .all(|c| c.is_finite() && c.abs() <= MAX_COORDINATE_M)
+            {
+                return None;
+            }
+            points.push(point);
+        }
+        (points.len() >= 2).then_some(RiverCourse {
+            points,
+            width_m: self.width_m * scale,
+            speed_mps: self.speed_mps,
+        })
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        let n = self.points.len();
+        if !(2..=RIVER_POINTS_MAX).contains(&n) {
+            return Err(ctx.invalid(
+                "water.river.points",
+                format!("{n} points"),
+                format!(
+                    "a river's course has 2 to {RIVER_POINTS_MAX} points, from its source to \
+                     its mouth"
+                ),
+            ));
+        }
+        let levels = self.levels_m.len();
+        if levels != n {
+            return Err(ctx.invalid(
+                "water.river.levels_m",
+                format!("{levels} heights"),
+                format!("one per point of the course: {n}"),
+            ));
+        }
+        ctx.range(
+            "water.river.width_m",
+            self.width_m,
+            RIVER_WIDTH_MIN_M,
+            RIVER_WIDTH_MAX_M,
+            " metres",
+        )?;
+        ctx.range(
+            "water.river.speed_mps",
+            self.speed_mps,
+            0.0,
+            WATER_FLOW_MAX_MPS,
+            " metres per second",
+        )?;
+        for (i, (&[x, z], &level)) in self.points.iter().zip(&self.levels_m).enumerate() {
+            for (axis, v) in [x, z].into_iter().enumerate() {
+                ctx.range(
+                    || format!("water.river.points[{i}][{axis}]"),
+                    v,
+                    -MAX_COORDINATE_M,
+                    MAX_COORDINATE_M,
+                    " metres",
+                )?;
+            }
+            ctx.range(
+                || format!("water.river.levels_m[{i}]"),
+                level,
+                -MAX_COORDINATE_M,
+                MAX_COORDINATE_M,
+                " metres",
+            )?;
+        }
+        for (i, (before, point)) in self
+            .points
+            .iter()
+            .zip(self.points.iter().skip(1))
+            .enumerate()
+        {
+            let (dx, dz) = (point[0] - before[0], point[1] - before[1]);
+            let gap = (dx * dx + dz * dz).sqrt();
+            if gap.is_nan() || gap < WATER_POINT_GAP_MIN_M {
+                return Err(ctx.invalid(
+                    || format!("water.river.points[{}]", i + 1),
+                    format!("[{}, {}]", point[0], point[1]),
+                    format!(
+                        "it is {gap} m from the point before it; consecutive points of a \
+                         river's course must be at least {WATER_POINT_GAP_MIN_M} m apart"
+                    ),
+                ));
+            }
+        }
+        for (i, (before, level)) in self
+            .levels_m
+            .iter()
+            .zip(self.levels_m.iter().skip(1))
+            .enumerate()
+        {
+            if *level > *before {
+                return Err(ctx.invalid(
+                    || format!("water.river.levels_m[{}]", i + 1),
+                    *level,
+                    format!(
+                        "a river's surface falls along its course or stays level: at most \
+                         {before}, the level at the point before it"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A river's course in world axes: what the simulation, the queries, the navigation and the
+/// renderer read ([`River::course_in_world`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RiverCourse {
+    /// The centre line of the strip from the source to the mouth: `[x, y, z]` in world axes,
+    /// `y` the height of the surface at the point.
+    pub points: Vec<[f64; 3]>,
+    /// The width of the strip, metres.
+    pub width_m: f64,
+    /// How fast the water runs in mid-stream, metres per second.
+    pub speed_mps: f64,
+}
+
+/// Where a point of the ground plane lies in a river ([`RiverCourse::place`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RiverPlace {
+    /// Its distance from the centre line, metres: 0 in mid-stream, half the width at the bank.
+    pub across_m: f64,
+    /// The height of the surface there, metres.
+    pub level: f64,
+    /// The unit direction the water runs there, `[x, z]` on the world axes: along the piece of
+    /// the course, downstream.
+    pub along: [f64; 2],
+    /// How fast the water runs there, `[x, z]` metres per second on the world axes.
+    pub flow: [f64; 2],
+}
+
+/// How fast the water of a river runs `across_m` from the centre line of a strip `half_width`
+/// wide, as a share of its mid-stream speed: the whole of it in mid-stream, falling on a
+/// parabola to [`RIVER_BANK_FLOW_SHARE`] at the bank and no further. Fastest in mid-stream where
+/// the water is deepest, slowest at the banks where the bed holds it back.
+pub fn flow_profile(across_m: f64, half_width: f64) -> f64 {
+    if !(half_width > 0.0) || !across_m.is_finite() {
+        return RIVER_BANK_FLOW_SHARE;
+    }
+    let u = (across_m / half_width).clamp(0.0, 1.0);
+    RIVER_BANK_FLOW_SHARE + (1.0 - RIVER_BANK_FLOW_SHARE) * (1.0 - u * u)
+}
+
+impl RiverCourse {
+    /// A course of `points` (`[x, y, z]` in world axes), `width_m` wide, running at `speed_mps`
+    /// in mid-stream.
+    pub fn new(points: Vec<[f64; 3]>, width_m: f64, speed_mps: f64) -> RiverCourse {
+        RiverCourse {
+            points,
+            width_m,
+            speed_mps,
+        }
+    }
+
+    /// Half the width of the strip: how far the water reaches from the centre line.
+    pub fn half_width(&self) -> f64 {
+        self.width_m / 2.0
+    }
+
+    /// The nearest piece of the course to (`x`, `z`) and where the point lies beside it, however
+    /// far that is: `None` with fewer than two points, or for a point that is not finite. Of two
+    /// pieces as near (a shared vertex: the point lies beyond both cross-sections, or the course
+    /// crosses itself) the one downstream counts.
+    pub fn nearest(&self, x: f64, z: f64) -> Option<RiverPlace> {
+        self.nearest_within(x, z, f64::INFINITY)
+    }
+
+    /// The piece of the course the water at (`x`, `z`) is found from, when the point lies in the
+    /// river: within half the width of the course ([`RiverCourse::nearest`] elsewhere gives
+    /// `None`). A course no wider than 0 covers nothing.
+    pub fn place(&self, x: f64, z: f64) -> Option<RiverPlace> {
+        let half = self.half_width();
+        if !(half > 0.0) || !half.is_finite() {
+            return None;
+        }
+        self.nearest_within(x, z, half)
+    }
+
+    /// Whether the point (`x`, `z`) of the ground plane lies in the river: within half the width
+    /// of the course.
+    pub fn covers(&self, x: f64, z: f64) -> bool {
+        self.place(x, z).is_some()
+    }
+
+    /// [`RiverCourse::nearest`] among the pieces that lie within `reach` of (`x`, `z`): a piece
+    /// whose box, grown by `reach`, does not hold the point is skipped without a division.
+    fn nearest_within(&self, x: f64, z: f64, reach: f64) -> Option<RiverPlace> {
+        if self.points.len() < 2 || !x.is_finite() || !z.is_finite() || reach.is_nan() {
+            return None;
+        }
+        let half = self.half_width();
+        let mut best = f64::INFINITY;
+        let mut found: Option<RiverPlace> = None;
+        for (a, b) in self.points.iter().zip(self.points.iter().skip(1)) {
+            let [ax, ay, az] = *a;
+            let [bx, by, bz] = *b;
+            if x < ax.min(bx) - reach
+                || x > ax.max(bx) + reach
+                || z < az.min(bz) - reach
+                || z > az.max(bz) + reach
+            {
+                continue;
+            }
+            let (dx, dz) = (bx - ax, bz - az);
+            let len2 = dx * dx + dz * dz;
+            // A piece of no length is no piece: the course's points are a hair apart at the
+            // least, but a course is read from whatever it was given.
+            if !(len2 > 0.0) || !len2.is_finite() {
+                continue;
+            }
+            let t = (((x - ax) * dx + (z - az) * dz) / len2).clamp(0.0, 1.0);
+            // The foot of the perpendicular, written so that t = 0 and t = 1 give the very
+            // ends: two pieces meeting at a vertex are then as near as each other, to the bit.
+            let (ex, ez) = (x - ((1.0 - t) * ax + t * bx), z - ((1.0 - t) * az + t * bz));
+            let d2 = ex * ex + ez * ez;
+            // `<=`: of two pieces as near, the later one, downstream, counts.
+            if d2 <= best {
+                best = d2;
+                let len = len2.sqrt();
+                let across = d2.sqrt();
+                let speed = self.speed_mps * flow_profile(across, half);
+                found = Some(RiverPlace {
+                    across_m: across,
+                    level: (1.0 - t) * ay + t * by,
+                    along: [dx / len, dz / len],
+                    flow: [dx / len * speed, dz / len * speed],
+                });
+            }
+        }
+        // The nearest piece, when it is near enough.
+        found.filter(|p| p.across_m <= reach)
+    }
+
+    /// The length of the course over the ground, metres: the sum of its pieces.
+    pub fn length_m(&self) -> f64 {
+        self.points
+            .iter()
+            .zip(self.points.iter().skip(1))
+            .map(|(a, b)| {
+                let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+                (dx * dx + dz * dz).sqrt()
+            })
+            .sum()
+    }
+
+    /// The area of the river's surface in square metres: the strip along the course and a disc
+    /// of its width at either end, which is the set of points within half the width of the
+    /// course (0 for a course that cannot be read).
+    pub fn area_m2(&self) -> f64 {
+        let half = self.half_width();
+        (self.length_m() * self.width_m + core::f64::consts::PI * half * half).max(0.0)
+    }
+
+    /// The box around the river on the ground plane, half the width beyond its course on every
+    /// side: `min [x, z]`, `max [x, z]`; `None` with fewer than two points.
+    pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
+        let first = *self.points.first()?;
+        if self.points.len() < 2 {
+            return None;
+        }
+        let half = self.half_width().max(0.0);
+        let (mut lo, mut hi) = ([first[0], first[2]], [first[0], first[2]]);
+        for p in self.points.iter().skip(1) {
+            lo = [lo[0].min(p[0]), lo[1].min(p[2])];
+            hi = [hi[0].max(p[0]), hi[1].max(p[2])];
+        }
+        Some(([lo[0] - half, lo[1] - half], [hi[0] + half, hi[1] + half]))
+    }
+
+    /// Where a way from `from` to `to` (positions), coming down, first lies in this river's
+    /// water: the first point of it that is within half the width of the course, at or below the
+    /// surface there, over ground (`ground`, where there is a terrain: without one the whole
+    /// strip is water) that lies below the surface. The way is looked at at
+    /// [`RIVER_CROSSING_STATIONS`] stations, and the stretch between the last dry one and the
+    /// first wet one is halved to the wet side. `None` when the way does not go down, starts in
+    /// this water (it is not one that comes into it from the air), never meets it, or lies
+    /// nowhere near the river. The rule of a round's stretch ([`crate::water`]).
+    pub fn crossing(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        ground: Option<&HeightField>,
+    ) -> Option<[f64; 3]> {
+        self.meet(from, to, ground, true).map(|(point, _)| point)
+    }
+
+    /// Where a way from `from` to `to` (positions), coming up from under this river's surface,
+    /// is out of its water: the last point of it that lies in the water, and how far along the
+    /// way it is (0 at `from`, 1 at `to`), as [`RiverCourse::crossing`] looks for the first one
+    /// coming down, without a ground: the bed is met by what stops a round on the ground.
+    /// `None` when the way does not go up, starts out of the water, or stays in it.
+    pub fn leaving(&self, from: [f64; 3], to: [f64; 3]) -> Option<([f64; 3], f64)> {
+        self.meet(from, to, None, false)
+    }
+
+    /// Where a way from `from` to `to` through the surface of the river is: coming `down`,
+    /// the first point in the water, with how far along the way it is; coming up, the last one.
+    fn meet(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        ground: Option<&HeightField>,
+        down: bool,
+    ) -> Option<([f64; 3], f64)> {
+        if self.points.len() < 2
+            || !from.iter().chain(&to).all(|c| c.is_finite())
+            || (down && from[1] <= to[1])
+            || (!down && from[1] >= to[1])
+        {
+            return None;
+        }
+        let ([lox, loz], [hix, hiz]) = self.bounds()?;
+        if to[0].min(from[0]) > hix
+            || to[0].max(from[0]) < lox
+            || to[2].min(from[2]) > hiz
+            || to[2].max(from[2]) < loz
+        {
+            return None;
+        }
+        let at = |t: f64| {
+            [
+                from[0] + (to[0] - from[0]) * t,
+                from[1] + (to[1] - from[1]) * t,
+                from[2] + (to[2] - from[2]) * t,
+            ]
+        };
+        let wet = |p: [f64; 3]| {
+            self.place(p[0], p[2]).is_some_and(|place| {
+                p[1] <= place.level
+                    && ground
+                        .is_none_or(|h| h.height_at(p[0], p[2]).is_none_or(|g| g < place.level))
+            })
+        };
+        // The way must start on this side of the surface: dry, coming down; wet, coming up.
+        if wet(from) == down {
+            return None;
+        }
+        let (mut lo, mut hi) = (0.0, 0.0);
+        let mut found = false;
+        for k in 1..=RIVER_CROSSING_STATIONS {
+            hi = k as f64 / RIVER_CROSSING_STATIONS as f64;
+            if wet(at(hi)) == down {
+                found = true;
+                break;
+            }
+            lo = hi;
+        }
+        if !found {
+            return None;
+        }
+        // `hi` is through the surface and `lo` is on the side the way started: halve the
+        // stretch between them, keeping `hi` through it.
+        for _ in 0..RIVER_CROSSING_HALVINGS {
+            let mid = lo + (hi - lo) * 0.5;
+            if !(mid > lo && mid < hi) {
+                break;
+            }
+            if wet(at(mid)) == down {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        // Coming down: the first point in the water. Coming up: the last one.
+        if down {
+            Some((at(hi), hi))
+        } else {
+            Some((at(lo), lo))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A river from (0, 0) to (100, 0), 6 m wide, 10 m high at its source and 9 m at its mouth,
+    /// running at 2 m/s.
+    fn straight() -> RiverCourse {
+        RiverCourse::new(vec![[0.0, 10.0, 0.0], [100.0, 9.0, 0.0]], 6.0, 2.0)
+    }
+
+    #[test]
+    fn the_profile_is_fastest_mid_stream_and_a_quarter_at_the_bank() {
+        assert_eq!(flow_profile(0.0, 3.0), 1.0);
+        assert!((flow_profile(1.5, 3.0) - (RIVER_BANK_FLOW_SHARE + 0.75 * 0.75)).abs() < 1e-12);
+        assert!((flow_profile(3.0, 3.0) - RIVER_BANK_FLOW_SHARE).abs() < 1e-12);
+        assert_eq!(
+            flow_profile(5.0, 3.0),
+            RIVER_BANK_FLOW_SHARE,
+            "no further than at the bank"
+        );
+        assert_eq!(flow_profile(1.0, 0.0), RIVER_BANK_FLOW_SHARE, "no width");
+        assert_eq!(flow_profile(f64::NAN, 3.0), RIVER_BANK_FLOW_SHARE);
+    }
+
+    #[test]
+    fn a_course_that_cannot_be_read_covers_nothing_and_gives_no_place() {
+        for course in [
+            RiverCourse::new(Vec::new(), 6.0, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0]], 6.0, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0], [10.0, 1.0, 0.0]], 0.0, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0], [10.0, 1.0, 0.0]], -1.0, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0], [10.0, 1.0, 0.0]], f64::NAN, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]], 6.0, 1.0),
+        ] {
+            assert!(course.place(5.0, 0.0).is_none(), "{course:?}");
+            assert!(!course.covers(5.0, 0.0));
+        }
+        let course = straight();
+        assert!(course.nearest(f64::NAN, 0.0).is_none());
+        assert!(course.nearest(5.0, f64::INFINITY).is_none());
+        assert!(course.place(f64::NAN, 0.0).is_none());
+        assert_eq!(course.area_m2(), 600.0 + core::f64::consts::PI * 9.0);
+        assert!(RiverCourse::new(Vec::new(), 6.0, 1.0).bounds().is_none());
+        assert!(
+            RiverCourse::new(vec![[0.0, 1.0, 0.0]], 6.0, 1.0)
+                .bounds()
+                .is_none()
+        );
+    }
+}

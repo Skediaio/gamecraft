@@ -2,6 +2,8 @@
 //! and the outline in the entity's frame; `query.ground` and `query.ground_height` say where
 //! it is water, how deep and how it flows; a walker wades while playing and is pushed by a
 //! flow, and the game master can add water ahead of one; hostile parameters change nothing.
+//! A river is the second form of a water: a strip along a course whose surface falls and whose
+//! water runs along it, read by every query through the same functions as an area.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -16,7 +18,7 @@ use crate::common;
 
 use common::{refuse, snapshot};
 use gamecraft_engine::{Session, example_world};
-use gamecraft_world::{Terrain, TerrainSource, World};
+use gamecraft_world::{RIVER_BANK_FLOW_SHARE, Terrain, TerrainSource, World, flow_profile};
 use serde_json::{Value, json};
 
 /// A session of a flat terrain at height 0, 256 m square, 2 m cells, without entities.
@@ -39,6 +41,27 @@ fn pond(level: f64) -> Value {
 fn x_of(s: &mut Session, name: &str) -> f64 {
     let e = s.run("entity.get", &json!({"id": name})).unwrap();
     e["position"][0].as_f64().unwrap()
+}
+
+fn z_of(s: &mut Session, name: &str) -> f64 {
+    let e = s.run("entity.get", &json!({"id": name})).unwrap();
+    e["position"][2].as_f64().unwrap()
+}
+
+/// A river `level_m` high at its source: from (0, 0) to (40, 0) to (80, 20), falling 1 m over
+/// each piece, 6 m wide, running at 1.5 m/s.
+fn river(level_m: f64) -> Value {
+    json!({"name": "River", "level_m": level_m, "river": {
+        "points": [[0, 0], [40, 0], [80, 20]], "levels_m": [0, -1, -2],
+        "width_m": 6, "speed_mps": 1.5}})
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn number(v: &Value) -> f64 {
+    v.as_f64().unwrap()
 }
 
 #[test]
@@ -138,6 +161,445 @@ fn water_add_and_set_keep_the_level_and_the_outline() {
                 .any(|c| c["type"] == "water")),
         "{e}"
     );
+}
+
+#[test]
+fn water_add_and_set_take_a_river_and_every_query_reads_it() {
+    let mut s = flat();
+    // The entity stands at the source, on its surface; the course is kept from there.
+    let added = s.run("water.add", &river(10.0)).unwrap();
+    assert_eq!(added["position"], json!([0.0, 10.0, 0.0]), "{added}");
+    assert_eq!(added["level_m"], 10.0);
+    let length = 40.0 + 2000f64.sqrt();
+    assert!(near(number(&added["length_m"]), length), "{added}");
+    assert_eq!(added["fall_m"], 2.0);
+    assert!(
+        near(
+            number(&added["area_m2"]),
+            length * 6.0 + std::f64::consts::PI * 9.0
+        ),
+        "{added}"
+    );
+    assert_eq!(
+        added["flow_mps"],
+        json!([1.5, 0.0]),
+        "in mid-stream at the source"
+    );
+    let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
+    let water = &e["components"][0];
+    assert_eq!(water["type"], "water");
+    assert_eq!(
+        water["river"],
+        json!({"points": [[0.0, 0.0], [40.0, 0.0], [80.0, 20.0]], "levels_m": [0.0, -1.0, -2.0],
+               "width_m": 6.0, "speed_mps": 1.5}),
+        "{water}"
+    );
+    for unset in ["level_m", "outline", "flow"] {
+        assert!(water.get(unset).is_none(), "{unset} is left out: {water}");
+    }
+    // The surface falls along the course, is level across the strip, and the water runs
+    // along it: fastest in mid-stream, a quarter of it at the bank, dry beyond.
+    let g = s
+        .run("query.ground_height", &json!({"x": 20, "z": 0}))
+        .unwrap();
+    assert_eq!(g["surface"], "water");
+    assert_eq!(g["water_level_m"], 9.5);
+    assert_eq!(g["water_depth_m"], 9.5, "the flat ground is 9.5 m down");
+    assert_eq!(g["water_flow_mps"], json!([1.5, 0.0]));
+    let g = s
+        .run("query.ground_height", &json!({"x": 20, "z": 2.9}))
+        .unwrap();
+    assert_eq!(g["water_level_m"], 9.5, "level across the strip");
+    assert!(near(
+        number(&g["water_flow_mps"][0]),
+        1.5 * flow_profile(2.9, 3.0)
+    ));
+    assert_eq!(g["water_flow_mps"][1], 0.0);
+    let g = s
+        .run("query.ground_height", &json!({"x": 20, "z": 3.0}))
+        .unwrap();
+    assert_eq!(g["surface"], "water", "the bank is water");
+    assert!(
+        near(number(&g["water_flow_mps"][0]), 1.5 * RIVER_BANK_FLOW_SHARE),
+        "{g}"
+    );
+    let dry = s
+        .run(
+            "query.ground",
+            &json!({"points": [[20, 3.1], [60, 10], [-3.1, 0], [81.5, 20.5]]}),
+        )
+        .unwrap();
+    let points = dry["points"].as_array().unwrap();
+    assert_eq!(points[0]["surface"], "ground", "{dry}");
+    assert_eq!(points[0]["water_flow_mps"], Value::Null);
+    // Downstream: the second piece, at its middle, 1.5 m below the source.
+    assert_eq!(points[1]["surface"], "water");
+    assert_eq!(points[1]["water_level_m"], 8.5);
+    let along = 40.0 / 2000f64.sqrt();
+    let side = 20.0 / 2000f64.sqrt();
+    assert!(
+        near(number(&points[1]["water_flow_mps"][0]), 1.5 * along)
+            && near(number(&points[1]["water_flow_mps"][1]), 1.5 * side),
+        "{dry}"
+    );
+    assert_eq!(points[2]["surface"], "ground", "beyond the source's disc");
+    assert_eq!(points[3]["surface"], "water", "the mouth's disc");
+    assert_eq!(points[3]["water_level_m"], 8.0);
+    // Only the fields given change: the speed, then the whole river's height with `level_m`.
+    let edited = s
+        .run(
+            "water.set",
+            &json!({"id": "River", "river": {"speed_mps": 3}}),
+        )
+        .unwrap();
+    assert_eq!(edited["flow_mps"], json!([3.0, 0.0]));
+    assert_eq!(
+        edited["position"],
+        json!([0.0, 10.0, 0.0]),
+        "the entity stays"
+    );
+    let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
+    assert_eq!(e["components"][0]["river"]["speed_mps"], 3.0);
+    assert_eq!(
+        e["components"][0]["river"]["points"],
+        json!([[0.0, 0.0], [40.0, 0.0], [80.0, 20.0]])
+    );
+    let edited = s
+        .run("water.set", &json!({"id": "River", "level_m": 12}))
+        .unwrap();
+    assert_eq!(edited["position"], json!([0.0, 12.0, 0.0]));
+    let g = s
+        .run("query.ground_height", &json!({"x": 20, "z": 0}))
+        .unwrap();
+    assert_eq!(g["water_level_m"], 11.5, "the whole river rose");
+    // A new course on a turned entity: world points, kept in its frame.
+    s.run("entity.set", &json!({"id": "River", "rotation_y_deg": 90}))
+        .unwrap();
+    let edited = s
+        .run(
+            "water.set",
+            &json!({"id": "River", "river": {"points": [[0, 5], [0, 15]], "levels_m": [0, -1]}}),
+        )
+        .unwrap();
+    assert_eq!(edited["position"], json!([0.0, 12.0, 0.0]));
+    assert!(near(number(&edited["length_m"]), 10.0), "{edited}");
+    let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
+    let points = e["components"][0]["river"]["points"].as_array().unwrap();
+    assert!(near(number(&points[0][0]), -5.0) && number(&points[0][1]).abs() < 1e-12);
+    assert!(near(number(&points[1][0]), -5.0) && near(number(&points[1][1]), 10.0));
+    let g = s
+        .run("query.ground_height", &json!({"x": 0, "z": 5}))
+        .unwrap();
+    assert_eq!(
+        g["water_level_m"], 12.0,
+        "the source, where the world point was"
+    );
+    let g = s
+        .run("query.ground_height", &json!({"x": 0, "z": 15}))
+        .unwrap();
+    assert_eq!(g["water_level_m"], 11.0);
+    // The world is valid and round-trips through the file; every command is one undo step.
+    let text = s.document().to_json().unwrap();
+    assert_eq!(&World::from_json(&text).unwrap(), s.document());
+    // One command is one undo step (a query is none): the course comes back to what it was.
+    let after = s.document().clone();
+    s.undo().unwrap();
+    assert_ne!(*s.document(), after);
+    s.redo().unwrap();
+    assert_eq!(*s.document(), after);
+    // An area again with `outline`: the river is forgotten; a river again with `river`: the
+    // area is forgotten.
+    let made = s
+        .run(
+            "water.set",
+            &json!({"id": "River", "outline": [[-2, -2], [2, -2], [2, 2], [-2, 2]]}),
+        )
+        .unwrap();
+    assert_eq!(made["length_m"], Value::Null, "{made}");
+    assert_eq!(made["fall_m"], Value::Null);
+    assert_eq!(made["area_m2"], 16.0);
+    assert_eq!(made["flow_mps"], json!([0.0, 0.0]));
+    let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
+    assert!(e["components"][0].get("river").is_none(), "{e}");
+    let g = s
+        .run("query.ground_height", &json!({"x": 1.5, "z": 0}))
+        .unwrap();
+    assert_eq!(g["water_level_m"], 12.0);
+    let g = s
+        .run("query.ground_height", &json!({"x": 0, "z": 10}))
+        .unwrap();
+    assert_eq!(g["surface"], "ground");
+    s.run(
+        "water.add",
+        &json!({"name": "Pond", "level_m": 0.5, "outline": [[30, -5], [34, -5], [34, 5], [30, 5]],
+                "flow": [1, 0]}),
+    )
+    .unwrap();
+    let turned = s
+        .run(
+            "water.set",
+            &json!({"id": "Pond", "river": {"points": [[30, 0], [40, 0]], "levels_m": [0.5, -0.5],
+                     "speed_mps": 2}}),
+        )
+        .unwrap();
+    assert_eq!(
+        turned["position"],
+        json!([32.0, 0.5, 0.0]),
+        "the entity stays"
+    );
+    assert_eq!(turned["flow_mps"], json!([2.0, 0.0]));
+    assert_eq!(turned["fall_m"], 1.0);
+    assert!(near(number(&turned["length_m"]), 10.0));
+    let e = s.run("entity.get", &json!({"id": "Pond"})).unwrap();
+    for unset in ["outline", "flow"] {
+        assert!(e["components"][0].get(unset).is_none(), "{e}");
+    }
+    let g = s
+        .run("query.ground_height", &json!({"x": 35, "z": 0}))
+        .unwrap();
+    assert_eq!(g["water_level_m"], 0.5);
+    assert_eq!(g["water_flow_mps"], json!([2.0, 0.0]));
+    s.undo().unwrap();
+    let e = s.run("entity.get", &json!({"id": "Pond"})).unwrap();
+    assert_eq!(
+        e["components"][0]["flow"],
+        json!([1.0, 0.0]),
+        "the area is back"
+    );
+    assert!(e["components"][0].get("river").is_none());
+    assert_eq!(
+        &World::from_json(&s.document().to_json().unwrap()).unwrap(),
+        s.document()
+    );
+}
+
+#[test]
+fn bad_rivers_are_refused_by_name_and_change_nothing() {
+    let mut s = flat();
+    s.run("water.add", &river(0.0)).unwrap();
+    s.run(
+        "water.add",
+        &json!({"name": "Pond", "outline": [[30, -5], [34, -5], [34, 5], [30, 5]]}),
+    )
+    .unwrap();
+    s.run(
+        "entity.add",
+        &json!({"name": "Rock", "position": [40, 2, 40]}),
+    )
+    .unwrap();
+    for (command, params, needles) in [
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]]}}),
+            &["`river` has no `levels_m`"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"levels_m": [0, -1]}}),
+            &["`river` has no `points`"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": [[0, 0], [10, 0]]}),
+            &["`river` must be an object"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0]], "levels_m": [0]}}),
+            &["`river.points` has 1 points", "2 to 256"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0]}}),
+            &["water.river.levels_m", "one per point"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1], "flow": 1}}),
+            &["`river` has no field `flow`"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1], "width_m": 0}}),
+            &["water.river.width_m", "0.1 to 500"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1], "speed_mps": 30}}),
+            &["water.river.speed_mps", "0 to 20"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, 1]}}),
+            &["water.river.levels_m[1]", "at most 0"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [0, 0]], "levels_m": [0, 0]}}),
+            &["water.river.points[1]", "0.01 m apart"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1]},
+                    "outline": [[0, 0], [5, 0], [0, 5]]}),
+            &["`outline` is the outline of an area and `river` a river"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1]}, "flow": [1, 0]}),
+            &[
+                "`flow` is how the water of an area moves",
+                "`river.speed_mps`",
+            ][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], ["x", 0]], "levels_m": [0, -1]}}),
+            &["`river.points[1]` must be [x, z]"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, "high"]}}),
+            &["`river.levels_m[1]` must be a number"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1], "width_m": "wide"}}),
+            &["`river.width_m` must be a number"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": [[0, 0], [10, 0]], "levels_m": 0}}),
+            &["`river.levels_m` must be [y, ...]"][..],
+        ),
+        (
+            "water.set",
+            json!({"id": "River", "river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1]},
+                    "outline": [[0, 0], [5, 0], [0, 5]]}),
+            &["a water is one of the two"][..],
+        ),
+        (
+            "water.set",
+            json!({"id": "River", "river": {"points": [[0, 0], [10, 0]], "levels_m": [0, -1]}, "flow": [1, 0]}),
+            &["a river's runs along its course", "`river.speed_mps`"][..],
+        ),
+        (
+            "water.set",
+            json!({"id": "River", "flow": [1, 0]}),
+            &["is a river, whose water runs along its course"][..],
+        ),
+        (
+            "water.set",
+            json!({"id": "Rock", "river": {"speed_mps": 1}}),
+            &["`river` has no `points`"][..],
+        ),
+        (
+            "water.set",
+            json!({"id": "Rock", "river": {"points": [[0, 0], [10, 0]]}}),
+            &["`river` has no `levels_m`"][..],
+        ),
+        (
+            "water.set",
+            json!({"id": "River", "river": {"points": [[0, 0], [10, 0], [20, 0]]}}),
+            &["water.river.levels_m", "one per point"][..],
+        ),
+        (
+            "entity.add",
+            json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water",
+                "river": {"points": [[0, 0], [1, 0]], "levels_m": [0, 0]},
+                "outline": [[0, 0], [1, 0], [0, 1]]}]}),
+            &["water.outline", "not both"][..],
+        ),
+        (
+            "entity.add",
+            json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water",
+                "river": {"points": [[0, 0], [1, 0]], "levels_m": [0, 0]}, "flow": [1, 0]}]}),
+            &["water.flow", "river.speed_mps"][..],
+        ),
+        (
+            "entity.add",
+            json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water",
+                "river": {"points": [[0, 0], [1, 0]], "levels_m": [0, 0], "level_m": 1}}]}),
+            &["water.level_m", "river.levels_m"][..],
+        ),
+    ] {
+        refuse(&mut s, command, params, needles);
+    }
+    let _ = snapshot(&s);
+}
+
+#[test]
+fn a_walker_fords_a_river_and_is_carried_by_its_current() {
+    // Walker at x = -3 walks east at 1.6 m/s. A river 6 m wide runs along z over x = 3 to 9,
+    // 0.8 m deep, at 1 m/s towards +z: the walker wades in after 3.75 s and is carried
+    // downstream while it crosses (about 0.9 m); over a still river (the same at 0 m/s) it
+    // goes straight.
+    let mut s = flat();
+    let mut still = flat();
+    for (t, speed) in [(&mut s, 1.0), (&mut still, 0.0)] {
+        t.run(
+            "entity.add",
+            &json!({"name": "Walker", "position": [-3, 0, 0], "components": [{"type": "character"}]}),
+        )
+        .unwrap();
+        t.run(
+            "water.add",
+            &json!({"name": "River", "level_m": 0.8, "river": {"points": [[6, -20], [6, 20]],
+                     "levels_m": [0, 0], "speed_mps": speed}}),
+        )
+        .unwrap();
+        t.run("sim.start", &json!({})).unwrap();
+        t.run(
+            "sim.input",
+            &json!({"entity": "Walker", "forward": 1, "yaw_deg": -90}),
+        )
+        .unwrap();
+    }
+    for t in [&mut s, &mut still] {
+        t.run("sim.step", &json!({"seconds": 5})).unwrap();
+    }
+    // Both are in the river, wading 0.8 m; the one in the current is told the river's flow at
+    // its feet, the very answer of the ground query there.
+    for t in [&mut s, &mut still] {
+        let x = x_of(t, "Walker");
+        assert!(x > 3.5 && x < 6.0, "x {x}");
+        let state = t.run("sim.state", &json!({})).unwrap();
+        assert_eq!(state["characters"][0]["water_depth_m"], 0.8, "{state}");
+    }
+    let e = s.run("entity.get", &json!({"id": "Walker"})).unwrap();
+    let (x, z) = (number(&e["position"][0]), number(&e["position"][2]));
+    let g = s
+        .run("query.ground_height", &json!({"x": x, "z": z}))
+        .unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(
+        state["characters"][0]["water_flow_mps"], g["water_flow_mps"],
+        "the same surface read by the simulation and the query"
+    );
+    // The river's speed times the share of its profile where the walker is: a metre and a
+    // half from the centre line, between four and nine tenths of the current.
+    let current = number(&g["water_flow_mps"][1]);
+    assert!(near(current, flow_profile(x - 6.0, 3.0)), "{g} at x = {x}");
+    assert!(current > 0.8 && current < 0.9, "{g}");
+    let still_state = still.run("sim.state", &json!({})).unwrap();
+    assert!(
+        still_state["characters"][0].get("water_flow_mps").is_none(),
+        "{still_state}"
+    );
+    // Out on the east bank at 9 s: carried downstream by the current, straight across the
+    // still river; the two runs hash differently.
+    for t in [&mut s, &mut still] {
+        t.run("sim.step", &json!({"seconds": 4})).unwrap();
+    }
+    assert!(x_of(&mut s, "Walker") > 9.0);
+    assert!(z_of(&mut s, "Walker") > 0.5, "carried towards +z");
+    assert!(
+        z_of(&mut still, "Walker").abs() < 1e-9,
+        "straight across still water"
+    );
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let still_state = still.run("sim.state", &json!({})).unwrap();
+    assert_ne!(state["hash"], still_state["hash"]);
 }
 
 #[test]

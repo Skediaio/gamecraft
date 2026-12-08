@@ -8,7 +8,10 @@
 //! in it; rays, lines of sight and projectiles pass through water. Water is removed with
 //! `entity.remove` (or its component with `entity.remove_component`); `entity.add` and
 //! `entity.set_component` take a water component as given, `level_m` above the entity's
-//! position, `outline` in its frame and `flow` on the world's axes.
+//! position, `outline` in its frame and `flow` on the world's axes, or `river` in its frame
+//! (a strip along a course whose surface falls and whose water runs along it:
+//! `gamecraft_world::river`, `docs/design/water.md`, *Rivers*). An area's entity stands at the
+//! centre of its outline and a river's at its source, on the surface.
 
 use crate::entity_cmds::{layer_of, layer_param};
 use crate::error::{CommandError, bad, failed};
@@ -16,8 +19,10 @@ use crate::params::Params;
 use crate::session::{Edit, Handler, Registration};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use gamecraft_math::{Portable, deg_to_rad};
-use gamecraft_world::limits::{MAX_COORDINATE_M, WATER_FLOW_MAX_MPS, WATER_POINTS_MAX};
-use gamecraft_world::{Component, Entity, EntityDraft, EntityId, Water, water_areas};
+use gamecraft_world::limits::{
+    MAX_COORDINATE_M, RIVER_POINTS_MAX, WATER_FLOW_MAX_MPS, WATER_POINTS_MAX,
+};
+use gamecraft_world::{Component, Entity, EntityDraft, EntityId, River, Water, water_areas};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -40,7 +45,25 @@ const WADING: &str = "A character whose feet are under the surface wades: slower
 /// What a flow does, for the summaries.
 const FLOW: &str = "Water with a `flow` carries what is in it: a swimming character at the \
      whole flow, a wading one by a share that grows with the depth (half in 1.5 m), a loose \
-     rigid body by drag towards it.";
+     rigid body by drag towards it. A river that runs carries the same way: its flow turns \
+     with its course, and `query.ground_height` says it at a point.";
+
+/// What a river is, for the summaries.
+const RIVER: &str = "A river is a strip of water of one width along a course, from its source \
+     to its mouth: water within half the width of the course, its surface following a height \
+     per point (it never rises from one point to the next) and its water running along the \
+     course, at `speed_mps` in mid-stream and a quarter of it at the banks. A water is an area \
+     or a river, never both.";
+
+/// The `river` parameter of both commands, as the specs document it.
+const RIVER_DOC: &str = "{points: [[x, z], ...] the course in world metres, 2 to 256 points \
+ from the source to the mouth (consecutive points at least 0.01 m apart), levels_m: [y, ...] \
+ the height of the surface above `level_m` at each point of the course, one per point and \
+ each at most the one before it (a river falls or stays level: a level per point, since a \
+ valley's fall is not the same everywhere: a pool, a rapids, a weir), width_m? = 6 (0.1 to \
+ 500), speed_mps? = 0 (0 to 20): how fast the water runs in mid-stream, still water when 0}. \
+ Water within half the width of the course; its level and flow there follow the nearest piece \
+ of the course. Give this and not `outline`: a water is an area or a river, never both.";
 
 fn level_param(default: bool) -> crate::spec::ParamSpec {
     let p = param(
@@ -66,6 +89,21 @@ fn outline_param(required: bool) -> crate::spec::ParamSpec {
     if required { p.required() } else { p }
 }
 
+/// The `river` parameter of both commands: a river's course, levels, width and speed
+/// ([`RIVER_DOC`]). `water.add` needs `points` and `levels_m`; `water.set` takes the fields
+/// it names and leaves the rest as they are.
+fn river_param(partial: bool) -> crate::spec::ParamSpec {
+    let doc = if partial {
+        format!(
+            "{RIVER_DOC} With any of its fields: only those change. Left out altogether: the \
+             water keeps what it is."
+        )
+    } else {
+        RIVER_DOC.to_string()
+    };
+    param("river", T::Object, &doc)
+}
+
 /// The `flow` parameter of both commands: given, or left out (`water.add`: still water;
 /// `water.set`: the water keeps its flow).
 fn flow_param() -> crate::spec::ParamSpec {
@@ -88,12 +126,13 @@ fn add_spec() -> CommandSpec {
         "water.add",
         "Add Water",
         &format!(
-            "Adds water: an entity with a `water` component whose surface is `level_m` high \
-             over `outline` (everywhere when the outline is empty: the sea). The entity stands \
-             at the outline's centre, on the surface. {WADING} The renderer draws one water \
-             surface: water everywhere, else the largest area; `view.render` names the areas it \
-             does not draw. {FLOW} `query.ground` says where it is water, how deep and how it \
-             flows."
+            "Adds water: an entity with a `water` component. An area: its surface is `level_m` \
+             high over `outline` (everywhere when the outline is empty: the sea), and the entity \
+             stands at the outline's centre, on the surface. Or a river (`river`): {RIVER} The \
+             entity stands at the source, the first point, and `level_m` is the height of the \
+             surface there. {WADING} The renderer draws every water: the sea, each area as a \
+             pond and each river as a strip along its course. {FLOW} `query.ground` says where \
+             it is water, how deep and how it flows."
         ),
         vec![
             param(
@@ -105,10 +144,14 @@ fn add_spec() -> CommandSpec {
             level_param(true),
             outline_param(false),
             flow_param(),
+            river_param(false),
             layer_param("The layer it belongs to."),
         ],
-        "{id, level_m (the surface's height in the world), area_m2 (null for water everywhere), \
-         flow_mps: [x, z] (the water's flow; [0, 0] when it is still), position}",
+        "{id, level_m (the surface's height in the world: of a river, at its source), area_m2 \
+         (null for water everywhere), length_m and fall_m (a river's: its course over the \
+         ground, and how far its surface falls from source to mouth; null for an area), \
+         flow_mps: [x, z] (the water's flow; of a river, in mid-stream at its source; [0, 0] \
+         when it is still), position}",
         json!({"name": "Pond", "level_m": 0.4, "outline": [[8, -6], [18, -6], [18, 2], [8, 2]]}),
     )
 }
@@ -118,11 +161,15 @@ fn set_spec() -> CommandSpec {
         "water.set",
         "Edit Water",
         &format!(
-            "Changes the water of an entity, or gives water to an entity without (then give \
-             `outline`: [] for water everywhere at the entity's height): only the fields given \
-             change. `level_m` moves the surface (and the entity's height); `outline` is kept in \
-             the entity's frame, so the entity stays where it is; `flow` is on the world's \
-             axes. {WADING} {FLOW}"
+            "Changes the water of an entity, or gives water to an entity without: only the fields \
+             given change. An area (then give `outline`: [] for water everywhere at the entity's \
+             height) or a river (then give `river` with `points` and `levels_m`). `level_m` \
+             moves the surface (and the entity's height: of a river, all of it, from its \
+             source); `outline` and `river.points` are kept in the entity's frame, so the entity \
+             stays where it is; `flow` is on the world's axes. Of a river, `river` changes the \
+             fields it names: its course, its levels, its width, its speed. {RIVER} Giving \
+             `outline` to a river, or `river` to an area, replaces it: what it had as the other \
+             is forgotten. {WADING} {FLOW}"
         ),
         vec![
             param(
@@ -134,8 +181,9 @@ fn set_spec() -> CommandSpec {
             level_param(false),
             outline_param(false),
             flow_param(),
+            river_param(true),
         ],
-        "{id, level_m, area_m2, flow_mps: [x, z], position}",
+        "{id, level_m, area_m2, length_m, fall_m, flow_mps: [x, z], position}",
         json!({"id": "Crate", "outline": [[-6, -12], [14, -12], [14, 6], [-6, 6]]}),
     )
 }
@@ -151,21 +199,24 @@ fn level(p: Params<'_>) -> Result<Option<f64>, CommandError> {
     }
 }
 
-/// `outline` as world `[x, z]` points: empty, or 3 to [`WATER_POINTS_MAX`] finite points
-/// within the coordinate limit. (The gaps between points the component checks.)
-fn world_outline(p: Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
-    let Some(v) = p.value("outline") else {
-        return Ok(None);
-    };
+/// `name` as a list of world `[x, z]` points: empty, or `min` to `max` finite points within
+/// the coordinate limit, each `[x, z]`. (The gaps between points the component checks.)
+fn world_points(
+    name: &str,
+    v: &Value,
+    min: usize,
+    max: usize,
+    advice: &str,
+) -> Result<Vec<[f64; 2]>, CommandError> {
     let items = v.as_array().ok_or_else(|| {
         bad(format!(
-            "`outline` must be [[x, z], ...], got {}",
+            "`{name}` must be [[x, z], ...], got {}",
             kind_of(v)
         ))
     })?;
-    if !items.is_empty() && !(3..=WATER_POINTS_MAX).contains(&items.len()) {
+    if (!items.is_empty() || min > 0) && !(min..=max).contains(&items.len()) {
         return Err(bad(format!(
-            "`outline` has {} points; give 3 to {WATER_POINTS_MAX}, or [] for water everywhere",
+            "`{name}` has {} points; give {min} to {max}{advice}",
             items.len()
         )));
     }
@@ -180,13 +231,112 @@ fn world_outline(p: Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
                 .all(|c| c.is_finite() && c.abs() <= MAX_COORDINATE_M)
         }) else {
             return Err(bad(format!(
-                "`outline[{i}]` must be [x, z] in metres within ±{MAX_COORDINATE_M}, got {}",
+                "`{name}[{i}]` must be [x, z] in metres within ±{MAX_COORDINATE_M}, got {}",
                 crate::spec::excerpt(&item.to_string())
             )));
         };
         out.push([x, z]);
     }
-    Ok(Some(out))
+    Ok(out)
+}
+
+/// `outline` as world `[x, z]` points: empty (water everywhere), or 3 to
+/// [`WATER_POINTS_MAX`] finite points within the coordinate limit.
+fn world_outline(p: Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
+    let Some(v) = p.value("outline") else {
+        return Ok(None);
+    };
+    world_points(
+        "outline",
+        v,
+        3,
+        WATER_POINTS_MAX,
+        ", or [] for water everywhere",
+    )
+    .map(Some)
+}
+
+/// What the `river` parameter gives of a river: any of its four fields.
+#[derive(Default)]
+struct RiverArgs {
+    points: Option<Vec<[f64; 2]>>,
+    levels: Option<Vec<f64>>,
+    width: Option<f64>,
+    speed: Option<f64>,
+}
+
+/// A number of the `river` parameter: `river.name`.
+fn river_number(name: &str, v: &Value) -> Result<f64, CommandError> {
+    v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+        bad(format!(
+            "`river.{name}` must be a number, got {}",
+            kind_of(v)
+        ))
+    })
+}
+
+/// `river.levels_m` as heights above `level_m`: finite numbers within the coordinate limit.
+/// (That there is one per point the component checks.)
+fn river_levels(v: &Value) -> Result<Vec<f64>, CommandError> {
+    let items = v.as_array().ok_or_else(|| {
+        bad(format!(
+            "`river.levels_m` must be [y, ...], got {}",
+            kind_of(v)
+        ))
+    })?;
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let y = item
+            .as_f64()
+            .filter(|y| y.is_finite() && y.abs() <= MAX_COORDINATE_M)
+            .ok_or_else(|| {
+                bad(format!(
+                    "`river.levels_m[{i}]` must be a number within ±{MAX_COORDINATE_M}, got {}",
+                    kind_of(item)
+                ))
+            })?;
+        out.push(y);
+    }
+    Ok(out)
+}
+
+/// The `river` parameter: an object whose fields are `points`, `levels_m`, `width_m` and
+/// `speed_mps`, each read and checked; anything else is an error that names it. (The ranges,
+/// the gaps and the falling levels the component checks, and its errors say so too.)
+fn river_args(p: Params<'_>) -> Result<Option<RiverArgs>, CommandError> {
+    let Some(v) = p.value("river") else {
+        return Ok(None);
+    };
+    let Value::Object(fields) = v else {
+        return Err(bad(format!(
+            "`river` must be an object {{points, levels_m, width_m, speed_mps}}, got {}",
+            kind_of(v)
+        )));
+    };
+    let mut args = RiverArgs::default();
+    for (field, value) in fields {
+        match field.as_str() {
+            "points" => {
+                args.points = Some(world_points(
+                    "river.points",
+                    value,
+                    2,
+                    RIVER_POINTS_MAX,
+                    " points, from the source to the mouth",
+                )?);
+            }
+            "levels_m" => args.levels = Some(river_levels(value)?),
+            "width_m" => args.width = Some(river_number("width_m", value)?),
+            "speed_mps" => args.speed = Some(river_number("speed_mps", value)?),
+            other => {
+                return Err(bad(format!(
+                    "`river` has no field `{other}`; the fields are points, levels_m, width_m \
+                     and speed_mps"
+                )));
+            }
+        }
+    }
+    Ok(Some(args))
 }
 
 /// `flow` as a velocity on the world's axes: two finite numbers within the limit. (A flow is
@@ -234,27 +384,172 @@ fn answer(edit: &Edit<'_>, id: EntityId) -> Result<Value, CommandError> {
     let water = entity
         .water()
         .ok_or_else(|| failed(format!("entity {id} has no water")))?;
-    let level = water
-        .surface_y(entity)
-        .ok_or_else(|| failed(format!("the surface of entity {id} is not a usable height")))?;
     let area = water_areas(&edit.world)
         .into_iter()
-        .find(|a| a.entity == id)
-        .filter(|a| !a.outline.is_empty())
-        .map(|a| a.signed_area_m2().abs());
+        .find(|a| a.entity == id);
+    // An area: its level, its area over its outline (null for water everywhere), its flow, and
+    // no length or fall. A river: the level at its source, the area of its strip, the length of
+    // its course and its fall, and its flow in mid-stream at the source. A river whose course
+    // does not lie within the world's coordinate limit has no surface: nulls, and no flow.
+    let (level, area_m2, length_m, fall_m, flow) = match &water.river {
+        None => {
+            let level = water.surface_y(entity).ok_or_else(|| {
+                failed(format!("the surface of entity {id} is not a usable height"))
+            })?;
+            (
+                json!(level),
+                area.as_ref()
+                    .filter(|a| !a.is_everywhere())
+                    .map(|a| json!(a.signed_area_m2().abs()))
+                    .unwrap_or(Value::Null),
+                Value::Null,
+                Value::Null,
+                water.flow,
+            )
+        }
+        Some(_) => {
+            let course = area.as_ref().and_then(|a| a.river.as_ref());
+            let shape = course.map(|c| {
+                let source = c.points.first().copied().unwrap_or([0.0; 3]);
+                let mouth = c.points.last().copied().unwrap_or([0.0; 3]);
+                (c.area_m2(), c.length_m(), (source[1] - mouth[1]).max(0.0))
+            });
+            let flow = course
+                .and_then(|c| c.points.first())
+                .and_then(|p| c.place(p[0], p[2]))
+                .map(|place| place.flow)
+                .unwrap_or([0.0; 2]);
+            (
+                shape
+                    .as_ref()
+                    .map(|_| json!(area.as_ref().map_or(0.0, |a| a.level)))
+                    .unwrap_or(Value::Null),
+                shape.as_ref().map_or(Value::Null, |s| json!(s.0)),
+                shape.as_ref().map_or(Value::Null, |s| json!(s.1)),
+                shape.as_ref().map_or(Value::Null, |s| json!(s.2)),
+                flow,
+            )
+        }
+    };
     Ok(json!({
         "id": id.0,
         "level_m": level,
-        "area_m2": area,
-        "flow_mps": water.flow,
+        "area_m2": area_m2,
+        "length_m": length_m,
+        "fall_m": fall_m,
+        "flow_mps": flow,
         "position": entity.position,
     }))
 }
 
+/// `water.add` with `river`: the entity stands at the source, on its surface, and the course
+/// is kept from there. An outline or a flow beside a river is refused.
+fn add_river(
+    edit: &mut Edit<'_>,
+    p: Params<'_>,
+    args: RiverArgs,
+    outline: Option<Vec<[f64; 2]>>,
+    flow: Option<[f64; 2]>,
+    level: Option<f64>,
+) -> Result<EntityId, CommandError> {
+    if outline.is_some_and(|o| !o.is_empty()) {
+        return Err(bad(
+            "`outline` is the outline of an area and `river` a river: a water is one of the two; \
+             leave `outline` out",
+        ));
+    }
+    if flow.is_some() {
+        return Err(bad(
+            "`flow` is how the water of an area moves; a river's runs along its course: give \
+             `river.speed_mps` and leave `flow` out",
+        ));
+    }
+    let points = args.points.ok_or_else(|| {
+        bad(
+            "`river` has no `points`: give the course of the river, [[x, z], ...] in world \
+             metres from its source to its mouth, 2 to 256 points",
+        )
+    })?;
+    let levels = args.levels.ok_or_else(|| {
+        bad(
+            "`river` has no `levels_m`: give the height of the surface above `level_m` at each \
+             point of the course, [y, ...], one per point",
+        )
+    })?;
+    // The entity stands at the source, on its surface: the course is kept from there.
+    let Some(&[sx, sz]) = points.first() else {
+        return Err(bad(
+            "`river.points` is empty; give 2 to 256 points, from the source to the mouth",
+        ));
+    };
+    let points: Vec<[f64; 2]> = points.iter().map(|&[x, z]| [x - sx, z - sz]).collect();
+    let mut river = River::new(points, levels);
+    if let Some(width) = args.width {
+        river = river.with_width(width);
+    }
+    if let Some(speed) = args.speed {
+        river = river.with_speed(speed);
+    }
+    edit.world
+        .add_entity(EntityDraft {
+            name: p.str("name")?.unwrap_or("").to_string(),
+            position: [sx, level.unwrap_or(0.0), sz],
+            components: vec![Component::Water(Water::with_river(river))],
+            layer: layer_of(p)?.flatten(),
+            ..EntityDraft::default()
+        })
+        .map_err(|e| bad(e.to_string()))
+}
+
+/// The river the `river` parameter makes of the entity `e`: the one it has (`old`) with the
+/// fields given in place of the old ones, or a new one, and then `points` and `levels_m` are
+/// both needed. The course goes into the entity's frame, as an outline does.
+fn river_of(e: &Entity, args: RiverArgs, old: Option<&River>) -> Result<River, CommandError> {
+    let points = match (args.points, old) {
+        (Some(points), _) => into_frame(e, &points),
+        (None, Some(river)) => river.points.clone(),
+        (None, None) => {
+            return Err(bad(
+                "`river` has no `points`: give the course of the river, [[x, z], ...] in world \
+                 metres from its source to its mouth, 2 to 256 points",
+            ));
+        }
+    };
+    let levels = match (args.levels, old) {
+        (Some(levels), _) => levels,
+        (None, Some(river)) => river.levels_m.clone(),
+        (None, None) => {
+            return Err(bad(
+                "`river` has no `levels_m`: give the height of the surface above the entity's \
+                 height at each point of the course, [y, ...], one per point",
+            ));
+        }
+    };
+    let river = River::new(points, levels);
+    let river = match (args.width, old) {
+        (Some(width), _) => river.with_width(width),
+        (None, Some(river)) => river.with_width(river.width_m),
+        (None, None) => river,
+    };
+    let river = match (args.speed, old) {
+        (Some(speed), _) => river.with_speed(speed),
+        (None, Some(river)) => river.with_speed(river.speed_mps),
+        (None, None) => river,
+    };
+    Ok(river)
+}
+
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
-    let level = level(p)?.unwrap_or(0.0);
-    let outline = world_outline(p)?.unwrap_or_default();
-    let flow = world_flow(p)?.unwrap_or([0.0; 2]);
+    let level = level(p)?;
+    let outline = world_outline(p)?;
+    let flow = world_flow(p)?;
+    if let Some(args) = river_args(p)? {
+        let id = add_river(edit, p, args, outline, flow, level)?;
+        return answer(edit, id);
+    }
+    let level = level.unwrap_or(0.0);
+    let outline = outline.unwrap_or_default();
+    let flow = flow.unwrap_or([0.0; 2]);
     // The entity stands at the outline's centre, on the surface.
     let (mut cx, mut cz) = (0.0, 0.0);
     if !outline.is_empty() {
@@ -284,27 +579,54 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let level = level(p)?;
     let outline = world_outline(p)?;
     let flow = world_flow(p)?;
+    let river = river_args(p)?;
     let entity = edit
         .world
         .entity(id)
         .ok_or_else(|| failed(format!("no entity has the id {id}")))?;
-    let local = outline.as_deref().map(|pts| into_frame(entity, pts));
-    let mut water = match (entity.water(), &local) {
-        (Some(w), _) => w.clone(),
-        (None, Some(_)) => Water::default(),
-        (None, None) => {
+    let old = entity.water();
+    if river.is_some() && outline.is_some() {
+        return Err(bad(
+            "`outline` is the outline of an area and `river` a river: a water is one of the two",
+        ));
+    }
+    let water = if let Some(args) = river {
+        // The river it is, with the fields given, or a new one: what it had as an area is
+        // forgotten.
+        if flow.is_some() {
+            return Err(bad(
+                "`flow` is how the water of an area moves; a river's runs along its course: give \
+                 `river.speed_mps`",
+            ));
+        }
+        Water::with_river(river_of(entity, args, old.and_then(|w| w.river.as_ref()))?)
+    } else {
+        let local = outline.as_deref().map(|pts| into_frame(entity, pts));
+        let mut water = match (old, &local) {
+            (Some(w), _) => w.clone(),
+            (None, Some(_)) => Water::default(),
+            (None, None) => {
+                return Err(bad(format!(
+                    "entity {id} has no water; give `outline` to make it some ([] for water \
+                     everywhere), or `river` for a river"
+                )));
+            }
+        };
+        if let Some(points) = local {
+            // An area: the river it was is forgotten.
+            water.outline = points;
+            water.river = None;
+        } else if water.river.is_some() && flow.is_some() {
             return Err(bad(format!(
-                "entity {id} has no water; give `outline` to make it some ([] for water \
-                 everywhere)"
+                "entity {id} is a river, whose water runs along its course: give \
+                 `river.speed_mps`, or `outline` to make it an area"
             )));
         }
+        if let Some(flow) = flow {
+            water.flow = flow;
+        }
+        water
     };
-    if let Some(points) = local {
-        water.outline = points;
-    }
-    if let Some(flow) = flow {
-        water.flow = flow;
-    }
     let e = edit
         .world
         .entity_mut(id)

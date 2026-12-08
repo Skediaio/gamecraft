@@ -552,6 +552,18 @@ pub const WATER_POINT_GAP_MIN_M: f64 = 0.01;
 /// the strongest tidal race (about 10 m/s), and far below the fastest a body is given.
 pub const WATER_FLOW_MAX_MPS: f64 = 20.0;
 
+/// Most points of a river's course (`water.river.points`): the water at a point is found from
+/// the nearest piece of the course, so a course is kept to a length a world asks about often; a
+/// longer river is two entities end to end.
+pub const RIVER_POINTS_MAX: usize = 256;
+/// Narrowest a river (`water.river.width_m`) before its entity's scale, metres: a rill.
+pub const RIVER_WIDTH_MIN_M: f64 = 0.1;
+/// Widest a river (`water.river.width_m`) before its entity's scale, metres: a great river a
+/// world of a few kilometres can hold.
+pub const RIVER_WIDTH_MAX_M: f64 = 500.0;
+/// Width of a river that does not say it, metres: as wide as the default road.
+pub const RIVER_WIDTH_DEFAULT_M: f64 = 6.0;
+
 /// Largest sag of a `cable`: how far it hangs below the middle of the line between its ends
 /// (before its entity's scale), metres.
 pub const CABLE_SAG_MAX_M: f64 = 1000.0;

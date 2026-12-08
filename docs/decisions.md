@@ -47,6 +47,50 @@ a game master on a running world. Decisions:
 Open after this: a river along a line, currents that vary over an area or over time, floating
 bodies, a flowing pond in the picture.
 
+### 2026-12-08: A river is a strip along a course, with a level per point and a current along it
+
+The roadmap's water item left "a river along a line" open. A `water` component with a `river` is
+one now (`design/water.md`, *Rivers*): a polyline of 2 to 256 points with a level at each, a
+width and a speed, read by every rule that reads an area and drawn as a sloped strip. Decisions:
+
+- **A river is a form of the `water` component, not a component of its own** (`river` beside
+  `outline`; one of the two, never both). Depth, wading, swimming, the flow's carry, the splash,
+  rounds in water, the ground queries and the navigation mesh were all written over "the surface
+  that covers a point": one more kind of surface goes through the same door. A new component
+  would have doubled each of them.
+- **A level per point (`levels_m`), not a fall per metre.** A river follows a valley, whose fall
+  is not the same everywhere: a steep piece between two close points is rapids, a level one a
+  pool. A constant fall makes every reach alike, and a slope that changes would have needed
+  breakpoints anyway. The surface never rises along the course (refused), and falls in a
+  straight line between two points.
+- **One width for the whole river** (`width_m`), one strip with round ends. A river that widens
+  is two rivers, as a weir is (a step in the surface is refused).
+- **The water is found from the nearest piece of the course**, and the piece downstream counts
+  where two are as near, so a course that crosses itself is its lower reach there. Every reader
+  goes through one function (`water_areas`' `surface_at`), as for an area: of several waters the
+  highest surface counts.
+- **The current runs along the piece, at `speed_mps` times a share that falls from the whole in
+  mid-stream to a quarter at the banks** (`RIVER_BANK_FLOW_SHARE`; a parabola). It is the area's
+  `flow` at the point: what a flow does (*Flow*) needed no change. The share at the banks is not
+  0, so nothing that floats is stuck at an edge where two pieces meet. `speed_mps` 0 is a river
+  that carries nothing, and the path is skipped bit for bit as still water is.
+- **The entity stands at the source, on the surface;** points are offsets in its frame, as a
+  road's are (turned and scaled), levels times its scale in height, the width as a road's width.
+  `water.add` and `water.set` take the form; the answers gain `length_m` and `fall_m`.
+- **The picture is one sloped strip per river** (`gamecraft_render::mesh::water_strip`), with the
+  pond's water material: an item with a reflection plane at the top of what is visible of it, so
+  a long river's planar reflections are right only near that height. One plane per height band
+  of an item is a VisionCraft feature, to ask for there (rule 13); a river's current does not
+  reach the picture, as a pond's does not.
+- **Crossings of a sloped surface are searched along the way** (8 stations, then 32 halvings:
+  `RiverCourse::crossing` and `leaving`). Flat areas keep their exact old arithmetic, so no
+  world without a river moved a hash. All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`
+  only; `gamecraft-wasmcheck`'s `river-carry` scenario plays it natively and as wasm.
+
+Open after this: a river that shapes the terrain (a bed cut into the ground), a river that
+widens, a sloped river's reflections in the picture.
+
+
 ### 2026-12-08: A clip of a model's nodes loops and blends where its file says so, a model may autoplay a clip, and a host without a window is handed the steps' shots
 
 M3's item 13 left two things open (`roadmap.md`): looping clips and blends, and a host other

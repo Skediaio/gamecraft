@@ -140,8 +140,22 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "barrel-velocity",
             "attachment-body",
             "water-flow",
+            "river-carry",
         ]
     );
+}
+
+/// The `river-carry` scenario (`docs/design/water.md`, *Rivers*) hashes what the ground says
+/// at three places, every second for 30 s, and where two swimmers carried by a river ended.
+#[test]
+fn the_river_carry_scenario_hashes_the_ground_each_second_and_where_they_ended() {
+    let o = outcome("river-carry");
+    let mut expected: Vec<String> = vec!["the ground".to_owned()];
+    for tick in 0..=30 {
+        expected.push(format!("tick {}", tick * 60));
+    }
+    expected.push("where they ended".to_owned());
+    assert_eq!(labels(&o), expected);
 }
 
 /// The barrel scenario (`barrel-velocity`) hashes tick 0, four `query.aim` answers with the

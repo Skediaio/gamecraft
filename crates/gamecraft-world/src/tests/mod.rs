@@ -39,6 +39,7 @@ mod orientation;
 mod parts;
 mod prefab;
 mod prism;
+mod river;
 mod road;
 mod road_junctions;
 mod scale;

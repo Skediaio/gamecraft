@@ -56,6 +56,20 @@
 //! The areas come from the world's `water` components ([`gamecraft_world::water_areas`]) in
 //! id order; where several cover a point the highest surface counts. Nothing here has a
 //! state of its own: the depth follows from the character's position.
+
+//! # Rivers
+//!
+//! A water may be a river ([`gamecraft_world::River`], `docs/design/water.md`, *Rivers*): a
+//! strip of water along a course whose surface falls from point to point and whose water runs
+//! along it, fastest in mid-stream. A river is one more area here ([`Waters`]), asked at a
+//! point as every area is ([`gamecraft_world::surface_at`]): its level and flow at the point
+//! are those of the nearest piece of its course, and the highest surface still counts where a
+//! river meets a lake or the sea. So wading, swimming, the flow, a round's way and a landing
+//! read it through the same functions, and nothing in the simulation knows of a course. Only
+//! where a round's way is cut at the surface does the shape of the surface matter: an area's
+//! is flat and a river's slopes, so a way is looked for the surface of a river station by
+//! station ([`gamecraft_world::RiverCourse::crossing`],
+//! [`gamecraft_world::RiverCourse::leaving`]).
 //!
 //! # Flow
 //!
@@ -161,10 +175,15 @@ impl Waters {
         self.areas.is_empty()
     }
 
+    /// The area of the entity `id`, when it is water: the river a round lies in, for one.
+    pub(crate) fn get(&self, id: EntityId) -> Option<&WaterArea> {
+        self.areas.iter().find(|area| area.entity == id)
+    }
+
     /// Whether any area flows: only then does a flow carry anything, so a world of still water
-    /// (or without water) moves as it did, to the bit.
+    /// (or without water) moves as it did, to the bit. A river that runs flows.
     pub(crate) fn has_flow(&self) -> bool {
-        self.areas.iter().any(|area| area.flow != [0.0; 2])
+        self.areas.iter().any(WaterArea::flows)
     }
 
     /// How the water flows at (`x`, `z`): the flow of the surface that counts there
@@ -180,10 +199,10 @@ impl Waters {
     /// The flow that carries a body whose base is at (`x`, `y`, `z`): the flow of the highest
     /// surface covering (`x`, `z`) when it lies above the body's base; `None` on dry land, over
     /// the water, and in still water. A body is in the water from the first centimetre of it,
-    /// as a character's feet are.
+    /// as a character's feet are. A river's flow at the point is along its course there.
     pub(crate) fn flow_over(&self, x: f64, y: f64, z: f64) -> Option<[f64; 2]> {
-        let area = gamecraft_world::surface_at(&self.areas, x, z)?;
-        (area.level > y && area.flow != [0.0; 2]).then_some(area.flow)
+        let surface = gamecraft_world::surface_at(&self.areas, x, z)?;
+        (surface.level > y && surface.flow != [0.0; 2]).then_some(surface.flow)
     }
 
     /// The depth of the water over the ground `feet` high at (`x`, `z`): that of the highest
@@ -198,8 +217,10 @@ impl Waters {
     /// Where the way from `from` to `to` crosses the surface of an area going down, with the
     /// area: the first surface below `from`'s height and at or above `to`'s that covers the
     /// crossing and lies over the ground there (`heights`, where there is a terrain: without
-    /// one the whole area is water). `None` when the way meets no surface (it starts under
-    /// it, ends above it, or crosses where the ground is at or above the level).
+    /// one the whole area is water). A river's surface slopes along its course, so the way is
+    /// looked for it station by station ([`gamecraft_world::RiverCourse::crossing`]).
+    /// `None` when the way meets no surface (it starts under it, ends above it, or crosses
+    /// where the ground is at or above the level).
     pub(crate) fn crossing(
         &self,
         from: [f64; 3],
@@ -213,37 +234,45 @@ impl Waters {
             return None;
         }
         // The highest surface the way comes down through: of areas that overlap, the one that
-        // counts at the point ([`gamecraft_world::surface_at`]).
+        // counts at the point ([`gamecraft_world::surface_at`]). The first of the highest, as
+        // it chooses.
         let best = self
             .areas
             .iter()
-            .filter(|area| from[1] > area.level && to[1] <= area.level)
-            .map(|area| {
-                let share = (from[1] - area.level) / (from[1] - to[1]);
-                let point = [
-                    from[0] + (to[0] - from[0]) * share,
-                    area.level,
-                    from[2] + (to[2] - from[2]) * share,
-                ];
-                (area, point)
-            })
-            .filter(|(area, point)| {
-                area.covers(point[0], point[2])
-                    && heights.is_none_or(|h| {
-                        h.height_at(point[0], point[2])
-                            .is_none_or(|g| g < area.level)
+            .filter_map(|area| {
+                if let Some(river) = &area.river {
+                    return river
+                        .crossing(from, to, heights)
+                        .map(|point| (area, point, point[1]));
+                }
+                (from[1] > area.level && to[1] <= area.level)
+                    .then(|| {
+                        let share = (from[1] - area.level) / (from[1] - to[1]);
+                        let point = [
+                            from[0] + (to[0] - from[0]) * share,
+                            area.level,
+                            from[2] + (to[2] - from[2]) * share,
+                        ];
+                        (area, point, area.level)
+                    })
+                    .filter(|(area, point, _)| {
+                        area.covers(point[0], point[2])
+                            && heights.is_none_or(|h| {
+                                h.height_at(point[0], point[2])
+                                    .is_none_or(|g| g < area.level)
+                            })
                     })
             })
-            // The first of the highest, as `surface_at` chooses.
-            .min_by(|(a, _), (b, _)| b.level.total_cmp(&a.level))?;
+            .min_by(|a, b| b.2.total_cmp(&a.2))?;
         Some((best.0.entity, best.1))
     }
 
     /// The water a character landing with its feet at `feet` splashes in: the surface that
     /// counts at (`x`, `z`) when it lies above the feet, with its level. `None` on dry land.
     pub(crate) fn landing(&self, x: f64, z: f64, feet: f64) -> Option<(EntityId, f64)> {
-        let area = gamecraft_world::surface_at(&self.areas, x, z)?;
-        (area.level > feet && area.level.is_finite()).then_some((area.entity, area.level))
+        let surface = gamecraft_world::surface_at(&self.areas, x, z)?;
+        (surface.level > feet && surface.level.is_finite())
+            .then_some((surface.area.entity, surface.level))
     }
 
     /// The water a point lies in: the surface that counts at its (`x`, `z`)
@@ -261,10 +290,13 @@ impl Waters {
             return None;
         }
         let [x, y, z] = position;
-        let area = gamecraft_world::surface_at(&self.areas, x, z)?;
-        (y <= area.level
-            && heights.is_none_or(|h| h.height_at(x, z).is_none_or(|ground| ground < area.level)))
-        .then_some(area)
+        let surface = gamecraft_world::surface_at(&self.areas, x, z)?;
+        (y <= surface.level
+            && heights.is_none_or(|h| {
+                h.height_at(x, z)
+                    .is_none_or(|ground| ground < surface.level)
+            }))
+        .then_some(surface.area)
     }
 }
 
@@ -315,6 +347,7 @@ mod tests {
             level,
             outline,
             flow: [0.0, 0.0],
+            river: None,
         }
     }
 

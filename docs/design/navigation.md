@@ -113,7 +113,8 @@ Per voxel column, in the order of height:
   around its eight corners, turned as the simulation turns them. It contains the box everywhere,
   so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which
   plans round it (*What is not here yet*).
-- **Water** (`water` components): the highest surface over the column; its depth over a surface
+- **Water** (`water` components): the highest surface over the column, an area's at its level or
+  a river's at the level of its course there (`water.md`, *Rivers*); its depth over a surface
   decides whether that surface is walkable. For an agent that swims, water deeper than
   `max_depth_m` is itself a surface to swim on (*Swimming*).
 - **Characters** never block (they move; the simulation pushes them).

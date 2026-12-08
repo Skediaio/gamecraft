@@ -237,13 +237,15 @@ fn ground_at(field: &HeightField, x: f64, z: f64, tan2: f64) -> Option<(i32, boo
     Some((quantise_mm(height)?, sx * sx + sz * sz <= tan2))
 }
 
-/// The highest water level over (`x`, `z`), in millimetres; `None` on dry land.
+/// The highest water level over (`x`, `z`), in millimetres; `None` on dry land. A river's
+/// level is the one at the point of its course ([`WaterArea::surface_at`]), so the surface of
+/// a tile follows the river's fall.
 fn water_level(water: &[WaterBox], x: f64, z: f64) -> Option<i32> {
     let mut best = NO_HEIGHT;
     for box_ in water {
         if box_.may_cover(x, z)
-            && box_.area.covers(x, z)
-            && let Some(level) = quantise_mm(box_.area.level)
+            && let Some((level, _)) = box_.area.surface_at(x, z)
+            && let Some(level) = quantise_mm(level)
         {
             best = best.max(level);
         }

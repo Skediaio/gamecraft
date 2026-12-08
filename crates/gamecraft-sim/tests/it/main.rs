@@ -56,6 +56,7 @@ mod projectile_cells;
 mod queries;
 mod recoil;
 mod revive;
+mod river;
 mod roads;
 mod rounds;
 mod scale;

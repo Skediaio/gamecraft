@@ -5,20 +5,25 @@
 //! entity's position, over the polygon `outline` (`[x, z]` offsets from the entity's position,
 //! turned by its `rotation_y_deg` and multiplied by its scale), or everywhere when the outline
 //! is empty (the sea out to the horizon); and the water moves at `flow`, a velocity on the
-//! ground plane. Nothing else is stored: whether a point is under water follows from the
-//! outline and the level, and its depth from the ground there.
+//! ground plane. A water that is a **river** has a `river` block instead: a strip of water along
+//! a course, whose surface falls and whose water runs along it (`river`). Nothing else is
+//! stored: whether a point is under water follows from the outline, or the course, and the
+//! level, and its depth from the ground there.
 //!
 //! **The surface is derived** ([`Water::outline_in_world`], [`inside_outline`]): the outline in
 //! world axes, and the even-odd rule over it, the rule the renderer's water uses too, so the
 //! picture and the simulation agree on where the water is. A point is under water when an area
 //! covers it and its ground lies below the area's level; of areas that overlap, the highest
-//! surface counts (a lake in a flooded plain is the lake), and so does its flow. Everything is
-//! `f64` with `+`, `-`, `*` and `/` only: deterministic on every platform.
+//! surface counts (a lake in a flooded plain is the lake), and so does its flow. A river is one
+//! more area, read through the same functions ([`surface_at`]): its level and flow are those of
+//! the nearest piece of its course at the point. Everything is `f64` with `+`, `-`, `*` and `/`
+//! only: deterministic on every platform.
 
 use crate::error::Ctx;
 use crate::limits::{
     MAX_COORDINATE_M, WATER_FLOW_MAX_MPS, WATER_POINT_GAP_MIN_M, WATER_POINTS_MAX,
 };
+use crate::river::{River, RiverCourse};
 use crate::{Entity, EntityId, World, WorldError};
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
@@ -44,6 +49,13 @@ pub struct Water {
     /// both axes, so no file and no hash changes for still water.
     #[serde(default, skip_serializing_if = "is_still")]
     pub flow: [f64; 2],
+    /// A river along a line instead of an area: a strip of water of one width along a course,
+    /// whose surface falls from point to point and whose water runs along the course, fastest in
+    /// mid-stream (`river`). A water is an area (`level_m`, `outline`, `flow`) or a river, never
+    /// both: with a river the level is 0, the outline is empty and the flow is still. Not
+    /// written when left out, so no file of an area changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub river: Option<River>,
 }
 
 impl Default for Water {
@@ -53,6 +65,7 @@ impl Default for Water {
             level_m: 0.0,
             outline: Vec::new(),
             flow: [0.0; 2],
+            river: None,
         }
     }
 }
@@ -75,6 +88,15 @@ impl Water {
             level_m,
             outline,
             flow: [0.0; 2],
+            river: None,
+        }
+    }
+
+    /// Water that is `river` along a line (`docs/design/water.md`, *Rivers*).
+    pub fn with_river(river: River) -> Water {
+        Water {
+            river: Some(river),
+            ..Water::default()
         }
     }
 
@@ -111,6 +133,34 @@ impl Water {
     }
 
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        // A water is an area or a river: with a river, nothing of an area is set.
+        if let Some(river) = &self.river {
+            let n = self.outline.len();
+            if n != 0 {
+                return Err(ctx.invalid(
+                    "water.outline",
+                    format!("{n} points"),
+                    "a water is an area (an outline) or a river, not both; leave the outline \
+                     out with `river`",
+                ));
+            }
+            if !is_zero_level(&self.level_m) {
+                return Err(ctx.invalid(
+                    "water.level_m",
+                    self.level_m,
+                    "a river's surface is the levels of its course (`river.levels_m`); leave \
+                     this at 0",
+                ));
+            }
+            if !is_still(&self.flow) {
+                return Err(ctx.invalid(
+                    "water.flow",
+                    format!("[{}, {}]", self.flow[0], self.flow[1]),
+                    "a river's water runs along its course (`river.speed_mps`); leave the flow \
+                     out",
+                ));
+            }
+        }
         ctx.range(
             "water.level_m",
             self.level_m,
@@ -179,50 +229,123 @@ impl Water {
                 ));
             }
         }
+        if let Some(river) = &self.river {
+            river.validate(ctx)?;
+        }
         Ok(())
     }
 }
 
-/// One water area of a world in world axes: what the simulation, the queries and the renderer
-/// read.
+/// One water area of a world in world axes: what the simulation, the queries, the navigation
+/// and the renderer read. An area (a flat surface at one level over an outline, or everywhere) or
+/// a river (a strip along a course): both are asked the same way, at a point
+/// ([`WaterArea::surface_at`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaterArea {
     /// The entity with the `water` component.
     pub entity: EntityId,
-    /// The height of the surface, metres.
+    /// The height of the surface, metres: of a river, at its source (its surface falls along the
+    /// course: [`WaterArea::level_at`] at a point).
     pub level: f64,
-    /// The outline in world axes; empty: everywhere.
+    /// The outline in world axes; empty: everywhere. A river has none: it is not the sea
+    /// ([`WaterArea::is_river"]).
     pub outline: Vec<[f64; 2]>,
     /// How the water flows, `[x, z]` metres per second on the world axes; `[0, 0]` for still
-    /// water, and for a flow that is not two finite numbers (validation refuses one).
+    /// water, and for a flow that is not two finite numbers (validation refuses one). A river's
+    /// water runs along its course instead ([`WaterArea::flow_at"]).
+    pub flow: [f64; 2],
+    /// The river this area is, with its course in world axes; `None` for an area.
+    pub river: Option<RiverCourse>,
+}
+
+/// The surface that counts at a point: the area it belongs to, how high it is there and how its
+/// water moves there ([`surface_at`]). A river's level and flow are those of the nearest piece
+/// of its course at the point, so they are read once and given together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterSurface<'a> {
+    /// The area.
+    pub area: &'a WaterArea,
+    /// The height of its surface at the point, metres.
+    pub level: f64,
+    /// How its water moves at the point, `[x, z]` metres per second on the world axes.
     pub flow: [f64; 2],
 }
 
 impl WaterArea {
+    /// Whether this is a river (a strip along a course), not an area over an outline.
+    pub fn is_river(&self) -> bool {
+        self.river.is_some()
+    }
+
+    /// Whether this is water everywhere (the sea out to the horizon): an area without an
+    /// outline. A river has no outline either, and is not this.
+    pub fn is_everywhere(&self) -> bool {
+        self.outline.is_empty() && self.river.is_none()
+    }
+
     /// Whether the area covers the point (`x`, `z`) of the ground plane: everywhere without an
-    /// outline, else by the even-odd rule over the outline ([`inside_outline`]). An outline
-    /// with fewer than three usable points covers nothing.
+    /// outline, else by the even-odd rule over the outline ([`inside_outline`]); a river within
+    /// half the width of its course ([`RiverCourse::covers`]). An outline with fewer than three
+    /// usable points covers nothing.
     pub fn covers(&self, x: f64, z: f64) -> bool {
+        if let Some(river) = &self.river {
+            return river.covers(x, z);
+        }
         if x.is_nan() || z.is_nan() {
             return false;
         }
         self.outline.is_empty() || inside_outline([x, z], &self.outline)
     }
 
+    /// The surface of this area at (`x`, `z`): how high it is there and how its water moves
+    /// there, when the area covers the point; `None` elsewhere. An area's level is one height and
+    /// its flow one velocity; a river's are those of the nearest piece of its course at the
+    /// point ([`RiverCourse::place`]).
+    pub fn surface_at(&self, x: f64, z: f64) -> Option<(f64, [f64; 2])> {
+        if let Some(river) = &self.river {
+            return river.place(x, z).map(|place| (place.level, place.flow));
+        }
+        self.covers(x, z).then_some((self.level, self.flow))
+    }
+
+    /// The height of the surface at (`x`, `z`) when the area covers the point; `None` elsewhere.
+    pub fn level_at(&self, x: f64, z: f64) -> Option<f64> {
+        self.surface_at(x, z).map(|(level, _)| level)
+    }
+
+    /// The height of this area's surface at (`x`, `z`) anyway: as [`WaterArea::level_at`] where
+    /// it covers the point, and for a river the level at the nearest point of its course where it
+    /// does not (something under a river's surface is flown by it wherever a stretch of its way
+    /// ends). An area's own level.
+    pub fn level_near(&self, x: f64, z: f64) -> f64 {
+        match &self.river {
+            Some(river) => river.nearest(x, z).map_or(self.level, |place| place.level),
+            None => self.level,
+        }
+    }
+
+    /// Whether the area's water moves: a flow that is not still, or a river that runs.
+    pub fn flows(&self) -> bool {
+        self.flow != [0.0; 2] || self.river.as_ref().is_some_and(|r| r.speed_mps != 0.0)
+    }
+
     /// The depth of the water over a point of the ground `feet` high at (`x`, `z`): `None`
     /// when the area does not cover the point or the ground is at or above the surface.
     pub fn depth_over(&self, x: f64, z: f64, feet: f64) -> Option<f64> {
-        if !self.covers(x, z) || !feet.is_finite() {
+        if !feet.is_finite() {
             return None;
         }
-        let depth = self.level - feet;
+        let depth = self.level_at(x, z)? - feet;
         (depth > 0.0).then_some(depth)
     }
 
-    /// The area enclosed by the outline in square metres (0 for water everywhere: it has no
-    /// end, and the callers treat it apart), by the shoelace formula; its sign says which way
-    /// the outline runs.
+    /// The area of the surface in square metres: that enclosed by the outline, by the shoelace
+    /// formula (0 for water everywhere: it has no end, and the callers treat it apart; its sign
+    /// says which way the outline runs), or a river's strip along its course.
     pub fn signed_area_m2(&self) -> f64 {
+        if let Some(river) = &self.river {
+            return river.area_m2();
+        }
         let n = self.outline.len();
         let mut sum = 0.0;
         for i in 0..n {
@@ -238,14 +361,16 @@ impl WaterArea {
     }
 }
 
-/// Every water area of `world`, in id order of their entities, each with its outline in world
-/// axes ([`water_area`] per entity).
+/// Every water area of `world`, in id order of their entities, each with its outline, or its
+/// course, in world axes ([`water_area`] per entity).
 pub fn water_areas(world: &World) -> Vec<WaterArea> {
     world.entities().filter_map(water_area).collect()
 }
 
-/// The water area of the entity `e` has a `water` component for, with its outline in world
-/// axes; `None` without one, or when its surface is not a usable height.
+/// The water area of the entity `e` has a `water` component for, with its outline or its course
+/// in world axes; `None` without one, or when its surface is not a usable height (a river whose
+/// course does not lie within the world's coordinate limit has none, as an area whose level lies
+/// beyond it has none).
 pub fn water_area(e: &Entity) -> Option<WaterArea> {
     let water = e.water()?;
     let flow = water.flow;
@@ -254,38 +379,57 @@ pub fn water_area(e: &Entity) -> Option<WaterArea> {
     } else {
         [0.0; 2]
     };
+    let level = water.surface_y(e)?;
+    let (outline, level, river) = match water.river.as_ref() {
+        Some(river) => {
+            let course = river.course_in_world(e)?;
+            // The river's level is its surface at its source; it has no outline.
+            let source = course.points.first().map_or(level, |p| p[1]);
+            (Vec::new(), source, Some(course))
+        }
+        None => (water.outline_in_world(e), level, None),
+    };
     Some(WaterArea {
         entity: e.id,
-        level: water.surface_y(e)?,
-        outline: water.outline_in_world(e),
+        level,
+        outline,
         flow,
+        river,
     })
 }
 
-/// Of `areas`, the one whose surface counts at (`x`, `z`): the highest level among those that
-/// cover the point. `None` on dry land.
-pub fn surface_at(areas: &[WaterArea], x: f64, z: f64) -> Option<&WaterArea> {
-    let mut best: Option<&WaterArea> = None;
-    for area in areas.iter().filter(|a| a.covers(x, z)) {
-        if best.is_none_or(|b| area.level > b.level) {
-            best = Some(area);
+/// Of `areas`, the surface that counts at (`x`, `z`): that of the highest level among the areas
+/// that cover the point, with the level and the flow it has there. `None` on dry land. Of two as
+/// high, the first in id order.
+pub fn surface_at(areas: &[WaterArea], x: f64, z: f64) -> Option<WaterSurface<'_>> {
+    let mut best: Option<WaterSurface<'_>> = None;
+    for area in areas {
+        if let Some((level, flow)) = area.surface_at(x, z)
+            && best.is_none_or(|b| level > b.level)
+        {
+            best = Some(WaterSurface { area, level, flow });
         }
     }
     best
 }
 
 /// The depth of the water over a point of the ground `feet` high at (`x`, `z`): that of the
-/// surface that counts there ([`surface_at`]); `None` on dry land.
+/// surface that counts there ([`surface_at`]); `None` on dry land and for feet that are not a
+/// number.
 pub fn depth_at(areas: &[WaterArea], x: f64, z: f64, feet: f64) -> Option<f64> {
-    surface_at(areas, x, z).and_then(|a| a.depth_over(x, z, feet))
+    if !feet.is_finite() {
+        return None;
+    }
+    let depth = surface_at(areas, x, z)?.level - feet;
+    (depth > 0.0).then_some(depth)
 }
 
 /// How the water flows at (`x`, `z`): the flow of the surface that counts there
 /// ([`surface_at`]), `[x, z]` metres per second on the world axes; `None` on dry land. Of
 /// areas that overlap, the highest surface's flow counts, as its level does; of two as high,
-/// the first in id order.
+/// the first in id order. A river's is along its course there, fastest in mid-stream.
 pub fn flow_at(areas: &[WaterArea], x: f64, z: f64) -> Option<[f64; 2]> {
-    surface_at(areas, x, z).map(|a| a.flow)
+    surface_at(areas, x, z).map(|s| s.flow)
 }
 
 /// Whether the point `p` (`[x, z]`) lies inside the closed polygon `outline` (its last point

@@ -11,11 +11,15 @@
 //!   standing on the origin (base at y = 0), to be scaled per entity.
 //! - [`decal_quad`]: the quad every decal is drawn with, a metre square facing +Z.
 //! - [`character`]: a character's body and the visor that shows where it faces.
+//! - [`water_polygon`], [`water_fan`]: a flat water surface over an outline (a pond).
+//! - [`water_strip`]: the surface of a river along its course, where the simulation says the
+//!   water is and how high.
 //!
 //! Triangles are counter-clockwise seen from outside (from above, for the terrain); normals
 //! are unit length.
 
-use gamecraft_world::{Character, HeightField};
+use gamecraft_math::Portable;
+use gamecraft_world::{Character, HeightField, RiverCourse};
 use glam::{DMat4, DVec3};
 
 /// Most cells along one side of a terrain chunk.
@@ -599,6 +603,172 @@ pub fn water_fan(outline: &[[f64; 2]], level: f64) -> MeshData {
     mesh
 }
 
+/// The finest step of the arcs of a river's surface: a half-disc is 16 triangles.
+const WATER_ARC_STEP_RAD: f64 = core::f64::consts::PI / 16.0;
+
+/// The surface of a river ([`RiverCourse`]): the strip of water the simulation reads, drawn as
+/// it is read ([`RiverCourse::place`]), facing up. Each piece of the course is a quad between
+/// its cross-sections, sloping from the one end's level to the other's; a half-disc closes the
+/// source and the mouth, at their levels; and where the course bends, the slice of the disc
+/// beyond both cross-sections fills the outside of the bend, at the level of the corner (inside
+/// the bend the quads overlap). So where the picture shows water is where
+/// [`RiverCourse::covers`] says water, at the height of [`RiverCourse::place`]. VisionCraft
+/// draws an item as flat water with one reflection plane, at the top of what is visible of it:
+/// a river's planar reflection covers what lies within 5 cm of that top, and the rest reflects
+/// the screen or the sky (`water.rs`). A course that cannot be read gives no triangles.
+pub fn water_strip(course: &RiverCourse) -> MeshData {
+    let mut mesh = MeshData::default();
+    let half = course.half_width();
+    let points = &course.points;
+    if points.len() < 2
+        || !(half > 0.0)
+        || !half.is_finite()
+        || points.iter().flatten().any(|c| !c.is_finite())
+    {
+        return mesh;
+    }
+    let up = [0.0, 1.0, 0.0];
+    // A triangle facing up, whatever the order its corners are given in.
+    let tri = |mesh: &mut MeshData, corner: [[f64; 3]; 3], normal: [f64; 3]| {
+        let index: Vec<u32> = corner.iter().map(|&p| mesh.vertex(p, normal)).collect();
+        let (Some(i), Some(j), Some(k)) = (index.first(), index.get(1), index.get(2)) else {
+            return;
+        };
+        // As `water_polygon`: counter-clockwise in (x, z) as the algebra counts it faces down.
+        if cross(xz(corner[0]), xz(corner[1]), xz(corner[2])) > 0.0 {
+            mesh.triangle(*i, *k, *j);
+        } else {
+            mesh.triangle(*i, *j, *k);
+        }
+    };
+    // A fan from `centre` over the arc of `radius` from angle `from` through `sweep` radians
+    // (in the (x, z) plane as the algebra counts it), at the centre's height.
+    let fan = |mesh: &mut MeshData, centre: [f64; 3], from: f64, sweep: f64, radius: f64| {
+        let segments = ((sweep.abs() / WATER_ARC_STEP_RAD).ceil() as usize).max(1);
+        let mut arc: Vec<[f64; 3]> = Vec::with_capacity(segments.saturating_add(1));
+        for k in 0..=segments {
+            let (sin, cos) = (from + sweep * (k as f64) / (segments as f64)).psin_cos();
+            arc.push([
+                centre[0] + radius * cos,
+                centre[1],
+                centre[2] + radius * sin,
+            ]);
+        }
+        for pair in arc.windows(2) {
+            let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else {
+                continue;
+            };
+            tri(mesh, [centre, *a, *b], up);
+        }
+    };
+    // Each piece: its unit direction on the ground plane, and its length; `None` for a piece
+    // of no length (a course read from whatever it was given).
+    let pieces: Vec<Option<([f64; 2], f64)>> = points
+        .iter()
+        .zip(points.iter().skip(1))
+        .map(|(a, b)| {
+            let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            let len2 = dx * dx + dz * dz;
+            (len2 > 0.0 && len2.is_finite() && dy.is_finite()).then(|| {
+                let len = len2.sqrt();
+                ([dx / len, dz / len], len)
+            })
+        })
+        .collect();
+    // The quads between the cross-sections, sloping along each piece.
+    for ((a, b), piece) in points.iter().zip(points.iter().skip(1)).zip(&pieces) {
+        let Some((d, len)) = piece else {
+            continue;
+        };
+        let across = [-d[1], d[0]];
+        // The unit normal of the sloping quad: the cross-section's direction, tilted along
+        // the piece by its fall.
+        let slope = (b[1] - a[1]) / len;
+        let normal = [-slope * d[0], 1.0, -slope * d[1]];
+        let length = (normal[0] * normal[0] + 1.0 + normal[2] * normal[2]).sqrt();
+        let normal = [normal[0] / length, 1.0 / length, normal[2] / length];
+        let (ax, az) = (a[0], a[2]);
+        let (bx, bz) = (b[0], b[2]);
+        let near_l = [ax + half * across[0], a[1], az + half * across[1]];
+        let near_r = [ax - half * across[0], a[1], az - half * across[1]];
+        let far_l = [bx + half * across[0], b[1], bz + half * across[1]];
+        let far_r = [bx - half * across[0], b[1], bz - half * across[1]];
+        tri(&mut mesh, [near_l, near_r, far_r], normal);
+        tri(&mut mesh, [near_l, far_r, far_l], normal);
+    }
+    // The angle of a direction on the ground plane, in the (x, z) plane as the algebra counts
+    // it; and the direction a quarter turn from `d`.
+    let angle_of = |d: [f64; 2]| d[1].patan2(d[0]);
+    let quarter = |d: [f64; 2]| [-d[1], d[0]];
+    // The disc at each end: behind the source, before the mouth, across the first and the last
+    // piece that has a length.
+    let (Some(source), Some(mouth)) = (points.first(), points.last()) else {
+        return mesh;
+    };
+    if let Some((d, _)) = pieces.iter().flatten().next() {
+        fan(
+            &mut mesh,
+            *source,
+            angle_of(quarter(*d)),
+            core::f64::consts::PI,
+            half,
+        );
+    }
+    if let Some((d, _)) = pieces.iter().flatten().next_back() {
+        fan(
+            &mut mesh,
+            *mouth,
+            angle_of(quarter(*d)),
+            -core::f64::consts::PI,
+            half,
+        );
+    }
+    // Where the course bends, the slice beyond both cross-sections on the outside of the bend.
+    for ((v, _), (into, out)) in points
+        .iter()
+        .skip(1)
+        .zip(points.iter().skip(2))
+        .zip(pieces.iter().zip(pieces.iter().skip(1)))
+    {
+        let (Some((d0, _)), Some((d1, _))) = (into, out) else {
+            continue;
+        };
+        let turn = d0[0] * d1[1] - d0[1] * d1[0];
+        if turn == 0.0 && d0[0] * d1[0] + d0[1] * d1[1] > 0.0 {
+            continue;
+        }
+        let (n0, n1) = ([-d0[1], d0[0]], [-d1[1], d1[0]]);
+        // The rays the slice lies between: the cross-sections' directions on the side the
+        // course turns away from.
+        let (from_ray, to_ray) = if turn > 0.0 {
+            ([-n0[0], -n0[1]], [-n1[0], -n1[1]])
+        } else {
+            (n0, n1)
+        };
+        let from = angle_of(from_ray);
+        let mut sweep = angle_of(to_ray) - from;
+        let full = 2.0 * core::f64::consts::PI;
+        if sweep > core::f64::consts::PI {
+            sweep -= full;
+        } else if sweep <= -core::f64::consts::PI {
+            sweep += full;
+        }
+        // The short way round lies in the slice when its middle is beyond the cross-section
+        // of the piece that comes in; a hairpin's other half is the one.
+        let (sin, cos) = (from + sweep * 0.5).psin_cos();
+        if cos * d0[0] + sin * d0[1] < 0.0 {
+            sweep -= if sweep > 0.0 { full } else { -full };
+        }
+        fan(&mut mesh, *v, from, sweep, half);
+    }
+    mesh
+}
+
+/// `[x, z]` of a position.
+fn xz(p: [f64; 3]) -> [f64; 2] {
+    [p[0], p[2]]
+}
+
 fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
@@ -1017,6 +1187,153 @@ pub fn character(c: &Character) -> CharacterMeshes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A river from (0, 0) to (40, 0) to (70, 30), 6 m wide, its surface falling from 10 m to
+    /// 9.8 m to 9.5 m.
+    fn bent() -> RiverCourse {
+        RiverCourse::new(
+            vec![[0.0, 10.0, 0.0], [40.0, 9.8, 0.0], [70.0, 9.5, 30.0]],
+            6.0,
+            1.0,
+        )
+    }
+
+    /// The height of the surface of `mesh` over (`x`, `z`): of the first of its triangles that
+    /// holds the point, by barycentric interpolation; `None` where it holds none.
+    fn surface_over(mesh: &MeshData, x: f64, z: f64) -> Option<f64> {
+        for tri in mesh.triangles() {
+            let mut p = [[0.0; 2]; 3];
+            let mut y = [0.0; 3];
+            for k in 0..3 {
+                let v = mesh.positions.get(tri[k] as usize).copied()?;
+                p[k] = [f64::from(v[0]), f64::from(v[2])];
+                y[k] = f64::from(v[1]);
+            }
+            let (a, b, c) = (p[0], p[1], p[2]);
+            let det = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+            if det == 0.0 {
+                continue;
+            }
+            let l0 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (z - c[1])) / det;
+            let l1 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (z - c[1])) / det;
+            let l2 = 1.0 - l0 - l1;
+            if l0 >= -1e-9 && l1 >= -1e-9 && l2 >= -1e-9 {
+                return Some(l0 * y[0] + l1 * y[1] + l2 * y[2]);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_river_s_strip_is_where_the_simulation_says_the_water_is_at_its_height() {
+        let course = bent();
+        let mesh = water_strip(&course);
+        assert!(mesh.triangle_count() > 0);
+        // Every triangle faces up, and every normal points up.
+        for tri in mesh.triangles() {
+            let p: Vec<[f64; 3]> = tri
+                .iter()
+                .map(|&i| {
+                    mesh.positions
+                        .get(i as usize)
+                        .copied()
+                        .unwrap_or_default()
+                        .map(f64::from)
+                })
+                .collect();
+            assert!(cross(xz(p[0]), xz(p[1]), xz(p[2])) <= 0.0, "{p:?}");
+        }
+        assert!(mesh.normals.iter().all(|n| n[1] > 0.99));
+        // Over a grid of the ground plane, off the banks: the mesh holds water where the course
+        // covers the point, at the level the course gives there. The discs are 16-gons, whose
+        // chords lie up to 1.5 cm inside the bank, so within 2 cm of the bank either may say
+        // water without the other. Inside the bend the two quads overlap: the picture shows the
+        // one drawn first, the course the nearer piece, and their levels differ by millimetres
+        // there; each is the level of a piece whose strip covers the point.
+        let pieces = [
+            RiverCourse::new(vec![course.points[0], course.points[1]], 6.0, 1.0),
+            RiverCourse::new(vec![course.points[1], course.points[2]], 6.0, 1.0),
+        ];
+        let mut wet = 0;
+        let mut x = -4.0;
+        while x < 74.0 {
+            let mut z = -4.0;
+            while z < 34.0 {
+                let covered = course.covers(x, z);
+                let place = course.nearest(x, z).unwrap();
+                let drawn = surface_over(&mesh, x, z);
+                match (covered, drawn) {
+                    (true, Some(height)) => {
+                        wet += 1;
+                        let on_a_piece = pieces.iter().any(|piece| {
+                            piece
+                                .place(x, z)
+                                .is_some_and(|on| (height - on.level).abs() < 1e-5)
+                        });
+                        assert!(
+                            on_a_piece,
+                            "({x}, {z}): drawn {height}, the course {}",
+                            place.level
+                        );
+                    }
+                    (false, None) => {}
+                    _ => assert!(
+                        (place.across_m - 3.0).abs() < 2e-2,
+                        "({x}, {z}): covered {covered}, drawn {drawn:?}, {} m from the course",
+                        place.across_m
+                    ),
+                }
+                z += 0.29;
+            }
+            x += 0.37;
+        }
+        assert!(wet > 3000, "{wet} points of water");
+        // The ends' discs and the outside of the bend are the course's too.
+        let place = course.place(-2.0, 0.0).unwrap();
+        assert!((surface_over(&mesh, -2.0, 0.0).unwrap() - place.level).abs() < 1e-5);
+        let place = course.place(41.0, -2.5).unwrap();
+        assert!((surface_over(&mesh, 41.0, -2.5).unwrap() - place.level).abs() < 1e-5);
+        assert!(surface_over(&mesh, 41.0, -3.5).is_none());
+        assert!(surface_over(&mesh, -3.5, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_river_s_strip_is_two_quads_short_and_closes_hairpins_with_a_half_disc() {
+        // A straight course: a quad, and a half-disc at either end.
+        let straight = RiverCourse::new(vec![[0.0, 1.0, 0.0], [10.0, 0.5, 0.0]], 4.0, 0.0);
+        assert_eq!(water_strip(&straight).triangle_count(), 2 + 16 + 16);
+        // A course that comes back on itself ends where it began: the half-disc beyond the
+        // turn is water, the one over the course's own quads is not drawn twice.
+        let hairpin = RiverCourse::new(
+            vec![[0.0, 10.0, 0.0], [10.0, 9.0, 0.0], [0.0, 8.0, 0.0]],
+            6.0,
+            1.0,
+        );
+        let mesh = water_strip(&hairpin);
+        assert_eq!(mesh.triangle_count(), 4 + 16 + 16 + 16);
+        let place = hairpin.place(10.0, 2.5).unwrap();
+        assert!((surface_over(&mesh, 10.0, 2.5).unwrap() - place.level).abs() < 1e-5);
+        assert!(surface_over(&mesh, 10.0, 3.5).is_none());
+        // A course that cannot be read gives no triangles.
+        for course in [
+            RiverCourse::new(Vec::new(), 6.0, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0]], 6.0, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0], [10.0, 1.0, 0.0]], 0.0, 1.0),
+            RiverCourse::new(vec![[0.0, 1.0, 0.0], [10.0, f64::NAN, 0.0]], 6.0, 1.0),
+            RiverCourse::new(vec![[f64::INFINITY, 1.0, 0.0], [10.0, 1.0, 0.0]], 6.0, 1.0),
+        ] {
+            assert_eq!(water_strip(&course).triangle_count(), 0, "{course:?}");
+        }
+        // A course with a piece of no length is drawn without it.
+        let stub = RiverCourse::new(
+            vec![[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [10.0, 0.5, 0.0]],
+            4.0,
+            0.0,
+        );
+        let mesh = water_strip(&stub);
+        assert_eq!(mesh.triangle_count(), 2 + 16 + 16);
+        assert!((surface_over(&mesh, 5.0, 0.0).unwrap() - 0.75).abs() < 1e-5);
+    }
 
     #[test]
     fn the_glow_quad_is_textured_once_upright_seen_from_the_front() {
