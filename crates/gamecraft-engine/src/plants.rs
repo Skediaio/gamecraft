@@ -162,6 +162,7 @@ pub fn species_table() -> BTreeMap<String, PlantSpecies> {
                     crown_base_m: s.crown_base_m,
                     density_per_m: s.leaf_density_per_m,
                     deciduous: s.deciduous,
+                    hedge: s.category == Category::Hedge,
                 },
             )
         })

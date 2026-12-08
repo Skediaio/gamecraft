@@ -23,13 +23,21 @@
 //! Nothing of this counts for a line that starts outside every crown: a hedge in between hides
 //! both ways.
 //!
+//! A **hedge** is a row of plants of a species the table marks as a hedge kind
+//! ([`PlantSpecies::hedge`]), each within [`HEDGE_GAP_M`] of the next: its plants are not three
+//! shrubs to the eye but one wall of leaves. Where two of them stand close enough
+//! ([`hedge_neighbours`]) a line of sight takes the slab between them as leaves, from the
+//! ground to the top of the crown, as wide as the crown, and not the plant's ellipsoid, which
+//! thins towards its ends and leaves the way between two plants open
+//! (`docs/design/ai.md`, *Concealment*).
+//!
 //! The engine hands the species over ([`crate::Sim::set_plant_species`]); a simulation without
 //! them sees through every plant. Pure `f64` maths in a fixed order (the plants in id order),
 //! and nothing of it is in the state hash: what is seen is worked out from the world each time.
 
 use std::collections::BTreeMap;
 
-use gamecraft_math::Portable;
+use gamecraft_math::{Orientation, Portable, rad_to_deg};
 use gamecraft_world::{Entity, EntityId, Plant, World};
 
 use crate::index::SpatialIndex;
@@ -55,7 +63,18 @@ pub struct PlantSpecies {
     /// grass, which keeps its blades through the winter, does not): the world's `leaf_fraction`
     /// then thins its crown.
     pub deciduous: bool,
+    /// Whether it is a hedge kind (the library's hedge segments): planted in a row, each
+    /// within [`HEDGE_GAP_M`] of the next, its plants are one line of leaves to a line of
+    /// sight and one cover to the cover query ([`hedge_neighbours`]). Off by default: a bush,
+    /// a tree and a tuft of grass stand alone whatever their neighbours are.
+    pub hedge: bool,
 }
+
+/// How far apart, centre to centre, two plants of a hedge kind may stand to be one hedge
+/// ([`hedge_neighbours`]). The library's hedge segments are 1 m long and tile end to end; two
+/// planted a little loose, with a gap no wider than a segment, are still one line of leaves,
+/// and three apart are two shrubs with a way between them.
+pub const HEDGE_GAP_M: f64 = 2.0;
 
 /// The share of its leaves a crown keeps when it is out of leaf: its branches and its twigs,
 /// which take away little of a line's visibility. An estimate, chosen so that a bare crown
@@ -261,13 +280,259 @@ fn leaf_in(
     })
 }
 
+/// Whether the table lists a species that is a hedge kind ([`PlantSpecies::hedge`]): only then
+/// does a line of sight or a cover query look for hedges at all, so a world whose table has
+/// none of them sees what it always saw.
+pub fn has_hedges(species: &BTreeMap<String, PlantSpecies>) -> bool {
+    species.values().any(|s| s.hedge)
+}
+
+/// The plant of `e` where it is of a hedge kind the table knows, with its species.
+fn hedge_kind<'a>(
+    e: &'a Entity,
+    species: &'a BTreeMap<String, PlantSpecies>,
+) -> Option<(&'a Plant, &'a PlantSpecies)> {
+    let plant = e.plant()?;
+    let known = species.get(&plant.species)?;
+    known.hedge.then_some((plant, known))
+}
+
+/// The plants of the same hedge kind as `e` within [`HEDGE_GAP_M`] of it, in id order: the
+/// hedge `e` stands in. Empty for a plant on its own, for one of a kind that is not a hedge
+/// kind or that the table does not list, and across a gap wider than a segment. Through
+/// `index` only the plants near it are looked at; without one, every one.
+pub fn hedge_neighbours(
+    world: &World,
+    index: Option<&SpatialIndex>,
+    e: &Entity,
+    species: &BTreeMap<String, PlantSpecies>,
+) -> Vec<EntityId> {
+    let Some((plant, _)) = hedge_kind(e, species) else {
+        return Vec::new();
+    };
+    let [x, _, z] = e.position;
+    if !(x.is_finite() && z.is_finite()) {
+        return Vec::new();
+    }
+    let kind = plant.species.as_str();
+    let near = match index {
+        Some(index) => index.near([x, z], HEDGE_GAP_M),
+        None => world.entities().map(|o| o.id).collect(),
+    };
+    near.into_iter()
+        .filter_map(|id| world.entity(id))
+        .filter(|o| o.id != e.id)
+        .filter(|o| hedge_kind(o, species).is_some_and(|(p, _)| p.species == kind))
+        .filter(|o| {
+            let (dx, dz) = (o.position[0] - x, o.position[2] - z);
+            (dx * dx + dz * dz).sqrt() < HEDGE_GAP_M
+        })
+        .map(|o| o.id)
+        .collect()
+}
+
+/// Half a hedge: the slab of leaves one plant of a hedge kind makes with one of its
+/// neighbours, from its own place to half way to that neighbour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HalfHedge {
+    /// The plant.
+    entity: EntityId,
+    /// Where the slab begins and ends on the ground (x, z): the plant's place, and the
+    /// middle of the way to its neighbour.
+    from: [f64; 2],
+    to: [f64; 2],
+    /// Half the slab's thickness: the semi-axis of the plant's crown.
+    half_width: f64,
+    /// The bottom and the top of the slab: the bottom and the top of the crown.
+    bottom: f64,
+    top: f64,
+    /// How thick its leaves are, as the plant's crown is taken at ([`PlantSpecies::density_for`]).
+    density_per_m: f64,
+}
+
+/// The halves of the hedges `e` stands in, one per neighbour ([`hedge_neighbours`]), each
+/// with the plant's own size and leaves. Empty for a plant that stands alone, is of another
+/// kind, or has no crown of a positive size. Where there is one, a line of sight takes the
+/// slabs and not the crown: a hedge is a wall of leaves from the ground to its top, not an
+/// ellipsoid that thins towards its ends.
+fn hedge_halves(
+    world: &World,
+    index: Option<&SpatialIndex>,
+    e: &Entity,
+    species: &BTreeMap<String, PlantSpecies>,
+    leaf_fraction: f64,
+) -> Vec<HalfHedge> {
+    let Some((plant, known)) = hedge_kind(e, species) else {
+        return Vec::new();
+    };
+    let Some((centre, axes)) = crown(e, known) else {
+        return Vec::new();
+    };
+    let from = [e.position[0], e.position[2]];
+    hedge_neighbours(world, index, e, species)
+        .into_iter()
+        .map(|id| {
+            let other = world
+                .entity(id)
+                .map_or(from, |o| [o.position[0], o.position[2]]);
+            HalfHedge {
+                entity: e.id,
+                from,
+                to: [(from[0] + other[0]) / 2.0, (from[1] + other[1]) / 2.0],
+                half_width: axes[0],
+                bottom: centre[1] - axes[1],
+                top: centre[1] + axes[1],
+                density_per_m: known.density_for(plant, leaf_fraction),
+            }
+        })
+        .collect()
+}
+
+/// Where the line from `from` along the unit `dir` is inside the slab of a half hedge: the
+/// stretch of the line within `half_width` of the way from one end of the slab to the other,
+/// between its bottom and its top (a disc round each end, and a turned box along the way
+/// between them); `None` when it misses. The entry is 0 for a line that starts inside.
+fn through_hedge(h: &HalfHedge, from: [f64; 3], dir: [f64; 3]) -> Option<Inside> {
+    let height = h.top - h.bottom;
+    let (ex, ez) = (h.to[0] - h.from[0], h.to[1] - h.from[1]);
+    let length = (ex * ex + ez * ez).sqrt();
+    let mut enter = f64::INFINITY;
+    let mut leave = 0.0;
+    let mut starts_inside = false;
+    let mut take = |cut: Option<ray::Cut>| {
+        if let Some(cut) = cut {
+            starts_inside |= cut.hit.distance_m == 0.0;
+            enter = enter.min(cut.hit.distance_m);
+            leave = leave.max(cut.exit.distance_m);
+        }
+    };
+    let disc =
+        |p: [f64; 2]| ray::cut_cylinder(from, dir, [p[0], h.bottom, p[1]], h.half_width, height);
+    take(disc(h.from));
+    take(disc(h.to));
+    if length.is_finite() && length > 0.0 && h.half_width.is_finite() && h.half_width > 0.0 {
+        // The box's own x runs along the way: a yaw turns +x to (cos, 0, -sin).
+        let yaw_deg = rad_to_deg((-ez).patan2(ex));
+        let centre = [
+            (h.from[0] + h.to[0]) / 2.0,
+            (h.bottom + h.top) / 2.0,
+            (h.from[1] + h.to[1]) / 2.0,
+        ];
+        take(ray::cut_box_oriented(
+            from,
+            dir,
+            centre,
+            [length / 2.0, height / 2.0, h.half_width],
+            Orientation::yaw(yaw_deg),
+        ));
+    }
+    enter.is_finite().then_some(Inside {
+        enter_m: enter,
+        leave_m: leave,
+        starts_inside,
+    })
+}
+
+/// The hedges a line passes through, as [`leaves_along`] lists them: one leaf per stretch
+/// of the line inside the slabs of `halves`, from where it first meets the hedge to where it
+/// leaves it, with the leaves of the densest plant over it (where two halves lie over each
+/// other, at a joint, it is one plant's leaves, not both). Not the first
+/// [`OWN_CROWN_FREE_M`] where the line starts inside a hedge, nor anything beyond `reach`.
+fn through_hedges(halves: &[HalfHedge], from: [f64; 3], dir: [f64; 3], reach: f64) -> Vec<Leaf> {
+    let mut spans: Vec<(Inside, f64, EntityId)> = Vec::new();
+    for h in halves {
+        if let Some(inside) = through_hedge(h, from, dir) {
+            spans.push((inside, h.density_per_m, h.entity));
+        }
+    }
+    // The ends of the spans, each once: between one and the next the line is in the same spans.
+    let mut cuts: Vec<f64> = Vec::with_capacity(2 * spans.len());
+    for (inside, _, _) in &spans {
+        cuts.push(inside.enter_m.min(reach));
+        cuts.push(inside.leave_m.min(reach));
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let free = if spans.iter().any(|(i, _, _)| i.starts_inside) {
+        OWN_CROWN_FREE_M
+    } else {
+        0.0
+    };
+    let mut leaves: Vec<Leaf> = Vec::new();
+    // Where the last leaf ends, with the leaves it was taken at: a piece that carries on
+    // with the same ones is the same leaf.
+    let mut last: Option<(f64, f64, EntityId)> = None;
+    for pair in cuts.windows(2) {
+        let [p, q] = pair else {
+            continue;
+        };
+        let (p, q) = (*p, *q);
+        if !(q > p) {
+            continue;
+        }
+        let mut densest: Option<(f64, EntityId)> = None;
+        for (inside, density, entity) in &spans {
+            if inside.enter_m <= p
+                && inside.leave_m >= q
+                && densest.is_none_or(|(d, _)| *density > d)
+            {
+                densest = Some((*density, *entity));
+            }
+        }
+        let Some((density_per_m, entity)) = densest else {
+            continue;
+        };
+        let enter_m = p.max(free);
+        if q <= enter_m {
+            continue;
+        }
+        match last {
+            Some((end, d, id)) if end == enter_m && d == density_per_m && id == entity => {
+                if let Some(leaf) = leaves.last_mut() {
+                    leaf.length_m = q - leaf.enter_m;
+                    leaf.depth = density_per_m * leaf.length_m;
+                }
+            }
+            _ => leaves.push(Leaf {
+                entity,
+                enter_m,
+                length_m: q - enter_m,
+                density_per_m,
+                depth: density_per_m * (q - enter_m),
+            }),
+        }
+        last = Some((q, density_per_m, entity));
+    }
+    leaves
+}
+
+/// Whether `e` stands in a hedge ([`hedge_halves`]): its halves go to `halves`, and its crown
+/// is nothing of it any more.
+fn in_a_hedge(
+    world: &World,
+    index: Option<&SpatialIndex>,
+    e: &Entity,
+    species: &BTreeMap<String, PlantSpecies>,
+    leaf_fraction: f64,
+    halves: &mut Vec<HalfHedge>,
+) -> bool {
+    let parts = hedge_halves(world, index, e, species, leaf_fraction);
+    if parts.is_empty() {
+        return false;
+    }
+    halves.extend(parts);
+    true
+}
+
 /// The crowns a ray from `from` along the unit `dir` passes through up to `reach` metres:
 /// each with where it enters, how much of the ray inside it is counted, the density it was
 /// taken at and the depth of leaves met, counting the plants in id order (the order
-/// [`visibility_along`] sums them in, so the depths add up to the same total, to the bit).
-/// Through `index` only the entities the ray's ground projection crosses are looked at;
-/// without one, every entity. A ray that starts inside a crown enters it at 0 and does not
-/// count its first [`OWN_CROWN_FREE_M`] metres inside it.
+/// [`visibility_along`] sums them in, so the depths add up to the same total, to the bit),
+/// then the hedges it passes through, one leaf per stretch of the line inside them. Through
+/// `index` only the entities
+/// the ray's ground projection crosses are looked at; without one, every entity. A ray that
+/// starts inside a crown enters it at 0 and does not count its first [`OWN_CROWN_FREE_M`]
+/// metres inside it.
 pub fn leaves_along(
     world: &World,
     index: Option<&SpatialIndex>,
@@ -277,8 +542,13 @@ pub fn leaves_along(
     reach: f64,
 ) -> Vec<Leaf> {
     let leaf_fraction = world.environment.leaf_fraction.unwrap_or(1.0);
+    let hedges = has_hedges(species);
+    let mut halves: Vec<HalfHedge> = Vec::new();
     let mut leaves = Vec::new();
     let mut count = |e: &Entity| {
+        if hedges && in_a_hedge(world, index, e, species, leaf_fraction, &mut halves) {
+            return;
+        }
         if let Some(leaf) = leaf_in(e, species, leaf_fraction, from, dir, reach) {
             leaves.push(leaf);
         }
@@ -290,6 +560,7 @@ pub fn leaves_along(
             .for_each(&mut count),
         None => world.entities().for_each(&mut count),
     }
+    leaves.extend(through_hedges(&halves, from, dir, reach));
     leaves
 }
 
@@ -325,8 +596,8 @@ pub fn visibility(
 }
 
 /// [`visibility`] along a ray: from `from` along the unit `dir` up to `reach` metres, the
-/// same sum in the same order, so a query that casts a ray and a line of sight over the same
-/// way give the same number. 1 without a positive finite reach.
+/// same sum in the same order ([`leaves_along`]), so a query that casts a ray and a line of
+/// sight over the same way give the same number. 1 without a positive finite reach.
 pub fn visibility_along(
     world: &World,
     index: Option<&SpatialIndex>,
@@ -339,17 +610,27 @@ pub fn visibility_along(
         return 1.0;
     }
     let leaf_fraction = world.environment.leaf_fraction.unwrap_or(1.0);
-    let total: f64 = match index.and_then(|i| i.ray_candidates(from, dir, reach)) {
+    let hedges = has_hedges(species);
+    let mut halves: Vec<HalfHedge> = Vec::new();
+    let mut depth = |e: &Entity| -> f64 {
+        if hedges && in_a_hedge(world, index, e, species, leaf_fraction, &mut halves) {
+            return 0.0;
+        }
+        depth_in(e, species, leaf_fraction, from, dir, reach)
+    };
+    let mut total: f64 = match index.and_then(|i| i.ray_candidates(from, dir, reach)) {
         Some(ids) => ids
             .iter()
             .filter_map(|&id| world.entity(id))
-            .map(|e| depth_in(e, species, leaf_fraction, from, dir, reach))
+            .map(|e| depth(e))
             .sum(),
-        None => world
-            .entities()
-            .map(|e| depth_in(e, species, leaf_fraction, from, dir, reach))
-            .sum(),
+        None => world.entities().map(|e| depth(e)).sum(),
     };
+    if hedges {
+        for leaf in through_hedges(&halves, from, dir, reach) {
+            total += leaf.depth;
+        }
+    }
     if total == 0.0 {
         return 1.0;
     }
@@ -425,6 +706,7 @@ mod tests {
                         crown_base_m: *base,
                         density_per_m: *density,
                         deciduous,
+                        hedge: false,
                     },
                 )
             })
@@ -649,6 +931,7 @@ mod tests {
                 crown_base_m: 0.0,
                 density_per_m: 1.5,
                 deciduous: false,
+                hedge: false,
             },
         );
         let (through, past) = ([-10.0, 1.5, 0.0], [10.0, 1.5, 0.0]);

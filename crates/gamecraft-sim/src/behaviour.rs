@@ -170,6 +170,18 @@ pub fn ordered_stance(e: &Entity) -> Option<Stance> {
         .and_then(Stance::parse)
 }
 
+/// The input `input` in `stance` instead of the stance it was written in: the notch a name
+/// asks for ([`Stance::default_height`]), as `gm.order` with a `stance` would keep it, and
+/// never running below a stand. What a behaviour writes behind a fallen trunk, whose cover
+/// hides only a body down in that stance (`docs/design/ai.md`, *Cover*, 2026-12-08); it
+/// rises again where it fires.
+fn in_stance(mut input: Input, stance: Stance) -> Input {
+    input.stance = stance;
+    input.stance_height = stance.default_height();
+    input.run &= stance == Stance::Stand;
+    input
+}
+
 /// What a behaviour is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -845,6 +857,23 @@ impl Mind<'_> {
         ordered_stance(self.me).unwrap_or_default()
     }
 
+    /// The stance it goes down into at the cover `at`: the one that cover needs
+    /// ([`cover::CoverPoint::stance`], a fallen trunk's), unless it was ordered lower still;
+    /// the ordered stance for every other cover.
+    fn hide_stance(&self, at: &cover::CoverPoint) -> Stance {
+        let ordered = self.stance();
+        if at.stance.upright() < ordered.upright() {
+            at.stance
+        } else {
+            ordered
+        }
+    }
+
+    /// An input standing still, facing `yaw_deg`, in `stance` ([`in_stance`]).
+    fn stand_at(&self, yaw_deg: f64, stance: Stance) -> Input {
+        in_stance(self.stand(yaw_deg), stance)
+    }
+
     /// An input in the ordered stance, facing as it does now; everything else as it is.
     fn base(&self) -> Input {
         let stance = self.stance();
@@ -1109,6 +1138,8 @@ impl Mind<'_> {
         let stress = ai.stress;
         let concealed = ai.cover.is_some_and(|c| c.concealed());
         let mut c = ai.cover?;
+        // Down at its cover in the stance that cover needs: a fallen trunk's (it rises to fire).
+        let hide = self.hide_stance(&c.at);
         let face = yaw_towards(self.me.position, first.point).unwrap_or(self.me.rotation_y_deg);
         let at = |p: [f64; 3], within: f64| horizontal(self.me.position, p) <= within;
         let engaging = matches!(brain.state, BrainState::Engage { .. });
@@ -1151,9 +1182,11 @@ impl Mind<'_> {
                         let (input, steering) = walking(corner, steer, wanted);
                         (input, steering, CoverPhase::Move { left_s: left })
                     }
-                    None if at(c.at.point, ai::COVER_ARRIVE_M) => {
-                        (self.stand(face), false, CoverPhase::Hide { left_s: hide_s })
-                    }
+                    None if at(c.at.point, ai::COVER_ARRIVE_M) => (
+                        self.stand_at(face, hide),
+                        false,
+                        CoverPhase::Hide { left_s: hide_s },
+                    ),
                     None => {
                         let (input, steering) = walking(c.at.point, steer, wanted);
                         (input, steering, CoverPhase::Move { left_s: left })
@@ -1168,8 +1201,15 @@ impl Mind<'_> {
                 } else if !at(c.at.point, 2.0 * ai::COVER_ARRIVE_M) {
                     walking(c.at.point, steer, wanted)
                 } else {
-                    // Seen from the cover after all: it fights from where it is.
-                    (enemy.map_or_else(|| self.stand(face), fight), false)
+                    // Seen from the cover after all: it fights from where it is, down in the
+                    // stance its cover asks for.
+                    (
+                        enemy.map_or_else(
+                            || self.stand_at(face, hide),
+                            |t| in_stance(fight(t), hide),
+                        ),
+                        false,
+                    )
                 };
                 let left = left_s - DT;
                 let phase = if left > 0.0 {
@@ -1188,10 +1228,14 @@ impl Mind<'_> {
             }
             CoverPhase::Peek { left_s } => {
                 let peek = c.at.peek.unwrap_or(c.at.point);
-                // On its way to the peek, or stopped short of seeing from it: on to the point.
+                // On its way to the peek, or stopped short of seeing from it: on to the point,
+                // down in the stance of its cover until it is there, where it rises to fire.
                 let (input, steering) = match enemy {
                     Some(t) if at(peek, ai::COVER_ARRIVE_M) => (fight(t), false),
-                    _ => stepping(peek),
+                    _ => {
+                        let (input, steering) = stepping(peek);
+                        (in_stance(input, hide), steering)
+                    }
                 };
                 // It has spotted its enemy at the peek: it fires from there for the fire time
                 // of a peek before it ducks, whatever is left of the peek.
@@ -1276,6 +1320,7 @@ impl Mind<'_> {
             friends: &friends,
             concealment_weight: self.behaviour.concealment_weight,
             towards,
+            upright: posture.upright,
         };
         cover::evaluate(
             self.world,
@@ -1322,7 +1367,8 @@ impl Mind<'_> {
     fn a_team_cover(&self, c: &cover::CoverPoint, threat: Option<[f64; 3]>) -> bool {
         c.around.is_some()
             && threat.is_some_and(|t| {
-                cover::shelter_m(self.solids, c, t).is_some_and(|s| s >= teams::BOUND_BEHIND_M)
+                cover::shelter_m(self.world, self.solids, c, t)
+                    .is_some_and(|s| s >= teams::BOUND_BEHIND_M)
             })
     }
 
@@ -1557,15 +1603,23 @@ impl Mind<'_> {
                 yaw_towards(self.me.position, p).unwrap_or(self.me.rotation_y_deg)
             })
         };
-        let hold =
-            |enemy: Option<&Entity>| (enemy.map_or_else(|| self.stand(face(first)), fight), false);
+        let ordered = self.stance();
+        let hold = |enemy: Option<&Entity>, stance: Stance| {
+            (
+                enemy.map_or_else(
+                    || self.stand_at(face(first), stance),
+                    |t| in_stance(fight(t), stance),
+                ),
+                false,
+            )
+        };
         let Some(ai) = brain.ai.as_mut() else {
-            return hold(enemy);
+            return hold(enemy, ordered);
         };
         if b.cover_search_m <= 0.0 || first.is_none() {
             ai.cover = None;
             ai.cover_eval_in = 0;
-            return hold(enemy);
+            return hold(enemy, ordered);
         }
         let at = |p: [f64; 3], within: f64| horizontal(self.me.position, p) <= within;
         let hide_s = ai::HIDE_S * time_factor;
@@ -1615,8 +1669,10 @@ impl Mind<'_> {
             ai.cover_eval_in = ai.cover_eval_in.saturating_sub(1);
         }
         let Some(mut c) = ai.cover else {
-            return hold(enemy);
+            return hold(enemy, ordered);
         };
+        // Down at its cover in the stance that cover needs: a fallen trunk's.
+        let hide = self.hide_stance(&c.at);
         let peeking = matches!(c.phase, CoverPhase::Peek { .. });
         let (input, steering, phase) = match c.phase {
             // On its way when its half's step ends, it goes on to the cover it is bound for:
@@ -1627,7 +1683,7 @@ impl Mind<'_> {
                 if left <= 0.0 {
                     ai.cover = None;
                     ai.cover_eval_in = 0;
-                    return hold(enemy);
+                    return hold(enemy, ordered);
                 }
                 let corners: Vec<[f64; 3]> = c.at.via.into_iter().flatten().collect();
                 while let Some(&corner) = corners.get(usize::from(c.via_passed)) {
@@ -1641,9 +1697,11 @@ impl Mind<'_> {
                         let (input, steering) = walking(corner, steer, wanted);
                         (input, steering, CoverPhase::Move { left_s: left })
                     }
-                    None if at(c.at.point, ai::COVER_ARRIVE_M) => {
-                        (hold(enemy).0, false, CoverPhase::Hide { left_s: hide_s })
-                    }
+                    None if at(c.at.point, ai::COVER_ARRIVE_M) => (
+                        hold(enemy, hide).0,
+                        false,
+                        CoverPhase::Hide { left_s: hide_s },
+                    ),
                     None => {
                         let (input, steering) = walking(c.at.point, steer, wanted);
                         (input, steering, CoverPhase::Move { left_s: left })
@@ -1657,12 +1715,16 @@ impl Mind<'_> {
                 let (input, steering) = match phase {
                     CoverPhase::Peek { .. } => {
                         let peek = c.at.peek.unwrap_or(c.at.point);
+                        // Down in the stance of its cover until it is at the peek.
                         match enemy {
                             Some(t) if at(peek, ai::COVER_ARRIVE_M) => (fight(t), false),
-                            _ => stepping(peek),
+                            _ => {
+                                let (input, steering) = stepping(peek);
+                                (in_stance(input, hide), steering)
+                            }
                         }
                     }
-                    _ if at(c.at.point, 2.0 * ai::COVER_ARRIVE_M) => hold(enemy),
+                    _ if at(c.at.point, 2.0 * ai::COVER_ARRIVE_M) => hold(enemy, hide),
                     _ if peeking || at(c.at.point, ai::COVER_SIDESTEP_M) => stepping(c.at.point),
                     _ => walking(c.at.point, steer, wanted),
                 };
@@ -1709,7 +1771,7 @@ impl Mind<'_> {
                         _ => {
                             ai.cover = None;
                             ai.cover_eval_in = 0;
-                            return hold(enemy);
+                            return hold(enemy, ordered);
                         }
                     }
                 }
