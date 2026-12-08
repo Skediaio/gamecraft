@@ -372,7 +372,9 @@ ticks (the test of `take_over` with bodies).
   picture are the same walls. When the ground is another field under a running world the
   collider and the solid are made again, in id order, as a whole take-over makes them
   (`Sim::sync_footing`, `Solids::set_ground`): the take-over of the change and the whole
-  take-over step to the same hash.
+  take-over step to the same hash. The still is `prism-slope.png`, of `prism_slope` in
+  `gamecraft-render`: a block on its base floats over the slope at its low wall, one on the
+  terrain meets it.
 - **A prism with a `body` (2026-12-08)** is the convex hull of its extrusion: the scaled
   outline at the base and at the height (`Shape::extrusion`), the same quickhull a model's
   mesh gets, as the library's `ConvexPolyhedron` in the entity's own frame with the mass of

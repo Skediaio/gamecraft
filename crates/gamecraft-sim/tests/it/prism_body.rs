@@ -131,9 +131,24 @@ fn a_rigid_prism_is_the_hull_of_its_extrusion_and_rests() {
         1.0,
         [0.0; 3],
     );
-    let tall = rigid_prism(&mut world, square(0.5), 3.0, [10.0, 0.5, 0.0]);
+    let tall = rigid_prism(&mut world, square(0.5), 3.0, [10.0, 2.0, 0.0]);
     let mut sim = Sim::new(world).unwrap();
-    for _ in 0..300 {
+    // The tall one falls 2 m: after half a second it is 1.23 m down (half g t-squared), to
+    // the step of the library, and nothing turns it as it falls on its flat bottom.
+    for _ in 0..30 {
+        sim.step(1);
+    }
+    let falling = sim.rigid_body(tall).unwrap();
+    let closed_form = 2.0 - 0.5 * 9.81 * 0.25;
+    assert!(
+        (falling.position[1] - closed_form).abs() < 0.06,
+        "{falling:?} against {closed_form}"
+    );
+    assert!(
+        falling.orientation.pitch_deg.abs() < 0.01 && falling.orientation.roll_deg.abs() < 0.01,
+        "{falling:?}"
+    );
+    for _ in 0..270 {
         sim.step(1);
     }
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
@@ -380,4 +395,35 @@ fn a_body_and_a_ray_meet_a_prism_on_the_terrain_under_its_base() {
     let p = pos(&sim, sent);
     assert!(p[0] + 0.5 <= -2.0 + 0.02, "{p:?}");
     assert!(p[1] >= ground(p[0]) * 2.0 - 0.05, "{p:?}");
+}
+
+#[test]
+fn two_runs_of_a_tumbling_prism_end_on_the_same_hash_and_its_removal_is_quiet() {
+    let mut world = flat_world(0.0);
+    let tall = rigid_prism(&mut world, square(0.5), 3.0, [0.0; 3]);
+    let mut a = Sim::new(world.clone()).unwrap();
+    let mut b = Sim::new(world).unwrap();
+    let start = a.state_hash();
+    assert_eq!(start, b.state_hash());
+    for s in [&mut a, &mut b] {
+        s.impulse_body(tall, [2.0, 0.0, 0.0], [0.0; 3], Some([0.0, 3.0, 0.0]))
+            .unwrap();
+    }
+    for _ in 0..240 {
+        a.step(1);
+        b.step(1);
+    }
+    assert_ne!(a.state_hash(), start, "it never moved");
+    assert_eq!(a.state_hash(), b.state_hash());
+    assert_eq!(a.world(), b.world());
+    // Taken out between ticks: the ticks that follow step without it and say nothing.
+    let mut without = a.world().clone();
+    without.remove_entity(tall).unwrap();
+    a.replace_world(without).unwrap();
+    for _ in 0..60 {
+        a.step(1);
+    }
+    assert!(a.problems().is_empty(), "{:?}", a.problems());
+    assert!(a.rigid_body(tall).is_none());
+    assert!(a.world().entity(tall).is_none());
 }
