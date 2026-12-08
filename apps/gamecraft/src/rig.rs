@@ -6,7 +6,6 @@ use crate::pose::Pose;
 use gamecraft_math::{DVec3, deg_to_rad, yaw_forward};
 use gamecraft_render::Camera;
 use gamecraft_sim::Posture;
-use gamecraft_sim::stance::Stance;
 pub use gamecraft_world::ViewMode;
 use gamecraft_world::{Character, HeightField};
 
@@ -48,18 +47,11 @@ pub fn eye(pose: &Pose, character: &Character, yaw_deg: f64) -> DVec3 {
 /// (up on the elbows, and flat), where in the first person the weapon rests at the height of
 /// its sight instead of 20 cm under the eye, where it would sink into the ground; 0 from the
 /// crouch's lowest notch up, where the hip carries it as standing does; by share in between,
-/// as the body goes down and comes up.
+/// as the body goes down and comes up. The simulation's own share ([`Posture::lying`]), the
+/// one its carried weapon's frame is placed by: the picture and the simulation take it from
+/// the same place, so a lying body's parts leave the drawn weapon's port.
 pub fn lying(posture: &Posture) -> f64 {
-    let (prone, crouch) = (
-        Stance::Prone.upright_of_notch(1),
-        Stance::Crouch.upright_of_notch(0),
-    );
-    match (prone, crouch) {
-        (Some(low), Some(high)) if high > low && posture.upright.is_finite() => {
-            ((high - posture.upright) / (high - low)).clamp(0.0, 1.0)
-        }
-        _ => 0.0,
-    }
+    posture.lying()
 }
 
 /// From the eyes of a character at `pose`, `eye_height_m` over its base (a standing body:
