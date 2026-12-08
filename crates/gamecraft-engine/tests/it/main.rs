@@ -80,6 +80,7 @@ mod raycast_plants;
 mod revive;
 mod road_cmds;
 mod road_flatten;
+mod road_junctions;
 mod scale;
 mod scatter;
 mod scenario_cmds;

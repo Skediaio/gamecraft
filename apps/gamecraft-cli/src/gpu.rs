@@ -538,6 +538,7 @@ impl GpuPictures {
         let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
+            gpu.renderer.set_natural_heights(request.natural.as_ref());
             gpu.renderer.sync(world, heights);
             scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);
             gpu.synced = Some(view_revision);

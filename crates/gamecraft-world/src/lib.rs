@@ -124,6 +124,7 @@ pub mod flatten;
 pub mod format;
 pub mod gear;
 mod glow;
+pub mod grade;
 mod grid_heights;
 pub mod ground;
 pub mod heightmap;
@@ -135,6 +136,7 @@ mod instance;
 pub mod inventory;
 pub mod joint;
 pub mod jump;
+pub mod junction;
 pub mod layers;
 pub mod limits;
 pub mod marking;
@@ -227,7 +229,7 @@ pub use effect::{
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
-pub use flatten::{FlattenStats, Flattener};
+pub use flatten::{FlattenStats, Flattener, ProfileStation, RetainingWall, RoadProfileRead};
 pub use format::ENGINE_VERSION;
 pub use glow::{Glow, Interior};
 pub use grid_heights::GridHeights;
@@ -259,6 +261,7 @@ pub use inventory::{
 };
 pub use joint::{Joint, JointKind, JointMotor};
 pub use jump::Jump;
+pub use junction::RoadJunction;
 pub use layers::{
     Collision, DEFAULT_LAYER, EVERY_LAYER, LOOSE_PASS_OVER_DEFAULT_KG, LOOSE_PASS_OVER_MAX_KG,
     LayerMasks, LayerTable, Layers, LooseItems, MAX_COLLIDES_WITH, MAX_LAYER_NAME_CHARS,
@@ -289,8 +292,8 @@ pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box,
 pub use ring_mount::RingMount;
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
-    RoadRuts, RoadUv, RoadWear, RutBand, free_road_tier, raycast_roads, retier_roads,
-    road_neighbours,
+    RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,
+    retier_roads, road_neighbours,
 };
 pub use scale::Scale;
 pub use scenario::{

@@ -39,6 +39,7 @@ mod parts;
 mod prefab;
 mod prism;
 mod road;
+mod road_junctions;
 mod scale;
 mod scenario;
 mod sculpt;

@@ -318,6 +318,11 @@ pub struct RenderRequest {
     /// The animation clock, seconds: wind and water move with it. The simulation's time while
     /// playing unless the request gives one, else 0.
     pub time_s: f64,
+    /// The terrain's own height field under the levelled ground of `heights`
+    /// ([`gamecraft_world::Ground::natural`]), `None` when no road flattens the ground. A
+    /// renderer applies it as `gamecraft_render::WorldRenderer::set_natural_heights` before it
+    /// syncs its scene: the retaining walls of roads stand between the two fields.
+    pub natural: Option<std::sync::Arc<HeightField>>,
     /// The character whose body the picture leaves out: the one the camera follows in first
     /// person ([`hidden_body`]), `None` otherwise. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hidden_character` before it syncs its scene.

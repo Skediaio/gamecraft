@@ -511,6 +511,7 @@ impl Host {
                 fov_y_deg: 45.0,
             },
             time_s: 0.0,
+            natural: None,
             hidden: None,
             aiming: false,
             reload: None,

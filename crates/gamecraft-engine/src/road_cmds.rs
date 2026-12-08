@@ -55,11 +55,18 @@ const RUTS_DOC: &str = "Ruts along the wheel tracks: {depth_m: how deep the surf
 
 const FLATTEN_DOC: &str = "Level the ground under the road: {shoulder_m: metres beyond each \
  edge over which the ground blends back to the terrain, 0 to 1000, max_cut_m?: the most the \
- ground may be raised or lowered, metres, 0 to 1000 (left out: no limit)}. Across the road \
- the ground takes the height of the centre line, smoothed along the road; where two such \
- roads meet the one with the higher tier wins. The terrain, the simulation and the road's \
- surface all stand on the levelled ground. `null` (road.set) lays the road on the terrain as \
- it is again.";
+ ground may be raised or lowered, metres, 0 to 1000 (left out: no limit), profile?: \"follow\" \
+ (default: the ground under the centre line, smoothed along the road) or \"balanced\" (the mean \
+ ground over balance_window_m? = 100 centred at each station, cut and fill balancing over it, \
+ brought under max_grade? = 8 percent; both 0 < grade <= 100 and 8 <= window <= 10000 are read \
+ only with it), wall?: {above_m: 0.25 to 1000, the height difference between the bed and the \
+ ground beside it above which the shoulder is a wall, color?: linear RGB of the wall, \
+ material?: as a road's, images on it}, shoulder_layer?: the name of a terrain layer the ground \
+ beside the road is painted with, fully out to half the shoulder}. Across the road the ground \
+ takes the profile's height; where two such roads meet the one with the higher tier wins, and \
+ where three or more meet one level patch is blended into each of them (query.road_junctions). \
+ The terrain, the simulation and the road's surface all stand on the levelled ground; the \
+ walls are solid. `null` (road.set) lays the road on the terrain as it is again.";
 
 const MARKINGS_DOC: &str = "Road markings, [{kind, offset_m?, from_m?, to_m?}, ...], at most 16: \
  `kind` names a kind of `marking.list` (the engine's `centre`, `centre-dashed`, `lane-dashed`, \
@@ -364,7 +371,15 @@ fn flatten(p: Params<'_>) -> Result<Option<Option<RoadFlatten>>, CommandError> {
     let Some(v) = p.value("flatten") else {
         return Ok(None);
     };
-    let valid = [("shoulder_m", json!(4.0)), ("max_cut_m", json!(2.0))];
+    let valid = [
+        ("shoulder_m", json!(4.0)),
+        ("max_cut_m", json!(2.0)),
+        ("profile", json!("balanced")),
+        ("max_grade", json!(8.0)),
+        ("balance_window_m", json!(100.0)),
+        ("wall", json!({"above_m": 2.0})),
+        ("shoulder_layer", json!("dirt")),
+    ];
     parse_object(v, "flatten", &valid).map(|f| Some(Some(f)))
 }
 

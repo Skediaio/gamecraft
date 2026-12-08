@@ -256,6 +256,12 @@ impl GameView {
             |sim| (sim.reveals().collect(), sim.tick()),
         );
         self.renderer.set_reveals(reveals, tick);
+        self.renderer.set_natural_heights(
+            game.session()
+                .current_ground()
+                .and_then(|g| g.natural)
+                .as_ref(),
+        );
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();

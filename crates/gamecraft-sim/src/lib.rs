@@ -242,6 +242,7 @@ pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
+use crate::physics::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, TERRAIN_FRICTION};
 use crate::treat::Treatment;
 pub mod actions;
 pub mod ai;
@@ -1217,6 +1218,11 @@ pub struct Sim {
     heights: Option<Arc<HeightField>>,
     /// The terrain's own field while roads flatten the ground (what a rebuild levels again).
     natural: Option<Arc<HeightField>>,
+    /// The two fields the retaining walls' colliders were made from, if any
+    /// ([`Sim::sync_walls`]): made again when either is another field.
+    walls_of: Option<(Arc<HeightField>, Arc<HeightField>)>,
+    /// The roads whose walls stand as a collider in the physics.
+    wall_roads: Vec<EntityId>,
     /// The ruts the wheels left in soft ground ([`ruts`]): state of the running world, hashed
     /// with it and written into the document only by [`Sim::into_world`]. Made from the
     /// document's layer when the simulation starts, kept as it is by a take-over between
@@ -1728,6 +1734,8 @@ impl Sim {
             world: World::new("", 0),
             heights: None,
             natural: None,
+            walls_of: None,
+            wall_roads: Vec::new(),
             ruts: Ruts::EMPTY,
             ruts_view: None,
             tick: 0,
@@ -7446,7 +7454,103 @@ impl Sim {
         }
         self.spare_terrain = None;
         self.sync_terrain();
+        self.sync_walls();
         self.sync_statics(before, touched);
+    }
+
+    /// The colliders of the retaining walls of the roads with a `wall`
+    /// (`gamecraft_world::World::retaining_walls_over`), one fixed triangle mesh per road,
+    /// made again when the ground or the terrain's own field is another one than the ones
+    /// they were made from; without either, none. The walls are nobody's collider: they are
+    /// not bodies, so they are not in the state the hash writes. A refusal leaves the walls
+    /// there were and says why once; the next change tries again.
+    fn sync_walls(&mut self) {
+        let (Some(field), Some(natural)) = (self.heights.clone(), self.natural.clone()) else {
+            self.remove_walls();
+            return;
+        };
+        if let Some((made_of, made_from)) = &self.walls_of
+            && Arc::ptr_eq(made_of, &field)
+            && Arc::ptr_eq(made_from, &natural)
+        {
+            return;
+        }
+        self.remove_walls();
+        let walls = match self.world.retaining_walls_over(&natural, &field) {
+            Ok(walls) => walls,
+            Err(why) => {
+                self.problem(format!(
+                    "the retaining walls of the roads are not solid: {why}"
+                ));
+                return;
+            }
+        };
+        if walls.is_empty() {
+            self.walls_of = Some((field, natural));
+            return;
+        }
+        // Every wall of a road as one mesh: a few thousand triangles a side, as one collider.
+        let mut meshes: BTreeMap<EntityId, WallMesh> = BTreeMap::new();
+        for wall in &walls {
+            let mesh = match wall.surface() {
+                Ok(mesh) => mesh,
+                Err(why) => {
+                    self.problem(format!("a retaining wall is not solid: {why}"));
+                    continue;
+                }
+            };
+            let Some(entry) = meshes.get_mut(&wall.road) else {
+                meshes.insert(wall.road, (mesh.positions, triangles_of(&mesh.indices)));
+                continue;
+            };
+            let Ok(base) = u32::try_from(entry.0.len()) else {
+                continue;
+            };
+            for position in &mesh.positions {
+                if entry.0.len() >= MAX_MESH_VERTICES {
+                    break;
+                }
+                entry.0.push(*position);
+            }
+            for triangle in triangles_of(&mesh.indices) {
+                if entry.1.len() >= MAX_MESH_TRIANGLES {
+                    break;
+                }
+                if let Some([a, b, c]) = triangle
+                    .iter()
+                    .map(|&i| i.checked_add(base))
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|v| <[u32; 3]>::try_from(v).ok())
+                {
+                    entry.1.push([a, b, c]);
+                }
+            }
+        }
+        for (road, (positions, triangles)) in meshes {
+            match self.physics.add_fixed_trimesh(
+                road,
+                &positions,
+                &triangles,
+                crate::physics::Material {
+                    friction: TERRAIN_FRICTION,
+                    restitution: 0.0,
+                },
+            ) {
+                Ok(()) => self.wall_roads.push(road),
+                Err(why) => self.problem(format!(
+                    "the retaining walls of entity {road} are not solid: {why}"
+                )),
+            }
+        }
+        self.walls_of = Some((field, natural));
+    }
+
+    /// Takes every wall collider out of the physics.
+    fn remove_walls(&mut self) {
+        for road in self.wall_roads.drain(..) {
+            self.physics.remove_ground(road);
+        }
+        self.walls_of = None;
     }
 
     /// The dynamic bodies of the world: in id order, each kept when it goes on flying and
@@ -9708,6 +9812,14 @@ fn is_door(world: &World, target: EntityId) -> bool {
     world.entity(target).is_some_and(|e| e.door().is_some())
 }
 
+/// The vertices and triangles of one wall collider.
+type WallMesh = (Vec<[f64; 3]>, Vec<[u32; 3]>);
+
+/// The indices of a mesh, three by three, as triangles; a rest of one or two is left out.
+fn triangles_of(indices: &[u32]) -> Vec<[u32; 3]> {
+    indices.as_chunks::<3>().0.to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9868,6 +9980,100 @@ mod tests {
         );
         // The world is a document again.
         sim.world().validate().expect("a valid document");
+    }
+
+    /// A 20 degree slope (128 m at 1 m cells) with a road cut into it under a grade, a wall
+    /// holding the ground beside the cut, and a crate on the held ground with its weight over
+    /// the edge.
+    fn with_walled_cut() -> (Sim, EntityId, EntityId) {
+        const TAN_20: f64 = 0.363_970_234_266_202_34;
+        let h = 64.0 * TAN_20;
+        let mut world = World::new("cut", 7);
+        world.terrain = Some(Terrain::new(
+            128.0,
+            1.0,
+            TerrainSource::Grid {
+                cols: 2,
+                rows: 2,
+                heights: gamecraft_world::GridHeights::from(vec![-h, -h, h, h]),
+            },
+        ));
+        let mut road = gamecraft_world::Road::new(vec![[0.0, -40.0], [0.0, 40.0]]);
+        road.width_m = 5.0;
+        road.flatten = Some(
+            serde_json::from_value(serde_json::json!({
+                "shoulder_m": 3,
+                "profile": "balanced",
+                "max_grade": 8,
+                "wall": {"above_m": 0.5}
+            }))
+            .expect("a valid flatten"),
+        );
+        let cut = world
+            .add_entity(EntityDraft {
+                name: "Cut".into(),
+                components: vec![Component::Road(road)],
+                ..EntityDraft::default()
+            })
+            .expect("a valid road");
+        let crate_ = world
+            .add_entity(EntityDraft {
+                name: "Crate".into(),
+                // At z = 31 the slope is 11.3 m high: the wall stands at x = 3, a cell
+                // beyond the road's edge (its half width is 2.5), and the crate stands on the
+                // held ground behind it, its weight past the wall.
+                position: [2.9, 31.0 * TAN_20 + 0.5, 31.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [1.0; 3],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(50.0)),
+                ],
+                ..EntityDraft::default()
+            })
+            .expect("a valid crate");
+        let sim = Sim::new(world).expect("a valid world");
+        (sim, cut, crate_)
+    }
+
+    #[test]
+    fn the_walls_of_a_road_are_colliders_made_again_with_the_ground() {
+        let (mut sim, cut, crate_) = with_walled_cut();
+        assert!(
+            sim.natural.is_some(),
+            "the road flattens the ground, so the terrain keeps its own field"
+        );
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        assert!(sim.physics.has_ground(cut), "the walls are one collider");
+        assert!(!sim.physics.has_ground(crate_), "a body is no ground");
+        // The crate tips over the wall into the cut: it ends lower than it started, on
+        // the bed, and inside the cut still.
+        sim.step(120);
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        let at = sim
+            .world()
+            .entity(crate_)
+            .expect("the crate stays")
+            .position;
+        assert!(at[1] < 31.0 * 0.363_970_234_266_202_34, "{at:?}");
+        assert!(at[0].abs() < 10.0 && (at[2] - 31.0).abs() < 10.0, "{at:?}");
+        // The ground changes: the walls are made again, not added twice.
+        let made = sim.walls_of.clone();
+        assert!(made.is_some());
+        assert!(
+            sim.walls_of.as_ref().is_some_and(|(f, n)| {
+                made.as_ref()
+                    .is_some_and(|(mf, mn)| Arc::ptr_eq(f, mf) && Arc::ptr_eq(n, mn))
+            }),
+            "the same two fields keep the colliders"
+        );
+        // Without the terrain's own field there is no wall to stand in the physics.
+        sim.natural = None;
+        sim.sync_walls();
+        assert!(!sim.physics.has_ground(cut), "the wall collider went");
+        assert!(sim.wall_roads.is_empty());
     }
 
     #[test]

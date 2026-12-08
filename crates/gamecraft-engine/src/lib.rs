@@ -93,6 +93,7 @@ mod plate_cmds;
 mod play_cmds;
 mod prefab_cmds;
 mod road_cmds;
+mod road_junction_cmds;
 pub mod save;
 mod save_cmds;
 mod scatter_cmds;
