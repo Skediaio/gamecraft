@@ -77,7 +77,7 @@ pub(crate) fn brakes_of(value: &Value) -> Result<Brakes, CommandError> {
 
 /// The block `value` gives, read as a document reads it. `name` is the parameter, `notation`
 /// how the documentation writes the block.
-fn block<T: DeserializeOwned>(
+pub(crate) fn block<T: DeserializeOwned>(
     value: &Value,
     name: &str,
     notation: &str,

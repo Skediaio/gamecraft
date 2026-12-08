@@ -53,8 +53,9 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
 /// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
-/// again, or orders a driver to drive (simulation state, as a world command is).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 15] = [
+/// again, orders a driver to drive, or mends a vehicle's hit zones (simulation state, as a
+/// world command is).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 16] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -69,6 +70,7 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 15] = [
     "effect.clear",
     "vehicle.enter",
     "vehicle.exit",
+    "vehicle.repair",
     "ai.drive",
 ];
 

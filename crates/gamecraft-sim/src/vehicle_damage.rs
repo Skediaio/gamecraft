@@ -137,6 +137,8 @@ pub struct ZoneRead {
     pub part: Option<String>,
     /// Whether a round that goes through it goes on into it (the cabin).
     pub hollow: bool,
+    /// The wheel it is the tyre of, by its place in the vehicle's wheels; `None` for a box.
+    pub wheel: Option<usize>,
     /// Its health now, and whole.
     pub health: f64,
     pub health_max: f64,
@@ -277,6 +279,7 @@ impl VehicleDamage {
                     .wheel
                     .map_or_else(|| card.part.clone(), |_| Some("wheel".to_owned())),
                 hollow: card.hollow,
+                wheel: card.wheel,
                 health: self.health.get(index).copied().unwrap_or(0.0),
                 health_max: card.health,
                 fuel_l: self.fuel_l.get(index).copied().flatten(),
