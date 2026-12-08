@@ -244,7 +244,10 @@ fn bind_unbind_and_reset_change_the_users_layer_and_report_conflicts() {
     );
     let after = ok(&mut h, "input.actions", json!({}));
     assert_eq!(find(&after, "interact")["source"], "default");
-    assert_eq!(inputs(find(&after, "interact")), ["KeyE", "PadWest"]);
+    assert_eq!(
+        inputs(find(&after, "interact")),
+        ["KeyE", "KeyF", "PadWest"]
+    );
     assert!(after["revision"].as_u64().unwrap() > 0);
 }
 

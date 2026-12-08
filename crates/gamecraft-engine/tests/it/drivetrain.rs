@@ -772,6 +772,38 @@ fn the_heavy_four_by_four_is_driven_by_input_records_through_the_commands() {
         (2..=3).contains(&gear) && read["drivetrain"]["differentials"][2]["locked"] == json!(false),
         "in second or third by 60, the transfer unlocked: {read}"
     );
+    // `sim.state` says the same per vehicle (speed_mps, its wheels' steer_deg, the drivetrain's
+    // gear and engine_rpm) and what the seated driver asks.
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    let vehicles = state["vehicles"].as_array().unwrap();
+    assert_eq!(vehicles.len(), 1, "{state}");
+    let car = &vehicles[0];
+    assert!(
+        car["speed_mps"].as_f64().unwrap() > 16.0
+            && car["drivetrain"]["engine_rpm"].as_f64().unwrap() > 1500.0
+            && car["wheels"][0]["steer_deg"].as_f64().is_some(),
+        "{car}"
+    );
+    let driver = run(&mut s, "entity.get", json!({"id": "Driver"}))["id"]
+        .as_u64()
+        .unwrap();
+    let seated = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_u64() == Some(driver))
+        .unwrap()["seated"]
+        .clone();
+    assert_eq!(seated["seat"], json!("driver"), "{seated}");
+    assert_eq!(
+        (
+            seated["throttle"].as_f64(),
+            seated["steer"].as_f64(),
+            seated["brake"].as_f64()
+        ),
+        (Some(1.0), Some(0.0), Some(0.0)),
+        "{seated}"
+    );
     // The steering turns the wheels at the document's rate and the vehicle round with them.
     run(
         &mut s,

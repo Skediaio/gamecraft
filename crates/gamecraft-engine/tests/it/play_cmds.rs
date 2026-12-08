@@ -482,6 +482,16 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if (name.starts_with("material.") && name != "material.add")
+            || (name.starts_with("surface.") && name != "surface.set")
+        {
+            // Their examples name the material `drywall` and the surface `clay`, which the
+            // example world has not (giving it either would change its hash): it gets them
+            // first.
+            s.run("material.add", &json!({"name": "drywall"})).unwrap();
+            s.run("surface.set", &json!({"material": "clay", "friction": 0.5}))
+                .unwrap();
+        }
         if name == "body.remove" {
             // Its example takes the body off the example world's crate, which has none
             // (giving it one would change its hash): it gets one first.

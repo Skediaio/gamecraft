@@ -168,7 +168,8 @@ fn vehicle_add_set_and_remove_are_edits_of_the_document() {
                 "wheel_substeps": 8.0,
                 "anti_roll": [],
                 "drivetrain": null,
-                "brakes": null
+                "brakes": null,
+                "steering": null
             })
         ),
         "{}",
@@ -266,7 +267,8 @@ fn the_catalog_documents_the_vehicle() {
             "wheel_substeps",
             "anti_roll",
             "drivetrain",
-            "brakes"
+            "brakes",
+            "steering"
         ]
     );
     assert!(

@@ -351,6 +351,19 @@ fn every_listed_example_runs() {
                 json!({"name": "Section", "members": ["Scout"]}),
             );
         }
+        // The material commands' examples but `material.add` name the material `drywall` and
+        // the surface commands' but `surface.set` the material `clay`, which the example world
+        // has not (giving it either would change its hash): the session gets them first.
+        if id.starts_with("material.") && id != "material.add" {
+            ok(&mut fresh, "material.add", json!({"name": "drywall"}));
+        }
+        if id.starts_with("surface.") && id != "surface.set" {
+            ok(
+                &mut fresh,
+                "surface.set",
+                json!({"material": "clay", "friction": 0.5}),
+            );
+        }
         // The task examples but `task.add` name the crate, which has no task in the example
         // world (giving it one would change its hash): it gets one first.
         if id.starts_with("task.") && id != "task.add" {

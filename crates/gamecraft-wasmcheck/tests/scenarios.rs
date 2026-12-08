@@ -1917,29 +1917,33 @@ fn the_soft_ground_scene_hashes_are_pinned_and_the_car_sinks_drives_and_keeps_it
 const DRIVETRAIN_HASHES: usize = 22;
 
 /// The native hashes of the drivetrain scene (`vehicle-drivetrain`), two cars of eleven.
+/// Re-pinned 2026-12-08: since the launch (the clutch is open until the engine reaches its
+/// launch speed, then passes what the engine gives, never more than its capacity) the small
+/// car starts more gently than when a slipping clutch passed its whole capacity; the pins
+/// of the settle and of the first tick under the throttle are those of before.
 const DRIVETRAIN_PINS: [&str; DRIVETRAIN_HASHES] = [
     "e8351fa2f132ca1b",
     "d12a69ae2a6aeb3b",
     "2de324c7ce12e5ff",
-    "b06b49231498e210",
-    "7ad12f4a7214d865",
-    "e2d40159b5b5cfec",
-    "0b7e2810d9d25220",
-    "199efce0585a3fd2",
-    "f6274914d4ceb955",
-    "d983640b69e46d03",
-    "d68170691395a844",
+    "29af4067879f12af",
+    "d4bb34c2421a9dbe",
+    "2bf51fc93215aaa3",
+    "5f786529344569af",
+    "d02196b80775b919",
+    "e4e63e2aa87f0251",
+    "d8c65ea6f67a5adb",
+    "8cec74ff3f137e63",
     "af86c1099818cfba",
     "d77af71dfb190add",
     "a27d5beb9c4ee975",
-    "fa0099d0000756aa",
-    "c64d917b6af46774",
-    "ef5976f50a6e3679",
-    "ac4b9045bfe65973",
-    "b1d5fcd068a31401",
-    "a8cc27195f40632e",
-    "1931b171540a998c",
-    "70f5ea0356a503ad",
+    "2a98771b1e16b3a5",
+    "0a993c01e3837e50",
+    "a45c547eea464318",
+    "dee695071400900c",
+    "7c7e4f72437cd3ad",
+    "61818e4752e8ac62",
+    "9bd8da9a55741ca8",
+    "e04b04c21d0b3239",
 ];
 
 /// The drivetrain scene (`vehicle-drivetrain`, `docs/design/vehicle-dynamics.md`, *Step 3*)
