@@ -28,7 +28,7 @@
 )]
 
 use gamecraft::game::Game;
-use gamecraft::input::Action;
+use gamecraft::input::{Action, LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS};
 use gamecraft_engine::controls::Input;
 use gamecraft_math::DVec3;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
@@ -204,6 +204,39 @@ fn frames(game: &mut Game, count: u32) {
     }
 }
 
+/// An angle as the shortest way round, -180 to 180.
+fn wrap(deg: f64) -> f64 {
+    (deg + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Turns the player's view as the mouse would, to `yaw` degrees counter-clockwise from north
+/// and `pitch` degrees up. The window writes its player's input from its own controls every
+/// frame, so a look given with `sim.input` lasts one tick; one mouse event turns at most
+/// [`MAX_LOOK_PIXELS`], so it takes a few.
+fn turn_to(game: &mut Game, yaw: f64, pitch: f64) {
+    for _ in 0..16 {
+        let (turn, tilt) = (
+            wrap(game.controls().view_yaw_deg() - yaw),
+            game.controls().view_pitch_deg() - pitch,
+        );
+        if turn.abs() < 0.06 && tilt.abs() < 0.06 {
+            break;
+        }
+        game.look(
+            (turn / LOOK_DEG_PER_PIXEL).clamp(-MAX_LOOK_PIXELS, MAX_LOOK_PIXELS),
+            (tilt / LOOK_DEG_PER_PIXEL).clamp(-MAX_LOOK_PIXELS, MAX_LOOK_PIXELS),
+        );
+    }
+    let (now_yaw, now_pitch) = (
+        game.controls().view_yaw_deg(),
+        game.controls().view_pitch_deg(),
+    );
+    assert!(
+        wrap(now_yaw - yaw).abs() < 0.2 && (now_pitch - pitch).abs() < 0.2,
+        "the view is {now_yaw} {now_pitch}, not {yaw} {pitch}"
+    );
+}
+
 /// Puts the free camera `back` from `target`, above and to the side.
 fn free_camera(game: &mut Game, target: DVec3, back: DVec3) {
     assert_eq!(game.input(Input::F10, true), Some(Action::Release));
@@ -252,13 +285,9 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
         }
         queue.submit([encoder.finish()]);
     };
-    let shooter = game.player().unwrap();
-    game.session_mut()
-        .run(
-            "sim.input",
-            &json!({"entity": shooter.0, "yaw_deg": -90, "pitch_deg": -10}),
-        )
-        .unwrap();
+    // East and 10 degrees down: the round leaves the character's eye and meets the surface
+    // some 3.7 m on.
+    turn_to(&mut game, -90.0, -10.0);
     frames(&mut game, 2);
     draw(&mut game, &mut view);
     let before = read_back(&device, &queue, &texture);
@@ -289,7 +318,7 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     game.fire(false);
     let splash = splash.expect("the round met the surface");
     assert!(
-        (splash.x - 3.7).abs() < 0.3 && (splash.y - 1.0).abs() < 1e-9,
+        (splash.x - 3.7).abs() < 0.5 && (splash.y - 1.0).abs() < 1e-9 && splash.z.abs() < 0.3,
         "{splash:?}"
     );
     draw(&mut game, &mut view);
@@ -350,13 +379,8 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     frames(&mut game, 3);
     let aim = DVec3::new(2.4, 1.65, -10.0);
     free_camera(&mut game, aim, DVec3::new(0.5, 2.5, 7.0));
-    let shooter = game.player().unwrap();
-    game.session_mut()
-        .run(
-            "sim.input",
-            &json!({"entity": shooter.0, "yaw_deg": -85, "pitch_deg": 0}),
-        )
-        .unwrap();
+    // East and 5 degrees into the sheet, level: it meets the sheet at x some 2.4 m on.
+    turn_to(&mut game, -85.0, 0.0);
     frames(&mut game, 2);
     draw(&mut game, &mut view);
     let before = read_back(&device, &queue, &texture);
