@@ -5867,8 +5867,13 @@ impl WorldRenderer {
             group.posed.clear();
             for (at, id) in group.ids.iter().enumerate() {
                 let motion = motion_of(world, *id, bodies);
+                // A character in a seat sits ([`crate::seated`]) on the stance pose: its feet
+                // do not move it, so no locomotion clip plays and no foot is put on ground.
+                let seated = motion.seat != crate::seated::Seat::None;
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
-                    (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
+                    (Some(set), Some(state)) if !seated => {
+                        state.step(set, &rig.skeleton, &motion, dt).drawn
+                    }
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
                 // A clip the character plays by name comes over what follows: a foot on the
@@ -5877,6 +5882,7 @@ impl WorldRenderer {
                 // The feet on the ground the host found under them ([`Self::set_feet_ground`]),
                 // before anything is held: the weapon's place is taken from the fit as it ends.
                 if let Some(ground) = feet_ground.get(id)
+                    && !seated
                     && let Some(e) = world.and_then(|w| w.entity(*id))
                     && !e.is_down()
                     && e.orientation().is_upright()
@@ -5886,6 +5892,13 @@ impl WorldRenderer {
                         &ground.in_axes_of(e.orientation().yaw_deg),
                         &motion,
                     );
+                }
+                // The pose of a seat, made from the skeleton ([`Skeleton::sits`](crate::pose::Skeleton::sits)).
+                if seated
+                    && let Some(e) = world.and_then(|w| w.entity(*id))
+                    && !e.is_down()
+                {
+                    rig.skeleton.sits(&mut drawn, &motion);
                 }
                 // A character that holds a weapon in its right hand holds it (not one that is
                 // down): at the hip, or at the shoulder while its input aims, tilted while it

@@ -8465,6 +8465,8 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             exit: [-1.6, 0.0, -0.5],
             yaw_deg: 0.0,
             camera: None,
+            eye: None,
+            door: true,
             mount: None,
         },
         Seat {
@@ -8474,6 +8476,8 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             exit: [1.6, 0.0, -0.5],
             yaw_deg: 0.0,
             camera: None,
+            eye: None,
+            door: true,
             mount: None,
         },
     ];
@@ -10367,6 +10371,8 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             exit: [-1.6, 0.0, -0.5],
             yaw_deg: 0.0,
             camera: None,
+            eye: None,
+            door: true,
             mount: None,
         },
         Seat {
@@ -10376,6 +10382,8 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             exit: [1.6, 0.0, 0.2],
             yaw_deg: 0.0,
             camera: None,
+            eye: None,
+            door: true,
             mount: Some(mount),
         },
     ];
@@ -10644,6 +10652,8 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
         exit: [-1.6, 0.0, -0.5],
         yaw_deg: 0.0,
         camera: None,
+        eye: None,
+        door: true,
         mount: None,
     }];
     let car = world

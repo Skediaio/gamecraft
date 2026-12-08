@@ -1766,7 +1766,7 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "seats",
-        "[{id, role, position, exit, yaw_deg, camera, mount}]",
+        "[{id, role, position, exit, yaw_deg, camera, eye, door, mount}]",
         None,
         "0 to 16. Where characters sit: `id` names the seat to vehicle.enter; `role` is \
          driver, gunner, passenger or a pack's own (passenger), and only a driver's seat \
@@ -1774,13 +1774,17 @@ const VEHICLE_FIELDS: &[Field] = &[
          and takes ai.drive; `position` and `exit` are [x, y, z] in the entity's own frame \
          (where the occupant sits and where it steps out); `yaw_deg` -180 to 180 (0) turns it \
          from the entity's facing; `camera` is what the player seated there sees, in the world \
-         camera's format (design/camera.md), its points in the entity's frame; `mount` is \
-         the ring mount the one seated here serves, a gunner's (design/physics.md, *A ring \
-         mount*): {ring, cradle, trunnion, muzzle, launcher, traverse, elevation, \
-         traverse_deg_s, elevation_deg_s}, the nodes of the model that turn, where the \
-         cradle's axis and the muzzle are in the entity's own frame, a `launcher` block, the \
-         ring's sector and the cradle's limits in degrees and their rates in degrees per \
-         second; its occupant turns it with its look (sim.input) or vehicle.aim, and fires it \
+         camera's format (design/camera.md), its points in the entity's frame; `eye` is [x, y, \
+         z] in the entity's frame, where the seated player's eyes are (its first-person camera \
+         stands there; left out, a standing eye over `position`); `door` (true) says the seat \
+         is entered from outside, through its door at `exit`: the nearest free one with a door \
+         is taken, and one without (a gunner's on the roof) from inside, by sim.input's \
+         `seat_next`; `mount` is the ring mount the one seated here serves, a gunner's \
+         (design/physics.md, *A ring mount*): {ring, cradle, trunnion, muzzle, launcher, \
+         traverse, elevation, traverse_deg_s, elevation_deg_s}, the nodes of the model that turn, \
+         where the cradle's axis and the muzzle are in the entity's own frame, a `launcher` \
+         block, the ring's sector and the cradle's limits in degrees and their rates in degrees \
+         per second; its occupant turns it with its look (sim.input) or vehicle.aim, and fires it \
          with `fire`. Left out: nobody can enter. Not written while empty.",
     ),
     field(
@@ -1848,6 +1852,17 @@ const VEHICLE_FIELDS: &[Field] = &[
          furthest back), each with \
          `handbrake_torque_nm` 0 to 1e5 at a full handbrake (twice the brake's torque). Left \
          out: the brake is `brake_force_n`. Written only when given.",
+    ),
+    field(
+        "steering",
+        "{rate_dps, half_rate_mps?}",
+        None,
+        "How fast the steering wheels move towards the angle asked of them, falling with the \
+         speed (design/physics.md, *Vehicles*): `rate_dps` 1 to 720, degrees of road wheel per \
+         second at a standstill (50 takes a 25-degree lock from the centre in half a second), \
+         halved at `half_rate_mps` 0.5 to 100 m/s (10); nothing asked takes them back to the \
+         centre at the same rate. Left out: they take the asked angle at once. Written only \
+         when given.",
     ),
     field(
         "zones",
@@ -2444,8 +2459,11 @@ const KINDS: &[Kind] = &[
             ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0, "wheel_substeps": 12, "anti_roll": [
                 {"wheels": [0, 1], "n_per_m": 60000.0}
             ], "seats": [
-                {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
-                {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
+                {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5],
+                  "eye": [-0.4, 0.75, -0.6]},
+                {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0},
+                {"id": "gunner", "role": "gunner", "position": [0.0, 1.9, 0.3], "exit": [0.0, 1.9, 0.3],
+                 "door": false, "camera": {"mode": "first_person"}}
             ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck", "drivetrain": {
                 "engine": {"torque_curve": [
                     {"rpm": 700, "torque_nm": 260.0}, {"rpm": 1400, "torque_nm": 480.0},
@@ -2456,7 +2474,7 @@ const KINDS: &[Kind] = &[
                     "mode": "manual", "shift_time_s": 0.35},
                 "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
             }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
-                "handbrake_torque_nm": 2500.0}, "zones": [
+                "handbrake_torque_nm": 2500.0}, "steering": {"rate_dps": 50.0}, "zones": [
                 {"name": "front_left", "wheel": 0},
                 {"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]},
                  "part": "engine", "armour_mm": 6.0, "health": 800.0},

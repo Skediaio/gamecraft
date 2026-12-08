@@ -286,21 +286,25 @@ mod tests {
         assert_eq!(records.set("last_s", 90.0, Keep::Set), (90.0, true));
         assert_eq!(records.set("last_s", 90.0, Keep::Set), (90.0, false));
         assert_eq!(records.set("last_s", 91.0, Keep::Set), (91.0, true));
-        assert_eq!(records.revision(), 5);
+        // Six offers became a record: two best, two scores, two lasts.
+        assert_eq!(records.revision(), 6);
         assert!(records.remove("score"));
         assert!(!records.remove("score"));
-        assert_eq!(records.revision(), 6);
+        assert_eq!(records.revision(), 7);
         assert_eq!(records.get("score"), None);
-        // What a host kept replaces everything; what is no record is dropped.
+        // What a host kept replaces everything; what is no record is dropped: a blank name
+        // and a value that is not finite. A name with spaces in it is a record's, as the
+        // world names its variables, so it stays.
         let kept = BTreeMap::from([
             ("best_s".to_owned(), 80.0),
             ("n a m e s".to_owned(), 1.0),
             (" ".to_owned(), 2.0),
             ("nan".to_owned(), f64::NAN),
         ]);
-        assert_eq!(records.replace(kept), 1);
-        assert_eq!(records.values().len(), 1);
+        assert_eq!(records.replace(kept), 2);
+        assert_eq!(records.values().len(), 2);
         assert_eq!(records.get("best_s"), Some(80.0));
+        assert_eq!(records.get("n a m e s"), Some(1.0));
         assert_eq!(records.get("last_s"), None);
     }
 

@@ -330,8 +330,48 @@ our own measurements, never from another engine's code, files or numbers.
     one, hanging over it while the other three stand, then eight seconds at full throttle,
     hashed every second. With the axle open the engine spins the wheel in the air: the car
     goes 0.8 m in two seconds and the wheel finds the ramp out of the ditch only after four.
-    With it locked the wheel on the ground pulls: 3.8 m in two seconds and out of the ditch
-    in 1.9, and 67 m in eight against 17.
+    With it locked the wheel on the ground pulls: 2.7 m in two seconds and out of the ditch
+    in 2.2, and 54 m in eight against 17. (Re-pinned 2026-12-08 with the launch below: a
+    slipping clutch passes what the engine gives, up to its capacity, where before it passed
+    its whole capacity of 300 N·m from an engine of 130 at most, which launched the small car
+    harder than its engine can: the pins read 3.8 m, 1.9 s and 67 m.)
+
+- **The vehicle sprint (2026-12-08): a heavy 4x4 on a road.** The test vehicle is the generic
+  one of the public numbers, no maker's: 5500 kg on a 3.30 m wheelbase and a 1.86 m track, 37-inch
+  tyres (0.47 m), a diesel of 190 hp at 3400 rpm and 520 N·m at 1800 (its curve from 300 N·m at
+  700 rpm to the governor's cut-out at 3600), a flywheel of 0.8 kg·m², a clutch of 900 N·m, four
+  gears (4.08, 2.59, 1.59, 1.0) over a final drive of 5.13, permanent four-wheel drive over a
+  limited-slip centre differential of bias 3 that locks, brakes of 4500 N·m with 0.6 to the
+  front and a handbrake of 5000 N·m at the rear, anti-roll bars, and `steering` of 60 deg/s. It
+  is the world's data (`gamecraft-sim`: `tests/it/drive.rs`; the engine's `tests/it/drivetrain.rs`
+  adds the same by `vehicle.add` and drives it by `sim.input` records), not the engine's.
+  - **Oracles and what they measure.** 0 to 100 km/h on dry asphalt in 15 to 25 s (the bound
+    beneath is the kinetic energy over the rated power, 15 s): **23.4 s** through gears 1 to 4,
+    no wheelspin. Top speed 110 to 125 km/h (the governor in direct gear on the tyre:
+    3600 rpm is 124.5 km/h, and the tyre's deflection and slip make it less): **115.1 km/h** in
+    fourth at 3599 rpm. From 80 km/h to rest in 30 to 45 m: **38.8 m at 0.65 g**, every wheel
+    rolling, the torques 4500, 4500, 3000, 3000 N·m. The turning circle kerb to kerb 14 to 17 m
+    (a wheelbase of 3.3 m at 30 degrees of lock puts the outer front wheel on 7.4 m: Gillespie
+    1992, chapter 6): **15.5 m** at 1 m/s. A lane change at 60 km/h: **3.0 m sideways, 1.5
+    degrees of roll, the least wheel load 9169 N, no wheel off the ground**. A 20 degree slope of
+    gravel, started from rest 60 m down it with the centre differential locked by the driver
+    (`diff_lock`): it climbs (135 m in 30 s in first). Two runs agree to the bit.
+  - **What was wrong, and why it is fixed so.** (1) *A heavy car would not start on a hill:* the
+    engine was held at its idle while the clutch slipped under an open throttle, so the wheels
+    got the idle's torque only. Now the clutch is **open** while the engine revs, by its own
+    torque, to its launch speed: the lowest speed of its curve's greatest torque, between the
+    idle and the limiter and at most 2.5 times the idle (`LAUNCH_SPEED_OVER_IDLE`: where a torque
+    converter stalls its engine). From there the clutch passes its whole capacity towards the
+    wheels, and locks as the two speeds meet. No number was fitted: the launch is a phase of the
+    solve, not a parameter of the world. (2) *Rolling back in a forward gear shifted up:* the
+    gearbox read its input speed unsigned. It is signed now, so rolling back never shifts up.
+  - **The steering rate.** `steering {rate_dps, half_rate_mps}` of the vehicle: the wheels turn
+    towards the lock asked for at `rate_dps` over `1 + (speed / half_rate_mps)^2`, and back to
+    the centre at the same rate: at a standstill the wheel goes end to end in about a second
+    (60 deg/s over 60 degrees of lock), at 20 m/s a sixth of it (6 degrees in half a second, the
+    full lock in 2.5). A world without the block takes the lock at once, and its hash is what it
+    was.
+  - **The back pedal and the handbrake.** See `design/physics.md`, *Seats*.
 
 ## Step 4: soft ground
 

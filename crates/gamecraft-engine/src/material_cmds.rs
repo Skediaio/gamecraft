@@ -258,10 +258,10 @@ fn still_used(name: &str, users: &MaterialUsers, world: &World) -> String {
         );
     }
     let (list, more) = capped(&users.layers);
-    for layer in list {
+    for (index, layer) in list {
         said.push(format!(
-            "the terrain layer \"{layer}\" (its `made_of`: terrain.set says what a layer is \
-             made of)"
+            "the terrain layer {index} (\"{layer}\") (its `made_of`: terrain.layers says what \
+             a layer is made of)"
         ));
     }
     if more > 0 {
@@ -305,7 +305,7 @@ fn still_used(name: &str, users: &MaterialUsers, world: &World) -> String {
     format!(
         "the material \"{name}\" is still made into {} surface{}: {}; point those at another \
          material or take them off first (entity.set_component, entity.remove_component, \
-         terrain.set), then remove it",
+         terrain.layers, terrain.set), then remove it",
         users.len(),
         if users.len() == 1 { "" } else { "s" },
         said.join("; ")

@@ -317,69 +317,76 @@ fn expressions_read_a_car_s_speed_tilt_and_facing() {
     );
 }
 
-/// The dashboard on the HUD (`vehicle.speed_kmh` and its kin, 2026-12-07): what a seated
-/// driver's HUD reads of the vehicle, as `vehicle.inspect` does.
+/// The built-in HUD's dashboard (2026-12-08): the speed and the gear of the vehicle the
+/// character sits in, at the bottom left, and nothing of them on foot.
 #[test]
-fn the_hud_shows_the_seated_driver_s_speed_and_gear() {
-    use gamecraft_project::hud::{HudCatalog, HudEntry, Profile};
-    use std::sync::Arc;
-
+fn the_builtin_hud_shows_the_speed_and_the_gear_while_seated_and_nothing_on_foot() {
     let mut s = car("asphalt");
-    let profile = Profile::parse(
-        &json!({"gamecraft_hud": 1, "id": "dash", "widgets": [
-            {"kind": "text", "bind": "vehicle.speed_kmh"},
-            {"kind": "text", "bind": "vehicle.speed_mps"},
-            {"kind": "text", "bind": "vehicle.gear"},
-            {"kind": "text", "bind": "vehicle.engine_rpm"}]})
-        .to_string(),
-        "dash.json",
-    )
-    .unwrap();
-    s.set_hud_catalog(HudCatalog {
-        profiles: vec![HudEntry {
-            profile: Arc::new(profile),
-            pack: None,
-        }],
-        default: Some("dash".into()),
-    });
     let shown = |s: &mut Session| -> Vec<Value> {
         s.run("hud.state", &json!({"for": "Driver"})).unwrap()["widgets"]
             .as_array()
             .unwrap()
             .clone()
     };
-    let of = |widgets: &[Value], bind: &str| -> Value {
+    let dashboard = |widgets: &[Value]| -> Vec<(String, bool, Option<String>)> {
         widgets
             .iter()
-            .find(|w| w["bind"] == bind)
-            .unwrap_or_else(|| panic!("no widget bound to {bind}"))["value"]
-            .clone()
+            .filter(|w| {
+                w["bind"]
+                    .as_str()
+                    .is_some_and(|b| b.starts_with("vehicle."))
+            })
+            .map(|w| {
+                (
+                    w["bind"].as_str().unwrap().to_owned(),
+                    w["drawn"].as_bool().unwrap(),
+                    w["text"].as_str().map(str::to_owned),
+                )
+            })
+            .collect()
     };
-    // On foot: nothing of a vehicle.
+    // On foot both stay undrawn: the bindings read null.
     run(&mut s, "vehicle.exit", json!({"entity": "Driver"}));
-    assert_eq!(of(&shown(&mut s), "vehicle.speed_kmh"), Value::Null);
+    for (bind, drawn, _) in dashboard(&shown(&mut s)) {
+        assert!(!drawn, "{bind} is drawn on foot");
+    }
     run(
         &mut s,
         "vehicle.enter",
         json!({"entity": "Driver", "vehicle": "Car"}),
     );
+    // Standing still: the speed, in whole numbers. This car has no drivetrain, so there is
+    // no gear to draw (the gear's words, in English and in Dutch, are the built-in profile's
+    // own test's, in gamecraft-project).
+    throttle(&mut s, 0.0, 5);
+    let read = dashboard(&shown(&mut s));
+    assert_eq!(
+        read,
+        vec![
+            (
+                "vehicle.speed_kmh".to_owned(),
+                true,
+                Some("0 km/h".to_owned())
+            ),
+            ("vehicle.gear".to_owned(), false, None),
+        ],
+        "{read:?}"
+    );
     throttle(&mut s, 1.0, 150);
     let car = run(&mut s, "vehicle.inspect", json!({"entity": "Car"}));
-    let widgets = shown(&mut s);
-    let mps = car["speed_mps"].as_f64().unwrap();
-    assert!(mps > 3.0, "{car}");
-    let read = of(&widgets, "vehicle.speed_mps").as_f64().unwrap();
-    assert!((read - mps).abs() < 1e-9, "{widgets:?}");
-    let read = of(&widgets, "vehicle.speed_kmh").as_f64().unwrap();
-    assert!((read - mps * 3.6).abs() < 1e-9, "{widgets:?}");
-    // A vehicle without a drivetrain has no gear and no engine speed to show.
-    assert!(car["drivetrain"].is_null(), "{car}");
-    assert_eq!(of(&widgets, "vehicle.gear"), Value::Null, "{widgets:?}");
-    assert_eq!(
-        of(&widgets, "vehicle.engine_rpm"),
-        Value::Null,
-        "{widgets:?}"
+    let kmh = (car["speed_mps"].as_f64().unwrap() * 3.6).round();
+    let read = dashboard(&shown(&mut s));
+    let speed = read
+        .iter()
+        .find(|(bind, _, _)| bind == "vehicle.speed_kmh")
+        .map(|(_, _, text)| text.clone().unwrap_or_default())
+        .unwrap_or_default();
+    assert!(
+        speed == format!("{kmh:.0} km/h"),
+        "{speed} against {kmh} km/h: {read:?}"
     );
+    // Still no gear to draw: this car has no drivetrain.
+    assert!(read.len() == 2 && read[0].1 && !read[1].1, "{read:?}");
 }
 
 /// The reset of a car is a rule of a pack (`examples/ridgeback-run`): a trigger's `do` and a

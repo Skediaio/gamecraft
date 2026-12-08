@@ -206,9 +206,6 @@ impl Material {
 pub struct MaterialUsers {
     /// The ground is made of it (`terrain.material`).
     pub ground: bool,
-    /// The terrain layers whose `made_of` names it, by their names, in the terrain's order
-    /// (since 2026-12-07: a layer says what the ground is made of where it is painted).
-    pub layers: Vec<String>,
     /// The entities whose `material` component names it, in id order.
     pub made_of: Vec<EntityId>,
     /// The entities that wear a plate of it, in id order, each with the zones of those plates
@@ -218,26 +215,30 @@ pub struct MaterialUsers {
     /// order, each with the asset's path (the part's node names it in
     /// `extras.gamecraft.material`).
     pub model_parts: Vec<(EntityId, String)>,
+    /// The terrain layers whose `made_of` names it, in the order the terrain lists them, each
+    /// with its place and its name (since 2026-12-08, when the command that removes a material
+    /// became one: a layer was a namer before and stays one).
+    pub layers: Vec<(usize, String)>,
 }
 
 impl MaterialUsers {
     /// Whether nothing names the material.
     pub fn is_empty(&self) -> bool {
         !self.ground
-            && self.layers.is_empty()
             && self.made_of.is_empty()
             && self.plates.is_empty()
             && self.model_parts.is_empty()
+            && self.layers.is_empty()
     }
 
     /// How many surfaces name it: the ground and each entity, once for each way it names the
     /// material.
     pub fn len(&self) -> usize {
         usize::from(self.ground)
-            + self.layers.len()
             + self.made_of.len()
             + self.plates.len()
             + self.model_parts.len()
+            + self.layers.len()
     }
 }
 

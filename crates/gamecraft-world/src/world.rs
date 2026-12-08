@@ -882,12 +882,11 @@ impl World {
             ..MaterialUsers::default()
         };
         if let Some(terrain) = &self.terrain {
-            users.layers = terrain
-                .layers
-                .iter()
-                .filter(|layer| layer.made_of.as_deref() == Some(name))
-                .map(|layer| layer.name.clone())
-                .collect();
+            for (index, layer) in terrain.layers.iter().enumerate() {
+                if layer.made_of.as_deref() == Some(name) {
+                    users.layers.push((index, layer.name.clone()));
+                }
+            }
         }
         for entity in self.entities() {
             if entity.made_of().is_some_and(|m| m.material == name) {

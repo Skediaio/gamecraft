@@ -339,7 +339,10 @@ fn a_layer_s_made_of_is_what_the_ground_is_made_of_where_it_covers_most() {
         .unwrap_err();
     let said = error.to_string();
     assert!(
-        said.contains("is still made into 1 surface: the terrain layer \"mud\" (its `made_of`)"),
+        said.contains(
+            "is still made into 1 surface: the terrain layer 1 (\"mud\") (its `made_of`: \
+             terrain.layers says what a layer is made of)",
+        ),
         "{said}"
     );
     // A layer with no made_of of its own leaves it to the terrain's, where it covers most.

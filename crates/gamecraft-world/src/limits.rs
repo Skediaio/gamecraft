@@ -1007,6 +1007,19 @@ pub const VEHICLE_ENTER_REACH_MAX_M: f64 = INTERACT_REACH_MAX_M;
 /// The prompt a vehicle shows when its component gives none, while a character reaches a
 /// free seat of it.
 pub const VEHICLE_ENTER_PROMPT_DEFAULT: &str = "Get in";
+/// Least rate at which a steering wheel turns towards the angle asked of it (`steering`),
+/// degrees of road wheel per second.
+pub const STEER_RATE_MIN_DPS: f64 = 1.0;
+/// Largest rate of the steering wheels, the same units: a full turn of a steering wheel in
+/// a quarter of a second.
+pub const STEER_RATE_MAX_DPS: f64 = 720.0;
+/// The speed at which a vehicle's steering wheels turn half as fast as at a standstill, m/s,
+/// when its `steering` block gives none: a slow urban pace.
+pub const STEER_HALF_RATE_DEFAULT_MPS: f64 = 10.0;
+/// Least speed that halves the steering rate, m/s.
+pub const STEER_HALF_RATE_MIN_MPS: f64 = 0.5;
+/// Largest speed that halves the steering rate, m/s.
+pub const STEER_HALF_RATE_MAX_MPS: f64 = 100.0;
 /// Most points an engine's torque curve has (`docs/design/vehicle-dynamics.md`, *Step 3*).
 pub const ENGINE_CURVE_POINTS_MAX: usize = 32;
 /// Least engine speed a torque curve names, rpm.

@@ -512,6 +512,19 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
         if let Some(drivetrain) = vehicle.drivetrain.as_ref() {
             set("vehicle.gear", json!(drivetrain.gear));
             set("vehicle.engine_rpm", json!(drivetrain.engine_rpm));
+        } else if let Some(block) = sim
+            .world()
+            .entity(seated.vehicle)
+            .and_then(|e| e.vehicle())
+            .and_then(|v| v.drivetrain.as_ref())
+        {
+            // A vehicle at rest is not stepped, so the last step left nothing: a car with an
+            // engine and a box stands in neutral, its engine at its idle.
+            set("vehicle.gear", json!(0));
+            set(
+                "vehicle.engine_rpm",
+                json!(block.engine.idle_rpm_or_first()),
+            );
         }
     }
     // The world around it.

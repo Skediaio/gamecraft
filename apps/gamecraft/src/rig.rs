@@ -135,12 +135,23 @@ pub fn third_person_over_at(
     pitch_deg: f64,
     ground: &dyn Fn(f64, f64) -> Option<f64>,
 ) -> Camera {
-    let focus = eye;
+    third_person_boom_at(eye, yaw_deg, pitch_deg, BOOM_M, ground)
+}
+
+/// [`third_person_over_at`] with a boom of `boom_m` at most, where a character's is
+/// [`BOOM_M`]: a vehicle's is by its size, so that the whole of it stays in view.
+pub fn third_person_boom_at(
+    focus: DVec3,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    boom_m: f64,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+) -> Camera {
     let elevation =
         (BOOM_ELEVATION_DEG - pitch_deg).clamp(BOOM_ELEVATION_MIN_DEG, BOOM_ELEVATION_MAX_DEG);
     // Back along the facing, raised by the elevation.
     let back = -direction(yaw_deg, -elevation);
-    let length = boom_length(focus, back, ground);
+    let length = boom_length(focus, back, boom_m.max(BOOM_M), ground);
     Camera {
         position: (focus + back * length).to_array(),
         target: focus.to_array(),
@@ -148,13 +159,24 @@ pub fn third_person_over_at(
     }
 }
 
+/// The boom a vehicle's third person keeps: the longer of its two horizontal extents and a
+/// half, and never less than a character's ([`BOOM_M`]).
+pub fn vehicle_boom(extent: [f64; 3]) -> f64 {
+    (1.5 * extent[0].max(extent[2])).max(BOOM_M)
+}
+
 /// How long the boom from `focus` along unit `back` can be, [`BOOM_MIN_M`] to [`BOOM_M`]:
 /// up to the last step whose point stays [`CLEARANCE_M`] over the ground.
-fn boom_length(focus: DVec3, back: DVec3, ground: &dyn Fn(f64, f64) -> Option<f64>) -> f64 {
-    let steps = (BOOM_M / BOOM_STEP_M).ceil() as u32;
+fn boom_length(
+    focus: DVec3,
+    back: DVec3,
+    boom_m: f64,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+) -> f64 {
+    let steps = (boom_m / BOOM_STEP_M).ceil() as u32;
     let mut clear = 0.0;
     for k in 1..=steps {
-        let distance = (f64::from(k) * BOOM_STEP_M).min(BOOM_M);
+        let distance = (f64::from(k) * BOOM_STEP_M).min(boom_m);
         let p = focus + back * distance;
         if ground(p.x, p.z).is_some_and(|g| p.y < g + CLEARANCE_M) {
             break;
