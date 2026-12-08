@@ -1618,10 +1618,7 @@ impl Host {
         world.set_marking_catalog(markings);
         world.set_effect_presets(presets);
         world.set_model_bounds(crate::assets::bounds(&assets));
-        world.set_model_parts(
-            crate::assets::parts(&assets),
-            crate::assets::part_materials(&assets),
-        );
+        crate::assets::give_colliders(&mut world, &assets);
         world.set_model_sockets(crate::assets::sockets(&assets));
         world.set_model_holds(crate::assets::held(&assets));
         world.set_model_nodes(crate::assets::nodes(&assets));

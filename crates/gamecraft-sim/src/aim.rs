@@ -92,7 +92,9 @@ impl Zero {
     /// chose, or its `zero_m`): the same round and the same sight, zeroed for that range.
     pub fn at(launcher: &Launcher, zero_m: f64) -> Zero {
         Zero {
-            muzzle_velocity_mps: launcher.muzzle_velocity_mps,
+            // The launcher's own round at its barrel: where nothing changes with the barrel,
+            // the number the launcher states, bit for bit.
+            muzzle_velocity_mps: launcher.own_muzzle_velocity_mps(),
             ballistic_coefficient: launcher.ballistic_coefficient,
             sight_height_m: launcher.sight_height_m.unwrap_or(0.0),
             zero_m,
@@ -322,7 +324,7 @@ impl Gun<'_> {
         budget: &mut u64,
     ) -> Trial {
         let [dx, dy, dz] = aim_direction(yaw_deg, pitch_deg);
-        let v = self.launcher.muzzle_velocity_mps;
+        let v = self.launcher.own_muzzle_velocity_mps();
         let mut flight = Flight {
             position: line.from,
             velocity: [dx * v, dy * v, dz * v],
@@ -425,7 +427,7 @@ pub fn solve(
         launcher,
     };
     let mut yaw = unreachable.yaw_deg;
-    let mut pitch = aim_pitch_deg(from, target, launcher.muzzle_velocity_mps)
+    let mut pitch = aim_pitch_deg(from, target, launcher.own_muzzle_velocity_mps())
         .clamp(MIN_AIM_PITCH_DEG, MAX_AIM_PITCH_DEG);
     let (mut low, mut high) = (MIN_AIM_PITCH_DEG, MAX_AIM_PITCH_DEG);
     let mut budget = MAX_AIM_SUBSTEPS;

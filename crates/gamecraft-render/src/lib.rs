@@ -20,11 +20,11 @@
 //!   ([`WorldRenderer::sync`]). What each model drew, per level, is counted again on the CPU by
 //!   the renderer's own rule (`culling`) and comes with every picture
 //!   ([`PictureStats::models`]).
-//! - **Far levels of detail** ([`hlod`]): the static shapes and models of a cell of the
-//!   ground (128 m) merged into one mesh per material, each model at its coarsest level,
-//!   drawn where the cell is farther than its own items and nothing near; a cell's merged
-//!   mesh is built again only when its content changes. What they drew is in every picture's
-//!   stats ([`PictureStats::hlod`]).
+//! - **Far levels of detail** ([`hlod`]): the static shapes, models and plants of a cell of
+//!   the ground (128 m) merged into one mesh per material, each model and each plant at its
+//!   coarsest level, drawn where the cell is farther than its own items and nothing near; a
+//!   cell's merged mesh is built again only when its content changes. What they drew is in
+//!   every picture's stats ([`PictureStats::hlod`]).
 //! - **Roads**: every `road` draped on the terrain's triangles a few centimetres above them
 //!   ([`roads`]), one item per terrain chunk and look, rough and lit like the ground under
 //!   it; where roads overlap the higher tier lies on top, so no two surfaces are coplanar. A
@@ -39,8 +39,9 @@
 //! - **Decals** ([`decals`]): the `decal` component as a flat quad showing an image of the
 //!   pack, lit and shadowed like the surface it lies on, one item per image, blend, tint and
 //!   opacity with an instance per decal, following its entity. Each quad is lifted off its
-//!   surface by what the depth buffer resolves at the distance the camera is from it, so it
-//!   never fights the surface, up to 200 m away; it takes no part in the far levels of cells.
+//!   surface by what the reversed-Z depth buffer resolves at the distance the camera is from
+//!   it, so it never fights the surface at any distance; it is drawn as far as a model of its
+//!   size, and takes no part in the far levels of cells.
 //! - **Glows** ([`glow`]): the `glow` component as an emissive quad at its entity's pose, a
 //!   lit window or a lamp that is no model, one item per colour, strength and sides with an
 //!   instance per glow, following its entity, drawn until the far plane and casting no shadow.
@@ -349,7 +350,8 @@ pub struct WaterStats {
 
 /// What the far levels of detail ([`hlod`]) drew in the view of a picture: the cells with a
 /// merged mesh, and how many of them drew (their box farther than the cell's take-over
-/// distance, within the view) with the triangles they submitted in the view pass.
+/// distance, within the view) with the triangles they submitted in the view pass, and among
+/// them the plants the merged meshes hold (at their farthest level) with their triangles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HlodStats {
     /// Cells with a merged mesh in the scene.
@@ -358,6 +360,10 @@ pub struct HlodStats {
     pub drawn: usize,
     /// Triangles the merged meshes submitted in the view pass.
     pub triangles: u64,
+    /// Plants in the merged meshes that drew.
+    pub plants: usize,
+    /// Triangles of the plants among `triangles`.
+    pub plant_triangles: u64,
 }
 
 /// What one model (an asset as entities with the same distances and scale show it) drew in

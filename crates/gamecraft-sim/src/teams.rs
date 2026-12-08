@@ -24,8 +24,13 @@
 //!   reacting has not) or [`TAKE_COVER_MAX_S`] passed; then it **bounds**
 //!   ([`Overwatch::Bound`]): the members by id alternate between two halves, and each step of
 //!   `bound_s` one half moves from cover to cover towards the threat, hiding and peeking at
-//!   each, while the other holds its cover and fires from its peeks. The behaviours make the
-//!   inputs (`behaviour.rs`, *Teams*).
+//!   each, while the other holds its cover and fires from its peeks. The next cover of a
+//!   bound is ranked by what bounding needs, and the cover query is asked for the covers
+//!   that lie towards the threat ([`crate::cover::CoverAsk::towards`], 2026-12-07): by score
+//!   alone the nearest covers took the budget, and a row of cover ahead was never checked,
+//!   so a team could not bound through two rows. Nobody fires while a team mate crosses its
+//!   line of fire ([`HOLD_FIRE_ANGLE_DEG`]). The behaviours make the inputs (`behaviour.rs`,
+//!   *Teams*).
 //!
 //! All of it is simulation state, in the hash under [`HASH_MARK_TEAMS`] only while a team has
 //! a member that acts: a world without teams hashes as it did.
@@ -48,6 +53,32 @@ pub const TAKE_COVER_MAX_S: f64 = crate::ai::COVER_MOVE_MAX_S;
 /// The protection a cover must give to be the next cover of a bound: half the threats it
 /// knows blocked.
 pub const BOUND_MIN_PROTECTION: f64 = 0.5;
+/// How far the next cover of a bound lies at least from where a team mate stands or is
+/// going: a cover is for one (2026-12-07).
+pub const BOUND_FRIEND_M: f64 = 2.0;
+/// The step in which the progress of the next cover of a bound is counted, metres on towards
+/// the threat: of the covers that gain as much (one step), the one with the shorter way is
+/// taken, since the length of the way is the exposure of a bound. Without it a diagonal bound
+/// of 15 m beat one straight ahead of 10 m by three decimetres of progress, and a team closed
+/// in on the place an enemy was seen at (2026-12-07).
+pub const BOUND_BAND_M: f64 = 2.0;
+/// How far behind the centre of the solid that protects it the next cover of a bound lies at
+/// least, as the threat sees it (2026-12-07): a point beside the end of a wall is sheltered
+/// by it, but is no place of the row, and one on the enemy's side is sheltered only by the
+/// row beyond.
+pub const BOUND_BEHIND_M: f64 = 0.5;
+/// Nobody of a team fires while a team mate is within this angle of its line to the target,
+/// and nearer along that line than the target (2026-12-07): a holder whose friend bounds
+/// across its line holds its fire until the friend is past.
+pub const HOLD_FIRE_ANGLE_DEG: f64 = 5.0;
+/// ... or within this distance of that line, however near the friend is (a body is wider
+/// than the cone of [`HOLD_FIRE_ANGLE_DEG`] at a few metres; its eyes are judged too: a round
+/// passes over the chest of a crouching friend and reaches its head).
+pub const HOLD_FIRE_CLEARANCE_M: f64 = 0.5;
+/// ... or whose chest is within this distance of the shooter's bore at all, beside or just
+/// ahead of it: there its arms and what it holds reach the line of any shot (two soldiers
+/// that share a point stand this close).
+pub const HOLD_FIRE_BESIDE_M: f64 = 1.0;
 
 /// A team as the simulation sees it this tick: its data, the members that act (by id) and
 /// who leads.
@@ -364,9 +395,9 @@ pub(crate) fn overwatch(
     }
 }
 
-/// Whether a member that decides has the cover it will hold, or needs none: no `cover_search_m`
-/// or no threat known (it holds where it is), or at a cover and down behind it or at its
-/// peek, or it asked and nothing protects.
+/// Whether a member that decides has the cover it will hold, or needs none: no
+/// `cover_search_m`, or at a cover and down behind it or at its peek, or it asked and
+/// nothing protects. One that knows no enemy yet is not settled: it is told in a moment.
 fn settled_member(world: &World, brains: &BTreeMap<EntityId, Brain>, m: &EntityId) -> bool {
     let Some(brain) = brains.get(m) else {
         return true;
@@ -378,8 +409,14 @@ fn settled_member(world: &World, brains: &BTreeMap<EntityId, Brain>, m: &EntityI
         .entity(*m)
         .and_then(Entity::behaviour)
         .map_or(0.0, |b| b.cover_search_m);
-    if cover_search_m <= 0.0 || ai.threats(|_| 0.0).is_empty() {
+    if cover_search_m <= 0.0 {
         return true;
+    }
+    // It knows no enemy yet: the team is in contact, so it is told in a moment and takes
+    // cover then (2026-12-07; before it counted as settled in the open, and the bounds began
+    // with it standing there).
+    if ai.threats(|_| 0.0).is_empty() {
+        return false;
     }
     // Still reacting to what it saw: it takes cover once it engages.
     if matches!(brain.state, BrainState::Alert { .. }) {

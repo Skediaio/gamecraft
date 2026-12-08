@@ -386,10 +386,28 @@ ticks (the test of `take_over` with bodies).
   2026-11-29: before, only a whole take-over made it, so the listed and the whole take-over
   of the next change left different fixed colliders, and the state hashes split.)
 - A `model` component with the `box` collider is its asset's bounding box; with `mesh` it is one
-  box per `*_collider` node or per mesh part, as today. M4 adds `trimesh`: the host hands over
-  the triangles of the `*_collider` nodes as derived data (`World::set_model_meshes`), as it
-  hands over boxes now, and a fixed model collides as its geometry. A dynamic model takes the
-  convex hull of those parts instead: a triangle mesh has no volume to give a mass.
+  box per `*_collider` node or per mesh part, as today; with `convex` (2026-12-07) one convex
+  polyhedron per collision mesh, the hull the engine builds from the mesh's vertices
+  (`gamecraft-world`'s `hull.rs`, handed over as derived data by `World::set_model_hulls`), so
+  a body, a ray, a projectile and a swept shape meet its faces and not the box around them. The
+  library meets each hull as its `ConvexPolyhedron`: GJK and EPA against every other convex
+  shape (a character's capsule, a ball, a cuboid, another hull). A dynamic model whose collider
+  is `convex` and has exactly one hull is a body of that hull, in its own frame, with the mass
+  of the hull's volume: a triangle mesh has no volume to give a mass. A model whose collider is
+  `auto` takes the collider its file declares (`asset.extras.gamecraft.collider`,
+  `World::set_model_defaults`), else its box. A mesh with no hull (flat, a line) leaves the
+  model its bounding box, and `sim.state`'s `problems` say which entity and mesh.
+- What a hull costs is the count of its triangles (AGENTS.md rule 18). A ray meets one plane
+  per triangle, after its direction is normalised once: 6 for the box the model had, 8 for a
+  wedge, 76 for a ball of 40 corners, about 45 ns a plane (measured 2026-12-07: 290 ns a box,
+  325 ns a wedge, 3.6 µs the ball). A character's circle is pushed out of the outline of the
+  hull's corners on the ground plane, and what it stands on is found over the triangles above
+  it. The library's GJK and EPA scan the corners for a support point, which is why a hull is
+  capped at 256 corners and a dense mesh is decimated before it is hulled; thirty balls
+  falling onto a slab cost the same a tick as a box (0.06 ms). The oracle across targets is
+  `convex-hulls` of `gamecraft-wasmcheck`: two walkers stopped a radius from a face of a
+  wedge, a ball rolled off a ramp, three rays, hashed every second for ten seconds, its
+  native checkpoints pinned.
 - Water, plants and lights are no colliders, as they are no solids today.
 - Every count is capped by validation (a world of a million bodies is an error that names the
   limit, not an afternoon of stepping). **As built:** a solid beyond the library world's cap

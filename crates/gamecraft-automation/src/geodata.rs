@@ -1,5 +1,5 @@
 //! The geodata importer, `geodata.import`: a digital elevation model (a projected GeoTIFF in
-//! WGS 84 / UTM) and an OpenStreetMap extract (`.osm`) to a new project of cells
+//! WGS 84 / UTM) and an OpenStreetMap extract (`.osm` in XML or `.osm.pbf`) to a new project of cells
 //! (`docs/design/geodata.md`). The engine core touches no files: this reads them; the rules
 //! and the plan are `gamecraft_project::geodata`, the raster `gamecraft_project::geotiff`,
 //! and what they make is written into the document with the engine's own components (a road,
@@ -47,7 +47,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Import Geodata",
             "Makes a new project from a digital elevation model (a GeoTIFF in WGS 84 / UTM, \
              EPSG 32601 to 32660 or 32701 to 32760; any other CRS is refused) and, when \
-             `osm` is given, an OpenStreetMap extract (.osm, XML; PBF is refused): the \
+             `osm` is given, an OpenStreetMap extract (.osm in XML, or .osm.pbf, the binary \
+             format of real extracts, told apart by the file's first bytes): the \
              terrain from the DEM, roads (`highway=*` ways, a width by class from the \
              rules), buildings (`building=*` areas as prisms over their own outline, their \
              holes kept, standing on the lowest ground under them, a height from `height`, \
@@ -72,8 +73,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 param(
                     "osm",
                     T::String,
-                    "The OpenStreetMap extract (.osm, XML), inside the read root. Left out: \
-                     the terrain only.",
+                    "The OpenStreetMap extract, inside the read root: .osm (XML) or .osm.pbf \
+                     (PBF, ten times smaller; the format is told by the file's first bytes). \
+                     Left out: the terrain only.",
                 ),
                 param(
                     "path",
@@ -581,9 +583,20 @@ impl Host {
         }))
     }
 
-    /// Reads an extract: streamed; the reader hashes and counts what it reads.
+    /// Reads an extract: streamed; the reader hashes and counts what it reads. The name ends
+    /// in `.osm` (XML) or `.pbf` (`.osm.pbf`); which reader runs is decided by the file's
+    /// first bytes.
     fn read_extract(&self, given: &str) -> Result<Extract, String> {
-        let path = resolve(&self.access, given, Direction::Read, "osm")?;
+        let extension = Path::new(given)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        if !matches!(extension, "osm" | "pbf") {
+            return Err(format!(
+                "`{given}`: an OpenStreetMap extract is a .osm file (XML) or an .osm.pbf file"
+            ));
+        }
+        let path = resolve(&self.access, given, Direction::Read, extension)?;
         let meta =
             fs::symlink_metadata(&path).map_err(|e| format!("cannot read `{given}`: {e}"))?;
         if !meta.file_type().is_file() {
@@ -600,7 +613,7 @@ impl Host {
         }
         let file = fs::File::open(&path).map_err(|e| format!("cannot read `{given}`: {e}"))?;
         let mut reader = BufReader::with_capacity(1 << 20, file);
-        let data = osm::read_osm(&mut reader, given, &Default::default())?;
+        let data = osm::read_extract(&mut reader, given, &Default::default())?;
         Ok(Extract {
             bytes: data.bytes,
             content: data.content,

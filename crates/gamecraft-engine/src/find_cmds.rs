@@ -34,7 +34,7 @@ fn get_spec() -> CommandSpec {
         "Everything about one entity of the current world (the running world while playing): \
          its placement, its layer, its prefab and overrides, its parent and children, its effective \
          components, the ground beneath it, its health, and while playing a \
-         character's body and stored input, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, and the wear of the plates it wears that took something.",
+         character's body and stored input, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, and while something the navigation mesh does not know holds a character back, since when and by what.",
         vec![
             param(
                 "id",
@@ -58,7 +58,10 @@ fn get_spec() -> CommandSpec {
              {{{PARTS_DOC}}} (a launcher's held parts while it declares them), loose: \
              [{LOOSE_DOC}] (the spent cases and magazines in the world, while playing), \
              plates?: [{}] (the plates it wears whose material wears and that took something: \
-             design/ballistics.md, *Plates wear*), inside: null | {{container, slot, index}} \
+             design/ballistics.md, *Plates wear*), \"nav.held\"?: {{since_s, by, at, tries, \
+             blocker_on_its_way}} (a character that walks the navigation mesh while something \
+             it does not know holds it back: `by` is {{id, name}} or \"unknown\"; \
+             design/navigation.md, *Held back by what the mesh does not know*), inside: null | {{container, slot, index}} \
              (where it is when it sits in a slot of a container: derived from the container, \
              and then it has no place in the world), inventory?: {{...}} (an entity with a \
              `container`: what `inventory.get` answers with `depth` 1)}}",
@@ -132,6 +135,12 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         crate::parts_cmds::put_parts(fields, sim, id);
         // Only while a plate that wears took something: a fresh one lists none.
         crate::plate_cmds::put_plates(fields, sim, id);
+        // Only while something the navigation mesh does not know holds the character back:
+        // since when, by what and where (`design/navigation.md`, *Held back by what the mesh
+        // does not know*).
+        for (key, value) in crate::held::held_fields(sim, id).into_iter().flatten() {
+            fields.insert(key.to_owned(), value);
+        }
     }
     if entity.container().is_some()
         && let Value::Object(fields) = &mut answer

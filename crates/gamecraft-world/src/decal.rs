@@ -4,8 +4,9 @@
 //! **The recipe** is an image of the pack, a size and where it lies: `size_m` `[w, h]` is the
 //! quad in metres, `offset` its centre from the entity's position (times its scale, turned by
 //! its yaw), `normal` the side it faces (in the entity's frame; default +Y, lying on the
-//! ground), `rotation_deg` a turn about that normal, and `tint`, `opacity` and `blend` how it is
-//! drawn. Nothing else is stored.
+//! ground), `rotation_deg` a turn about that normal, `tint`, `opacity` and `blend` how it is
+//! drawn, and `repeat_m` (since 2026-12-07) repeats the image along the quad: a stain, a tide
+//! mark or moss along a wall's foot. Nothing else is stored.
 //!
 //! **A decal is decoration.** It takes no part in the simulation: nothing collides with it,
 //! no ray, line of sight or projectile hits it, and nothing stands on it. It follows its
@@ -13,10 +14,13 @@
 //! pack (`gamecraft-project`: a record beside the image, `asset.list`, `asset.credits`).
 //!
 //! How it is drawn (a quad lifted off its surface by what the depth buffer resolves at the
-//! distance it is seen from) is the renderer's, in `gamecraft-render`.
+//! distance it is seen from; its image repeated where `repeat_m` says) is the renderer's, in
+//! `gamecraft-render`.
 
 use crate::error::Ctx;
-use crate::limits::{DECAL_NORMAL_MIN, DECAL_SIZE_MAX_M, DECAL_SIZE_MIN_M, MAX_COORDINATE_M};
+use crate::limits::{
+    DECAL_NORMAL_MIN, DECAL_REPEATS_MAX, DECAL_SIZE_MAX_M, DECAL_SIZE_MIN_M, MAX_COORDINATE_M,
+};
 use crate::{WorldError, is_image_path};
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +141,14 @@ pub struct Decal {
     /// `alpha`; written only when it is not that.
     #[serde(default, skip_serializing_if = "is_alpha")]
     pub blend: DecalBlend,
+    /// The size of one repeat of the image along the quad's width and height, metres, before
+    /// the entity's scale: the image is shown again at every multiple of it, so a stain
+    /// `size_m` `[30, 0.6]` with `repeat_m` `[1, 0.6]` repeats its image 30 times along a
+    /// wall's foot and shows it once from the ground up. A repeat the whole quad does not
+    /// hold shows the part of the image that falls on it. At most `DECAL_REPEATS_MAX` repeats
+    /// along a side. `None` (the default, written only when set): the image once over the quad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_m: Option<[f64; 2]>,
 }
 
 impl Decal {
@@ -153,6 +165,7 @@ impl Decal {
             tint: default_tint(),
             opacity: default_opacity(),
             blend: DecalBlend::Alpha,
+            repeat_m: None,
         }
     }
 
@@ -166,6 +179,24 @@ impl Decal {
     pub fn at(mut self, offset: [f64; 3]) -> Decal {
         self.offset = offset;
         self
+    }
+
+    /// The same decal repeating its image every `repeat_m` metres along its width and height
+    /// (before the entity's scale): a stain, a tide mark or moss along a wall's foot.
+    pub fn tiled(mut self, repeat_m: [f64; 2]) -> Decal {
+        self.repeat_m = Some(repeat_m);
+        self
+    }
+
+    /// How many times the image is shown along the quad's width and height: `size_m` over
+    /// `repeat_m`, or once over the quad when `repeat_m` is not set. What the renderer's texture
+    /// coordinates span; not finite for a repeat of zero (a world refuses it).
+    pub fn repeats(&self) -> [f64; 2] {
+        let [w, h] = self.size_m;
+        match self.repeat_m {
+            Some([rw, rh]) => [w / rw, h / rh],
+            None => [1.0, 1.0],
+        }
     }
 
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
@@ -205,6 +236,34 @@ impl Decal {
                 DECAL_SIZE_MAX_M,
                 " metres",
             )?;
+        }
+        if let Some(tile) = self.repeat_m {
+            for (axis, &v) in tile.iter().enumerate() {
+                ctx.range(
+                    || format!("decal.repeat_m[{axis}]"),
+                    v,
+                    DECAL_SIZE_MIN_M,
+                    DECAL_SIZE_MAX_M,
+                    " metres",
+                )?;
+            }
+            // Both are finite and positive here: the repeat count is finite.
+            let [w, h] = self.size_m;
+            let [rw, rh] = tile;
+            for (axis, side, size, repeat) in [(0, "width", w, rw), (1, "height", h, rh)] {
+                if size / repeat > DECAL_REPEATS_MAX {
+                    return Err(ctx.invalid(
+                        format!("decal.repeat_m[{axis}]"),
+                        format!("{repeat}"),
+                        format!(
+                            "the image would repeat {} times along the quad's {side}, more than \
+                             {DECAL_REPEATS_MAX}: give a repeat of at least {:.4} metres",
+                            (size / repeat).round(),
+                            (size / DECAL_REPEATS_MAX).max(DECAL_SIZE_MIN_M)
+                        ),
+                    ));
+                }
+            }
         }
         for (axis, &v) in self.offset.iter().enumerate() {
             ctx.range(

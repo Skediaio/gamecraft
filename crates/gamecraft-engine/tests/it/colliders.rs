@@ -17,7 +17,10 @@ use crate::common;
 
 use common::{refuse, snapshot};
 use gamecraft_engine::Session;
-use gamecraft_world::{ModelBounds, ModelBox, Terrain, TerrainSource, World};
+use gamecraft_world::{
+    ConvexHull, ModelBounds, ModelBox, ModelCollider, ModelHull, ModelHulls, Terrain,
+    TerrainSource, World,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -188,7 +191,7 @@ fn the_collider_is_the_component_s_and_the_file_and_the_list_say_it() {
     assert_eq!(e["components"][0]["collider"], "mesh");
     let text = s.document().to_json().unwrap();
     assert!(text.contains(r#""collider": "mesh""#), "{text}");
-    // The default stays `box`, and it is not written.
+    // A collider left out is `auto`: the collider of the asset's file, else its box.
     s.run(
         "entity.add",
         &json!({"name": "Crate", "position": [10, 0, 0],
@@ -196,11 +199,11 @@ fn the_collider_is_the_component_s_and_the_file_and_the_list_say_it() {
     )
     .unwrap();
     let e = s.run("entity.get", &json!({"id": "Crate"})).unwrap();
-    assert_eq!(e["components"][0]["collider"], "box");
+    assert_eq!(e["components"][0]["collider"], "auto");
     let text = s.document().to_json().unwrap();
     assert_eq!(text.matches("\"collider\": \"mesh\"").count(), 1, "{text}");
-    assert_eq!(text.matches("\"collider\": \"box\"").count(), 1, "{text}");
-    // Only the three colliders are accepted, and the nearest is named.
+    assert_eq!(text.matches("\"collider\": \"auto\"").count(), 1, "{text}");
+    // Only the colliders are accepted, and the nearest is named.
     refuse(
         &mut s,
         "entity.add",
@@ -374,10 +377,13 @@ fn crate_bounds() -> ModelBounds {
 fn yard() -> Session {
     let mut s = flat();
     s.set_model_bounds(BTreeMap::from([(CRATE.to_string(), crate_bounds())]));
+    // The crate's collider spelled out, as a world file of the engine writes it: left out, a
+    // model says `auto` (2026-12-07), which is other text and so another state hash.
     s.run(
         "entity.add",
         &json!({"name": "Crate", "position": [0, 0, 0],
-                 "components": [{"type": "model", "asset": "models/crate.glb", "solid": true}]}),
+                 "components": [{"type": "model", "asset": "models/crate.glb", "solid": true,
+                                 "collider": "box"}]}),
     )
     .unwrap();
     s
@@ -551,4 +557,197 @@ fn a_world_that_never_hides_a_model_keeps_its_state_hash() {
         .unwrap();
     let started = s.run("sim.start", &json!({})).unwrap();
     assert_eq!(started["hash"], json!(YARD_HASH));
+}
+
+const RAMP: &str = "models/ramp.glb";
+
+/// A ramp 2 m by 2 m: flat on top from z = 0 to z = 2 at the height `z / 2`, 1 m high at
+/// its near edge. The box around it is 2 x 1 x 2 m: everything above the roof towards its far
+/// edge is the empty corner.
+fn ramp_points() -> Vec<[f64; 3]> {
+    vec![
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 2.0],
+        [0.0, 0.0, 2.0],
+        [0.0, 1.0, 0.0],
+        [2.0, 1.0, 0.0],
+    ]
+}
+
+fn ramp_bounds() -> ModelBounds {
+    ModelBounds {
+        min: [0.0, 0.0, 0.0],
+        max: [2.0, 1.0, 2.0],
+    }
+}
+
+/// The hull of the ramp as the host measured it.
+fn ramp_hulls() -> BTreeMap<String, ModelHulls> {
+    BTreeMap::from([(
+        RAMP.to_string(),
+        ModelHulls {
+            hulls: vec![ModelHull {
+                name: "Ramp".into(),
+                material: Some("wood".into()),
+                hull: ConvexHull::build(&ramp_points()).unwrap(),
+            }],
+            notes: Vec::new(),
+        },
+    )])
+}
+
+/// A ray 0.75 m up from 5 m east, going west: over the ramp's roof, inside its box.
+fn over_the_roof(s: &mut Session, at: [f64; 3]) -> Value {
+    ray(
+        s,
+        [at[0] + 5.0, at[1] + 0.75, at[2] + 1.5],
+        [-1.0, 0.0, 0.0],
+    )
+}
+
+#[test]
+fn a_convex_collider_meets_the_hulls_the_host_hands_over() {
+    let mut s = flat();
+    s.set_model_bounds(BTreeMap::from([(RAMP.to_string(), ramp_bounds())]));
+    s.run(
+        "entity.add",
+        &json!({"name": "Ramp", "position": [0, 0, 0],
+                 "components": [{"type": "model", "asset": "models/ramp.glb", "solid": true,
+                                 "collider": {"shape": "convex", "from": "Ramp"}}]}),
+    )
+    .unwrap();
+    let e = s.run("entity.get", &json!({"id": "Ramp"})).unwrap();
+    assert_eq!(
+        e["components"][0]["collider"],
+        json!({"shape": "convex", "from": "Ramp"})
+    );
+    let text = s.document().to_json().unwrap();
+    assert!(
+        text.contains("\"shape\": \"convex\"") && text.contains("\"from\": \"Ramp\""),
+        "{text}"
+    );
+    // Until the host hands the hulls over, the box is the collider, as for the parts.
+    let hit = over_the_roof(&mut s, [0.0; 3]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Ramp");
+    // Handed over: derived data, no revision, nothing in the text; the empty corner is open.
+    let rev = s.revision();
+    s.set_model_hulls(ramp_hulls());
+    assert_eq!(s.revision(), rev);
+    assert_eq!(s.document().to_json().unwrap(), text);
+    assert_eq!(s.document().model_hulls_of(RAMP, Some("Ramp")).len(), 1);
+    let hit = over_the_roof(&mut s, [0.0; 3]);
+    assert_eq!(hit["hit"], false, "{hit}");
+    // The roof is still there: a ray going north at 0.75 m up meets it at z = 0.5, where
+    // the slope is that high (what a hull is made of is what a projectile meets: the sim's
+    // own tests say so).
+    let hit = ray(&mut s, [1.0, 0.75, 5.0], [0.0, 0.0, -1.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Ramp");
+    // The same while playing, and taken back the same way.
+    s.run("sim.start", &json!({})).unwrap();
+    let hit = over_the_roof(&mut s, [0.0; 3]);
+    assert_eq!(hit["hit"], false, "{hit}");
+    s.set_model_hulls(BTreeMap::new());
+    let hit = over_the_roof(&mut s, [0.0; 3]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    // A hull that is not one is not taken: the box, and the note stays.
+    s.set_model_hulls(ramp_hulls());
+    s.run("sim.stop", &json!({})).unwrap();
+    assert_eq!(s.document().model_hulls_of(RAMP, None).len(), 1);
+    // The list of components says what the collider can be.
+    let list = s.run("component.list", &json!({})).unwrap();
+    let model = list["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "model")
+        .unwrap();
+    let collider = model["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "collider")
+        .unwrap();
+    let doc = collider["doc"].as_str().unwrap();
+    assert!(doc.contains("convex") && doc.contains("auto"), "{collider}");
+}
+
+#[test]
+fn a_model_saying_auto_takes_the_collider_of_its_file() {
+    let mut s = flat();
+    s.set_model_bounds(BTreeMap::from([(RAMP.to_string(), ramp_bounds())]));
+    s.set_model_hulls(ramp_hulls());
+    s.run(
+        "entity.add",
+        &json!({"name": "Rock", "position": [10, 0, 0],
+                 "components": [{"type": "model", "asset": "models/ramp.glb", "solid": true}]}),
+    )
+    .unwrap();
+    s.run(
+        "entity.add",
+        &json!({"name": "Crate", "position": [20, 0, 10],
+                 "components": [{"type": "model", "asset": "models/ramp.glb", "solid": true,
+                                 "collider": "box"}]}),
+    )
+    .unwrap();
+    let e = s.run("entity.get", &json!({"id": "Rock"})).unwrap();
+    assert_eq!(e["components"][0]["collider"], "auto");
+    // Without a default: its box.
+    let hit = over_the_roof(&mut s, [10.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Rock");
+    // The file says the model is a convex hull: it is, from the next question.
+    let text = s.document().to_json().unwrap();
+    let rev = s.revision();
+    s.set_model_defaults(BTreeMap::from([(
+        RAMP.to_string(),
+        ModelCollider::Convex { from: None },
+    )]));
+    assert_eq!(s.revision(), rev);
+    assert_eq!(s.document().to_json().unwrap(), text);
+    let hit = over_the_roof(&mut s, [10.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], false, "{hit}");
+    // A model with a collider of its own keeps it.
+    let hit = over_the_roof(&mut s, [20.0, 0.0, 10.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Crate");
+    // The file says no collider: the rock is walked and shot through.
+    s.set_model_defaults(BTreeMap::from([(RAMP.to_string(), ModelCollider::None)]));
+    let hit = over_the_roof(&mut s, [10.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], false, "{hit}");
+    // `auto` says nothing: it is not kept as a default.
+    s.set_model_defaults(BTreeMap::from([(RAMP.to_string(), ModelCollider::Auto)]));
+    assert!(s.document().model_default(RAMP).is_none());
+    let hit = over_the_roof(&mut s, [10.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    // The mesh a collider names is checked: not too long, not blank; a wrong field is named.
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "X", "position": [0, 0, 0],
+               "components": [{"type": "model", "asset": "models/ramp.glb",
+                               "collider": {"shape": "convex", "from": "x".repeat(201)}}]}),
+        &["model.collider.from"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "X", "position": [0, 0, 0],
+               "components": [{"type": "model", "asset": "models/ramp.glb",
+                               "collider": {"shape": "convex", "from": "  "}}]}),
+        &["model.collider.from"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "X", "position": [0, 0, 0],
+               "components": [{"type": "model", "asset": "models/ramp.glb",
+                               "collider": {"shape": "convex", "frm": "Ramp"}}]}),
+        &["collider"],
+    );
+    // A convex collider is written back as it was read: the text round-trips.
+    let again = Session::new(World::from_json(&text).unwrap());
+    assert_eq!(again.document().to_json().unwrap(), text);
 }

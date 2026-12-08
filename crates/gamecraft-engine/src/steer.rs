@@ -150,7 +150,7 @@ fn agent_key(entity: &Entity) -> Option<AgentKey> {
 /// Plans the way of `entity` towards `goal` from where it stands. `None` when there is
 /// nothing to plan over (the behaviour does not ask for the mesh, no ground, no valid agent,
 /// a place beyond a million metres): the character walks in a straight line.
-fn plan(
+pub(crate) fn plan(
     src: &mut Source<'_>,
     who: EntityId,
     entity: &Entity,

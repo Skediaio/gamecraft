@@ -5,7 +5,7 @@ use gamecraft_world::{MarkingKind, validate_marking_kinds};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ProjectError;
+use crate::{ProjectError, ammo::said_id};
 
 /// The catalog file beside `pack.json`.
 pub const MARKINGS_FILE: &str = "markings.json";
@@ -39,14 +39,16 @@ pub struct MarkingCatalog {
     pub markings: Vec<MarkingKind>,
 }
 
-/// The catalog file as the typed reader finds it: the format version's key and the kinds.
+/// The catalog file as the typed reader finds it: the format version's key and the kinds, each
+/// as its own JSON text, checked for syntax and left unparsed, so that a kind that does not
+/// read is refused as a round of `ammo.json` is: its place, its id, and what is wrong with it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CatalogFile {
+struct CatalogFile<'a> {
     #[serde(default, deserialize_with = "gamecraft_world::format::present")]
     gamecraft_markings: Option<Value>,
-    #[serde(default)]
-    markings: Vec<MarkingKind>,
+    #[serde(default, borrow)]
+    markings: Vec<&'a serde_json::value::RawValue>,
 }
 
 /// Reads only the format version of a catalog, ignoring everything else.
@@ -69,9 +71,14 @@ impl MarkingCatalog {
         if let Read::Older(from) = read_version(raw.gamecraft_markings.as_ref(), file)? {
             return Self::brought_up(text, file, from);
         }
-        let catalog = MarkingCatalog {
-            markings: raw.markings,
-        };
+        let mut markings = Vec::with_capacity(raw.markings.len());
+        for (index, entry) in raw.markings.iter().enumerate() {
+            let id = said_id(entry);
+            let kind: MarkingKind = serde_json::from_str(entry.get())
+                .map_err(|e| ProjectError::in_file(file, format!("markings[{index}]{id}: {e}")))?;
+            markings.push(kind);
+        }
+        let catalog = MarkingCatalog { markings };
         catalog
             .validate()
             .map_err(|e| ProjectError::in_file(file, e))?;

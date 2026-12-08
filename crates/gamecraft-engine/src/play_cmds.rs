@@ -293,6 +293,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
             if let Some(zero_m) = sim.zero_range(id) {
                 fields.insert("zero_m".to_owned(), json!(zero_m));
             }
+            // The speed its next shot leaves at: the round's card at its launcher's barrel
+            // (`docs/design/ballistics.md`, *The barrel*), while a launcher acts for it.
+            if let Some(speed) = sim.shot_velocity_mps(id) {
+                fields.insert("muzzle_velocity_mps".to_owned(), json!(speed));
+            }
             if let Some(breath) = sim.breath(id) {
                 fields.insert(
                     "breath".to_owned(),
@@ -424,6 +429,14 @@ fn characters(sim: &Sim) -> Vec<Value> {
             // and of what it died ([`downed_fields`]).
             if let Value::Object(fields) = &mut listed {
                 for (key, value) in downed_fields(sim, id).into_iter().flatten() {
+                    fields.insert(key.to_owned(), value);
+                }
+            }
+            // Only while something the navigation mesh does not know holds it back: since
+            // when, by what and where (`design/navigation.md`, *Held back by what the mesh
+            // does not know*).
+            if let Value::Object(fields) = &mut listed {
+                for (key, value) in crate::held::held_fields(sim, id).into_iter().flatten() {
                     fields.insert(key.to_owned(), value);
                 }
             }
@@ -889,6 +902,9 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         // The ways towards what moves, asked for by this tick's decisions, are planned over
         // the mesh for the next one.
         crate::steer::sync(session);
+        // A character the last ticks held back by something the mesh does not know gets a way
+        // round it, or its order fails and says why.
+        crate::held::sync(session);
         // A world that steps on its input keeps the tick that just ended as a turn: the
         // simulation as it stands now is what sim.undo gives back for it. The first one
         // keeps where it started too.

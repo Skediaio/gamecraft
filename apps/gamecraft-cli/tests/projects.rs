@@ -240,9 +240,10 @@ fn the_courier_project_is_the_committed_world_and_plays_the_same() {
         "--seconds",
         "290",
     ]);
-    // Moved on 2026-12-06 with the navigation's exact marking of a removed entity
+    // Moved on 2026-12-06 with the navigation's exact marking of a removed entity, and again
+    // the same day when a patrol held back by what the mesh does not know began to say so
     // (`tests/prototypes.rs`, `COURIER_HASH`).
-    assert_eq!(played["hash"], json!("ddff0abaa08c3a3b"), "{played}");
+    assert_eq!(played["hash"], json!("2733bb7699a7a5fd"), "{played}");
     assert_eq!(
         played["objectives"], lone["objectives"],
         "the same game: {played}"

@@ -463,9 +463,12 @@ pub(crate) struct Shot {
 }
 
 /// What a shot flies with: the launcher's own numbers, or the card of the round it names.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Card {
-    pub(crate) muzzle_velocity_mps: f64,
+/// Its `muzzle_velocity_mps` is the speed at the launcher's barrel: the card's own number,
+/// changed by the barrel where the card says how (`docs/design/ballistics.md`, *The barrel*).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Card {
+    /// The speed the shot leaves the launcher's barrel at, metres per second.
+    pub muzzle_velocity_mps: f64,
     pub(crate) mass_kg: f64,
     pub(crate) ballistic_coefficient: f64,
     pub(crate) diameter_mm: Option<f64>,
@@ -477,10 +480,11 @@ pub(crate) struct Card {
 }
 
 impl Card {
-    /// The launcher's own card: what it fires when it names no ammunition.
+    /// The launcher's own card: what it fires when it names no ammunition, its round at the
+    /// launcher's barrel.
     pub(crate) fn of(launcher: &Launcher) -> Card {
         Card {
-            muzzle_velocity_mps: launcher.muzzle_velocity_mps,
+            muzzle_velocity_mps: launcher.own_muzzle_velocity_mps(),
             mass_kg: launcher.mass_kg,
             ballistic_coefficient: launcher.ballistic_coefficient,
             diameter_mm: launcher.diameter_mm,
@@ -489,6 +493,20 @@ impl Card {
             fragmentation: launcher.fragmentation.clone(),
             tracer: None,
         }
+    }
+
+    /// The launcher as the gun that flies this card: itself, with the card's speed and
+    /// coefficient where its own were and nothing left of its barrel's arithmetic (so nothing
+    /// is added twice). What a firing solution ([`crate::aim::solve`]) and a flight table
+    /// take; its zero is still the launcher's.
+    pub fn gun(&self, launcher: &Launcher) -> Launcher {
+        let mut gun = launcher.clone();
+        gun.muzzle_velocity_mps = self.muzzle_velocity_mps;
+        gun.ballistic_coefficient = self.ballistic_coefficient;
+        gun.barrel_m = None;
+        gun.reference_barrel_m = None;
+        gun.velocity_per_barrel_m = None;
+        gun
     }
 }
 
@@ -526,10 +544,11 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
                 ammo.mass_kg,
                 ammo.ballistic_coefficient,
             ) {
-                (Some(muzzle_velocity_mps), Some(mass_kg), Some(ballistic_coefficient)) => {
+                (Some(_), Some(mass_kg), Some(ballistic_coefficient)) => {
                     Round::Flies(
                         Card {
-                            muzzle_velocity_mps,
+                            // The round's number at this launcher's barrel.
+                            muzzle_velocity_mps: launcher.muzzle_velocity_of(ammo),
                             mass_kg,
                             ballistic_coefficient,
                             diameter_mm: ammo.diameter_mm,
@@ -547,6 +566,56 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
         Fires::Blank => Round::Blank(case),
         Fires::None => Round::Inert(case),
     }
+}
+
+/// The card the shot `index` of a full magazine of `launcher` flies with
+/// ([`round_of_at`]): its own round at its barrel, or the round its magazine names at it.
+/// `None` when that round flies nothing: a blank, an inert round, or one the host handed no
+/// card of.
+pub fn card_at(world: &World, launcher: &Launcher, index: u32) -> Option<Card> {
+    match round_of_at(world, launcher, index) {
+        Round::Own => Some(Card::of(launcher)),
+        Round::Flies(card, _) => Some(card),
+        Round::Blank(_) | Round::Inert(_) | Round::Unknown(_) => None,
+    }
+}
+
+/// The card of the launcher's shot `index` as [`card_at`] gives it; where that round flies
+/// nothing (a blank, an inert round, one without a card) the launcher's own round, as a
+/// firing solution is for the launcher whatever is in its chamber.
+pub(crate) fn shot_card(world: &World, launcher: &Launcher, index: u32) -> Card {
+    card_at(world, launcher, index).unwrap_or_else(|| Card::of(launcher))
+}
+
+/// Why a ready launcher did not fire on a pull ([`try_fire`]): a sentence the caller answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The launcher names a round the host handed no card of: its id.
+    Unknown(String),
+    /// The round would leave the launcher's barrel at nothing or less: the sentence says the
+    /// round, the barrel and the card's numbers.
+    Speed(String),
+}
+
+/// The sentence that refuses a round that would leave a launcher's barrel at nothing or less:
+/// it names the round, the launcher's barrel and the card's numbers. What a pull answers
+/// ([`Refusal::Speed`]) and `query.aim` says of the same shot.
+pub fn slow_round(world: &World, launcher: &Launcher, id: &str, speed: f64) -> String {
+    let Some(ammo) = world.ammo(id) else {
+        return format!("the round \"{id}\" would leave at {speed} m/s; it must be above 0");
+    };
+    let barrel = launcher.barrel_m.map_or_else(
+        || "its barrel".to_owned(),
+        |barrel| format!("its {barrel} m barrel (barrel_m)"),
+    );
+    format!(
+        "the round \"{id}\" would leave {barrel} of this launcher at {speed} m/s (its card: {} \
+         m/s at {} m, {} m/s per metre of barrel); it must be above 0: give the launcher a \
+         longer barrel_m, or name another round",
+        ammo.muzzle_velocity_mps.unwrap_or(0.0),
+        ammo.reference_barrel_m.unwrap_or(0.0),
+        ammo.velocity_per_barrel_m.unwrap_or(0.0),
+    )
 }
 
 /// What a trigger pull on a ready launcher did ([`try_fire`]).
@@ -668,7 +737,7 @@ pub(crate) fn try_fire(
     magazine: &mut Magazine,
     mut shot: Shot,
     overshoot_s: f64,
-) -> Option<Result<PulledShot, String>> {
+) -> Option<Result<PulledShot, Refusal>> {
     if !magazine.ready() {
         return None;
     }
@@ -678,6 +747,19 @@ pub(crate) fn try_fire(
     // The round the magazine names for this shot, by its count before the shot takes one.
     let index = magazine.next_round(launcher);
     let round = round_at(launcher, index).map(str::to_owned);
+    // A round whose card at this barrel leaves at nothing or less flies nothing: said before
+    // the magazine is touched.
+    if let Some(card) = card_at(world, launcher, index)
+        && !(card.muzzle_velocity_mps.is_finite() && card.muzzle_velocity_mps > 0.0)
+    {
+        let speed = card.muzzle_velocity_mps;
+        return match round.as_deref() {
+            Some(id) => Some(Err(Refusal::Speed(slow_round(world, launcher, id, speed)))),
+            None => Some(Err(Refusal::Speed(format!(
+                "the launcher's own round would leave at {speed} m/s; it must be above 0"
+            )))),
+        };
+    }
     let (pulled, fired, case) = match round_of_at(world, launcher, index) {
         Round::Own => (
             Pulled::Projectile(Box::new(launch(
@@ -707,7 +789,7 @@ pub(crate) fn try_fire(
             magazine.cycle_out(launcher, overshoot_s),
             case,
         ),
-        Round::Unknown(id) => return Some(Err(id)),
+        Round::Unknown(id) => return Some(Err(Refusal::Unknown(id))),
     };
     Some(Ok(PulledShot {
         pulled,

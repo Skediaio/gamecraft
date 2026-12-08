@@ -111,7 +111,7 @@ bash examples/burrow-keeper/tools/make_project.sh    # writes world.gamecraft an
 ## Play in the CLI
 
 ```sh
-# The scripted keeper wins: the objective "year" is done, the hash b5b98cfdeabbf066 at 160 s.
+# The scripted keeper wins: the objective "year" is done, the hash a1436b7b88982d48 at 160 s.
 gamecraft-cli play examples/burrow-keeper/world.gamecraft \
     --script examples/burrow-keeper/playthrough.json --seconds 160
 # Left alone: the objective "year" is failed on the fifth day, the hash 30b32beefffbc56d at 165 s.
@@ -144,7 +144,7 @@ never interrupted (`9f75f3d483eca7d2` at the save, `a907bd6df9a5ea9b` at the end
 ## Tests
 
 - `apps/gamecraft-cli/tests/prototypes.rs`: the world is what `build.json` builds, the
-  playthrough wins with hash `b5b98cfdeabbf066` and repeats it, the losing script loses with
+  playthrough wins with hash `a1436b7b88982d48` and repeats it, the losing script loses with
   `30b32beefffbc56d`.
 - `crates/gamecraft-wasmcheck`: the scenarios `burrow-keeper-playthrough` and
   `burrow-keeper-lost` hash every second natively and in wasm (`cargo xtask wasm-hash`).

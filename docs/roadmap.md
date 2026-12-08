@@ -48,7 +48,7 @@ What is left, per milestone (the details are in each section):
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 5: a game that shows it; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); the weapon frame that follows the stance (the opens named in its items) |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06) built | |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done |
@@ -66,7 +66,9 @@ found these gaps, now part of the milestones named:
   `sim.load`, `sim.saves`), lies in one folder for every host, the open project's
   `saves/<world>/`, else one of the user's data for the open world, an exported game's under
   its pack's id and never in its bundle; the window's quick save is the slot `quick` there
-  (`design/save.md`, *The save root*; `decisions.md`).
+  (`design/save.md`, *The save root*; `decisions.md`). Fixed 2026-12-07: a save of a pack whose
+  cards carry a `meta` replays from its save (`replay --from` compared the text of the `meta`,
+  which a save does not keep).
 - **A game's own assets** (M11): **done 2026-12-04.** A licence record takes any SPDX id, a
   `LicenseRef-` of the game's own, or `proprietary` (whose source may be empty); the record
   stays required for every asset. `asset.credits` keeps its credit lines and lists every other
@@ -378,12 +380,15 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Decals** for dirt, stains, bullet pocks, posters: walls read freshly built without
   them.~~ Done 2026-11-27, first version: a `decal` component is a flat quad showing an image
   of the pack, lit like the surface it lies on, lifted off it by what the depth buffer resolves
-  at the distance it is seen from and drawn until 200 m (`decisions.md`, *Decals are a
-  component*). Open:
-  projected decals that wrap round edges and curved surfaces (a box projection, which needs a
-  pass in VisionCraft), decals at range beyond 200 m (a depth bias per material, or a lift
-  sized by the reversed-Z buffer VisionCraft has since v0.2.4: open, not done), and tiling
-  stains along a wall base.
+  at the distance it is seen from (`decisions.md`, *Decals are a component*). Done 2026-12-07:
+  ~~decals at range beyond 200 m~~ (the lift is sized by the reversed-Z buffer, eight of its
+  steps at the distance with no cap, and a decal is drawn as far as a model of its size: a
+  metre square until 331 m, 10 m until 3.3 km; checked on the GPU on a wall at 50, 400 and
+  1 500 m; `decisions.md`, *The lift of a decal is eight steps of the reversed-Z buffer*) and
+  ~~tiling stains along a wall base~~ (`repeat_m`, the size of one repeat of the image in
+  metres, the name a road's material already uses; `decisions.md`, *A decal repeats its image
+  along the quad*). Open: projected decals that wrap round edges and curved surfaces (a box
+  projection, which needs a pass in VisionCraft).
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
@@ -426,7 +431,8 @@ the project's `ENGINE-WISHLIST.md`):
   (`docs/design/projects.md`; `decisions.md`). 2026-11-28: a `_LOD<n>` name with no coarser
   twin is drawn at its own level only, near and in the far levels, and `lod_warnings` names
   the levels it lacks. No mesh is simplified yet; plants still have
-  one level in the adapter (VisionCraft's application gives them levels and impostors).
+  one level in the adapter for their own items (VisionCraft's application gives them levels and
+  impostors), and their farthest level, `Lod2`, is what a cell's far level merges (2026-12-07).
 - ~~**Model collision finer than the bounding box**~~: done 2026-11-26: a model with the collider
   `mesh` collides with its own geometry (a box per `*_collider` or `*-collider` node of its
   file, else per mesh), so recessed doorways are walked through and balconies stood on.
@@ -492,7 +498,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    `decisions.md`). 2026-11-29: a copy of each level in the project's cache
    (`worlds/<world>/far-levels/cache/`), loaded at the next open while its key matches (what the
    level is merged from, and the model files' bytes); the picture is the same cold and warm
-   (`decisions.md`). Open: plants merged too, VisionCraft
+   (`decisions.md`). 2026-12-07: a cell's far level and the horizon level merge their plants
+   too, each at its farthest level (a mesh per species' material; no wind in a merged mesh),
+   rebuilt only for the cells an edit of a plant touches, and `stats.hlod` counts the plants
+   they drew with their triangles (`decisions.md`); a forest of 300 plants beside a house, from
+   3 km: 119 draws and 625 instances before, 68 and 13 after. Open: VisionCraft
    refreshing the cascades itself when an item's first cascade is set (today every live frame
    draws every cascade again, because the shadow distance is set each frame).
 3. ~~**Terrain from a DEM at full resolution:**~~ Done 2026-11-25: a heightmap in tiles of 128 cells
@@ -528,10 +538,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    every span that crosses a surface. The same day: a tile border listed its edges by
    rectangle, and the pairing with the border across the line skipped pairs, so walkable
    ground on both sides of a tile line had no way between them; the edges are listed by
-   place. Open: a character held back by something the mesh does not know, which now holds
-   without saying why; merging rectangles into larger polygons; a region counted over the
-   tiles it crosses; a copy of the mesh in a project; jumping down and ladders (off-mesh
-   links).
+   place. A character held back by something the mesh does not know (a character, a vehicle,
+   a crate dropped on its way after the tile was built) says so since 2026-12-06 and is got
+   round it: M7, *Held back by what the mesh does not know*. Open: merging rectangles into
+   larger polygons; a region counted over the tiles it crosses; a copy of the mesh in a
+   project; jumping down and ladders (off-mesh links).
 5. ~~**A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
    (frame, terrain, roads, building footprints, water, licence records); rules of a place stay in
    the game.~~ Done 2026-12-05: `geodata.import` (a command of the host) and
@@ -541,7 +552,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    outline with their holes since: item 22), water at the median height of its shore,
    each element named by its `name` tag, and a record of each source beside the licence the user
    gives (`design/geodata.md`, `decisions.md`). `geodata.to_world` projects longitude and
-   latitude into that world. Open: OSM PBF, other projections.
+   latitude into that world. 2026-12-07: ~~OSM PBF~~: `geodata.import` and `project
+   import-geodata` read `.osm.pbf` with a reader of our own, to the same project as the
+   `.osm` of the same extract (`design/geodata.md`, *The extract*). Open: other projections.
 6. ~~**A ground-height query while building**, and spans (decks) whose ends snap to the
    ground,~~ done 2026-11-25: `query.ground {points}` gives the ground (height, normal, slope)
    at up to 65 536 points in one call, from the document as it is being built; `at` takes an
@@ -607,9 +620,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     of sight, projectiles and character collision use them (`decisions.md`). With it, a shape
     with `visible: false`: a collision helper drawn nowhere; and (2026-11-26, after a game found
     it refused) a model with `visible: false`, by `entity.set {visible}` on an entity whose only
-    component is a model, on a running world too. Open: convex parts (a turned mesh
-    gets the box around it), trimesh colliders (a prism is one since 2026-12-06, item 22), a
-    default collider in the file.
+    component is a model, on a running world too. The `convex` collider (2026-12-07): the
+    convex hull of each collision mesh, built by the engine's own quickhull from the vertices
+    where the node places them (a mesh turned in its file is met at its faces, not at the box
+    around it), for a character's circle, rays, projectiles, swept shapes and rigid bodies; a
+    model with `body` and one hull is a body of that hull. A collider left out is `auto`: the
+    default its file declares in `asset.extras.gamecraft.collider`, else `box`
+    (`decisions.md`). Open: convex decomposition (an L-shaped wall still fills its corner: use
+    the `mesh` collider with `*_collider` nodes for it), trimesh colliders for a model (a prism
+    is one since 2026-12-06, item 22).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
@@ -802,8 +821,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     with no far plane, on VisionCraft's reversed-Z buffer (v0.2.4), and a rifle at a cheek weld
     is drawn to its rear face (below; `decisions.md`, 2026-11-30 done). Checked in stills of
     the valley at full-moon midnight and at moonless midnight, by their numbers
-    (`crates/gamecraft-render/tests/night.rs`). Open: the lift of the decals, still sized for
-    the standard depth buffer. Followed up 2026-12-02 for lamps: a lamp is metered by the
+    (`crates/gamecraft-render/tests/night.rs`). The lift of the decals followed on 2026-12-07:
+    sized by the reversed buffer, eight of its steps at the distance (`decisions.md`, *The lift
+    of a decal is eight steps of the reversed-Z buffer*). Followed up 2026-12-02 for lamps: a lamp is metered by the
     ground it lights, a spot's strength is candela along its beam or lumens in its cone (a spot
     in candela drew `4 pi` over its cone's angle times too bright), checked in stills of a
     weapon light, a torch and a lantern on a moonless night
@@ -1459,6 +1479,48 @@ the leader given, to a character tagged `player` or to one an agent drives, and 
 leads; a `once` trigger a run disabled is enabled again by a `sim.stop` with `keep`, as a new
 start from the document arms it (a resumed save keeps it spent).
 
+Bounding through cover in depth is done (2026-12-07, `design/ai.md`, *Teams*,
+`decisions.md` of that date): the cover query is asked for the covers that lie towards the
+threat (`CoverAsk::towards`), so the way to and the peek of a row ahead are looked for (by
+score alone the nearest covers took the budget, and a team could not bound through two rows);
+the next cover of a bound is chosen by what bounding needs (protection from at least half the
+threats known, a metre on at least, not where a team mate stands or is going nor whose peek
+is: the most progress in steps of 2 m on the bearing to the threat, then the shorter way),
+the taking of cover by what taking it needs (the nearest cover of the team that no team mate
+stands on or is going to, kept while it protects), and for a team a cover is a point sheltered
+by the solid it rings (`BOUND_BEHIND_M`), so that neither the taking of cover nor a bound
+ends in the shade of a far row, in front of a wall or beside its end; a mover keeps the cover of its bound while it
+still protects; a mover with nothing to peek from goes on, a member on its
+way when its half's step ends finishes its bound instead of stopping in the open, a member
+that knows no enemy yet is not settled in the open, a mover without a cover ahead holds behind
+the one it has, and the solids of the query are taken nearest first (the cap left out the
+ones made last; asked for a bound, a solid counts nearer by half of how far it lies towards
+the place to make progress towards, since from behind the second row the rows beside and
+behind took the whole cap). Nobody of a team fires while a team mate is within 5° of its line
+to the target and nearer along it (`HOLD_FIRE_ANGLE_DEG`) or beside its bore
+(`HOLD_FIRE_BESIDE_M`), and a character whose behaviour decides its input fires only when the
+behaviour pulls the trigger in that tick (a shot asked for while it ran was fired by the
+raise, beside the team mate it was holding its fire for); `query.cover` says
+which solid protects a candidate (`protected_by`). Oracles: `gamecraft-sim/tests/it/teams.rs` (three rows
+of walls, every soldier down behind a cover of each band in turn, all behind the last row
+within 50 s, no friendly hit, the same hash for the same run; a friend crossing the line) and
+the `ai-bound-depth` scenario, natively and in wasm. Open: a bound along the relief where
+there is no cover, crouching behind a low wall.
+
+**Held back by what the mesh does not know** is done (2026-12-06,
+`design/navigation.md`, *Held back by what the mesh does not know*; `decisions.md` of that
+date): a character that walks the mesh and makes less than a quarter of the progress it set
+out to make for `after_s` (a `held` block on its behaviour, `ai.set`; 1 s by default) is held:
+a `nav.held` event is raised and `sim.state`, `entity.get` and `gm.overview` say since when,
+by what (`by`, or `unknown`), where, and how often it was tried. One that waits for a
+character still on its way is held by it and nothing is planned against it (a queue files
+through a doorway); the first try is a sidestep with the footprints of what holds it kept out
+of the tiles the detour meets, every later try a new way to the same goal, and after `tries`
+(2 by default) the order fails and says by what; `tries: 0` only says so, for a script on the
+`nav.held` trigger. A world where nobody is held back hashes as it did. Open: a hold in a
+character that does not walk the mesh (a player's, one that walks straight), a rejoin of the
+sidestep chosen on the way itself rather than at fixed distances beside it.
+
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an
 agent outside the engine drives one character by the same input records as a player; the top-down
@@ -1812,6 +1874,20 @@ the run key hold the breath on the sights. Open: the recoil and sway numbers to 
 a play test; the kick not scaled by a support (a bipod, a rest) the engine does not have yet;
 one state for a rule; a spent breath's picture beyond the sway.
 
+Added 2026-12-07: **the muzzle velocity comes from the weapon's barrel and the round together**
+(`design/ballistics.md`, *The barrel*; `decisions.md`, 2026-12-07). A round card states the
+barrel its `muzzle_velocity_mps` holds at (`reference_barrel_m`) and how much the speed changes
+per metre of barrel (`velocity_per_barrel_m`, signed); a launcher states `barrel_m`, and the
+same two of its own round. The shot leaves at the card's speed at the launcher's barrel: the
+same round at 922 m/s from a 0.51 m barrel and 880 m/s from a 0.37 m one; `query.aim`'s drop
+and time of flight follow, and a shot fired as it says passes within 3 cm of its point where
+the other speed misses. `query.aim`, `sim.state` and `sim.fire` say `muzzle_velocity_mps`;
+`query.flight_table` flies the launcher's own round at its barrel. A suppressor adds no rifled
+length. A card or a launcher without the fields flies and hashes as it did. Bad values are
+refused naming the card and the field, and a round that would leave a barrel at nothing is
+refused naming the round and the barrel. Open: the zero of a launcher that names a round of
+another card is still its own round's; a table for a card whose speed curves with the barrel.
+
 Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
 done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,
 the eye kept out of walls, falls and the reload's simulation (its picture is being built).
@@ -1831,8 +1907,8 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
   receiver's rear 5 to 10 cm from the eye.~~ Done 2026-12-01 with the real night (item 21
   above): the buffer is reversed-Z since VisionCraft v0.2.4, the near plane through the eyes
   is 1 cm with no far plane, and `a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face` in
-  `tests/held.rs` passes (`decisions.md`, 2026-11-30 and 2026-12-01). Open from it: the decal
-  lift by the reversed quantum.
+  `tests/held.rs` passes (`decisions.md`, 2026-11-30 and 2026-12-01). The decal lift by the
+  reversed quantum is done too (2026-12-07).
 - **Space stands up from prone or crouch**, as in military simulators, instead of jumping.
 - **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
   touch a solid, with a margin of at least the camera's near distance (today the view can look
