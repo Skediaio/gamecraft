@@ -30,7 +30,10 @@
 
 use gamecraft_math::{Orientation, Rng, StateHasher};
 use gamecraft_world::limits::{ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL};
-use gamecraft_world::{Entity, EntityId, Penetration, VehicleZone, World};
+use gamecraft_world::{
+    Component, EntityDraft, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes,
+};
+use gamecraft_world::{Entity, EntityId, Penetration, Vehicle, VehicleZone, Wheel, World};
 
 use crate::combat::{Field, Projectile};
 use crate::events::{EventKind, VehicleOutcome};
@@ -557,6 +560,15 @@ pub(crate) fn meet(
         };
     };
     let point = ray::along(pos, dir, face.at_m);
+    // The way out of a hollow zone it is in: no armour to go through again, nothing said.
+    if face.leaving {
+        return ZoneMet::GoesOn {
+            used: face.at_m,
+            point,
+            dir,
+            speed_mps: speed,
+        };
+    }
     let energy = 0.5 * p.mass_kg * speed * speed;
     let ends = |normal: [f64; 3]| {
         ZoneMet::Ends(Box::new(Struck {
@@ -652,12 +664,14 @@ pub(crate) fn meet(
     let cone = (ARMOUR_DEFLECT_MRAD_PER_MM * along).min(MAX_DEFLECTION_MRAD);
     let turned = turn(&mut rng, cone, dir);
     upset(p);
+    // It flies on from just inside the face it went through (a step in, against the outward
+    // normal), so the same face is not met again.
     ZoneMet::GoesOn {
         used: face.at_m + SURFACE_SKIN_M,
         point: [
-            point[0] + face.normal[0] * SURFACE_SKIN_M,
-            point[1] + face.normal[1] * SURFACE_SKIN_M,
-            point[2] + face.normal[2] * SURFACE_SKIN_M,
+            point[0] - face.normal[0] * SURFACE_SKIN_M,
+            point[1] - face.normal[1] * SURFACE_SKIN_M,
+            point[2] - face.normal[2] * SURFACE_SKIN_M,
         ],
         dir: turned,
         speed_mps: speed_out,
@@ -708,25 +722,21 @@ mod tests {
         assert_eq!(through(Some(pistol), 300.0, 0.0), (true, 1.0));
         // Any armour stops a round without a card.
         assert!(!through(None, 300.0, 0.1).0);
-        // A path in the surface, a card that is not a number, a speed that is not one: it
-        // stops, with a finite answer.
+        // A path in the surface, a speed that is not a number: it stops, with a finite answer.
+        // A card that is not a number is no card (0 mm): through no armour, stopped by any.
         assert_eq!(
             armour_along_mm(10.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
             f64::INFINITY
         );
         assert!(!through(None, f64::NAN, 0.0).0);
         assert!(!through(Some(pistol), f64::NAN, 10.0).0);
-        assert!(
-            !through(
-                Some(Penetration {
-                    mm: f64::NAN,
-                    ref_mps: 1.0
-                }),
-                300.0,
-                0.0
-            )
-            .0
-        );
+        let no_card = Some(Penetration {
+            mm: f64::NAN,
+            ref_mps: 1.0,
+        });
+        assert_eq!(through(no_card, 300.0, 0.0), (true, 1.0));
+        assert_eq!(through(no_card, 300.0, 0.001), (false, 0.0));
+        assert_eq!(no_card.map_or(0.0, |card| card.at(300.0)), 0.0);
     }
 
     #[test]
@@ -835,6 +845,96 @@ mod tests {
         damage.repair(&cards, Some(0));
         assert!(damage.engine_runs(&cards));
         assert!(damage.is_whole(&cards));
+    }
+
+    #[test]
+    fn a_zone_that_is_a_named_node_is_the_box_measured_around_it() {
+        // The host measured the node `engine_collider` of the vehicle's model: the box around
+        // its triangles where the rest pose has them. A zone that is that node is met where
+        // the same box given as a box is, from every side.
+        let mut world = World::new("nodes", 3);
+        let mut nodes = NodeParts::new();
+        nodes.insert(
+            "engine_collider".to_owned(),
+            NodePart {
+                position: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                bounds: Some(NodeBounds {
+                    min: [-0.8, 0.1, -2.35],
+                    max: [0.8, 0.9, -1.35],
+                }),
+            },
+        );
+        let mut all = Nodes::new();
+        all.insert("truck.glb".to_owned(), nodes);
+        world.set_model_nodes(all);
+        let mut model = gamecraft_world::Model::of("truck.glb");
+        model.collider = ModelCollider::None;
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Truck".to_owned(),
+                position: [10.0, 0.41, 5.0],
+                rotation_y_deg: 90.0,
+                pitch_deg: 2.0,
+                components: vec![
+                    Component::Model(model),
+                    Component::Body(gamecraft_world::Body::default()),
+                    Component::Vehicle(Vehicle::on(vec![Wheel::at([0.8, 0.0, -1.3])])),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let entity = world.entity(id).unwrap();
+        let as_node = VehicleZone::of_node("engine", "engine_collider");
+        let as_box = VehicleZone::boxed("engine", [0.0, 0.5, -1.85], [1.6, 0.8, 1.0]);
+        let origin = entity.orientation().turn([0.0, 0.5, -10.0]);
+        let rays: [[f64; 3]; 4] = [
+            entity.orientation().turn([0.0, 0.0, 1.0]),
+            entity.orientation().turn([0.2, 0.1, 1.0]),
+            entity.orientation().turn([0.0, 1.0, 0.0]),
+            entity.orientation().turn([0.9, 0.0, 1.0]),
+        ];
+        for dir in rays {
+            let start = [
+                entity.position[0] + origin[0],
+                entity.position[1] + origin[1],
+                entity.position[2] + origin[2],
+            ];
+            assert_eq!(
+                cut_of(&world, entity, &as_node, start, dir),
+                cut_of(&world, entity, &as_box, start, dir),
+                "along {dir:?}"
+            );
+        }
+        // A node the asset does not have, or an entity without a model: no shape to meet.
+        let missing = VehicleZone::of_node("engine", "gearbox_collider");
+        assert!(cut_of(&world, entity, &missing, [0.0; 3], [0.0, 0.0, 1.0]).is_none());
+        let bare = world
+            .add_entity(EntityDraft {
+                name: "Bare".to_owned(),
+                position: [0.0; 3],
+                components: vec![
+                    Component::Shape(gamecraft_world::Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [1.0; 3],
+                        ..gamecraft_world::Shape::default()
+                    }),
+                    Component::Body(gamecraft_world::Body::default()),
+                    Component::Vehicle(Vehicle::on(vec![Wheel::at([0.8, 0.0, -1.3])])),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        assert!(
+            cut_of(
+                &world,
+                world.entity(bare).unwrap(),
+                &as_node,
+                [0.0; 3],
+                [0.0, 0.0, 1.0]
+            )
+            .is_none()
+        );
     }
 
     #[test]

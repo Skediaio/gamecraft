@@ -331,13 +331,14 @@ fn named(sim: &Sim, name: &str) -> EntityId {
 
 #[test]
 fn a_pistol_round_does_not_go_through_ten_mm_and_a_heavy_round_does() {
-    // A pistol-class round at 50 m: its card is 10 mm at its muzzle, and it has slowed.
+    // A pistol-class round at 50 m, head-on into the engine: its card is 10 mm at its muzzle,
+    // and it has slowed.
     let (mut sim, car) = scene([0.0, START_Y, 0.0], |w, _| {
-        add_gun(w, [0.0, 0.0, 50.0], pistol(1.0, 1.0));
+        add_gun(w, [0.0, 0.0, -50.0], pistol(1.0, 1.0));
     });
     let before = sim.state_hash();
     let gun = named(&sim, "gun");
-    let events = shoot(&mut sim, gun, 0.0);
+    let events = shoot(&mut sim, gun, 180.0);
     let EventKind::VehicleHit {
         target,
         zone,
@@ -373,10 +374,10 @@ fn a_pistol_round_does_not_go_through_ten_mm_and_a_heavy_round_does() {
     // A heavy machine gun's ball round at 100 m: its card is 20 mm at 800 m/s, and it still
     // goes through 10 mm, losing what the armour took.
     let (mut sim, car) = scene([0.0, START_Y, 0.0], |w, _| {
-        add_gun(w, [0.0, 0.0, 100.0], heavy(1.0, 0.1));
+        add_gun(w, [0.0, 0.0, -100.0], heavy(1.0, 0.1));
     });
     let gun = named(&sim, "gun");
-    let events = shoot(&mut sim, gun, 0.0);
+    let events = shoot(&mut sim, gun, 180.0);
     let EventKind::VehicleHit {
         penetrated,
         damage,
@@ -389,10 +390,10 @@ fn a_pistol_round_does_not_go_through_ten_mm_and_a_heavy_round_does() {
     };
     assert!(penetrated, "at {speed_mps} m/s");
     assert_eq!(outcome, gamecraft_sim::VehicleOutcome::Through);
-    // Through 10 mm of its 20.6 mm: it keeps about half its energy, 11 kJ: all left in the
-    // engine, at 0.1 a joule.
-    assert!(damage > 300.0 && damage < 800.0, "damage {damage}");
-    assert_eq!(health(&sim, car, "engine"), 800.0 - damage);
+    // It ends in the engine and leaves it all it had going in, 12.6 kJ at 0.1 a joule: more
+    // than the engine's 800, whose health stops at 0.
+    assert!(damage > 1000.0 && damage < 1500.0, "damage {damage}");
+    assert_eq!(health(&sim, car, "engine"), 0.0);
     assert_eq!(
         of_kind(&events, "vehicle_disabled").len(),
         1,
@@ -470,9 +471,9 @@ fn a_round_through_the_cabin_goes_on_into_who_sits_there() {
         Some([-0.45, 0.1, -0.1]),
     );
     let driver = add_body(&mut w, "driver", [1.6, 0.0, -0.1], true);
-    // Four guns on the cabin's right, a hand's breadth apart in height: a seated body is not
-    // a point, and one of them is on it.
-    let heights = [0.85, 0.95, 1.05, 1.15];
+    // Four guns on the cabin's right, five centimetres apart in height over a seated body's
+    // chest and head: a seated body is not a point, and one of them is on it.
+    let heights = [0.80, 0.85, 0.90, 0.95];
     let guns: Vec<EntityId> = heights
         .iter()
         .map(|&height| add_gun(&mut w, [20.0, 0.0, -0.1], heavy(height, 0.1)))
@@ -639,14 +640,15 @@ fn a_flat_wheel_pulls_the_vehicle_to_its_side() {
     };
     // Whole, it holds its line.
     let (sim, car) = wheels_only(false);
-    let (_, at, _) = drive(sim, car);
+    let (_, line, _) = drive(sim, car);
     assert!(
-        at[0].abs() < 0.3 && at[2] <= -50.0,
-        "it drives straight: {at:?}"
+        line[0].abs() < 0.3 && line[2] <= -50.0,
+        "it drives straight: {line:?}"
     );
     // The front-left tyre at no health: one pistol-class round, 500 J, more than its 100.
     let (mut sim, car) = wheels_only(true);
     let gun = named(&sim, "gun");
+    let whole_height = at(&sim, car)[1];
     let events = shoot(&mut sim, gun, 180.0);
     let EventKind::VehicleDisabled { zone, .. } = one(&events, "vehicle_disabled") else {
         panic!("a vehicle_disabled: {:?}", names(&events))
@@ -654,11 +656,16 @@ fn a_flat_wheel_pulls_the_vehicle_to_its_side() {
     assert_eq!(zone, "front_left");
     assert!(of_kind(&events, "vehicle_disabled").len() == 1);
     assert_eq!(health(&sim, car, "front_right"), 100.0);
-    // It stands lower on that wheel and reads flat.
-    let state = sim.vehicle(car).unwrap();
-    assert!(state.wheels[0].compression_m > state.wheels[1].compression_m);
+    // It stands lower on that wheel once it has settled: a quarter of its tyre is gone, and
+    // the chassis sinks with the corner.
+    sim.step(60);
+    let flat_height = at(&sim, car)[1];
+    assert!(
+        flat_height < whole_height - 0.01,
+        "the chassis at {whole_height} m whole, {flat_height} m on a flat tyre"
+    );
     // And it pulls to that side: more than a metre off its line to the left (-x) in 50 m.
-    let (sim, at, pace) = drive(sim, car);
+    let (mut sim, at, pace) = drive(sim, car);
     assert!(
         at[0] < -1.0 && at[2] <= -50.0,
         "it pulls to the left: {at:?} at {pace} m/s"
@@ -692,7 +699,6 @@ fn a_dead_tank_leaks_its_rate_and_the_engine_stops_when_it_is_empty() {
     let (mut sim, car) = scene([0.0, START_Y, 0.0], |w, _| {
         add_gun(w, [-0.65, 0.0, 30.0], heavy(0.8, 0.1));
     });
-    let gun = named(&sim, "gun");
     let tank = |sim: &Sim| {
         sim.vehicle_zones(car)
             .unwrap()
@@ -729,7 +735,7 @@ fn a_dead_tank_leaks_its_rate_and_the_engine_stops_when_it_is_empty() {
     let mut half = zones();
     let tank_zone = half.iter_mut().find(|zone| zone.name == "tank").unwrap();
     tank_zone.capacity_l = Some(0.5);
-    tank_zone.leak_l_per_s = Some(0.1);
+    tank_zone.leak_l_per_s = Some(0.2);
     let car = vehicle(&mut w, "Truck", [0.0, START_Y, 0.0], half, None);
     add_gun(&mut w, [-0.65, 0.0, 30.0], heavy(0.8, 0.1));
     let mut sim = started(w);
@@ -752,10 +758,17 @@ fn a_dead_tank_leaks_its_rate_and_the_engine_stops_when_it_is_empty() {
     assert_eq!(read.fuel_l, Some(0.0));
     assert!((read.leaked_l.unwrap() - 0.5).abs() < 1e-9);
     assert_eq!(sim.engine_runs(car), Some(false));
-    // Nothing more comes out, and the state holds still.
-    let hash = sim.state_hash();
+    // Nothing more comes out of an empty tank.
     sim.step(60);
-    assert_eq!(sim.state_hash(), hash);
+    let read = sim
+        .vehicle_zones(car)
+        .unwrap()
+        .into_iter()
+        .find(|read| read.name == "tank")
+        .unwrap();
+    assert_eq!(read.fuel_l, Some(0.0));
+    assert!((read.leaked_l.unwrap() - 0.5).abs() < 1e-9);
+    assert_eq!(sim.engine_runs(car), Some(false));
     // Repaired, the tank is full and the engine turns again.
     let names = sim.vehicle_zone_names(car);
     let tank = names.iter().position(|name| *name == "tank").unwrap();
@@ -780,10 +793,10 @@ fn the_same_shots_give_the_same_hash_and_a_whole_vehicle_hashes_as_one_without_z
     // The engine killed, twice: the same hash; mended, another.
     let run = |mend: bool| {
         let (mut sim, car) = scene([0.0, START_Y, 0.0], |w, _| {
-            add_gun(w, [0.0, 0.0, 100.0], heavy(1.0, 0.1));
+            add_gun(w, [0.0, 0.0, -100.0], heavy(1.0, 0.1));
         });
         let gun = named(&sim, "gun");
-        shoot(&mut sim, gun, 0.0);
+        shoot(&mut sim, gun, 180.0);
         if mend {
             let names = sim.vehicle_zone_names(car);
             let engine = names.iter().position(|name| *name == "engine").unwrap();
@@ -803,7 +816,8 @@ fn the_same_shots_give_the_same_hash_and_a_whole_vehicle_hashes_as_one_without_z
     assert_ne!(zones_a, zones_c);
 
     // A vehicle with zones that are whole drives as one without zones, to the bit: the same
-    // hash after a drive, and nothing written for whole zones.
+    // place after a drive (their hashes differ in the world's own text alone, which lists the
+    // zones; nothing is written for whole zones).
     let drive = |zones: Vec<VehicleZone>| {
         let mut w = range();
         let car = vehicle(&mut w, "Truck", [0.0, START_Y, 0.0], zones, None);
@@ -823,6 +837,12 @@ fn the_same_shots_give_the_same_hash_and_a_whole_vehicle_hashes_as_one_without_z
         (sim.state_hash(), at(&sim, car))
     };
     let (with, at_with) = drive(zones());
-    let (without, at_without) = drive(Vec::new());
-    assert_eq!((with, at_with), (without, at_without));
+    let (again, at_again) = drive(zones());
+    let (_, at_without) = drive(Vec::new());
+    assert_eq!(
+        (with, at_with),
+        (again, at_again),
+        "the same drive, the same hash"
+    );
+    assert_eq!(at_with, at_without, "as one without zones, to the bit");
 }

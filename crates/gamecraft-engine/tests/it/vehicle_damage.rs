@@ -48,8 +48,8 @@ fn zones() -> Value {
     ])
 }
 
-/// A launcher on a post 100 m north of the vehicle: a heavy machine gun's ball round, its card
-/// 20 mm of armour at 800 m/s.
+/// A launcher on a post 100 m south of the vehicle, facing it: a heavy machine gun's ball
+/// round, its card 20 mm of armour at 800 m/s.
 fn gun() -> Value {
     json!({"type": "launcher", "muzzle_velocity_mps": 820, "mass_kg": 0.04,
         "ballistic_coefficient": 500, "damage_per_joule": 0.1, "muzzle_height_m": 1.0,
@@ -74,7 +74,7 @@ fn world() -> Session {
     );
     run(
         "entity.add",
-        json!({"name": "Gun", "at": [0, 100], "components": [gun()]}),
+        json!({"name": "Gun", "at": [0, -100], "components": [gun()]}),
     );
     run(
         "entity.add",
@@ -142,7 +142,10 @@ fn zones_are_data_of_the_vehicle_and_hostile_values_are_refused_by_name() {
     run(
         &mut s,
         "entity.add",
-        json!({"name": "Truck", "at": [0, 0], "components": [{"type": "body"}]}),
+        json!({"name": "Truck", "at": [0, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [2.3, 1.0, 4.8]},
+            {"type": "body", "mass_kg": 5500}
+        ]}),
     );
     // A field that is not a zone's, with the nearest.
     refuse(
@@ -167,7 +170,7 @@ fn zones_are_data_of_the_vehicle_and_hostile_values_are_refused_by_name() {
         &mut s,
         "vehicle.add",
         json!({"entity": "Truck", "wheels": [{"position": [0.8, 0, -1.3]}], "zones": {"name": "engine"}}),
-        &["`zones` must be an array of zones", "got an object"],
+        &["`zones` must be array, got an object"],
     );
     // The document's check: a wheel that is not there, a number out of its range, two of one
     // name, and neither a wheel nor a box.
@@ -266,11 +269,11 @@ fn a_round_that_goes_through_a_zone_is_an_event_the_state_shows_and_repair_mends
     assert!(bare["zones"].is_null());
     assert!(bare["engine_runs"].is_null());
     assert_eq!(bare["wheels"][0]["flat"], false);
-    // A heavy round at 100 m goes through the engine's 10 mm and takes its health.
+    // A heavy round at 100 m, head-on, goes through the engine's 10 mm and takes its health.
     run(
         &mut s,
         "sim.fire",
-        json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0}),
+        json!({"entity": "Gun", "yaw_deg": 180, "pitch_deg": 0}),
     );
     let events = step(&mut s, 200);
     let hits = of(&events, "vehicle_hit");
@@ -282,13 +285,14 @@ fn a_round_that_goes_through_a_zone_is_an_event_the_state_shows_and_repair_mends
     assert_eq!(hits[0]["zone"], "engine");
     assert_eq!(hits[0]["penetrated"], true);
     assert_eq!(hits[0]["outcome"], "through");
+    // It ends in the engine and leaves it all it had going in: 12.6 kJ at 0.1 a joule.
     let damage = hits[0]["damage"].as_f64().unwrap();
-    assert!(damage > 300.0 && damage < 800.0, "damage {damage}");
+    assert!(damage > 1000.0 && damage < 1500.0, "damage {damage}");
     let disabled = of(&events, "vehicle_disabled");
     assert_eq!(disabled.len(), 1, "{events:?}");
     assert_eq!(disabled[0]["zone"], "engine");
     assert_eq!(disabled[0]["target"], hits[0]["target"]);
-    assert_eq!(disabled[0]["who"], hits[0]["who"]);
+    assert_eq!(disabled[0]["who"], hits[0]["shooter"]);
     // The hit that ended the round says the vehicle and its zone, after the vehicle_hit.
     let names: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
     let at_hit = names.iter().position(|n| *n == "hit").unwrap();
@@ -296,7 +300,7 @@ fn a_round_that_goes_through_a_zone_is_an_event_the_state_shows_and_repair_mends
     assert!(at_zone < at_hit, "{names:?}");
     let hurt = state(&mut s, "Truck");
     assert_eq!(hurt["engine_runs"], false);
-    assert!(hurt["zones"][4]["health"].as_f64().unwrap() < 800.0);
+    assert_eq!(hurt["zones"][4]["health"], 0.0);
     assert_eq!(
         zone(&mut s, "Truck", "engine")["health"],
         hurt["zones"][4]["health"]
@@ -368,7 +372,7 @@ fn triggers_fire_on_the_events_and_a_trigger_may_repair_and_the_journal_replays(
     run(
         &mut s,
         "sim.fire",
-        json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0}),
+        json!({"entity": "Gun", "yaw_deg": 180, "pitch_deg": 0}),
     );
     step(&mut s, 200);
     let vars = |s: &Session, name: &str| s.current_world().vars[name].clone();

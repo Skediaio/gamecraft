@@ -974,11 +974,12 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
 
 - **Meeting a zone.** A vehicle with zones is no wall to a round: the chassis is left out of
   what a round meets (`combat::Field::zoned`), and the round meets the zones instead, the
-  nearest face first, as it meets surfaces ([`penetrate::segment`]): a face it enters, or the
-  face it leaves a hollow zone (`crew`) through. Where there is no zone the round passes, out
-  of the far side or into whatever is behind. Inside the cabin it meets the seated characters
-  as it meets any body (their hit zones, or a body without zones), and it pays for the wall it
-  leaves through as for the one it came in by. A round that starts inside a zone (a muzzle in
+  nearest face first, as it meets surfaces ([`penetrate::segment`]): each face it enters. The
+  face it leaves a hollow zone (`crew`) through is no meeting: a round inside the cabin pays
+  nothing to get out, and goes on from just inside the wall it came in by (the same face is
+  not met twice). Where there is no zone the round passes, out of the far side or into
+  whatever is behind. Inside the cabin it meets the seated characters as it meets any body
+  (their hit zones, or a body without zones). A round that starts inside a zone (a muzzle in
   the cabin) pays nothing to enter.
 - **The rule of the armour.** A round meets the armour of the face it enters: `armour_mm`
   (0), or what `faces_mm` says of that face ({front, back, right, left, top, bottom}; front is
@@ -1021,9 +1022,11 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   `sim.state` list `zones` (each its `name`, `part`, `hollow`, `health`, `health_max`, and for
   a tank `fuel_l` and `leaked_l`), `engine_runs`, and each wheel's `flat`. The state hash
   writes what is hurt, only while anything is (`HASH_MARK_VEHICLE_DAMAGE`): a vehicle whose
-  zones are whole moves and hashes as one without zones, to the bit.
-- **Events.** `vehicle_hit {who, target, zone, point, normal, speed_mps, energy_j, penetrated,
-  damage, outcome: ricochet | stopped | through}` for every face of a zone a round meets, and
+  zones are whole moves as one without zones, to the bit (their state hashes differ in the
+  world's own text alone, which lists the zones).
+- **Events.** `vehicle_hit {projectile, shooter, target, zone, point, normal, speed_mps,
+  energy_j, penetrated, damage, outcome: ricochet | stopped | through}` for every face of a
+  zone a round meets, and
   `vehicle_disabled {who, target, zone}` when a zone reaches no health, after that round's
   `vehicle_hit`; a trigger waits for either (`scenario.md`).
 - **Proven by.** The sim's `vehicle_damage` tests: a pistol-class round (a card of 10 mm at
@@ -1034,7 +1037,10 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   under an open throttle and drives again once repaired; a flat front-left tyre pulls the
   vehicle more than a metre left in fifty where the whole one holds its line; a dead tank
   leaks its rate, the engine stops at 0 litres, and a repair refills it; the same shots give
-  the same hash and a whole-zoned vehicle hashes as one without zones. The engine's
+  the same hash and a whole-zoned vehicle drives to the same place as one without zones, to
+  the bit. The unit tests of `vehicle_damage`: the card's rule at its speeds, never a number
+  that is not finite, a card that fits no damage, a tank's leak, and a zone that is a named
+  node of the model met where the same box is, from every side. The engine's
   `vehicle_damage` tests: the refusals by name (a field that is not a zone's with the nearest,
   a wrong shape, the document's check, a half-given card), `vehicle.inspect` and `sim.state`
   before and after, `vehicle.repair` by name and all, its refusals, a trigger on

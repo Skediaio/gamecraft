@@ -423,8 +423,8 @@ healing*), `{tick, event: "treatment_dropped", who (the treater), target, zone, 
 was applied: `reason` is `down` (the treater or the target went down and is dead at once),
 `removed`, `replaced` or `dead` (the character treated died while it was down and alive)) and
 {tick, event: "vehicle_hit", projectile, shooter, target, zone, point, normal, speed_mps,
-energy_j, penetrated, damage, outcome}` (a round met the zone `zone` of the vehicle `target`
-at `point` with `speed_mps` and `energy_j` going in: `outcome` is `through` (`penetrated` true,
+energy_j, penetrated, damage, outcome}` (a round of the shooter `shooter` met the zone `zone` of
+the vehicle `target` at `point` with `speed_mps` and `energy_j` going in: `outcome` is `through` (`penetrated` true,
 and it took `damage` off the zone's health), `stopped` (its flight ended at the armour, and its
 `hit` says the vehicle and the zone) or `ricochet` (it bounced off and flies on);
 `design/physics.md`, *Vehicle damage*), `{tick, event: "vehicle_disabled", who, target, zone}`

@@ -333,7 +333,11 @@ fn culprit<T: DeserializeOwned>(block: &Value, name: &str, error: &str) -> Strin
                 replaced(block, path, shape.clone()).is_some_and(|with| said(&with).is_empty())
             }) || pruned(block, path, None).is_some_and(|without| {
                 let says = said(&without);
-                says != error && !says.starts_with("missing field")
+                // A member that is needed and taken out has the block miss it (a field, or
+                // the length of a fixed array): that says nothing against it.
+                says != error
+                    && !says.starts_with("missing field")
+                    && !says.starts_with("invalid length")
             })
         })
         .unwrap_or_else(|| name.to_owned())
