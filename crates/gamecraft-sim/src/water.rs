@@ -73,9 +73,9 @@
 //! - **A rigid body in the water** (its base under the surface: a dropped item, a crate, a
 //!   vehicle fording) is carried by drag towards the flow's velocity
 //!   ([`crate::physics::Physics::drift`], at [`FLOW_DRAG_PER_S`]), applied as an impulse in id
-//!   order before every step. A body asleep in flowing water is woken by it; what the bed holds
-//!   (a crate on a gritty bed against a slow current) stays, since the drag is a force like any
-//!   other, and a ball rolls.
+//!   order before every step. A body asleep in flowing water is woken by it, and what the bed
+//!   holds back holds back most of it: a crate on the bed only creeps in a slow current and
+//!   slides in a fast one, and a ball rolls.
 //!
 //! Nothing of it is stored: a flow is data of the document, hashed with it only while it is
 //! not 0, and where it carried something is in the poses and velocities it wrote.

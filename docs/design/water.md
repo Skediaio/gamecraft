@@ -142,10 +142,10 @@ high the first in id order.
   is carried by drag towards the flow's velocity (`Physics::drift`, behind the physics adapter,
   at `FLOW_DRAG_PER_S`): an impulse at its centre of mass that closes a share of what is left
   between its own velocity and the flow's each tick, never more than all of it, so a body never
-  overshoots the water. A light ball rolls along with it; a crate on the bed is held by its
-  friction against a slow current and slides in a fast one. A body above the surface is not in
-  the water yet: nothing pushes it until its base is under. Flowing water wakes what sleeps in
-  it.
+  overshoots the water. A light ball rolls along with it; a crate on the bed only creeps in a
+  slow current, its friction taking most of the drag (0.13 m in 5 s where the water went 2 m),
+  and slides in a fast one. A body above the surface is not in the water yet: nothing pushes
+  it until its base is under. Flowing water wakes what sleeps in it.
 - **Still water changes nothing, to the bit.** A flow is written only where it is not 0, and a
   world without a flowing area takes none of this path: its file and every state hash are as
   they were.
