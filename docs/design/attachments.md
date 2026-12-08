@@ -130,7 +130,8 @@ a world with attachments hashes as it reads.
   declaration), `covers` the other sockets of that model it covers while it is mounted (its
   socket's declaration too), `hidden` of the entity's model and of each attachment's own model
   the nodes hidden on it now.
-- `attachment.add {entity, path?, socket, asset, scale?, draw_distance?, collider?, mass_kg?}`:
+- `attachment.add {entity, path?, socket, asset, scale?, draw_distance?, collider?, mass_kg?,
+  silences_db?, held_view?, recoil_scale?, sway_scale?, aim_zoom?}`:
   mounts a model on
   `socket` of the attachment at `path` (the entity's own model when empty). The socket must be
   one the parent's model has (the error lists them) and free. A socket is named by the part
@@ -147,11 +148,15 @@ a world with attachments hashes as it reads.
   `attachment.set` does for the mount it swaps.
   `draw_distance` is `own` (the default) or `root`; anything else is refused, naming the
   parameter. `collider` and `mass_kg` give the mount a box and a weight of its own
-  (*A mount's collider and mass*).
-- `attachment.set {entity, path, asset, scale?, draw_distance?, collider?, mass_kg?}`: swaps the
-  model, and sets the scale, the draw distance, the collider and the mass when one is given
-  (`collider: null` and `mass_kg: null` take them off); what it holds stays on its sockets, so the
-  new model must have them. A model without them is refused by name (with the sockets it has); a
+  (*A mount's collider and mass*); `silences_db` a suppressor's silencing; `held_view` a view
+  of its own; `recoil_scale`, `sway_scale` and `aim_zoom` say what it changes about its weapon
+  (*What an attachment changes about its weapon*).
+- `attachment.set {entity, path, asset, scale?, draw_distance?, collider?, mass_kg?,
+  silences_db?, held_view?, recoil_scale?, sway_scale?, aim_zoom?}`: swaps the
+  model, and sets the scale, the draw distance, the collider, the mass, the silencing, the view
+  and the factors when one is given (`collider: null`, `mass_kg: null`, `recoil_scale: null`,
+  `sway_scale: null` and `aim_zoom: null` take them off); what it holds stays on its sockets, so
+  the new model must have them. A model without them is refused by name (with the sockets it has); a
   model whose sockets were not measured is refused too. A path has at most 8 names and
   addresses the deepest attachment; nothing mounts on it.
 - `attachment.remove {entity, path, cascade?}`: refused while the attachment holds attachments
@@ -213,6 +218,80 @@ answers of `attachment.add`, `.set` and `.list` say them when they are there.
   its base (a box tips past the angle from its bottom edge to its centre of mass: 45 degrees
   against 29); the mount taken off, the body is 100 kg about its middle again. `panic_hunt`
   runs the new parameters with adversarial values.
+
+## What an attachment changes about its weapon (2026-12-08)
+
+An attachment may declare three **factors** of the weapon it is mounted on: `recoil_scale`,
+`sway_scale` and `aim_zoom`, on its `Attachment` in the `model` component, written only when
+set (so a world without them keeps its text and its hash). Each says what the mount *leaves*,
+so factors multiply:
+
+| Field | What it multiplies | Range | An example |
+|---|---|---|---|
+| `recoil_scale` | the kick of each shot of the launcher of the entity it is mounted on | 0.1 to 10 (`MOUNT_FACTOR_MIN`, `MOUNT_FACTOR_MAX`) | a muzzle brake or a foregrip: 0.8 |
+| `sway_scale` | the wander of the sight line of the character that shoots that launcher | 0.1 to 10 | a bipod: 0.6 |
+| `aim_zoom` | the field of view of the aim while the shooter aims, through the tangent | 1 to 50 (`LENS_MAGNIFICATION_MIN`, `LENS_MAGNIFICATION_MAX`) | a telescopic sight: 4 |
+
+`attachment.add` and `attachment.set` take the three; the answers of `attachment.add`, `.set`
+and `.list` say what a mount declares. Out of range, or not a number, the world's validation
+refuses it by field name (`model.attachments[0].recoil_scale`) and the commands refuse it,
+naming the parameter.
+
+- **Why these three.** They are what real equipment changes and what the simulation already
+  computes in one place each: the kick a shot gives (`weapon::kick_of`), the amplitude of the
+  sight line's wander (`Sim::sway_amplitude_mrad`, which the shots and the window's camera
+  both follow) and the aimed view's field (a lens's formula). Anything else a mount changes
+  (its accuracy, its zero, a bipod's stance rule) has no such single place yet and waits for
+  the pack that needs it (`decisions.md`, 2026-12-08).
+- **How they combine.** The factors of every mount of the weapon's tree multiply, each mount
+  and then what is mounted on it, in the order of the file, starting from 1
+  (`gamecraft_world::Factors::of`): the bits of a product depend on its order, and this one is
+  fixed (0.17 x 0.7 x 0.91 is not 0.17 x (0.7 x 0.91)). A declared number that is not finite
+  or not above 0 is skipped, so a world built in code cannot poison a shot. A mount that
+  declares nothing, or a factor of exactly 1, leaves every number it touches as it was, to the
+  bit: no pinned hash of a world without such a mount moves.
+- **Whose weapon.** The tree is that of the launcher that acts for the shooter
+  (`Sim::launcher_of`): the mounts on the shooter's own `model` when it shoots its own
+  launcher, those on the `weapons` slot in its hands, or those on the `model` of the kit item
+  it holds. A gunner serving a ring mount shoots the mount's launcher and has none.
+  `Sim::weapon_factors` gives the three of an entity, read from the document every time it is
+  asked: while the world plays, a mount added, swapped or taken off counts from the next shot,
+  the next tick's sway and the next frame.
+- **The kick is scaled after it is drawn.** The draw (`weapon::kick_of`, the same for the same
+  world, shooter and shot number) is multiplied by the factor where the kick is stacked, so the
+  recovery (`recovery_s`) is the launcher's as before and a kick is hashed as every kick is: a
+  0.8 mount gives four fifths of every shot, to the bit, and a burst climbs by the same closed
+  form with the smaller kick.
+- **The sway is scaled in its amplitude**, so a shot and the window's camera stay on one line:
+  a 0.5 mount halves the wander of the sight line exactly.
+- **The zoom goes through the tangent**, as a lens's magnification does
+  (`held-weapon.md`, *Magnification*): the tangent of half the aimed field is divided by the
+  zoom, met along the aim's way (`1 + (zoom - 1) x aim`: nothing at the hip, the whole of it on
+  the sights), over what the aim, a lens and the focus left of the field
+  (`gamecraft_render::held::fov_zoomed_deg`). So a 4x sight leaves 16.95 degrees of the 61.6
+  an aim leaves of a 70 degree view and shows an object four times as many pixels (a quarter of
+  the *tangent*, not of the degrees), a lens and a mount multiply, and the field is never
+  narrower than the 5 degrees a camera has. The window does it for the player, `view.render` for
+  the character it follows in the first person (`RenderRequest::aim_zoom`), from what the
+  simulation says of the weapon: there is no second state to keep in step.
+- **Answers.** `sim.state` and `entity.get` carry `attachment_factors {recoil_scale,
+  sway_scale, aim_zoom}` for a character while the world plays, only while a mount of its
+  weapon declares a factor; `entity.get` says the same of a weapon asked by its own id (the
+  model's mounts, combined), playing or not.
+- **Oracles** (`gamecraft-sim` `attachment_effects`, `gamecraft-engine`
+  `attachment_effects`, `gamecraft-render` `held`, the window's `held` tests, the automation's
+  `render`): twelve shots through a 0.7 mount read 70 % of the bare kick, up and sideways, and
+  two mounts of 0.8 and 0.5 give 0.4; the burst climbs by the closed form with 1.4; the sway of
+  a 3 mrad rifle is 1.5 mrad through a 0.5 mount, the offsets halved to the bit, and the rounds
+  leave along the narrowed line; the zoom of a tree multiplies and is 1 without one; a mount
+  that declares 1 for everything shoots as the bare weapon, kick, sway and rounds tick by tick;
+  a mount taken off between two ticks is let go from the next; through the commands a command
+  shot reads 1.4 where the bare one reads 2, `sim.state` says `{0.7, 0.5, 8}` of a rifle with a
+  2x sight and a 4x optic and 2 once the optic is off; in the window a click of aim narrows the
+  view to 16.95 degrees through a 4x mount and leaves it at 61.6 through one of 1. `panic_hunt`
+  runs the new parameters with adversarial values.
+- **Not in it:** a suppressor's `silences_db` is a sum of decibels as it was, and still only
+  silences a launcher on the shooter's own `model` (see *Open*).
 
 ## The picture
 
@@ -356,9 +435,17 @@ frame; the kick of a shot moves it with its model.
 ## Open
 
 - Full orientation of entities (M3), so the simulation can reason about attachments too.
-- What an attachment changes besides its collider and mass (built 2026-12-06, *A mount's
-  collider and mass*), such as a suppressor's sound range (`silences_db`, 2026-11-29): when the
+- What else an attachment changes about its weapon, besides its silencing (`silences_db`,
+  2026-11-29), its collider and mass (built 2026-12-06, *A mount's collider and mass*) and its
+  factors (built 2026-12-08, *What an attachment changes about its weapon*): its accuracy, its
+  zero, a bipod's stance rule. Each goes where the simulation already computes it, when the
   first pack needs it.
+- A `silences_db` mount on a kit weapon's model or on a `weapons` slot does not silence today:
+  `sound::shot_level_db` reads the shooter's own `model` only. `Sim::weapon_factors` shows where
+  the rule fits.
+- The picture through an `aim_zoom` mount whose model declares no lens (`held-weapon.md`,
+  *Magnification*): the view narrows, but the eyepiece vignette and the leaving-out of the
+  shooter's own weapon stay with the lens's declaration (`extras.gamecraft.reticle`).
 - Attachments in the merged far levels (built 2026-12-06 for a mount drawn as far as its root,
   *The picture*): a mount with a draw distance of its own ends there and is not put back far
   away. What a character carries in the first person is held

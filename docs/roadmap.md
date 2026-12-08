@@ -670,8 +670,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     `query.raycast` name the mount they hit, `attachment`), its body's mass and centre of mass
     (a 200 kg rack tips a car), and what a character carries; merged into its cell's far level
     with its root when it is drawn as far (`design/attachments.md`, *A mount's collider and
-    mass*). Open: what else an attachment changes (a suppressor's `silences_db` is built,
-    2026-11-29: `design/sound.md`).
+    mass*). A suppressor's `silences_db` is built (2026-11-29: `design/sound.md`), and since
+    2026-12-08 a mount declares what it changes about its weapon: `recoil_scale`, `sway_scale`
+    and `aim_zoom` (a share of the kick of its shots, of the sway of its sight line, and a
+    magnification of the aim while the shooter aims), the factors of the weapon's tree
+    multiplying in the order of the tree, read live by the simulation, by the window and by
+    `view.render`, and said combined by `sim.state` and `entity.get`
+    (`design/attachments.md`, *What an attachment changes about its weapon*). Open: what else
+    an attachment changes besides its silencing, its collider, its mass and its factors (its
+    accuracy, its zero, a bipod's stance rule), when the first pack needs it.
     A socket declares the nodes a mount on it hides (2026-11-27, after a game asked for it): its
     glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
     levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)
