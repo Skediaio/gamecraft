@@ -12,8 +12,8 @@ use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Attachment, AttachmentCollider, Body, Character, Component, ConvexHull, EntityDraft, EntityId,
     Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider, ModelHull, ModelHulls,
-    RingMount, Seat, Shape, ShapeKind, Socket, Terrain, TerrainSource, Vehicle, VehicleZone, Wheel,
-    World,
+    ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Terrain, TerrainSource,
+    TriMesh, Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -10586,6 +10586,430 @@ pub fn convex_hulls(hashes: &mut Hashes) -> Result<(), String> {
         hash_text(&json!(stopped).to_string()),
     ));
     hashes.push(("the ball".to_owned(), hash_text(&json!(ball).to_string())));
+    hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
+    Ok(())
+}
+
+/// A quad `a b c d` in order round it, as two triangles.
+fn quad_triangles(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Vec<[[f64; 3]; 3]> {
+    vec![[a, b, c], [a, c, d]]
+}
+
+/// The mesh of `triangles`: its corners, and three indices a triangle.
+fn mesh_of_triangles(triangles: &[[[f64; 3]; 3]]) -> TriMesh {
+    TriMesh::new(
+        triangles.iter().flatten().copied().collect(),
+        (0..triangles.len() * 3).map(|i| i as u32).collect(),
+    )
+}
+
+/// The triangles of the L of `trimesh-walls`: two walls 3 m high drawn once, one along x
+/// from 0 to 6 at z = 0 and one along z from 0 to 6 at x = 0, meeting at the origin. Its
+/// inner corner is where x and z are both 0; everything with x > 0 and z > 0 is free, and so
+/// is everything outside the L. The box around it is 6 by 6 m.
+fn ell_triangles() -> Vec<[[f64; 3]; 3]> {
+    let (h, k) = (3.0, 6.0);
+    let mut out = quad_triangles([0.0, 0.0, 0.0], [k, 0.0, 0.0], [k, h, 0.0], [0.0, h, 0.0]);
+    out.extend(quad_triangles(
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, k],
+        [0.0, h, k],
+        [0.0, h, 0.0],
+    ));
+    out
+}
+
+/// The triangles of the arch of `trimesh-walls`: a wall 6 m wide and 4 m high at z = 0 with
+/// an opening in its middle, 2 m wide (x from 2 to 4), its sides straight up to 2 m and a
+/// half-circle of 1 m radius over them: two piers, the band over the arch, and the two
+/// spandrels between the half-circle and the band, each a fan of eight triangles from the
+/// corner above its pier.
+fn arch_triangles() -> Vec<[[f64; 3]; 3]> {
+    let z = 0.0;
+    let mut out = quad_triangles([0.0, 0.0, z], [2.0, 0.0, z], [2.0, 4.0, z], [0.0, 4.0, z]);
+    out.extend(quad_triangles(
+        [4.0, 0.0, z],
+        [6.0, 0.0, z],
+        [6.0, 4.0, z],
+        [4.0, 4.0, z],
+    ));
+    out.extend(quad_triangles(
+        [2.0, 3.0, z],
+        [4.0, 3.0, z],
+        [4.0, 4.0, z],
+        [2.0, 4.0, z],
+    ));
+    // A point of the half-circle about (3, 2): the top at 90 degrees, the left pier's top at
+    // 180, the right pier's top at 0.
+    let point = |deg: f64| {
+        let rad = deg_to_rad(deg);
+        [3.0 + rad.pcos(), 2.0 + rad.psin(), z]
+    };
+    for step in 0..8 {
+        let (from, to) = (
+            90.0 + 11.25 * f64::from(step),
+            90.0 + 11.25 * f64::from(step + 1),
+        );
+        out.push([[2.0, 3.0, z], point(from), point(to)]);
+    }
+    for step in 0..8 {
+        let (from, to) = (
+            90.0 - 11.25 * f64::from(step),
+            90.0 - 11.25 * f64::from(step + 1),
+        );
+        out.push([[4.0, 3.0, z], point(from), point(to)]);
+    }
+    out
+}
+
+/// The triangles of a model's mesh (`trimesh-walls`, 2026-12-08): an L-shaped wall and an
+/// arch, two models with the `trimesh` collider whose triangles the host hands over from
+/// their files. A character walks into the inner corner of the L and stops a radius from both
+/// of its walls, where the box around the L had no room; another walks at the L from outside
+/// and stops a radius from its wall; a third walks through the arch's opening. A ball is
+/// driven at the wall of a second L, tick after tick, and the triangles hold it a radius from
+/// it, where it stays once let go. Two rounds, one through the arch's opening and one at its
+/// pier. The hash every second for ten seconds; where each
+/// one stopped, the ball, the rounds and four rays, each checked against what the triangles
+/// say, and hashed. So the way a platform's physics and its own maths meet a mesh is the
+/// same on every target.
+pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("trimesh", 48));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    // What a host reads from the two files: their bounds and the triangles of their meshes.
+    session.set_model_bounds(std::collections::BTreeMap::from([
+        (
+            "models/ruin.glb".to_owned(),
+            ModelBounds {
+                min: [0.0; 3],
+                max: [6.0, 3.0, 6.0],
+            },
+        ),
+        (
+            "models/arch.glb".to_owned(),
+            ModelBounds {
+                min: [0.0, 0.0, 0.0],
+                max: [6.0, 4.0, 0.0],
+            },
+        ),
+    ]));
+    session.set_model_meshes(std::collections::BTreeMap::from([
+        (
+            "models/ruin.glb".to_owned(),
+            ModelMeshes {
+                meshes: vec![ModelMesh {
+                    name: "Ruin_collider".to_owned(),
+                    material: Some("stone".to_owned()),
+                    mesh: mesh_of_triangles(&ell_triangles()),
+                }],
+                notes: Vec::new(),
+            },
+        ),
+        (
+            "models/arch.glb".to_owned(),
+            ModelMeshes {
+                meshes: vec![ModelMesh {
+                    name: "Arch_collider".to_owned(),
+                    material: Some("brick".to_owned()),
+                    mesh: mesh_of_triangles(&arch_triangles()),
+                }],
+                notes: Vec::new(),
+            },
+        ),
+    ]));
+    for (name, at, asset) in [
+        ("Ruin", [0.0, 0.0, 0.0], "models/ruin.glb"),
+        ("Yard", [0.0, 0.0, 12.0], "models/ruin.glb"),
+        ("Arch", [10.0, 0.0, 0.0], "models/arch.glb"),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": at,
+                "components": [{
+                    "type": "model", "asset": asset, "solid": true, "collider": "trimesh",
+                }],
+            }),
+        )?;
+    }
+    // A ball a fifth of a metre in radius, on the ground a metre north of the second L's
+    // north wall (z = 12).
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ball",
+            "position": [3.0, 0.0, 11.0],
+            "components": [
+                {"type": "shape", "kind": "sphere", "size": [0.4, 0.4, 0.4]},
+                {"type": "body", "mass_kg": 1},
+            ],
+        }),
+    )?;
+    // Two guns with their muzzles a metre up, 5 m south of the arch: one in line with its
+    // opening, one in line with its left pier. Without a launcher's usual half a milliradian
+    // of dispersion, so each round flies as straight as the ray beside it.
+    for (name, x) in [("Sight", 12.5), ("Pier", 11.0)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": [x, 0.0, 5.0],
+                "components": [{
+                    "type": "launcher",
+                    "muzzle_height_m": 1.0,
+                    "dispersion_mrad": 0,
+                }],
+            }),
+        )?;
+    }
+    // Who walks, from where, along which yaw, and where the triangles leave them: a default
+    // character's circle has a radius of 0.3 m, and at yaw 0 it walks north, towards -z.
+    // One walks north-west into the inner corner of the L and its circle rests against both
+    // walls, 0.3 m from each; one walks north at the L's north wall (z = 0) from 4 m south
+    // of it and stops 0.3 m from it; one walks north through the arch's opening, and goes
+    // on.
+    let walkers = [
+        ("Corner", [1.0, 0.0, 1.0], 45.0),
+        ("Outside", [3.0, 0.0, 4.0], 0.0),
+        ("Through", [13.2, 0.0, 4.0], 0.0),
+    ];
+    for (name, position, _) in walkers {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": position, "components": [{"type": "character"}]}),
+        )?;
+    }
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    for (name, _, yaw) in walkers {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": name, "forward": 1, "yaw_deg": yaw}),
+        )?;
+    }
+    let position_of = |play: &mut Play, name: &str| -> Result<[f64; 3], String> {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        serde_json::from_value(
+            entity
+                .get("position")
+                .cloned()
+                .ok_or_else(|| format!("{name} has no position"))?,
+        )
+        .map_err(|_| format!("{name} has no position"))
+    };
+    // The ball is driven south at a metre a second, its turn taken with it each tick (the
+    // ground gives it a new one as it slides, so its origin, the bottom of it, wanders round
+    // its middle): where it is measured by its centre of mass, from the bodies of an answer.
+    let drive = |play: &mut Play| -> Result<(), String> {
+        run(
+            &mut play.session,
+            "body.set_velocity",
+            &json!({"entity": "Ball", "velocity_mps": [0.0, 0.0, 1.0]}),
+        )
+        .map(|_| ())
+    };
+    let centre_in = |answer: &Value, name: &str| -> Result<[f64; 3], String> {
+        let centre = answer
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|b| b.get("name").and_then(Value::as_str) == Some(name))
+            })
+            .and_then(|b| b.get("centre_of_mass"))
+            .cloned()
+            .ok_or_else(|| format!("the answer lists no body {name} with a centre of mass"))?;
+        serde_json::from_value(centre).map_err(|_| format!("the body {name} has no centre"))
+    };
+    let centre_of = |play: &mut Play, name: &str| -> Result<[f64; 3], String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        centre_in(&state, name)
+    };
+    let fired = |play: &mut Play, gun: &str| -> Result<Value, String> {
+        run(
+            &mut play.session,
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": 0, "pitch_deg": 0}),
+        )?
+        .get("projectile")
+        .cloned()
+        .ok_or_else(|| format!("sim.fire answered no projectile for {gun}"))
+    };
+    let (sight_round, pier_round) = (fired(&mut play, "Sight")?, fired(&mut play, "Pier")?);
+    // The first second a tick at a time, to see every hit: the round through the opening
+    // strikes nothing of the arch (it goes on to the ground behind it), the one at the pier
+    // strikes the arch where its triangles are, at z = 0.
+    let arch = 3u64;
+    let mut sight_hits = Vec::new();
+    let mut pier_hit = None;
+    for _ in 0..60 {
+        drive(&mut play)?;
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if !is_hit(&event) {
+                continue;
+            }
+            if event.get("projectile") == Some(&sight_round) {
+                sight_hits.push(event.get("target").and_then(Value::as_u64));
+            }
+            if event.get("projectile") == Some(&pier_round) && pier_hit.is_none() {
+                pier_hit = Some(event.clone());
+            }
+        }
+    }
+    play.checkpoint()?;
+    // A second second of the drive: the wall's triangles hold the ball on its side the whole
+    // time, a radius from the wall, never through it.
+    for _ in 0..60 {
+        drive(&mut play)?;
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        let at = centre_in(&answer, "Ball")?;
+        if at[2] > 11.81 {
+            return Err(format!(
+                "driven at the wall, the ball went through it: it is at {at:?}, past a radius \
+                 from it at z = 11.8"
+            ));
+        }
+    }
+    play.checkpoint()?;
+    let held = centre_of(&mut play, "Ball")?;
+    if (held[0] - 3.0).abs() > 1e-3 || (held[1] - 0.2).abs() > 0.01 || (held[2] - 11.8).abs() > 0.01
+    {
+        return Err(format!(
+            "driven at the wall for two seconds, the ball is at {held:?}, not a radius from it \
+             at (3, 0, 11.8)"
+        ));
+    }
+    if sight_hits.contains(&Some(arch)) {
+        return Err("the round through the arch's opening struck the arch".to_owned());
+    }
+    let Some(pier_hit) = pier_hit else {
+        return Err("the round at the arch's pier struck nothing".to_owned());
+    };
+    if pier_hit.get("target").and_then(Value::as_u64) != Some(arch) {
+        return Err(format!(
+            "the round at the pier struck {pier_hit}, not the arch"
+        ));
+    }
+    let Some(point) = pier_hit.get("point").and_then(coordinates) else {
+        return Err(format!("the hit at the pier has no point: {pier_hit}"));
+    };
+    // The bore is the muzzle itself (the launcher has no sight height): the round flies at
+    // a metre, a hair under, and meets the pier where its triangles are, at z = 0.
+    if (point[0] - 11.0).abs() > 1e-3 || (point[1] - 1.0).abs() > 0.1 || point[2].abs() > 1e-3 {
+        return Err(format!(
+            "the round at the pier struck at {point:?}, not at (11, 1, 0)"
+        ));
+    }
+    if pier_hit.get("material").and_then(Value::as_str) != Some("brick") {
+        return Err(format!("the hit at the pier is not brick: {pier_hit}"));
+    }
+    play.step(8 * CHECKPOINT_TICKS)?;
+    let mut stopped = Vec::new();
+    for (name, _, _) in walkers {
+        let at = position_of(&mut play, name)?;
+        let good = match name {
+            "Corner" => {
+                (at[0] - 0.3).abs() <= 1e-6 && (at[2] - 0.3).abs() <= 1e-6 && at[1].abs() <= 1e-6
+            }
+            "Outside" => {
+                (at[0] - 3.0).abs() <= 1e-6 && (at[2] - 0.3).abs() <= 1e-6 && at[1].abs() <= 1e-6
+            }
+            _ => (at[0] - 13.2).abs() <= 1e-6 && at[2] < -1.0 && at[1].abs() <= 1e-6,
+        };
+        if !good {
+            return Err(format!(
+                "{name} ended at {at:?}: the triangles did not stop it where they are"
+            ));
+        }
+        stopped.push(json!([name, at]));
+    }
+    // Let go eight seconds ago, the ball is where the wall held it: its middle a radius
+    // over the ground and a radius from the wall, on its north side.
+    let ball = centre_of(&mut play, "Ball")?;
+    if (ball[0] - 3.0).abs() > 1e-3 || (ball[1] - 0.2).abs() > 0.01 || (ball[2] - 11.8).abs() > 0.01
+    {
+        return Err(format!(
+            "let go, the ball is at {ball:?}, not a radius from the L's wall at (3, 0, 11.8)"
+        ));
+    }
+    // Four rays a metre up: east through the free quadrant of the L's box, which meets
+    // nothing; north at the L's north wall from outside, 5 m along; north through the arch's
+    // opening, which meets nothing; north at its left pier, 5 m along. Each normal faces
+    // its ray.
+    let mut rays = Vec::new();
+    for (origin, direction, wanted) in [
+        ([3.0, 1.0, 3.0], [1.0, 0.0, 0.0], None),
+        (
+            [5.0, 1.0, 5.0],
+            [0.0, 0.0, -1.0],
+            Some((5.0, [0.0, 0.0, 1.0])),
+        ),
+        ([13.0, 1.0, 5.0], [0.0, 0.0, -1.0], None),
+        (
+            [11.0, 1.0, 5.0],
+            [0.0, 0.0, -1.0],
+            Some((5.0, [0.0, 0.0, 1.0])),
+        ),
+    ] {
+        let hit = run(
+            &mut play.session,
+            "query.raycast",
+            &json!({"origin": origin, "direction": direction, "max_m": 8}),
+        )?;
+        let found = (
+            hit.get("name").and_then(Value::as_str).map(str::to_owned),
+            hit.get("distance_m").and_then(Value::as_f64),
+            hit.get("normal")
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()),
+        );
+        let good = match wanted {
+            None => hit.get("hit").and_then(Value::as_bool) == Some(false),
+            Some((distance, normal)) => match (found.1, found.2.as_deref()) {
+                (Some(found), Some(found_normal)) => {
+                    (found - distance).abs() <= 1e-9
+                        && found_normal
+                            .iter()
+                            .zip(normal)
+                            .all(|(a, e)| (a - e).abs() <= 1e-9)
+                }
+                _ => false,
+            },
+        };
+        if !good {
+            return Err(format!(
+                "the ray from {origin:?} along {direction:?} met {hit}, not {wanted:?}"
+            ));
+        }
+        rays.push(json!([found.0, found.1, found.2]));
+    }
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    hashes.push((
+        "where they stopped".to_owned(),
+        hash_text(&json!(stopped).to_string()),
+    ));
+    hashes.push(("the ball".to_owned(), hash_text(&json!(ball).to_string())));
+    hashes.push((
+        "the rounds".to_owned(),
+        hash_text(&json!([sight_hits, pier_hit]).to_string()),
+    ));
     hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
     Ok(())
 }

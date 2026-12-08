@@ -298,10 +298,13 @@ const CHARACTER_FIELDS: &[Field] = &[
         it floats in water deeper than it wades, at the surface, and crosses it at `speed_mps` \
          (0.1 to 10; left out: 1), its body hanging `float_depth_m` under the surface (0.1 to \
          5, under eye_height_m, so the eye stays over it; left out: 1.5, the deepest water it \
-         wades). It does not crouch, lie down, sprint, jump or fire while it swims, and a fall \
-         into deep water lands on the surface. `breath_s` (0.1 to 3600) is for diving, which is \
-         not built: nothing reads it. Left out: it does not swim, and deep water is refused. \
-         Reported as `swimming` by sim.state and sim.step while the block is there.",
+         wades). It does not lie down, sprint or fire while it swims, and a fall into deep \
+         water lands on the surface. The crouch input takes it under and the jump brings it up \
+         (design/water.md, Diving and breath), and under water it spends its breath, `breath_s` \
+         in all (0.1 to 3600; left out: 30): out of breath it loses health until it goes down \
+         by drowning. Left out: it does not swim, and deep water is refused. Reported as \
+         `swimming` by sim.state and sim.step while the block is there, and as `diving` while \
+         it keeps a breath.",
     ),
     field(
         "jump",
@@ -572,7 +575,11 @@ const MODEL_FIELDS: &[Field] = &[
          {shape: convex, from: mesh}: the convex hull of every collision mesh of the asset, or \
          of the one `from` names (a node's or mesh's name without its `_LOD<n>` suffix), so a \
          ramp is met at its faces and not at the box around it (its bounding box until the \
-         host measured it, and for a mesh with no hull). `none`: nothing. Left out (`auto`): \
+         host measured it, and for a mesh with no hull). `trimesh`: the triangles of every \
+         collision mesh, so a ruin, an arch or an L-shaped wall is met at its own faces and a \
+         bridge deck is walked on; fixed only: a model with a body is refused it (its bounding \
+         box until the host measured it, and for a mesh over the triangle cap, which asset.list \
+         says). `none`: nothing. Left out (`auto`): \
          the collider the asset's file declares in asset.extras.gamecraft.collider, else `box`.",
     ),
     field(
