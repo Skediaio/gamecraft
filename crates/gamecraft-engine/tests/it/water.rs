@@ -650,10 +650,11 @@ fn a_splash_trigger_refuses_what_is_out_of_range_naming_the_field() {
 }
 
 /// The level a sound of `level_1m` at 1 m has `distance_m` from the ear, through air of
-/// `air_db_per_km` a kilometre: the rule every sound follows.
+/// `air_db_per_km` a kilometre: the rule every sound follows, over no nearer than a metre.
 fn at_ear(level_1m: f64, distance_m: f64, air_db_per_km: f64) -> f64 {
     use gamecraft_math::Portable;
-    level_1m - 20.0 * distance_m.max(1.0).plog10() - air_db_per_km * distance_m / 1000.0
+    let over = distance_m.max(1.0);
+    level_1m - 20.0 * over.plog10() - air_db_per_km * over / 1000.0
 }
 
 /// A range with `sound` settings and the lake material on its pond, the host's ear 25 m north
@@ -690,9 +691,13 @@ fn a_splash_is_heard_with_the_level_of_what_went_in_and_the_water_s_material() {
         .iter()
         .filter(|e| e["event"] == "heard" && e["kind"] == "splash")
         .collect();
-    assert_eq!(heard.len(), 1, "{events:?}");
-    let h = heard[0];
-    assert!(h.get("who").is_none(), "the ear is nobody's: {h}");
+    // The ear's, and the diver's 5 m off; the shooter does not hear its round's.
+    assert_eq!(heard.len(), 2, "{events:?}");
+    assert!(heard.iter().all(|h| h["who"] != gun), "{heard:?}");
+    let h = heard
+        .iter()
+        .find(|h| h.get("who").is_none())
+        .unwrap_or_else(|| panic!("the ear hears it: {heard:?}"));
     assert_eq!(h["target"], gun, "{h}");
     assert_eq!(h["surface"], json!("lake"), "the water's material: {h}");
     assert_eq!(h["point"], splash["point"], "{h}");
@@ -781,10 +786,6 @@ fn a_splash_is_heard_with_the_level_of_what_went_in_and_the_water_s_material() {
     assert!(
         level > round_level + 10.0,
         "a body moves more water than a round"
-    );
-    assert!(
-        heard.iter().all(|h| h.get("who").is_none()),
-        "the shooter does not hear its round's: {heard:?}"
     );
 }
 
