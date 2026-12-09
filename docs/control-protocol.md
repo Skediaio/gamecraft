@@ -343,7 +343,7 @@ hash moves (`design/animation.md`, `design/clips.md`).
 | `objective.add` | `{id, title, status? = "open", hidden? = false}` | `{id, title, status, hidden}`; `status` is `open`, `done` or `failed` |
 | `objective.set` | `{id, title?, status?, hidden?}` | `{id, title, status, hidden}`; only the fields given change |
 | `objective.remove` | `{id}` | `null` |
-| `trigger.add` | `{id, when, if?, do, once? = true, enabled? = true}` | the trigger; every command of `do` is checked against its spec now (world commands, `message.show`, `timer.start`, `timer.stop`, `anim.play`, `anim.stop`, `music.play`, `music.stop`, `sound.emit`, `effect.emit`, `effect.burst`, `effect.stop`, `effect.clear`, `vehicle.enter`, `vehicle.exit`, `ai.drive`, `record.set`, `record.remove` and `body.teleport` only; `$who` and `$target` only as the whole value of an entity parameter of an `enter`, `leave`, `interact`, `item_moved`, `item_picked`, `item_dropped`, `inventory_failed`, `hit`, `down`, `died`, `revived`, `wounded`, `bleeding`, `treated`, `treatment_interrupted`, `heard`, `contact`, `contact_lost`, `penetrate`, `ricochet`, `fragment`, `splash`, `vault`, `picked_up`, `put_down`, `thrown`, `door_opened`, `door_closed`, `door_locked_refused` or `clip_ended` trigger); `if` is `{var, op, value}`, `{objective, status}` (`open`, `done` or `failed`), `{all: [...]}`, `{any: [...]}` or `{expr: "..."}`; an `if` of `{expr}` and an `{expr}` where a parameter takes a number, a boolean or any value are checked now as `expr.check` does |
+| `trigger.add` | `{id, when, if?, do, once? = true, enabled? = true}` | the trigger; every command of `do` is checked against its spec now (world commands, `message.show`, `timer.start`, `timer.stop`, `anim.play`, `anim.stop`, `music.play`, `music.stop`, `sound.emit`, `effect.emit`, `effect.burst`, `effect.stop`, `effect.clear`, `vehicle.enter`, `vehicle.exit`, `ai.drive`, `record.set`, `record.remove` and `body.teleport` only; `$who` and `$target` only as the whole value of an entity parameter of an `enter`, `leave`, `interact`, `item_moved`, `item_picked`, `item_dropped`, `inventory_failed`, `hit`, `down`, `died`, `revived`, `wounded`, `bleeding`, `treated`, `treatment_interrupted`, `heard`, `contact`, `contact_lost`, `penetrate`, `ricochet`, `fragment`, `plate_failed`, `spall`, `splash`, `vault`, `picked_up`, `put_down`, `thrown`, `door_opened`, `door_closed`, `door_locked_refused` or `clip_ended` trigger); `if` is `{var, op, value}`, `{objective, status}` (`open`, `done` or `failed`), `{all: [...]}`, `{any: [...]}` or `{expr: "..."}`; an `if` of `{expr}` and an `{expr}` where a parameter takes a number, a boolean or any value are checked now as `expr.check` does |
 | `trigger.set` | `{id, when?, if?, do?, once?, enabled?}` | the trigger; only the fields given change, then the whole trigger is checked again |
 | `trigger.remove` | `{id}` | `null` |
 | `script.add` | `{id, when, source}` | The script; `when` is a trigger event pattern or `{event: "tick", period_ticks}` with a positive whole number of ticks; invalid source reports its script id and location (`design/scenarios.md`, *Scripts*) |
@@ -362,7 +362,9 @@ A trigger: `when` is `{"event": "enter" | "leave", "zone", "who"?}`, `{"event": 
 "target"?, "who"?}`, `{"event": "item_moved" | "item_picked", "item"?, "who"?, "to"? (a container)}`, `{"event": "item_dropped" | "item_thrown" | "item_landed", "item"?, "who"?}` (an item let go of, thrown, or come to rest after a drop or a throw), `{"event": "inventory_failed", "item"?, "who"?, "reason"?}` (`item` is an entity or `prefab:<id>`, which also matches an item of that prefab or with that tag; `$who` is the character, `$target` the item), `{"event": "time", "at_s"}`, `{"event": "var", "name"}`, `{"event":
 "start"}`, `{"event": "hit" | "down" | "wounded" | "bleeding" | "penetrate" | "ricochet" | "fragment", "who"? (the shooter),
 "target"? (the entity hit, downed, started on a clock by a wound or made to bleed, gone through,
-bounced off or whose body the round broke up in)}`, `{"event": "fall", "who"? (the character
+bounced off or whose body the round broke up in)}`, `{"event": "plate_failed", "who"?, "target"?}`
+(since 2026-12-09: a plate of `target` took the last of the energy its material lets it absorb; `who` fired the round that made it fail; said once a plate, until a game master replaces it: `design/ballistics.md`, *Plates wear*), `{"event": "spall", "who"?, "target"?}`
+(since 2026-12-09: a plate of `target` threw fragments off its back face into the body behind it; `who` fired the round, stopped in the plate or gone through it: `design/ballistics.md`, *Spall*), `{"event": "fall", "who"? (the character
 that landed)}` (since 2026-12-09: a landing after a fall cost it health, on the ground or in
 deep water, and only such a landing; `$who` is the character and there is no `$target`;
 `design/falls.md`, *The event*), `{"event": "treated", "who"?, "target"?}` (a
@@ -437,7 +439,16 @@ speed_mps, zones, exit_j}` (a round broke up in the body of `target` at `point`,
 order and `exit_j` the energy each still had where its way left the zones of the body (0 when
 its depth ran out in one), the point went on; `entry_speed_mps` is its speed at the entry into
 the body, what the chance of the break was drawn for, and `speed_mps` its speed at the break;
-`design/ballistics.md`, *Bodies*), `{tick,
+`design/ballistics.md`, *Bodies*), `{tick, event: "spall", projectile, shooter, target, point,
+zone, plate, stopped, fragments, mass_kg, speed_mps, energy_j, zones, exit_j}` (since
+2026-12-09: a plate of the material `plate` over `zone` of `target` threw `fragments` pieces off
+its back face at `point`, where the round's way meets it, each of `mass_kg` going `speed_mps`,
+with the energy `energy_j`: never more in all than the round left in the plate, so `speed_mps` is
+under what the material says when the round took little with it; `stopped` says whether the
+round stopped in the plate or went through it; `zones` and `exit_j` are as on a `fragment`
+event. It comes before the `hit` of a round that stopped in the plate and after the `penetrate`
+of one that went through; a material without a `spall` block throws nothing;
+`design/ballistics.md`, *Spall*), `{tick,
 event: "fracture", target, limb, zone, point}` (a round broke the bone of `target`'s `limb`
 in the zone `zone` of its body at `point`: the limb's function is gone at once and a broken
 leg keeps the body prone; it comes before the round's `hit` and has no `who`;

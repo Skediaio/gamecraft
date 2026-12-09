@@ -7426,7 +7426,9 @@ engine-generic. Decisions (`design/ballistics.md`, *Plates wear*):
   a plate, and a round that is barely stopped should take more off than one that passes), and
   over a crack pattern (far beyond what a round's walk can read). The brief's fourth, spall
   of steel through the fragment mechanism, is left in *Open*: those fragments start in a body
-  with a depth in tissue, spall starts at a plate's back with the round's energy.
+  with a depth in tissue, spall starts at a plate's back with the round's energy. (Decided
+  2026-12-09: the material's own `spall` block, thrown from the plate's back through the same
+  fragment walk; the last entry of this file.)
 - **State of the simulation, hashed only while any plate took something.** Per plate: its
   hits, absorbed joules, whether it failed, and per hit where it landed in the body's own
   frame and what it took off there (at most 32 spots). The body's frame, so the damage follows
@@ -7437,10 +7439,10 @@ engine-generic. Decisions (`design/ballistics.md`, *Plates wear*):
   worn spot lets a round through with most of its energy and a fresh spot beside it stops it.
   A failed plate is not met at all: the zone under it, at its own size, or the plate behind it.
 - **Said and steered.** `hit` gains `plate_wear` and `plate_failed`; a `plate_failed` event
-  (no trigger on it yet); `entity.get` and `sim.state` list `plates`; `plate.set_wear` and
-  `plate.replace` are play commands of the game master, recorded in the journal, touching no
-  document. **Open:** spall; a trigger on `plate_failed`; what the renderer does with a worn
-  plate.
+  (no trigger on it yet; ~~a trigger on it~~ since 2026-12-09, the last entry of this file);
+  `entity.get` and `sim.state` list `plates`; `plate.set_wear` and `plate.replace` are play
+  commands of the game master, recorded in the journal, touching no document. **Open:** ~~spall;
+  a trigger on `plate_failed`~~ (both 2026-12-09); what the renderer does with a worn plate.
 
 ### 2026-12-03: Carried weapon models follow their slots
 
@@ -9709,3 +9711,55 @@ trail are read; the refusal names its field and the way out), rule 6 (the block 
 playing, and the fence speaks in `problems`), rule 8 (the trail, the inertia and the damping
 have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
 a hostile number is refused or ignored, never a panic).
+
+### 2026-12-09: A material says whether a plate of it spalls; the fragments leave the back of the plate by the fragment path, never with more energy than the round left in it, and a trigger waits for `plate_failed`
+
+The brief's fourth plate request, left in *Open* by the entry of 2026-12-03: spall of a steel
+plate, fragments forward of the plate into the zone behind it, and a trigger on `plate_failed`
+(`design/ballistics.md`, *Spall*).
+
+- **`spall` is the material's own block, not a fourth field of `wear`.** A plate throws off
+  its back whether or not it wears: a steel plate that spalls loses little thickness per hit
+  and does not fail as a whole, and a ceramic tile in a composite wears without throwing. Five
+  fields, all required: a count (`fragments`), the mass and the speed of one piece, the
+  half-angle of the cone about the round's direction (`cone_deg`) and how far a piece goes
+  through tissue (`depth_m`). Chosen over a probability and a distribution: one block of
+  tuning numbers an agent can read and set, as `wear` and `fragmentation` are.
+- **The existing fragment path does it.** A piece starts just past the back of the plate,
+  where the round's way meets it, is turned in the cone by the draw a fragment of a break-up
+  uses (its own stream's label, forked by the round's id and its turns and the piece's
+  number), and is walked by the same `walk_fragment`: the zone behind the plate and whatever
+  lies beyond it take their share by every rule of a zone, and a piece meets no plate. That is
+  what was missing on 2026-12-03 (fragments started in a body): a start point on the plate's
+  back and an energy of their own. No new function class, so no wasmcheck scenario of its own;
+  the scenarios of plates are pinned where they were.
+- **Never more energy in all than the round left in the plate.** A piece has `1/2 m v^2` of
+  the block or its share of what the round left there, whichever is less. Chosen over the
+  block's numbers whatever the round: a round that barely slowed through a thin plate took
+  little material with it, and a slow round through a tenth of a millimetre of steel should
+  not throw 45 J of steel off 23 J of loss. The energy is not taken off the round's own
+  account: what a round leaves in a plate is already lost to it (`E - E'`, or all of it when
+  it stopped), so the spall is a share of *that*, and the body behind the plate takes it on
+  top of the blow (stopped) or of the round that goes on (through).
+- **Nothing is kept.** No state, no mark in the hash: a world without the block is met bit for
+  bit as before, and the spall is in the hash only through what it cost the body. A `spall`
+  event says it (once a round that met a spalling plate), before the `hit` of a round that
+  stopped and after the `penetrate` of one that went through, as the events of the body come
+  before the round's own.
+- **A trigger waits for `plate_failed`, and for `spall`.** `{"event": "plate_failed", "who"?,
+  "target"?}`: `who` fired the round that made the plate fail, `target` wears it. `plate_failed`
+  was said once a plate already, so the trigger fires once. `spall` gets a trigger too, by the
+  rule that whatever the engine knows is a condition a scenario can wait for.
+- **`material.set` sets it, also while playing.** A game master makes a plate spall, or stop,
+  between two shots; the document is untouched until the result is kept.
+- **The starting table declares none**, so every file and hash is as it was; a pack's steel
+  plate that spalls brings the block.
+
+Why: rule 1 (a command sets the block, a trigger and an event read it), rule 2 (data in the
+document, nothing derived kept), rule 3 (seeded draws from a labelled stream, a fixed order,
+the same bits natively and in wasm), rule 4 (`spall` is an event with its numbers), rule 6 (set
+while playing), rule 8 (five fields with ranges and units), rule 11 (closed-form tests: eight
+pieces of 5.625 J on top of the blow of a stopped round; the cap binds on a plate a tenth of a
+millimetre thick), rule 12 (a bad block is refused by name; a world built in code with one
+throws nothing rather than dividing by zero).
+
