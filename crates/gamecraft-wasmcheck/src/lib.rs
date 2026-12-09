@@ -502,6 +502,50 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::decomp_diag_floor,
     },
     Scenario {
+        name: "decomp-diag-deep",
+        run: scenarios::decomp_diag_deep,
+    },
+    Scenario {
+        name: "decomp-diag-made",
+        run: scenarios::decomp_diag_made,
+    },
+    Scenario {
+        name: "decomp-diag-boxes-full",
+        run: scenarios::decomp_diag_boxes_full,
+    },
+    Scenario {
+        name: "decomp-diag-part0",
+        run: scenarios::decomp_diag_part0,
+    },
+    Scenario {
+        name: "decomp-diag-part1",
+        run: scenarios::decomp_diag_part1,
+    },
+    Scenario {
+        name: "decomp-diag-part2",
+        run: scenarios::decomp_diag_part2,
+    },
+    Scenario {
+        name: "decomp-diag-part3",
+        run: scenarios::decomp_diag_part3,
+    },
+    Scenario {
+        name: "decomp-diag-part4",
+        run: scenarios::decomp_diag_part4,
+    },
+    Scenario {
+        name: "decomp-diag-part5",
+        run: scenarios::decomp_diag_part5,
+    },
+    Scenario {
+        name: "decomp-diag-part6",
+        run: scenarios::decomp_diag_part6,
+    },
+    Scenario {
+        name: "decomp-diag-part7",
+        run: scenarios::decomp_diag_part7,
+    },
+    Scenario {
         name: "save-resume",
         run: save_resume::scenario,
     },

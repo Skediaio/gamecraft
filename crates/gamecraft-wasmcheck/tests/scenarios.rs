@@ -145,6 +145,17 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "decomp-diag-one",
             "decomp-diag-fixed",
             "decomp-diag-floor",
+            "decomp-diag-deep",
+            "decomp-diag-made",
+            "decomp-diag-boxes-full",
+            "decomp-diag-part0",
+            "decomp-diag-part1",
+            "decomp-diag-part2",
+            "decomp-diag-part3",
+            "decomp-diag-part4",
+            "decomp-diag-part5",
+            "decomp-diag-part6",
+            "decomp-diag-part7",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
@@ -404,6 +415,70 @@ fn the_diagnostic_plays_name_every_number_of_sixty_ticks() {
                 "{name}: {prefix}"
             );
         }
+    }
+}
+
+/// The deep diagnostic plays (temporary, 2026-12-09) say first whether the platform's own
+/// maths library and the portable one give the same bits for a thousand arguments, then the
+/// hash of tick 0 and two ticks under the deep loupe: the mass properties of every body,
+/// every contact pair as the narrow phase kept it, and then the numbers of the play.
+#[test]
+fn the_deep_diagnostic_plays_name_what_the_physics_holds() {
+    for name in [
+        "decomp-diag-deep",
+        "decomp-diag-made",
+        "decomp-diag-boxes-full",
+        "decomp-diag-part0",
+        "decomp-diag-part1",
+        "decomp-diag-part2",
+        "decomp-diag-part3",
+        "decomp-diag-part4",
+        "decomp-diag-part5",
+        "decomp-diag-part6",
+        "decomp-diag-part7",
+    ] {
+        let o = outcome(name);
+        let labels = labels(&o);
+        assert_eq!(
+            &labels[..3],
+            [
+                "the platform's own trigonometry",
+                "the portable trigonometry",
+                "tick 0",
+            ],
+            "{name}"
+        );
+        // Tick 1, under the deep loupe: first the parts the crate is made of, then the mass
+        // properties of the body, those of its colliders, the contact pairs, the play.
+        assert!(
+            labels[3].starts_with("diag 1 the crate's parts "),
+            "{name}: {:?}",
+            labels[3]
+        );
+        assert!(
+            labels[4].starts_with("diag 1 Crate mass properties "),
+            "{name}: {:?}",
+            labels[4]
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.starts_with("diag 1 pair 0 ")),
+            "{name}"
+        );
+        for tick in 1..=2u64 {
+            let prefix = format!("diag {tick} state ");
+            assert_eq!(
+                labels.iter().filter(|l| l.starts_with(&prefix)).count(),
+                1,
+                "{name}: {prefix}"
+            );
+        }
+        let last = labels.last().copied();
+        assert!(
+            last.is_some_and(|label| label.starts_with("diag 2 state ")),
+            "{name}: the last label is {last:?}"
+        );
     }
 }
 

@@ -112,11 +112,12 @@ use rapier::dynamics::{
 };
 use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
-    Array2, Collider, ColliderBuilder, ColliderHandle, Group, HeightField as LibraryHeightField,
-    HeightFieldCellStatus, HeightFieldFlags, InteractionGroups, Ray, RayCast, SharedShape,
-    TriMeshFlags,
+    Array2, Collider, ColliderBuilder, ColliderHandle, ContactManifold, Group,
+    HeightField as LibraryHeightField, HeightFieldCellStatus, HeightFieldFlags, InteractionGroups,
+    Ray, RayCast, SharedShape, TriMeshFlags,
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
+use rapier::parry::mass_properties::MassProperties;
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
 use rapier::parry::shape::ConvexPolyhedron;
 use rapier::parry::shape::Shape as LibraryShape;
@@ -725,6 +726,12 @@ pub struct Strike {
     /// `None` for the entity's own collider.
     pub mounted: Option<u16>,
 }
+
+/// TEMPORARY (2026-12-09, pull request 33): lists of numbers to look at bit for bit, one
+/// list per body, per collider or per contact manifold ([`Physics::diag_bodies`],
+/// [`Physics::diag_pairs`]). It goes when the loupe of `gamecraft-wasmcheck` has found what
+/// it looks for.
+pub type DiagLists = Vec<Vec<f64>>;
 
 /// Two colliders that touch after a step, as the solver saw them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4824,6 +4831,145 @@ impl Physics {
         out.sort_by_key(|touch| (touch.a, touch.b.is_none(), touch.b.map_or(0, |id| id.0)));
         out
     }
+
+    /// TEMPORARY (2026-12-09, pull request 33: `decomposed-crate` is not bit-identical in
+    /// wasm): what the physics holds for every dynamic body, in id order. The first list of
+    /// a body is its own: its mass, its centre of mass in its frame, its principal inverse
+    /// inertias, the frame of those (x, y, z, w), its inverse inertia matrix in its frame
+    /// (column by column), the inverse inertia the solver uses in the world (its lower
+    /// triangle) and its centre of mass in the world. Then one list per collider, in their
+    /// order: its place, its rotation (x, y, z, w), the kind of its shape, and its own mass,
+    /// centre of mass, principal inverse inertias and frame. It goes when the loupe of
+    /// `gamecraft-wasmcheck` has found what it looks for.
+    pub fn diag_bodies(&self) -> Vec<(EntityId, DiagLists)> {
+        fn frame_and_properties(properties: &MassProperties) -> Vec<f64> {
+            let mut out = vec![
+                properties.mass(),
+                properties.local_com.x,
+                properties.local_com.y,
+                properties.local_com.z,
+                properties.inv_principal_inertia.x,
+                properties.inv_principal_inertia.y,
+                properties.inv_principal_inertia.z,
+            ];
+            let frame = properties.principal_inertia_local_frame;
+            out.extend([frame.x, frame.y, frame.z, frame.w]);
+            out
+        }
+        let mut out = Vec::new();
+        for (id, handle) in &self.bodies {
+            let Some(body) = self.world.bodies.get(*handle) else {
+                continue;
+            };
+            if !body.is_dynamic() {
+                continue;
+            }
+            let props = body.mass_properties();
+            let mut own = frame_and_properties(&props.local_mprops);
+            own.extend(
+                props
+                    .local_mprops
+                    .reconstruct_inverse_inertia_matrix()
+                    .to_cols_array(),
+            );
+            let solver = &props.effective_world_inv_inertia;
+            own.extend([
+                solver.m11,
+                solver.m12,
+                solver.m13,
+                solver.m22,
+                solver.m23,
+                solver.m33,
+                props.world_com.x,
+                props.world_com.y,
+                props.world_com.z,
+            ]);
+            let mut lists = vec![own];
+            for collider in body.colliders() {
+                let Some(collider) = self.world.colliders.get(*collider) else {
+                    continue;
+                };
+                let place = collider.translation();
+                let frame = collider.rotation();
+                let mut list = vec![
+                    place.x,
+                    place.y,
+                    place.z,
+                    frame.x,
+                    frame.y,
+                    frame.z,
+                    frame.w,
+                    collider.shape().shape_type() as u32 as f64,
+                ];
+                list.extend(frame_and_properties(&collider.mass_properties()));
+                lists.push(list);
+            }
+            out.push((*id, lists));
+        }
+        out
+    }
+
+    /// TEMPORARY, like [`Self::diag_bodies`]: every contact pair, in the order the narrow
+    /// phase keeps them. The first list names the two colliders (the slots they are in). The
+    /// second holds, per manifold the narrow phase made, the two subshapes, the normal in the
+    /// first collider's frame (x, y, z) and per point its place in the first collider, its
+    /// place in the second and its distance. The third holds the same for the clusters the
+    /// solver solved, with the impulse of every point after its distance.
+    pub fn diag_pairs(&self) -> Vec<(Vec<f64>, DiagLists, DiagLists)> {
+        fn manifold_bits(manifold: &ContactManifold, impulses: bool) -> Vec<f64> {
+            let mut out = vec![
+                manifold.subshape1 as f64,
+                manifold.subshape2 as f64,
+                manifold.local_n1.x,
+                manifold.local_n1.y,
+                manifold.local_n1.z,
+            ];
+            for point in &manifold.points {
+                out.extend([
+                    point.local_p1.x,
+                    point.local_p1.y,
+                    point.local_p1.z,
+                    point.local_p2.x,
+                    point.local_p2.y,
+                    point.local_p2.z,
+                    point.dist,
+                ]);
+                if impulses {
+                    out.push(point.data.impulse);
+                }
+            }
+            out
+        }
+        self.world
+            .narrow_phase
+            .contact_pairs()
+            .map(|pair| {
+                let head = vec![
+                    pair.collider1.into_raw_parts().0 as f64,
+                    pair.collider2.into_raw_parts().0 as f64,
+                ];
+                let (manifolds, clusters) = pair.rigid().map_or_else(
+                    || (Vec::new(), Vec::new()),
+                    |rigid| {
+                        (
+                            rigid
+                                .manifolds
+                                .iter()
+                                .map(|manifold| manifold_bits(manifold, false))
+                                .collect(),
+                            rigid
+                                .solver_clusters
+                                .iter()
+                                .map(|manifold| manifold_bits(manifold, true))
+                                .collect(),
+                        )
+                    },
+                );
+                (head, manifolds, clusters)
+            })
+            .collect()
+    }
+
     /// For the tests of the simulation's fence around the terrain: the next
     /// [`Self::set_terrain`] is refused, as a field the terrain's own rules never let through
     /// would be (every refusal of a valid document's ground is caught before this adapter).

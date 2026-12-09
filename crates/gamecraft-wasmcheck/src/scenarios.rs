@@ -11315,10 +11315,14 @@ pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
         rays.push(json!([found.0, found.1, found.2]));
     }
     // The parts as the simulation made them: every corner of every part, in its order, and
-    // its triangles, bit for bit. The static hash of tick 0 holds them too, but this says it
-    // in a label of its own, right after that tick.
+    // its triangles, bit for bit. They are the running world's (the document is a copy from
+    // before the simulation made them); this says them in a label of its own, right after
+    // the hash of tick 0.
+    let Some(sim) = play.session.live() else {
+        return Err("the simulation stopped during the play".to_owned());
+    };
     let mut corners = Vec::new();
-    for decomposition in play.session.document().model_decompositions(asset) {
+    for decomposition in sim.world().model_decompositions(asset) {
         for part in &decomposition.parts.hulls {
             corners.push(json!([
                 part.name,
@@ -11366,17 +11370,45 @@ fn bits3(v: [f64; 3]) -> String {
     v.iter().map(|x| bits(*x)).collect::<Vec<_>>().join(" ")
 }
 
+/// TEMPORARY (2026-12-09, pull request 33): `acos` and `cos` of the platform's own maths
+/// library, bit for bit, for a thousand arguments between -1 and 1: the arguments the
+/// principal inertias of a hull meet. The lint refuses these functions for good reason
+/// (AGENTS.md rule 3); this measures the reason.
+#[allow(clippy::disallowed_methods)]
+fn own_trigonometry() -> Vec<u64> {
+    let mut out = Vec::new();
+    for k in 0..1000u32 {
+        let x = (f64::from(k) + 0.5) / 500.0 - 1.0;
+        out.extend([x.acos().to_bits(), x.cos().to_bits()]);
+    }
+    out
+}
+
+/// The same arguments through the engine's portable maths ([`Portable`]), bit for bit.
+fn portable_trigonometry() -> Vec<u64> {
+    let mut out = Vec::new();
+    for k in 0..1000u32 {
+        let x = (f64::from(k) + 0.5) / 500.0 - 1.0;
+        out.extend([x.pacos().to_bits(), x.pcos().to_bits()]);
+    }
+    out
+}
+
 /// One tick of a play under the loupe ([`diag_play`]): for every rigid body the bits of its
 /// pose, its velocity and its sleep, for every character the bits of its place, its speed
 /// and whether it stands on something, for every touch the solver gave the bits of its depth,
 /// its impulse, its point and its normal, and the state hash. Each goes under a label of its
 /// own that ends in the bits themselves, with one hash for all: when the wasm run parts from
 /// the native one, `cargo xtask wasm-hash` names the tick, the body, the number and the bits
-/// on both sides.
+/// on both sides. Under `deep`, first come the bits of what the physics holds for every
+/// rigid body (its mass properties, then those of each of its colliders) and of every
+/// contact pair in the order the narrow phase keeps them ([`Physics::diag_bodies`] and
+/// [`Physics::diag_pairs`]).
 fn loupe(
     play: &mut Play,
     rigids: &[(&str, EntityId)],
     characters: &[(&str, EntityId)],
+    deep: bool,
 ) -> Result<(), String> {
     let Some(sim) = play.session.live() else {
         return Err("the simulation stopped during the play".to_owned());
@@ -11387,6 +11419,68 @@ fn loupe(
         play.hashes
             .push((format!("diag {tick} {what} {value}"), "0".repeat(16)));
     };
+    let bits_of = |numbers: &[f64]| {
+        numbers
+            .iter()
+            .map(|v| bits(*v))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if deep {
+        // The parts as the running world has them: every corner of every part the crate is
+        // made of, in its order, and its triangles.
+        let mut parts = Vec::new();
+        for decomposition in sim.world().model_decompositions(CRATE_ASSET) {
+            for part in &decomposition.parts.hulls {
+                parts.push(json!([
+                    part.hull
+                        .points()
+                        .iter()
+                        .map(|p| p.iter().map(|v| v.to_bits()).collect::<Vec<u64>>())
+                        .collect::<Vec<_>>(),
+                    part.hull.faces(),
+                ]));
+            }
+        }
+        say(
+            "the crate's parts".to_owned(),
+            hash_text(&json!(parts).to_string()),
+        );
+        for (id, lists) in physics.diag_bodies() {
+            let Some((name, _)) = rigids.iter().find(|(_, rigid)| *rigid == id) else {
+                return Err(format!("entity {id} has a body the loupe was not told of"));
+            };
+            for (k, list) in lists.iter().enumerate() {
+                let what = if k == 0 {
+                    format!("{name} mass properties")
+                } else {
+                    format!("{name} collider {}", k - 1)
+                };
+                say(what, bits_of(list));
+            }
+        }
+        for (k, (head, manifolds, clusters)) in physics.diag_pairs().iter().enumerate() {
+            let flat = |lists: &[Vec<f64>]| {
+                bits_of(
+                    lists
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                )
+            };
+            say(
+                format!("pair {k}"),
+                format!(
+                    "{} | {} | {}",
+                    bits_of(head),
+                    flat(manifolds),
+                    flat(clusters)
+                ),
+            );
+        }
+    }
     for (name, id) in rigids {
         let rigid = physics
             .rigid(*id)
@@ -11444,57 +11538,140 @@ enum Parts {
     One,
     /// One exact box handed over: the floor's.
     Floor,
+    /// One part handed over: the simulation's part of that number, alone.
+    Part(usize),
+}
+
+/// The asset of the crate in the diagnostic plays.
+const CRATE_ASSET: &str = "models/crate.glb";
+
+/// The world of the diagnostic plays before anything stands in it: flat ground, the bounds
+/// of the crate's asset and its mesh as the asset's collision mesh. It gives the mesh.
+fn diag_ground(session: &mut Session) -> Result<Vec<ModelMesh>, String> {
+    run(
+        session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    session.set_model_bounds(std::collections::BTreeMap::from([(
+        CRATE_ASSET.to_owned(),
+        ModelBounds {
+            min: [0.0; 3],
+            max: [2.0; 3],
+        },
+    )]));
+    let meshes = vec![ModelMesh {
+        name: "Crate_collider".to_owned(),
+        material: Some("wood".to_owned()),
+        mesh: mesh_of_triangles(&crate_triangles()),
+    }];
+    session.set_model_meshes(std::collections::BTreeMap::from([(
+        CRATE_ASSET.to_owned(),
+        ModelMeshes {
+            meshes: meshes.clone(),
+            notes: Vec::new(),
+        },
+    )]));
+    Ok(meshes)
+}
+
+/// The parts the simulation makes of the crate's triangles, in their order: the world of the
+/// diagnostic plays with the crate fixed at the origin, started and stepped once, read back
+/// from its document.
+fn made_parts() -> Result<Vec<ModelHull>, String> {
+    let mut session = Session::new(World::new("parts", 52));
+    diag_ground(&mut session)?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Crate",
+            "position": [0.0, 0.0, 0.0],
+            "rotation_y_deg": 0.0,
+            "components": [{
+                "type": "model", "asset": CRATE_ASSET, "solid": true, "collider": "decomposed",
+            }],
+        }),
+    )?;
+    let mut hashes = Vec::new();
+    let mut play = Play::start(session.document().clone(), &mut hashes)?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    // The running world's: the document is the copy from before the simulation made them.
+    let Some(sim) = play.session.live() else {
+        return Err("the simulation stopped during the play".to_owned());
+    };
+    let parts = sim
+        .world()
+        .model_decompositions(CRATE_ASSET)
+        .first()
+        .map(|decomposition| decomposition.parts.hulls.clone())
+        .ok_or_else(|| "the simulation made no parts of the crate".to_owned());
+    drop(play);
+    parts
+}
+
+/// The corners of the box from `min` to `max`, as a hull.
+fn box_hull(min: [f64; 3], max: [f64; 3]) -> Result<ModelHull, String> {
+    let mut corners = Vec::with_capacity(8);
+    for x in [min[0], max[0]] {
+        for y in [min[1], max[1]] {
+            for z in [min[2], max[2]] {
+                corners.push([x, y, z]);
+            }
+        }
+    }
+    let hull = ConvexHull::of_mesh(&corners)
+        .map_err(|e| format!("the box from {min:?} to {max:?} is no hull: {e}"))?;
+    Ok(ModelHull {
+        name: "Crate_collider".to_owned(),
+        material: Some("wood".to_owned()),
+        hull,
+    })
 }
 
 impl Parts {
-    /// The boxes handed over for it: `None` when the simulation makes the parts itself.
-    fn boxes(self) -> Option<Vec<[[f64; 3]; 2]>> {
+    /// The hulls handed over for it: `None` when the simulation makes the parts itself.
+    fn hulls(self) -> Result<Option<Vec<ModelHull>>, String> {
         let (t, s) = (0.2, 2.0);
         let (low, high) = (0.0, s);
-        match self {
-            Parts::Made => None,
-            Parts::Boxes => Some(vec![
+        let hulls = match self {
+            Parts::Made => return Ok(None),
+            Parts::Boxes => vec![
                 [[low, low, low], [high, t, high]],
                 [[low, low, low], [t, high, high]],
                 [[s - t, low, low], [high, high, high]],
                 [[low, low, low], [high, high, t]],
                 [[low, low, s - t], [high, high, high]],
-            ]),
-            Parts::One => Some(vec![[[low, low, low], [high, high, high]]]),
-            Parts::Floor => Some(vec![[[low, low, low], [high, t, high]]]),
+            ],
+            Parts::One => vec![[[low, low, low], [high, high, high]]],
+            Parts::Floor => vec![[[low, low, low], [high, t, high]]],
+            Parts::Part(k) => {
+                let parts = made_parts()?;
+                let hull = parts
+                    .get(k)
+                    .ok_or_else(|| format!("there is no part {k} of the crate"))?
+                    .clone();
+                return Ok(Some(vec![hull]));
+            }
+        };
+        let mut out = Vec::with_capacity(hulls.len());
+        for [min, max] in hulls {
+            out.push(box_hull(min, max)?);
         }
+        Ok(Some(out))
     }
 }
 
-/// Hands over the parts of the crate as the boxes `boxes`, made with the default settings,
-/// for the asset `asset` whose collision meshes are `meshes`.
+/// Hands over the parts of the crate as `hulls`, made with the default settings, for the
+/// asset whose collision meshes are `meshes`.
 fn hand_over(
     session: &mut Session,
-    asset: &str,
     meshes: Vec<ModelMesh>,
-    boxes: Vec<[[f64; 3]; 2]>,
+    hulls: Vec<ModelHull>,
 ) -> Result<(), String> {
-    let mut hulls = Vec::with_capacity(boxes.len());
-    for [min, max] in boxes {
-        let mut corners = Vec::with_capacity(8);
-        for x in [min[0], max[0]] {
-            for y in [min[1], max[1]] {
-                for z in [min[2], max[2]] {
-                    corners.push([x, y, z]);
-                }
-            }
-        }
-        let hull = ConvexHull::of_mesh(&corners)
-            .map_err(|e| format!("the box from {min:?} to {max:?} is no hull: {e}"))?;
-        hulls.push(ModelHull {
-            name: "Crate_collider".to_owned(),
-            material: Some("wood".to_owned()),
-            hull,
-        });
-    }
     let (resolution, max_parts) = Decompose::DEFAULT.resolved();
     session.set_model_decompositions(std::collections::BTreeMap::from([(
-        asset.to_owned(),
+        CRATE_ASSET.to_owned(),
         vec![ModelDecomposition {
             resolution,
             max_parts,
@@ -11510,10 +11687,12 @@ fn hand_over(
 
 /// A diagnostic play (temporary, 2026-12-09, for the wasm-hash difference of the pull
 /// request that brings `decomposed-crate`): the world of that scenario as the arguments
-/// say, on flat ground, stepped one tick at a time for sixty ticks, each tick under the
-/// [`loupe`]. `body` is the mass of the crate at the origin when it is a body; `fixed`
-/// makes it a fixed crate instead; `turned` adds the second crate, fixed and turned; `ball`
-/// drops the ball over the first crate; `walker` is the character walking at the second one.
+/// say, on flat ground, stepped one tick at a time for `ticks` ticks, each tick under the
+/// [`loupe`] (the deep one under `deep`). `body` is the mass of the crate at the origin when
+/// it is a body; `fixed` makes it a fixed crate instead; `turned` adds the second crate,
+/// fixed and turned; `ball` drops the ball over the first crate; `walker` is the character
+/// walking at the second one.
+#[allow(clippy::too_many_arguments)]
 fn diag_play(
     hashes: &mut Hashes,
     kind: Parts,
@@ -11522,35 +11701,23 @@ fn diag_play(
     turned: bool,
     ball: bool,
     walker: bool,
+    ticks: u64,
+    deep: bool,
 ) -> Result<(), String> {
+    if deep {
+        hashes.push((
+            "the platform's own trigonometry".to_owned(),
+            hash_text(&json!(own_trigonometry()).to_string()),
+        ));
+        hashes.push((
+            "the portable trigonometry".to_owned(),
+            hash_text(&json!(portable_trigonometry()).to_string()),
+        ));
+    }
     let mut session = Session::new(World::new("diag", 52));
-    run(
-        &mut session,
-        "terrain.set",
-        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
-    )?;
-    let asset = "models/crate.glb";
-    session.set_model_bounds(std::collections::BTreeMap::from([(
-        asset.to_owned(),
-        ModelBounds {
-            min: [0.0; 3],
-            max: [2.0; 3],
-        },
-    )]));
-    let meshes = vec![ModelMesh {
-        name: "Crate_collider".to_owned(),
-        material: Some("wood".to_owned()),
-        mesh: mesh_of_triangles(&crate_triangles()),
-    }];
-    session.set_model_meshes(std::collections::BTreeMap::from([(
-        asset.to_owned(),
-        ModelMeshes {
-            meshes: meshes.clone(),
-            notes: Vec::new(),
-        },
-    )]));
-    if let Some(boxes) = kind.boxes() {
-        hand_over(&mut session, asset, meshes, boxes)?;
+    let meshes = diag_ground(&mut session)?;
+    if let Some(hulls) = kind.hulls()? {
+        hand_over(&mut session, meshes, hulls)?;
     }
     let add = |session: &mut Session,
                name: &str,
@@ -11571,6 +11738,9 @@ fn diag_play(
             .map(EntityId)
             .ok_or_else(|| format!("`entity.add` of {name} gave no id: {answer}"))
     };
+    let model = json!({
+        "type": "model", "asset": CRATE_ASSET, "solid": true, "collider": "decomposed",
+    });
     let turned_yaw = 30.0;
     let turned_at = [8.0, 0.0, 0.0];
     let mut rigids = Vec::new();
@@ -11583,12 +11753,7 @@ fn diag_play(
                 "Crate",
                 [0.0, 0.0, 0.0],
                 0.0,
-                vec![
-                    json!({
-                        "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
-                    }),
-                    json!({"type": "body", "mass_kg": mass_kg}),
-                ],
+                vec![model.clone(), json!({"type": "body", "mass_kg": mass_kg})],
             )?,
         ));
     }
@@ -11598,9 +11763,7 @@ fn diag_play(
             "Fixed",
             [0.0, 0.0, 0.0],
             0.0,
-            vec![json!({
-                "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
-            })],
+            vec![model.clone()],
         )?;
     }
     if turned {
@@ -11609,9 +11772,7 @@ fn diag_play(
             "Turned",
             turned_at,
             turned_yaw,
-            vec![json!({
-                "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
-            })],
+            vec![model.clone()],
         )?;
     }
     if ball {
@@ -11657,9 +11818,9 @@ fn diag_play(
             &json!({"entity": "Walker", "forward": 1, "yaw_deg": turned_yaw + 180.0}),
         )?;
     }
-    for _ in 1..=60u64 {
+    for _ in 1..=ticks {
         run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
-        loupe(&mut play, &rigids, &characters)?;
+        loupe(&mut play, &rigids, &characters, deep)?;
     }
     drop(play);
     Ok(())
@@ -11669,31 +11830,134 @@ fn diag_play(
 /// tick under the [`loupe`]. Temporary (2026-12-09): it is here to name the tick, the body
 /// and the number where the wasm run parts from the native one.
 pub fn decomp_diag(hashes: &mut Hashes) -> Result<(), String> {
-    diag_play(hashes, Parts::Made, Some(500), false, true, true, true)
+    diag_play(
+        hashes,
+        Parts::Made,
+        Some(500),
+        false,
+        true,
+        true,
+        true,
+        60,
+        false,
+    )
 }
 
 /// `decomp-diag-boxes`: [`Parts::Boxes`], the crate a body of 500 kg and the ball, no second
 /// crate and no walker. Temporary, like [`decomp_diag`].
 pub fn decomp_diag_boxes(hashes: &mut Hashes) -> Result<(), String> {
-    diag_play(hashes, Parts::Boxes, Some(500), false, false, true, false)
+    diag_play(
+        hashes,
+        Parts::Boxes,
+        Some(500),
+        false,
+        false,
+        true,
+        false,
+        60,
+        false,
+    )
 }
 
 /// `decomp-diag-one`: [`Parts::One`], the crate a body of 500 kg, nothing else. Temporary,
 /// like [`decomp_diag`].
 pub fn decomp_diag_one(hashes: &mut Hashes) -> Result<(), String> {
-    diag_play(hashes, Parts::One, Some(500), false, false, false, false)
+    diag_play(
+        hashes,
+        Parts::One,
+        Some(500),
+        false,
+        false,
+        false,
+        false,
+        60,
+        false,
+    )
 }
 
 /// `decomp-diag-fixed`: [`Parts::Made`], the crate fixed at the origin, and the ball dropped
 /// into it. Temporary, like [`decomp_diag`].
 pub fn decomp_diag_fixed(hashes: &mut Hashes) -> Result<(), String> {
-    diag_play(hashes, Parts::Made, None, true, false, true, false)
+    diag_play(
+        hashes,
+        Parts::Made,
+        None,
+        true,
+        false,
+        true,
+        false,
+        60,
+        false,
+    )
 }
 
 /// `decomp-diag-floor`: [`Parts::Floor`], the floor alone a body of 50 kg, and the ball.
 /// Temporary, like [`decomp_diag`].
 pub fn decomp_diag_floor(hashes: &mut Hashes) -> Result<(), String> {
-    diag_play(hashes, Parts::Floor, Some(50), false, false, true, false)
+    diag_play(
+        hashes,
+        Parts::Floor,
+        Some(50),
+        false,
+        false,
+        true,
+        false,
+        60,
+        false,
+    )
+}
+
+/// The deep diagnostic plays (temporary, 2026-12-09): two ticks under the deep [`loupe`],
+/// which names what the physics holds before what it moved. Each says its parts, whether the
+/// crate is a body of 500 kg, and whether the fixed crate, the turned crate, the ball and the
+/// walker are there ([`diag_play`] names them all).
+macro_rules! deep_plays {
+    ($($doc:literal $name:ident: $kind:expr, $body:literal, $fixed:literal, $turned:literal, $ball:literal, $walker:literal;)*) => {
+        $(
+            #[doc = $doc]
+            pub fn $name(hashes: &mut Hashes) -> Result<(), String> {
+                diag_play(
+                    hashes, $kind, $body.then_some(500), $fixed, $turned, $ball, $walker, 2, true,
+                )
+            }
+        )*
+    };
+}
+
+deep_plays! {
+    /// `decomp-diag-deep`: the world of `decomposed-crate` (the parts the simulation makes,
+    /// the turned crate, the ball and the walker). Temporary (2026-12-09).
+    decomp_diag_deep: Parts::Made, true, false, true, true, true;
+    /// `decomp-diag-made`: the parts the simulation makes, the crate a body of 500 kg, alone.
+    /// Temporary, like [`decomp_diag_deep`].
+    decomp_diag_made: Parts::Made, true, false, false, false, false;
+    /// `decomp-diag-boxes-full`: the world of `decomposed-crate` with five exact boxes
+    /// instead of the parts the simulation makes. Temporary, like [`decomp_diag_deep`].
+    decomp_diag_boxes_full: Parts::Boxes, true, false, true, true, true;
+    /// `decomp-diag-part0`: the simulation's part 0 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part0: Parts::Part(0), true, false, false, false, false;
+    /// `decomp-diag-part1`: the simulation's part 1 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part1: Parts::Part(1), true, false, false, false, false;
+    /// `decomp-diag-part2`: the simulation's part 2 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part2: Parts::Part(2), true, false, false, false, false;
+    /// `decomp-diag-part3`: the simulation's part 3 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part3: Parts::Part(3), true, false, false, false, false;
+    /// `decomp-diag-part4`: the simulation's part 4 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part4: Parts::Part(4), true, false, false, false, false;
+    /// `decomp-diag-part5`: the simulation's part 5 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part5: Parts::Part(5), true, false, false, false, false;
+    /// `decomp-diag-part6`: the simulation's part 6 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part6: Parts::Part(6), true, false, false, false, false;
+    /// `decomp-diag-part7`: the simulation's part 7 alone, a body of 500 kg. Temporary, like
+    /// [`decomp_diag_deep`].
+    decomp_diag_part7: Parts::Part(7), true, false, false, false, false;
 }
 
 /// The bounds of the rifle and the car of [`attachment_body`]: 1 m long and 0.1 m high, and
