@@ -1,14 +1,26 @@
 //! Water in the picture: the `water` components of a world as VisionCraft's water.
 //!
 //! Water everywhere is the sea (`visioncraft_render::Sea`, one per scene: the first such area
-//! in id order). Every outlined area (a lake, a pond, a river's disc) is a pond: a flat mesh
-//! at its level with a water material, one item per area, ranked by VisionCraft against the
-//! others and the sea for the planar reflections (`Quality::water_planes`: how many planes get
-//! a mirrored pass each frame, the rest reflecting the screen or the sky). What each surface
-//! was reflected by is in the statistics ([`crate::WaterStats`]), matched by its item. Where
-//! the simulation says there is water and how deep ([`gamecraft_world::water`]) is independent
-//! of what is drawn; here an outline is a simple polygon, cut into triangles by ear clipping
+//! in id order). Every outlined area (a lake, a pond) is a pond: a flat mesh at its level with
+//! a water material, one item per area, ranked by VisionCraft against the others and the sea
+//! for the planar reflections (`Quality::water_planes`: how many planes get a mirrored pass
+//! each frame, the rest reflecting the screen or the sky). What each surface was reflected by
+//! is in the statistics ([`crate::WaterStats`]), matched by its item. Where the simulation
+//! says there is water and how deep ([`gamecraft_world::water`]) is independent of what is
+//! drawn; here an outline is a simple polygon, cut into triangles by ear clipping
 //! ([`crate::mesh::water_polygon`]).
+//!
+//! A river ([`gamecraft_world::River`]; `docs/design/water.md`, *Rivers*) is drawn as the
+//! strip the simulation reads ([`crate::mesh::water_strip`]): one item whose mesh follows its
+//! course in world axes, sloping along each piece, with a disc at either end, built from the
+//! same points [`gamecraft_world::water_areas`] gives every reader of water. VisionCraft draws
+//! any item with a water material as flat water and gives it one reflection plane, at the top
+//! of what is visible of it (the highest point of its bounds in view): a river's planar
+//! reflection covers what lies within 5 cm of that top (VisionCraft's `MATCH_M`), and the rest
+//! of its course reflects the screen or the sky. So a river that falls little looks like a
+//! pond everywhere, and one that falls much only near its crest. What VisionCraft would need
+//! to reflect all of a sloped surface is one surface per height band of a part, or per visible
+//! cluster, instead of the union of a part's clusters.
 //!
 //! The sea's waves follow the wind as a fully developed sea does (Pierson-Moskowitz: a
 //! significant wave height of 0.21 U²/g for a wind of U m/s), at most sea state 6 (5 m); the
@@ -18,7 +30,7 @@
 //! outlined area that flows is drawn as the pond it is, still: a pond's material has no flow.
 
 use crate::light::wind_towards;
-use gamecraft_world::{EntityId, Environment, WaterArea, World, water_areas};
+use gamecraft_world::{EntityId, Environment, RiverCourse, WaterArea, World, water_areas};
 use visioncraft_render as vc;
 
 /// Gravity, m/s2, in the wave formulas.
@@ -39,17 +51,20 @@ const CLARITY: f32 = 0.75;
 /// Foam on the crests and along the shore, 0 to 1.
 const FOAM: f32 = 0.5;
 
-/// An outlined area of water, drawn as a pond: one item with a water material.
+/// An area of water that is not the sea, drawn as one item with a water material: an
+/// outlined area as a flat pond, or a river as the strip along its course.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Pond {
     /// The entity with the `water` component.
     pub entity: EntityId,
     /// Its name.
     pub name: String,
-    /// The height of its surface, metres.
+    /// The height of its surface, metres (of a river: at its source).
     pub level: f64,
-    /// Its outline in world axes.
+    /// Its outline in world axes; empty for a river.
     pub outline: Vec<[f64; 2]>,
+    /// The river's course in world axes; `None` for an area.
+    pub course: Option<RiverCourse>,
 }
 
 /// What a world's water becomes in the scene.
@@ -58,7 +73,7 @@ pub(crate) struct WaterPlan {
     pub sea: Option<vc::Sea>,
     /// The sea's entity and name, for the statistics.
     pub sea_of: Option<(EntityId, String)>,
-    /// Every outlined area with three points or more, in id order.
+    /// Every outlined area with three points or more and every river, in id order.
     pub ponds: Vec<Pond>,
     /// How many water areas the world holds, drawn or not.
     pub areas: usize,
@@ -74,15 +89,31 @@ pub(crate) fn named(world: &World, id: EntityId) -> String {
         .map_or_else(|| format!("entity {id}"), |e| format!("\"{}\"", e.name))
 }
 
-/// The water of `world`: the sea, a pond per outlined area, and what is not drawn.
+/// The water of `world`: the sea, a pond per outlined area, a strip per river, and what is not
+/// drawn.
 pub(crate) fn plan(world: &World, env: &Environment) -> WaterPlan {
     let areas = water_areas(world);
-    let sea = areas.iter().find(|a| a.outline.is_empty());
+    let sea = areas.iter().find(|a| a.is_everywhere());
     let mut ponds = Vec::new();
     let mut not_drawn: Vec<String> = Vec::new();
     for area in &areas {
         let named = named(world, area.entity);
-        if area.outline.is_empty() {
+        let name = world.entity(area.entity).map_or_default(|e| e.name.clone());
+        if let Some(course) = &area.river {
+            // A river: the strip along its course, as the simulation reads it. A course of
+            // fewer than two points covers nothing (one read from a world always has two).
+            if course.points.len() >= 2 {
+                ponds.push(Pond {
+                    entity: area.entity,
+                    name,
+                    level: area.level,
+                    outline: Vec::new(),
+                    course: Some(course.clone()),
+                });
+            } else {
+                not_drawn.push(format!("{named} (a river without a course covers nothing)"));
+            }
+        } else if area.is_everywhere() {
             if sea.is_some_and(|s| s.entity != area.entity) {
                 not_drawn.push(format!(
                     "{named} (a second area of water everywhere: one sea per scene)"
@@ -91,15 +122,29 @@ pub(crate) fn plan(world: &World, env: &Environment) -> WaterPlan {
         } else if area.outline.len() >= 3 {
             ponds.push(Pond {
                 entity: area.entity,
-                name: world.entity(area.entity).map_or_default(|e| e.name.clone()),
+                name,
                 level: area.level,
                 outline: area.outline.clone(),
+                course: None,
             });
         } else {
             not_drawn.push(format!(
                 "{named} (an outline of fewer than three points covers nothing)"
             ));
         }
+    }
+    // A water the world gives no area for (its surface does not lie within the coordinate
+    // limit, or a river's course does not) draws nothing.
+    let unreadable: Vec<String> = world
+        .entities()
+        .filter(|e| e.water().is_some() && !areas.iter().any(|a| a.entity == e.id))
+        .map(|e| named(world, e.id))
+        .collect();
+    if !unreadable.is_empty() {
+        not_drawn.push(format!(
+            "{} (a surface that does not lie within the world's coordinate limit)",
+            unreadable.join(", ")
+        ));
     }
     let problems = if not_drawn.is_empty() {
         Vec::new()
@@ -176,7 +221,7 @@ fn surface(area: &WaterArea, env: &Environment) -> vc::Sea {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_world::{Component, EntityDraft, Water};
+    use gamecraft_world::{Component, EntityDraft, River, Water};
 
     fn env(wind: f64, _temperature: f64) -> Environment {
         Environment {
@@ -320,6 +365,85 @@ mod tests {
         let material = pond_material();
         assert_eq!(material.surface, vc::Surface::Water);
         assert!((material.base_color[3] - (1.0 - CLARITY)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_river_is_a_strip_along_its_course_and_never_the_sea() {
+        let mut world = World::new("rivers", 1);
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Brook".into(),
+                position: [2.0, 1.5, -3.0],
+                rotation_y_deg: 90.0,
+                components: vec![Component::Water(Water::with_river(
+                    River::new(
+                        vec![[0.0, 0.0], [40.0, 0.0], [70.0, 30.0]],
+                        vec![0.0, -0.2, -0.5],
+                    )
+                    .with_width(5.0)
+                    .with_speed(1.0),
+                ))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let planned = plan(&world, &env(3.0, 15.0));
+        // A river has no outline, and is not water everywhere.
+        assert!(
+            planned.sea.is_none() && planned.sea_of.is_none(),
+            "a river is not the sea"
+        );
+        assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+        assert_eq!(planned.areas, 1);
+        assert_eq!(planned.ponds.len(), 1);
+        let pond = &planned.ponds[0];
+        assert_eq!((pond.entity, pond.name.as_str()), (id, "Brook"));
+        assert_eq!(pond.level, 1.5, "the level at its source");
+        assert!(pond.outline.is_empty());
+        // The course in world axes, as every reader of water has it: turned with its entity,
+        // scaled, falling from point to point.
+        let course = pond.course.as_ref().expect("a river's course");
+        let same = gamecraft_world::water_areas(&world)
+            .remove(0)
+            .river
+            .unwrap();
+        assert_eq!(*course, same);
+        assert_eq!(course.points.len(), 3);
+        assert!(
+            (course.points[1][0] - 2.0).abs() < 1e-9 && (course.points[1][2] + 43.0).abs() < 1e-9
+        );
+        assert!((course.points[2][1] - 1.0).abs() < 1e-9 && (course.width_m - 5.0).abs() < 1e-9);
+        assert!((course.speed_mps - 1.0).abs() < 1e-9);
+        // The strip is the course: built in the adapter from the same points (mesh.rs).
+        let mesh = crate::mesh::water_strip(course);
+        assert!(mesh.triangle_count() > 0);
+        // A sea among rivers is the sea, and the river stays a pond.
+        world
+            .add_entity(EntityDraft {
+                name: "Sea".into(),
+                position: [0.0, -1.0, 0.0],
+                components: vec![Component::Water(Water::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let planned = plan(&world, &env(1.0, 15.0));
+        assert_eq!(planned.sea_of.as_ref().map(|s| s.1.as_str()), Some("Sea"));
+        assert_eq!(planned.ponds.len(), 1);
+        assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+        // A river whose course does not lie within the world's coordinate limit has no surface,
+        // is not drawn, and is said.
+        world.entity_mut(id).unwrap().position = [0.0, -1e6, 0.0];
+        let planned = plan(&world, &env(1.0, 15.0));
+        assert!(
+            planned.ponds.is_empty() && planned.areas == 1,
+            "only the sea is left"
+        );
+        assert_eq!(
+            planned.problems,
+            vec![
+                "1 water area is not drawn: \"Brook\" (a surface that does not lie within the \
+                 world's coordinate limit)"
+            ]
+        );
     }
 
     #[test]

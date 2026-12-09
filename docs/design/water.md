@@ -2,15 +2,19 @@
 
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
 Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
-carries bodies along, and diving and breath, built 2026-12-08 (roadmap M3, water). Decisions in
+carries bodies along built 2026-12-08 (roadmap M3, water); a river along a line built 2026-12-08
+(roadmap M3, water); diving and breath built 2026-12-08 (roadmap M3, water). Decisions in
 `decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the character,
-and deep water as ground to it*, *Water with a flow carries what is in it*, *A diver is a swimmer
-below the level it floats at; the breath is state, hashed only while it is kept*).
+and deep water as ground to it*, *Water with a flow carries what is in it*, *A river is a strip
+along a course, with a level per point*, *A diver is a swimmer below the level it floats at; the
+breath is state, hashed only while it is kept*).
 
 ## The recipe
 
 An entity with a `water` component is an area of water: a flat surface at one level over an
-outline of the ground plane, or over everything (the sea out to the horizon).
+outline of the ground plane, or over everything (the sea out to the horizon). Or it is a river: a
+strip along a course, with a level at each of its points and a current that runs along it
+(*Rivers*). A water is one of the two, never both.
 
 ```json
 {"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}
@@ -26,19 +30,23 @@ outline of the ground plane, or over everything (the sea out to the horizon).
   outline is turned or scaled), each within ±20 (`WATER_FLOW_MAX_MPS`). Default `[0, 0]`: still
   water, which carries nothing; written only when it is not that.
 
-`water.add {name, level_m, outline, flow, layer}` takes the level as a world height, the outline
-in world metres and the flow as it is, and places the entity at the outline's centre on the
-surface; `water.set {id, level_m?, outline?, flow?}` changes any of them (the level moves the
-surface, the outline stays in the entity's frame, the flow is on the world's axes) or gives water
-to an entity without one. Both answer `flow_mps`. `entity.add` and
-`entity.set_component` take the component as given. Water is removed with `entity.remove` or
+`water.add {name, level_m, outline, river, flow, layer}` takes the level as a world height, the
+outline in world metres and the flow as it is, and places the entity at the outline's centre on
+the surface; with a `river` it places the entity at the source of the course. `water.set {id,
+level_m?, outline?, river?, flow?}` changes any of them (the level moves the surface, the outline
+stays in the entity's frame, the flow is on the world's axes) or gives water to an entity without
+one. Both answer `flow_mps`, and `length_m` and `fall_m` of a river (`null` for an area).
+`entity.add` and `entity.set_component` take the component as given. Water is removed with `entity.remove` or
 `entity.remove_component {type: "water"}`.
 
 Nothing else is stored. **A point is under water** when an area covers it (the even-odd rule over
-the outline, the renderer's own rule, so the picture and the simulation agree) and the ground
-there lies below the surface; the depth is the surface minus the ground. Where areas overlap the
-highest surface counts (a lake in a flooded plain is the lake), for its flow as for its depth.
-All of it is `f64` with `+`, `-`, `*` and `/` only (`gamecraft_world::water`).
+the outline, the renderer's own rule, so the picture and the simulation agree) or a river's strip
+covers it, and the ground there lies below the surface; the depth is the surface minus the
+ground. Where waters overlap the highest surface counts (a lake in a flooded plain is the lake,
+a river through a lake is the lake where the lake is higher), for its flow as for its depth. One
+rule says it for every reader: `water_areas(&world)` and its `surface_at` (`gamecraft_world::water`).
+All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only (`gamecraft_world::water`,
+`gamecraft_world::river`).
 
 `environment.sea_level_m` is not a surface: it says how high world y = 0 is above sea level, for
 the density of the air projectiles fly through (`ballistics.md`). A map whose ground is in metres
@@ -218,15 +226,85 @@ high the first in id order.
 All of it is `f64` with `+`, `-`, `*` and `/` only, in id order, so the state hash is the oracle:
 `gamecraft-wasmcheck`'s `water-flow` scenario plays it natively and as wasm.
 
+## Rivers
+
+A `water` component with a `river` instead of an `outline` is a river (2026-12-08, roadmap M3,
+water; `gamecraft_world::river`): a strip of one width along a course of the ground plane, with a
+level at each of its points and a current that runs along it.
+
+```json
+{"type": "water", "river": {"points": [[0, 0], [40, 0], [40, 30]], "levels_m": [2, 1.9, 1.8], "width_m": 8, "speed_mps": 1.2}}
+```
+
+- `points`: the course from its source to its mouth, 2 to 256 points (`RIVER_POINTS_MAX`) of
+  `[x, z]` offsets from the entity's position, turned and scaled as a road's points are;
+  consecutive points at least 0.01 m apart.
+- `levels_m`: the height of the surface above the entity's position at each point, one per point,
+  times the entity's scale in height. The surface never rises along the course: a level is at
+  most the one before it, or the river is refused. Between two points it falls in a straight
+  line; across the river it is level.
+- `width_m`: the width of the strip, 0.1 to 500 m, scaled as a road's width is. Default 6
+  (`RIVER_WIDTH_DEFAULT_M`), written only when it is not that.
+- `speed_mps`: how fast the water runs in mid-stream, 0 to 20 m/s (`WATER_FLOW_MAX_MPS`).
+  Default 0: still water, which carries nothing, bit for bit as before; written only when it is
+  not that.
+
+**A level per point, not a fall per metre** (`decisions.md`, 2026-12-08): a river follows a
+valley, whose fall is not the same everywhere. A steep piece between two close points is rapids,
+a level one a pool, and the lip of a weir is where one river ends and a lower one begins. A
+constant fall would make every reach alike.
+
+The entity stands at the source, on the surface: `water.add {level_m, river}` puts it there and
+keeps `levels_m` as given, above `level_m` (left out, 0: the levels are world heights). A water
+is an area or a river, never both: an `outline` beside a `river` is refused, and so are `level_m`
+or a `flow` beside one in the component (its level is its points' and its current follows its
+course). `water.set {river}` changes the fields it names of a river (the others stay), makes an
+area of any entity a river (`points` and `levels_m` both needed) or, with an `outline`, a river
+an area: the form it had is forgotten, not merged.
+
+**A point is in a river** when it lies within half the width of the course. Of the piece of the
+course it is nearest to (`RiverCourse::place`) the point is said three things:
+
+- **its level**: that of the piece at the station nearest to the point, between the levels of its
+  two ends;
+- **its station**: how far along the course it is;
+- **the current there**: downstream along the piece, at `speed_mps` times a share that falls from
+  the whole in mid-stream to a quarter at the banks (`RIVER_BANK_FLOW_SHARE`): a parabola,
+  `1 - 0.75 * (across / half_width)^2` (`flow_profile`).
+
+The ends are round: a point within half the width of the source or of the mouth is in the river,
+at the level there. Where two pieces are as near (inside a bend, a course that crosses itself)
+the one downstream counts, so a river that crosses itself is its lower reach there. Every reader
+of water goes through that one rule with the areas' (`water_areas` and `WaterSurface`): of
+several waters that cover a point the highest surface counts.
+
+What the current does is *Flow*, unchanged: a swimmer is carried at the whole of it (one in
+mid-stream follows the course round every bend without a stroke), a wader is pushed by a share
+of it along the course, a loose body is dragged towards it. `query.ground_height` answers
+`water_level_m`, `water_depth_m` and `water_flow_mps` in a river as in an area, `sim.state` says
+`water_flow_mps` of a character in it, and the navigation mesh holds a river as water at the
+level of its course (`navigation.md`). A round meets the sloped surface where its way comes
+through it, and leaves where it comes up through it (*Rounds in water*); the splash lies on the
+surface.
+
+**Rapids and weirs are levels, not steps**: the surface falls in a straight line between two
+points and never rises. A weir is two rivers.
+
+All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only, in id order, so the state hash is the
+oracle: `gamecraft-wasmcheck`'s `river-carry` scenario plays a river natively and as wasm. A
+world without a river takes none of the new path: its file and every state hash are as they were.
+
 ## Asking
 
 - `query.ground {points}` and `query.ground_height {x, z}` say of each point whether the surface
-  there is `ground` or `water` (water when the ground is below the surface), with
-  `water_level_m`, `water_depth_m` and `water_flow_mps` (the flow of the water there, `[0, 0]`
+  there is `ground` or `water` (water when the ground is below the surface of an area, or of the
+  river whose strip covers it), with `water_level_m`, `water_depth_m` and `water_flow_mps` (the
+  flow of the water there: an area's, a river's current at that point of its course; `[0, 0]`
   where it is still; all null on dry land, and without ground): for the generator of a map,
   before anything is simulated.
 - `sim.state` and `sim.step` give each character's `water_depth_m` while playing, and
-  `water_flow_mps` only while it stands in water that flows (how fast the water carries it;
+  `water_flow_mps` only while it stands in water that flows (how fast the water carries it,
+  along the course where that water is a river;
   absent in still water and on dry land, so a world without a flow lists what it always did),
   `swimming` while its `character` has a `swim` block, and `diving` while it keeps a breath
   (*Diving and breath*), as `entity.get` does of its body.
@@ -240,18 +318,20 @@ a crossing, and the engine raises the water's splash where it met it (`effects.m
 a projectile whose way in a substep comes down through the level where the ground lies below
 it (said before the `ricochet`, the `spent`, the hit or the wound of the same substep when the
 surface came first, and not at all when the round stopped before it came that far; what the
-water then does to the round is *Rounds in water*), and a character that lands in water faster
+water then does to the round is *Rounds in water*; the surface of a river slopes, and the splash
+is where its level is at that point of its course), and a character that lands in water faster
 than 1 m/s
 (`SPLASH_MIN_MPS`), on the surface it floats at or on the bed under it (said with its `fall`
 when the landing costs health: `falls.md`, *In water*).
-Of several areas that cover the point, the highest surface counts, as for the depth. A rigid
+Of several waters that cover the point, the highest surface counts, as for the depth. A rigid
 body meets no water: it falls through and nothing is said.
 
 ## Rounds in water
 
 Since 2026-12-08 projectiles no longer pass through water unchanged (`ballistics.md`, *In
-water*). A substep of a round's way is cut where it meets the surface of an area, and each
-stretch flies in its own medium:
+water*). A substep of a round's way is cut where it meets the surface of the water (of an area at
+its level; of a river, whose surface slopes, where its way comes through the level of the course
+there, found station by station along the substep), and each stretch flies in its own medium:
 
 - a round that meets the surface under 7 degrees (between its path and the surface) skips
   off, with a `splash` and a `ricochet` whose `target` is the water area, and flies on
@@ -261,7 +341,7 @@ stretch flies in its own medium:
   under the surface for a rifle round, said with a `spent` event and no hit.
 
 A round counts as under water where this file's recipe says so, the same rule `query.ground`
-answers by. `hit` says `medium: water` under the surface, `sim.state` says it of a round in
+answers by. A round under a river leaves it where its way comes up through the sloped surface. `hit` says `medium: water` under the surface, `sim.state` says it of a round in
 flight there. Rays and lines of sight are not changed: sight under water stays open.
 
 Since 2026-12-08 a splash is something a scenario and a player can act on and hear
@@ -284,7 +364,21 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   area, its outline cut into triangles by ear clipping (`gamecraft_render::mesh::water_polygon`);
   a bow tie is cut into its two lobes, as the simulation's even-odd rule covers it; an outline
   with no surface (every point on one line) is drawn as a fan from its first point, which is
-  nothing, and said.
+  nothing, and said;
+- **every river is a strip along its course** (2026-12-08): a sloped mesh with the water
+  material, one item per river, a quad between its banks for each piece of the course at the
+  levels of its points and a half-disc at each end
+  (`gamecraft_render::mesh::water_strip`); it covers what `RiverCourse::covers` covers and is
+  ranked with the ponds for a planar pass. Inside a bend the piece that leaves it gives the
+  overlap of the two quads to the piece before (2026-12-09), so that no point is drawn twice
+  where the pieces are long enough: VisionCraft blends water over the scene, and water drawn
+  twice reads darker. The kite stays at the level of the piece before, where the course counts
+  the piece after for the half of it next to the corner: centimetres on a gently falling
+  river. A sharper bend, a hairpin or a shorter piece keeps the overlap there.
+  One item has one reflection plane, at the top of what is visible of it, so its planar
+  reflections are right (within VisionCraft's 5 cm) only near that height and fall back to the
+  screen's or the sky's further down the course; a river's current does not reach the picture,
+  as a pond's does not.
 - **the reflections are ranked by VisionCraft** (`Quality::water_planes`: low 0, medium 1, high
   2 planar passes a frame): the surfaces with the best score on screen (the share of the view,
   the nearness, the sea preferred by 1.3) get a mirrored pass each (`planar`), the rest reflect
@@ -306,8 +400,8 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
 
 - The pose of a swimming body (M6): the model stands as it swims; a stroke, and a body level
   with the surface, are work on the models, not the simulation.
-- Currents (a flow that varies over an area: faster mid-stream, an eddy behind a rock, a flow
-  that changes over time); boats.
+- Currents beyond a river's profile (a flow that varies over an area, an eddy behind a rock, a
+  flow that changes over time, a river that widens and narrows: its width is one number); boats.
 - The pose of a diver (the model stands as it goes under), and a drowned body at the surface:
   it floats feet 1.5 m under, a standing body's depth, so a body lying there keeps its head
   under.
@@ -320,10 +414,13 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   do not: *Rounds in water*).
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
-- A river along a line (a flow that turns with it, rapids, a surface that slopes), a flowing
-  outlined area drawn flowing (the sea's flow reaches VisionCraft, a pond's does not), a
-  coastline for the endless ground, ice as ground to walk on; the sound of water beyond a splash
-  (swimming strokes, rain on water, a current: a splash itself sounds since 2026-12-08,
-  `sound.md`, *The splash*).
+- A sloped river in the picture (*The picture*): VisionCraft gives an item one reflection plane,
+  at the top of its visible bounds, so a long river reflects planar only near that height; one
+  plane per height band of an item, or per visible cluster, is a feature for VisionCraft. A
+  flowing river or outlined area drawn flowing (the sea's flow reaches VisionCraft, a pond's and
+  a river's do not), a river that shapes the terrain (a bed cut into the ground: today the ground
+  under a river is whatever the terrain says), a coastline for the endless ground, ice as ground
+  to walk on; the sound of water beyond a splash (swimming strokes, rain on water, a current: a
+  splash itself sounds since 2026-12-08, `sound.md`, *The splash*).
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths
   when a second pack needs them.

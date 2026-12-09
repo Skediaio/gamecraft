@@ -581,7 +581,8 @@ fn the_self_aligning_torque_is_read_and_turns_with_the_slip() {
         fronts < -2.0,
         "a left turn gives a moment to the right: {fronts}"
     );
-    // It is read, not applied: nothing steers at the back.
+    // It moves nothing at the back: no wheel there steers (and this car has no steering
+    // block, so the front's steering is not a state either).
     assert!(
         state
             .wheels
