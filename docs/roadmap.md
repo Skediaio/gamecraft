@@ -660,8 +660,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     `convex` hull had a lid; the simulation makes the parts from the triangles handed over for
     `trimesh`, the same on every platform (`decisions.md`, `design/physics.md`; the oracle
     across targets is `decomposed-crate` of `gamecraft-wasmcheck`). Open: the parts reach half
-    a voxel past the mesh (a body floats that far above the ground), and a shape that needs
-    more parts than its cap is merged, which may fill a hollow; vaulting over a mesh wall; and
+    a voxel past the mesh (a body floats that far above the ground) and a cut face about two
+    voxels past it, and a shape that needs more parts than its cap is merged, which may fill
+    a hollow; vaulting over a mesh wall; and
     a slope of a mesh as a walkable way to the navigation mesh (today it is a block, as a
     tipped box is).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
