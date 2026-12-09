@@ -705,7 +705,9 @@ pub fn run_without_gpu() -> Result<(), String> {
     // export does before it copies anything (`export::list`), and the packages' tests below
     // build the same binary for their integration tests anyway.
     run_cargo(&["build", "--locked", "-p", "gamecraft-cli"])?;
-    let mut workspace = vec!["test", "--workspace"];
+    // TEMPORARY (2026-12-09, pull request 33): every test binary runs, so that each golden
+    // hash the patched eigensolver of glamx moves is named in one run. Goes with the pins.
+    let mut workspace = vec!["test", "--workspace", "--no-fail-fast"];
     for package in &PACKAGES {
         workspace.push("--exclude");
         workspace.push(package.name);
