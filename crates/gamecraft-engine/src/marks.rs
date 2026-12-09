@@ -1,15 +1,18 @@
 //! The marks a round leaves where it hits or goes through something (`docs/design/ballistics.md`,
 //! *Impact marks*): a hole and a puff of dust at the entry, and at the exit where it went
-//! through. A picture-only effect: the simulation and its state hash do not change, and
-//! nothing of it is written to the world document. The ring is derived from the `hit` and
-//! `penetrate` events of the steps, as a picture needs them (where, which way the surface
+//! through, and a scuff where it glanced off (*As built: a scuff where a round glanced off*). A
+//! picture-only effect: the simulation and its state hash do not change, and
+//! nothing of it is written to the world document. The ring is derived from the `hit`,
+//! `penetrate` and `ricochet` events of the steps, as a picture needs them (where, which way the surface
 //! faces, what it is made of, how wide the round is, in which tick); a host draws them with
 //! an age worked out from the simulation's tick, never from a clock of its own, so the same
 //! tick gives the same picture.
 //!
 //! Left out: marks on characters (a wound is another topic; a body is not a material) and on
-//! rigid bodies (they move, and a mark would stay behind in the air). A mark whose point or
-//! normal is not finite, or whose normal has no direction, is dropped.
+//! rigid bodies (they move, and a mark would stay behind in the air), and a skip off water (its
+//! surface keeps no mark; the `splash` is what shows). A mark whose point or normal is not
+//! finite, or whose normal has no direction, is dropped, and so is a scuff whose path has no
+//! direction along its surface.
 
 use std::collections::VecDeque;
 
@@ -42,9 +45,17 @@ pub struct ImpactMark {
     pub calibre_mm: f64,
     /// Whether this is where a round came out of what it went through.
     pub exit: bool,
+    /// For a scuff, the mark of a round that glanced off: the unit direction, lying in the
+    /// surface, the round went on along (the scuff is drawn long that way). `None` for a hole.
+    pub along: Option<[f64; 3]>,
 }
 
 impl ImpactMark {
+    /// Whether this is a scuff (a round glanced off) and not a hole.
+    pub fn is_scuff(&self) -> bool {
+        self.along.is_some()
+    }
+
     /// Seconds since the hit at simulation tick `now`; 0 for a mark of a later tick.
     pub fn age_s(&self, now: u64) -> f64 {
         now.saturating_sub(self.tick) as f64 * DT
@@ -62,6 +73,18 @@ fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
     (v.iter().all(|c| c.is_finite()) && length.is_finite() && length > 1e-9)
         .then(|| v.map(|c| c / length))
+}
+
+/// The part of `way` that lies in the surface whose unit normal is `normal`, as a unit vector;
+/// `None` when `way` is not finite or runs along the normal (it has no direction in the surface).
+fn in_surface(way: [f64; 3], normal: [f64; 3]) -> Option<[f64; 3]> {
+    let way = unit(way)?;
+    let into: f64 = way.iter().zip(normal).map(|(w, n)| w * n).sum();
+    unit([
+        way[0] - normal[0] * into,
+        way[1] - normal[1] * into,
+        way[2] - normal[2] * into,
+    ])
 }
 
 fn calibre(mm: Option<f64>) -> f64 {
@@ -93,7 +116,8 @@ impl MarkRing {
     }
 
     /// Adds a mark, dropping the oldest beyond [`MARKS_MAX`]; a mark that is not finite or
-    /// whose normal has no direction is not added.
+    /// whose normal has no direction is not added, nor a scuff whose `along` has no direction
+    /// in the surface (what is kept of it is its part in the surface, a unit vector).
     pub fn push(&mut self, mut mark: ImpactMark) {
         let Some(normal) = unit(mark.normal) else {
             return;
@@ -102,6 +126,12 @@ impl MarkRing {
             return;
         }
         mark.normal = normal;
+        if let Some(way) = mark.along {
+            let Some(along) = in_surface(way, normal) else {
+                return;
+            };
+            mark.along = Some(along);
+        }
         mark.calibre_mm = calibre(Some(mark.calibre_mm));
         if self.marks.len() >= MARKS_MAX {
             self.marks.pop_front();
@@ -111,7 +141,8 @@ impl MarkRing {
 
     /// Takes in what an event of tick `tick` leaves: a `hit` an entry mark, a `penetrate` an
     /// entry and an exit mark (the exit surface faces away from the entry's: the far side of
-    /// the layer). `calibre_mm` is the round's diameter when it is known; `solid` says
+    /// the layer), a `ricochet` off a material a scuff along the way the round flies on (a
+    /// skip off water, which names no material, leaves none). `calibre_mm` is the round's diameter when it is known; `solid` says
     /// whether a target is a surface that stays where it is (not a character, not a rigid
     /// body); the ground (no target) always is. Any other event leaves nothing.
     pub fn note(
@@ -140,6 +171,28 @@ impl MarkRing {
                     material: material.clone(),
                     calibre_mm: calibre(calibre_mm),
                     exit: false,
+                    along: None,
+                });
+            }
+            EventKind::Ricochet {
+                target,
+                point,
+                normal,
+                material: Some(material),
+                direction,
+                ..
+            } => {
+                if target.is_some_and(|t| !solid(t)) {
+                    return;
+                }
+                self.push(ImpactMark {
+                    tick,
+                    point: *point,
+                    normal: *normal,
+                    material: Some(material.clone()),
+                    calibre_mm: calibre(calibre_mm),
+                    exit: false,
+                    along: Some(*direction),
                 });
             }
             EventKind::Penetrate {
@@ -164,6 +217,7 @@ impl MarkRing {
                         material: material.clone(),
                         calibre_mm: calibre(calibre_mm),
                         exit: is_exit,
+                        along: None,
                     });
                 }
             }
@@ -219,8 +273,129 @@ mod tests {
         }
     }
 
+    fn glance(
+        target: Option<u64>,
+        normal: [f64; 3],
+        material: Option<&str>,
+        direction: [f64; 3],
+    ) -> EventKind {
+        EventKind::Ricochet {
+            projectile: 1,
+            shooter: EntityId(1),
+            target: target.map(EntityId),
+            point: [3.0, 1.0, -10.0],
+            normal,
+            material: material.map(str::to_owned),
+            entry_speed_mps: 900.0,
+            entry_energy_j: 1700.0,
+            speed_mps: 880.0,
+            energy_j: 1650.0,
+            direction,
+        }
+    }
+
     fn all(_: EntityId) -> bool {
         true
+    }
+
+    #[test]
+    fn a_ricochet_leaves_one_scuff_along_the_path_in_the_surface() {
+        let mut ring = MarkRing::default();
+        // Off a wall that faces +z, flying on to +x and a little off the wall.
+        let away = [0.96, 0.0, 0.28];
+        ring.note(
+            9,
+            &glance(Some(5), [0.0, 0.0, 3.0], Some("sheet_steel"), away),
+            Some(5.56),
+            all,
+        );
+        let marks: Vec<_> = ring.marks().collect();
+        assert_eq!(marks.len(), 1, "one scuff, no hole: {marks:?}");
+        let scuff = marks[0];
+        assert!(scuff.is_scuff() && !scuff.exit);
+        assert_eq!(scuff.tick, 9);
+        assert_eq!(scuff.point, [3.0, 1.0, -10.0], "at the glancing point");
+        assert_eq!(scuff.normal, [0.0, 0.0, 1.0]);
+        assert_eq!(scuff.material.as_deref(), Some("sheet_steel"));
+        assert_eq!(scuff.calibre_mm, 5.56);
+        // Its direction is the path's part in the surface, a unit vector: +x, nothing of z.
+        let along = scuff.along.unwrap();
+        assert!((along[0] - 1.0).abs() < 1e-12 && along[1] == 0.0 && along[2].abs() < 1e-12);
+        // The ground counts as a hit's does.
+        ring.note(
+            10,
+            &glance(None, [0.0, 1.0, 0.0], Some("earth"), [0.0, 0.2, -1.0]),
+            None,
+            all,
+        );
+        let ground = ring.marks().last().unwrap();
+        assert_eq!(ground.along, Some([0.0, 0.0, -1.0]));
+        assert_eq!(ground.calibre_mm, DEFAULT_CALIBRE_MM);
+    }
+
+    #[test]
+    fn a_hit_and_a_penetration_leave_holes_not_scuffs() {
+        let mut ring = MarkRing::default();
+        ring.note(1, &hit(Some(3), [1.0; 3], [0.0, 1.0, 0.0], None), None, all);
+        ring.note(2, &through(5, [0.0, 0.0, 1.0], None), None, all);
+        assert_eq!(ring.len(), 3);
+        assert!(ring.marks().all(|m| !m.is_scuff()), "{ring:?}");
+    }
+
+    #[test]
+    fn water_bodies_and_paths_with_no_direction_leave_no_scuff() {
+        let mut ring = MarkRing::default();
+        let none = |_: EntityId| false;
+        let up = [0.0, 1.0, 0.0];
+        // A skip off water names no material.
+        ring.note(1, &glance(Some(4), up, None, [0.0, 0.1, -1.0]), None, all);
+        // A plate on a character, a rigid body: not a surface that stays.
+        ring.note(
+            1,
+            &glance(Some(4), up, Some("steel"), [0.0, 0.1, -1.0]),
+            None,
+            none,
+        );
+        // A path straight along the normal has no direction in the surface; hostile numbers.
+        for direction in [
+            [0.0, 1.0, 0.0],
+            [0.0; 3],
+            [f64::NAN, 0.0, 1.0],
+            [f64::INFINITY, 0.0, 0.0],
+        ] {
+            ring.note(1, &glance(None, up, Some("steel"), direction), None, all);
+        }
+        ring.note(
+            1,
+            &glance(None, [0.0; 3], Some("steel"), [1.0, 0.0, 0.0]),
+            None,
+            all,
+        );
+        assert!(ring.is_empty(), "{ring:?}");
+    }
+
+    #[test]
+    fn scuffs_share_the_ring_s_limit_and_order_with_the_holes() {
+        let mut ring = MarkRing::default();
+        let up = [0.0, 1.0, 0.0];
+        for tick in 0..(MARKS_MAX as u64 + 10) {
+            if tick & 1 == 0 {
+                ring.note(
+                    tick,
+                    &glance(None, up, Some("steel"), [1.0, 0.1, 0.0]),
+                    None,
+                    all,
+                );
+            } else {
+                ring.note(tick, &hit(None, [0.0; 3], up, None), None, all);
+            }
+        }
+        assert_eq!(ring.len(), MARKS_MAX);
+        let kept: Vec<(u64, bool)> = ring.marks().map(|m| (m.tick, m.is_scuff())).collect();
+        assert_eq!(kept.first(), Some(&(10, true)), "the oldest went first");
+        assert_eq!(kept.last(), Some(&(MARKS_MAX as u64 + 9, false)));
+        assert!(kept.windows(2).all(|w| w[0].0 + 1 == w[1].0));
+        assert!(kept.iter().all(|(tick, scuff)| *scuff == (tick & 1 == 0)));
     }
 
     #[test]
@@ -341,6 +516,7 @@ mod tests {
             material: None,
             calibre_mm: 7.62,
             exit: false,
+            along: None,
         };
         assert_eq!(mark.age_s(60), 0.0);
         assert!((mark.age_s(90) - 0.5).abs() < 1e-12);
