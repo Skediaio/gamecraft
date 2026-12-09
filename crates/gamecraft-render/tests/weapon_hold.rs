@@ -1353,6 +1353,86 @@ fn aimed_the_butt_is_in_the_shoulder_pocket() {
     );
 }
 
+/// A kit for a stocked weapon whose sight point is `sight_ahead_m` ahead of its butt: the grip
+/// 0.27 m ahead of the butt, the handguard 0.14 m ahead of the sight, the heights of the
+/// stocks above.
+fn stocked(scene: &Scene, sight_ahead_m: f32) -> HoldKit {
+    const BUTT_Z: f32 = 0.30;
+    let at = |y: f32, z: f32| Mat4::from_translation(Vec3::new(0.0, y, z));
+    let sight_z = BUTT_Z - sight_ahead_m;
+    scene.weapon_kit(
+        at(-0.051, 0.03),
+        Some(at(-0.009, sight_z - 0.14)),
+        Vec3::new(0.0, 0.083, sight_z),
+        BUTT_Z,
+    )
+}
+
+/// The aimed third person of a standing body holding `kit`, level: the pose, its report, the
+/// weapon's frame and how far the butt is from the shoulder pocket, measured from the pose.
+fn aimed_standing(scene: &Scene, kit: &HoldKit) -> (StancePose, HoldReport, Mat4, f32) {
+    let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+    let report = scene
+        .rig()
+        .skeleton
+        .hold(&mut drawn, &motion, kit, 1.0, None, Down::UP)
+        .unwrap();
+    let w = scene.weapon_frame(&drawn, kit);
+    let miss = (w.transform_point3(kit.butt.unwrap()) - scene.pocket(&drawn)).length();
+    (drawn, report, w, miss)
+}
+
+/// A long stock is not pulled into the body: a rifle whose rear sight is so far down its
+/// stock that the butt meets the shoulder pocket at an eye relief of about 0.30 m keeps that
+/// relief in the aimed third person, both hands on the weapon. Red before green: the relief
+/// stopped at 0.18 m ([`gamecraft_render::hold::RELIEF_MAX_M`]) and the butt ended that much
+/// behind the pocket, inside the body.
+#[test]
+fn aimed_a_long_stock_keeps_its_butt_in_the_shoulder_pocket() {
+    use gamecraft_render::hold::{RELIEF_MAX_M, RELIEF_STOCK_MAX_M};
+    let scene = scene();
+    for ahead in [0.24f32, 0.30, 0.36, 0.42, 0.48, 0.54] {
+        let kit = stocked(&scene, ahead);
+        let (_, report, w, miss) = aimed_standing(&scene, &kit);
+        println!(
+            "sight {ahead} m ahead of the butt: relief {:?}, butt {miss:?} m from the pocket (reported {:?}), weapon at {:?}, reached {}, hands {:?}/{:?}",
+            report.relief_m,
+            report.butt_miss_m,
+            w.w_axis.truncate(),
+            report.left_reached,
+            report.right_miss_m,
+            report.left_miss_m
+        );
+    }
+    let kit = scene.kit(true);
+    let (_, report, w, miss) = aimed_standing(&scene, &kit);
+    println!(
+        "example: relief {:?}, butt {miss:?} m from the pocket, weapon at {:?}",
+        report.relief_m,
+        w.w_axis.truncate()
+    );
+    for ahead in [0.42f32, 0.45] {
+        let kit = stocked(&scene, ahead);
+        let (_, report, _, miss) = aimed_standing(&scene, &kit);
+        assert!(
+            report.relief_m > RELIEF_MAX_M + 0.05 && report.relief_m <= RELIEF_STOCK_MAX_M + 1e-6,
+            "sight {ahead} m ahead of the butt: relief {}",
+            report.relief_m
+        );
+        assert!(
+            miss <= 0.02,
+            "sight {ahead} m ahead of the butt: the butt is {miss:.3} m from the pocket, relief {:.3}",
+            report.relief_m
+        );
+        assert!(
+            report.left_reached && report.left_miss_m < 0.02 && report.right_miss_m < 0.02,
+            "sight {ahead} m ahead of the butt: hands {:.4}/{:.4}",
+            report.right_miss_m,
+            report.left_miss_m
+        );
+    }
+}
+
 /// The pose of a body holding `kit` with its weapon `down`, aimed `aim`: what the pose did
 /// and where the weapon is.
 fn held_down(

@@ -93,6 +93,10 @@ pub const RELIEF_MIN_M: f32 = 0.07;
 /// further back than the shoulder pocket does (a long one, looked down at) is not pulled
 /// into it; the first person's comfortable relief (`eye_relief_m`, 0.2) is not searched for.
 pub const RELIEF_MAX_M: f32 = 0.18;
+/// The furthest a stock pushes the sight from the eye in the third person, metres: aimed, the
+/// relief that puts the butt in the shoulder pocket is taken up to this (a rear sight far down
+/// a long stock), or up to the weapon's own `eye_relief_m` when that is larger.
+pub const RELIEF_STOCK_MAX_M: f32 = 0.35;
 pub const RELIEF_STEP_M: f32 = 0.02;
 /// The share of its length an arm is asked to stretch: further is a stated miss.
 pub const REACH_SHARE: f32 = 0.97;
