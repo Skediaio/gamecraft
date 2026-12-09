@@ -610,12 +610,27 @@ const WATER_ARC_STEP_RAD: f64 = core::f64::consts::PI / 16.0;
 /// it is read ([`RiverCourse::place`]), facing up. Each piece of the course is a quad between
 /// its cross-sections, sloping from the one end's level to the other's; a half-disc closes the
 /// source and the mouth, at their levels; and where the course bends, the slice of the disc
-/// beyond both cross-sections fills the outside of the bend, at the level of the corner (inside
-/// the bend the quads overlap). So where the picture shows water is where
-/// [`RiverCourse::covers`] says water, at the height of [`RiverCourse::place`]. VisionCraft
-/// draws an item as flat water with one reflection plane, at the top of what is visible of it:
-/// a river's planar reflection covers what lies within 5 cm of that top, and the rest reflects
-/// the screen or the sky (`water.rs`). A course that cannot be read gives no triangles.
+/// beyond both cross-sections fills the outside of the bend, at the level of the corner. So
+/// where the picture shows water is where [`RiverCourse::covers`] says water, at the height of
+/// [`RiverCourse::place`].
+///
+/// VisionCraft blends a water surface over the scene (`water.rs`), so a point that two of its
+/// triangles cover reads darker. Inside a bend the quads of the two pieces overlap: the kite of
+/// the two inside edges, which reaches half the width times the tangent of half the turn along
+/// the inside bank. So the piece that leaves the bend gives that kite up to the piece before,
+/// which keeps its whole quad: the piece is cut from the vertex to the inside corner of the
+/// piece before and on to the point where the two inside edges meet, which leaves it a pentagon
+/// from the vertex and a sliver along its inside bank. The cut is made when the piece is longer
+/// than half the width times the tangent of the turn (the pentagon is convex then) and than the
+/// kite, and the piece before keeps its whole inside bank there. The miter has the height of
+/// the piece along it, and the piece before the kite at its own: the course counts the nearer
+/// piece there, and their levels stand apart by the fall over the miter. A straight course, a
+/// hairpin, a sharper or a shorter bend keeps the two whole quads, and with them the overlap.
+///
+/// VisionCraft draws an item as flat water with one reflection plane, at the top of what is
+/// visible of it: a river's planar reflection covers what lies within 5 cm of that top, and the
+/// rest reflects the screen or the sky (`water.rs`). A course that cannot be read gives no
+/// triangles.
 pub fn water_strip(course: &RiverCourse) -> MeshData {
     let mut mesh = MeshData::default();
     let half = course.half_width();
@@ -675,9 +690,68 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
             })
         })
         .collect();
-    // The quads between the cross-sections, sloping along each piece.
-    for ((a, b), piece) in points.iter().zip(points.iter().skip(1)).zip(&pieces) {
+    // A bend's cut out of the piece that leaves it.
+    struct Cut {
+        // How far the two inside edges meet before the vertex, metres.
+        miter: f64,
+        // The side of the piece that is the inside of the bend: +1 the one its `across`
+        // direction points at, -1 the other.
+        side: f64,
+        // The unit direction of the piece before.
+        before: [f64; 2],
+    }
+    // The cut in piece `k`, which leaves the vertex `points[k]`. `before` is the cut at the
+    // vertex where the piece before began, as (miter, side): two cuts on the same side of one
+    // piece must not meet inside it.
+    let notch = |k: usize, before: Option<(f64, f64)>| -> Option<Cut> {
+        if k == 0 {
+            return None;
+        }
+        let (Some((d0, len0)), Some((d1, len1))) = (
+            pieces.get(k - 1).copied().flatten(),
+            pieces.get(k).copied().flatten(),
+        ) else {
+            return None;
+        };
+        let dot = d0[0] * d1[0] + d0[1] * d1[1];
+        let turn = d0[0] * d1[1] - d0[1] * d1[0];
+        // A straight course (turn 0, forwards) and a hairpin (turn 0, back on itself) are not
+        // cut.
+        if turn == 0.0 {
+            return None;
+        }
+        let sine = turn.abs();
+        let side = if turn > 0.0 { 1.0 } else { -1.0 };
+        // The inside corner of the piece before lies `half sine` along this piece: the piece
+        // must be longer than that, and longer than half the width times the tangent of the turn
+        // for the pentagon left to be convex; and the miter must fall on the inside bank of both
+        // pieces.
+        let miter = half * (1.0 - dot) / sine;
+        let inside = half * sine < len1
+            && len1 * dot > half * sine
+            && miter > 0.0
+            && miter < len1
+            && miter < len0;
+        let apart = before.is_none_or(|(miter_before, side_before)| {
+            side_before != side || miter_before + miter < len0
+        });
+        (inside && apart).then_some(Cut {
+            miter,
+            side,
+            before: d0,
+        })
+    };
+    // The quads between the cross-sections, sloping along each piece; `before` is the cut at
+    // the vertex where the piece began.
+    let mut before: Option<(f64, f64)> = None;
+    for (k, ((a, b), piece)) in points
+        .iter()
+        .zip(points.iter().skip(1))
+        .zip(&pieces)
+        .enumerate()
+    {
         let Some((d, len)) = piece else {
+            before = None;
             continue;
         };
         let across = [-d[1], d[0]];
@@ -693,8 +767,38 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
         let near_r = [ax - half * across[0], a[1], az - half * across[1]];
         let far_l = [bx + half * across[0], b[1], bz + half * across[1]];
         let far_r = [bx - half * across[0], b[1], bz - half * across[1]];
-        tri(&mut mesh, [near_l, near_r, far_r], normal);
-        tri(&mut mesh, [near_l, far_r, far_l], normal);
+        let cut = notch(k, before);
+        before = cut.as_ref().map(|cut| (cut.miter, cut.side));
+        let Some(cut) = cut else {
+            tri(&mut mesh, [near_l, near_r, far_r], normal);
+            tri(&mut mesh, [near_l, far_r, far_l], normal);
+            continue;
+        };
+        // The pentagon from the vertex and the sliver along the inside bank, both on the piece's
+        // own plane: the miter lies `miter` metres along the piece, at its height there. The
+        // piece before keeps the kite at its own height, so along the inside bank from the
+        // corner to the miter the two stand apart by the fall of the course over that stretch
+        // (the course counts the nearer piece there).
+        let (far_in, near_out, far_out) = if cut.side > 0.0 {
+            (far_l, near_r, far_r)
+        } else {
+            (far_r, near_l, far_l)
+        };
+        let across0 = [-cut.before[1], cut.before[0]];
+        let inner = [
+            a[0] + cut.side * half * across0[0],
+            a[1],
+            a[2] + cut.side * half * across0[1],
+        ];
+        let miter = [
+            inner[0] - cut.miter * cut.before[0],
+            a[1] + (b[1] - a[1]) / len * cut.miter,
+            inner[2] - cut.miter * cut.before[1],
+        ];
+        tri(&mut mesh, [*a, near_out, far_out], normal);
+        tri(&mut mesh, [*a, far_out, far_in], normal);
+        tri(&mut mesh, [*a, far_in, inner], normal);
+        tri(&mut mesh, [inner, far_in, miter], normal);
     }
     // The angle of a direction on the ground plane, in the (x, z) plane as the algebra counts
     // it; and the direction a quarter turn from `d`.
@@ -1247,9 +1351,10 @@ mod tests {
         // Over a grid of the ground plane, off the banks: the mesh holds water where the course
         // covers the point, at the level the course gives there. The discs are 16-gons, whose
         // chords lie up to 1.5 cm inside the bank, so within 2 cm of the bank either may say
-        // water without the other. Inside the bend the two quads overlap: the picture shows the
-        // one drawn first, the course the nearer piece, and their levels differ by millimetres
-        // there; each is the level of a piece whose strip covers the point.
+        // water without the other. Inside a bend the piece that leaves it has given its overlap
+        // up to the piece before (`water_strip`), where the course counts the nearer piece:
+        // their levels differ by millimetres there, and each is the level of a piece whose strip
+        // covers the point.
         let pieces = [
             RiverCourse::new(vec![course.points[0], course.points[1]], 6.0, 1.0),
             RiverCourse::new(vec![course.points[1], course.points[2]], 6.0, 1.0),
@@ -1295,6 +1400,86 @@ mod tests {
         assert!((surface_over(&mesh, 41.0, -2.5).unwrap() - place.level).abs() < 1e-5);
         assert!(surface_over(&mesh, 41.0, -3.5).is_none());
         assert!(surface_over(&mesh, -3.5, 0.0).is_none());
+    }
+
+    /// How many of the triangles of `mesh` hold (`x`, `z`) strictly inside them in the ground
+    /// plane: more than one, and the point is drawn twice.
+    fn layers_over(mesh: &MeshData, x: f64, z: f64) -> usize {
+        mesh.triangles()
+            .filter(|tri| {
+                let mut p = [[0.0; 2]; 3];
+                for (k, &i) in tri.iter().enumerate() {
+                    let Some(v) = mesh.positions.get(i as usize) else {
+                        return false;
+                    };
+                    p[k] = [f64::from(v[0]), f64::from(v[2])];
+                }
+                let (a, b, c) = (p[0], p[1], p[2]);
+                let det = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+                let l0 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (z - c[1])) / det;
+                let l1 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (z - c[1])) / det;
+                let l2 = 1.0 - l0 - l1;
+                det != 0.0 && l0 > 1e-9 && l1 > 1e-9 && l2 > 1e-9
+            })
+            .count()
+    }
+
+    #[test]
+    fn the_inside_of_a_bend_is_drawn_once() {
+        // VisionCraft blends a water surface over the scene, so a point that two triangles of
+        // the strip cover reads darker: before the cut a dark kite lay on the inner bank of every
+        // bend of these courses. Over a grid, no point well inside the course is strictly inside
+        // two triangles, and every one still has a surface.
+        let brook = RiverCourse::new(
+            vec![[-10.0, 0.5, 4.0], [0.0, 0.3, 0.0], [6.0, 0.1, -8.0]],
+            6.0,
+            1.0,
+        );
+        let s_curve = RiverCourse::new(
+            vec![
+                [0.0, 1.0, 0.0],
+                [20.0, 0.9, 0.0],
+                [40.0, 0.8, 8.0],
+                [60.0, 0.7, 0.0],
+                [80.0, 0.6, 8.0],
+            ],
+            3.0,
+            1.0,
+        );
+        let bent = bent();
+        for course in [&bent, &brook, &s_curve] {
+            let mesh = water_strip(course);
+            let ((x0, z0), (x1, z1)) = course.bounds().expect("a course has bounds");
+            let (mut twice, mut wet) = (Vec::new(), 0);
+            let mut x = x0 - 1.0;
+            while x < x1 + 1.0 {
+                let mut z = z0 - 1.0;
+                while z < z1 + 1.0 {
+                    if course
+                        .place(x, z)
+                        .is_some_and(|on| on.across_m < course.half_width() - 0.05)
+                    {
+                        wet += 1;
+                        if layers_over(&mesh, x, z) > 1 {
+                            twice.push((x, z));
+                        }
+                        assert!(
+                            surface_over(&mesh, x, z).is_some(),
+                            "({x}, {z}) has no surface"
+                        );
+                    }
+                    z += 0.29;
+                }
+                x += 0.37;
+            }
+            assert!(wet > 1000, "{wet} points of water");
+            let first: Vec<_> = twice.iter().take(5).copied().collect();
+            assert!(
+                twice.is_empty(),
+                "{} points of the water lie inside two triangles, the first {first:?}",
+                twice.len()
+            );
+        }
     }
 
     #[test]
