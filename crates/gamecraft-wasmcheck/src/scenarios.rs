@@ -4312,8 +4312,8 @@ pub fn sight_water(hashes: &mut Hashes) -> Result<(), String> {
         ))
     };
     let lines = json!([near_line, far_line]);
-    let near_line = said(&lines.get(0).unwrap_or(&Value::Null));
-    let far_line = said(&lines.get(1).unwrap_or(&Value::Null));
+    let near_line = said(lines.get(0).unwrap_or(&Value::Null));
+    let far_line = said(lines.get(1).unwrap_or(&Value::Null));
     let about = |v: f64, want: f64| (v - want).abs() < 1e-6;
     if !near_line.is_some_and(|l| l.0 && about(l.1, 0.7) && about(l.2, 3.0) && l.3 == 1)
         || !far_line.is_some_and(|l| l.0 && l.1 == 0.0 && about(l.2, 15.0) && l.3 == 1)

@@ -237,6 +237,7 @@ fn an_area_of_water_is_read_from_its_entity_s_frame() {
         level: 0.0,
         outline: vec![[0.0, 0.0], [1.0, 0.0]],
         flow: [0.0; 2],
+        visibility_m: WATER_VISIBILITY_DEFAULT_M,
         river: None,
     };
     assert!(!odd.covers(0.5, 0.0));
