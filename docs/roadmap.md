@@ -1408,7 +1408,9 @@ at five places, standing, walking and turned.
 *The weapon pose*, *The cheek weld*): aimed, the right shoulder shrugs and the head rolls 40
 degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is
 the one that puts the stock's butt in the shoulder pocket: within 5 cm standing, measured
-on the mannequin for three stocks; crouched and prone are stated looser.
+on the mannequin for three stocks; crouched and prone are stated looser. Since 2026-12-09
+the relief goes as far as a long stock needs (up to 0.35 m, or the weapon's own eye relief),
+not 0.18 m: a sight 0.30 m and more ahead of the butt keeps the butt in the pocket.
 
 **Done 2026-12-06: retargeted mocap and `anim.import`, `anim.list`, `anim.get`,
 `anim.check`** (`design/mocap.md`; `decisions.md` of that date; `feat/mocap-retarget`): a BVH

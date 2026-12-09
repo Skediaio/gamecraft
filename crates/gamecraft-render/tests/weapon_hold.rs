@@ -1251,7 +1251,7 @@ fn aimed_the_head_rolls_towards_the_stock() {
 /// report.
 #[test]
 fn aimed_the_butt_is_in_the_shoulder_pocket() {
-    use gamecraft_render::hold::{RELIEF_MAX_M, RELIEF_MIN_M, WELD_TOLERANCE_M};
+    use gamecraft_render::hold::{RELIEF_MIN_M, RELIEF_STOCK_MAX_M, WELD_TOLERANCE_M};
     let scene = scene();
     let at = |p: [f64; 3]| Mat4::from_translation(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
     let kits: [(&str, HoldKit); 3] = [
@@ -1337,7 +1337,7 @@ fn aimed_the_butt_is_in_the_shoulder_pocket() {
                 assert!(report.right_miss_m < 0.02, "{name}: the right hand");
                 assert!(
                     report.relief_m >= RELIEF_MIN_M - 1e-6
-                        && report.relief_m <= RELIEF_MAX_M + 1e-6,
+                        && report.relief_m <= RELIEF_STOCK_MAX_M + 1e-6,
                     "{name}: relief {}",
                     report.relief_m
                 );
@@ -1351,6 +1351,237 @@ fn aimed_the_butt_is_in_the_shoulder_pocket() {
         worst <= WELD_TOLERANCE_M,
         "the worst butt is {worst:.3} m from the pocket"
     );
+}
+
+/// A kit for a stocked weapon whose sight point is `sight_ahead_m` ahead of its butt: the grip
+/// 0.27 m ahead of the butt, the handguard 0.14 m ahead of the sight, the heights of the
+/// stocks above.
+fn stocked(scene: &Scene, sight_ahead_m: f32) -> HoldKit {
+    const BUTT_Z: f32 = 0.30;
+    let at = |y: f32, z: f32| Mat4::from_translation(Vec3::new(0.0, y, z));
+    let sight_z = BUTT_Z - sight_ahead_m;
+    scene.weapon_kit(
+        at(-0.051, 0.03),
+        Some(at(-0.009, sight_z - 0.14)),
+        Vec3::new(0.0, 0.083, sight_z),
+        BUTT_Z,
+    )
+}
+
+/// The aimed third person of a standing body holding `kit`, level: the pose, its report, the
+/// weapon's frame and how far the butt is from the shoulder pocket, measured from the pose.
+fn aimed_standing(scene: &Scene, kit: &HoldKit) -> (StancePose, HoldReport, Mat4, f32) {
+    let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+    let report = scene
+        .rig()
+        .skeleton
+        .hold(&mut drawn, &motion, kit, 1.0, None, Down::UP)
+        .unwrap();
+    let w = scene.weapon_frame(&drawn, kit);
+    let miss = (w.transform_point3(kit.butt.unwrap()) - scene.pocket(&drawn)).length();
+    (drawn, report, w, miss)
+}
+
+/// A long stock is not pulled into the body: a rifle whose rear sight is so far down it that
+/// the butt meets the shoulder pocket at an eye relief of about 0.30 m keeps that relief in
+/// the aimed third person, both hands on the weapon. The example weapon with its sight point
+/// 0.12 m further forward is held where the example weapon is, the butt within 2 cm of the
+/// pocket; three stocks with their sights 0.42 to 0.54 m ahead of their butts end as near the
+/// pocket as a short one does. Red before green (measured on the commit before): the relief
+/// stopped at 0.18 m ([`gamecraft_render::hold::RELIEF_MAX_M`]) and those butts ended 6.6, 11.8
+/// and 17.5 cm from the pocket, behind it, inside the body.
+#[test]
+fn aimed_a_long_stock_keeps_its_butt_in_the_shoulder_pocket() {
+    use gamecraft_render::hold::{RELIEF_MAX_M, RELIEF_STOCK_MAX_M};
+    let scene = scene();
+    // The example weapon, its sight 0.12 m further down the weapon: the same stock in the
+    // same pocket, the eye 0.12 m further behind the sight.
+    let example = scene.kit(true);
+    let (_, short, w_short, miss_short) = aimed_standing(&scene, &example);
+    let mut long = scene.kit(true);
+    long.sight.z -= 0.12;
+    long.eye_relief_m = 0.3;
+    let (_, report, w, miss) = aimed_standing(&scene, &long);
+    println!(
+        "the example, its sight 0.12 m forward: relief {:?} (the example {:?}), butt {miss:?} m from the pocket (the example {miss_short:?}), reached {}",
+        report.relief_m, short.relief_m, report.left_reached
+    );
+    assert!(
+        (report.relief_m - short.relief_m - 0.12).abs() < 2e-3 && report.relief_m > 0.28,
+        "relief {} for {} with the sight 0.12 m back",
+        report.relief_m,
+        short.relief_m
+    );
+    assert!(miss <= 0.02, "the butt is {miss:.4} m from the pocket");
+    let moved = (w.w_axis.truncate() - w_short.w_axis.truncate()).length();
+    assert!(
+        moved < 2e-3,
+        "the weapon is {moved:.4} m from the example's"
+    );
+    assert!(
+        report.left_reached && report.left_miss_m < 0.02 && report.right_miss_m < 0.02,
+        "hands {:.4}/{:.4}",
+        report.right_miss_m,
+        report.left_miss_m
+    );
+
+    // Stocks of other lengths: the relief grows with the stock and the butt stays where a
+    // short stock's is (the weld leaves this shape 4.4 cm beside the pocket at any relief).
+    let (_, near, _, miss_near) = aimed_standing(&scene, &stocked(&scene, 0.36));
+    assert!(near.relief_m < RELIEF_MAX_M, "{}", near.relief_m);
+    for ahead in [0.42f32, 0.48, 0.54] {
+        let kit = stocked(&scene, ahead);
+        let (_, report, _, miss) = aimed_standing(&scene, &kit);
+        println!(
+            "sight {ahead} m ahead of the butt: relief {:?}, butt {miss:?} m from the pocket, reached {}",
+            report.relief_m, report.left_reached
+        );
+        assert!(
+            (report.relief_m - near.relief_m - (ahead - 0.36)).abs() < 2e-3
+                && report.relief_m <= RELIEF_STOCK_MAX_M + 1e-6,
+            "sight {ahead} m ahead of the butt: relief {}",
+            report.relief_m
+        );
+        assert!(
+            (miss - miss_near).abs() < 2e-3 && miss <= gamecraft_render::hold::WELD_TOLERANCE_M,
+            "sight {ahead} m ahead of the butt: the butt is {miss:.4} m from the pocket, {miss_near:.4} for a short stock"
+        );
+        assert!(
+            report.left_reached && report.left_miss_m < 0.02 && report.right_miss_m < 0.02,
+            "sight {ahead} m ahead of the butt: hands {:.4}/{:.4}",
+            report.right_miss_m,
+            report.left_miss_m
+        );
+    }
+}
+
+/// The relief a stock asks for has its limits: [`RELIEF_STOCK_MAX_M`], or the weapon's own
+/// eye relief when that is larger, never more than a weapon may declare; and it still gives
+/// way, down to [`RELIEF_MIN_M`], when the support hand cannot reach its handguard.
+#[test]
+fn aimed_a_long_stock_s_relief_is_capped_and_gives_way_to_the_support_hand() {
+    use gamecraft_render::hold::{
+        RELIEF_LIMIT_M, RELIEF_MIN_M, RELIEF_STOCK_MAX_M, stock_relief_max,
+    };
+    assert_eq!(stock_relief_max(0.2), RELIEF_STOCK_MAX_M);
+    assert_eq!(stock_relief_max(0.07), RELIEF_STOCK_MAX_M);
+    assert_eq!(stock_relief_max(0.5), 0.5);
+    assert_eq!(stock_relief_max(30.0), RELIEF_LIMIT_M);
+    assert_eq!(stock_relief_max(f32::NAN), RELIEF_STOCK_MAX_M);
+    assert_eq!(stock_relief_max(f32::INFINITY), RELIEF_STOCK_MAX_M);
+    assert_eq!(stock_relief_max(-1.0), RELIEF_STOCK_MAX_M);
+
+    let scene = scene();
+    // A stock that asks for 0.47 m: the cap, then the weapon's own larger relief. The support
+    // hand is left off, so that only the caps speak.
+    let mut kit = stocked(&scene, 0.66);
+    kit.handguard = None;
+    let (_, report, ..) = aimed_standing(&scene, &kit);
+    assert!(
+        (report.relief_m - RELIEF_STOCK_MAX_M).abs() < 1e-6,
+        "relief {}",
+        report.relief_m
+    );
+    kit.eye_relief_m = 0.42;
+    let (_, report, ..) = aimed_standing(&scene, &kit);
+    assert!(
+        (report.relief_m - 0.42).abs() < 1e-6,
+        "relief {}",
+        report.relief_m
+    );
+    kit.eye_relief_m = 0.9;
+    let (_, report, _, miss) = aimed_standing(&scene, &kit);
+    assert!(
+        report.relief_m > 0.45 && report.relief_m < 0.5 && miss <= 0.05,
+        "relief {}, the butt {miss} m from the pocket",
+        report.relief_m
+    );
+
+    // The handguard a metre ahead of the sight: no arm reaches it, and the relief gives way
+    // all the way, as it did for a short stock.
+    let mut far = stocked(&scene, 0.48);
+    far.handguard = Some(Mat4::from_translation(Vec3::new(
+        0.0,
+        -0.009,
+        far.sight.z - 1.0,
+    )));
+    let (drawn, report, ..) = aimed_standing(&scene, &far);
+    assert!(!report.left_reached, "an arm a metre long");
+    assert_eq!(report.relief_m, RELIEF_MIN_M);
+    let sk = &scene.rig().skeleton;
+    assert!(
+        sk.rig
+            .space(&drawn.pose.locals)
+            .iter()
+            .all(|m| m.is_finite())
+    );
+}
+
+/// A weapon whose stock asks for the old cap's relief or less (0.18 m,
+/// [`gamecraft_render::hold::RELIEF_MAX_M`]) is posed as it was. The numbers are those of the
+/// commit before the cap moved (2026-12-09), to a micrometre; and the larger cap is not in
+/// the pose at all: the same weapon with any eye relief of its own gives the same bits.
+#[test]
+fn aimed_a_stock_within_the_old_relief_is_posed_as_before() {
+    use gamecraft_render::hold::RELIEF_MAX_M;
+    let scene = scene();
+    let before: [(&str, HoldKit, f32, [f32; 3], f32); 3] = [
+        (
+            "the example",
+            scene.kit(true),
+            0.179_004_04,
+            [0.140_253_48, 1.435_418, -0.361_557_57],
+            0.019_021_532,
+        ),
+        (
+            "sight 0.30 m ahead of the butt",
+            stocked(&scene, 0.30),
+            0.109_611_33,
+            [0.134_599_48, 1.508_260_7, -0.261_557_55],
+            0.043_877_143,
+        ),
+        (
+            "sight 0.36 m ahead of the butt",
+            stocked(&scene, 0.36),
+            0.169_611_33,
+            [0.134_599_48, 1.508_260_7, -0.261_557_55],
+            0.043_877_143,
+        ),
+    ];
+    for (name, kit, relief, at, butt_miss) in before {
+        let (drawn, report, w, miss) = aimed_standing(&scene, &kit);
+        assert!(
+            report.relief_m <= RELIEF_MAX_M,
+            "{name}: {}",
+            report.relief_m
+        );
+        assert!(
+            (report.relief_m - relief).abs() < 1e-6,
+            "{name}: relief {:?}, {relief:?} before",
+            report.relief_m
+        );
+        let off = (w.w_axis.truncate() - Vec3::from(at)).length();
+        assert!(
+            off < 1e-6,
+            "{name}: the weapon at {:?}, {at:?} before",
+            w.w_axis.truncate()
+        );
+        assert!(
+            (miss - butt_miss).abs() < 1e-6,
+            "{name}: the butt {miss:?} m from the pocket, {butt_miss:?} before"
+        );
+        for own in [0.07f32, 0.18, 0.3, 0.9] {
+            let other = HoldKit {
+                eye_relief_m: own,
+                ..kit
+            };
+            let (again, ..) = aimed_standing(&scene, &other);
+            assert_eq!(
+                again.pose, drawn.pose,
+                "{name}: an eye relief of {own} m changed the pose"
+            );
+        }
+    }
 }
 
 /// The pose of a body holding `kit` with its weapon `down`, aimed `aim`: what the pose did
