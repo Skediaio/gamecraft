@@ -1252,7 +1252,12 @@ downs the character is computed where the rate changes and goes through the same
   energy its material names and is met no more (`plate_failed`; `hit`'s `plate_wear` and
   `plate_failed`); `plate.set_wear` and `plate.replace` while playing, `plates` in
   `entity.get` and `sim.state`, hashed only while a plate took something; a wasmcheck scenario
-  (`plate-worn`) (*Plates wear*). **Open:** a way to heal, taking a tourniquet off, a dressing for
+  (`plate-worn`) (*Plates wear*). 2026-12-09: a material's `spall` block (`fragments`,
+  `mass_kg`, `speed_mps`, `cone_deg`, `depth_m`): a plate of it throws fragments off its back
+  face into the zone behind it when a round stops in it or goes through it, by the fragment
+  path and never with more energy in all than the round left in the plate; a `spall` event
+  and trigger, a trigger on `plate_failed`, `material.set` sets it while playing, nothing kept
+  and no pinned hash moved (*Spall*). **Open:** a way to heal, taking a tourniquet off, a dressing for
   junctional and truncal wounds (nothing mends a bone or raises a limb's function); the
   visible pose of a wound (M6). Closed since, 2026-12-05: *Treatment and healing*.
 - **Treatment and healing**, done 2026-12-05 (`design/ballistics.md`, *Treatment and

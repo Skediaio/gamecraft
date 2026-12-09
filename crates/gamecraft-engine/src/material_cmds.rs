@@ -16,7 +16,7 @@ use crate::spec::{CommandSpec, ParamType as T, excerpt, nearest, param, spec};
 use crate::world_cmds::probe;
 use gamecraft_world::limits::{MAX_MATERIAL_NAME_CHARS, MAX_MATERIALS};
 use gamecraft_world::{
-    Effect, EntityId, Material, MaterialUsers, SoftGround, Surface, Wear, World, WorldError,
+    Effect, EntityId, Material, MaterialUsers, SoftGround, Spall, Surface, Wear, World, WorldError,
     is_material_name,
 };
 use serde_json::{Value, json};
@@ -81,6 +81,22 @@ fn wear_of(p: &Params<'_>) -> Result<Option<Wear>, CommandError> {
         })
 }
 
+/// The `spall` parameter: the block of a material whose plates throw fragments off their
+/// back face, as the file writes it.
+fn spall_of(p: &Params<'_>) -> Result<Option<Spall>, CommandError> {
+    let Some(v) = p.value("spall") else {
+        return Ok(None);
+    };
+    serde_json::from_value::<Spall>(v.clone())
+        .map(Some)
+        .map_err(|e| {
+            bad(format!(
+                "`spall` must be the block {{fragments, mass_kg, speed_mps, cone_deg, depth_m}}: \
+                 {e}"
+            ))
+        })
+}
+
 /// The `effect` parameter: a preset with its overrides, as the file writes an effect.
 fn effect_of(p: &Params<'_>) -> Result<Option<Effect>, CommandError> {
     let Some(v) = p.value("effect") else {
@@ -132,6 +148,9 @@ pub(crate) fn material_json(m: &Material) -> Value {
         if let Some(wear) = &m.wear {
             fields.insert("wear".to_owned(), json!(wear));
         }
+        if let Some(spall) = &m.spall {
+            fields.insert("spall".to_owned(), json!(spall));
+        }
         if let Some(effect) = &m.effect {
             fields.insert("effect".to_owned(), json!(effect));
         }
@@ -168,6 +187,11 @@ fn material_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandErro
     } else {
         wear_of(&p)?.or_else(|| was.and_then(|m| m.wear.clone()))
     };
+    let spall = if p.is_null("spall") {
+        None
+    } else {
+        spall_of(&p)?.or_else(|| was.and_then(|m| m.spall.clone()))
+    };
     let effect = if p.is_null("effect") {
         None
     } else {
@@ -184,6 +208,7 @@ fn material_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandErro
             .unwrap_or(was.map_or(0.0, |m| m.deflect_mrad_per_m)),
         density_kg_m3,
         wear,
+        spall,
         effect,
     };
     checked(&name, &material)?;
@@ -317,10 +342,11 @@ fn set_spec() -> CommandSpec {
         "material.set",
         "Set Material",
         "Adds a material to the world's `materials` by name, or changes the one that has it: \
-         only the fields given change, and a null `density_kg_m3`, `wear` or `effect` takes \
-         the field off. Works on a running world too (AGENTS.md rule 6): from the next tick a \
+         only the fields given change, and a null `density_kg_m3`, `wear`, `spall` or `effect` \
+         takes the field off. Works on a running world too (AGENTS.md rule 6): from the next tick a \
          round meets the new numbers, so a game master turns a board that let every round \
-         through into one that stops them between two shots; the change is in the state hash \
+         through into one that stops them between two shots, or makes a plate spall between \
+         two shots; the change is in the state hash \
          and the journal, and the document is untouched until the session keeps the result.",
         vec![
             param("name", T::String, NAME_DOC).required(),
@@ -372,6 +398,17 @@ fn set_spec() -> CommandSpec {
                  stops every round the same way. null: none.",
             ),
             param(
+                "spall",
+                T::Object,
+                "What a plate of it throws off its back face when a round stops in it or goes \
+                 through it (design/ballistics.md, *Spall*): {fragments, mass_kg, speed_mps, \
+                 cone_deg, depth_m}, how many fragments, the mass of one in kilograms, its speed \
+                 in metres a second, the half-angle of the cone they leave in about the round's \
+                 direction and how far each goes through tissue in metres. Never more energy in \
+                 all than the round left in the plate. A material without it throws nothing. \
+                 null: none.",
+            ),
+            param(
                 "effect",
                 T::Object,
                 "What a surface of it does when something meets it (design/effects.md): a \
@@ -381,7 +418,7 @@ fn set_spec() -> CommandSpec {
             ),
         ],
         "{name, resistance_mpa, hard, ricochet_deg, deflect_mrad_per_m, density_kg_m3, wear?, \
-         effect?, created}",
+         spall?, effect?, created}",
         json!({"name": "drywall", "resistance_mpa": 270, "deflect_mrad_per_m": 300}),
     )
 }
@@ -413,8 +450,8 @@ fn material_list_spec() -> CommandSpec {
          ploughed_field, snow, ice). The document does not change.",
         vec![],
         "{materials: {name: {resistance_mpa, hard?, ricochet_deg?, deflect_mrad_per_m?, \
-         density_kg_m3?, wear?, effect?}}, surfaces: {name: {friction, rolling_resistance?, \
-         soft?}}}",
+         density_kg_m3?, wear?, spall?, effect?}}, surfaces: {name: {friction, \
+         rolling_resistance?, soft?}}}",
         json!({}),
     )
     .query()

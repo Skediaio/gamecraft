@@ -74,6 +74,7 @@ mod settings_and_care;
 mod soft_ground;
 mod solids;
 mod sound;
+mod spall;
 mod stair;
 mod stance;
 mod steer;

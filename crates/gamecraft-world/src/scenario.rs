@@ -521,6 +521,30 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A plate a character wears took the last of the energy its material lets it absorb and
+    /// protects no more (`docs/design/ballistics.md`, *Plates wear*). `who` fired the round
+    /// that made it fail, `target` the character whose plate it is. Said once in a plate's
+    /// life, until a game master puts a fresh one in its place (`plate.replace`).
+    PlateFailed {
+        /// Only this shooter, or shooters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A plate a character wears threw fragments off its back face into the body behind it
+    /// (`docs/design/ballistics.md`, *Spall*): a round stopped in it or went through it, and
+    /// its material says it spalls. `who` is the shooter, `target` the character whose plate
+    /// it is.
+    Spall {
+        /// Only this shooter, or shooters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// Something met the surface of water (`docs/design/water.md`): a round, or a character
     /// or a thing that fell in. `who` is the shooter of the round or the one who landed,
     /// `target` the water area. By its speed a trigger tells a landing, at a few metres a
@@ -815,6 +839,8 @@ impl When {
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
+            When::PlateFailed { .. } => "plate_failed",
+            When::Spall { .. } => "spall",
             When::Splash { .. } => "splash",
             When::Dived { .. } => "dived",
             When::Surfaced { .. } => "surfaced",
@@ -864,6 +890,8 @@ impl When {
                 | When::Penetrate { .. }
                 | When::Ricochet { .. }
                 | When::Fragment { .. }
+                | When::PlateFailed { .. }
+                | When::Spall { .. }
                 | When::Splash { .. }
                 | When::Dived { .. }
                 | When::Surfaced { .. }
@@ -935,6 +963,8 @@ impl When {
             | When::Penetrate { who, target }
             | When::Ricochet { who, target }
             | When::Fragment { who, target }
+            | When::PlateFailed { who, target }
+            | When::Spall { who, target }
             | When::Dived { who, target }
             | When::Surfaced { who, target }
             | When::Vault { who, target }
