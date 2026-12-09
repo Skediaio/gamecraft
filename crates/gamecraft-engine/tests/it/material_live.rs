@@ -1041,6 +1041,7 @@ fn a_live_change_leaves_the_running_world_as_if_the_document_had_said_it() {
             ricochet_deg: 0.0,
             deflect_mrad_per_m: 300.0,
             density_kg_m3: Some(800.0),
+            spall: None,
             wear: Some(serde_json::from_value(said["wear"].clone()).unwrap()),
         },
     );
