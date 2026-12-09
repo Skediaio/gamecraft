@@ -230,7 +230,9 @@ fn hider(
     extra: Vec<Component>,
 ) -> EntityId {
     let mut tags = vec!["team:red".to_string()];
-    tags.extend(ordered.iter().map(|t| (*t).to_string()));
+    for tag in ordered {
+        tags.push((*tag).to_string());
+    }
     soldier(
         w,
         "guard",
