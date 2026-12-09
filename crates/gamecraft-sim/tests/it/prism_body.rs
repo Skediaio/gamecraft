@@ -482,11 +482,12 @@ fn a_prism_on_the_terrain_follows_a_ground_a_road_levels_under_a_running_world()
         }
     }
     // A ray just over the new bottom of the wall, under the old one: the simulation's own
-    // ray, over the ground it was given, meets the wall there too.
+    // ray over its solids, beside the road (4 m wide, whose levelled surface a ray along
+    // its middle meets first), meets the wall there too.
     let hit = ray::cast(
         sim.world(),
         sim.heights(),
-        [-5.0, now + 0.05, 0.0],
+        [-5.0, now + 0.05, 2.6],
         [1.0, 0.0, 0.0],
         10.0,
         |_| false,

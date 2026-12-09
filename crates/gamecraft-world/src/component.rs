@@ -540,7 +540,7 @@ impl Shape {
             if !self.base.is_flat() {
                 return Err(ctx.invalid(
                     "shape.base",
-                    self.base.name(),
+                    format!("\"{}\"", self.base.name()),
                     "only a prism has a base: give \"kind\": \"prism\" and \"height_m\", or \
                      leave the base out",
                 ));

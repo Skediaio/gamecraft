@@ -10305,7 +10305,11 @@ pub fn prism_body(hashes: &mut Hashes) -> Result<(), String> {
             "the ray uphill met {hit}, not the ramp's wall at 3 m facing -x"
         ));
     }
-    let ray = json!([hit["name"], hit["distance_m"], normal]);
+    let ray = json!([
+        hit.get("name").cloned(),
+        hit.get("distance_m").cloned(),
+        normal
+    ]);
     // The tall prism is pushed at its top edge up the slope: it tips and lies down, its axis
     // along the slope, 12 degrees off a quarter turn, its origin half a metre over the ground
     // along the slope's normal.
