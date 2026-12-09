@@ -89,15 +89,35 @@ pub const RUN_GRIP_M: [f32; 3] = [0.18, -0.22, -0.16];
 /// The nearest the sight comes to the eye when the support hand cannot reach otherwise, metres
 /// (the weapon's own `eye_relief_m` when the arm reaches), and the step between the tries.
 pub const RELIEF_MIN_M: f32 = 0.07;
-/// The furthest the sight is from the eye in the third person, metres: a stock that reaches
-/// further back than the shoulder pocket does (a long one, looked down at) is not pulled
-/// into it; the first person's comfortable relief (`eye_relief_m`, 0.2) is not searched for.
+/// The furthest the sight is from the eye in the third person for a weapon without a stock
+/// to place (no [`HoldKit::butt`]), metres: the first person's comfortable relief
+/// (`eye_relief_m`, 0.2) is not searched for.
 pub const RELIEF_MAX_M: f32 = 0.18;
 /// The furthest a stock pushes the sight from the eye in the third person, metres: aimed, the
 /// relief that puts the butt in the shoulder pocket is taken up to this (a rear sight far down
-/// a long stock), or up to the weapon's own `eye_relief_m` when that is larger.
+/// a long stock), or up to the weapon's own `eye_relief_m` when that is larger
+/// ([`stock_relief_max`]). It was [`RELIEF_MAX_M`] until 2026-12-09, which pulled a stock that
+/// needs more into the body.
 pub const RELIEF_STOCK_MAX_M: f32 = 0.35;
+/// The largest relief any weapon declares, metres (`gamecraft_world::held::EYE_RELIEF_MAX_M`):
+/// no stock pushes the sight further, whatever a kit says.
+pub const RELIEF_LIMIT_M: f32 = gamecraft_world::held::EYE_RELIEF_MAX_M as f32;
 pub const RELIEF_STEP_M: f32 = 0.02;
+/// The most steps of [`RELIEF_STEP_M`] the relief gives way by while the support hand is out
+/// of reach: more than [`RELIEF_LIMIT_M`] down to [`RELIEF_MIN_M`] takes.
+const RELIEF_TRIES: u32 = 64;
+
+/// The furthest the stock of a weapon with the eye relief `eye_relief_m` may push its sight
+/// from the eye in the aimed third person, metres: the larger of [`RELIEF_STOCK_MAX_M`] and
+/// the weapon's own relief, never past [`RELIEF_LIMIT_M`]. A relief that is not a number
+/// counts as none.
+pub fn stock_relief_max(eye_relief_m: f32) -> f32 {
+    if eye_relief_m.is_finite() {
+        eye_relief_m.clamp(RELIEF_STOCK_MAX_M, RELIEF_LIMIT_M)
+    } else {
+        RELIEF_STOCK_MAX_M
+    }
+}
 /// The share of its length an arm is asked to stretch: further is a stated miss.
 pub const REACH_SHARE: f32 = 0.97;
 /// Aimed, how far the sight is beside the `eyes` joint, metres, along the head's own right:
@@ -396,7 +416,8 @@ impl Skeleton {
     /// cheek weld ([`Skeleton::weld`]: the shoulders, the head's roll and tuck, the right eye
     /// and the shoulder pocket); the weapon's frame is worked out (aimed: its sight in front
     /// of the right eye along the bore, the relief that puts the stock's butt in the pocket
-    /// ([`HoldKit::butt`]), else [`HoldKit::eye_relief_m`], nearer, down to [`RELIEF_MIN_M`],
+    /// ([`HoldKit::butt`], up to [`stock_relief_max`]), else [`HoldKit::eye_relief_m`] (up to
+    /// [`RELIEF_MAX_M`]), nearer, down to [`RELIEF_MIN_M`],
     /// once the support shoulder has swung forward, until the support hand reaches; at the hip:
     /// the grip at [`LOW_GRIP_M`] from the shoulders, the muzzle [`LOW_PITCH_DEG`] down and
     /// [`LOW_YAW_DEG`] across); the right arm reaches the hand frame that puts the grip in the fist and the left
@@ -639,14 +660,14 @@ impl Skeleton {
         };
         let mut relief = kit.eye_relief_m.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
         // Aimed in the third person, the stock decides the relief: the one that puts its butt
-        // in the pocket, as far as the arm allows.
+        // in the pocket, as far as the stock needs ([`stock_relief_max`]) and the arm allows.
         if given.is_none()
             && let (Some(pocket), Some(butt)) = (weld.as_ref().and_then(|w| w.pocket), kit.butt)
         {
             let to_butt = turn * ((butt - kit.sight) * sk);
             let raw = (pocket - eye_at - to_butt).dot(dir);
             if raw.is_finite() {
-                relief = raw.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
+                relief = raw.clamp(RELIEF_MIN_M, stock_relief_max(kit.eye_relief_m));
             }
         }
         // The support shoulder swings further forward, as far as that closes the distance the
@@ -672,7 +693,7 @@ impl Skeleton {
                 }
             }
         }
-        for _ in 0..32 {
+        for _ in 0..RELIEF_TRIES {
             if given.is_some() {
                 break;
             }

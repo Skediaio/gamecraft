@@ -227,9 +227,12 @@ player sees.
        down and 0.02 m forward, in the posed chest's axes (`POCKET_M`; the sandbox game's
        estimate); the butt is the centre of the model's rear face (its box), at half the sight's
        height (`HoldKit::butt`); without a box there is no weld but the roll;
-    5. the relief is the one that puts the butt in the pocket along the bore, from 7 cm to 18 cm
-       (`RELIEF_MIN_M`, `RELIEF_MAX_M`: it was 10 cm); the support shoulder then swings further
-       forward as far as the handguard is out of reach (at most 30 degrees more,
+    5. the relief is the one that puts the butt in the pocket along the bore, from 7 cm up to
+       35 cm, or the weapon's own `eye_relief_m` when that is larger (`RELIEF_MIN_M`,
+       `RELIEF_STOCK_MAX_M`, `stock_relief_max`; it was 18 cm, `RELIEF_MAX_M`, until 2026-12-09,
+       which pulled a stock whose sight is far down it into the body, and 10 cm before that;
+       `RELIEF_MAX_M` is still the cap of a weapon without a stock); the support shoulder then
+       swings further forward as far as the handguard is out of reach (at most 30 degrees more,
        `PROTRACT_MORE_DEG`), and only then the relief shrinks as before.
     **Held to** (`WELD_TOLERANCE_M`, standing, measured on the mannequin for the example weapon
     and for stocks with the sandbox game's M16A4 and M249 sockets, level and 15 degrees up and
