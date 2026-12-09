@@ -11934,16 +11934,16 @@ pub fn fall_into_water(hashes: &mut Hashes) -> Result<(), String> {
         {"zone": "leg_right", "facing": "all", "material": "leather", "thickness_m": 0.005},
     ]});
     let mut ids: Vec<u64> = Vec::new();
+    let plain = json!({"type": "health"});
     let armored = json!({"type": "health", "armor": 20});
-    let none: Vec<Value> = Vec::new();
     for (name, x, height_m, extra) in [
-        ("Soft", 0.0, 10.0, none.clone()),
-        ("Hard", 10.0, 20.0, vec![zones.clone()]),
-        ("Booted", 20.0, 20.0, vec![zones.clone(), boots, armored]),
-        ("Fatal", 30.0, 60.0, none),
-        ("Puddled", 60.0, 20.0, Vec::new()),
+        ("Soft", 0.0, 10.0, vec![plain.clone()]),
+        ("Hard", 10.0, 20.0, vec![plain.clone(), zones.clone()]),
+        ("Booted", 20.0, 20.0, vec![armored, zones, boots]),
+        ("Fatal", 30.0, 60.0, vec![plain.clone()]),
+        ("Puddled", 60.0, 20.0, vec![plain]),
     ] {
-        let mut components = vec![json!({"type": "character"}), json!({"type": "health"})];
+        let mut components = vec![json!({"type": "character"})];
         components.extend(extra);
         let id = run(
             &mut session,

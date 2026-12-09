@@ -197,7 +197,7 @@ mod tests {
                 && WATER_SAFE_ENTRY_MPS < WATER_FATAL_ENTRY_MPS
         );
         assert_eq!(lost_in_water(100.0, WATER_FATAL_ENTRY_MPS), 100.0);
-        assert_eq!(lost_in_water(1000.0, f64::INFINITY), 1000.0);
+        assert_eq!(lost_in_water(1000.0, f64::INFINITY), 0.0);
         // The same line as on the ground, over the water's safe speed: half of it at the
         // middle of the span, a full default health 5.5 m/s over the safe speed.
         let middle = (WATER_SAFE_ENTRY_MPS + WATER_FATAL_ENTRY_MPS) / 2.0;

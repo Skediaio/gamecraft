@@ -268,7 +268,17 @@ fn a_landing_nobody_feels_fires_no_fall_trigger() {
         "sim.input",
         json!({"entity": "Jumper", "jump": true}),
     );
-    let (events, fired, reports) = stepped(&mut s, 150, "Jumper");
+    let (mut events, mut fired, mut reports) = stepped(&mut s, 3, "Jumper");
+    // The button is let go of: a jump that is held repeats at every landing.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Jumper", "jump": false}),
+    );
+    let (more, fired_more, later) = stepped(&mut s, 150, "Jumper");
+    events.extend(more);
+    fired.extend(fired_more);
+    reports.extend(later);
     assert!(
         reports.iter().any(|c| c["grounded"] == json!(false)),
         "it was in the air"
@@ -287,12 +297,12 @@ fn a_fall_into_deep_water_hurts_by_the_speed_the_body_entered_it_with() {
         "water.add",
         json!({"name": "Pond", "level_m": 3.0, "outline": [[2, -20], [12, -20], [12, 20], [2, 20]]}),
     );
-    // A non-swimmer with 100 health, 17 m above the water: it sinks to the bed, and its
-    // landing hurts by the speed its feet crossed the surface with.
+    // A non-swimmer with 100 health, 20 m up, 17 m above the water: it sinks to the bed, and
+    // its landing hurts by the speed its feet crossed the surface with.
     run(
         &mut s,
         "entity.add",
-        json!({"name": "Diver", "position": [7, 17, 0], "components": [
+        json!({"name": "Diver", "position": [7, 20, 0], "components": [
             {"type": "character"}, {"type": "health"}]}),
     );
     run(&mut s, "var.set", json!({"name": "hurts", "value": 0}));

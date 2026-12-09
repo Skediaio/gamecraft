@@ -149,12 +149,14 @@ As built (2026-12-09):
   in deep water), and `Sim::landed` asks by the entry speed when there is one.
 - Tests (`crates/gamecraft-sim/tests/it/falls_water.rs`): 10 m into 3 m of water costs
   nothing, with the one `splash`; 20 m costs the line, swimmer or not, and 30 m leaves a
-  soldier down; 30 m into a metre of water is ground; 60 m is all of it, and just under the
-  fatal entry speed leaves a character with 1000 health up; the entry is kept from the surface
-  to the bed, and the same run twice gives the same hash; a character moved by hand under the
-  surface is not in that fall any more; a jump in shallow water is a jump. The engine's
-  `tests/it/falls.rs` and `gamecraft-wasmcheck`'s `fall-into-water` play it through commands,
-  natively and as wasm.
+  soldier down; a 4 m drop into water up to as deep as a character wades is the ground's fall,
+  swimmer or not, and just deeper than that costs nothing; 60 m is all of it, and just under
+  the fatal entry speed leaves a character with 1000 health up; the entry is kept from the
+  surface to the bed, and the same run twice gives the same hash; a character moved by hand
+  under the surface is not in that fall any more; a jump in shallow water is a jump; a body
+  dropped over the edge of a water area lands by the side it is on, without a complaint. The
+  engine's `tests/it/falls.rs` and `gamecraft-wasmcheck`'s `fall-into-water` play it through
+  commands, natively and as wasm.
 
 ## Hit zones
 

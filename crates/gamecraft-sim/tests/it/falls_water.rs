@@ -413,7 +413,7 @@ fn a_character_moved_by_hand_under_the_surface_starts_another_fall() {
     }
     let falls = of_kind(&events, "fall");
     assert_eq!(falls.len(), 1, "{events:?}");
-    assert_eq!(number(&falls[0], "damage"), 1000.0, "the bed, at 28 m/s");
+    assert_eq!(number(&falls[0], "damage"), 1000.0, "the bed, 30 m below");
     assert!(health(&sim, id) == 0.0);
 }
 
