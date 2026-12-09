@@ -31,7 +31,7 @@ use serde_json::{Map, Value, json};
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
-const FINGERPRINT: u64 = 0x0ce_a17;
+const FINGERPRINT: u64 = 0x000c_ea17;
 const ENGINE: &str = "test-engine";
 
 /// Flat land and two players eight metres apart, each a coloured block of a person's size.
