@@ -9851,7 +9851,7 @@ pub fn vehicle_soft_ground(hashes: &mut Hashes) -> Result<(), String> {
             &json!({"entity": car, "throttle": 1.0}),
         )?;
         play.mark("full throttle")?;
-        play.step(270)?;
+        play.step(180)?;
         let straight_mps = speed(&mut play)?;
         run(
             &mut play.session,
@@ -11585,9 +11585,8 @@ const HANDBRAKE_TURN_TICKS: u64 = 840;
 /// The engine's force of the two cars, newtons: the default car's own, which its rear tyres
 /// hold without spinning.
 const HANDBRAKE_TURN_ENGINE_N: f64 = 4000.0;
-/// The drag of the two cars, newtons per (m/s)^2: a third of the default car's, so that they
-/// reach 11 m/s in four and a half seconds and a car on its handbrake keeps rolling long
-/// enough to show the turn.
+/// The drag of the two cars, newtons per (m/s)^2: twenty-four times the default's (0.5), so
+/// that they reach 11 m/s, not 15, in four and a half seconds and stop within the scene.
 const HANDBRAKE_TURN_DRAG: f64 = 12.0;
 /// How much further, degrees, the handbrake car must turn in the second and a half of the
 /// handbrake than the other car does.
