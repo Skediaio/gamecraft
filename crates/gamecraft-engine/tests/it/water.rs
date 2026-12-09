@@ -1513,3 +1513,181 @@ fn while_playing_a_wader_is_pushed_by_the_flow_and_the_state_says_it() {
     s.run("sim.step", &json!({"seconds": 5})).unwrap();
     assert_eq!(x_of(&mut s, "Wader"), x, "still water carries nothing");
 }
+
+/// A river along the x axis from (0, 0) through (40, 0) to (80, 0), 1 m over the flat ground,
+/// 8 m wide at its source and its mouth and 4 m wide at its middle point, running at 1 m/s
+/// where it is 8 m wide.
+fn narrowing_river() -> Value {
+    json!({"name": "Narrows", "level_m": 1, "river": {
+        "points": [[0, 0], [40, 0], [80, 0]], "levels_m": [0, 0, 0],
+        "width_m": 8, "speed_mps": 1, "widths_m": [null, 4, null]}})
+}
+
+#[test]
+fn a_river_with_a_width_per_point_narrows_and_runs_faster_where_it_does() {
+    let mut s = flat();
+    let added = s.run("water.add", &narrowing_river()).unwrap();
+    // Two trapezoids of 40 m between 8 m and 4 m, and half a disc of 8 m at either end.
+    assert!(
+        near(
+            number(&added["area_m2"]),
+            2.0 * 40.0 * 6.0 + core::f64::consts::PI * 16.0
+        ),
+        "{added}"
+    );
+    assert_eq!(added["flow_mps"], json!([1.0, 0.0]), "at the source");
+    let e = s.run("entity.get", &json!({"id": "Narrows"})).unwrap();
+    assert_eq!(
+        e["components"][0]["river"]["widths_m"],
+        json!([null, 4.0, null]),
+        "{e}"
+    );
+    // At the narrow point the bank is 2 m from the centre line and the water runs twice as
+    // fast in mid-stream; a quarter of the way to it the river is 7 m wide.
+    let said = s
+        .run(
+            "query.ground",
+            &json!({"points": [[40, 0], [40, 1.9], [40, 2.1], [10, 3.4], [10, 3.6], [0, 0], [20, 0]]}),
+        )
+        .unwrap();
+    let points = said["points"].as_array().unwrap();
+    assert_eq!(points[0]["surface"], "water", "{said}");
+    assert_eq!(points[0]["water_flow_mps"], json!([2.0, 0.0]));
+    assert_eq!(points[1]["surface"], "water", "inside the narrow bank");
+    assert_eq!(points[1]["water_level_m"], 1.0);
+    assert_eq!(points[2]["surface"], "ground", "outside the narrow bank");
+    assert_eq!(points[2]["water_flow_mps"], Value::Null);
+    assert_eq!(points[3]["surface"], "water");
+    assert_eq!(points[4]["surface"], "ground");
+    assert_eq!(points[5]["water_flow_mps"], json!([1.0, 0.0]));
+    assert!(near(number(&points[6]["water_flow_mps"][0]), 8.0 / 6.0));
+    // The document round-trips with its widths.
+    assert_eq!(
+        &World::from_json(&s.document().to_json().unwrap()).unwrap(),
+        s.document()
+    );
+    // `water.set` changes the fields it names: another speed keeps the widths, and other
+    // widths keep the speed.
+    let edited = s
+        .run(
+            "water.set",
+            &json!({"id": "Narrows", "river": {"speed_mps": 2}}),
+        )
+        .unwrap();
+    assert_eq!(edited["flow_mps"], json!([2.0, 0.0]));
+    let g = s
+        .run("query.ground_height", &json!({"x": 40, "z": 0}))
+        .unwrap();
+    assert_eq!(g["water_flow_mps"], json!([4.0, 0.0]));
+    s.run(
+        "water.set",
+        &json!({"id": "Narrows", "river": {"widths_m": [4, null, null]}}),
+    )
+    .unwrap();
+    let g = s
+        .run("query.ground_height", &json!({"x": 0, "z": 0}))
+        .unwrap();
+    assert_eq!(
+        g["water_flow_mps"],
+        json!([4.0, 0.0]),
+        "narrow at the source"
+    );
+    let g = s
+        .run("query.ground_height", &json!({"x": 40, "z": 3.9}))
+        .unwrap();
+    assert_eq!(g["surface"], "water", "8 m wide at the middle point now");
+    // No widths: the river of one width it was before it had any.
+    s.run(
+        "water.set",
+        &json!({"id": "Narrows", "river": {"widths_m": []}}),
+    )
+    .unwrap();
+    let e = s.run("entity.get", &json!({"id": "Narrows"})).unwrap();
+    assert!(e["components"][0]["river"].get("widths_m").is_none(), "{e}");
+    let g = s
+        .run("query.ground_height", &json!({"x": 0, "z": 3.9}))
+        .unwrap();
+    assert_eq!(g["surface"], "water");
+    assert_eq!(
+        s.run("query.ground_height", &json!({"x": 40, "z": 0}))
+            .unwrap()["water_flow_mps"],
+        json!([2.0, 0.0])
+    );
+    // Undo brings the widths back.
+    s.undo().unwrap();
+    let e = s.run("entity.get", &json!({"id": "Narrows"})).unwrap();
+    assert_eq!(
+        e["components"][0]["river"]["widths_m"],
+        json!([4.0, null, null])
+    );
+}
+
+#[test]
+fn bad_widths_of_a_river_are_refused_by_name_and_change_nothing() {
+    let mut s = flat();
+    s.run("water.add", &narrowing_river()).unwrap();
+    let two = json!([[0, 0], [10, 0]]);
+    for (command, params, needles) in [
+        (
+            "water.add",
+            json!({"river": {"points": two, "levels_m": [0, -1], "widths_m": 4}}),
+            &["`river.widths_m` must be [w or null, ...]"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": two, "levels_m": [0, -1], "widths_m": [4, "wide"]}}),
+            &["`river.widths_m[1]` must be a number", "null"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": two, "levels_m": [0, -1], "widths_m": [4]}}),
+            &["water.river.widths_m", "1 widths", "one per point"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": two, "levels_m": [0, -1], "widths_m": [4, 0]}}),
+            &["water.river.widths_m[1]", "0.1 to 500"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": two, "levels_m": [0, -1], "widths_m": [501, null]}}),
+            &["water.river.widths_m[0]", "501"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": two, "levels_m": [0, -1], "width_m": 8, "speed_mps": 10,
+                             "widths_m": [null, 2]}}),
+            &["water.river.widths_m[1]", "40 m/s", "at most 20 m/s"][..],
+        ),
+        (
+            "water.add",
+            json!({"river": {"points": two, "levels_m": [0, -1], "widths": [4, 4]}}),
+            &["`river` has no field `widths`", "widths_m"][..],
+        ),
+        (
+            // A speed its narrow point does not allow.
+            "water.set",
+            json!({"id": "Narrows", "river": {"speed_mps": 12}}),
+            &["water.river.widths_m[1]", "24 m/s"][..],
+        ),
+        (
+            // Another course keeps the widths it had: one per point of the new one is needed.
+            "water.set",
+            json!({"id": "Narrows", "river": {"points": two, "levels_m": [0, -1]}}),
+            &[
+                "water.river.widths_m",
+                "3 widths",
+                "one per point of the course: 2",
+            ][..],
+        ),
+        (
+            "entity.add",
+            json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water",
+                "river": {"points": [[0, 0], [1, 0]], "levels_m": [0, 0], "widths_m": [1, -2]}}]}),
+            &["water.river.widths_m[1]", "-2"][..],
+        ),
+    ] {
+        refuse(&mut s, command, params, needles);
+    }
+    let _ = snapshot(&s);
+}

@@ -691,7 +691,8 @@ width and a speed, read by every rule that reads an area and drawn as a sloped s
   breakpoints anyway. The surface never rises along the course (refused), and falls in a
   straight line between two points.
 - **One width for the whole river** (`width_m`), one strip with round ends. A river that widens
-  is two rivers, as a weir is (a step in the surface is refused).
+  is two rivers, as a weir is (a step in the surface is refused). (Since 2026-12-09 a river may
+  name a width per point: *A river's width per point, and a discharge that is kept*.)
 - **The water is found from the nearest piece of the course**, and the piece downstream counts
   where two are as near, so a course that crosses itself is its lower reach there. Every reader
   goes through one function (`water_areas`' `surface_at`), as for an area: of several waters the
@@ -715,7 +716,47 @@ width and a speed, read by every rule that reads an area and drawn as a sloped s
   only; `gamecraft-wasmcheck`'s `river-carry` scenario plays it natively and as wasm.
 
 Open after this: a river that shapes the terrain (a bed cut into the ground), a river that
-widens, a sloped river's reflections in the picture.
+widens (built 2026-12-09, below), a sloped river's reflections in the picture.
+
+### 2026-12-09: A river's width per point, and a discharge that is kept
+
+`design/water.md` left "a river that widens and narrows: its width is one number" open. A river
+may now name a width at each point of its course (`river.widths_m`; `design/water.md`, *A river
+that widens and narrows*). Decisions:
+
+- **A list beside `levels_m`, one per point, with `null` for a point that takes `width_m`.**
+  The course is a list of `[x, z]` pairs with its levels in a list beside it, and a road has
+  `widths_m` beside its points too: the same shape and the same name. A road's list has no
+  `null`; a river's has, because most of a river has its one width and a narrows is one point
+  of it. An empty list is a river of one width, and so is one whose points all take `width_m`:
+  such a river is read by the arithmetic it always had, to the bit, so no world without widths
+  moves a hash or a pixel.
+- **The width goes in a straight line between two points,** as the level does: a piece is the
+  trapezoid between its cross-sections. A point is in the river when a piece holds it, within
+  half the width at its station of that piece; of several the nearest counts, downstream of two
+  as near. "The nearest piece of all, if it is near enough" (the rule of one width) would call
+  a point dry that a wider piece further off covers; in a river of one width the two rules are
+  the same rule.
+- **The discharge is kept by the width alone**: `speed_mps` is the mid-stream speed where the
+  river is `width_m` wide, and where it is `w` wide the water runs at `speed_mps * width_m / w`.
+  Narrower is faster by the ratio of the widths, and the depth profile is unchanged. Chosen
+  over a speed per point: one number says how much water the river carries
+  and the narrows follow from it, which is what a narrows is. The depth does not enter: the
+  surface is the course's and the bed the terrain's, and the simulation has no cross-section.
+- **A width that would make the water pass 20 m/s is refused** (`WATER_FLOW_MAX_MPS`), naming
+  `water.river.widths_m[i]` with the speed it would give and the least width allowed, rather
+  than clamped: a clamped speed would break the rule the document states. A course built by
+  hand (not through a document) is clamped to the limit and covers nothing when a width is not
+  a positive number.
+- **`water.set` keeps the widths with the rest** when the course changes, so a course of
+  another number of points is refused until its widths are given (or `[]`), as its levels are.
+- **The picture draws the same trapezoids** (`water_strip`), with the half-discs and the
+  slices outside the bends at the width of their point. The cut that draws the inside of a bend
+  once is made only where the river has one width through the bend: it is the cut of two strips
+  of one width.
+
+Open after this: the cut of a bend the river widens through; a current that turns towards a
+narrowing; a depth that enters the speed.
 
 ### 2026-12-08: A clip of a model's nodes loops and blends where its file says so, a model may autoplay a clip, and a host without a window is handed the steps' shots
 
