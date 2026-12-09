@@ -51,11 +51,15 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   kicks what fired it and lights a muzzle flash at the point the simulation names. A host that
   has no window to do so with every frame (`view.render`, the MCP server) gets the last
   second's shots from the session (`Session::shots`, `RenderRequest::shots`) and hands them
-  over with every picture (`clips.md`, *A host without a window*, 2026-12-08).
+  over with every picture (`clips.md`, *A host without a window*, 2026-12-08). The window
+  takes its shots from that same list, each once (`Session::take_shots`), and a shot `sim.fire`
+  fired in the tick the world stands on is in a picture taken before the step that reports it.
 - **The kick**: what fired turns up 2 degrees and slides back 5 cm, at the top of the kick, on
   a spring of 8 Hz damped by half: back through rest in 60 ms, a small dip the other way, at
   rest from half a second on. It moves what the entity holds (its attachments) and, when the
-  entity is not a character, its own model: a mounted weapon. A weapon held in the first
+  entity is not a character, its own model: a mounted weapon; never a shape, which has no
+  model to pose, so a box with a launcher is counted among a picture's kicks (`stats.shots`)
+  and draws nothing of it, as in the window. A weapon held in the first
   person is kicked whole, at its root, and its moving parts not again (`held-weapon.md`); its
   flash shows at the weapon's own muzzle. A first-person camera adds the
   same angle to its pitch ([`WorldRenderer::recoil_deg`]). In the model's own frame the
@@ -555,10 +559,11 @@ the journal, so a replay derives them again.
 
 ## Open
 
-- Only the window hands the shots of the launcher's parts over. `view.render` and the MCP
-  server have no way to show such a play: the automation host should feed them the `shots` of
-  the steps it runs. (A character's clip by name is `anim.play`, above, and every host hands
-  its plays over.)
+- The first-person camera of a picture does not take the picture's spring kick of the player's
+  own shot: the window raises its camera's pitch by it ([`WorldRenderer::recoil_deg`], not
+  under reduced motion), `view.render`'s first-person camera is level. The weapon's kick, the
+  flash and the clips reach a picture since 2026-12-08 (*The shot*). (A character's clip by
+  name is `anim.play`, above, and every host hands its plays over.)
 - A weapon's play is still one clip, once. Looping a part's clip, blending two of them, a
   clip that follows a projectile's flight, and a sound with the clip. (A character's
   locomotion loops and blends; see above.)

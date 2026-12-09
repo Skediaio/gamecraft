@@ -90,6 +90,58 @@ Why: the engine has the mechanism and a pack the numbers (rule 16); what an agen
 hash it can test (rules 4 and 11); and the three estimates (1 m/s, 0.5 m/s, 10 health a
 second) are named constants, as `WADE_MAX_DEPTH_M` is, until a pack measures them.
 
+### 2026-12-08: A layer hides what it covers: the regions of the body as one table, the region of a triangle by the joints that weigh most on it, and the slot's usual layer where an item sets none
+
+The roadmap's characters item left "the hidden-under-layer rules" open: where a layer covers
+another, the one under it poked through when the skin moved (a shirt's chest through a vest
+at a shoulder, in a crouch), because the two are weighted to different joints and the vest
+could only hide the body's own nodes by name (`design/characters.md`, *Layers hide what they
+cover*). Decisions:
+
+- **The regions an item covers are its `hides`**, the field it had since 2026-12-03 ("the
+  body regions it hides fully"), not a new `covers`: `covers` is the list of sockets whose
+  lower items are dropped, and a garment saying what it covers in one word for the body and
+  for the layers under it is one rule, not two. The list is the sixteen of `skeleton.md`
+  (`gamecraft_world::gear::REGIONS`, every canonical joint in exactly one, held to
+  `tools/characters/canonical-humanoid.json` by a test) and the mannequin's region nodes are
+  named by it, so a garment's `hides` hides the body's nodes by name as before *and* the
+  triangles of every lower layer by their region.
+- **A triangle's region is where its corners weigh most**, summed per region over the three
+  corners, the lowest region on a tie: the rule of `tools/characters/base_body.py`, so a body
+  the script split and the same body's triangles at run time agree. A palette row counts for
+  the canonical joint it follows (the rig check's name: a joint map applied, an extra joint
+  under its nearest canonical ancestor). A rigid part, a triangle the lists do not hold
+  whole, a weight that is not a number and a joint the table does not name are of no region
+  and are drawn. One function decides ([`Regions::hides`]), in `gamecraft-world`, with no
+  GPU; the renderer filters each skinned prim's indices through it in a variant of the model.
+- **Only a higher layer hides; equal layers both draw.** For each worn item the regions of
+  the items above it are left out of its triangles; the body is under everything (the union,
+  as before). An item hides nothing of itself.
+- **An item whose `layer` is 0 takes the usual layer of its slot** (the *Layer* column of the
+  gear table: `uniform_top` 20, `armour` 40, ...), so a pack that names slots and no layers
+  gets clothing under a vest under plates. Chosen over keeping 0: the brief's "base clothing
+  1, vest 2, plates 3, pouches 4" is the table's own order, and an explicit layer still wins.
+  The order within the list is unchanged for any list that set layers, as every example did.
+- **A `hides` entry that is no region is refused** by the world's validation, naming the
+  field, the value and the nearest region: it was a silent no-op before (nothing was hidden),
+  and rule 4 asks for a sentence. A list that never went through validation resolves without
+  a panic and hides nothing by such a name.
+- **Nothing hidden, nothing hashed.** `entity.get` answers `gear` with each item's layer, the
+  regions it hides, those a higher layer hides of it and by which; `view.render`'s model rows
+  carry `covered_triangles`. It is all render-side: `wears` is data as before, the
+  `postcard` form of the component does not change, and no pinned hash moves (the full gate's
+  wasm-hash job names none).
+- **Not done:** a partial cover (a short sleeve, a low-cut vest) still needs the lower item's
+  `deflated` variant or a finer split of the regions; a gear attachment on a socket (the
+  older path) hides the body by its file's declaration and has no layer; the regions are the
+  canonical body's.
+
+Evidence: `gamecraft-world`'s `gear::tests` (the triangle's region from its weights, a vest
+over a shirt hiding the shirt's torso and not its sleeves, equal layers both drawing, the
+nearest region), `gamecraft-engine`'s `tests/it/models.rs` (`entity.get`'s `gear`, the
+refusal), and the GPU test `gear_worn::a_vest_hides_the_shirt_under_it` with its stills
+`gear-layers-before.png` and `gear-layers-after.png`, crouched.
+
 ### 2026-12-08: Water with a flow carries what is in it: a swimmer at the whole flow, a wader by a share that grows with the depth, a loose body by drag
 
 The roadmap's water item left "rivers with a flow" open. Water can flow now, and it carries
@@ -168,6 +220,35 @@ clips and blends*). Decisions:
   already (`Shots`). The same flash twice is one (`Playback::flash`), so pictures in a row
   change nothing the second time. One second, because the kick is over in half a second and a
   picture is taken within that of the steps it draws.
+
+### 2026-12-08: A picture's answer says what it showed of the shots; the window takes its shots from the engine's list; a shot fired in the standing tick shows before its step
+
+Three additions to the day's entry above (a host without a window is handed the steps' shots):
+
+- **The window takes its shots from the same list** (`Session::take_shots`), each once, read
+  by the function a host reads a report with (`ShotState::of`). Before, the window parsed
+  each step's answer itself while the engine kept a list of its own for the pictures: two
+  readings of one shot, free to drift apart. One list serves the window, `view.render` and
+  MCP, so a picture and the window play the same shot with the same clip fitted to the same
+  numbers. Chosen over the window keeping its way: a second reading is a second place to be
+  wrong.
+- **A shot by command (`sim.fire`) shows from the moment it is fired.** It fires in the tick
+  the world stands on and the next `sim.step` reports it; a picture taken between the two is
+  handed what the simulation still holds (`Sim::shots_pending`). An agent's `sim.fire` then
+  `view.render` is the plainest way to look at a shot, and it showed nothing before. The
+  window hears it with the step, as before; nothing is kept twice (the pending shot is the
+  one the step reports, and it is in one list only until then).
+- **`view.render`'s `stats.shots` is `{flashes, kicks, clips}`**: what the picture shows at
+  its clock of the shots it was handed (`Playback::shots_drawn`), in the style of
+  `stats.marks`. A flash lives two frames: an agent that stepped too far to see one is told,
+  instead of reading a still and guessing.
+- The list is bounded by age and by count: a second ([`SHOTS_KEPT_S`], the window's own
+  window) and at most 256 shots (`SHOTS_MAX`), the oldest going first.
+
+No state hash moved: nothing of it is simulation state. Open, and written down
+(`design/animation.md`): the first-person camera of a picture does not take the picture's
+spring kick of the player's own shot; the weapon's kick, the flash and the clips do.
+
 ### 2026-12-08: A team reports contact as an event, its leader waits for a follower left behind, a patrol takes a stance from alertness, and a team has a formation
 
 M7's three open items of `design/ai.md` (*What is not here yet*), built in one go. Decisions:
@@ -216,7 +297,6 @@ every brain; a team that walks round a wall loses a member for good if nobody wa
 wary patrol that walks upright was the most visible gap between the alertness a patrol has
 and what it does with it. Every hash of a world that sets none of it holds: nothing of it is
 written unless a flag is set, a leader waits or a formation is named.
-
 
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
@@ -2109,7 +2189,6 @@ Decisions:
 - **A refused try is still an event.** `door.open` with a `who` on a locked door fails, naming
   the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
   try, not for the command's success (`Edit::raise_even_when_failed`).
-
 
 ### 2026-12-04: A tyre's force comes from its slip by the Magic Formula over a stored slip, and the library's grip is retired
 
@@ -7804,7 +7883,6 @@ project was open.
   local storage, as before: it has no files. The command line's own file arguments (`--file`,
   `--from`, a journal's path) stay relative to the folder it runs in.
 
-
 ## Open
 
 ### Brakes and tyres: the default brake locks the rear wheels
@@ -8064,7 +8142,6 @@ release, and the zips were never made on a Windows system. Decisions:
 Why: the build hosts have no linker for Windows, and a cross-build on mingw was never tried
 on the system it is for; GitHub's Windows runner has the toolchain, and the export is one
 command that runs there as on Linux. The job is complete but untested: no release has run it.
-
 
 ### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
 
@@ -8857,7 +8934,6 @@ mechanism (`AGENTS.md`, rule 16): a card and a launcher say numbers, no weapon i
   says it while a launcher acts (`recoil-and-sway`: its "kick and sway" checkpoints). The
   other scenarios' checkpoints are state hashes and stand.
 
-
 ### 2026-12-06: A character held back by what the mesh does not know says so after a second, is got round by a sidestep and then a new way, and its order fails naming what held it
 
 M7's last open point of the mesh (`design/navigation.md`, *Held back by what the mesh does
@@ -9076,7 +9152,6 @@ standing in the car where a head should be was worse than no driver in the pictu
   the model's place.
 - **No hash moves**: a document that hides nobody keeps its text, and the flag is not state the
   simulation hashes.
-
 
 ### 2026-12-08: Any entity can belong to another; a body and a character carry their children, and below them a child holds no collider
 

@@ -252,6 +252,54 @@ mod tests {
         assert!(is_canonical(HIPS) && !is_canonical("Hips"));
     }
 
+    /// Every canonical joint lies in exactly one of the sixteen body regions of the worn
+    /// gear's table (`gamecraft_world::gear::REGIONS`), the one the JSON file names for it,
+    /// and no region names a joint the skeleton does not have: what a garment's `hides` hides
+    /// of a body and of the layers under it is found by it
+    /// (`docs/design/skeleton.md`, *Body regions*).
+    #[test]
+    fn every_joint_is_in_the_region_the_json_file_names() {
+        #[allow(clippy::disallowed_methods)]
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tools/characters/canonical-humanoid.json"),
+        )
+        .expect("the canonical skeleton's JSON is in the repository");
+        let root: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+        let regions = gamecraft_world::gear::REGIONS;
+        assert_eq!(regions.len(), 16);
+        for (name, _) in JOINTS {
+            let in_table: Vec<&str> = regions
+                .iter()
+                .filter(|r| r.joints.contains(&name))
+                .map(|r| r.name)
+                .collect();
+            assert_eq!(in_table.len(), 1, "{name} is in {in_table:?}");
+            assert_eq!(
+                gamecraft_world::gear::region_of_joint(name).map(|i| regions[usize::from(i)].name),
+                Some(in_table[0])
+            );
+        }
+        for row in root["joints"].as_array().expect("it has joints") {
+            let name = row["name"].as_str().expect("a name");
+            let said = row["region"].as_str().expect("a region");
+            assert_eq!(
+                gamecraft_world::gear::region_of_joint(name).map(|i| regions[usize::from(i)].name),
+                Some(said),
+                "{name}"
+            );
+        }
+        for r in regions {
+            assert!(r.joints.iter().all(|j| is_canonical(j)), "{}", r.name);
+        }
+        // Sixteen regions fit the set's bits.
+        assert!(
+            gamecraft_world::gear::Regions::all_named(regions.iter().map(|r| r.name))
+                .names()
+                .eq(regions.iter().map(|r| r.name))
+        );
+    }
+
     /// The rest positions are the JSON file's, to a micrometre, and every tip is a child of
     /// its joint in the table.
     #[test]

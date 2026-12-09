@@ -50,6 +50,7 @@ use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::attachments::{DrawDistance, Sockets, chain_scale, hidden_nodes, shown};
+use gamecraft_world::gear::Regions;
 use gamecraft_world::{
     Cable, Character, Decal, DecalBlend, Emissive, Entity, EntityId, Environment, Glow,
     HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Sheet, Sprite, Terrain, TerrainLayer,
@@ -1648,6 +1649,9 @@ struct ModelItem {
     instances: Vec<Mat4>,
     /// Triangles each level submits per instance, finest first (the moving parts' included).
     triangles: Vec<u64>,
+    /// Triangles each level leaves out per instance because a layer worn over the model
+    /// covers their region, finest first; zeros without gear.
+    covered: Vec<u64>,
     /// The level of the file each of those is (a level without geometry is left out).
     drawn: Vec<usize>,
     /// The box of every level's meshes, in the model's own axes.
@@ -1682,9 +1686,10 @@ struct ModelKey {
     emissive: Option<([u32; 3], u64)>,
 }
 
-/// What makes one model item of an asset: what decides its levels ([`ModelKey`]) and the
-/// nodes the mounts on it hide (none: the model as it is).
-type SetKey = (ModelKey, Vec<String>);
+/// What makes one model item of an asset: what decides its levels ([`ModelKey`]), the nodes
+/// the mounts on it hide (none: the model as it is) and the body regions a layer worn over it
+/// covers (none: as it is).
+type SetKey = (ModelKey, Vec<String>, Regions);
 
 impl ModelKey {
     /// The switch distances the component gives.
@@ -3254,16 +3259,26 @@ struct ResidentModel {
     /// ([`ResidentModel::shown`]), by the names: built the first time a sync needs it, kept
     /// with the model; or why they could not be hidden.
     variants: BTreeMap<Vec<String>, Result<Variant, String>>,
+    /// How the model is drawn with nodes hidden **and** the triangles of some body regions
+    /// left out ([`ResidentModel::shown_with`]): what a character's gear covers of its body
+    /// and of the layers worn under it (`gamecraft_world::gear`), by the names and the
+    /// regions. Built the first time a sync needs it, as `variants` is.
+    covered: BTreeMap<Regions, BTreeMap<Vec<String>, Result<Variant, String>>>,
 }
 
-/// A model with some of its nodes hidden ([`hidden_nodes`]): the same levels of detail, drawn
-/// with the model's own materials by meshes that leave those nodes out; and its coarsest
+/// A model with some of its nodes hidden ([`hidden_nodes`]) and, since 2026-12-08, the
+/// triangles of some body regions left out ([`build_variant`]): the same levels of detail,
+/// drawn with the model's own materials by meshes that leave those out; and its coarsest
 /// level on the CPU, for the far levels of cells.
 struct Variant {
     levels: Vec<ResidentLevel>,
     coarsest: Vec<CpuPart>,
     /// The parts that move with the file's animation among the nodes that are left.
     movers: Vec<Mover>,
+    /// Per level of detail, the triangles a skinned prim of the level leaves out because a
+    /// layer worn over it covers their region: what `view.render` counts. Zeros for a variant
+    /// that leaves nodes out only.
+    covered: Vec<u64>,
 }
 
 /// One level of detail of a model on the GPU: the meshes it draws (one per material and set
@@ -3336,6 +3351,33 @@ impl ResidentModel {
             _ => (&self.levels, &self.coarsest, &self.movers),
         }
     }
+
+    /// [`Self::shown`] with the triangles of the body regions `regions` left out too: the
+    /// variant built for both ([`build_variant`]), with how many triangles each level leaves
+    /// out; for no region, a set that is not built or one that could not be, as `hidden`
+    /// alone draws and nothing covered.
+    fn shown_with(
+        &self,
+        hidden: &[String],
+        regions: Regions,
+    ) -> (&[ResidentLevel], &[CpuPart], &[Mover], &[u64]) {
+        if !regions.is_empty()
+            && let Some(variant) = self
+                .covered
+                .get(&regions)
+                .and_then(|sets| sets.get(hidden))
+                .and_then(|made| made.as_ref().ok())
+        {
+            return (
+                &variant.levels,
+                &variant.coarsest,
+                &variant.movers,
+                &variant.covered,
+            );
+        }
+        let (levels, coarsest, movers) = self.shown(hidden);
+        (levels, coarsest, movers, &[])
+    }
 }
 
 /// What the items of a row of a model are made of, besides its instances ([`Scene::add_model_item`]).
@@ -3360,6 +3402,9 @@ struct RowSource<'a> {
     /// An emissive override for the moving parts, with a slot per material of the asset for
     /// the variants it makes ([`Scene::glowing`]).
     glow: Option<(&'a Emissive, &'a mut [Option<vc::MaterialId>])>,
+    /// Per level drawn, the triangles a skinned prim leaves out because a layer worn over the
+    /// model covers their region ([`Variant::covered`]); empty when none do.
+    covered: &'a [u64],
 }
 
 /// The vertex arrays of one uploaded mesh, kept on the CPU for the far levels of cells.
@@ -8371,6 +8416,18 @@ impl WorldRenderer {
                     distance,
                     lod_scale,
                 );
+                // What the instances drawn leave out to a layer over them, before the counts
+                // are given to the levels.
+                let covered_triangles: u64 = count
+                    .levels
+                    .iter()
+                    .zip(&item.covered)
+                    .map(|(&(instances, _), &covered)| {
+                        u64::try_from(instances)
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(covered)
+                    })
+                    .sum();
                 ModelStats {
                     asset: item.asset.clone(),
                     instances: item.instances.len(),
@@ -8386,6 +8443,7 @@ impl WorldRenderer {
                             triangles,
                         })
                         .collect(),
+                    covered_triangles,
                     until_m: item.until_m.clone(),
                     own_until_m: item.own_until_m.clone(),
                 }
@@ -9105,6 +9163,80 @@ fn own_hidden(
     hidden
 }
 
+/// The body regions a gear model's file declares (`asset.extras.gamecraft.gear.hides`, as
+/// [`own_hidden`] hides by name): a name that is no region adds nothing.
+fn file_regions(gear: &ResidentModel) -> Regions {
+    Regions::all_named(gear.gear_hides.iter().map(String::as_str))
+}
+
+/// The body regions a worn item covers: its `hides`
+/// ([`gamecraft_world::gear::Item::regions`]) and those its file declares, when it is skinned
+/// on the skeleton and resident.
+fn covers_of(
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    item: &gamecraft_world::gear::Item<'_>,
+) -> Regions {
+    match resident.get(item.mesh) {
+        Some(Ok(gear)) if gear.wearable => item.regions.union(file_regions(gear)),
+        _ => item.regions,
+    }
+}
+
+/// The body regions a character's gear hides of its **own** model, as triangles
+/// ([`gamecraft_world::gear::triangle_regions`]): the union over what it wears (its `hides`
+/// and its items' files') and over what is attached to it skinned on the skeleton (its
+/// file's). [`Regions::NONE`] without gear: the body as it is. What the body's nodes hide by
+/// name besides is [`own_hidden`]; the two agree on the mannequin, whose region nodes are
+/// named as the regions, and this one also covers a body that is not split by regions.
+fn own_regions(
+    model: &Model,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+) -> Regions {
+    let mut regions = Regions::NONE;
+    for shown in shown(model) {
+        if let Some(Ok(gear)) = resident.get(&shown.asset)
+            && gear.wearable
+        {
+            regions = regions.union(file_regions(gear));
+        }
+    }
+    if !model.wears.is_empty() {
+        let resolved = gamecraft_world::gear::resolve(&model.wears);
+        regions = regions.union(resolved.regions);
+        for item in &resolved.items {
+            if let Some(Ok(gear)) = resident.get(item.mesh)
+                && gear.wearable
+            {
+                regions = regions.union(file_regions(gear));
+            }
+        }
+    }
+    regions
+}
+
+/// The body regions of the worn item `index` of `model`'s list that items worn **above** it
+/// cover (a higher layer: their `hides` and their files'; [`covers_of`]): its triangles there
+/// are not drawn ([`Variant::covered`]). [`Regions::NONE`] for an item that is not worn, has
+/// nothing over it, or at an equal layer: equal layers both draw
+/// (`gamecraft_world::gear::resolve`).
+fn hidden_in(
+    model: &Model,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    index: usize,
+) -> Regions {
+    let resolved = gamecraft_world::gear::resolve(&model.wears);
+    let Some(item) = resolved.items.iter().find(|item| item.index == index) else {
+        return Regions::NONE;
+    };
+    resolved
+        .items
+        .iter()
+        .filter(|above| above.layer > item.layer)
+        .fold(Regions::NONE, |all, above| {
+            all.union(covers_of(resident, above))
+        })
+}
+
 /// Every model an entity's `model` shows, with the nodes the mounts on it hide: the entity's
 /// own model (an empty path), then each attachment ([`shown`]), as its asset, its path and
 /// the names hidden on it ([`hidden_nodes`]).
@@ -9398,7 +9530,7 @@ fn upload_missing(
             if hidden.is_empty() || model.variants.contains_key(&hidden) {
                 continue;
             }
-            let made = build_variant(model, r, &asset, files, &hidden);
+            let made = build_variant(model, r, &asset, files, &hidden, Regions::NONE);
             if let Err(why) = &made {
                 let names: Vec<String> = hidden.iter().map(|h| format!("`{h}`")).collect();
                 problems.push(format!(
@@ -9411,32 +9543,83 @@ fn upload_missing(
         }
     }
     // The body of a character that wears gear with `hides` is drawn without those nodes: the
-    // gear's own files are resident now, and name theirs.
+    // gear's own files are resident now, and name theirs. And since 2026-12-08, without the
+    // triangles of the regions its gear covers ([`own_regions`]), as each worn item is
+    // without those a layer over it covers ([`hidden_in`]): the variants of both are built
+    // here, where the files are.
     for e in world.entities() {
         let Some(m) = e.visible_model() else { continue };
         if e.character().is_none() || m.wears.is_empty() {
             continue;
         }
         let hidden = own_hidden(m, sockets, resident);
-        if hidden.is_empty() {
+        let regions = own_regions(m, resident);
+        if hidden.is_empty() && regions.is_empty() {
             continue;
         }
         let Some(Ok(model)) = resident.get_mut(&m.asset) else {
             continue;
         };
-        if model.variants.contains_key(&hidden) {
-            continue;
+        if !hidden.is_empty() && !model.variants.contains_key(&hidden) {
+            let made = build_variant(model, r, &m.asset, files, &hidden, Regions::NONE);
+            if let Err(why) = &made {
+                problems.push(format!(
+                    "Model `{}`: its nodes could not be left out ({why}); they are drawn",
+                    m.asset
+                ));
+            }
+            model.variants.insert(hidden.clone(), made);
         }
-        let made = build_variant(model, r, &m.asset, files, &hidden);
-        if let Err(why) = &made {
-            problems.push(format!(
-                "Model `{}`: its nodes could not be left out ({why}); they are drawn",
-                m.asset
-            ));
+        if !regions.is_empty() {
+            build_covered(model, r, &m.asset, files, &hidden, regions, &mut problems);
         }
-        model.variants.insert(hidden, made);
+        for item in gamecraft_world::gear::resolve(&m.wears).items {
+            let regions = hidden_in(m, resident, item.index);
+            if regions.is_empty() {
+                continue;
+            }
+            let Some(Ok(model)) = resident.get_mut(item.mesh) else {
+                continue;
+            };
+            build_covered(model, r, item.mesh, files, &[], regions, &mut problems);
+        }
     }
     problems
+}
+
+/// Builds how `model` is drawn with the nodes `hidden` and the regions `regions` left out
+/// ([`build_variant`]), once per pair, and keeps it under both ([`ResidentModel::covered`]);
+/// a pair already built is kept, and one that could not be is said (the triangles are drawn).
+fn build_covered(
+    model: &mut ResidentModel,
+    r: &mut vc::Renderer,
+    asset: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+    hidden: &[String],
+    regions: Regions,
+    problems: &mut Vec<String>,
+) {
+    if model
+        .covered
+        .get(&regions)
+        .is_some_and(|sets| sets.contains_key(hidden))
+    {
+        return;
+    }
+    let made = build_variant(model, r, asset, files, hidden, regions);
+    if let Err(why) = &made {
+        let names: Vec<String> = regions.names().map(|n| format!("`{n}`")).collect();
+        problems.push(format!(
+            "Model `{asset}`: the triangles of its regions {} could not be left out ({why}); \
+             they are drawn",
+            names.join(", ")
+        ));
+    }
+    model
+        .covered
+        .entry(regions)
+        .or_default()
+        .insert(hidden.to_vec(), made);
 }
 
 /// Leaves a far item at the level of this frame by its box and its ends: the level of the
@@ -10338,12 +10521,14 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
 /// Uploads a plain mesh.
 /// The mesh of a prim as the renderer takes it: with its skin when it has one
 /// ([`model::Prim::skin`]), the joints and weights of every vertex against a palette of its
-/// skin's joint count. An error, never a panic, for a prim whose skin is not the file's or
+/// skin's joint count, and the triangles `indices` (the prim's own unless a variant leaves
+/// some out). An error, never a panic, for a prim whose skin is not the file's or
 /// too large for a palette (the reader refuses such a skin before, so its primitives are
 /// rigid ones).
 fn mesh_of<'a>(
     prim: &'a model::Prim,
     skins: &'a [model::SkinData],
+    indices: &'a [u32],
 ) -> Result<vc::Mesh<'a>, String> {
     let skin = if let Some(at) = prim.skin {
         let joints = skins
@@ -10370,7 +10555,7 @@ fn mesh_of<'a>(
     Ok(vc::Mesh {
         positions: &prim.positions,
         normals: &prim.normals,
-        indices: &prim.indices,
+        indices,
         face_ids: None,
         uvs: Some(&prim.uvs),
         wind: None,
@@ -10740,6 +10925,7 @@ fn upload_model(
         note: None,
         prim_materials: BTreeMap::new(),
         variants: BTreeMap::new(),
+        covered: BTreeMap::new(),
     };
     let mut per_model: BTreeMap<(usize, bool, Role), Option<vc::TextureId>> = BTreeMap::new();
     let mut notes: Vec<String> = Vec::new();
@@ -10807,7 +10993,7 @@ fn upload_model(
         // What this prim draws with when some of the model's nodes are hidden.
         let mask = drawn_at(&data, i);
         out.prim_materials.insert((prim.material, mask), material);
-        let mesh = mesh_of(prim, &data.skins).and_then(|mesh| r.add_mesh(&mesh));
+        let mesh = mesh_of(prim, &data.skins, &prim.indices).and_then(|mesh| r.add_mesh(&mesh));
         match mesh {
             Ok(mesh) => {
                 out.meshes.push(mesh);
@@ -10852,9 +11038,14 @@ fn upload_model(
     Ok(out)
 }
 
-/// Builds how `model` is drawn with the nodes `hidden` left out: the file is read again
-/// without them, and each part that is left is uploaded with the material the model already
-/// has for it. The meshes are the model's, to free with it. `Err` says why they could not be
+/// Builds how `model` is drawn with the nodes `hidden` left out, and with the triangles of
+/// the skinned prims that lie in the body regions `regions` ([`gamecraft_world::gear`]:
+/// what a layer worn over the model covers of it): the file is read again without the nodes,
+/// and each part that is left is uploaded with the material the model already has for it. A
+/// skinned prim keeps its vertices and loses the indices of the triangles whose region is
+/// covered ([`gamecraft_world::gear::triangle_regions`]); a rigid prim has no region and
+/// stays whole. For no region nothing is filtered, and the variant is as it was before
+/// 2026-12-08. The meshes are the model's, to free with it. `Err` says why they could not be
 /// left out.
 fn build_variant(
     model: &mut ResidentModel,
@@ -10862,12 +11053,15 @@ fn build_variant(
     path: &str,
     files: &BTreeMap<String, Vec<u8>>,
     hidden: &[String],
+    regions: Regions,
 ) -> Result<Variant, String> {
     let (data, _) =
         read_model(path, files, hidden, &model.separable).map_err(|failed| failed.why)?;
     let mut uploaded: Vec<Option<(vc::MeshId, vc::MaterialId, u64)>> = Vec::new();
     let mut cpu: Vec<Option<CpuMesh>> = Vec::new();
     let mut meshes: Vec<vc::MeshId> = Vec::new();
+    // Per level of detail, the triangles the regions cover.
+    let mut covered: Vec<u64> = vec![0; data.lods.read.drawn.len()];
     let mut fail = None;
     for (i, prim) in data.prims.iter().enumerate() {
         let mask = drawn_at(&data, i);
@@ -10876,7 +11070,22 @@ fn build_variant(
             cpu.push(None);
             continue;
         };
-        let mesh = mesh_of(prim, &data.skins).and_then(|mesh| r.add_mesh(&mesh));
+        // The triangles of a skinned prim that are drawn: those of a region nobody covers.
+        let kept_indices;
+        let indices: &[u32] = if regions.is_empty() || prim.skin.is_none() {
+            &prim.indices
+        } else {
+            kept_indices = kept_triangles(&data, prim, regions);
+            let left_out = u64::try_from(prim.indices.len().saturating_sub(kept_indices.len()) / 3)
+                .unwrap_or(u64::MAX);
+            for (level, count) in covered.iter_mut().enumerate() {
+                if mask >> level & 1 == 1 {
+                    *count = count.saturating_add(left_out);
+                }
+            }
+            &kept_indices
+        };
+        let mesh = mesh_of(prim, &data.skins, indices).and_then(|mesh| r.add_mesh(&mesh));
         match mesh {
             Ok(mesh) => {
                 meshes.push(mesh);
@@ -10884,9 +11093,9 @@ fn build_variant(
                     prim.positions.clone(),
                     prim.normals.clone(),
                     prim.uvs.clone(),
-                    prim.indices.clone(),
+                    indices.to_vec(),
                 )));
-                uploaded.push(Some((mesh, material, (prim.indices.len() / 3) as u64)));
+                uploaded.push(Some((mesh, material, (indices.len() / 3) as u64)));
             }
             Err(e) => {
                 fail = Some(format!("a mesh could not be uploaded: {e}"));
@@ -10907,7 +11116,28 @@ fn build_variant(
         levels,
         coarsest,
         movers,
+        covered,
     })
+}
+
+/// The indices of the skinned prim `prim` whose triangles are drawn under `regions`, the set
+/// a layer worn over it covers: a triangle lies in the region whose joints weigh most on its
+/// corners, by the names the skin's rows follow, and one in a region of the set is left out
+/// ([`Regions::hides`]). The order of the rest is the file's.
+fn kept_triangles(data: &model::ModelData, prim: &model::Prim, regions: Regions) -> Vec<u32> {
+    let names = prim
+        .skin
+        .and_then(|skin| data.skins.get(skin))
+        .map_or(&[][..], |skin| skin.follows.as_slice());
+    let of_triangle =
+        gamecraft_world::gear::triangle_regions(names, &prim.joints, &prim.weights, &prim.indices);
+    let mut kept = Vec::with_capacity(prim.indices.len());
+    for (triangle, region) in prim.indices.as_chunks::<3>().0.iter().zip(of_triangle) {
+        if !regions.hides(region) {
+            kept.extend_from_slice(triangle);
+        }
+    }
+    kept
 }
 
 /// The uploaded textures of a model's material.
@@ -11914,7 +12144,8 @@ impl Scene<'_> {
             }
             // By what decides the levels, in a map: a thousand scattered copies, each its
             // own size, are a handful of items, found without a search per entity.
-            // What the mounts on a model hide makes it another item too, whoever shows it.
+            // What the mounts on a model hide makes it another item too, whoever shows it,
+            // and so does what a layer worn over it covers of its regions.
             let sockets = world.all_model_sockets();
             let mut sets: BTreeMap<SetKey, Vec<Source<'_>>> = BTreeMap::new();
             for s in &entities {
@@ -12028,14 +12259,27 @@ impl Scene<'_> {
                 } else {
                     hidden_nodes(model, sockets, s.mount.path())
                 };
-                sets.entry((key, hidden)).or_default().push(s.clone());
+                // What a layer worn over the model covers of its body regions
+                // (`design/characters.md`, *Layers hide what they cover*): a character's own
+                // model loses the union of what it wears, a worn item the regions of the items
+                // above it; a static model and a mount lose nothing.
+                let regions = match s.mount.worn() {
+                    Some(index) => hidden_in(model, resident, index),
+                    None if s.mount.is_own() && e.character().is_some() => {
+                        own_regions(model, resident)
+                    }
+                    None => Regions::NONE,
+                };
+                sets.entry((key, hidden, regions))
+                    .or_default()
+                    .push(s.clone());
             }
             // In the order of the first entity that shows the set, as the entities come.
             let mut sets: Vec<(SetKey, Vec<Source<'_>>)> = sets.into_iter().collect();
             sets.sort_by_key(|(_, entities)| entities.first().map(|s| s.entity.id));
             // What the distances say of this asset is said once, whatever the number of sets.
             let mut said: BTreeSet<String> = BTreeSet::new();
-            for ((key, hidden), entities) in sets {
+            for ((key, hidden, regions), entities) in sets {
                 // The component's distances, else the file's, else the rule from the size the
                 // model has in the world (its bucket's upper scale where they follow it).
                 let component = key.distances();
@@ -12085,9 +12329,10 @@ impl Scene<'_> {
                 {
                     *last = f64::INFINITY;
                 }
-                // With the nodes the mounts hide left out ([`ResidentModel::shown`]); a model
-                // of which nothing is left draws nothing.
-                let (levels, _, movers) = m.shown(&hidden);
+                // With the nodes the mounts hide left out ([`ResidentModel::shown`]) and the
+                // triangles of the regions a layer covers ([`ResidentModel::shown_with`]); a
+                // model of which nothing is left draws nothing.
+                let (levels, _, movers, covered) = m.shown_with(&hidden, regions);
                 let nothing_moves = movers
                     .iter()
                     .all(|m| m.levels.iter().all(|l| l.parts.is_empty()));
@@ -12170,6 +12415,7 @@ impl Scene<'_> {
                             skinned: &[],
                             ends: (until_m.clone(), own_until_m.clone()),
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
+                            covered,
                         },
                         instances,
                         m,
@@ -12253,6 +12499,7 @@ impl Scene<'_> {
                             skinned: &skinned,
                             ends: (until_m, own_until_m),
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
+                            covered,
                         },
                         instances.clone(),
                         m,
@@ -12366,6 +12613,7 @@ impl Scene<'_> {
             skinned,
             ends: (until_m, own_until_m),
             mut glow,
+            covered,
         } = source;
         let mut items = Vec::new();
         if !parts.is_empty() {
@@ -12414,6 +12662,7 @@ impl Scene<'_> {
             items: Vec::new(),
             instances,
             triangles: levels.iter().map(|l| l.triangles).collect(),
+            covered: covered.to_vec(),
             drawn: m.read.drawn.clone(),
             bounds: m.bounds,
             until_m,
