@@ -668,10 +668,18 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     refused, naming `convex`): a character's circle, rays, lines of sight, projectiles, swept
     shapes and rigid bodies meet the triangles from either side, and an L-shaped wall leaves
     its inner corner free (`decisions.md`, `design/physics.md`; the oracle across targets is
-    `trimesh-walls` of `gamecraft-wasmcheck`). A file may declare it for its models. Open:
-    convex decomposition for a *moving* body (a model with `body` that is not convex takes the
-    `convex` hull of its mesh), vaulting over a mesh wall, and a slope of a mesh as a walkable
-    way to the navigation mesh (today it is a block, as a tipped box is).
+    `trimesh-walls` of `gamecraft-wasmcheck`). A file may declare it for its models. The
+    `decomposed` collider (2026-12-09): every collision mesh split into convex parts by the
+    library's V-HACD, behind the physics adapter, for a model with `body` that is not convex: a
+    body is one rigid body with one collider per part, so a crate keeps its hollow where the
+    `convex` hull had a lid; the simulation makes the parts from the triangles handed over for
+    `trimesh`, the same on every platform (`decisions.md`, `design/physics.md`; the oracle
+    across targets is `decomposed-crate` of `gamecraft-wasmcheck`). Open: the parts reach half
+    a voxel past the mesh (a body floats that far above the ground) and a cut face about two
+    voxels past it, and a shape that needs more parts than its cap is merged, which may fill
+    a hollow; vaulting over a mesh wall; and
+    a slope of a mesh as a walkable way to the navigation mesh (today it is a block, as a
+    tipped box is).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`

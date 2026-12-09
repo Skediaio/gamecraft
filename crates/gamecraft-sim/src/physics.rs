@@ -14,6 +14,12 @@
 //!   (its position is the entity's base, so [`Physics::pose`] hands back what the simulation
 //!   writes into the entity), with one collider placed at `at` in the body's own frame and a
 //!   mass met by the one density its shape needs.
+//! - **Convex decomposition** ([`decompose`]): the convex parts of a mesh, found by the
+//!   library's own V-HACD (a port of K. Mamou's *Volumetric Hierarchical Approximate Convex
+//!   Decomposition*, already inside the pinned `parry3d_f64`, so no dependency is added). A
+//!   body of a model with the `decomposed` collider is one rigid body with one collider per
+//!   part ([`Shape::Decomposed`]), so a crate keeps its hollow where the hull of its mesh had
+//!   a lid over it.
 //! - **Fixed colliders** ([`Physics::add_fixed`], [`Physics::add_fixed_cuboids`]): the terrain
 //!   ([`Physics::set_terrain`], the very triangles of the engine's [`HeightField`]) and the
 //!   solid shapes and models of a world. They never move; dynamic bodies land on them.
@@ -77,22 +83,26 @@
 //! keeps, finite or not. The simulation checks the poses after every step before it writes
 //! them into the world, and takes such a body out.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_world::ConvexHull;
+use gamecraft_world::Decompose;
 use gamecraft_world::Deformation;
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
 use gamecraft_world::Surface;
 use gamecraft_world::TriMesh;
 use gamecraft_world::World;
+use gamecraft_world::hull::HULL_PLANE_TOLERANCE;
 use gamecraft_world::limits::{
-    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M, VEHICLE_DRAG_MAX,
-    VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_WHEELS_MAX, WHEEL_DAMPING_MAX,
-    WHEEL_FRICTION_SLIP_MAX, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_STIFFNESS_MAX,
-    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, DECOMPOSE_PARTS_MAX, DECOMPOSE_TRIANGLES_MAX,
+    JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M, VEHICLE_DRAG_MAX, VEHICLE_FORCE_MAX_N,
+    VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_WHEELS_MAX, WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_MAX,
+    WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_MAX_M,
+    WHEEL_SUSPENSION_MIN_M,
 };
 use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
@@ -110,6 +120,7 @@ use rapier::math::{Pose as LibraryPose, Rotation, Vector};
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
 use rapier::parry::shape::ConvexPolyhedron;
 use rapier::parry::shape::Shape as LibraryShape;
+use rapier::parry::transformation::vhacd::{VHACD, VHACDParameters};
 use rapier::pipeline::QueryPipeline;
 use rapier::pipeline::{PhysicsWorld, QueryFilter};
 use rapier3d_f64 as rapier;
@@ -750,6 +761,15 @@ pub enum Shape {
         /// The hull.
         hull: Arc<ConvexHull>,
     },
+    /// The convex parts of a model's meshes with the `decomposed` collider
+    /// ([`gamecraft_world::ConvexHull`], one per part): their corners in the body's frame,
+    /// its base at the origin. A body's shape only; the library holds it as one collider per
+    /// part, all on the one rigid body, each of the same density, so the body weighs what it
+    /// should and its centre of mass is that of the whole.
+    Decomposed {
+        /// The parts, in the order the world gives them.
+        hulls: Arc<[ConvexHull]>,
+    },
     /// A ball of this radius.
     Ball {
         /// The radius, metres, above 0.
@@ -768,10 +788,12 @@ impl Shape {
     /// Its volume, cubic metres: the sums of [`gamecraft_world::ShapeCollider`], in its
     /// order (the library's own), the one place a body's default mass comes from: the
     /// document's check of that mass takes it from there too, so they agree to the bit. A
-    /// hull's is its own ([`ConvexHull::volume_m3`]).
+    /// hull's is its own ([`ConvexHull::volume_m3`]); a decomposed model's is the sum of its
+    /// parts', in their order.
     pub fn volume_m3(&self) -> f64 {
         match self {
             Shape::Convex { hull } => hull.volume_m3(),
+            Shape::Decomposed { hulls } => hulls.iter().map(ConvexHull::volume_m3).sum(),
             Shape::Cuboid { half } => {
                 gamecraft_world::ShapeCollider::Cuboid { half: *half }.volume_m3()
             }
@@ -791,10 +813,14 @@ impl Shape {
 
     /// The library's shape, at its own origin. A hull the library refuses is a ball of no
     /// radius: [`Self::check`] lets none such get here, so this meets nothing only in a
-    /// world that was not checked.
+    /// world that was not checked. Of a decomposed model, which is never one collider, the
+    /// first part's.
     fn shared(&self) -> SharedShape {
         match self {
             Shape::Convex { hull } => hull_shared(hull),
+            Shape::Decomposed { hulls } => hulls
+                .first()
+                .map_or_else(|| SharedShape::ball(0.0), hull_shared),
             Shape::Cuboid { half: [hx, hy, hz] } => SharedShape::cuboid(*hx, *hy, *hz),
             Shape::Ball { radius } => SharedShape::ball(*radius),
             Shape::Cylinder {
@@ -808,6 +834,9 @@ impl Shape {
     fn collider(&self) -> ColliderBuilder {
         match self {
             Shape::Convex { hull } => hull_collider(hull),
+            Shape::Decomposed { hulls } => hulls
+                .first()
+                .map_or_else(|| ColliderBuilder::ball(0.0), hull_collider),
             Shape::Cuboid { half: [hx, hy, hz] } => ColliderBuilder::cuboid(*hx, *hy, *hz),
             Shape::Ball { radius } => ColliderBuilder::ball(*radius),
             Shape::Cylinder {
@@ -817,10 +846,43 @@ impl Shape {
         }
     }
 
+    /// How many colliders of its own the shape puts on a body: one, or one per convex part
+    /// of a decomposed model ([`Self::colliders`]).
+    fn own_count(&self) -> usize {
+        match self {
+            Shape::Decomposed { hulls } => hulls.len(),
+            _ => 1,
+        }
+    }
+
+    /// The library's colliders of this shape, each at `at`: one, or one per convex part of a
+    /// decomposed model.
+    fn colliders(&self, at: [f64; 3]) -> Vec<ColliderBuilder> {
+        match self {
+            Shape::Decomposed { hulls } => hulls
+                .iter()
+                .map(|hull| hull_collider(hull).translation(vector(at)))
+                .collect(),
+            _ => vec![self.collider().translation(vector(at))],
+        }
+    }
+
     /// The sizes of the shape, each checked: finite, within its range and above 0.
     fn check(&self, id: EntityId) -> Result<(), SimError> {
         match self {
             Shape::Convex { hull } => check_hull(id, hull),
+            Shape::Decomposed { hulls } => {
+                if hulls.is_empty() {
+                    return Err(SimError::BadInput(format!(
+                        "entity {id} has a decomposed collider without a part; give the model \
+                         another collider"
+                    )));
+                }
+                for hull in hulls.iter() {
+                    check_hull(id, hull)?;
+                }
+                Ok(())
+            }
             Shape::Cuboid { half } => check_half_extents(id, *half).map(|_| ()),
             Shape::Ball { radius } => check_radius(id, *radius).map(|_| ()),
             Shape::Cylinder {
@@ -889,6 +951,368 @@ fn hull_shared(hull: &ConvexHull) -> SharedShape {
 /// The library's collider of a hull, at its own origin ([`hull_polyhedron`]).
 fn hull_collider(hull: &ConvexHull) -> ColliderBuilder {
     ColliderBuilder::new(hull_shared(hull))
+}
+
+/// Why a collision mesh has no convex parts ([`decompose`]): a sentence each, to be joined
+/// to the mesh's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecomposeError {
+    /// Not a mesh: no triangle, a vertex that is not a finite number, or a triangle naming a
+    /// vertex that does not exist.
+    NotAMesh,
+    /// More triangles than [`DECOMPOSE_TRIANGLES_MAX`]: how many there are.
+    TooManyTriangles(usize),
+    /// Every corner lies in one plane (a sheet, a quad): it has no inside for a body to be.
+    Flat,
+    /// A corner farther from where the mesh stands than [`MAX_COORDINATE_M`].
+    TooLarge,
+    /// No part with a volume came of it.
+    NoParts,
+    /// The library panicked while splitting it: a bug of the library's, caught here so that
+    /// the world goes on and the model collides as its box.
+    Refused,
+}
+
+impl fmt::Display for DecomposeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DecomposeError::NotAMesh => write!(
+                f,
+                "it has no triangle, a vertex that is not a finite number, or a triangle \
+                 naming a vertex that does not exist"
+            ),
+            DecomposeError::TooManyTriangles(n) => write!(
+                f,
+                "it has {n} triangles, and a mesh is split into convex parts only up to \
+                 {DECOMPOSE_TRIANGLES_MAX}; give the asset a simpler collision mesh"
+            ),
+            DecomposeError::Flat => write!(
+                f,
+                "every corner of it lies in one plane, so it has no inside for a body to be; \
+                 give it a thickness, or the model the `convex` or `box` collider"
+            ),
+            DecomposeError::TooLarge => write!(
+                f,
+                "a corner of it is farther than {MAX_COORDINATE_M} m from where it stands; \
+                 give a smaller mesh"
+            ),
+            DecomposeError::NoParts | DecomposeError::Refused => write!(
+                f,
+                "no convex part with a volume came of it; give the model another collider, \
+                 such as `convex` or `box`"
+            ),
+        }
+    }
+}
+
+/// The eight corners of a voxel, each half a voxel off its centre.
+const VOXEL_CORNERS: [[f64; 3]; 8] = [
+    [-0.5, -0.5, -0.5],
+    [0.5, -0.5, -0.5],
+    [0.5, 0.5, -0.5],
+    [-0.5, 0.5, -0.5],
+    [-0.5, -0.5, 0.5],
+    [0.5, -0.5, 0.5],
+    [0.5, 0.5, 0.5],
+    [-0.5, 0.5, 0.5],
+];
+
+/// How many neighbours of the smallest part are tried when parts are merged down to the cap.
+const MERGE_NEIGHBOURS: usize = 8;
+
+/// How much more volume than a part's hull its box may have for the part to be given as that
+/// box ([`boxed`]): a sixth. The steps and slopes are a voxel on parts of five voxels and
+/// more, on two sides at once in a crate's corner piece: a seventh of its box there. A
+/// cylinder fills three quarters of its box and an L with a notch a third deep three
+/// quarters too: both keep their hull.
+const BOX_SLACK: f64 = 1.0 / 6.0;
+
+/// The number of hulls the library is asked for, which only sets how deep it cuts: twice the
+/// most parts a model may name, so a tree has at most 128 leaves however few parts are
+/// wanted, and a part is left whole only once it is nearly convex.
+const TREE_HULLS: u32 = 2 * DECOMPOSE_PARTS_MAX;
+
+/// The convex parts of `mesh`, in its own axes, for the body of a model with the
+/// `decomposed` collider. The mesh's triangles are voxelised on a grid of the resolution
+/// along the longest side and split by planes until every part is nearly convex, in a tree
+/// of at most [`TREE_HULLS`] leaves whatever the cap is (so a crate comes apart into its
+/// floor and its walls before anything is merged); then there is one hull per leaf, of the
+/// corners of its surface voxels, built by the engine's own quickhull. Over the cap, the
+/// smallest part is merged into the neighbour it fits best, the one whose hull with it adds
+/// the least volume, until there are `max_parts`: two halves of a wall go back together
+/// before a part grows into a hollow. Lastly a part that is a box but for the steps and
+/// slopes of a voxel the split leaves between a floor and the walls on it (its box adds at
+/// most a sixth to its volume, [`BOX_SLACK`]) is given as its box: the library met a crate
+/// of such bevelled hulls with a tilt when it landed, and sank it to one side, where the
+/// same parts as boxes land flat ([`boxed`]). Nearly convex is the library's own measure, the hull
+/// of a part's voxels against the voxels it holds, taken over every corner: exact for what
+/// has flat faces, so a box is one part at once. A rounded surface always stands a little
+/// proud of its voxels, so a ball or a tube is cut down the whole tree and merged back to
+/// the cap: several parts where one would do, each a little larger than its share.
+///
+/// The split is the library's V-HACD (its port of Mamou's *Volumetric Hierarchical
+/// Approximate Convex Decomposition*), which is why this lives in the adapter. The same mesh
+/// and the same settings give the same parts on every run and on every platform: the
+/// triangles are sorted before they are handed over and the winding is not read, the
+/// decomposition is arithmetic on the grid in a fixed order (no hash map and no thread, and
+/// every function beyond the four operations through the library's own `libm`, as the rest
+/// of the physics), and each hull is built by a quickhull that sorts its points. A mesh that
+/// could not be split is refused by the same arithmetic before anything is computed: not a
+/// mesh, more triangles than the cap, flat, or with a corner too far from where it stands
+/// ([`DecomposeError`]). The library is not written under the golden rules (its convex hull
+/// asserts on a set it did not expect), so a panic of its own is caught and is a
+/// [`DecomposeError::Refused`]: the model then collides as its box and `sim.state` says why.
+///
+/// What it costs (AGENTS.md, rule 18): voxels proportional to the cube of the resolution
+/// (66 by 66 by 66 at the most), for every node of a tree of at most seven levels a few
+/// passes over the node's voxels per cutting plane tried (about fifty), and one hull per
+/// leaf. Found once for an asset and a group of settings, when a model of it first takes the
+/// collider.
+pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>, DecomposeError> {
+    let (resolution, max_parts) = settings.resolved();
+    if !mesh.is_valid() {
+        return Err(DecomposeError::NotAMesh);
+    }
+    let triangles = mesh.triangle_count();
+    if triangles > DECOMPOSE_TRIANGLES_MAX {
+        return Err(DecomposeError::TooManyTriangles(triangles));
+    }
+    let Some(bounds) = mesh.bounds() else {
+        return Err(DecomposeError::NotAMesh);
+    };
+    let mut sides = [0.0; 3];
+    for (side, (low, high)) in sides.iter_mut().zip(bounds.min.iter().zip(&bounds.max)) {
+        *side = high - low;
+        if low.abs() > MAX_COORDINATE_M || high.abs() > MAX_COORDINATE_M {
+            return Err(DecomposeError::TooLarge);
+        }
+    }
+    let Some(&longest) = sides.iter().max_by(|a, b| a.total_cmp(b)) else {
+        return Err(DecomposeError::NotAMesh);
+    };
+    // Flat on an axis (a sheet, a quad, a single point): no inside for a body to be. The
+    // hull's own tolerance: thinner than the rounding of the positions a file holds.
+    if sides
+        .iter()
+        .any(|side| *side <= HULL_PLANE_TOLERANCE * longest)
+    {
+        return Err(DecomposeError::Flat);
+    }
+    // The library's mesh: every triangle with an area (one without is skipped, as the rays
+    // skip it), its corners as the file gives them.
+    let points: Vec<Vector> = mesh.positions.iter().map(|p| vector(*p)).collect();
+    let mut sorted: Vec<([[f64; 3]; 3], [u32; 3])> = Vec::with_capacity(triangles);
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = triangle;
+        let (Some(pa), Some(pb), Some(pc)) = (
+            mesh.positions.get(*a as usize).copied(),
+            mesh.positions.get(*b as usize).copied(),
+            mesh.positions.get(*c as usize).copied(),
+        ) else {
+            return Err(DecomposeError::NotAMesh);
+        };
+        let ([ax, ay, az], [bx, by, bz], [cx, cy, cz]) = (pa, pb, pc);
+        let (ux, uy, uz) = (bx - ax, by - ay, bz - az);
+        let (vx, vy, vz) = (cx - ax, cy - ay, cz - az);
+        let (px, py, pz) = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+        if px * px + py * py + pz * pz > 0.0 {
+            sorted.push(([pa, pb, pc], [*a, *b, *c]));
+        }
+    }
+    // The same triangles in the same order whatever order the file gave them in: by their
+    // corners, each triangle's three sorted.
+    for (corners, _) in sorted.iter_mut() {
+        corners.sort_by(corner_order);
+    }
+    sorted.sort_by(|(p, i), (q, j)| {
+        p.iter()
+            .zip(q)
+            .map(|(p, q)| corner_order(p, q))
+            .find(|order| order.is_ne())
+            .unwrap_or_else(|| i.cmp(j))
+    });
+    let indices: Vec<[u32; 3]> = sorted.into_iter().map(|(_, index)| index).collect();
+    // How the tree is cut is the library's own default (a part is left whole once its
+    // concavity is a hundredth of the whole, the planes are weighed as Mamou weighs them and
+    // the inside is flooded from the triangles); the grid is the model's, and the depth is
+    // cut to [`TREE_HULLS`], never to the cap: the cap is kept by merging.
+    let params = VHACDParameters {
+        resolution,
+        max_convex_hulls: TREE_HULLS,
+        // Every corner of every part is taken to judge whether it is convex, where the
+        // library's default walks one voxel in four: a sample misses a face now and then,
+        // and a part whose hull comes out too small is cut again, a box into slabs.
+        convex_hull_downsampling: 1,
+        ..VHACDParameters::default()
+    };
+    let split = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let tree = VHACD::decompose(&params, &points, &indices, false);
+        // One hull per part: of the corners of its surface voxels, as the library takes them
+        // for its own, but by the engine's quickhull, which refuses what it cannot close
+        // where the library's asserts.
+        let mut hulls = Vec::new();
+        for part in tree.voxel_parts() {
+            if part.is_empty() {
+                continue;
+            }
+            let mut corners = Vec::new();
+            for voxel in part.voxels().iter().filter(|voxel| voxel.is_on_surface) {
+                for [sx, sy, sz] in VOXEL_CORNERS {
+                    corners.push([
+                        part.origin.x + (voxel.coords.x as f64 + sx) * part.scale,
+                        part.origin.y + (voxel.coords.y as f64 + sy) * part.scale,
+                        part.origin.z + (voxel.coords.z as f64 + sz) * part.scale,
+                    ]);
+                }
+            }
+            if let Ok(hull) = ConvexHull::of_mesh(&corners) {
+                hulls.push(hull);
+            }
+        }
+        hulls
+    }));
+    let mut hulls: Vec<ConvexHull> = split.map_err(|_| DecomposeError::Refused)?;
+    // Over the cap: the smallest part goes into the neighbour it fits best, the one whose
+    // hull with it adds the least volume, until there are `max_parts`.
+    let cap = max_parts as usize;
+    while hulls.len() > cap {
+        let Some((at, smallest)) = hulls
+            .iter()
+            .enumerate()
+            .map(|(n, hull)| (n, hull.clone()))
+            .min_by(|(_, a), (_, b)| {
+                a.volume_m3().total_cmp(&b.volume_m3()).then_with(|| {
+                    part_key(a)
+                        .partial_cmp(&part_key(b))
+                        .unwrap_or(Ordering::Equal)
+                })
+            })
+        else {
+            break;
+        };
+        hulls.swap_remove(at);
+        let centre = centre_of(&smallest);
+        let mut near: Vec<(usize, f64)> = hulls
+            .iter()
+            .enumerate()
+            .map(|(n, hull)| (n, distance_squared(centre_of(hull), centre)))
+            .collect();
+        near.sort_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(Ordering::Equal)
+                .then(a.0.cmp(&b.0))
+        });
+        near.truncate(MERGE_NEIGHBOURS);
+        // The neighbour it is merged into, the merged hull and how much volume that added.
+        let mut best: Option<(usize, ConvexHull, f64)> = None;
+        for (n, _) in near {
+            let Some(other) = hulls.get(n) else {
+                continue;
+            };
+            let mut corners = smallest.points().to_vec();
+            corners.extend_from_slice(other.points());
+            let Ok(merged) = ConvexHull::of_mesh(&corners) else {
+                continue;
+            };
+            let added = merged.volume_m3() - smallest.volume_m3() - other.volume_m3();
+            if best
+                .as_ref()
+                .is_none_or(|(_, _, added_before)| added < *added_before)
+            {
+                best = Some((n, merged, added));
+            }
+        }
+        let Some((n, merged, _)) = best else {
+            // No two of the rest make a hull: cannot happen, each being a volume.
+            break;
+        };
+        if let Some(slot) = hulls.get_mut(n) {
+            *slot = merged;
+        }
+    }
+    // A part of the set is never dropped for the cap alone: the tree gives at most twice
+    // the cap, and every merge above takes one away.
+    hulls.truncate(cap);
+    if hulls.is_empty() {
+        return Err(DecomposeError::NoParts);
+    }
+    for hull in &mut hulls {
+        if let Some(rather) = boxed(hull) {
+            *hull = rather;
+        }
+    }
+    // The same parts in the same order whatever order the tree and the merges gave them in:
+    // from the lowest corner, then the highest, then by volume.
+    hulls.sort_by(|a, b| {
+        part_key(a)
+            .partial_cmp(&part_key(b))
+            .unwrap_or(Ordering::Equal)
+    });
+    Ok(hulls)
+}
+
+/// The box of `hull` as a hull of its eight corners, when the hull is that box but for steps
+/// and slopes: the box adds at most a sixth to the hull's volume. `None` for a part
+/// with a hollow, a notch or a curve worth its name, and for one without a volume.
+fn boxed(hull: &ConvexHull) -> Option<ConvexHull> {
+    let around = hull.bounds()?;
+    let mut sides = [0.0; 3];
+    for (side, (low, high)) in sides.iter_mut().zip(around.min.iter().zip(&around.max)) {
+        *side = high - low;
+    }
+    let [wide, tall, deep] = sides;
+    let volume = hull.volume_m3();
+    if !(volume.is_finite() && volume > 0.0) {
+        return None;
+    }
+    if wide * tall * deep > volume * (1.0 + BOX_SLACK) {
+        return None;
+    }
+    let mut corners = Vec::with_capacity(8);
+    for x in [around.min[0], around.max[0]] {
+        for y in [around.min[1], around.max[1]] {
+            for z in [around.min[2], around.max[2]] {
+                corners.push([x, y, z]);
+            }
+        }
+    }
+    ConvexHull::of_mesh(&corners).ok()
+}
+
+/// How a part is told from another when there may be more than the cap, and the order the
+/// parts are given in: its lowest corner, its highest, its volume.
+fn part_key(hull: &ConvexHull) -> ([f64; 3], [f64; 3], f64) {
+    let Some(around) = hull.bounds() else {
+        return ([0.0; 3], [0.0; 3], hull.volume_m3());
+    };
+    (around.min, around.max, hull.volume_m3())
+}
+
+/// A corner before another: by x, then y, then z, every value with its sign.
+fn corner_order(p: &[f64; 3], q: &[f64; 3]) -> Ordering {
+    p.iter()
+        .zip(q)
+        .map(|(p, q)| p.total_cmp(q))
+        .find(|order| order.is_ne())
+        .unwrap_or(Ordering::Equal)
+}
+
+/// The middle of a part's corners.
+fn centre_of(hull: &ConvexHull) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    for point in hull.points() {
+        for (total, value) in sum.iter_mut().zip(point) {
+            *total += value;
+        }
+    }
+    sum.map(|value| value / hull.points().len() as f64)
+}
+
+/// The distance squared between two points.
+fn distance_squared(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ([ax, ay, az], [bx, by, bz]) = (a, b);
+    let (dx, dy, dz) = (ax - bx, ay - by, az - bz);
+    dx * dx + dy * dy + dz * dz
 }
 
 /// What an entity has in the physics world: a fixed collider or a dynamic body.
@@ -2745,6 +3169,9 @@ impl Physics {
             boxes.push((pose, half, mass_kg));
         }
         let heavy = Self::carried(dynamic.mass_kg, mounted) > CHARACTER_PUSH_MASS_KG;
+        // How many colliders of its own the shape puts on the body, before the shape is
+        // given away.
+        let own = shape.own_count();
         self.add_shape(
             id,
             pose,
@@ -2757,7 +3184,7 @@ impl Physics {
         let Some(&handle) = self.bodies.get(&id) else {
             return Err(SimError::NoBody(id));
         };
-        self.own_colliders.insert(id, 1);
+        self.own_colliders.insert(id, own);
         for ((pose, half, mass_kg), _) in boxes.into_iter().zip(mounted) {
             let [hx, hy, hz] = half;
             // What it meets: every layer, on the upper copy when the whole body is too heavy
@@ -4453,6 +4880,7 @@ impl Physics {
         out.sort_by_key(|touch| (touch.a, touch.b.is_none(), touch.b.map_or(0, |id| id.0)));
         out
     }
+
     /// For the tests of the simulation's fence around the terrain: the next
     /// [`Self::set_terrain`] is refused, as a field the terrain's own rules never let through
     /// would be (every refusal of a valid document's ground is caught before this adapter).
@@ -5271,11 +5699,17 @@ impl Physics {
             "give a smaller offset",
         )?;
         let material = check_material(id, material)?;
-        let mut collider = shape
-            .collider()
-            .translation(vector(at))
-            .friction(material.friction)
-            .restitution(material.restitution);
+        // What the entity's own collider is in the library: one, or one per convex part of a
+        // decomposed model ([`Shape::colliders`]), each at `at` in the body's frame.
+        let mut own: Vec<ColliderBuilder> = shape
+            .colliders(at)
+            .into_iter()
+            .map(|collider| {
+                collider
+                    .friction(material.friction)
+                    .restitution(material.restitution)
+            })
+            .collect();
         let body = match dynamic {
             None => fixed_body(pose),
             Some((mass_kg, velocity)) => {
@@ -5294,13 +5728,29 @@ impl Physics {
                     on: LOW,
                     with: u32::MAX,
                 };
-                collider = collider
-                    .density(density)
-                    .collision_groups(everywhere.interaction(heavy));
+                // Every part of a decomposed model at the same density: each weighs what its
+                // volume deserves, and together the body weighs `mass_kg`.
+                own = own
+                    .into_iter()
+                    .map(|collider| {
+                        collider
+                            .density(density)
+                            .collision_groups(everywhere.interaction(heavy))
+                    })
+                    .collect();
                 dynamic_body(pose, velocity)
             }
         };
-        let (handle, _) = self.world.insert(body, collider);
+        let mut own = own.into_iter();
+        let Some(first) = own.next() else {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has a shape without a collider; a body needs one"
+            )));
+        };
+        let (handle, _) = self.world.insert(body, first);
+        for collider in own {
+            self.world.insert_collider(collider, Some(handle));
+        }
         self.bodies.insert(id, handle);
         if dynamic.is_some() {
             self.dynamic += 1;

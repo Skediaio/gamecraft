@@ -23,6 +23,7 @@ mod convex;
 mod cover;
 mod cover_lines;
 mod cover_plants;
+mod decomposed;
 mod determinism;
 mod dive;
 mod doors;
