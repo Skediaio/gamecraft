@@ -4,11 +4,13 @@ Where a world has water, how deep it is, what it does to a character, and how it
 Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
 carries bodies along built 2026-12-08 (roadmap M3, water); a river along a line built 2026-12-08
 (roadmap M3, water); diving and breath built 2026-12-08 (roadmap M3, water); sight under water
-built 2026-12-09 (roadmap M3, water). Decisions in
+built 2026-12-09 (roadmap M3, water); the pose in the water and a drowned body at the surface
+built 2026-12-09. Decisions in
 `decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the character,
 and deep water as ground to it*, *Water with a flow carries what is in it*, *A river is a strip
 along a course, with a level per point*, *A diver is a swimmer below the level it floats at; the
-breath is state, hashed only while it is kept*, *A line of sight is shorter under water*).
+breath is state, hashed only while it is kept*, *The pose in the water is the picture's, and a
+drowned body floats with its chest at the surface*, *A line of sight is shorter under water*).
 
 ## The recipe
 
@@ -178,7 +180,8 @@ keeps a breath:
   for one that bled out). A character whose `health` has its `incapacitation` block on lives on
   its clock as after any down; one without it is dead.
 - **A character that is down spends no breath and drowns not**: a drowned body rises as any
-  body without an input does, to the level it floats at.
+  body without an input does, at the buoyancy speed, and comes to rest where a body lying in
+  the water floats, not where a living one hangs: below.
 - A character that only wades, block or none, drowns not, whatever its head is under: the breath
   is a diver's (*Open*).
 
@@ -192,10 +195,25 @@ HUD reads it as `breath.share`, `breath.left_s`, `breath.under` and `breath.eye_
 `{"event": "dived", "who"?, "target"?}` and `{"event": "surfaced", "who"?, "target"?}` (`who`
 the character, `target` the water area; `control-protocol.md`).
 
+**A drowned body floats with its chest at the surface** (2026-12-09). In deep water the water
+is ground to a body that is down at the surface less `DROWNED_FLOAT_DEPTH_M` (0.3 m: a default
+character's `radius_m`, an estimate), block or none: the dead do not swim, they are buoyant. The
+picture draws such a body lying on its side, the middle of it a radius over its base, so there
+its chest is at the surface and its face is in the air where a body hanging at a living
+swimmer's depth (`float_depth_m`, 1.5) kept its head a metre and a half under. It rises to that
+level from wherever it went down at `DIVE_BUOYANCY_MPS`, never in a tick, and a flow carries it
+along as it carries a swimmer; in water too shallow to float in (not deeper than it wades) it
+lies on the bed, and on dry land where it fell. Nothing of it is kept or hashed beyond the place
+the body comes to rest at: a world without a body that is down in deep water reads and hashes as
+it did. (`sim.state` says `swimming` only of a character with the block, as always: a drowned
+body without it floats all the same, and is seen to where its position is against the water's
+level.) The `gamecraft-wasmcheck` scenario `drowned-float` plays it natively and as wasm.
+
 **The numbers** are the engine's, in `gamecraft_sim`: `DIVE_SPEED_MPS` 1, `DIVE_BUOYANCY_MPS`
-0.5, `DROWN_DAMAGE_PER_S` 10 (three estimates, to be measured) and `BREATH_RECOVER_S` 6 (as long
-as the held breath of a shot takes, `ballistics.md`); `SWIM_BREATH_DEFAULT_S` 30 is
-`gamecraft_world`'s. A pack sets `breath_s`; the rest moves when a pack needs it.
+0.5, `DROWN_DAMAGE_PER_S` 10, `DROWNED_FLOAT_DEPTH_M` 0.3 (four estimates, to be measured) and
+`BREATH_RECOVER_S` 6 (as long as the held breath of a shot takes, `ballistics.md`);
+`SWIM_BREATH_DEFAULT_S` 30 is `gamecraft_world`'s. A pack sets `breath_s`; the rest moves when a
+pack needs it.
 
 Nothing of it is stored: whether a character swims follows from where its feet are and from the
 water there (`Sim::swimming`). The hash counts the block because two runs that ended with one
@@ -465,20 +483,76 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   VisionCraft (`Sea.flow`: it draws a sea that flows as a river); an outlined area that flows is
   drawn as the pond it is, still, because a pond's material has no flow.
 
+## The pose in the water
+
+Since 2026-12-09 a body in the water is drawn as a body in the water (`gamecraft-render/src/
+swim.rs`; before, a swimmer stood upright in it with its feet a metre and a half under the
+surface, a diver went down feet first, and a drowned body hung there upright, its head under).
+The pose is the picture's: nothing of it is hashed and nothing reaches the simulation, and no
+state hash moved for it.
+
+The host says of a body that it swims and whether its eye is under water, as it hands the rest
+of it over (`BodyMotion::swimming` and `under_water`, from `Sim::swimming` and `Sim::diving`),
+and the renderer reads the way up or down off the velocity the simulation reports
+(`WaterPose::of`):
+
+- **A swimmer** (afloat, its eye out of the water) lies forward: the whole body is turned by
+  `SWIM_TILT_DEG` (75) about the level it floats at, the point `float_depth_m` over its base,
+  which stays where it was. Its chest is at the surface, the top of its head is just out of the
+  water (it lifts its head by `HEAD_UP_DEG`, 30, where no clip of its own says how it holds it),
+  and its legs trail behind it under the surface.
+- **A diver going down** (its eye under water, going down) is head down: `DIVE_TILT_DEG` (135)
+  from standing, the angle a default body's head clears the bed with. Its feet are over the level
+  it turns about, as they leave a diving board.
+- **One rising** (under water, going up) is head up, steeply forward: `RISE_TILT_DEG` (25).
+- **On the bed under water it stands**, as it always did; faster than `RISE_MPS` (0.1 m/s) up or
+  down is a way, and at or under it none.
+- **A body that is down is drawn lying on its side, as it always was**, at the depth the
+  simulation rests it at: at the surface, its chest in the air (*Diving and breath*). No pose
+  of the water is put on it, and the water carries it: it plays no clip of walking, however
+  fast a flow takes it.
+
+**Clips first, a turn after.** A model whose file holds a clip named for the pose plays it,
+looped, over the idle pose with its chest kept at the level the body floats at: `swim` (or
+`surface`) for a swimmer, `dive_down` (or `dive`) for one going down and `dive_up` (or `rise`)
+for one rising (`WaterPose::clips`). A model without one is turned whole: the engine's own
+mannequin, with its procedural clips, is one of those. A body in the water plays no locomotion
+clip and no foot of it is put on ground: its limbs are the idle's, and a stroke is a clip of the
+model's. Every change is eased: a clip comes in over `FADE_S` (0.2 s) while the one before plays
+on under it, and the turn takes a quarter of a second from standing to swimming and half of one
+to a dive (`TILT_RATE_DPS`, 270 a second). The first picture of a body in the water is whole.
+
+The host that draws the pictures (the window, `gamecraft-cli render`, `view.render`) hands the
+two flags with the rest of the body (`gamecraft-automation`'s `BodyState`).
+
+**Checked.** `gamecraft-render`'s `swim_pose` tests: without a GPU, on the box mannequin, that
+every joint of a body in the water is where a turn of the standing body by the named angle about
+the level it floats at puts it, with the swimmer's chest at the surface and its eye out of the
+water, and that a model with a `swim` clip plays it with its chest at that level; on a GPU, on
+the engine's mannequin, that the renderer draws the same turn (the pelvis and the leg alike,
+about the same point), that a swimmer is long and flat in a picture from the side where a
+standing body is tall and thin, and that a drowned body lies with the middle of it at the
+surface and, carried by the water, is posed as a body standing still. The stills are kept as
+`out/render-swim-pose*.png`: `render-swim-pose-water.png` (the
+pond: a swimmer, a diver going down, one rising, a drowned body and, for comparison, a body
+standing in the water) and `render-swim-pose-poses.png` (the same five without the water).
+
 ## Open
 
-- The pose of a swimming body (M6): the model stands as it swims; a stroke, and a body level
-  with the surface, are work on the models, not the simulation.
+- A stroke, a kick and a dive on the models: a model with clips named as above plays them; the
+  engine's mannequin has none, and is turned whole.
+- Where a diver's eye is in the picture: the simulation has a diver standing in the water, its
+  eye `eye_height_m` over its base, and the picture turns the body about the level it floats
+  at, so a diver's drawn head is lower than the place the simulation keeps its eye (up to half
+  a metre going down), and a first-person camera is not in the drawn head while it dives. The
+  simulation's model of a diver would have to change for the two to agree.
 - Currents beyond a river's profile (a flow that varies over an area, an eddy behind a rock, a
   flow that changes over time, a river that widens and narrows: its width is one number); boats.
-- The pose of a diver (the model stands as it goes under), and a drowned body at the surface:
-  it floats feet 1.5 m under, a standing body's depth, so a body lying there keeps its head
-  under.
 - The breath of a character that wades with its head under water (a short character in its
   deepest wading water): it drowns not, with the block or without; per-character wading depths
   when a pack needs them.
-- The numbers of a dive (1 m/s down and up, 0.5 m/s buoyant, 10 health a second out of breath)
-  are estimates, to be measured.
+- The numbers of a dive (1 m/s down and up, 0.5 m/s buoyant, 10 health a second out of breath,
+  a drowned body 0.3 m under the surface) are estimates, to be measured.
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
 - A sloped river in the picture (*The picture*): VisionCraft gives an item one reflection plane,

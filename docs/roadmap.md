@@ -393,7 +393,9 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
   a line since 2026-12-08 (`design/water.md`, *Rivers*); a line of sight shortened by its metres
   under the surface, by a clear-water distance on the water, since 2026-12-09 (`design/water.md`,
-  *Sight under water*); several surfaces in one picture are open.
+  *Sight under water*); the pose in the water (a swimmer, a diver) and a drowned body at the
+  surface since 2026-12-09 (`design/water.md`, *The pose in the water*); several surfaces in one
+  picture are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -650,7 +652,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     by default), each metre of a line of sight under its surface takes `1 / visibility_m` of the
     range from the line, from either side of the surface, for what a character sees, what a
     behaviour knows and `query.line_of_sight`: done 2026-12-09 (`design/water.md`, *Sight under
-    water*). Open: several surfaces in one picture.
+    water*). The pose of a swimmer and of a diver, and a drowned body floating with its chest at
+    the surface: done 2026-12-09 (`design/water.md`, *The pose in the water*). Open: several
+    surfaces in one picture.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
