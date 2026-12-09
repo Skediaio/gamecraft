@@ -153,6 +153,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "sight-water",
             "plate-width",
             "centre-of-mass",
+            "surface-dries",
         ]
     );
 }
@@ -3144,5 +3145,136 @@ fn the_plate_width_scenario_stops_on_the_plate_and_the_brow_and_not_beside_them(
         events.is_some_and(|l| l.ends_with(" events")),
         "{:?}",
         labels(&o)
+    );
+}
+
+/// The surface-dries scene's (`surface-dries`) hashes: tick 0, tick 60, the rain, tick 120,
+/// tick 180, the first braking, every second to tick 360, the second braking, every second to
+/// tick 660, the end of the rain, every second to tick 960, tick 1020, the third braking,
+/// every second to tick 1320, tick 1380, the fourth braking and every second to tick 1500.
+const SURFACE_DRIES_HASHES: usize = 32;
+
+/// The native hashes of the surface-dries scene (`surface-dries`).
+const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
+    "a0d23bc2e3d98126",
+    "0dbba3cf562d6aeb",
+    "21cf43795252d074",
+    "8ac87da5006d9f77",
+    "9d9e0428aab772f5",
+    "c5a5bce53bcdbc2e",
+    "82c119553213261a",
+    "eda44f942d641ef9",
+    "5ddbe1f1fd6f7ab2",
+    "f8f55fa5aab23d38",
+    "5f588cefdea88835",
+    "cc2d2c0bbdf09be4",
+    "0d8cfd053b332a74",
+    "5610ebd0ab547e1e",
+    "b2f6bddf7181623a",
+    "40131dfde777c01a",
+    "8e86d0e998a5fb86",
+    "e519cc7e7c9ee9a9",
+    "1ec4e0e9bababe3b",
+    "3eca65b2aadee1c8",
+    "fce8f9cea31691ea",
+    "8b3dc74a77ff6d13",
+    "8095f877e55c2fec",
+    "c89d31166d56fb45",
+    "2eb1d383389c2fe6",
+    "782e8b433349590a",
+    "d9880b9dd5af965a",
+    "574fa6136cf15657",
+    "0321092655531a8a",
+    "d3812d6fd97bb91e",
+    "e0dcfc453a3a11fa",
+    "d0088264553da5e8",
+];
+
+/// The surface-dries scene (`surface-dries`, `docs/design/vehicle-dynamics.md`, *Step 2*): the
+/// ground wets by a fifth in a second, is soaked in five and dries in ten, the car stops
+/// furthest on soaked ground and least on dry ground; the hashes and the readings are those
+/// of the day the scene was written (2026-12-09).
+#[test]
+fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
+    let o = outcome("surface-dries");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(SURFACE_DRIES_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "wetness of the ground a second after the rain came on, thousandths",
+            "wetness in sim.state at tick 120, when the brakes came on soaked, and at ticks 960 and 1320, thousandths or absent",
+            "grip of the car's front-left tyre at the start of the stop while it wets, thousandths",
+            "distance of the stop while it wets, thousandths of a metre",
+            "grip of the car's front-left tyre at the start of the stop soaked, thousandths",
+            "distance of the stop soaked, thousandths of a metre",
+            "grip of the car's front-left tyre at the start of the stop half dry, thousandths",
+            "distance of the stop half dry, thousandths of a metre",
+            "grip of the car's front-left tyre at the start of the stop dry, thousandths",
+            "distance of the stop dry, thousandths of a metre",
+            "problems",
+        ],
+        "{readings:?}"
+    );
+    let expected: Vec<String> = [
+        "tick 0",
+        "tick 60",
+        "rain on",
+        "tick 120",
+        "tick 180",
+        "braking while it wets",
+        "tick 240",
+        "tick 300",
+        "tick 360",
+        "tick 420",
+        "braking soaked",
+        "tick 480",
+        "tick 540",
+        "tick 600",
+        "tick 660",
+        "rain off",
+        "tick 720",
+        "tick 780",
+        "tick 840",
+        "tick 900",
+        "tick 960",
+        "tick 1020",
+        "braking half dry",
+        "tick 1080",
+        "tick 1140",
+        "tick 1200",
+        "tick 1260",
+        "tick 1320",
+        "tick 1380",
+        "braking dry",
+        "tick 1440",
+        "tick 1500",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(&got[..SURFACE_DRIES_HASHES], &SURFACE_DRIES_PINS, "{got:?}");
+    // What the scene read: the ground a fifth wet after a second, listed only where it was
+    // not as wet as the rain; the tyre's grip 0.851 when the brakes came on while it wet
+    // (0.497 wet, a tick behind), 0.7 soaked, 0.895 half dry (0.352 wet by then) and 1 on
+    // dry ground; and the stops 1.642 m, 1.935 m, 1.532 m and 1.391 m.
+    assert_eq!(
+        &got[SURFACE_DRIES_HASHES..],
+        [
+            "200",
+            "200 | absent | 500 | absent",
+            "851",
+            "1642",
+            "700",
+            "1935",
+            "895",
+            "1532",
+            "1000",
+            "1391",
+            "",
+        ],
+        "{got:?}"
     );
 }

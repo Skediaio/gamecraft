@@ -130,5 +130,6 @@ mod walk;
 mod water;
 mod weapon_kit;
 mod weapons;
+mod wetness;
 mod window_cost;
 mod world_cmds;

@@ -249,7 +249,10 @@ pub use effect::{
     is_preset_id, preset, preset_names,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
-pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
+pub use environment::{
+    DEFAULT_DRYING_RATE_PER_S, DEFAULT_WETTING_RATE_PER_S, Environment, MoonPosition,
+    STANDARD_TEMPERATURE_C, SunPosition,
+};
 pub use error::WorldError;
 pub use flatten::{FlattenStats, Flattener, ProfileStation, RetainingWall, RoadProfileRead};
 pub use format::ENGINE_VERSION;

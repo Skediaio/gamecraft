@@ -2280,7 +2280,7 @@ fn state_spec() -> CommandSpec {
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
              wheel_casts}}}}, ruts: {{cells, cap, evicted}}, clock: {{date, time_of_day_h, \
-             time_scale}}, turns?, move_pending?}}"
+             time_scale}}, wetness?, turns?, move_pending?}}"
         ),
         json!({}),
     )
@@ -2335,6 +2335,11 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         },
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
+        // Only where the ground is not as wet as it rains: a world of steady rain keeps the
+        // answer, and so the hash of its text, that it always had.
+        if let Some(wetness) = sim.wetness_apart_from_rain() {
+            map.insert("wetness".into(), json!(wetness));
+        }
         put_hash(map, sim, &p)?;
         put_problems(map, sim);
         // Only where a world asks for it: a world that steps by the clock keeps the answer it

@@ -319,6 +319,7 @@ pub mod water;
 pub mod weapon;
 pub mod weapons;
 pub mod wear;
+mod wetness;
 pub mod zones;
 
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
@@ -637,6 +638,9 @@ const HASH_MARK_VEHICLE_PEDALS: u64 = 0xFE11_1C1E_0000_0003;
 const HASH_MARK_VEHICLE_DAMAGE: u64 = 0xFE11_1C1E_0DA4_A6E0;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
+/// Marks the wetness of the ground in the state hash, written only while it differs from the
+/// rain.
+const HASH_MARK_WETNESS: u64 = 0x8EE7_8EE7_01D5_01D5;
 
 /// An angle of a rigid body, degrees, below this is written into its entity as 0: the solver
 /// leaves a body resting on a face with a pitch or a roll of about a millionth of a degree
@@ -2508,6 +2512,21 @@ impl Sim {
     /// Simulated seconds since the start: `tick * DT`.
     pub fn time_s(&self) -> f64 {
         self.tick as f64 * DT
+    }
+
+    /// How wet the ground is, 0 (dry) to 1 (soaked): what a tyre's grip reads in place of the
+    /// rain ([`gamecraft_world::Environment::ground_wetness`] of the running world). A world
+    /// loads as wet as it rains, and every tick moves it towards the rain at the world's
+    /// rates (`design/vehicle-dynamics.md`, *Step 2*).
+    pub fn wetness(&self) -> f64 {
+        self.world.environment.ground_wetness()
+    }
+
+    /// The wetness of the ground while it differs from the rain: what the state hash writes
+    /// and `sim.state` lists. `None` where the ground is as wet as it rains, as in every world
+    /// of steady rain, whose hash is the one it always had.
+    pub fn wetness_apart_from_rain(&self) -> Option<f64> {
+        wetness::apart_from_rain(&self.world.environment)
     }
 
     /// Stores the input of a character; it holds until replaced. `forward` and `right` are
@@ -5840,10 +5859,12 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             self.sync_wear();
-            // The clock stands at its end (a world without one keeps its time).
+            // The clock stands at its end (a world without one keeps its time), and the
+            // ground has wet or dried by this tick's rain, for the next tick's wheels.
             if let Some(clock) = &self.clock {
                 clock.write(&mut self.world.environment, self.tick);
             }
+            wetness::step(&mut self.world.environment);
             self.detect(&ids);
             for kind in transfers {
                 self.push_event(tick, kind);
@@ -6905,6 +6926,16 @@ impl Sim {
         keep_ground: bool,
     ) -> Result<(), SimError> {
         let mut world = world;
+        // A rain that moved takes the ground's wetness from where it stood, where the change
+        // says nothing of it, but not before the first tick: a rain set while the world has
+        // not stepped yet is the weather it starts in, and the ground is as wet as it rains,
+        // at once. And a wetness the change says that is the rain's own means nothing, as in
+        // a document: both said before anything is derived from the world (the text of the
+        // static hash).
+        if self.tick > 0 {
+            wetness::carry_over(&self.world.environment, &mut world.environment);
+        }
+        wetness::settle(&mut world.environment);
         let to_sim = |e: gamecraft_world::WorldError| SimError::World(e.to_string());
         let checked = match &changes {
             // The running world is valid, so what it validated before needs no look again.
@@ -8821,6 +8852,12 @@ impl Sim {
         if let Some(clock) = &self.clock {
             hasher.write_u64(HASH_MARK_CLOCK);
             hasher.write_i64(clock.now(self.tick));
+        }
+        // The wetness of the ground, written only while it differs from the rain, so a world
+        // of steady rain (as every world was before the ground could dry) hashes as it did.
+        if let Some(wetness) = wetness::apart_from_rain(&self.world.environment) {
+            hasher.write_u64(HASH_MARK_WETNESS);
+            hasher.write_f64(wetness);
         }
         for (id, body) in &self.bodies {
             hasher.write_u64(id.0);

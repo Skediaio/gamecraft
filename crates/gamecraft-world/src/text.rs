@@ -40,6 +40,9 @@ pub struct Text {
     plan: Written,
     /// How many pieces the last making or [`Text::update`] wrote.
     written: usize,
+    /// Whether the environment is written without the wetness of the ground:
+    /// [`Text::of_without_wetness`].
+    without_wetness: bool,
 }
 
 /// Where an entity's piece is in the text.
@@ -165,8 +168,23 @@ impl Text {
     /// The text of `world`, its entities as `still` sees them, in pieces ([`World::text`]
     /// for the world as it is).
     pub fn of(world: &World, still: Still<'_>) -> Result<Text, WorldError> {
+        Text::made(world, still, false)
+    }
+
+    /// [`Text::of`] with the environment written without the wetness of the ground
+    /// ([`crate::Environment::wetness`]): the text a simulation takes its static hash of. The
+    /// wetness is state the ticks write, hashed apart, each tick, only while the ground is
+    /// not as wet as it rains; in this text a world that says it and one that says nothing
+    /// of it are the same, and so are two worlds whose ground has become as wet as the rain
+    /// from different starts. Everything else is as [`Text::of`] writes it.
+    pub fn of_without_wetness(world: &World, still: Still<'_>) -> Result<Text, WorldError> {
+        Text::made(world, still, true)
+    }
+
+    /// [`Text::of`] and [`Text::of_without_wetness`].
+    fn made(world: &World, still: Still<'_>, without_wetness: bool) -> Result<Text, WorldError> {
         let (lookup, plan) = world.instances()?;
-        let text = world.write(&seen(world, still), &lookup, &plan)?;
+        let text = world.write_as(&seen(world, still), &lookup, &plan, without_wetness)?;
         let cut = cut(&text)?;
         // The pieces are the entities written on their own, in id order.
         let on_their_own = world.entities().filter(|e| !plan.absorbed.contains(&e.id));
@@ -189,6 +207,7 @@ impl Text {
             pieces,
             plan,
             written,
+            without_wetness,
         })
     }
 
@@ -281,8 +300,9 @@ impl Text {
             fresh.push((id, piece(world, &lookup, &self.plan, &view, &still(e))?));
         }
         let written = fresh.len();
-        // What is not an entity is the world's own: written again.
-        let frame = world.frame(self.plan.derived)?;
+        // What is not an entity is the world's own: written again (as this text writes the
+        // environment: with the wetness of the ground, or without).
+        let frame = world.frame_as(self.plan.derived, self.without_wetness)?;
         let frame_at = cut(&frame)?;
         let head = frame.get(..frame_at.items).ok_or_else(not_written)?;
         let tail = frame.get(frame_at.close..).ok_or_else(not_written)?;

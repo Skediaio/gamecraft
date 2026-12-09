@@ -219,8 +219,13 @@ fn surface_set_is_what_a_tyre_finds_on_a_material_of_the_world_s_own() {
         );
         assert_eq!(wheel["surface"], json!("clay"));
     }
-    // Rain takes its share of what the surface leaves.
-    run(&mut s, "environment.set", json!({"rain": 1.0}));
+    // A soaked ground takes its share of what the surface leaves: `wetness` says so at once
+    // (the rain alone is followed over a minute: `wetness.rs`).
+    run(
+        &mut s,
+        "environment.set",
+        json!({"rain": 1.0, "wetness": 1.0}),
+    );
     seconds(&mut s, 1);
     for wheel in wheels(&mut s) {
         assert!(
@@ -228,7 +233,12 @@ fn surface_set_is_what_a_tyre_finds_on_a_material_of_the_world_s_own() {
             "{wheel}"
         );
     }
-    run(&mut s, "environment.set", json!({"rain": 0.0}));
+    // Dry again at once: what follows is of dry clay.
+    run(
+        &mut s,
+        "environment.set",
+        json!({"rain": 0.0, "wetness": null}),
+    );
     // A soft block makes the ground give way: the car sinks; null takes it away.
     run(
         &mut s,

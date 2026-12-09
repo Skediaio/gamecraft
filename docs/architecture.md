@@ -56,7 +56,10 @@ is read first, an older document is brought up and a newer one refused: `design/
   `date` (and `longitude_deg`, `utc_offset_h`, `time_scale`) has a clock that runs while it
   plays: the simulation writes the time into the running world's environment every tick, and
   `gamecraft-world`'s `sky` gives the sun, the moon and the sidereal time of that moment
-  (`design/clock.md`); a world without one is as it was. `dark_night` (absent: on where the
+  (`design/clock.md`); a world without one is as it was. `wetness` (absent: as wet as it
+  rains) is how wet the ground is, which the simulation moves towards the rain every tick
+  while the world plays, at `wetting_rate_per_s` and `drying_rate_per_s`, and every tyre
+  reads (`design/vehicle-dynamics.md`, *Step 2*). `dark_night` (absent: on where the
   clock runs) says whether the night is dark, which the renderer draws (`design/clock.md`,
   *The night*). `ground_albedo` (absent: the renderer's own choice) is the colour of the ground's
   light bounce into the shade (`design/clock.md`, *The bounce*).

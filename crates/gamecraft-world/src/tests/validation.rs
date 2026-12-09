@@ -199,6 +199,36 @@ fn cases() -> Vec<(&'static str, Mutation, &'static [&'static str])> {
             &["environment.leaf_fraction", "finite"],
         ),
         (
+            "wetness above one",
+            |w| w.environment.wetness = Some(1.01),
+            &["environment.wetness", "0 to 1"],
+        ),
+        (
+            "wetness negative",
+            |w| w.environment.wetness = Some(-0.1),
+            &["environment.wetness", "0 to 1"],
+        ),
+        (
+            "wetting rate zero",
+            |w| w.environment.wetting_rate_per_s = Some(0.0),
+            &["environment.wetting_rate_per_s", "above 0"],
+        ),
+        (
+            "wetting rate above one",
+            |w| w.environment.wetting_rate_per_s = Some(2.0),
+            &["environment.wetting_rate_per_s", "at most 1"],
+        ),
+        (
+            "drying rate negative",
+            |w| w.environment.drying_rate_per_s = Some(-1.0),
+            &["environment.drying_rate_per_s", "above 0"],
+        ),
+        (
+            "drying rate not a number",
+            |w| w.environment.drying_rate_per_s = Some(f64::NAN),
+            &["environment.drying_rate_per_s", "finite"],
+        ),
+        (
             "exposure too many stops",
             |w| w.environment.exposure = -9.0,
             &["environment.exposure", "-8 to 8 stops"],

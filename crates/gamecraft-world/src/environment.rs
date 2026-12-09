@@ -5,10 +5,10 @@
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
-    DATE_YEAR_MAX, DATE_YEAR_MIN, DAY_OF_YEAR_MAX, DAY_OF_YEAR_MIN, EXPOSURE_STOPS_MAX,
-    LATITUDE_MAX_DEG, LONGITUDE_MAX_DEG, SEA_LEVEL_MAX_M, SEA_LEVEL_MIN_M, TEMPERATURE_MAX_C,
-    TEMPERATURE_MIN_C, TIME_OF_DAY_MAX_H, TIME_SCALE_MAX, UTC_OFFSET_MAX_H, UTC_OFFSET_MIN_H,
-    WIND_SPEED_MAX_MPS,
+    DATE_YEAR_MAX, DATE_YEAR_MIN, DAY_OF_YEAR_MAX, DAY_OF_YEAR_MIN, DRYING_RATE_MAX_PER_S,
+    EXPOSURE_STOPS_MAX, LATITUDE_MAX_DEG, LONGITUDE_MAX_DEG, SEA_LEVEL_MAX_M, SEA_LEVEL_MIN_M,
+    TEMPERATURE_MAX_C, TEMPERATURE_MIN_C, TIME_OF_DAY_MAX_H, TIME_SCALE_MAX, UTC_OFFSET_MAX_H,
+    UTC_OFFSET_MIN_H, WETTING_RATE_MAX_PER_S, WIND_SPEED_MAX_MPS,
 };
 use crate::sky;
 use gamecraft_math::{Portable, deg_to_rad, rad_to_deg, wrap_deg};
@@ -40,8 +40,30 @@ pub struct Environment {
     pub cloud_cover: f64,
     /// Mist density, 0 to 1. Default 0.
     pub mist: f64,
-    /// Rain intensity, 0 to 1. Default 0.
+    /// Rain intensity, 0 to 1. Default 0. How wet the ground is follows it while the world
+    /// plays ([`Environment::wetness`]).
     pub rain: f64,
+    /// How wet the ground is, 0 (dry) to 1 (as wet as the rain can make it): what a tyre's
+    /// grip reads, so a road stays slippery after a shower (`design/vehicle-dynamics.md`,
+    /// *Step 2*). While the world plays it is the simulation's: every tick it moves towards
+    /// `rain` at the rates below ([`Environment::ground_wetness`]). `None` (the default,
+    /// written only when set): as wet as it rains, which is how every world loaded before the
+    /// ground could dry, and what the ticks leave once the rain has been steady long enough.
+    /// A document sets it to start drier or wetter than its rain says (a shower that has just
+    /// begun); a command on a running world (`environment.set`) soaks or dries the ground at
+    /// once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wetness: Option<f64>,
+    /// How much wetter the ground gets each second while it rains harder than the ground is
+    /// wet: above 0 and at most [`WETTING_RATE_MAX_PER_S`]. Default 1/60 (from dry to soaked
+    /// in a minute). Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wetting_rate_per_s: Option<f64>,
+    /// How much drier the ground gets each second once the rain is lighter than the ground is
+    /// wet: above 0 and at most [`DRYING_RATE_MAX_PER_S`]. Default 1/600 (from soaked to dry
+    /// in ten minutes). Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drying_rate_per_s: Option<f64>,
     /// Air temperature at world y = 0, degrees Celsius, -90 to 60; it falls by 6.5 degrees per
     /// kilometre upwards. With `sea_level_m` it gives the density of the air projectiles fly
     /// through. Default 15 (the standard atmosphere). Written only when not the default.
@@ -132,6 +154,13 @@ pub const REAL_TIME_SCALE: f64 = 1.0;
 /// The temperature of the standard atmosphere at sea level, degrees Celsius.
 pub const STANDARD_TEMPERATURE_C: f64 = 15.0;
 
+/// The wetness the ground gains a second while it rains harder than it is wet
+/// ([`Environment::wetting_rate`]): dry to soaked in a minute.
+pub const DEFAULT_WETTING_RATE_PER_S: f64 = 1.0 / 60.0;
+/// The wetness the ground loses a second once the rain is lighter than it is wet
+/// ([`Environment::drying_rate`]): soaked to dry in ten minutes.
+pub const DEFAULT_DRYING_RATE_PER_S: f64 = 1.0 / 600.0;
+
 // Bit equality: only the exact default is left out, so every other value reads back the same.
 fn is_default_temperature(v: &f64) -> bool {
     v.to_bits() == STANDARD_TEMPERATURE_C.to_bits()
@@ -151,6 +180,14 @@ fn is_default_time_scale(v: &f64) -> bool {
     v.to_bits() == REAL_TIME_SCALE.to_bits()
 }
 
+// A rate a world gives, where it is a number above 0; else the engine's.
+fn rate_or(rate: Option<f64>, default: f64) -> f64 {
+    match rate {
+        Some(r) if r.is_finite() && r > 0.0 => r,
+        _ => default,
+    }
+}
+
 impl Default for Environment {
     fn default() -> Self {
         Environment {
@@ -162,6 +199,9 @@ impl Default for Environment {
             cloud_cover: 0.3,
             mist: 0.0,
             rain: 0.0,
+            wetness: None,
+            wetting_rate_per_s: None,
+            drying_rate_per_s: None,
             temperature_c: STANDARD_TEMPERATURE_C,
             sea_level_m: 0.0,
             exposure: 0.0,
@@ -370,6 +410,32 @@ impl Environment {
             && self.time_scale.to_bits() == other.time_scale.to_bits()
     }
 
+    /// How wet the ground is, 0 to 1: what the document says ([`Environment::wetness`]), else
+    /// as wet as it rains. What a tyre's grip reads in place of the rain
+    /// ([`crate::Surface::wet`]). A number that is not finite reads as the rain's.
+    pub fn ground_wetness(&self) -> f64 {
+        match self.wetness {
+            Some(w) if w.is_finite() => w.clamp(0.0, 1.0),
+            _ => self.rain,
+        }
+    }
+
+    /// The wetness the ground gains a second while it rains harder than it is wet: the
+    /// world's ([`Environment::wetting_rate_per_s`]), else the engine's
+    /// ([`DEFAULT_WETTING_RATE_PER_S`]). A number that is not finite or not above 0 reads as
+    /// the engine's.
+    pub fn wetting_rate(&self) -> f64 {
+        rate_or(self.wetting_rate_per_s, DEFAULT_WETTING_RATE_PER_S)
+    }
+
+    /// The wetness the ground loses a second once the rain is lighter than it is wet: the
+    /// world's ([`Environment::drying_rate_per_s`]), else the engine's
+    /// ([`DEFAULT_DRYING_RATE_PER_S`]). A number that is not finite or not above 0 reads as
+    /// the engine's.
+    pub fn drying_rate(&self) -> f64 {
+        rate_or(self.drying_rate_per_s, DEFAULT_DRYING_RATE_PER_S)
+    }
+
     /// The air's velocity for what the wind moves at its reference height (the particles of
     /// an effect, a plume of smoke): it comes from `wind_direction_deg` (clockwise from
     /// north) at `wind_speed_mps`, so it blows towards the opposite bearing: east `-sin b`,
@@ -423,6 +489,31 @@ impl Environment {
         ctx.range("environment.cloud_cover", self.cloud_cover, 0.0, 1.0, "")?;
         ctx.range("environment.mist", self.mist, 0.0, 1.0, "")?;
         ctx.range("environment.rain", self.rain, 0.0, 1.0, "")?;
+        if let Some(wetness) = self.wetness {
+            ctx.range("environment.wetness", wetness, 0.0, 1.0, "")?;
+        }
+        for (field, rate, max) in [
+            (
+                "environment.wetting_rate_per_s",
+                self.wetting_rate_per_s,
+                WETTING_RATE_MAX_PER_S,
+            ),
+            (
+                "environment.drying_rate_per_s",
+                self.drying_rate_per_s,
+                DRYING_RATE_MAX_PER_S,
+            ),
+        ] {
+            if let Some(rate) = rate
+                && !(rate.is_finite() && rate > 0.0 && rate <= max)
+            {
+                return Err(ctx.invalid(
+                    field,
+                    rate,
+                    format!("it must be a finite number above 0 and at most {max}"),
+                ));
+            }
+        }
         ctx.range(
             "environment.temperature_c",
             self.temperature_c,

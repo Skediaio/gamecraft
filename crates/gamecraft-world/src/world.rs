@@ -3294,6 +3294,19 @@ impl World {
         lookup: &Lookup<'_>,
         plan: &Written,
     ) -> Result<String, WorldError> {
+        self.write_as(view, lookup, plan, false)
+    }
+
+    /// [`World::write`] with the environment written without the wetness of the ground when
+    /// `without_wetness` (the text a simulation's static hash is taken of:
+    /// [`Text::of_without_wetness`](crate::Text::of_without_wetness)).
+    pub(crate) fn write_as(
+        &self,
+        view: Seen<'_, '_>,
+        lookup: &Lookup<'_>,
+        plan: &Written,
+        without_wetness: bool,
+    ) -> Result<String, WorldError> {
         let mut entities =
             Vec::with_capacity(self.entities.len().saturating_sub(plan.absorbed.len()));
         for e in self.entities.values() {
@@ -3303,24 +3316,42 @@ impl World {
             let seen = view(e.id).unwrap_or(Cow::Borrowed(e));
             entities.push(self.entity_file(lookup, plan, view, &seen));
         }
-        self.to_text(entities, plan.derived)
+        self.to_text(entities, plan.derived, without_wetness)
     }
 
     /// The document's text around its entities, with none of them: the head up to the `[`
     /// of the `entities` array and the tail from its `]` ([`Text`](crate::Text)). `derived`:
     /// whether any instance has children from its prefab (the file then says so).
-    pub(crate) fn frame(&self, derived: bool) -> Result<String, WorldError> {
-        self.to_text(Vec::new(), derived)
+    /// `without_wetness`: as [`World::write_as`].
+    pub(crate) fn frame_as(
+        &self,
+        derived: bool,
+        without_wetness: bool,
+    ) -> Result<String, WorldError> {
+        self.to_text(Vec::new(), derived, without_wetness)
     }
 
-    /// The document as `entities` are written, in the `.gamecraft` format.
-    fn to_text(&self, entities: Vec<EntityFile>, derived: bool) -> Result<String, WorldError> {
+    /// The document as `entities` are written, in the `.gamecraft` format, with the
+    /// environment without the wetness of the ground when `without_wetness`.
+    fn to_text(
+        &self,
+        entities: Vec<EntityFile>,
+        derived: bool,
+        without_wetness: bool,
+    ) -> Result<String, WorldError> {
         let file = Document {
             gamecraft: FORMAT_VERSION,
             name: self.name.clone(),
             seed: self.seed,
             terrain: self.terrain.clone(),
-            environment: self.environment.clone(),
+            environment: if without_wetness {
+                Environment {
+                    wetness: None,
+                    ..self.environment.clone()
+                }
+            } else {
+                self.environment.clone()
+            },
             view: self.view.clone(),
             prefabs: self.prefabs.clone(),
             next_entity_id: Some(self.next_entity_id),

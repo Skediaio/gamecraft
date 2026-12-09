@@ -8,6 +8,89 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: The wetness of the ground is state that follows the rain over time, a world loads as wet as it rains, and it is in the hash only while the ground is not as wet as the rain
+
+Vehicle dynamics step 2's second open item (`design/vehicle-dynamics.md`, *Step 2*: a wet surface
+that dries). In `gamecraft-world` the data (`wetness`, `wetting_rate_per_s` and
+`drying_rate_per_s` of `environment`, their ranges and defaults; the text of the static hash
+without the wetness), in `gamecraft-sim` the model (the module `wetness`: one number, stepped
+at the end of every tick), in the engine the commands and the readings, in
+`gamecraft-wasmcheck` the scene `surface-dries`.
+
+- **One number for the whole world.** `environment.wetness`, 0 to 1, is how wet the ground is,
+  and every wheel's share of its grip is `share x (1 - 0.3 wetness)`: the same 0.7 at 1 as the
+  rain gave at once until today. Chosen over a wetness per surface or per tile (as the ruts
+  are): a tyre reads one lookup, nothing is allocated, the hash writes one number, and no
+  world says anything new. What is lost: a road under trees dries as fast as the open field.
+  A second number comes when a game asks for it.
+- **A straight line, at the end of the tick, at the rates the world names.** Up by
+  `wetting_rate_per_s` while the rain is heavier than the ground is wet, down by
+  `drying_rate_per_s` once it is lighter, clamped at the rain: a sum and a clamp per tick in
+  a fixed order, so the oracle is the closed form `min(rain, w0 + rate x t)` and
+  `max(rain, w0 - rate x t)`, and the bits are the same natively and in wasm. Chosen over an
+  exponential approach: the brief's times (about a minute of wetting, ten of drying) are exact
+  with a line and only asymptotes with an exponential, and the corner where the ground reaches
+  the rain is not visible in a tyre's grip. The step is the last thing a tick does, so the
+  wheels of a tick read the ground as the tick before left it: a reading is a tick behind,
+  which the tests allow for; and the rounding of 36 000 small steps leaves a soaked or a dry
+  ground a tick or two late.
+- **The defaults: 1/60 and 1/600 a second; the range above 0 to 1.** A minute from dry to
+  soaked and ten minutes from soaked to dry, in a straight line; above 1 a second the ground
+  would jump in a tick. The rates and the wetness are written only when set.
+- **A world loads as wet as it rains.** `wetness` null (the default) is the rain's own value:
+  every world of steady rain drives as it did, to the bit. A document may say otherwise (a
+  road still dry under a shower that has just begun: `"wetness": 0.0`), a value that is the
+  rain's own is nothing (a run settles it), and a run a session keeps writes the wetness only
+  while the ground is not as wet as the rain. Chosen over starting every world dry: that
+  would have moved the hash of every wet play (Ridgeback Run in the rain) for a state nobody
+  asked for.
+- **The rain a world is given before its first tick is the weather it starts in.** No tick has
+  passed: the command is the document's, as a start menu's choice or a scenario's opening is,
+  and the ground is as wet as the new rain, at once. Chosen over following it there too: the
+  wet race of Ridgeback Run turns the rain on at tick 0 from its rules, and its driver's
+  recorded lap (115.5 s on a soaked road) would have started on a road that wets under it and
+  not won. From the first tick on, a change of the rain is a change while the world plays.
+- **A rain that moves while the world plays is followed, not copied: the ground keeps the
+  wetness it had.** The take-over of `gamecraft-sim` carries it over, whatever path changed
+  the rain (a command, a script, a game master), and the ground wets or dries towards the new
+  rain over the minutes the rates say. `wetness` given soaks or dries the ground at once, and
+  `wetness` null together with a new rain is that rain's value at once. A document that is
+  not played keeps only what it says: an editor's `rain: 0` is a dry world. `environment.set`
+  does the same itself, so its answer says the truth the same tick.
+- **In the hash, and in a kept run, only where it differs from the rain.** The tick writes
+  `wetness` into the running world's environment only while the ground is not as wet as the
+  rain; the state hash writes it then and only then, under its own mark; and the text the
+  static hash is taken of leaves the wetness out, as it leaves a character's place out, so two
+  runs whose grounds start apart hash alike once both are as wet as the rain. `sim.state`
+  lists `wetness` on the same condition; `world.inspect`, `environment.set` and `gm.overview`
+  always say how wet the ground is, with the rates in force.
+- **Hashes: no scene and no pinned play moves; two committed journals are written again, with
+  the reason.** A world of steady rain hashes as before (the wetness is in the hash only while
+  the ground is not as wet as the rain, and the text of the static hash leaves it out): the 92
+  scenarios of `gamecraft-wasmcheck`, Ridgeback Run in the rain included (its rain is set
+  before the first tick), the engine's `hash_pins` and every pinned hash of the simulation's
+  and the CLI's playthroughs stayed, to the bit. The two directed games turn the rain on while
+  the world plays: the game master of `gm-scenario` at 10 s (a drizzle, 0.4) and the fog bank
+  of the Skirmish at 43.5 s (1.0). Their committed journals (`examples/gm-scenario/directed.journal.json`
+  and `examples/skirmish/directed.journal.json`) are written again with `GAMECRAFT_BLESS`:
+  from the tick of the command on the ground wets over a minute where it was wet at once, and
+  the hashes in between are others. The end of the `gm-scenario` game (tick 3300) is not moved,
+  `dccf3d3e36dc3707`: its ground is as wet as its drizzle by then. The end of the Skirmish
+  game moved, `8e65dacad9eefe70` to `c24364ee019be538`: 11 s after the fog bank the ground is
+  a fifth wet. The commands, the ticks and the game master's moves are the same; only hashes
+  changed.
+- **Not in this step, and said so in the design.** The picture: `view.render` and the window
+  draw the rain's own look (`rain`) and no puddles that follow the wetness (the picture's key
+  ignores the wetness, so a drying ground does not set the sun, the sky and the water again
+  every frame); a wetness per surface or per place.
+
+Why: rule 3 (the step is a sum per tick in a fixed order, and the state hash is the oracle:
+pinned natively and in wasm), rule 4 (`sim.state`, `world.inspect` and `gm.overview` say the
+wetness; a refusal names its field and the nearest valid value), rule 6 (a game master turns
+the rain on a running world and the ground follows; `wetness` acts at once), rule 8 (the rates
+have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
+a hostile number is refused or ignored, never a panic).
+
 ### 2026-12-09: The breath under water is every character's whose head is under, a wader's as a diver's, with the `swim` block or without
 
 Roadmap M3 water, *The breath of a character that wades with its head under water*

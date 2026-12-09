@@ -2718,8 +2718,10 @@ fn update_spots(
 const PICTURE_TIME_STEP_MIN: f64 = 1.0;
 
 /// The environment as the picture's caches compare it: everything as it is, except the time of
-/// day, which counts in steps of [`PICTURE_TIME_STEP_MIN`]. A time that is not a number reads
-/// as midnight.
+/// day, which counts in steps of [`PICTURE_TIME_STEP_MIN`], and the wetness of the ground,
+/// which the picture does not read (a drying ground changes it every tick, and would set the
+/// sun, the sky and the water again every frame for nothing). A time that is not a number
+/// reads as midnight.
 /// The turbidity of a world that sets none: the renderer's clear day.
 const DEFAULT_TURBIDITY: f64 = 2.5;
 
@@ -2731,6 +2733,7 @@ fn picture_key(env: &Environment) -> Environment {
     } else {
         0.0
     };
+    key.wetness = None;
     key
 }
 
@@ -13707,6 +13710,14 @@ mod tests {
             ..Environment::default()
         };
         assert_ne!(at(14.0), picture_key(&cloudier));
+        // Not the wetness of the ground, which the picture does not read: a drying ground
+        // changes it every tick, and the sun, the sky and the water stay as they were set.
+        let drier = Environment {
+            wetness: Some(0.3),
+            ..Environment::default()
+        };
+        assert_eq!(at(14.0), picture_key(&drier));
+        assert_eq!(picture_key(&drier).wetness, None);
         // A time that is not a number reads as midnight.
         assert_eq!(at(f64::NAN).time_of_day_h, 0.0);
         assert_eq!(at(f64::INFINITY).time_of_day_h, 0.0);
