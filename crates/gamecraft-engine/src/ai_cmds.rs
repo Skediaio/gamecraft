@@ -486,7 +486,8 @@ fn inspect_spec() -> CommandSpec {
          knew it to be, and where the knowledge came from: `from` is the member of its team \
          that told it, null while it knows it by itself), the cover it chose (the point, the \
          corners on the way, its peek point, its protection from the threats, its concealment \
-         by the plants and what it does there) and, for a patrol, its mode: `calm` (it walks \
+         by the plants, what it does there, and behind a hedge or a fallen trunk its `source` \
+         and the `stance` it goes down into there) and, for a patrol, its mode: `calm` (it walks \
          its route), `wary` (it walks at its pace, pauses at the corners and looks towards \
          the last shot it heard, `noise`, or the enemy it last knew) or `alert` (it left its \
          route to search there); `squad` is the team it is a member of, with its role; \
@@ -502,8 +503,9 @@ fn inspect_spec() -> CommandSpec {
          {reaction_s, spot_time_s, aim_error_mrad} | null, state: {state, ...} | null, \
          alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known, from, \
          since_tick}], cover: {point, via, peek, protection, concealment, score, phase, \
-         left_s} | null, patrol: {mode, pause_left_s, noise} | null, squad: {id, name, leader, \
-         role, rank} | null, graph: {named, id, own, state: {id, doing, time_s, since_s}, fed: \
+         left_s, source?, stance?} | null, patrol: {mode, pause_left_s, noise} | null, \
+         squad: {id, name, leader, role, rank} | null, graph: {named, id, own, state: {id, \
+         doing, time_s, since_s}, fed: \
          {name: value}, problems, refused} | null, drive: {to, speed_mps, arrived, gave_up, \
          since_tick, distance_m, vehicle, seat} | null, taken_over}",
         json!({"entity": "Scout"}),
@@ -568,7 +570,10 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             gamecraft_sim::CoverPhase::Hide { left_s } => ("hide", left_s),
             gamecraft_sim::CoverPhase::Peek { left_s } => ("peek", left_s),
         };
-        json!({
+        // Where the cover comes from and the stance it needs are said where they are not the
+        // ones every cover always had (a shape, standing), so that the text of every other
+        // cover is the one it was.
+        let mut value = json!({
             "point": c.at.point,
             "via": via_json(&c.at),
             "peek": c.at.peek,
@@ -577,7 +582,20 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "score": c.at.score,
             "phase": phase,
             "left_s": left_s,
-        })
+        });
+        let Some(object) = value.as_object_mut() else {
+            return value;
+        };
+        if matches!(
+            c.at.source,
+            cover::CoverSource::Hedge | cover::CoverSource::Trunk
+        ) {
+            object.insert("source".into(), json!(c.at.source));
+        }
+        if c.at.stance != gamecraft_sim::Stance::Stand {
+            object.insert("stance".into(), json!(c.at.stance));
+        }
+        value
     });
     // What a patrol is doing with its alertness, from what it knows now; null for any other
     // mode and while editing.
@@ -748,7 +766,13 @@ fn cover_spec() -> CommandSpec {
              with any protection before one that only conceals (at least \
              {MIN_CONCEALMENT}), and scores `2 * (protection + concealment_weight * \
              concealment)`: in a bush (source \"plant\": the plant's own place, or behind it \
-             as the first threat sees it) when no cover is in reach. `reachable` whether it \
+             as the first threat sees it) when no cover is in reach. A hedge is a wall of \
+             leaves: plants of a species the library grows as a hedge (its category in \
+             species.list), standing within 2 m of the next, are one line, and the places \
+             behind the row come as source \"hedge\", scored as concealment. A solid cylinder \
+             lying on its side is a fallen trunk: the places behind it come as source \
+             \"trunk\" with the `stance` that fits under it (crouch, prone), weighed with the \
+             body in that stance; every other candidate says `stance: \"stand\". `reachable` whether it \
              can walk there (straight or round one or two corners of the solid in the way, \
              `via`; null when not checked, the 8 best only), `peek` where it steps to fire at \
              the first threat (the 8 best reachable only), `crowding` how near friends are, \
@@ -954,6 +978,7 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             .and_then(Entity::behaviour)
             .map_or(DEFAULT_CONCEALMENT_WEIGHT, |b| b.concealment_weight),
         towards: None,
+        upright: posture.upright,
     };
     let found = match session.live() {
         Some(sim) => sim.cover(&ask),
@@ -972,6 +997,7 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             json!({
                 "point": c.point,
                 "source": c.source,
+                "stance": c.stance,
                 "protection": c.protection,
                 "concealment": c.concealment,
                 "distance_m": c.distance_m,

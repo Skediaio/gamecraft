@@ -877,3 +877,139 @@ fn ai_set_takes_crouch_when_wary_and_a_wary_patrol_crouches() {
     ok(&mut s, "sim.step", json!({"ticks": 420}));
     assert_eq!(stance(&mut s), "stand", "calm again");
 }
+
+/// A hedge as a wall and a fallen trunk as cover (`design/ai.md`, *Cover*, 2026-12-08): nine
+/// hedge segments a metre apart are one cover to `query.cover`, with the places behind the
+/// row as `source: "hedge"`; a solid cylinder on its side is a trunk, whose places come as
+/// `source: "trunk"` with the `stance` that fits under it; and `ai.inspect` says both, and
+/// says `source` and `stance` of no other cover (so that every text it hashed stays).
+#[test]
+fn query_cover_knows_a_hedge_and_a_fallen_trunk() {
+    let mut s = Session::new(World::new("Lines", 9));
+    ok(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    ok(
+        &mut s,
+        "environment.set",
+        json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    );
+    for i in 0..9 {
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": format!("Hedge {i}"), "at": [i - 16, -3], "components": [
+                {"type": "plant", "species": "carpinus-hedge"}]}),
+        );
+    }
+    let log = ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Log", "position": [15, 0.25, -3], "roll_deg": 90, "components": [
+            {"type": "shape", "kind": "cylinder", "size": [0.5, 6, 0.5], "solid": true}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let behaviour = json!({"type": "behaviour", "mode": "guard", "team": "red", "view_range_m": 100,
+                           "reaction_s": 0, "spot_time_s": 0, "cover_search_m": 12,
+                           "engage_range_m": 200, "calm_s": 600});
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Hider", "at": [-6, 0], "components": [
+            {"type": "character"}, {"type": "health"}, behaviour.clone(),
+            {"type": "tags", "tags": ["team:red"]}]}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Lier", "at": [12, 0], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1}, behaviour,
+            {"type": "tags", "tags": ["team:red"]}]}),
+    );
+    for (name, x) in [("Blue west", -6), ("Blue east", 12)] {
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": name, "at": [x, -50], "rotation_y_deg": 180, "components": [
+                {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000},
+                {"type": "tags", "tags": ["team:blue"]}]}),
+        );
+    }
+    // The hedge: one place behind every segment, all of the hedge, concealed by the leaves
+    // and protected by nothing; none of the segments on its own.
+    let at_hedge = json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 12});
+    let v = ok(&mut s, "query.cover", at_hedge.clone());
+    let all = v["candidates"].as_array().unwrap();
+    let hedge: Vec<&Value> = all.iter().filter(|c| c["source"] == "hedge").collect();
+    assert_eq!(hedge.len(), 9, "{v}");
+    assert!(
+        hedge.iter().all(|c| c["stance"] == "stand"
+            && c["protection"] == 0.0
+            && c["concealment"].as_f64().unwrap() > 0.9),
+        "{v}"
+    );
+    assert!(all.iter().all(|c| c["source"] != "plant"), "{v}");
+    assert_eq!(all[0]["source"], "hedge", "{v}");
+    let z = all[0]["point"][2].as_f64().unwrap();
+    assert!((-2.3..=-1.9).contains(&z), "behind the row: {v}");
+    // The log: the places behind it are for a lying body, and the best is straight ahead.
+    let at_log = json!({"position": [12, 0, 0], "threat": [12, 1.6, -50], "radius_m": 10});
+    let v = ok(&mut s, "query.cover", at_log.clone());
+    let all = v["candidates"].as_array().unwrap();
+    let trunks: Vec<&Value> = all.iter().filter(|c| c["source"] == "trunk").collect();
+    assert_eq!(trunks.len(), 7, "{v}");
+    assert!(
+        trunks
+            .iter()
+            .all(|c| c["stance"] == "prone" && c["protection"] == 1.0 && c["protected_by"] == log),
+        "{v}"
+    );
+    assert_eq!(all[0]["source"], "trunk", "{v}");
+    assert!(
+        (all[0]["point"][0].as_f64().unwrap() - 12.0).abs() < 0.6,
+        "{v}"
+    );
+    assert!(!all[0]["peek"].is_null(), "it stands up there to fire: {v}");
+    // While playing, the answers are the same as on the document.
+    let document_hedge = ok(&mut s, "query.cover", at_hedge.clone());
+    let document_log = ok(&mut s, "query.cover", at_log.clone());
+    s.run("sim.start", &Value::Null).unwrap();
+    ok(&mut s, "sim.step", json!({"ticks": 2}));
+    assert_eq!(
+        ok(&mut s, "query.cover", at_hedge)["candidates"],
+        document_hedge["candidates"]
+    );
+    assert_eq!(
+        ok(&mut s, "query.cover", at_log)["candidates"],
+        document_log["candidates"]
+    );
+    // Both guards took their cover within a second, and ai.inspect says where it comes from:
+    // the hider's conceals behind the hedge (no stance: it stands), the lier's is behind the
+    // trunk, for a lying body.
+    ok(&mut s, "sim.step", json!({"ticks": 60}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Hider"}));
+    assert_eq!(v["cover"]["source"], "hedge", "{v}");
+    assert!(v["cover"].get("stance").is_none(), "standing: {v}");
+    assert!(v["cover"]["protection"] == 0.0 && v["cover"]["concealment"].as_f64().unwrap() > 0.9);
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Lier"}));
+    assert_eq!(v["cover"]["source"], "trunk", "{v}");
+    assert_eq!(v["cover"]["stance"], "prone", "{v}");
+    assert_eq!(v["cover"]["protection"], 1.0, "{v}");
+    // A cover behind a wall says neither, as every cover always did.
+    let mut w = field();
+    ok(
+        &mut w,
+        "ai.set",
+        json!({"entity": "Guard", "cover_search_m": 10, "spot_time_s": 1, "reaction_s": 0}),
+    );
+    w.run("sim.start", &Value::Null).unwrap();
+    ok(&mut w, "sim.step", json!({"ticks": 5}));
+    let v = ok(&mut w, "ai.inspect", json!({"entity": "Guard"}));
+    assert!(!v["cover"].is_null(), "{v}");
+    assert!(v["cover"].get("source").is_none(), "{v}");
+    assert!(v["cover"].get("stance").is_none(), "{v}");
+}

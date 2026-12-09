@@ -75,6 +75,7 @@ same pace, never jumps.
 | **Lean** | the eye, the shoulders (the top of the hit capsule) and the muzzle move 0.35 m sideways at a full lean; the feet and the collider stay where they are. A lean stops where the eye would come within 12 cm of a solid or the ground (below) |
 | **Prone on a slope** | the body lies level: the ground under its head end counts too, less the eye's height over the feet and a clearance of 0.05 m, so the head is never buried and the feet come off their own ground by no more than that |
 | **A low ceiling** | a body rises only as far as the lowest solid above it lets: the head stops under it (within a centimetre, so it keeps counting) and rises on when there is room; a ceiling never pushes a body down |
+| **In cover** | a behaviour fighting from cover stands in the stance its place was weighed in: behind a fallen trunk it lies down or crouches to hide, keeps the stance on its way to the peek and rises there to fire (`ai.md`, *A fallen trunk*); a lower ordered stance is kept |
 
 ## The pace
 

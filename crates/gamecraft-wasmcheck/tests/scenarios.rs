@@ -144,9 +144,65 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "barrel-velocity",
             "attachment-body",
             "water-flow",
+            "ai-hedge-trunk",
             "river-carry",
         ]
     );
+}
+
+/// A hedge as a wall and a fallen trunk as cover (`ai-hedge-trunk`) hashes the document's
+/// answers (the hedge's places and concealment, the trunk's places, stance and place), every
+/// 30 ticks for 15 s with both stances after the checkpoint of tick 360 and of the last, and
+/// at the end the ticks the covers were taken and kept to, the rounds that hit home and the
+/// blue soldier's best knowledge of the hider.
+#[test]
+fn the_ai_hedge_trunk_scenario_hashes_the_document_the_ticks_and_the_stances() {
+    let o = outcome("ai-hedge-trunk");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = [
+        "hedge places on the document",
+        "the hedge's concealment on the document",
+        "trunk places on the document",
+        "the trunk's stance on the document",
+        "where the trunk's place lies on the document",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    expected.extend((0..=30).map(|i| format!("tick {}", i * 30)));
+    // The stances at 6 s come after the checkpoint of tick 360, the 13th tick: the 14th
+    // entry after the document's five.
+    expected.splice(
+        5 + 13..5 + 13,
+        [
+            "the hider's stance at tick 360",
+            "the lier's stance at tick 360",
+        ]
+        .iter()
+        .map(|label| (*label).to_owned()),
+    );
+    expected.extend(
+        [
+            "the hider's stance at tick 900",
+            "the lier's stance at tick 900",
+        ]
+        .iter()
+        .map(|label| (*label).to_owned()),
+    );
+    expected.extend(
+        [
+            "the hider took the hedge at tick",
+            "the hider was hidden behind the hedge at tick",
+            "the lier took the trunk at tick",
+            "the lier lay behind the log at tick",
+            "the lier's rounds that reached its blue",
+            "the hider's rounds that hit home",
+            "blue's best knowledge of the hider",
+        ]
+        .iter()
+        .map(|label| (*label).to_owned()),
+    );
+    assert_eq!(labels, expected);
 }
 
 /// The `river-carry` scenario (`docs/design/water.md`, *Rivers*) hashes what the ground says
