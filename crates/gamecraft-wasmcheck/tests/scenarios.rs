@@ -147,6 +147,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-hedge-trunk",
             "river-carry",
             "fall-into-water",
+            "drowned-float",
         ]
     );
 }
@@ -1010,6 +1011,17 @@ fn the_swim_across_scenario_hashes_its_ways_its_ticks_and_its_end() {
     let mut expected: Vec<String> = vec!["ways".to_owned()];
     expected.extend((0..=20).map(|i| format!("tick {}", i * 60)));
     expected.push("ended".to_owned());
+    assert_eq!(labels(&o), expected);
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The `drowned-float` scenario (`docs/design/water.md`, *Diving and breath*): tick 0 and
+/// every second for 20 s, and where the four ended.
+#[test]
+fn the_drowned_float_scenario_hashes_its_ticks_and_its_end() {
+    let o = outcome("drowned-float");
+    let mut expected: Vec<String> = (0..=20).map(|i| format!("tick {}", i * 60)).collect();
+    expected.push("where they ended".to_owned());
     assert_eq!(labels(&o), expected);
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }

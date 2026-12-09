@@ -133,6 +133,7 @@ mod shadows;
 pub mod sheets;
 pub mod skinned_lod;
 mod sprites;
+pub mod swim;
 pub mod terrain_surface;
 pub mod theme;
 mod ui;

@@ -20,6 +20,7 @@ use crate::common;
 use common::refuse;
 use gamecraft_engine::Session;
 use gamecraft_project::hud::{HudCatalog, HudEntry, Profile};
+use gamecraft_sim::{DIVE_BUOYANCY_MPS, DROWNED_FLOAT_DEPTH_M};
 use gamecraft_world::{Terrain, TerrainSource, VarValue, World};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -400,17 +401,37 @@ fn out_of_breath_it_goes_down_by_drowning_through_its_health() {
     assert_eq!(downs[0]["cause"], "drowning", "{downs:?}");
     assert_eq!(downs[0]["delayed"], true, "no hit downed it: {downs:?}");
     assert!(downs[0].get("zone").is_none(), "{downs:?}");
-    // Nothing more is lost: it rises as any body does to the level it floats at, and goes
-    // down no second time.
-    let (events, _) = step_events(&mut s, 600);
+    // Nothing more is lost and it goes down no second time. It rises as any body without an
+    // input does, at the buoyancy speed and never in a tick, to where a body that is down
+    // floats (`design/water.md`, *Diving and breath*): its chest at the surface, the level
+    // `DROWNED_FLOAT_DEPTH_M` under it, and not where a living swimmer hangs, a metre and a
+    // half under with its head below. (The tick it arrives in it still says it rises, as a
+    // diver at its bed does; it rests the next.)
+    let level = 6.0 - DROWNED_FLOAT_DEPTH_M;
+    let (more, events) = step_until(&mut s, 900, |s| {
+        let d = state_of(s, "Diver");
+        (d["position"][1].as_f64().unwrap() - level).abs() < 1e-9
+            && d["velocity"][1].as_f64().unwrap() == 0.0
+    });
+    // 5.7 m from the bed at half a metre a second is 684 ticks, and one to rest in.
+    assert!(
+        (684..=690).contains(&more),
+        "from the bed to the surface at {DIVE_BUOYANCY_MPS} m/s, never in a tick: {more}"
+    );
     assert!(events.iter().all(|e| e["event"] != "down"), "{events:?}");
     let e = s.run("entity.get", &json!({"id": "Diver"})).unwrap();
     assert_eq!(e["health"]["current"], 0.0, "{e}");
     let d = state_of(&mut s, "Diver");
     assert!(
-        (d["position"][1].as_f64().unwrap() - 4.5).abs() < 0.02,
+        (d["position"][1].as_f64().unwrap() - level).abs() < 1e-9,
         "{d}"
     );
+    assert!(
+        (d["position"][1].as_f64().unwrap() - 4.5).abs() > 1.0,
+        "not where a living swimmer hangs: {d}"
+    );
+    assert_eq!(d["swimming"], true, "{d}");
+    assert_eq!(d["grounded"], true, "{d}");
 }
 
 #[test]
