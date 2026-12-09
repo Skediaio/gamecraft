@@ -385,7 +385,9 @@ pub use throw::{
     ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
     Held, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after, charge_ticks, direction, hand_point,
 };
-pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatSite, Treating};
+pub use treat::{
+    DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,
+};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use vehicle_damage::{
@@ -9131,7 +9133,9 @@ impl Sim {
     /// tourniquet writes what makes it another one after them: whether it takes one off, the
     /// item it uses and the numbers of its effect. The zones a dressing is on are written
     /// after the tourniquets under their own mark, each with what it stops: what a
-    /// tourniquet taken off gives back depends on it.
+    /// tourniquet taken off gives back depends on it. An application whose item comes out of
+    /// a slot with an `access_s` writes the tick it is out after all that, and only then (since
+    /// 2026-12-09): a world whose slots say no `access_s` writes the bytes it always wrote.
     fn hash_treatments(&self, hasher: &mut StateHasher) {
         let tied: Vec<EntityId> = self
             .bleeds
@@ -9172,6 +9176,10 @@ impl Sim {
                         hasher.write_f64(v);
                     }
                 }
+            }
+            if t.out_at_tick != t.started_tick {
+                // The access part: written only where there is one.
+                hasher.write_u64(t.out_at_tick);
             }
         }
         hasher.write_u64(tied.len() as u64);

@@ -38,7 +38,7 @@ fn get_spec() -> CommandSpec {
          components, the ground beneath it, its health, what the mounts of a weapon leave of it \
          when one declares a factor, and while playing a \
          character's body and stored input, the seat it sits in with whether it lets the one in \
-         it use its own weapon, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, and while something the navigation mesh does not know holds a character back, since when and by what. A model that wears gear says how its worn list comes out: per item its layer and the regions it hides, and what a layer over it hides of it.",
+         it use its own weapon, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, the treatment applied to it and the one it applies itself, each with its phase and the time left, and while something the navigation mesh does not know holds a character back, since when and by what. A model that wears gear says how its worn list comes out: per item its layer and the regions it hides, and what a layer over it hides of it.",
         vec![
             param(
                 "id",
@@ -71,6 +71,13 @@ fn get_spec() -> CommandSpec {
              blocker_on_its_way}} (a character that walks the navigation mesh while something \
              it does not know holds it back: `by` is {{id, name}} or \"unknown\"; \
              design/navigation.md, *Held back by what the mesh does not know*), \
+             treating?: {{treater, zone, kind, started_tick, out_at_tick, done_at_tick, progress, \
+             left_s, phase, remove?}}, applying?: {{target, zone, kind, started_tick, out_at_tick, \
+             done_at_tick, progress, left_s, phase, remove?}} (a character while playing: the \
+             treatment applied to it and the one it applies itself, only while there is one, as \
+             `sim.state` lists them; `phase` is \"access\" while the treater gets the item out of \
+             its slot, until the tick `out_at_tick`, and \"application\" from that tick; `left_s` the \
+             seconds until it is done; design/ballistics.md, *Treatment and healing*), \
              collider_parts: number | null (a model with the `decomposed` collider while the \
              simulation made its parts: how many convex parts its collider is made of; null \
              for any other model, and for one whose parts are not made: it collides as its \
@@ -235,6 +242,20 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         // does not know*).
         for (key, value) in crate::held::held_fields(sim, id).into_iter().flatten() {
             fields.insert(key.to_owned(), value);
+        }
+        // Only while it treats or is treated: the application, which part is on and the time
+        // left (`design/ballistics.md`, *Treatment and healing*).
+        if let Some(treating) = sim.treating(id) {
+            fields.insert(
+                "treating".to_owned(),
+                crate::play_cmds::treating_json(&treating, sim.tick(), false),
+            );
+        }
+        if let Some(applying) = sim.applying(id) {
+            fields.insert(
+                "applying".to_owned(),
+                crate::play_cmds::treating_json(&applying, sim.tick(), true),
+            );
         }
     }
     if entity.container().is_some()
