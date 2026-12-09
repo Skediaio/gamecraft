@@ -128,8 +128,8 @@ impl Mesh {
         );
     }
 
-    fn finish(self) -> TriMesh {
-        TriMesh::new(self.positions, self.indices)
+    fn finish(&self) -> TriMesh {
+        TriMesh::new(self.positions.clone(), self.indices.clone())
     }
 }
 
@@ -921,7 +921,13 @@ fn the_parts_are_kept_over_a_change_and_made_again_when_the_triangles_change() {
         .model_decomposition(CRATE, DEFAULT)
         .expect("made again");
     assert_eq!(again.meshes.as_slice(), sim.world().model_meshes_of(CRATE));
-    let all = around(&again.parts.hulls);
+    let hulls: Vec<ConvexHull> = again
+        .parts
+        .hulls
+        .iter()
+        .map(|part| part.hull.clone())
+        .collect();
+    let all = around(&hulls);
     assert!(
         (all.min[0] + 3.0 / 62.0).abs() < 1e-9 && (all.max[0] - (3.0 + 3.0 / 62.0)).abs() < 1e-9,
         "not the beam's parts: {all:?}"
