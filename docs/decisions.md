@@ -8,6 +8,45 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: A fall into deep water hurts by the speed of the entry, a body with hit zones takes it on the legs, and a trigger waits for `fall`
+
+Roadmap, *A fall hurts* (`design/falls.md`, *In water*, *Hit zones* and *The event*): the three
+items it left open. Decisions:
+
+- **Water deep enough to swim in costs by the speed of the entry**, not of the landing: the
+  vertical speed at the end of the tick the feet cross the surface going down. Nothing up to
+  `WATER_SAFE_ENTRY_MPS` (16, a 13 m drop: the speed at which ground kills outright, so the fall
+  that kills on land costs nothing in water); `FALL_DAMAGE_PER_MPS` * (`v` - 16) from there; all
+  of it from `WATER_FATAL_ENTRY_MPS` (30.5, 100 ft/s: the critical velocity for surviving a
+  feet-first impact on water, Snyder, FAA report AM 65-12, 1965). Chosen over "the bed is
+  ground" and over "deep water never hurts": the first killed by the speed of a bottom that may
+  be tens of metres down, the second made water a safe way down from any height. It supersedes
+  the sentence "a fall into deep water lands on the surface and nobody is hurt" of 2026-12-05,
+  and since today a non-swimmer is judged by the entry speed too.
+- **Shallow water stays ground.** Up to `WADE_MAX_DEPTH_M` (1.5 m) the landing is on the bed at
+  the bed's speed, as before.
+- **The entry speed is state, hashed only while it is kept.** `Sim::water_entries` holds it per
+  character from the surface to the landing, and drops it when the body leaves the surface or a
+  command writes the character; the hash writes it only while anybody is in such a fall, so no
+  pinned hash moved, and `sim.state` lists `water_entry_mps` only then.
+- **A body with hit zones takes a landing on its legs.** The loss is spread over the leg zones
+  by what a hit there counts (`damage`: half each by default), and each leg loses that share of
+  its function over the health's maximum. A plate from the sole over a leg zone is a boot: the
+  `armor` of the health comes off once, as off a round, and only for a boot, never from the
+  fatal speed on. From the fatal speed the `down` names `head`; under it the leg that took
+  most. A character without hit zones is hurt as it always was. `Sim::landed` stays the one
+  place a landing hurts. No limb is broken by a fall: a broken leg is a round's, and a pack
+  that wants one asks on `fall`.
+- **The trigger on `fall` fires for every landing that costs health, and for no other.** The
+  event exists only for those, and a landing nobody feels changes nothing a scenario reacts to.
+  Chosen over "every landing over a named speed": that is a second rule beside the event's own,
+  for a filter no pack has asked for (rule 16), and the event says the speed and the damage. It
+  is about `$who` alone, like `action` and `clip_ended`.
+
+Why: what an agent can see and hash it can test (rules 4 and 11); the mechanism is the
+engine's and its numbers are named constants until a pack measures them (rule 16); the
+`fall-into-water` scenario of `gamecraft-wasmcheck` plays it natively and as wasm.
+
 ### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
 
 Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and

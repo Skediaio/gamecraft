@@ -1923,8 +1923,13 @@ Pulled forward in part (2026-11-28, play tests):
   done 2026-11-29 (`design/falls.md`). A character with `health` that lands faster than
   6 m/s (a 1.8 m drop) loses health by the impact speed, is down at 11.5 m/s (a 6.7 m drop, two
   storeys) and loses all of it from 16 m/s; a `fall` event, and `down` as a hit gives it. No
-  document field and no pinned hash moved. Open: hit zones (the legs), a trigger on `fall`,
-  water that softens a landing.
+  document field and no pinned hash moved. Water and hit zones done 2026-12-09
+  (`design/falls.md`, *In water* and *Hit zones*): a fall into water deep enough to swim in
+  costs by the speed of the entry (nothing up to 16 m/s, a 13 m drop; all of it from 30.5 m/s,
+  100 ft/s), shallow water stays ground; a body with hit zones takes a landing on its legs, and
+  boots are the one armour it meets; a trigger waits for `fall` by `who`; the entry speed is
+  state, hashed only while somebody is in such a fall. Open: what a hurt leg does to walking
+  (a pack's).
 - ~~**A held item's view of its own: binoculars, a compass**~~ (a game's request): done
   2026-12-01 (`design/held-weapon.md`, *Held view*). An attachment declares a `held_view`:
   `fov_deg` or `zoom`, an `overlay` image over the picture, `raise_s`, a compass `needle` that
