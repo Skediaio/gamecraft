@@ -58,10 +58,12 @@ fn range() -> World {
     w
 }
 
-/// The block of a steel plate that spalls, as the document writes it: eight fragments of half
-/// a gram at 150 m/s, in a cone of 20 degrees, each going 5 cm through tissue.
+/// The block of a steel plate that spalls, as a command takes it and the document writes it:
+/// eight fragments of half a gram at 150 m/s, in a cone of 20 degrees, each going 5 cm through
+/// tissue (a whole number for `fragments`, a float for the rest, as the file has them).
 fn block() -> Value {
-    json!({"fragments": 8, "mass_kg": 0.0005, "speed_mps": 150, "cone_deg": 20, "depth_m": 0.05})
+    json!({"fragments": 8, "mass_kg": 0.0005, "speed_mps": 150.0, "cone_deg": 20.0,
+           "depth_m": 0.05})
 }
 
 /// The block with one of its numbers replaced.
