@@ -150,6 +150,7 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
     );
     world.set_model_hulls(host.all_model_hulls().clone());
     world.set_model_meshes(host.all_model_meshes().clone());
+    world.set_model_decompositions(host.all_model_decompositions().clone());
     world.set_model_defaults(host.all_model_defaults().clone());
     world.set_model_sockets(host.all_model_sockets().clone());
     world.set_model_holds(host.all_model_held().clone());
