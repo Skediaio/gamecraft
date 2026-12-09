@@ -318,10 +318,12 @@ fn every_event_and_condition_form_reads_and_writes() {
         {"id": "t1", "when": {"event": "time", "at_s": 120}, "do": [{"command": "environment.set", "params": {"mist": 0.8}}]},
         {"id": "t2", "when": {"event": "var", "name": "n"}, "if": {"all": [{"var": "n", "op": ">=", "value": 3}, {"any": [{"var": "s", "op": "==", "value": "x"}, {"var": "b", "op": "!=", "value": false}]}]}, "do": [{"command": "message.show"}], "once": false},
         {"id": "t3", "when": {"event": "start"}, "do": [], "enabled": false},
-        {"id": "t4", "when": {"event": "interact"}, "do": []}
+        {"id": "t4", "when": {"event": "interact"}, "do": []},
+        {"id": "t5", "when": {"event": "plate_failed", "who": 7, "target": "tag:armoured"}, "do": []},
+        {"id": "t6", "when": {"event": "spall"}, "do": []}
     ]}"#;
     let w = World::from_json(text).unwrap();
-    assert_eq!(w.triggers.len(), 4);
+    assert_eq!(w.triggers.len(), 6);
     assert_eq!(w.triggers[0].when, When::Time { at_s: 120.0 });
     assert_eq!(w.triggers[2].when, When::Start);
     assert_eq!(
@@ -333,8 +335,34 @@ fn every_event_and_condition_form_reads_and_writes() {
     );
     assert!(matches!(&w.triggers[1].condition, Some(Condition::All(items)) if items.len() == 2));
     assert_eq!(w.vars.get("s"), Some(&VarValue::Text("x".into())));
-    let back = World::from_json(&w.to_json().unwrap()).unwrap();
+    // A plate that failed and a plate that spalled are events a trigger waits for: `who` is
+    // the shooter and `target` the character whose plate it is, as for a hit.
+    assert_eq!(
+        w.triggers[4].when,
+        When::PlateFailed {
+            who: Some(EntityRef("7".into())),
+            target: Some(EntityRef("tag:armoured".into()))
+        }
+    );
+    assert_eq!(
+        w.triggers[5].when,
+        When::Spall {
+            who: None,
+            target: None
+        }
+    );
+    assert!(w.triggers[4].when.has_who() && w.triggers[4].when.has_target());
+    assert!(w.triggers[5].when.has_who() && w.triggers[5].when.has_target());
+    assert_eq!(w.triggers[4].when.event(), "plate_failed");
+    assert_eq!(w.triggers[5].when.event(), "spall");
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains("\"event\": \"plate_failed\",") && text.contains("\"event\": \"spall\""),
+        "{text}"
+    );
+    let back = World::from_json(&text).unwrap();
     assert_eq!(back, w);
+    assert_eq!(back.to_json().unwrap(), text);
 }
 
 #[test]
@@ -627,6 +655,26 @@ fn cases() -> Vec<(&'static str, Mutation, &'static [&'static str])> {
                 }
             },
             &["when.who", "tag:"],
+        ),
+        (
+            "trigger plate_failed target empty",
+            |w| {
+                w.triggers[0].when = When::PlateFailed {
+                    who: None,
+                    target: Some(EntityRef(String::new())),
+                }
+            },
+            &["when.target", "empty"],
+        ),
+        (
+            "trigger spall who empty",
+            |w| {
+                w.triggers[0].when = When::Spall {
+                    who: Some(EntityRef(String::new())),
+                    target: None,
+                }
+            },
+            &["when.who", "empty"],
         ),
         (
             "trigger var name empty",

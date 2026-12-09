@@ -100,6 +100,7 @@ mod skirmish;
 mod soft_ground;
 mod sound;
 mod sound_emit;
+mod spall;
 mod spatial_index;
 mod sprites;
 mod stance_cmds;

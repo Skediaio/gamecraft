@@ -894,6 +894,7 @@ fn with_two_materials(w: &mut World) {
         w.materials.insert(
             name.into(),
             gamecraft_world::Material {
+                spall: None,
                 effect: None,
                 resistance_mpa,
                 hard,

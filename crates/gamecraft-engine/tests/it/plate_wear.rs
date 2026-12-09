@@ -25,6 +25,7 @@ fn m(
     wear: Option<Wear>,
 ) -> Material {
     Material {
+        spall: None,
         effect: None,
         resistance_mpa,
         hard: true,
