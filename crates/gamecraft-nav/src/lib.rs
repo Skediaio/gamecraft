@@ -1421,6 +1421,7 @@ mod tests {
             level: 1.0,
             outline: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
             flow: [0.0; 2],
+            visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
             river: None,
         };
         let b = WaterBox::of(area);
@@ -1430,6 +1431,7 @@ mod tests {
             level: 0.0,
             outline: Vec::new(),
             flow: [0.0; 2],
+            visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
             river: None,
         });
         assert!(sea.may_cover(1e9, -1e9));
@@ -1439,6 +1441,7 @@ mod tests {
             level: 3.0,
             outline: Vec::new(),
             flow: [0.0; 2],
+            visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
             river: Some(gamecraft_world::RiverCourse::new(
                 vec![[0.0, 3.0, 0.0], [10.0, 2.0, 4.0]],
                 4.0,
@@ -1454,6 +1457,7 @@ mod tests {
             level: 0.0,
             outline: Vec::new(),
             flow: [0.0; 2],
+            visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
             river: Some(gamecraft_world::RiverCourse::new(Vec::new(), 4.0, 1.0)),
         });
         assert!(!none.may_cover(0.0, 0.0) && !none.area.covers(0.0, 0.0));

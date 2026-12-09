@@ -9874,6 +9874,54 @@ playing, and the fence speaks in `problems`), rule 8 (the trail, the inertia and
 have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
 a hostile number is refused or ignored, never a panic).
 
+### 2026-12-09: A line of sight is shorter under water, by a clear-water distance on the `water`; nothing is seen through `visibility_m` of it, and no pinned hash moves
+
+Roadmap M3 water (`design/water.md`, *Sight under water*; the open item of the water decision of
+2026-11-26 and of *Rounds in water*). Decisions:
+
+- **A field on the water, not on the seer**: `visibility_m` of the `water` component, metres,
+  0.1 to 1000, default 10 (a clear pond; a murky river says less), an area's and a river's
+  alike. Chosen over a turbidity per world or per character: clarity is a property of the
+  water, one pack's river is another's pond, and a character needs no number to see through
+  it. Written only when it is not the default, so every document made before is the text it
+  was.
+- **The metres of the way under the surface shorten the line, linearly**: each metre of a
+  stretch under a water takes `1 / visibility_m` of the range from the line; the murk of the
+  way is the sum over its waters; the share left is `clamp(1 - murk, 0, 1)`, multiplied into
+  the visibility the leaves leave, per line (eyes, chest), for what a character sees, what a
+  behaviour knows, `query.line_of_sight` and `gm.sight`. So nothing is seen through
+  `visibility_m` metres of a water, whatever the range, and the eyes above a shallow pond meet
+  no water. Chosen over an exponential extinction as for leaves and mist (a diver at 15 m in a
+  clear pond is not half seen: a limit a player and an agent can reason with) and over a wall
+  at the surface (a diver 3 m down is seen from the bank).
+- **The same path both ways**, above to under and under to above, by one function over the
+  waters of the running world (`gamecraft_world::under_water`) that reads where the way lies
+  under water by the rule every reader already had (`surface_at`: the highest surface, over
+  ground below it): exact for the flat surface of an area, station by station and by halving
+  for a sloped river, as a round's crossing is. No second geometry.
+- **Rays are not changed**: `query.raycast` passes through the surface, and the terrain, shapes
+  and plants block a line as before.
+- **A shot reveals its shooter through the murk** as through the leaves, while the water leaves
+  anything of the line. Kept from the rule of 2026-11-28, where the flash is seen whatever the
+  leaves: a flash is a light, and only water that lets nothing through hides it.
+- **Hashes: none moves.** Nothing of it is stored, and only a behaviour's decisions can put it
+  in the state hash: no pinned play has a behaviour looking under water (the water scenes of
+  `gamecraft-wasmcheck` have none). A world without water, and a line that meets none, see as
+  they did, to the bit. A new scene, `sight-water` of `gamecraft-wasmcheck` (a guard over a
+  pond with a diver 3 m and one 15 m under water), pins it natively and in wasm. Tests: the
+  metres and the murk in closed form in `gamecraft-world`, a
+  guard and a diver at 3 m and at 15 m, a behaviour that notices the one and not the other, and
+  two sessions of one play under water that hash the same, in `gamecraft-sim` and
+  `gamecraft-engine`.
+- **Not in this step, and said so in the design:** the light under water (a lamp, the night) and
+  a line that bends at the surface.
+
+Why: rule 3 (the share is `+`, `-`, `*`, `/` and `sqrt` over the document, and the state hash is
+the oracle), rule 4 (`under_water_m` and `water` are read on `query.line_of_sight`,
+`under_water_m` on `gm.sight`), rule 8 (a range and a named default), rules 11 and 12 (each
+behaviour has a test that failed before; a bad value is refused naming `water.visibility_m`),
+rule 16 (a capability of the engine, no water of a game named).
+
 ### 2026-12-09: A material says whether a plate of it spalls; the fragments leave the back of the plate by the fragment path, never with more energy than the round left in it, and a trigger waits for `plate_failed`
 
 The brief's fourth plate request, left in *Open* by the entry of 2026-12-03: spall of a steel
