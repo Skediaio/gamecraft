@@ -498,16 +498,33 @@ fn the_query_offers_the_places_behind_a_hedge_as_one_wall() {
         Some(0.0)
     );
     assert!(here(&cover::evaluate_world(&w, None, &joined, &at_gap)).unwrap() > 0.9);
-    // A weight of 0 leaves the hedge out, as it leaves every plant out.
+    // A weight of 0 leaves the hedge out, as it leaves every plant out: no place of the
+    // hedge and none of a plant, and every other place, with its score, as in a world
+    // without plants. (The leaves are still measured: `concealment` is what they take away
+    // whoever asks; only the score passes them over, as `it/cover_plants.rs` proves.)
     let blind = CoverAsk {
         concealment_weight: 0.0,
         ..ask
     };
+    let sighted = cover::evaluate_world(&w, None, &joined, &blind);
     assert!(
-        cover::evaluate_world(&w, None, &joined, &blind)
+        sighted
             .iter()
-            .all(|c| c.source != CoverSource::Hedge && c.concealment == 0.0)
+            .all(|c| c.source != CoverSource::Hedge && c.source != CoverSource::Plant),
+        "{sighted:?}"
     );
+    let bare = cover::evaluate_world(&w, None, &BTreeMap::new(), &ask);
+    assert_eq!(sighted.len(), bare.len(), "{sighted:?}");
+    for (a, b) in sighted.iter().zip(bare.iter()) {
+        assert!(
+            a.point == b.point
+                && a.source == b.source
+                && a.reachable == b.reachable
+                && a.peek == b.peek
+                && a.score == b.score,
+            "with the table and a weight of 0: {a:?}; without plants: {b:?}"
+        );
+    }
     // The running world agrees with the document, through the spatial index.
     let mut sim = Sim::new(w.clone()).unwrap();
     sim.set_plant_species(Arc::clone(&joined));
