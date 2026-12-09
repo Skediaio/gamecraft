@@ -372,7 +372,7 @@ pub use physics::{
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
-pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose};
+pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -3467,18 +3467,13 @@ impl Sim {
     /// ahead of them when it lies, and sideways with its lean ([`Posture::eye`]). Its
     /// launcher's sight line passes through them; its bore is the same point, `sight_height_m`
     /// lower with a sight. `None` when it is not a character. In a seat with an `eye`
-    /// ([`Seat::eye`], since 2026-12-08) the eyes are there, where the vehicle stands and as
-    /// it is turned ([`Sim::seat_eye`]).
+    /// ([`Seat::eye`], since 2026-12-08), or over the `cushion` of one that has it (since
+    /// 2026-12-09), the eyes are there, where the vehicle stands and as it is turned
+    /// ([`Sim::seat_eye`]). The one place every reader of a character's eyes asks: the
+    /// first-person camera, the sight, perception ([`perception`]), a cover query
+    /// ([`cover`]) and what hears ([`sound`]).
     pub fn eye(&self, id: EntityId) -> Option<[f64; 3]> {
-        let entity = self.world.entity(id)?;
-        let character = entity.character()?;
-        if let Some(at) = self.seat_eye(id) {
-            return Some(at);
-        }
-        Some(
-            self.posture_or_default(id)
-                .eye(entity.position, entity.rotation_y_deg, character),
-        )
+        seats::eye_of(&self.world, &self.bodies, id)
     }
 
     /// Where the character `id` looks: its facing turned by its head (free look), degrees.
@@ -6230,15 +6225,13 @@ impl Sim {
             let Some(e) = self.world.entity(id) else {
                 continue;
             };
-            let Some(c) = e.character() else {
-                continue;
-            };
             if e.is_down() {
                 continue;
             }
-            let [x, _, z] = e.position;
-            let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
-            ears.push((Some(id), [x, eye_y, z]));
+            let Some(at) = field.ear(e) else {
+                continue;
+            };
+            ears.push((Some(id), at));
         }
         if let Some(at) = ear {
             ears.push((None, at));

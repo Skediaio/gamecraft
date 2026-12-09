@@ -56,7 +56,7 @@ use std::collections::BTreeMap;
 
 use gamecraft_math::StateHasher;
 use gamecraft_world::limits::AIM_ERROR_MAX_MRAD;
-use gamecraft_world::{Alertness, Behaviour, Entity, EntityId};
+use gamecraft_world::{Alertness, Behaviour, Entity, EntityId, World};
 use serde::Serialize;
 
 use crate::behaviour::BrainState;
@@ -575,6 +575,25 @@ pub fn eye_rise(e: &Entity) -> f64 {
     };
     let standing = crate::Posture::default();
     standing.eye_height(c) - standing.chest([0.0; 3], 0.0, c)[1]
+}
+
+/// [`eye_rise`] in a running world: of a character seated in a seat that says where its eyes
+/// are (a `cushion` or an `eye`, [`crate::seats::eye_of`]; since 2026-12-09), how far above
+/// that standing chest its seated eyes are over its seat's base (where it last knew the
+/// character is a standing body's chest over that base: seated, its posture is a standing
+/// body's), so the threat sees from its seated eyes; of everybody else as standing, as ever.
+pub fn eye_rise_in(world: &World, bodies: &BTreeMap<EntityId, crate::Body>, id: EntityId) -> f64 {
+    let Some(e) = world.entity(id) else {
+        return 0.0;
+    };
+    let standing = eye_rise(e);
+    if crate::seats::seat_eye_of(world, bodies, id).is_none() {
+        return standing;
+    }
+    let chest = e.character().map_or(0.0, |c| {
+        crate::Posture::default().chest([0.0; 3], 0.0, c)[1]
+    });
+    crate::seats::eye_of(world, bodies, id).map_or(standing, |eye| eye[1] - e.position[1] - chest)
 }
 
 /// The cover a behaviour chose ([`crate::cover`]).

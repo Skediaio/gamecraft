@@ -211,11 +211,15 @@ fn every_report_says_whether_the_seat_lets_its_own_weapon() {
     let block = seated(&mut s, "Driver");
     assert_eq!(block["weapons"], true);
     assert_eq!(block["seat"], "driver");
-    // entity.get: the same, without the pedals.
+    // entity.get: the same, without the pedals, and with where the one in the seat has its
+    // eyes (since 2026-12-09): a standing body's over the seat's base, this seat having
+    // neither a cushion nor an eye.
     let got = entity(&mut s, "Passenger");
+    let base = got["position"].clone();
     assert_eq!(
         got["seated"],
-        json!({"vehicle": 1, "seat": "passenger", "role": "passenger", "weapons": false})
+        json!({"vehicle": 1, "seat": "passenger", "role": "passenger", "weapons": false,
+               "eye_m": [base[0], base[1].as_f64().unwrap() + 1.65, base[2]]})
     );
     assert_eq!(entity(&mut s, "Driver")["seated"]["weapons"], true);
     // A character on foot: nothing.

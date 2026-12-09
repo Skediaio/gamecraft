@@ -1132,7 +1132,9 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   2026-12-09 a seat's `cushion` and `feet` fit the seated pose to the seat, the hips on the
   cushion and the legs folded to the floor, knees up on a low seat and the head under the
   roof, with the occupant's eyes and its own shots over the cushion, and `posture: "stand"`
-  puts a gunner standing in its ring; seats without them are as before, no hash moved);
+  puts a gunner standing in its ring; since a follow-up of the same day perception, cover and
+  sound take those eyes from where the seat puts them, through `Sim::eye`, and `entity.get`
+  and `vehicle.inspect` report them as `eye_m`; seats without them are as before, no hash moved);
 - hit zones with armour from data (**done 2026-12-08**): each wheel, the engine, the fuel tank
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events

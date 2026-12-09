@@ -1432,11 +1432,34 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   defaults, written only when given, refused by name), the sim's `seat_poses` (the eye over the
   cushion and a shot leaving from it, a standing gunner's eye at standing height over the
   floor, a plain seat as before) and the render crate's `seated` (below).
+- **What a seated body sees, is seen from and hears from (2026-12-09).** The eyes of the one
+  in a seat are one point, `Sim::eye`: the seat's `eye`, else over its `cushion` by
+  `seated_eye_rise`, else a standing body's over the seat's base. Every reader of a
+  character's eyes in the simulation asks it. **Perception** (`perception.rs`) measures from
+  eyes to eyes and tries the lines to the other's eyes and to its chest from there; the chest
+  of a seated body is as far from its eyes as a standing one's (the torso is rigid:
+  `Sim::seated_body`), so a low seat hides its occupant behind a wall that leaves a standing
+  body over the same base in view, and it sees nothing over that wall itself, while a high
+  seat's `eye` sees over one that hides a standing body. **Cover** (`cover.rs`): `query.cover`
+  hides from a threat that is an entity where its eyes are; a behaviour adds a seated enemy's
+  rise to where it last knew it (`Sim::eye_rise`), and the candidate where a seated character
+  sits is weighed as it sits (`CoverAsk::seated`: its seated eyes and chest), every other
+  candidate as the standing body it would be there. **Sound** (`sound.rs`): a sound reaches
+  the ear of a seated character at its eyes. **A behaviour** seated in a cushioned seat aims
+  from the bore its round leaves from, as `Sim::bore` puts it. **Reported**: `entity.get`
+  (`seated.eye_m`) and `vehicle.inspect` (the `eye_m` of a seat while it is taken) say where
+  the eyes are, as `sim.state` already did of the character; `gm.sight` looks from there. A
+  seat with neither an `eye` nor a `cushion` is seen from, heard from and aimed from as it
+  always was, and nothing of it is hashed, so every world without them keeps every hash.
+  Proven by the sim's `seat_eye_readers` (each of these, each against a wall or a bore that a
+  standing body's eyes over the seat's base would get other) and the engine's `seat_eye`.
 - **Open.** A seated character in a seat without a `cushion` still fires what it holds from
   where it stands in the seat when its seat lets it (`weapons`): the simulation has no sitting
-  body there, only the seat's base and its `eye` for a host that asks. What others see of a
-  seated body (perception, cover, sound) is still taken from a standing body's eyes over the
-  seat's base, a cushion or not. A seat's `weapons` speaks only of the weapon the character
+  body there, only the seat's base and its `eye` for a host that asks; so in a seat with an
+  `eye` and no `cushion` it sees from the seat's `eye` but its own shots still leave from a
+  standing body's eyes over the base, and a behaviour aims from there. What others aim at in
+  a seated body (its chest as an aim point), its hit volume, what it reaches with `interact`
+  and what it throws are still a standing body's over the seat's base. A seat's `weapons` speaks only of the weapon the character
   carries of its own: a treatment, a throw and the seat's mount are not its business. No
   seat belts, no refusing to get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
   controller again: so it was for part 1).
