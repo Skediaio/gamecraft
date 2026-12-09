@@ -492,9 +492,8 @@ fn the_diagnostic_plays_name_every_number_of_sixty_ticks() {
 
 /// The deep diagnostic plays (temporary, 2026-12-09) give the hash of tick 0 and two ticks
 /// under the deep loupe: the parts of the running world, the mass properties of every body,
-/// every contact pair as the narrow phase kept it, and then the numbers of the play; last
-/// whether the platform's own maths library and the portable one give the same bits for a
-/// thousand arguments.
+/// every contact pair as the narrow phase kept it, and then the numbers of the play; last the
+/// portable trigonometry for a thousand arguments.
 #[test]
 fn the_deep_diagnostic_plays_name_what_the_physics_holds() {
     for name in [
@@ -539,10 +538,9 @@ fn the_deep_diagnostic_plays_name_what_the_physics_holds() {
                 "{name}: {prefix}"
             );
         }
-        // Last the two trigonometries: a difference in what the physics holds is named first.
+        // Last the portable trigonometry: a difference in what the physics holds is named first.
         let n = labels.len();
-        assert!(labels[n - 3].starts_with("diag 2 state "), "{name}");
-        assert_eq!(labels[n - 2], "the platform's own trigonometry", "{name}");
+        assert!(labels[n - 2].starts_with("diag 2 state "), "{name}");
         assert_eq!(labels[n - 1], "the portable trigonometry", "{name}");
     }
 }

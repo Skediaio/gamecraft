@@ -11523,21 +11523,11 @@ fn bits3(v: [f64; 3]) -> String {
     v.iter().map(|x| bits(*x)).collect::<Vec<_>>().join(" ")
 }
 
-/// TEMPORARY (2026-12-09, pull request 33): `acos` and `cos` of the platform's own maths
-/// library, bit for bit, for a thousand arguments between -1 and 1: the arguments the
-/// principal inertias of a hull meet. The lint refuses these functions for good reason
-/// (AGENTS.md rule 3); this measures the reason.
-#[allow(clippy::disallowed_methods)]
-fn own_trigonometry() -> Vec<u64> {
-    let mut out = Vec::new();
-    for k in 0..1000u32 {
-        let x = (f64::from(k) + 0.5) / 500.0 - 1.0;
-        out.extend([x.acos().to_bits(), x.cos().to_bits()]);
-    }
-    out
-}
-
-/// The same arguments through the engine's portable maths ([`Portable`]), bit for bit.
+/// TEMPORARY (2026-12-09, pull request 33): `acos` and `cos` through the engine's portable
+/// maths ([`Portable`]), bit for bit, for a thousand arguments between -1 and 1: the arguments
+/// the principal inertias of a hull meet. (Until head 5861eb1 the same label held the
+/// platform's own library beside it: native `edc17aa9be487625`, wasm `2008a9085d0dcf71`, so
+/// those differ by platform, as AGENTS.md rule 3 says.)
 fn portable_trigonometry() -> Vec<u64> {
     let mut out = Vec::new();
     for k in 0..1000u32 {
@@ -11968,10 +11958,6 @@ fn diag_play(
     drop(play);
     if deep {
         // Last, so that a difference in what the physics holds is named first.
-        hashes.push((
-            "the platform's own trigonometry".to_owned(),
-            hash_text(&json!(own_trigonometry()).to_string()),
-        ));
         hashes.push((
             "the portable trigonometry".to_owned(),
             hash_text(&json!(portable_trigonometry()).to_string()),
