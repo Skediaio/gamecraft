@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: The cells of a tick hold every capsule a substep can test, and a substep tests the posture of the moment
+
+M5 step 4, the last line of `design/ballistics.md`, *Open* (the cells themselves date from
+2026-11-29). Auditing them against that line found that a round changes a body while the
+tick's rounds still fly: a wound that breaks a leg drops it at once, and from the next substep
+on the walk over every character tested the lying body where the cells tested the standing one.
+The two lookups gave different hits, and a different hash. Decisions:
+
+- **The list is a list of capsules, not of characters.** Each character is in it with the
+  capsule of its posture where it stands, and with the capsule of where `Posture::dropped`
+  puts it when that is another capsule; each in the cells of its own footprint, with its own
+  heights. Those two are every capsule a substep of the tick can test: the characters move
+  before the projectiles fly, nothing writes a position while they fly, and the one thing a
+  round writes is that posture, of which `dropped` is idempotent. A third posture would need
+  a third capsule: whoever adds one to the flight adds it to `cells::rebuild`, where the
+  oracle of the tick (`tests/projectile_cells.rs`) will say so.
+- **Both lookups go through one test, on the posture of the moment.** `combat::impact` computes
+  the capsule from the posture the body has when the substep tests it, as the walk always did;
+  the cells only have to offer the walk's candidates, a superset in id order. The walk was not
+  frozen at the rebuild instead: what a run did before the cells existed is what the walk does,
+  and no hash may move.
+- **No new cap and no new constant.** A lying capsule touches one to four cells beside the
+  standing one's, so `MAX_CHARACTER_CELLS` and the margin serve each capsule as they served
+  one. That the footprint grows is paid for with a per-capsule height: a round at the height
+  of a standing body's chest is not offered the body that lies where it crossed a cell, so
+  the count of a substep's tests stays near what it was.
+- **The work is counted, not timed.** The scene is 200 characters with 50 rounds in flight,
+  counted after the shooters' grace: by the walk 250 characters on every ask (the 250 of the
+  world: a multiple of the count is the oracle), through the cells 0.016 tests per substep on
+  the day before the change (`design/ballistics.md`, *As built: the cells cover the whole
+  tick*, has the count of the day itself once it is measured). A release timing was not
+  taken: no build server for this change.
+
+Why: the walk is the reference by design, so the cells must give its hit wherever the two can
+meet (`CharacterLookup`), and the state hash is the oracle of that (AGENTS.md rules 3 and 11);
+and the engine keeps counting what it does (rule 18).
+
 ### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
 
 Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
