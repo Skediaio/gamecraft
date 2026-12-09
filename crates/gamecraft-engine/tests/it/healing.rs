@@ -116,6 +116,12 @@ fn add_kit(s: &mut Session) -> (u64, u64, u64) {
 /// The range, the gun, a target whose thigh bleeds 200 mL/min from tick 1, and a medic at
 /// `MEDIC_X_M` carrying the kit.
 fn field(s: &mut Session, max_health: f64) -> (u64, u64, u64, u64, u64) {
+    field_in(s, max_health, None)
+}
+
+/// As [`field`], the kit's slot taking `access_s` seconds to get an item out of (`None`: it
+/// says nothing, as a pack's slot that has no `access_s`).
+fn field_in(s: &mut Session, max_health: f64, access_s: Option<f64>) -> (u64, u64, u64, u64, u64) {
     let gun = add_gun(s, [THIGH_X_M, 0.0, 0.0], THIGH_M, 0.2);
     let target = add_soldier(
         s,
@@ -124,13 +130,17 @@ fn field(s: &mut Session, max_health: f64) -> (u64, u64, u64, u64, u64) {
         json!({"type": "health", "max": max_health, "current": max_health, "armor": 0}),
     );
     let (dressing, splint, medkit) = add_kit(s);
+    let mut kit = json!({"name": "kit", "items": [dressing, splint, medkit]});
+    if let Some(access_s) = access_s {
+        kit["access_s"] = json!(access_s);
+    }
     let medic = run(
         s,
         "entity.add",
         json!({"name": "Medic", "position": [MEDIC_X_M, 0.0, -10.0], "components": [
             {"type": "character"},
             {"type": "health", "max": 1000, "current": 1000, "armor": 0},
-            {"type": "container", "slots": [{"name": "kit", "items": [dressing, splint, medkit]}]}]}),
+            {"type": "container", "slots": [kit]}]}),
     )["id"]
         .as_u64()
         .unwrap();
@@ -362,6 +372,101 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
         "{answer}"
     );
     // A journal replays the shot, the steps and the four treatments to the same hash.
+    let live = run(&mut s, "sim.state", json!({}))["hash"].clone();
+    let journal = s.journal().expect("a journal while playing");
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, live.as_str().unwrap());
+}
+
+#[test]
+fn the_state_shows_the_phase_of_an_application_and_the_time_left() {
+    // The kit takes 1.5 s to get an item out of: the dressing (4 s) asked for at tick 601 is
+    // out of the kit at the start of 691 and done at the start of 931.
+    let mut s = Session::new(range());
+    let (gun, target, medic, _dressing, _medkit) = field_in(&mut s, 1000.0, Some(1.5));
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.step", json!({"ticks": 601}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                 "item": "Dressing"}}),
+    );
+    // Getting the dressing out of the kit: 5.5 s until it is done, the first 1.5 in the slot.
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert_eq!(
+        character(&state, target)["treating"],
+        json!({"treater": medic, "zone": "leg_right", "kind": "dressing", "started_tick": 601,
+               "out_at_tick": 691, "done_at_tick": 931, "progress": 0.0, "left_s": 5.5,
+               "phase": "access"}),
+        "{state}"
+    );
+    assert_eq!(
+        character(&state, medic)["applying"],
+        json!({"target": target, "zone": "leg_right", "kind": "dressing", "started_tick": 601,
+               "out_at_tick": 691, "done_at_tick": 931, "progress": 0.0, "left_s": 5.5,
+               "phase": "access"}),
+        "{state}"
+    );
+    // `entity.get` says the same of the one treated and of the treater.
+    let entity = run(&mut s, "entity.get", json!({"id": target}));
+    assert_eq!(
+        entity["treating"],
+        character(&state, target)["treating"],
+        "{entity}"
+    );
+    let entity = run(&mut s, "entity.get", json!({"id": "Medic"}));
+    assert_eq!(
+        entity["applying"],
+        character(&state, medic)["applying"],
+        "{entity}"
+    );
+    // The `treating` event says when it will be done, the access part included.
+    let answer = run(&mut s, "sim.step", json!({"ticks": 90}));
+    assert_eq!(answer["tick"], json!(691), "{answer}");
+    let [treating] = events(&answer, "treating")[..] else {
+        panic!("{answer}")
+    };
+    assert_eq!(
+        (*treating).clone(),
+        json!({"tick": 601, "event": "treating", "who": medic, "target": target,
+               "zone": "leg_right", "kind": "dressing", "done_at_tick": 931}),
+        "{answer}"
+    );
+    // Out of the kit: the application, 4 s left and 90 of the 330 ticks gone; the wound
+    // bleeds on and the dressing is still in the kit.
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert_eq!(
+        character(&state, target)["treating"],
+        json!({"treater": medic, "zone": "leg_right", "kind": "dressing", "started_tick": 601,
+               "out_at_tick": 691, "done_at_tick": 931, "progress": 90.0 / 330.0,
+               "left_s": 4.0, "phase": "application"}),
+        "{state}"
+    );
+    assert_eq!(
+        character(&state, target)["bleed_ml_per_min"],
+        json!(200.0),
+        "{state}"
+    );
+    assert_eq!(kit(&mut s, medic).len(), 3, "nothing is used up yet");
+    // Done at the start of 931, and nothing is listed any more.
+    let answer = run(&mut s, "sim.step", json!({"ticks": 240}));
+    assert_eq!(answer["tick"], json!(931), "{answer}");
+    assert_eq!(events(&answer, "treated").len(), 1, "{answer}");
+    let c = character(&answer, target);
+    assert!(
+        c.get("treating").is_none() && c["dressings"] == json!(["leg_right"]),
+        "{answer}"
+    );
+    assert_eq!(kit(&mut s, medic).len(), 2, "the dressing is used up");
+    let entity = run(&mut s, "entity.get", json!({"id": target}));
+    assert!(
+        entity.get("treating").is_none() && entity.get("applying").is_none(),
+        "{entity}"
+    );
+    // A journal replays it to the same hash.
     let live = run(&mut s, "sim.state", json!({}))["hash"].clone();
     let journal = s.journal().expect("a journal while playing");
     let replay = journal.replay(None).unwrap();
