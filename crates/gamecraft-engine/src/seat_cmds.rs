@@ -26,7 +26,8 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a seat in the parameters' documentation.
-pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door, mount}";
+pub(crate) const SEAT_DOC: &str =
+    "{id, role, position, exit, yaw_deg, camera, eye, door, weapons, mount}";
 
 /// The doc of the `seats` parameter of vehicle.add and vehicle.set.
 pub(crate) fn seats_param_doc() -> String {
@@ -42,7 +43,12 @@ pub(crate) fn seats_param_doc() -> String {
          eye over `position`): its first-person camera stands there; `door` (true) says whether \
          the seat is entered from outside, through its door at `exit`: without a seat id the \
          nearest free one with a door is taken, and one without (a gunner's on the roof) is \
-         reached from inside by `seat_next`. `mount` is the ring mount the one seated here \
+         reached from inside by `seat_next`. `weapons` (true; since 2026-12-09) says whether \
+         the one seated here may use the weapon it carries of its own: false keeps it quiet \
+         while the character sits there, whatever its sim.input's `fire`, `aiming` and \
+         `reload` say (the picture draws it lowered; it is used again once it gets out), for a \
+         driver, a passenger and a gunner alike; entity.get and sim.state say it of the seat. \
+         `mount` is the ring mount the one seated here \
          serves, a gunner's (design/physics.md, *A ring mount*): {{ring, cradle, trunnion, \
          muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}}, the \
          nodes of the model that turn, where the cradle's axis and the muzzle are in the \
@@ -140,6 +146,51 @@ pub(crate) fn seated(sim: &gamecraft_sim::Sim, who: EntityId) -> Option<(&Seat, 
     Some((seat, sim.world().entity(who)?.position))
 }
 
+/// Where the character `who` sits while it plays, as `entity.get` says it: the vehicle, the
+/// seat, its role, and whether the seat lets the one in it use its own weapon
+/// (`design/physics.md`, *Seats*; since 2026-12-09). `None` on foot, and in a seat that is
+/// gone (the character is about to stand where the seat put it).
+pub(crate) fn seated_json(sim: &gamecraft_sim::Sim, who: EntityId) -> Option<Value> {
+    let at = sim.seated(who)?;
+    let (seat, _) = seated(sim, who)?;
+    Some(json!({
+        "vehicle": at.vehicle.0,
+        "seat": seat.id,
+        "role": seat.role,
+        "weapons": seat.weapons,
+    }))
+}
+
+/// The note of `sim.input` when its fields ask a character seated in a seat whose `weapons`
+/// is false for something of its own weapon (`design/physics.md`, *Seats*; since 2026-12-09):
+/// the fields that ask, and that they act on nothing while it sits there. `None` on foot, in
+/// a seat that lets its own weapon, and when no such field asks anything. The values are
+/// stored as ever: a `fire` or an `aiming` held counts again once the character is out.
+pub(crate) fn weapons_note(
+    sim: &gamecraft_sim::Sim,
+    who: EntityId,
+    p: &Params<'_>,
+) -> Option<String> {
+    if sim.may_use_own_weapon(who) {
+        return None;
+    }
+    let asked: Vec<String> = ["fire", "aiming", "reload", "fire_mode", "zero_adjust"]
+        .into_iter()
+        .filter(|field| crate::play_cmds::asked(p, field))
+        .map(|field| format!("`{field}`"))
+        .collect();
+    if asked.is_empty() {
+        return None;
+    }
+    let vehicle = sim.seated(who).map_or(EntityId(0), |seated| seated.vehicle);
+    let seat = seated(sim, who).map_or_else(String::new, |(seat, _)| seat.id.clone());
+    Some(format!(
+        "entity {who} sits in seat \"{seat}\" of entity {vehicle}, whose `weapons` is false: {} \
+         act on nothing of its own weapon while it sits there (design/physics.md, Seats)",
+        asked.join(", ")
+    ))
+}
+
 fn enter_spec() -> CommandSpec {
     spec(
         "vehicle.enter",
@@ -154,7 +205,11 @@ fn enter_spec() -> CommandSpec {
          value, for a seat that is taken, out of reach or unknown, a vehicle without seats \
          or without a body in the physics, a character that is down or seated already. While \
          playing only; the event `entered` fires for triggers. Nothing of it is in the \
-         document: a kept world has nobody seated.",
+         document: a kept world has nobody seated. The answer's `weapons` (since 2026-12-09) \
+         says whether the seat lets the one in it use its own weapon: false keeps it quiet \
+         while the character sits there, whatever its input's `fire`, `aiming` and `reload` say \
+         (the weapon stays held, drawn lowered where the character has a pose); a seat's ring \
+         mount is served as ever.",
         vec![
             param("entity", T::Entity, "The character: its id or name.").required(),
             param("vehicle", T::Entity, "The vehicle: its id or name.").required(),
@@ -164,7 +219,7 @@ fn enter_spec() -> CommandSpec {
                 "The seat's id. Left out: the nearest free seat in reach.",
             ),
         ],
-        "{entity, vehicle, seat, index, role, position}",
+        "{entity, vehicle, seat, index, role, weapons, position}",
         json!({"entity": "Scout", "vehicle": "Crate"}),
     )
     .play()
@@ -202,6 +257,7 @@ fn enter(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "seat": seat.id,
         "index": index,
         "role": seat.role,
+        "weapons": seat.weapons,
         "position": at,
     }))
 }

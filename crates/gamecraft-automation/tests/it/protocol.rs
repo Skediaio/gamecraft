@@ -732,6 +732,7 @@ fn every_listed_example_runs() {
                 camera: None,
                 eye: None,
                 door: true,
+                weapons: true,
                 mount: None,
             };
             crate_.set_component(gamecraft_world::Component::Vehicle(
@@ -764,6 +765,7 @@ fn every_listed_example_runs() {
                     camera: None,
                     eye: None,
                     door: true,
+                    weapons: true,
                     mount: Some(
                         serde_json::from_value(json!({
                             "ring": "ring", "cradle": "cradle",

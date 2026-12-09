@@ -1666,6 +1666,18 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    // A stack under the pointer splits (2026-12-08): the key opens the screen's count entry
+    // (half the stack), and with the entry open makes the split with its count; the window's
+    // left button with Shift held opens the entry too (`ui.act split`).
+    action(
+        "inventory_split",
+        "On the inventory screen: split the stack under the pointer, half of it by default",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
     // The map screen (`docs/design/map.md`): the key opens and closes it, the tool key
     // cycles the tool in the player's hand, the erase key undoes the last line or marker.
     action(

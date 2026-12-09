@@ -6005,6 +6005,206 @@ fn a_folded_kit_is_one_row_until_the_fold_key_or_the_right_button_unfolds_it() {
     assert_eq!(game.player(), Some(marine));
 }
 
+/// The window's player with sixty rounds in its pouch and a bolt in its hands, the key
+/// `inventory` bound to KeyI and `inventory_split` to KeyZ, the screen open on the ground:
+/// `(game, scout, rounds, bolt)`.
+fn split_game() -> (Game, EntityId, u64, u64) {
+    let mut world = World::new("split", 6);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut game = Game::new(world);
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"inventory": ["KeyI"], "inventory_split": ["KeyZ"]}}"#
+            .to_string(),
+    ));
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "rounds", "name": "Rounds", "components": [
+            {"type": "item", "mass_kg": 0.01, "volume_l": 0.001, "tags": ["ammo"],
+             "stack_max": 60}]}),
+    );
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "bolt", "name": "Bolt", "components": [
+            {"type": "item", "mass_kg": 1.0, "volume_l": 1.0, "tags": ["thing"]}]}),
+    );
+    let scout = execute(
+        &mut game,
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [{"type": "character"},
+            {"type": "container", "slots": [
+                {"name": "pouch", "max_count": 200}, {"name": "hands", "max_count": 1}]}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let put = |game: &mut Game, prefab: &str, slot: &str, count: u64| -> u64 {
+        let mut params = json!({"prefab": prefab, "into": {"container": "Scout", "slot": slot}});
+        if count > 1 {
+            params["count"] = json!(count);
+        }
+        execute(game, "inventory.spawn", params)["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let rounds = put(&mut game, "rounds", "pouch", 60);
+    let bolt = put(&mut game, "bolt", "hands", 1);
+    game.frame(DT);
+    assert_eq!(game.input(Input::KeyI, true), Some(Action::Release));
+    game.input(Input::KeyI, false);
+    (game, EntityId(scout), rounds, bolt)
+}
+
+/// The pointer on the centre of a row of the 1280 x 720 picture (the window is twice that).
+fn point_at(game: &mut Game, at: [f32; 2]) {
+    game.cursor(f64::from(at[0]) / 2.0, f64::from(at[1]) / 2.0, 640.0, 360.0);
+}
+
+fn press_left(game: &mut Game) {
+    game.input(Input::MouseLeft, true);
+    game.input(Input::MouseLeft, false);
+}
+
+#[test]
+fn a_stack_splits_from_the_screen_by_the_key_shift_and_the_entry_s_buttons() {
+    let (mut game, scout, rounds, bolt) = split_game();
+    assert!(game.inventory_open());
+    let state = |game: &mut Game| game.session_mut().run("ui.state", &json!({})).unwrap();
+    // What the pouch holds, in order: `(id, count)`.
+    let pouch = |game: &mut Game| -> Vec<(u64, u64)> {
+        game.session_mut()
+            .run("inventory.get", &json!({"entity": scout.0}))
+            .unwrap()["slots"][0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["id"].as_u64().unwrap(), i["count"].as_u64().unwrap()))
+            .collect()
+    };
+    let _ = game.inventory_frame(1280, 720);
+    let row = game
+        .inventory_placed()
+        .unwrap()
+        .item_area(rounds)
+        .unwrap()
+        .centre();
+    point_at(&mut game, row);
+    assert_eq!(pouch(&mut game), vec![(rounds, 60)]);
+
+    // The key over the stack opens the count entry at half of it: nothing is sent.
+    game.input(Input::KeyZ, true);
+    game.input(Input::KeyZ, false);
+    assert_eq!(
+        state(&mut game)["split"],
+        json!({"item": rounds, "count": 30, "of": 60})
+    );
+    let entry = game.inventory_placed().unwrap().split.unwrap();
+    assert_eq!(pouch(&mut game), vec![(rounds, 60)]);
+    // Its plus, then its minus twice; the wheel over the line, up and down.
+    for (area, count) in [(entry.plus, 31), (entry.minus, 30), (entry.minus, 29)] {
+        point_at(&mut game, area.centre());
+        press_left(&mut game);
+        assert_eq!(state(&mut game)["split"]["count"], json!(count), "{area:?}");
+    }
+    point_at(&mut game, entry.area.centre());
+    game.wheel(true);
+    assert_eq!(state(&mut game)["split"]["count"], json!(30));
+    game.wheel(false);
+    game.wheel(false);
+    assert_eq!(state(&mut game)["split"]["count"], json!(28));
+    // Escape closes the entry first: the screen stays open.
+    game.input(Input::Escape, true);
+    game.input(Input::Escape, false);
+    assert!(game.inventory_open());
+    assert!(state(&mut game)["split"].is_null());
+    assert_eq!(pouch(&mut game), vec![(rounds, 60)]);
+
+    // The key over the stack again opens the entry, and a second press makes the split with
+    // the entry's count: two stacks of thirty.
+    point_at(&mut game, row);
+    game.input(Input::KeyZ, true);
+    game.input(Input::KeyZ, false);
+    game.input(Input::KeyZ, true);
+    game.input(Input::KeyZ, false);
+    assert!(state(&mut game)["split"].is_null());
+    // The character's own move, landed a tick later.
+    frames(&mut game, 8);
+    let held = pouch(&mut game);
+    assert_eq!(
+        held.iter().map(|&(_, c)| c).collect::<Vec<u64>>(),
+        vec![30, 30]
+    );
+    let half = held[1].0;
+    let half_row = game
+        .inventory_placed()
+        .unwrap()
+        .item_area(half)
+        .unwrap()
+        .centre();
+
+    // The left button with Shift held on a stack opens the entry; again, it makes the split.
+    game.input(Input::ShiftLeft, true);
+    point_at(&mut game, half_row);
+    press_left(&mut game);
+    assert_eq!(
+        state(&mut game)["split"],
+        json!({"item": half, "count": 15, "of": 30})
+    );
+    assert_eq!(pouch(&mut game).len(), 2, "nothing yet");
+    press_left(&mut game);
+    frames(&mut game, 8);
+    assert_eq!(
+        pouch(&mut game)
+            .iter()
+            .map(|&(_, c)| c)
+            .collect::<Vec<u64>>(),
+        vec![30, 15, 15]
+    );
+    game.input(Input::ShiftLeft, false);
+
+    // Over a single thing the key does nothing, and nothing is told.
+    let bolt_row = game
+        .inventory_placed()
+        .unwrap()
+        .item_area(bolt)
+        .unwrap()
+        .centre();
+    point_at(&mut game, bolt_row);
+    game.input(Input::KeyZ, true);
+    game.input(Input::KeyZ, false);
+    assert!(state(&mut game)["split"].is_null());
+    assert_eq!(pouch(&mut game).len(), 3);
+    // The entry's own button makes the split: a quarter off the first stack.
+    point_at(&mut game, row);
+    game.input(Input::KeyZ, true);
+    game.input(Input::KeyZ, false);
+    let confirm = game.inventory_placed().unwrap().split.unwrap().confirm;
+    point_at(&mut game, confirm.centre());
+    press_left(&mut game);
+    frames(&mut game, 8);
+    let mut counts = pouch(&mut game)
+        .iter()
+        .map(|&(_, c)| c)
+        .collect::<Vec<u64>>();
+    counts.sort_unstable();
+    assert_eq!(counts, vec![15, 15, 15, 15]);
+    assert!(state(&mut game)["split"].is_null());
+    assert!(
+        game.take_notices().iter().all(|n| !n.contains("inventory")),
+        "nothing is told"
+    );
+    // With the key once more the screen closes as before, and the entry with it.
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(!game.inventory_open());
+    assert_eq!(game.player(), Some(scout));
+}
+
 #[test]
 fn a_fixed_camera_draws_without_a_player() {
     let mut game = Game::new(World::new("camera", 0));

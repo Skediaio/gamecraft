@@ -641,8 +641,11 @@ fn move_spec() -> CommandSpec {
          rule, the capacity in count, volume and mass, and the nesting limits hold. A refusal \
          is an error whose first word is the reason (`not_accepted`, `full_count`, \
          `full_volume`, `full_mass`, `cycle`, `too_deep`), then the item, the slot and the \
-         rule, and nothing moves. `count` splits that many units off a stack into a new item. \
-         Works on a running world too. With `who` (a character) it is the game's move, not \
+         rule, and nothing moves. `count` splits that many units off a stack into a new item: \
+         into `to`, or, without `to`, into the stack's own slot beside it (then from 1 to one \
+         less than its units: the whole stack is no split, and an item on the ground, a single \
+         unit or a stack out of endless stock is refused). Works on a running world too. With \
+         `who` (a character) it is the game's move, not \
          the game master's: the character must not be down, the item (or the container it is \
          in) and the target container must be its own or within its `reach_m` of its eye, \
          another's container only as its `lootable` allows and the worn slots of a body only \
@@ -677,15 +680,16 @@ fn move_spec() -> CommandSpec {
             param(
                 "to",
                 T::Object,
-                "The slot to move it to: {\"container\": id or name, \"slot\": name}.",
-            )
-            .required(),
+                "The slot to move it to: {\"container\": id or name, \"slot\": name}. Left \
+                 out with `count`, the units come off the stack into a new item beside it, in its \
+                 own slot (a split, from 1 to one less than its units).",
+            ),
             param(
                 "count",
                 T::Integer,
                 "Units of a stack to move (a new item holds them; out of endless stock a copy \
                  of that many units, and the stack keeps them all); left out, the whole item \
-                 moves.",
+                 moves. Without `to` it is a split in the stack's own slot.",
             ),
         ],
         "{item (the id that moved: a new one for a split, the copy out of endless stock once it \
@@ -795,7 +799,11 @@ fn transfer_by(
 
 fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let item = p.required_entity("item", &edit.world)?;
-    let (container, slot) = slot_ref(&p, "to", &edit.world)?;
+    // Without `to`, `count` splits the stack in its own slot (2026-12-08).
+    let to = p
+        .has("to")
+        .then(|| slot_ref(&p, "to", &edit.world))
+        .transpose()?;
     if let Some(who) = p.entity("who", &edit.world)? {
         let count = match p.u64("count")? {
             None => None,
@@ -812,7 +820,7 @@ fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
                 who,
                 kind: TransferKind::Move,
                 item,
-                to: Some((container, slot.as_str())),
+                to: to.as_ref().map(|(c, s)| (*c, s.as_str())),
                 count,
                 at: None,
                 throw: None,
@@ -840,6 +848,10 @@ fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
              {units}"
         )));
     };
+    // Without `to`, `count` units off a stack become a new item beside it (2026-12-08).
+    let Some((container, slot)) = to else {
+        return split_hand(edit, item, count);
+    };
     // The item, `count` units of it as a new item, or a copy out of endless stock.
     let landed = edit
         .world
@@ -850,6 +862,26 @@ fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
         json!({"item": landed.item.0, "from": from, "to": to, "done_at_s": 0.0}),
         landed.copy_of.is_some(),
     );
+    edit.after(|result, session| {
+        let now = session.live().map_or(0.0, |sim| sim.time_s());
+        if let Value::Object(fields) = result {
+            fields.insert("done_at_s".into(), json!(now));
+        }
+    });
+    Ok(answer)
+}
+
+/// `inventory.move` with `count` and without `to`, as the game master's hand: a split of the
+/// stack in its own slot ([`World::split_in_place`]), made at once.
+fn split_hand(edit: &mut Edit<'_>, item: EntityId, count: u32) -> Result<Value, CommandError> {
+    let (container, slot) = edit.world.split_in_place(item, count).map_err(stow_error)?;
+    let from = edit.world.inside(item).map(|i| inside_json(&edit.world, i));
+    let (new, at) = edit
+        .world
+        .split_stack(item, count, container, &slot)
+        .map_err(stow_error)?;
+    let to = inside_json(&edit.world, at);
+    let answer = json!({"item": new.0, "from": from, "to": to, "done_at_s": 0.0});
     edit.after(|result, session| {
         let now = session.live().map_or(0.0, |sim| sim.time_s());
         if let Value::Object(fields) = result {
