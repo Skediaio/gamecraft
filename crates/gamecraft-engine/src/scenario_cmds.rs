@@ -375,7 +375,11 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     character), \"target\"? (the water area)} (the eye of a swimming character went under the \
     surface, and came out: design/water.md, Diving and breath), {\"event\": \"nav.held\", \"who\"? (a character held \
     back on its way over the navigation mesh), \"target\"? (what holds it, when it is known; \
-    design/navigation.md, *Held back by what the mesh does not know*)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
+    design/navigation.md, *Held back by what the mesh does not know*)}, {\"event\": \"contact\", \
+    \"who\"? (the member that first knew the enemy), \"target\"? (the enemy: the contact of a team, \
+    or of a behaviour on its own, said once; design/ai.md, *Contact as an event*)}, {\"event\": \
+    \"contact_lost\", \"who\"? (the member that knew the enemy last), \"target\"? (the enemy: nobody \
+    of the team knows an enemy any more)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
     {\"event\": \"picked_up\"|\"put_down\"|\"thrown\", \"who\"? (the character), \"target\"? (the rigid \
     body it took in its hands, put down or threw: design/physics.md, Pick up and throw)}, \
     {\"event\": \"action\", \"name\", \"on\"?, \"who\"?} (an action the pack declares turned on or \

@@ -228,8 +228,10 @@ fn overview_keeps_the_last_fifty_events_with_names() {
     let o = ok(&mut s, "gm.overview", json!({}));
     let events = o["events"].as_array().unwrap();
     assert_eq!(events.len(), 50, "{o}");
-    let last = events.last().unwrap();
-    assert_eq!(last["event"], "enter");
+    // The guard saw the player meanwhile (2026-12-08: a `contact` event is the newest); the
+    // newest `enter` is the last zone.
+    assert_eq!(events.last().unwrap()["event"], "contact", "{o}");
+    let last = events.iter().rev().find(|e| e["event"] == "enter").unwrap();
     assert_eq!(last["who"], PLAYER);
     assert!(last["tick"].is_u64());
     let zone = last["zone"].as_u64().unwrap();

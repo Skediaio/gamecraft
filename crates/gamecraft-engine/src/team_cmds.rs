@@ -8,13 +8,16 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
-use gamecraft_sim::Overwatch;
+use gamecraft_sim::DT;
 use gamecraft_sim::behaviour::team_of;
+use gamecraft_sim::{Overwatch, WAIT_MAX_S, WaitingFor};
 use gamecraft_world::limits::{
     BEHAVIOUR_TIME_MAX_S, TEAM_BOUND_MIN_S, TEAM_MEMBERS_MAX, TEAM_SPACING_MAX_M,
     TEAM_SPACING_MIN_M,
 };
-use gamecraft_world::{Behaviour, Component, Entity, EntityDraft, EntityId, Team, World};
+use gamecraft_world::{
+    Behaviour, Component, Entity, EntityDraft, EntityId, Formation, Team, World,
+};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -69,11 +72,14 @@ fn add_spec() -> CommandSpec {
         "team.add",
         "Add Team",
         "Makes a squad that acts together (`design/ai.md`, *Teams*): a new entity with a \
-         `team` component naming its members. Out of contact the members keep `spacing_m` \
-         behind their leader in a file, over the navigation mesh when their behaviour asks for \
-         it; what one member knows of an enemy is told to the others `share_delay_s` after it \
-         knew it, less `share_loss`; in contact the squad bounds: one half moves from cover to \
-         cover while the other holds and fires, swapping every `bound_s`. Every member is a \
+         `team` component naming its members. Out of contact the members keep their places \
+         behind their leader in the `formation` (a file, a wedge or a line abreast, each \
+         `spacing_m` from the next), over the navigation mesh when their behaviour asks for it, \
+         and the leader waits for a follower that falls more than 15 m behind its place until it \
+         is within 5 m, for at most 30 s; what one member knows of an enemy is told to the \
+         others `share_delay_s` after it knew it, less `share_loss`; in contact the squad \
+         bounds: one half moves from cover to cover while the other holds and fires, swapping \
+         every `bound_s`. Every member is a \
          character of one side (its behaviour's `team` or a `team:<tag>`), in no other team; a \
          member without a behaviour gets one with the defaults, except the leader given \
          (`leader`: it leads by its own input, with a behaviour or without, and its side may \
@@ -130,6 +136,14 @@ fn add_spec() -> CommandSpec {
             )
             .unit("s"),
             param(
+                "formation",
+                T::String,
+                "The shape the followers keep out of contact (`design/ai.md`, *Formations*): \
+                 \"file\" (each behind the one in front of it), \"wedge\" (in pairs behind the \
+                 leader, a spacing farther back and out each) or \"line\" (in pairs beside the \
+                 leader); \"column\" is the file. Default \"file\".",
+            ),
+            param(
                 "at",
                 T::Point2,
                 "Where the team's own entity stands on the ground, [x, z]. Default where the \
@@ -137,8 +151,9 @@ fn add_spec() -> CommandSpec {
             )
             .unit("m"),
         ],
-        "{team: {id, name, leader, members, spacing_m, share_delay_s, share_loss, bound_s}}",
-        json!({"name": "Squad", "members": ["Scout"]}),
+        "{team: {id, name, leader, members, spacing_m, share_delay_s, share_loss, bound_s, \
+        formation, behaviours_given?}}",
+        json!({"name": "Squad", "members": ["Scout"], "formation": "wedge"}),
     )
 }
 
@@ -185,9 +200,15 @@ fn set_spec() -> CommandSpec {
                 "The step of the bounding overwatch, 1 to 3600.",
             )
             .unit("s"),
+            param(
+                "formation",
+                T::String,
+                "The shape the followers keep out of contact, as `team.add` takes it.",
+            ),
         ],
-        "{team: {id, name, leader, members, spacing_m, share_delay_s, share_loss, bound_s}}",
-        json!({"team": "Section", "spacing_m": 4}),
+        "{team: {id, name, leader, members, spacing_m, share_delay_s, share_loss, bound_s, \
+        formation, behaviours_given?}}",
+        json!({"team": "Section", "spacing_m": 4, "formation": "line"}),
     )
 }
 
@@ -209,18 +230,19 @@ fn inspect_spec() -> CommandSpec {
         "Inspect Team",
         "The teams of the world (`design/ai.md`, *Teams*): their data, who leads now (the \
          leader named while it is there and standing, else the next member by id), every \
-         member with whether it is there, down or taken over, its place in the file and its \
-         half, and, while playing, whether the team is in contact and its bounding overwatch \
-         (taking cover, or the step, the seconds left and which half moves). One team with \
-         `team`, every team without.",
+         member with whether it is there, down or taken over, its rank in the formation and \
+         its half, and, while playing, whether the team is in contact, its bounding overwatch \
+         (taking cover, or the step, the seconds left and which half moves) and the follower \
+         its leader waits for (`waiting_for`: which member, since which tick and how many \
+         seconds it waits at most). One team with `team`, every team without.",
         vec![param(
             "team",
             T::Entity,
             "The team: its entity's id or name.",
         )],
         "{teams: [{id, name, leader, leading, members: [{id, name, present, down, taken_over, \
-         role, rank, half}], missing, spacing_m, share_delay_s, share_loss, bound_s, playing, \
-         contact, overwatch}]}",
+         role, rank, half}], missing, spacing_m, share_delay_s, share_loss, bound_s, formation, \
+         playing, contact, overwatch, waiting_for}]}",
         json!({"team": "Section"}),
     )
     .query()
@@ -413,6 +435,7 @@ struct Numbers {
     share_delay_s: Option<f64>,
     share_loss: Option<f64>,
     bound_s: Option<f64>,
+    formation: Option<Formation>,
 }
 
 /// The numbers of a team the parameters give, each within its range or an error naming it.
@@ -434,7 +457,23 @@ fn numbers(p: Params<'_>) -> Result<Numbers, CommandError> {
             BEHAVIOUR_TIME_MAX_S,
             " seconds",
         )?,
+        formation: match p.str("formation")? {
+            Some(f) => Some(formation_named(f).ok_or_else(|| {
+                bad(format!(
+                    "`formation` is {}; it must be one of {}",
+                    excerpt(f),
+                    Formation::NAMES.join(", ")
+                ))
+            })?),
+            None => None,
+        },
     })
+}
+
+/// The formation of a name as a command takes it: as in JSON, and `column`, the game
+/// master's word for the file (`gm.order`).
+fn formation_named(name: &str) -> Option<Formation> {
+    Formation::from_name(name).or_else(|| (name == "column").then_some(Formation::File))
 }
 
 /// Sets the numbers that were given.
@@ -451,6 +490,9 @@ fn set_numbers(team: &mut Team, given: &Numbers) {
     if let Some(v) = given.bound_s {
         team.bound_s = v;
     }
+    if let Some(v) = given.formation {
+        team.formation = v;
+    }
 }
 
 /// The team as the answers give it, with how many members got a behaviour when any did.
@@ -460,6 +502,7 @@ fn team_json(entity: &Entity, team: &Team, given: u64) -> Value {
         object.remove("type");
         object.insert("id".into(), json!(entity.id.0));
         object.insert("name".into(), json!(entity.name));
+        object.insert("formation".into(), json!(team.formation.name()));
         if given > 0 {
             object.insert("behaviours_given".into(), json!(given));
         }
@@ -628,6 +671,18 @@ fn overwatch_json(o: Overwatch) -> Value {
     }
 }
 
+/// The follower a leader waits for, as `team.inspect` says it ([`WaitingFor`]): which member,
+/// since which tick, and how many seconds the leader waits at most from now on.
+fn waiting_json(world: &World, waiting: WaitingFor, tick: u64) -> Value {
+    let left_s = (WAIT_MAX_S - tick.saturating_sub(waiting.since) as f64 * DT).max(0.0);
+    json!({
+        "id": waiting.who.0,
+        "name": world.entity(waiting.who).map(|e| e.name.as_str()),
+        "since_tick": waiting.since,
+        "max_left_s": left_s,
+    })
+}
+
 fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let world = session.current_world();
     let sim = session.live();
@@ -672,6 +727,9 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let overwatch = sim.map_or(Overwatch::None, |s| {
             s.overwatch(entity.id).unwrap_or(Overwatch::None)
         });
+        let waiting_for = sim
+            .and_then(|s| s.waiting_for(entity.id))
+            .map(|waiting| waiting_json(world, waiting, sim.map(|s| s.tick()).unwrap_or(0)));
         teams.push(json!({
             "id": entity.id.0,
             "name": entity.name,
@@ -683,9 +741,11 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "share_delay_s": team.share_delay_s,
             "share_loss": team.share_loss,
             "bound_s": team.bound_s,
+            "formation": team.formation.name(),
             "playing": sim.is_some(),
             "contact": overwatch.in_contact(),
             "overwatch": overwatch_json(overwatch),
+            "waiting_for": waiting_for,
         }));
     }
     if let Some(id) = wanted

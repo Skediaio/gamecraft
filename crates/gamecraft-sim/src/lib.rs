@@ -368,7 +368,10 @@ pub use stance::{Posture, Stance};
 pub use steer::Steer;
 pub use sway::{LABEL_SWAY, offset_mrad as sway_offset_mrad};
 pub use tasks::TaskMind;
-pub use teams::Overwatch;
+pub use teams::{
+    CONTACT_LOST_S, LINE_SIDE_SHARE, Overwatch, WAIT_FOR_M, WAIT_MAX_S, WAIT_UNTIL_M,
+    WEDGE_BACK_SHARE, WEDGE_SIDE_SHARE, WaitingFor, offsets,
+};
 pub use throw::{
     ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
     Held, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after, charge_ticks, direction, hand_point,
@@ -1490,6 +1493,9 @@ pub struct Sim {
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
+    /// What is kept to say `contact` and `contact_lost` once each, for every team and every
+    /// behaviour on its own ([`teams`]): a report of the state, in no hash.
+    contacts: teams::Contacts,
     /// What each worker does with the task it holds ([`tasks`]): the entity carrying it, the
     /// task as it was taken and its stand point.
     task_minds: BTreeMap<EntityId, TaskMind>,
@@ -1899,6 +1905,7 @@ impl Sim {
             graphs_handed: false,
             refusals_said: false,
             teams: BTreeMap::new(),
+            contacts: teams::Contacts::default(),
             task_minds: BTreeMap::new(),
             tasks_done: BTreeMap::new(),
             tasks_stalled: BTreeMap::new(),
@@ -2792,6 +2799,13 @@ impl Sim {
     /// [`Sim::overwatch`] reads them.
     pub fn team_members(&self, team: EntityId) -> Option<(Vec<EntityId>, EntityId)> {
         self.teams.get(&team).map(|m| (m.members.clone(), m.leader))
+    }
+
+    /// The follower the leader of the team `team` waits for, out of contact, and since which
+    /// tick ([`teams::waiting`]): `None` while it leads on, before the first tick and for a
+    /// team without a member that acts.
+    pub fn waiting_for(&self, team: EntityId) -> Option<teams::WaitingFor> {
+        self.teams.get(&team).and_then(|m| m.waiting)
     }
 
     /// What the worker `id` does with the task it holds, as the last tick left it
@@ -4332,8 +4346,8 @@ impl Sim {
     }
 
     /// The behaviours decide: each writes its character's input, and so does each worker
-    /// ([`tasks`]): the task it goes to or works on. What the workers raised comes back:
-    /// `task_started`, `task_done`.
+    /// ([`tasks`]): the task it goes to or works on. What the teams and the workers raised
+    /// comes back: `contact`, `contact_lost`, `task_started`, `task_done`.
     fn think(&mut self) -> Vec<EventKind> {
         let mut raised = Vec::new();
         let sounds = std::mem::take(&mut self.sounds);
@@ -4369,6 +4383,23 @@ impl Sim {
             &self.taken_over,
             &mut self.teams,
         );
+        // Out of contact, a leader that waits for a follower stands this tick; and what the
+        // teams and the behaviours on their own came to know says `contact` once.
+        teams::waiting(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            &mut self.teams,
+            self.tick,
+        );
+        raised.extend(self.contacts.report(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            self.tick,
+        ));
         // How many workers hold each task, as the tick began: kept as they take and let go.
         let mut claims: BTreeMap<EntityId, u32> = BTreeMap::new();
         for held in self.task_minds.values() {
