@@ -35,6 +35,16 @@
 //!   A treater that is moving, in the air or firing when it asks is refused, naming what it
 //!   asks. Another character is treated within the treater's `reach_m` of its eye, as it
 //!   reaches for things it takes; self-aid needs no reach.
+//! - **An item is got out of its slot first** (2026-12-09). With an item, the application
+//!   takes the `access_s` of the slot the item is in (the time to get it out of a pouch or a
+//!   pack), then the item's `duration_s`: the phase ([`Treating::phase`]) is
+//!   [`TreatPhase::Access`] until the tick the item is out ([`Treating::out_at_tick`]) and
+//!   [`TreatPhase::Application`] from then. A slot without `access_s` takes no time, so such a
+//!   world plays and hashes as it did. The item stays in its slot in the document until it is
+//!   used up; until it is out it must still be where it was found, within what the treater
+//!   carries, and an application whose item is gone before that is dropped
+//!   ([`DropReason::Item`]) with nothing used. A heal with an item restores from the tick after
+//!   the item is out.
 //! - **Dropped** when the treater or the target goes down, or either leaves the running
 //!   world (`treatment_dropped`, `down` / `removed`), and one application per treater at a
 //!   time: a new `treat` of the same treater replaces it (`replaced`).
@@ -64,7 +74,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bleed::{Bleeding, WoundState, rate_ul_per_min};
 use crate::events::EventKind;
-use crate::{Cause, Input, PendingDown, Sim, SimError, TICK_HZ};
+use crate::{Cause, DT, Input, PendingDown, Sim, SimError, TICK_HZ};
 
 /// Most seconds an application may take (`duration_s`): ten minutes, the longest step.
 pub const MAX_TREAT_S: f64 = TREATMENT_MAX_S;
@@ -175,6 +185,9 @@ pub enum DropReason {
     Replaced,
     /// The treater or the treated character died ([`crate::incapacitation`]).
     Dead,
+    /// The item was gone from the slot it was found in before the treater got it out: taken
+    /// out, moved or removed meanwhile (the access part, [`TreatPhase::Access`]).
+    Item,
 }
 
 /// Why an application was interrupted before it was done
@@ -212,6 +225,27 @@ impl InterruptReason {
     }
 }
 
+/// The part of an application in progress ([`Treating::phase`]): getting the item out of
+/// its slot, or applying it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreatPhase {
+    /// The treater gets the item out of the slot it was found in: the slot's `access_s`.
+    Access,
+    /// The item is out of its slot, or there was none to get out: the application's own time.
+    Application,
+}
+
+impl TreatPhase {
+    /// The phase's name, as `sim.state` and `entity.get` write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            TreatPhase::Access => "access",
+            TreatPhase::Application => "application",
+        }
+    }
+}
+
 /// An application in progress, as [`Sim::treating`] and [`Sim::applying`] show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Treating {
@@ -225,6 +259,10 @@ pub struct Treating {
     pub zone: String,
     /// The tick the application was asked for in.
     pub started_tick: u64,
+    /// The tick the item is out of its slot at the start of: `started_tick` plus the slot's
+    /// `access_s` in whole ticks; `started_tick` itself when there is nothing to get out (a
+    /// tourniquet by kind, an item in no slot or in one without `access_s`).
+    pub out_at_tick: u64,
     /// The tick the application is done at the start of.
     pub done_at_tick: u64,
     /// A tourniquet is being taken off, not put on.
@@ -232,8 +270,24 @@ pub struct Treating {
 }
 
 impl Treating {
-    /// How far the application is by the end of tick `tick`: 0 when it was asked for, rising
-    /// to 1 at its last tick; 1 at once for one that takes no time.
+    /// Which part of the application is on by the end of tick `tick`: the access part until
+    /// the item is out, the application from the tick it is out.
+    pub fn phase(&self, tick: u64) -> TreatPhase {
+        if tick < self.out_at_tick {
+            TreatPhase::Access
+        } else {
+            TreatPhase::Application
+        }
+    }
+
+    /// Seconds until the application is done, by the end of tick `tick`: the whole ticks
+    /// from the one after `tick` to [`Self::done_at_tick`], the access part included.
+    pub fn left_s(&self, tick: u64) -> f64 {
+        self.done_at_tick.saturating_sub(tick) as f64 * DT
+    }
+
+    /// How far the application is by the end of tick `tick`, the access part included: 0 when
+    /// it was asked for, rising to 1 at its last tick; 1 at once for one that takes no time.
     pub fn progress(&self, tick: u64) -> f64 {
         let total = self.done_at_tick.saturating_sub(self.started_tick);
         if total == 0 {
@@ -256,15 +310,23 @@ pub(crate) struct Treatment {
     pub(crate) data: TreatmentData,
     /// The tick the treatment was asked for in: the simulation's tick then.
     pub(crate) started_tick: u64,
-    /// The tick the application is done at the start of: `started_tick` plus its ticks.
+    /// The tick the item is out of its slot at the start of: `started_tick` plus the slot's
+    /// `access_s` in ticks ([`Treat::ticks_of`]); `started_tick` itself with nothing to get
+    /// out.
+    pub(crate) out_at_tick: u64,
+    /// The tick the application is done at the start of: `out_at_tick` plus its ticks.
     pub(crate) done_at_tick: u64,
     /// The item a unit of which is used up when it is done; `None` for a tourniquet by kind.
     pub(crate) item: Option<EntityId>,
+    /// The container and the name of the slot the item was found in: where it must still be,
+    /// within what the treater carries, until it is out ([`Sim::item_gone`]). `None` for a
+    /// tourniquet by kind and for an item that sits in no slot.
+    pub(crate) found_in: Option<(EntityId, String)>,
     /// A tourniquet is being taken off.
     pub(crate) remove: bool,
     /// A heal's point of departure: the health it restores from, and the last tick before the
-    /// first it restored (the tick it was asked in, or the tick before one where anything else
-    /// had moved the health meanwhile). `None` for any other kind.
+    /// first it restored (the tick the item came out, or the tick before one where anything
+    /// else had moved the health meanwhile). `None` for any other kind.
     pub(crate) heal_base: Option<(f64, u64)>,
     /// What the heal last left the health at: anything else moving it is seen by it.
     pub(crate) heal_written: Option<f64>,
@@ -279,6 +341,7 @@ impl Treatment {
             kind: self.data.kind,
             zone: self.zone.clone(),
             started_tick: self.started_tick,
+            out_at_tick: self.out_at_tick,
             done_at_tick: self.done_at_tick,
             remove: self.remove,
         }
@@ -354,10 +417,11 @@ impl Sim {
 
     /// Makes the character `treater` start applying `treat` to `treat.target`: a `treating`
     /// event says when it will be done, at the start of tick `tick + ceil(seconds * TICK_HZ)`
-    /// (the item's seconds, or the `duration_s` given). Nothing changes meanwhile, but a
-    /// heal, which restores from the next tick on. One application per character at a time:
-    /// the treater's earlier one, if any, is replaced (a `treatment_dropped` event, reason
-    /// `replaced`) and this one takes its place. Refused, naming the field or the character:
+    /// (the item's seconds, or the `duration_s` given), after the `access_s` of the slot the
+    /// item is in when it has one ([`Treating::out_at_tick`]). Nothing changes meanwhile, but a
+    /// heal, which restores from the tick after the item is out. One application per character
+    /// at a time: the treater's earlier one, if any, is replaced (a `treatment_dropped` event,
+    /// reason `replaced`) and this one takes its place. Refused, naming the field or the character:
     /// a `treat` that names an item and a kind both, a kind but a tourniquet without an item,
     /// an item the treater does not carry or that is no treatment, a treater or a target that
     /// is down or is no character, a target without health, a zone the target does not have
@@ -394,7 +458,7 @@ impl Sim {
                 },
             );
         }
-        self.begin_heal(&treatment, tick.saturating_add(1));
+        self.begin_heal(&treatment, treatment.out_at_tick.saturating_add(1));
         self.push_event(tick, event);
         Ok(())
     }
@@ -744,7 +808,19 @@ impl Sim {
                 busy.name()
             )));
         }
-        let ticks = Treat::ticks_of(data.duration_s);
+        // An item is got out of the slot it is in first: the slot's `access_s`, in whole
+        // ticks. Until it is out it must still be where it was found.
+        let (found_in, access) = match item {
+            Some(item) => match self.slot_of(item) {
+                Some((container, name, access_s)) => {
+                    (Some((container, name)), Treat::ticks_of(access_s))
+                }
+                None => (None, 0),
+            },
+            None => (None, 0),
+        };
+        let out_at_tick = self.tick.saturating_add(access);
+        let done_at_tick = out_at_tick.saturating_add(Treat::ticks_of(data.duration_s));
         let health_now = self
             .world
             .entity(treat.target)
@@ -755,12 +831,28 @@ impl Sim {
             zone: treat.zone.clone().unwrap_or_default(),
             data,
             started_tick: self.tick,
-            done_at_tick: self.tick.saturating_add(ticks),
+            out_at_tick,
+            done_at_tick,
             item,
+            found_in,
             remove,
-            heal_base: health_now.map(|current| (current, self.tick)),
+            // A heal restores from the tick after the item is out of its slot.
+            heal_base: health_now.map(|current| (current, out_at_tick)),
             heal_written: health_now,
         })
+    }
+
+    /// Where the item `id` sits, with what its slot takes to take one item out of: its
+    /// container, the slot's name and the slot's `access_s`. `None` for an entity in no slot.
+    fn slot_of(&self, id: EntityId) -> Option<(EntityId, String, f64)> {
+        let inside = self.world.inside(id)?;
+        let slot = self
+            .world
+            .entity(inside.container)?
+            .container()?
+            .slots
+            .get(inside.slot)?;
+        Some((inside.container, slot.name.clone(), slot.access_s))
     }
 
     /// Whether the treatment `data` may go on the zone `name` of the target of `treat`, as
@@ -961,11 +1053,12 @@ impl Sim {
 
     /// The applications that cannot be finished any more, dropped with a `treatment_dropped`
     /// event each, in id order of the treater: the treater went down (`down`), either of them
-    /// left the running world (`removed`; a target that lost its health too), or either died
-    /// (`dead`; [`crate::incapacitation`]). A treated character that goes down and stays
-    /// alive keeps what is being applied to it. Run at the end of a take-over and of every
-    /// tick, and before a tick's applications are finished, so nothing is applied by or to a
-    /// character that cannot. Nothing while nobody treats.
+    /// left the running world (`removed`; a target that lost its health too), either died
+    /// (`dead`; [`crate::incapacitation`]), or the item is gone from the slot it was found in
+    /// while the treater was still getting it out (`item`; [`Sim::item_gone`]). A treated
+    /// character that goes down and stays alive keeps what is being applied to it. Run at the
+    /// end of a take-over and of every tick, and before a tick's applications are finished, so
+    /// nothing is applied by or to a character that cannot. Nothing while nobody treats.
     pub(crate) fn drop_broken_treatments(&mut self, next_tick: u64) -> Vec<EventKind> {
         let mut events = Vec::new();
         if self.treatments.is_empty() {
@@ -977,6 +1070,10 @@ impl Sim {
             .filter_map(|(treater, t)| {
                 self.ended(treater, false)
                     .or_else(|| self.ended(&t.target, true))
+                    .or_else(|| {
+                        self.item_gone(*treater, t, next_tick)
+                            .then_some(DropReason::Item)
+                    })
                     .map(|reason| (*treater, reason))
             })
             .collect();
@@ -994,6 +1091,34 @@ impl Sim {
             }
         }
         events
+    }
+
+    /// Whether the application of `treater` lost its item before the treater got it out of its
+    /// slot: the tick whose start is `next_tick` is still the access part, and the item is no
+    /// longer where it was found, within what the treater carries. From the tick the item is
+    /// out nothing is lost any more: the application goes on, whatever the document does with
+    /// the item.
+    fn item_gone(&self, treater: EntityId, treatment: &Treatment, next_tick: u64) -> bool {
+        if next_tick > treatment.out_at_tick {
+            return false;
+        }
+        let Some(item) = treatment.item else {
+            return false;
+        };
+        let Some((container, slot)) = &treatment.found_in else {
+            return false;
+        };
+        let Some(inside) = self.world.inside(item) else {
+            return true;
+        };
+        inside.container != *container
+            || !self
+                .world
+                .entity(*container)
+                .and_then(Entity::container)
+                .and_then(|c| c.slots.get(inside.slot))
+                .is_some_and(|s| s.name == *slot)
+            || !self.world.contents(treater).contains(&item)
     }
 
     /// Why the character `id` can no longer give a treatment (or, with `as_target`, take
@@ -1030,8 +1155,8 @@ impl Sim {
     /// The applications done at the start of tick `tick`, applied in id order of the treater
     /// with a `treated` event each: their treater and target are up, as
     /// [`Sim::drop_broken_treatments`] ran first. A heal acts first, at the start of every
-    /// tick from the one after it was asked for to its last, and is done early when there is
-    /// nothing left to restore.
+    /// tick from the one after its item is out to its last, and is done early when there is
+    /// nothing left to restore, from the tick the item is out.
     pub(crate) fn finish_treatments(&mut self, tick: u64) -> Vec<EventKind> {
         let mut events = Vec::new();
         if self.treatments.is_empty() {
@@ -1040,7 +1165,7 @@ impl Sim {
         let acting: Vec<EntityId> = self
             .treatments
             .iter()
-            .filter(|(_, t)| t.data.kind == TreatKind::Heal && t.started_tick < tick)
+            .filter(|(_, t)| t.data.kind == TreatKind::Heal && t.out_at_tick < tick)
             .map(|(treater, _)| *treater)
             .collect();
         for treater in acting {
@@ -1049,7 +1174,9 @@ impl Sim {
         let due: Vec<EntityId> = self
             .treatments
             .iter()
-            .filter(|(_, t)| t.done_at_tick <= tick || self.heal_is_spent(t))
+            .filter(|(_, t)| {
+                t.done_at_tick <= tick || (t.out_at_tick <= tick && self.heal_is_spent(t))
+            })
             .map(|(treater, _)| *treater)
             .collect();
         for treater in due {

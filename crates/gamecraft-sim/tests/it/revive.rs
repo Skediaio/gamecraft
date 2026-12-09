@@ -554,6 +554,7 @@ fn a_revive_within_reach_stands_the_character_up_with_the_share_of_its_block() {
             kind: TreatKind::Revive,
             zone: String::new(),
             started_tick: 1,
+            out_at_tick: 1,
             done_at_tick: 361,
             remove: false,
         }

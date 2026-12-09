@@ -436,6 +436,7 @@ fn a_dressing_stops_its_share_of_the_bleeding_to_the_microlitre_and_moves_the_do
             kind: TreatKind::Dressing,
             zone: "leg_right".into(),
             started_tick: 601,
+            out_at_tick: 601,
             done_at_tick: 841,
             remove: false,
         }
