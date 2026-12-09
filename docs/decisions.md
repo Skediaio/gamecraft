@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: `glamx` 0.3.1 is built from a patched copy, so that the eigensolver of every body's inertia goes through `libm`; the copy goes when upstream has the change
+
+Pull request 33: CI's `wasm-hash` job refused `decomposed-crate`, the first scenario whose
+body has an inertia tensor that the eigensolver of `glamx` diagonalizes with trigonometry. A
+temporary loupe of the physics (the parts, the mass, the centre of mass, the principal
+inertias, the contact pairs, each hashed on its own) named where the two targets part: the
+parts, the mass and the centre of mass were the same natively and in wasm, and the body's
+principal inverse inertias and their frame differed in their last bits.
+
+- **The cause is in `glamx`:** `DSymmetricEigen3::eigenvalues` calls `acos` and `cos` as
+  inherent methods of `f32` and `f64` whenever its `std` feature is on; it imports
+  `simba::scalar::ComplexField` only without `std`. parry diagonalizes every inertia tensor
+  with it (`MassProperties::with_inertia_matrix`), and parry's `enhanced-determinism`, which
+  routes the library's own maths through Rust's `libm`, does not reach those two calls. A
+  tensor whose `r` lies just under 1, where `acos` is ill-conditioned, so took glibc's result
+  natively and the wasm libm's in the browser. The tensor of a box or a ball in the frame of
+  its body is diagonal, which the solver reads without trigonometry: the bodies of the
+  scenarios before this one agreed on every target.
+- **The fix is three calls, upstreamable:** `ComplexField::acos(r)`, `ComplexField::cos(phi)`
+  and `ComplexField::cos(phi + 2.0 * pi / 3.0)`, unconditional (`vendor/glamx/GAMECRAFT.md` has
+  the patch). With `libm_force` on they go through `libm`; with plain `std` they are the
+  inherent methods again, so nothing changes for a user of the crate without that feature. The
+  published crate is copied to `vendor/glamx` with that one change and patched in with
+  `[patch.crates-io]`: a dependency like any other, excluded from the workspace, so rule 19
+  (the physics library is named in one file) and rule 13 stand. Chosen over an eigensolver of
+  our own (parry calls its own, inside the adapter, for every collider), over canonicalising
+  the parts (they were already the same) and over waiting for upstream (the state hash is the
+  oracle of rule 3 for every body of several parts, and a release that changes those last bits
+  again would move every native checkpoint a second time).
+- **The native checkpoints moved once**, for every scenario whose body takes that path: the
+  native run now computes `libm`'s bits, the ones the wasm run gave all along. They are
+  re-pinned natively, in CI, and each old and new value is listed in the pull request.
+- **The copy is dropped** when a release of `glamx` has the change: delete `vendor/glamx`,
+  the `exclude` and the `[patch.crates-io]` entry of the root `Cargo.toml`, run
+  `cargo update -p glamx`, and remove the row of `ATTRIBUTION.md` and the section of
+  `docs/development.md` (`docs/development.md`, *Dropping the copy*).
+
 ### 2026-12-09: The cells of a tick hold every capsule a substep can test, and a substep tests the posture of the moment
 
 M5 step 4, the last line of `design/ballistics.md`, *Open* (the cells themselves date from
