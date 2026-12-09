@@ -149,6 +149,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "river-carry",
             "fall-into-water",
             "drowned-float",
+            "centre-of-mass",
         ]
     );
 }
@@ -1075,6 +1076,20 @@ fn the_drowned_float_scenario_hashes_its_ticks_and_its_end() {
     let o = outcome("drowned-float");
     let mut expected: Vec<String> = (0..=20).map(|i| format!("tick {}", i * 60)).collect();
     expected.push("where they ended".to_owned());
+    assert_eq!(labels(&o), expected);
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The `centre-of-mass` scenario (`docs/design/physics.md`, *The centre of mass*): tick 0
+/// and every second for 4 s, the offsets changed while the world runs, 3 s more, then the
+/// bodies as `sim.state` lists them.
+#[test]
+fn the_centre_of_mass_scenario_hashes_its_ticks_the_change_and_the_bodies() {
+    let o = outcome("centre-of-mass");
+    let mut expected: Vec<String> = (0..=4).map(|i| format!("tick {}", i * 60)).collect();
+    expected.push("the offsets changed".to_owned());
+    expected.extend((5..=7).map(|i| format!("tick {}", i * 60)));
+    expected.push("the bodies".to_owned());
     assert_eq!(labels(&o), expected);
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }

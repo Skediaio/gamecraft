@@ -13300,3 +13300,140 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
     ));
     Ok(())
 }
+
+/// A body's centre of mass moved by its component's `centre_of_mass_offset_m`
+/// (`centre-of-mass`, `docs/design/physics.md`, *The centre of mass*). Three planks 2 m long
+/// lie each with its middle on a support 0.2 m wide: one with its centre 0.05 m from its
+/// middle, over the support, which stays; one 0.3 m to the east and one 0.3 m to the west,
+/// which tip to their sides. A cube turned on all three axes falls from 2 m with its centre
+/// low in a corner. After 4 s the first plank's centre is taken beyond its support with
+/// `body.add` while the world runs, so it tips too, and the cube's offset is taken off.
+/// Hashed at tick 0 and every second for 4 s, at the change, every second for 3 s more, then
+/// the bodies as `sim.state` lists them (name, mass and centre of mass).
+///
+/// This is the oracle that the offset gives the same bits on every target: it goes through
+/// the library's mass properties, each collider's own centre turned into the collider's
+/// frame and the body's summed again.
+pub fn centre_of_mass(hashes: &mut Hashes) -> Result<(), String> {
+    const FIELD: &str = "centre_of_mass_offset_m";
+    /// Half the width of a support, metres: a plank tips once its centre is beyond it.
+    const SUPPORT_HALF_M: f64 = 0.1;
+    let mut world = World::new("centre of mass", 0xC0_0FF5E7);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let mut session = Session::new(world);
+    let planks = [
+        ("Over", -10.0, 0.05),
+        ("East", 0.0, 0.3),
+        ("West", 10.0, -0.3),
+    ];
+    for (name, x, offset) in planks {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Support {name}"), "position": [x, 0, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [2.0 * SUPPORT_HALF_M, 1, 1], "solid": true}
+            ]}),
+        )?;
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": [x, 1, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [2, 0.2, 1]},
+                {"type": "body", "mass_kg": 50, FIELD: [offset, 0, 0]}
+            ]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Cube", "position": [0, 2, 10], "rotation_y_deg": 30, "pitch_deg": 20,
+                "roll_deg": 10, "components": [
+            {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+            {"type": "body", "mass_kg": 40, FIELD: [0.3, -0.3, 0.2]}
+        ]}),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    // Where the centre of mass of a body is east-west of `x`, and how high.
+    let centre = |play: &mut Play, name: &str, x: f64| -> Result<(f64, f64), String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let centre = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|b| b.get("name").and_then(Value::as_str) == Some(name))
+            })
+            .and_then(|b| b.get("centre_of_mass"))
+            .cloned()
+            .ok_or_else(|| format!("`sim.state` lists no body {name}: {state}"))?;
+        let [east, up, _]: [f64; 3] = serde_json::from_value(centre)
+            .map_err(|_| format!("the body {name} has no centre of mass"))?;
+        Ok((east - x, up))
+    };
+    // At once: each plank's centre is where its offset puts it, 1.1 m up.
+    for (name, x, offset) in planks {
+        let (east, up) = centre(&mut play, name, x)?;
+        if (east - offset).abs() > 1e-9 || (up - 1.1).abs() > 1e-9 {
+            return Err(format!(
+                "the centre of {name} starts {east} m east of its middle and {up} m up, not \
+                 {offset} m and 1.1 m"
+            ));
+        }
+    }
+    play.step(240)?;
+    let tipped = |play: &mut Play, name: &str, x: f64, to: f64| -> Result<(), String> {
+        let (east, up) = centre(play, name, x)?;
+        if east * to <= SUPPORT_HALF_M || up >= 1.0 {
+            return Err(format!(
+                "{name} did not tip to its side: its centre is {east} m east of its support \
+                 and {up} m up"
+            ));
+        }
+        Ok(())
+    };
+    let (east, up) = centre(&mut play, "Over", -10.0)?;
+    if (east - 0.05).abs() > 0.01 || (up - 1.1).abs() > 0.01 {
+        return Err(format!(
+            "the plank over its support moved: its centre is {east} m east and {up} m up"
+        ));
+    }
+    tipped(&mut play, "East", 0.0, 1.0)?;
+    tipped(&mut play, "West", 10.0, -1.0)?;
+    // While the world runs: the first plank's centre goes beyond its support, and the cube
+    // weighs about its middle again.
+    run(
+        &mut play.session,
+        "body.add",
+        &json!({"entity": "Over", FIELD: [-0.4, 0, 0]}),
+    )?;
+    run(
+        &mut play.session,
+        "body.add",
+        &json!({"entity": "Cube", FIELD: [0, 0, 0]}),
+    )?;
+    play.mark("the offsets changed")?;
+    play.step(180)?;
+    tipped(&mut play, "Over", -10.0, -1.0)?;
+    let state = run(&mut play.session, "sim.state", &json!({}))?;
+    if state.get("problems") != Some(&json!([])) {
+        return Err(format!("the simulation has problems: {state}"));
+    }
+    let bodies: Vec<Value> = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("`sim.state` lists no bodies: {state}"))?
+        .iter()
+        .map(|b| json!([b.get("name"), b.get("mass_kg"), b.get("centre_of_mass")]))
+        .collect();
+    if bodies.len() != 4 {
+        return Err(format!("the world holds {} bodies, not 4", bodies.len()));
+    }
+    play.note("the bodies", &Value::Array(bodies).to_string());
+    Ok(())
+}

@@ -520,6 +520,54 @@ ticks (the test of `take_over` with bodies).
   (`Sim::takeover_colliders` counts it, as `Sim::takeover_reads` does the rest); with room
   the list is walked once, until the room is gone.
 
+### The centre of mass (2026-12-09)
+
+The library derives a body's centre of mass from its colliders: the middle of a homogeneous
+shape, moved by what the model's attachments weigh. A body that is not homogeneous says so
+with one field of its component, `centre_of_mass_offset_m: [x, y, z]`: metres along the body's
+own axes (x right, y up, z back, as the entity's), **added** to the centre the library
+derives. A vehicle is its body, so this is how a pack tunes a vehicle's pitch under braking
+and its roll in a bend: `[0, -0.3, 0]` lowers the centre by 0.3 m.
+
+- **An offset, not an absolute centre** (`docs/decisions.md`, 2026-12-09). The derived centre
+  moves when an attachment with a mass is put on or taken off; an offset keeps its meaning
+  then ("the engine sits low"), and `[0, 0, 0]` is the body every world had before the field
+  existed. An absolute centre would have to be given again after every change of what the
+  body carries, and would need a second word for "the derived one".
+- **Through the library's mass properties.** `Physics::shift_centre_of_mass` gives every
+  collider of the body that weighs its own mass properties again: the mass and the inertia
+  it had, its centre moved by the offset as the collider's frame sees it. The library sums
+  the colliders as it always does, so the body has the same mass, the same inertia about its
+  centre and that centre `offset` further, and it stays so whenever the library sums again.
+  Nothing of ours keeps a second centre: `sim.state`'s `centre_of_mass`, the wheel model
+  (which counts its mounts from the centre of mass) and an impulse without a point all
+  read the library's. The inertia about the centre does not change: the body
+  is the same body weighing somewhere else, as the tools of other engines have it, and a
+  pack that wants another inertia gives the body another shape or mass.
+- **Zero is no offset.** A body whose offset is `[0, 0, 0]` or left out is not touched at
+  all, so every state hash of a world without the field is what it was, and the field is
+  written to the document only when it is not zero.
+- **Limits.** Each number is finite and at most 100 m either way
+  (`BODY_CENTRE_OFFSET_MAX_M`); the document refuses anything else, naming
+  `body.centre_of_mass_offset_m[i]`. The simulation knows the colliders, so it checks what the
+  document cannot: the centre asked for may lie at most 1 m
+  (`BODY_CENTRE_BEYOND_BOUNDS_MAX_M`) outside the box around the body's colliders, along each
+  of the body's axes, which leaves room for a keel or a ballast under a floor. Beyond it the
+  body is left out, as one that could not be built, and `problems` say why once: the field,
+  the axis, where the colliders reach and the nearest offset the body can have. A centre far
+  outside what collides turns every contact into a lever.
+- **While the world runs** the field is changed with `body.add` (or `entity.set_component`),
+  as every field of the component: the take-over makes the body again with what the component
+  says now, at rest where it is, and a vehicle on it keeps how far its wheels are compressed.
+- **Oracles** (`crates/gamecraft-sim/tests/it/centre_of_mass.rs`): the body reports the centre
+  its offset asks for with the mass it had, turned with the body and added to the centre of
+  all it carries; a plank on a support 0.2 m wide stays with its centre 0.05 m from its
+  middle and tips to the side of its centre at 0.3 m; a car of 1200 kg braking with 6000 N
+  from 10 m/s dives by about `a h / (30 L^2)` radians (`h` the height of the centre, `L` the
+  wheelbase, 30 the springs' stiffness per kilogram) and so well under two thirds as far with
+  its centre 0.5 m lower; two runs agree on every hash. The `centre-of-mass` scenario of
+  `gamecraft-wasmcheck` plays planks and a tumbling cube natively and as wasm.
+
 ### Convex decomposition (2026-12-09)
 
 A `model` component with the `decomposed` collider is every collision mesh of its asset (read

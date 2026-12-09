@@ -98,11 +98,11 @@ use gamecraft_world::TriMesh;
 use gamecraft_world::World;
 use gamecraft_world::hull::HULL_PLANE_TOLERANCE;
 use gamecraft_world::limits::{
-    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, DECOMPOSE_PARTS_MAX, DECOMPOSE_TRIANGLES_MAX,
-    JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M, VEHICLE_DRAG_MAX, VEHICLE_FORCE_MAX_N,
-    VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_WHEELS_MAX, WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_MAX,
-    WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_MAX_M,
-    WHEEL_SUSPENSION_MIN_M,
+    BODY_CENTRE_BEYOND_BOUNDS_MAX_M, BODY_CENTRE_OFFSET_MAX_M, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG,
+    DECOMPOSE_PARTS_MAX, DECOMPOSE_TRIANGLES_MAX, JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M,
+    VEHICLE_DRAG_MAX, VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_WHEELS_MAX,
+    WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_MAX, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M,
+    WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
 use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
@@ -3215,6 +3215,112 @@ impl Physics {
         let centre = body.center_of_mass();
         let centre = [centre.x, centre.y, centre.z];
         Ok((mass, centre))
+    }
+
+    /// Moves the centre of mass of the dynamic body of entity `id` by `offset_m`, metres along
+    /// the body's own axes, from where its colliders put it (a `body` component's
+    /// `centre_of_mass_offset_m`): once, on a body just made. Every collider that weighs
+    /// keeps its mass and its inertia and has its own centre moved by the offset, so the
+    /// library's sum of them, the body's, has the same mass, the same inertia about its
+    /// centre and that centre `offset_m` further: the same body, weighing somewhere else.
+    /// It stays so when the library adds the colliders up again.
+    ///
+    /// Refused, naming the field, when a number is not finite or beyond
+    /// [`BODY_CENTRE_OFFSET_MAX_M`], and when the centre asked for lies more than
+    /// [`BODY_CENTRE_BEYOND_BOUNDS_MAX_M`] outside the box around the body's colliders;
+    /// nothing changes then. An offset of zero changes nothing at all.
+    pub fn shift_centre_of_mass(
+        &mut self,
+        id: EntityId,
+        offset_m: [f64; 3],
+    ) -> Result<(), SimError> {
+        const FIELD: &str = "body.centre_of_mass_offset_m";
+        let [ox, oy, oz] = offset_m;
+        for (axis, value) in COMPONENTS.into_iter().zip(offset_m) {
+            if !value.is_finite() || value.abs() > BODY_CENTRE_OFFSET_MAX_M {
+                return Err(SimError::BadInput(format!(
+                    "the `{FIELD}` of entity {id}: {axis} is {value} m, and it must be a finite \
+                     number from -{BODY_CENTRE_OFFSET_MAX_M} to {BODY_CENTRE_OFFSET_MAX_M} m; \
+                     give [0, 0, 0] for the centre the body's shape has"
+                )));
+            }
+        }
+        if offset_m == [0.0; 3] {
+            return Ok(());
+        }
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        let handles: Vec<ColliderHandle> = body.colliders().to_vec();
+        // The box around the body's colliders, in the body's own frame.
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for collider in handles.iter().filter_map(|h| self.world.colliders.get(*h)) {
+            let Some(at) = collider.position_wrt_parent() else {
+                continue;
+            };
+            let aabb = collider.shape().compute_aabb(at);
+            let mins = [aabb.mins.x, aabb.mins.y, aabb.mins.z];
+            let maxs = [aabb.maxs.x, aabb.maxs.y, aabb.maxs.z];
+            for ((low, high), (min, max)) in low
+                .iter_mut()
+                .zip(&mut high)
+                .zip(mins.into_iter().zip(maxs))
+            {
+                *low = (*low).min(min);
+                *high = (*high).max(max);
+            }
+        }
+        let centre = body.mass_properties().local_mprops.local_com;
+        let centre = [centre.x, centre.y, centre.z];
+        for (((axis, offset), centre), (low, high)) in COMPONENTS
+            .into_iter()
+            .zip(offset_m)
+            .zip(centre)
+            .zip(low.into_iter().zip(high))
+        {
+            let (least, most) = (
+                low - BODY_CENTRE_BEYOND_BOUNDS_MAX_M,
+                high + BODY_CENTRE_BEYOND_BOUNDS_MAX_M,
+            );
+            let asked = centre + offset;
+            // Also what a body without a box to measure against answers: nothing is within
+            // no bounds.
+            if !(least..=most).contains(&asked) {
+                let nearest = if least <= most {
+                    asked.clamp(least, most) - centre
+                } else {
+                    0.0
+                };
+                return Err(SimError::BadInput(format!(
+                    "the `{FIELD}` of entity {id}: {axis} is {offset} m, which puts the centre \
+                     of mass at {asked} m on the body's own {axis} axis, and its colliders \
+                     reach from {low} to {high} m there; the centre may lie at most \
+                     {BODY_CENTRE_BEYOND_BOUNDS_MAX_M} m outside them, so the nearest offset \
+                     is {nearest} m. The body is left out until the offset is one it can have"
+                )));
+            }
+        }
+        let shift = Vector::new(ox, oy, oz);
+        for handle in handles {
+            let Some(collider) = self.world.colliders.get_mut(handle) else {
+                continue;
+            };
+            let Some(turned) = collider.position_wrt_parent().map(|at| at.rotation) else {
+                continue;
+            };
+            let mut own = collider.mass_properties();
+            // A collider that weighs nothing has no centre to move.
+            if own.inv_mass == 0.0 {
+                continue;
+            }
+            // Its mass properties are in its own frame: the offset as that frame sees it.
+            own.local_com += turned.inverse() * shift;
+            collider.set_mass_properties(own);
+        }
+        body.recompute_mass_properties_from_colliders(&self.world.colliders);
+        Ok(())
     }
 
     /// A ground for entity `id`: a fixed triangle mesh that is nobody's collider. `vertices`
@@ -8685,5 +8791,120 @@ mod tests {
             (readings, hashes)
         };
         assert_eq!(run(false), run(true));
+    }
+
+    #[test]
+    fn a_centre_of_mass_is_moved_by_its_offset_with_the_same_mass_and_bad_offsets_are_refused() {
+        const FIELD: &str = "body.centre_of_mass_offset_m";
+        // A cube of 1 kg on the floor, its middle at (0, 0.5, 0).
+        let untouched = floor_and_cube(0.0);
+        let (mass, centre) = untouched.mass_properties(BOX).expect("the cube");
+        assert!((mass - 1.0).abs() < 1e-12, "{mass}");
+        assert_eq!(centre, [0.0, 0.5, 0.0]);
+        let sentence = |result: Result<(), SimError>| match result {
+            Err(e) => e.to_string(),
+            Ok(()) => panic!("it was accepted"),
+        };
+        // Refused, naming the field, and nothing changed: not finite, beyond the most an
+        // offset is, and a centre more than a metre outside the cube (it reaches to y = 1).
+        let mut physics = floor_and_cube(0.0);
+        for bad in [
+            [f64::NAN, 0.0, 0.0],
+            [0.0, f64::INFINITY, 0.0],
+            [0.0, 0.0, f64::NEG_INFINITY],
+            [BODY_CENTRE_OFFSET_MAX_M + 0.5, 0.0, 0.0],
+            [0.0, 1.6, 0.0],
+            [-1.6, 0.0, 0.0],
+        ] {
+            let e = sentence(physics.shift_centre_of_mass(BOX, bad));
+            assert!(e.contains(FIELD), "{bad:?}: {e}");
+            assert_eq!(hash(&physics), hash(&untouched), "{bad:?}");
+            assert_eq!(
+                physics.mass_properties(BOX).expect("the cube"),
+                (mass, centre)
+            );
+        }
+        let e = sentence(physics.shift_centre_of_mass(BOX, [0.0, 1.6, 0.0]));
+        assert!(
+            e.contains("y is 1.6 m") && e.contains("nearest offset is 1.5 m"),
+            "{e}"
+        );
+        // The floor is no rigid body, and an entity without one has none.
+        let e = sentence(physics.shift_centre_of_mass(FLOOR, [0.1, 0.0, 0.0]));
+        assert!(e.contains("fixed collider"), "{e}");
+        assert!(
+            physics
+                .shift_centre_of_mass(EntityId(77), [0.1, 0.0, 0.0])
+                .is_err()
+        );
+        // No offset changes nothing at all, to the bit.
+        physics
+            .shift_centre_of_mass(BOX, [0.0; 3])
+            .expect("no offset");
+        assert_eq!(hash(&physics), hash(&untouched));
+        assert_eq!(
+            physics.mass_properties(BOX).expect("the cube"),
+            (mass, centre)
+        );
+        // An offset moves the centre by itself and leaves the mass; the edge of what is
+        // allowed (a metre outside the cube) is accepted.
+        physics
+            .shift_centre_of_mass(BOX, [0.2, -0.3, 0.1])
+            .expect("an offset");
+        let (shifted_mass, shifted) = physics.mass_properties(BOX).expect("the cube");
+        assert!((shifted_mass - mass).abs() < 1e-12, "{shifted_mass}");
+        for (got, expected) in shifted.into_iter().zip([0.2, 0.2, 0.1]) {
+            assert!((got - expected).abs() < 1e-12, "{shifted:?}");
+        }
+        let mut edge = floor_and_cube(0.0);
+        edge.shift_centre_of_mass(BOX, [0.0, 1.49, 0.0])
+            .expect("nearly a metre above the cube");
+        // It stays there when the library adds the colliders up again in a step.
+        physics.step();
+        let (_, after) = physics.mass_properties(BOX).expect("the cube");
+        for (got, expected) in after.into_iter().zip([0.2, 0.2, 0.1]) {
+            assert!((got - expected).abs() < 5e-3, "{after:?}");
+        }
+        // A body that carries a box turned a quarter about Y, three times its own weight:
+        // the offset is along the body's axes, not the box's, and is added to the centre of
+        // the whole.
+        let carrying = || {
+            let mut physics = Physics::new();
+            let quarter = std::f64::consts::FRAC_1_SQRT_2;
+            physics
+                .add_dynamic_mounted(
+                    BOX,
+                    upright([0.0, 5.0, 0.0]),
+                    Shape::Cuboid { half: [0.5; 3] },
+                    [0.0, 0.5, 0.0],
+                    Dynamic {
+                        mass_kg: 1.0,
+                        velocity: Velocity::ZERO,
+                    },
+                    material(),
+                    &[Mounted {
+                        pose: Pose {
+                            position: [0.3, 1.2, 0.0],
+                            rotation: [0.0, quarter, 0.0, quarter],
+                        },
+                        half: [0.4, 0.1, 0.2],
+                        mass_kg: 3.0,
+                    }],
+                )
+                .expect("the body and its box");
+            physics
+        };
+        let (whole_mass, whole) = carrying().mass_properties(BOX).expect("the body");
+        assert!((whole_mass - 4.0).abs() < 1e-9, "{whole_mass}");
+        let mut moved = carrying();
+        let offset = [0.25, -0.5, -0.125];
+        moved
+            .shift_centre_of_mass(BOX, offset)
+            .expect("an offset on the whole");
+        let (moved_mass, at) = moved.mass_properties(BOX).expect("the body");
+        assert!((moved_mass - whole_mass).abs() < 1e-9, "{moved_mass}");
+        for ((got, from), by) in at.into_iter().zip(whole).zip(offset) {
+            assert!((got - from - by).abs() < 1e-9, "{at:?} from {whole:?}");
+        }
     }
 }

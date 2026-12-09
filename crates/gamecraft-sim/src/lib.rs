@@ -8202,6 +8202,15 @@ impl Sim {
                         spec.material,
                         &spec.mounted,
                     )
+                    // Its centre of mass where the component puts it; a body whose centre
+                    // cannot be there is left out, as one that could not be built.
+                    .and_then(|()| {
+                        self.physics
+                            .shift_centre_of_mass(id, spec.centre_of_mass_offset_m)
+                            .inspect_err(|_| {
+                                self.physics.remove(id);
+                            })
+                    })
                     .and_then(|()| self.physics.set_groups(id, groups))
                     .map(|()| spec.pose)
             });
