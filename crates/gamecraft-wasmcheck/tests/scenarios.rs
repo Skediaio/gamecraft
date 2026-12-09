@@ -141,22 +141,6 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "convex-hulls",
             "trimesh-walls",
             "decomposed-crate",
-            "decomp-diag",
-            "decomp-diag-boxes",
-            "decomp-diag-one",
-            "decomp-diag-fixed",
-            "decomp-diag-floor",
-            "decomp-diag-deep",
-            "decomp-diag-made",
-            "decomp-diag-boxes-full",
-            "decomp-diag-part0",
-            "decomp-diag-part1",
-            "decomp-diag-part2",
-            "decomp-diag-part3",
-            "decomp-diag-part4",
-            "decomp-diag-part5",
-            "decomp-diag-part6",
-            "decomp-diag-part7",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
@@ -404,20 +388,22 @@ fn the_trimesh_scenario_hashes_each_second_the_stops_the_ball_the_rounds_and_the
 /// The native checkpoints of `decomposed-crate`: a crate open on top met at the convex parts
 /// of its mesh, a ball at rest on its floor, a character stopped a radius from a second,
 /// turned crate's wall, and two rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job
-/// compare them with wasm. Pinned from the native run in CI on 2026-12-09 (a test that finds
-/// other values prints the pins to paste here).
+/// compare them with wasm. Pinned from the native run in CI on 2026-12-09, with the
+/// eigensolver of the body's inertia through libm (`vendor/glamx/GAMECRAFT.md`; before that
+/// the native run took glibc's `acos` and gave `97b18f4b99bcbb44` at tick 60 where wasm gave
+/// `dd7134108e9b74f9`). A test that finds other values prints the pins to paste here.
 const DECOMPOSED_HASHES: [&str; 11] = [
     "4a03d8d7568ec225",
-    "97b18f4b99bcbb44",
-    "70ee61424c55b3da",
-    "0ab42b96b4d52e02",
-    "3f922a87718660e6",
-    "83f5e0dee76001e9",
-    "addd81b3ff00282d",
-    "eefebb244919c611",
-    "959385da6484d1b5",
-    "d1db8a21c1ce15f0",
-    "33e7768aa1d92d54",
+    "dd7134108e9b74f9",
+    "b6592766c93e0f76",
+    "cdd7c3182ee4880e",
+    "e4016c2c6d8c184a",
+    "1f89980918059f65",
+    "8e943cb4bef01071",
+    "989f248c3bf64b7d",
+    "6f7e65d3464b5ce9",
+    "66352ffa687edfc0",
+    "98330a2f76c6c76c",
 ];
 
 /// The convex parts (`decomposed-crate`) hash every second for ten seconds, then the parts
@@ -448,100 +434,6 @@ fn the_decomposed_scenario_hashes_each_second_the_parts_the_ball_the_stop_and_th
             writeln!(&mut pins, "    \"{h}\",").unwrap();
         }
         panic!("golden hash changed; pins: [\n{pins}]");
-    }
-}
-
-/// The diagnostic plays (`decomp-diag`, `decomp-diag-boxes`, `decomp-diag-one`,
-/// `decomp-diag-fixed`, `decomp-diag-floor`: temporary, 2026-12-09) run natively for sixty
-/// ticks, the hash of tick 0 and then one label a number under the loupe, every tick.
-#[test]
-fn the_diagnostic_plays_name_every_number_of_sixty_ticks() {
-    for name in [
-        "decomp-diag",
-        "decomp-diag-boxes",
-        "decomp-diag-one",
-        "decomp-diag-fixed",
-        "decomp-diag-floor",
-    ] {
-        let o = outcome(name);
-        let labels = labels(&o);
-        assert_eq!(labels.first(), Some(&"tick 0"), "{name}");
-        assert!(
-            labels
-                .iter()
-                .skip(1)
-                .all(|label| label.starts_with("diag ")),
-            "{name}"
-        );
-        let last = labels.last().copied();
-        assert!(
-            last.is_some_and(|label| label.starts_with("diag 60 state ")),
-            "{name}: {} labels, the last {last:?}",
-            labels.len()
-        );
-        for tick in 1..=60u64 {
-            let prefix = format!("diag {tick} state ");
-            assert_eq!(
-                labels.iter().filter(|l| l.starts_with(&prefix)).count(),
-                1,
-                "{name}: {prefix}"
-            );
-        }
-    }
-}
-
-/// The deep diagnostic plays (temporary, 2026-12-09) give the hash of tick 0 and two ticks
-/// under the deep loupe: the parts of the running world, the mass properties of every body,
-/// every contact pair as the narrow phase kept it, and then the numbers of the play; last the
-/// portable trigonometry for a thousand arguments.
-#[test]
-fn the_deep_diagnostic_plays_name_what_the_physics_holds() {
-    for name in [
-        "decomp-diag-deep",
-        "decomp-diag-made",
-        "decomp-diag-boxes-full",
-        "decomp-diag-part0",
-        "decomp-diag-part1",
-        "decomp-diag-part2",
-        "decomp-diag-part3",
-        "decomp-diag-part4",
-        "decomp-diag-part5",
-        "decomp-diag-part6",
-        "decomp-diag-part7",
-    ] {
-        let o = outcome(name);
-        let labels = labels(&o);
-        assert_eq!(labels[0], "tick 0", "{name}");
-        // Tick 1, under the deep loupe: first the parts the crate is made of, then the mass
-        // properties of the body, those of its colliders, the contact pairs, the play.
-        assert!(
-            labels[1].starts_with("diag 1 the crate's parts "),
-            "{name}: {:?}",
-            labels[1]
-        );
-        assert!(
-            labels[2].starts_with("diag 1 Crate mass properties "),
-            "{name}: {:?}",
-            labels[2]
-        );
-        assert!(
-            labels
-                .iter()
-                .any(|label| label.starts_with("diag 1 pair 0 ")),
-            "{name}"
-        );
-        for tick in 1..=2u64 {
-            let prefix = format!("diag {tick} state ");
-            assert_eq!(
-                labels.iter().filter(|l| l.starts_with(&prefix)).count(),
-                1,
-                "{name}: {prefix}"
-            );
-        }
-        // Last the portable trigonometry: a difference in what the physics holds is named first.
-        let n = labels.len();
-        assert!(labels[n - 2].starts_with("diag 2 state "), "{name}");
-        assert_eq!(labels[n - 1], "the portable trigonometry", "{name}");
     }
 }
 
