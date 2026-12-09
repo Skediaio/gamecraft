@@ -622,10 +622,13 @@ const WATER_ARC_STEP_RAD: f64 = core::f64::consts::PI / 16.0;
 /// piece before and on to the point where the two inside edges meet, which leaves it a pentagon
 /// from the vertex and a sliver along its inside bank. The cut is made when the piece is longer
 /// than half the width times the tangent of the turn (the pentagon is convex then) and than the
-/// kite, and the piece before keeps its whole inside bank there. The miter has the height of
-/// the piece along it, and the piece before the kite at its own: the course counts the nearer
-/// piece there, and their levels stand apart by the fall over the miter. A straight course, a
-/// hairpin, a sharper or a shorter bend keeps the two whole quads, and with them the overlap.
+/// kite, and the piece before keeps its whole inside bank there, the kite at its own height.
+/// The course counts the piece after the bend for the half of the kite that lies next to the
+/// corner, the nearer one there: that half stands at the level of the piece before, which
+/// differs by the fall over half the width times the sine of the turn at the corner (2.4 cm on
+/// a brook falling 1.5 cm per metre in a bend of 31 degrees), and the two surfaces stand apart
+/// along the inside bank by as much. A straight course, a hairpin, a sharper or a shorter bend
+/// keeps the two whole quads, and with them the overlap.
 ///
 /// VisionCraft draws an item as flat water with one reflection plane, at the top of what is
 /// visible of it: a river's planar reflection covers what lies within 5 cm of that top, and the
@@ -775,19 +778,20 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
             continue;
         };
         // The pentagon from the vertex and the sliver along the inside bank, both on the piece's
-        // own plane: the miter lies `miter` metres along the piece, at its height there. The
-        // piece before keeps the kite at its own height, so along the inside bank from the
-        // corner to the miter the two stand apart by the fall of the course over that stretch
-        // (the course counts the nearer piece there).
+        // own plane: the inside corner of the piece before lies `half sine` along the piece and
+        // the miter `miter` metres along it, each at the piece's height there. The piece before
+        // keeps the kite at its own height, so along the inside bank from that corner to the
+        // miter the two stand apart by the fall of the course over that stretch.
         let (far_in, near_out, far_out) = if cut.side > 0.0 {
             (far_l, near_r, far_r)
         } else {
             (far_r, near_l, far_l)
         };
         let across0 = [-cut.before[1], cut.before[0]];
+        let turn = cut.before[0] * d[1] - cut.before[1] * d[0];
         let inner = [
             a[0] + cut.side * half * across0[0],
-            a[1],
+            a[1] + (b[1] - a[1]) / len * (half * turn.abs()),
             a[2] + cut.side * half * across0[1],
         ];
         let miter = [
@@ -1351,10 +1355,10 @@ mod tests {
         // Over a grid of the ground plane, off the banks: the mesh holds water where the course
         // covers the point, at the level the course gives there. The discs are 16-gons, whose
         // chords lie up to 1.5 cm inside the bank, so within 2 cm of the bank either may say
-        // water without the other. Inside a bend the piece that leaves it has given its overlap
-        // up to the piece before (`water_strip`), where the course counts the nearer piece:
-        // their levels differ by millimetres there, and each is the level of a piece whose strip
-        // covers the point.
+        // water without the other. Inside a bend the piece that leaves it has given the kite to
+        // the piece before (`water_strip`), at the level of the piece before, where the course
+        // counts the piece after for the half of it next to the corner: the two levels differ
+        // by centimetres there, and each is the level of a piece whose strip covers the point.
         let pieces = [
             RiverCourse::new(vec![course.points[0], course.points[1]], 6.0, 1.0),
             RiverCourse::new(vec![course.points[1], course.points[2]], 6.0, 1.0),
@@ -1449,7 +1453,7 @@ mod tests {
         let bent = bent();
         for course in [&bent, &brook, &s_curve] {
             let mesh = water_strip(course);
-            let ((x0, z0), (x1, z1)) = course.bounds().expect("a course has bounds");
+            let ([x0, z0], [x1, z1]) = course.bounds().expect("a course has bounds");
             let (mut twice, mut wet) = (Vec::new(), 0);
             let mut x = x0 - 1.0;
             while x < x1 + 1.0 {

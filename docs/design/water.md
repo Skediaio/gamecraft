@@ -370,7 +370,9 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   ranked with the ponds for a planar pass. Inside a bend the piece that leaves it gives the
   overlap of the two quads to the piece before (2026-12-09), so that no point is drawn twice
   where the pieces are long enough: VisionCraft blends water over the scene, and water drawn
-  twice reads darker. A sharper bend, a hairpin or a shorter piece keeps the overlap there.
+  twice reads darker. The kite stays at the level of the piece before, where the course counts
+  the piece after for the half of it next to the corner: centimetres on a gently falling
+  river. A sharper bend, a hairpin or a shorter piece keeps the overlap there.
   One item has one reflection plane, at the top of what is visible of it, so its planar
   reflections are right (within VisionCraft's 5 cm) only near that height and fall back to the
   screen's or the sky's further down the course; a river's current does not reach the picture,
