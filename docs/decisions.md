@@ -93,6 +93,7 @@ Why: the target is the scale at which the public record has one model and not th
 must do work that does not grow with the world; and rules 3, 4 and 11 are kept by oracles
 that fit a client that holds a part: exact where the model promises exactness, and said where
 it does not.
+
 ### 2026-12-09: `glamx` 0.3.1 is built from a patched copy, so that the eigensolver of every body's inertia goes through `libm`; the copy goes when upstream has the change
 
 Pull request 33: CI's `wasm-hash` job refused `decomposed-crate`, the first scenario whose
