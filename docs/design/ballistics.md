@@ -102,13 +102,16 @@ still standard air or the current world's air at the origin.
 Water is a medium a round flies through, not a surface it passes (`water.md`, *Rounds in
 water*, since 2026-12-08). Where a point lies under water is what the engine already had, the
 `water` component's rule, as `query.ground` says it: under the level of an area that covers the
-point, where the ground lies below the surface. No second lookup was added.
+point, or of the river whose strip covers it, where the ground lies below the surface. No second
+lookup was added.
 
 - **The surface.** A substep of the tick is cut where the round's straight way meets the
-  surface going down, and each stretch flies in its own medium. A round that meets the surface
+  surface going down, and each stretch flies in its own medium. A river's surface slopes: where
+  the way comes through it is looked for along the way, station by station, then by halving
+  (`RiverCourse::crossing`), and a round under it leaves where its way comes up through it. A round that meets the surface
   under `WATER_RICOCHET_DEG` (7 degrees, taken between its path and the surface) skips off: a
-  `splash` event and a `ricochet` event whose `target` is the water area and that names no
-  material. It leaves at `WATER_RICOCHET_TURN` (2) times the angle it came in at, with its
+  `splash` event and a `ricochet` event whose `target` is the water (the area, or the river) and
+  that names no material. It leaves at `WATER_RICOCHET_TURN` (2) times the angle it came in at, with its
   speed, turned by the same seeded scatter as a ricochet off a hard surface
   (`RICOCHET_SCATTER_MRAD`, forked by the world's seed, the projectile and its turns), and it
   has lost its stability as after any bounce: tumbled, with `TUMBLED_BC_SHARE` of its

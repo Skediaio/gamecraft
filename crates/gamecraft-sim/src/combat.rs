@@ -1107,20 +1107,26 @@ fn stretch_from_water(
     area: &WaterArea,
 ) -> (Flight, Option<Surface>) {
     let by_water = advance_in_water(flight, ballistic_coefficient, air, SUBSTEP_S);
-    // A round under water that comes up through the surface it is under leaves it where its
-    // way crosses the level, while that is still over the area.
-    let leaving = (by_water.position[1] >= area.level && by_water.position[1] > flight.position[1])
-        .then(|| {
-            let share =
-                (area.level - flight.position[1]) / (by_water.position[1] - flight.position[1]);
-            let point = [
-                flight.position[0] + (by_water.position[0] - flight.position[0]) * share,
-                area.level,
-                flight.position[2] + (by_water.position[2] - flight.position[2]) * share,
-            ];
-            area.covers(point[0], point[2]).then_some((point, share))
-        })
-        .flatten();
+    // A river's surface slopes along its course: where the way comes up through it is looked
+    // for station by station (`RiverCourse::leaving`).
+    let leaving = if let Some(river) = &area.river {
+        river.leaving(flight.position, by_water.position)
+    } else {
+        // A round under water that comes up through the surface it is under leaves it where its
+        // way crosses the level, while that is still over the area.
+        (by_water.position[1] >= area.level && by_water.position[1] > flight.position[1])
+            .then(|| {
+                let share =
+                    (area.level - flight.position[1]) / (by_water.position[1] - flight.position[1]);
+                let point = [
+                    flight.position[0] + (by_water.position[0] - flight.position[0]) * share,
+                    area.level,
+                    flight.position[2] + (by_water.position[2] - flight.position[2]) * share,
+                ];
+                area.covers(point[0], point[2]).then_some((point, share))
+            })
+            .flatten()
+    };
     match leaving {
         Some((point, share)) => {
             let to_exit = advance_in_water(flight, ballistic_coefficient, air, share * SUBSTEP_S);
@@ -1651,7 +1657,8 @@ fn bleed_wounds(
 }
 
 #[cfg(test)]
-mod tests {
+/// The cells of a tick against the walk over every character, through `impact` itself.
+mod cells_tests {
     use super::{Cast, Field, impact};
     use crate::cells::CharacterCells;
     use crate::index::SpatialIndex;
@@ -1874,5 +1881,116 @@ mod tests {
             by_cells < by_walk,
             "the cells test fewer than the walk: {by_cells} of {by_walk}"
         );
+    }
+}
+
+#[cfg(test)]
+mod water_tests {
+    use super::*;
+    use gamecraft_world::{Component, EntityDraft, EntityId, River, Water, World};
+
+    /// The waters of a world with one river along x, 20 m wide and still: its surface at
+    /// 1 - 0.01 x metres, from 1 m at the source to 0 m at x = 100. Without a terrain.
+    fn river() -> Waters {
+        let mut world = World::new("river", 7);
+        world
+            .add_entity(EntityDraft {
+                name: "Brook".into(),
+                position: [0.0, 1.0, 0.0],
+                components: vec![Component::Water(Water::with_river(
+                    River::new(vec![[0.0, 0.0], [100.0, 0.0]], vec![0.0, -1.0]).with_width(20.0),
+                ))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        Waters::of(&world)
+    }
+
+    /// The one area of [`river`].
+    fn brook(waters: &Waters) -> &WaterArea {
+        let Some(area) = waters.get(EntityId(1)) else {
+            panic!("the river is not where the water is read");
+        };
+        area
+    }
+
+    #[test]
+    fn a_round_of_the_air_is_cut_where_its_way_meets_a_river_s_sloped_surface() {
+        let waters = river();
+        let env = gamecraft_world::Environment::default();
+        let course = brook(&waters).river.clone().expect("a river");
+        // From 3 m up over x = 50, downstream and down: it comes through the surface where the
+        // river's level is at that point, and not at any one height.
+        let mut flight = Flight {
+            position: [50.0, 3.0, 0.0],
+            velocity: [800.0, -200.0, 0.0],
+        };
+        let mut met = None;
+        for _ in 0..200 {
+            let air = air_at(&env, None, flight.position);
+            let (next, surface) = stretch_from_air(flight, 400.0, &air, &waters, None, 0);
+            match surface {
+                None => flight = next,
+                Some(Surface::Enter { point, .. }) | Some(Surface::Skip { point, .. }) => {
+                    met = Some(point);
+                    break;
+                }
+                Some(Surface::Leave { .. }) => panic!("a round of the air does not leave water"),
+            }
+        }
+        let point = met.expect("the round meets the river");
+        let place = course.place(point[0], point[2]).expect("in the river");
+        assert!(
+            (point[1] - place.level).abs() < 1e-9,
+            "{} {}",
+            point[1],
+            place.level
+        );
+        assert!(point[0] > 50.0 && point[0] < 80.0, "{point:?}");
+        assert!(
+            (point[1] - (1.0 - place.level)).abs() > 0.1,
+            "not the level of the source: {point:?}"
+        );
+    }
+
+    #[test]
+    fn a_round_under_a_river_leaves_where_its_way_comes_up_through_the_sloped_surface() {
+        let waters = river();
+        let env = gamecraft_world::Environment::default();
+        let area = brook(&waters);
+        let course = area.river.clone().expect("a river");
+        assert_eq!(area.entity, EntityId(1));
+        // Just under the surface at x = 50 (0.5 m there), on its way up and downstream, through
+        // a surface that falls away before it: it leaves downstream of where it rose, on it.
+        let mut flight = Flight {
+            position: [50.0, 0.45, 0.0],
+            velocity: [200.0, 60.0, 0.0],
+        };
+        let mut left = None;
+        for _ in 0..4000 {
+            let air = air_at(&env, None, flight.position);
+            let (next, surface) = stretch_from_water(flight, 400.0, &air, area);
+            match surface {
+                None => flight = next,
+                Some(Surface::Leave { point, share }) => {
+                    left = Some((point, share));
+                    break;
+                }
+                Some(_) => panic!("a round under water meets no surface going down"),
+            }
+        }
+        let (point, share) = left.expect("the round leaves the river");
+        assert!(share > 0.0 && share < 1.0, "{share}");
+        let place = course
+            .place(point[0], point[2])
+            .expect("still in the river");
+        assert!(
+            (point[1] - place.level).abs() < 1e-9,
+            "{} {}",
+            point[1],
+            place.level
+        );
+        assert!(point[0] > 50.0, "downstream of where it rose: {point:?}");
+        assert!(point[1] < 0.5 && point[1] > 0.4, "{point:?}");
     }
 }

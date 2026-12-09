@@ -123,8 +123,9 @@ use crate::vehicle_damage::{
     ZoneRead,
 };
 use crate::vehicle_dynamics::{
-    Chassis, ContactPlane, Dynamics, Landing, ModelError, SoftStand, TyreAsk, VehicleModel,
-    VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
+    Chassis, ContactPlane, Dynamics, Landing, ModelError, SoftStand, SteeringAsk, TyreAsk,
+    VehicleModel, VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing, mat_inverse, mat_vec,
+    wheel_frame,
 };
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
@@ -1072,6 +1073,10 @@ pub struct WheelSpec {
     /// The shape and the curvature of the lengthways force curve.
     pub longitudinal_shape: Option<f64>,
     pub longitudinal_curvature: Option<f64>,
+    /// How far behind the centre of its contact the tyre's sideways force acts while it
+    /// hardly slides, metres, when the document gives it; else a share of the wheel's
+    /// radius ([`crate::vehicle_dynamics::PNEUMATIC_TRAIL_SHARE`]).
+    pub pneumatic_trail_m: Option<f64>,
 }
 
 /// An anti-roll bar of a vehicle as the simulation hands it over: a spring between the
@@ -1391,7 +1396,7 @@ pub struct WheelState {
     pub soil_friction: Option<f64>,
     /// The tyre's moment about its steering axis from its pneumatic trail in the last step,
     /// newton-metres: positive to the left, as `steer_deg`, so negative in a turn to the
-    /// left. Read, not applied.
+    /// left. It moves a steering the driver has let go of ([`VehicleState::steer_deg`]).
     pub aligning_torque_nm: f64,
 }
 
@@ -1446,7 +1451,9 @@ pub struct VehicleState {
     pub problem: Option<String>,
     /// How far its steering wheels are turned, degrees, positive to the left: the angle they
     /// were given this step, the kept one while a `steering` block moves them towards the one
-    /// asked; 0 for a vehicle without steering wheels.
+    /// asked, and once the driver asks nothing (`steer` 0) the one the tyres' self-aligning
+    /// moment brings back towards straight as the vehicle rolls; 0 for a vehicle without
+    /// steering wheels.
     pub steer_deg: f64,
     /// Its wheels, in the order the document lists them.
     pub wheels: Vec<WheelState>,
@@ -1505,6 +1512,10 @@ struct Vehicle {
     /// The tick a wheel's sinkage in soft ground last moved at: from then the body has
     /// [`SOFT_SETTLE_TICKS`] to find its rest in the rut before the step holds it still.
     soft_changed_at: Option<u64>,
+    /// The driver has let go of the steering this step: with a `steering` block the wheels
+    /// are where the tyres' aligning moment left them, and it goes on moving them in the
+    /// step ([`VehicleModel::step_driven`] with a released [`SteeringAsk`]).
+    released: bool,
 }
 
 impl Vehicle {
@@ -1516,6 +1527,13 @@ impl Vehicle {
     /// handbrake a torque on its wheels; without it the handbrake holds the wheels furthest
     /// back with the force of the brakes. The tyre turns a force into a torque about the
     /// axle with its moment arm.
+    ///
+    /// With a `steering` block, nothing asked of the steering (`steer` 0): the driver has
+    /// let go, the angle stands with the rate it had, and the step moves it by the tyres'
+    /// self-aligning moment while the vehicle rolls
+    /// ([`gamecraft_sim::vehicle_dynamics::STEERING_STILL_MPS`] over the ground); under
+    /// that it stands, and is still, as a parked car's does. Else the block's rate moves the
+    /// wheels towards the angle asked.
     fn feed(&mut self, input: &VehicleInput, speed_mps: f64, dt: f64) {
         // The brake and a throttle the other way: the brake while it still moves ([`pedals`]).
         let asked = pedals(*input, speed_mps);
@@ -1523,15 +1541,21 @@ impl Vehicle {
         let wheels = self.spec.wheels.len();
         // The angle of the steering wheels: the one asked, or with a `steering` block the
         // angle kept, moved towards the one asked at the block's rate, which falls with the
-        // forward speed (`speed_mps`): nothing asked takes it back to the centre at the same
-        // rate. A step that is not a finite positive time moves it at once.
+        // forward speed (`speed_mps`). Asked nothing, the steering is released with the rate
+        // it had, and the tyres' moment moves it in the step. A step that is not a finite
+        // positive time moves it at once.
         let share = if input.steer.is_finite() {
             input.steer.clamp(-1.0, 1.0)
         } else {
             0.0
         };
         let asked = share * self.spec.max_steer;
+        self.released = false;
         let angle = match self.spec.steering {
+            Some(_) if share == 0.0 => {
+                self.released = true;
+                self.state.steer_rad
+            }
             Some(steering) => {
                 let step = if dt.is_finite() && dt > 0.0 {
                     deg_to_rad(steering.rate_dps_at(speed_mps)) * dt
@@ -1540,8 +1564,10 @@ impl Vehicle {
                 };
                 let difference = asked - self.state.steer_rad;
                 let moved = if difference.abs() <= step {
+                    self.state.steer_rate_rad_s = 0.0;
                     asked
                 } else {
+                    self.state.steer_rate_rad_s = difference.signum() * step / dt;
                     self.state.steer_rad + difference.signum() * step
                 };
                 self.state.steer_rad = moved;
@@ -1626,6 +1652,13 @@ impl Vehicle {
                     }
                 }
             }
+            // What the handbrake asks of this wheel, where it holds it: a wheel it holds at
+            // a standstill slides as a whole.
+            asked.handbrake = if handbrake_block || handbrake && self.spec.brakes.is_none() {
+                input.handbrake
+            } else {
+                0.0
+            };
         }
     }
 }
@@ -3440,12 +3473,19 @@ impl Physics {
                 diff_lock: input.diff_lock,
                 pressed: input.pressed,
             };
+            let released = vehicle.released;
+            let steering_ask = if released {
+                SteeringAsk::RELEASED
+            } else {
+                SteeringAsk::HELD
+            };
             let mut tick = match vehicle.model.step_driven(
                 &mut vehicle.state,
                 &stood,
                 &ground,
                 &vehicle.asked,
                 &drive,
+                steering_ask,
                 gravity_xyz,
                 dt,
             ) {
@@ -3464,6 +3504,22 @@ impl Physics {
             };
             vehicle.problem = None;
             vehicle.drivetrain = tick.drivetrain.clone();
+            // A released steering moved in the step: its wheels are read where it left them.
+            if released {
+                let angle = vehicle.state.steer_rad;
+                for ((wheel, shown), asked) in vehicle
+                    .spec
+                    .wheels
+                    .iter()
+                    .zip(vehicle.steer.iter_mut())
+                    .zip(vehicle.asked.iter_mut())
+                {
+                    if wheel.steer {
+                        *shown = angle;
+                        asked.steer = angle;
+                    }
+                }
+            }
             // How far each wheel rolled: by its own spin, the mean over the tick.
             for i in 0..count {
                 let (Some(spin), Some(step), Some(wheel)) = (
@@ -4484,6 +4540,11 @@ impl Physics {
                 if vehicle.spec.steering.is_some() {
                     hasher.write_u64(HASH_MARK_STEERING);
                     hasher.write_f64(vehicle.state.steer_rad);
+                    // How fast it turns, only while it does: a steering that stands still
+                    // hashes as it did before the self-aligning moment moved it.
+                    if vehicle.state.steer_rate_rad_s != 0.0 {
+                        hasher.write_f64(vehicle.state.steer_rate_rad_s);
+                    }
                 }
                 // What its drivetrain keeps, under a mark of its own, only while it has one:
                 // two runs that agree on the wheels must agree on the engine, the gear and
@@ -4799,6 +4860,7 @@ impl Physics {
                     wheels: Vec::new(),
                     drivetrain: None,
                     steer_rad: 0.0,
+                    steer_rate_rad_s: 0.0,
                 },
                 ticks: vec![WheelTick::quiet(); count],
                 frames,
@@ -4813,6 +4875,7 @@ impl Physics {
                 previous: None,
                 sinkage_before: Vec::new(),
                 soft_changed_at: None,
+                released: false,
                 problem: None,
                 drivetrain: None,
             },

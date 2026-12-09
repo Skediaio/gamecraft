@@ -1148,13 +1148,15 @@ pub fn terrain_side(heights: Option<&HeightField>) -> Option<f64> {
     (x1 > x0 && z1 > z0).then_some((x1 - x0).max(z1 - z0))
 }
 
-/// A water area with the box around its outline (everything without one), to skip it for a
-/// column it cannot cover.
+/// A water area with the box around its outline (everything without one; a river: around its
+/// course, half its width beyond it on every side, nothing for one that cannot be read), to skip
+/// it for a column it cannot cover.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaterBox {
     /// The area.
     pub area: WaterArea,
-    /// `min [x, z]`, `max [x, z]` of the outline.
+    /// `min [x, z]`, `max [x, z]` of the outline, or of the river's course grown by half its
+    /// width.
     pub min: [f64; 2],
     pub max: [f64; 2],
 }
@@ -1162,6 +1164,13 @@ pub struct WaterBox {
 impl WaterBox {
     /// The box around `area`.
     pub fn of(area: WaterArea) -> WaterBox {
+        if let Some(river) = &area.river {
+            // A course that cannot be read covers nothing: an empty box.
+            let (min, max) = river
+                .bounds()
+                .unwrap_or(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
+            return WaterBox { area, min, max };
+        }
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
         for &[x, z] in &area.outline {
@@ -1412,6 +1421,7 @@ mod tests {
             level: 1.0,
             outline: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
             flow: [0.0; 2],
+            river: None,
         };
         let b = WaterBox::of(area);
         assert!(b.may_cover(5.0, 5.0) && !b.may_cover(11.0, 5.0));
@@ -1420,7 +1430,32 @@ mod tests {
             level: 0.0,
             outline: Vec::new(),
             flow: [0.0; 2],
+            river: None,
         });
         assert!(sea.may_cover(1e9, -1e9));
+        // A river's box is its course grown by half its width, at its ends too.
+        let river = WaterBox::of(WaterArea {
+            entity: gamecraft_world::EntityId(3),
+            level: 3.0,
+            outline: Vec::new(),
+            flow: [0.0; 2],
+            river: Some(gamecraft_world::RiverCourse::new(
+                vec![[0.0, 3.0, 0.0], [10.0, 2.0, 4.0]],
+                4.0,
+                1.0,
+            )),
+        });
+        assert_eq!(river.min, [-2.0, -2.0]);
+        assert_eq!(river.max, [12.0, 6.0]);
+        assert!(river.may_cover(-1.9, 5.9) && !river.may_cover(-2.1, 0.0));
+        // A course that cannot be read covers nothing.
+        let none = WaterBox::of(WaterArea {
+            entity: gamecraft_world::EntityId(4),
+            level: 0.0,
+            outline: Vec::new(),
+            flow: [0.0; 2],
+            river: Some(gamecraft_world::RiverCourse::new(Vec::new(), 4.0, 1.0)),
+        });
+        assert!(!none.may_cover(0.0, 0.0) && !none.area.covers(0.0, 0.0));
     }
 }

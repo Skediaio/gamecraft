@@ -10082,6 +10082,7 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
                 lateral_curvature: wheel.lateral_curvature,
                 longitudinal_shape: wheel.longitudinal_shape,
                 longitudinal_curvature: wheel.longitudinal_curvature,
+                pneumatic_trail_m: wheel.pneumatic_trail_m,
             })
             .collect(),
         substeps: vehicle.wheel_substeps,

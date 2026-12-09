@@ -151,6 +151,7 @@ mod placement;
 mod prefab;
 pub mod prism;
 pub mod ring_mount;
+pub mod river;
 pub mod road;
 mod scale;
 mod scenario;
@@ -305,6 +306,7 @@ pub use model::{
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use ring_mount::RingMount;
+pub use river::{RIVER_BANK_FLOW_SHARE, River, RiverCourse, RiverPlace, flow_profile};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
     RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,
@@ -353,7 +355,8 @@ pub use vehicle::{
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{
-    Water, WaterArea, depth_at, flow_at, inside_outline, surface_at, water_area, water_areas,
+    Water, WaterArea, WaterSurface, depth_at, flow_at, inside_outline, surface_at, water_area,
+    water_areas,
 };
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
 pub use world_camera::{CameraLook, CameraMode, CameraProjection, CameraTarget, WorldCamera};

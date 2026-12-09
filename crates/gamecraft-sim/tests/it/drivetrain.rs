@@ -11,9 +11,11 @@
 )]
 
 use crate::common;
-use gamecraft_math::Portable;
+use gamecraft_math::{Portable, StateHasher};
 use gamecraft_sim::drivetrain::{Drive, LAUNCH_ENGAGEMENT_MIN};
-use gamecraft_sim::vehicle_dynamics::{Chassis, ContactPlane, Dynamics, TyreAsk, VehicleModel};
+use gamecraft_sim::vehicle_dynamics::{
+    Chassis, ContactPlane, Dynamics, SteeringAsk, TyreAsk, VehicleModel,
+};
 use gamecraft_sim::{DT, GRAVITY_MPS2, Sim, VehicleInput};
 use gamecraft_world::limits::{
     CLUTCH_TORQUE_DEFAULT_NM, ENGINE_BRAKING_DEFAULT_NM, ENGINE_INERTIA_DEFAULT_KG_M2,
@@ -170,6 +172,14 @@ fn ticks(sim: &mut Sim, count: u32) {
 
 fn speed(sim: &Sim, car: EntityId) -> f64 {
     sim.vehicle(car).unwrap().speed_mps
+}
+
+/// The state hash of the physics alone, as a replay is checked with: it holds no tick, so a
+/// car at rest keeps it from one tick to the next.
+fn physics_hash(sim: &Sim) -> u64 {
+    let mut hasher = StateHasher::new();
+    sim.physics().write_state(&mut hasher);
+    hasher.finish()
 }
 
 /// The drivetrain's readings of the last step.
@@ -828,6 +838,408 @@ fn the_handbrake_turn_slides_the_rear_and_swings_the_nose_round() {
     );
 }
 
+/// How long the handbrake turn is followed, ticks: two seconds.
+const HANDBRAKE_TURN_TICKS: u32 = 120;
+/// The speed it is started at, metres per second: 54 km/h, a rally pace into a hairpin.
+const HANDBRAKE_TURN_MPS: f64 = 15.0;
+/// How much further, degrees, the handbrake turn must swing the car's heading than the
+/// same turn without the handbrake, at some moment of the two seconds.
+const HANDBRAKE_TURN_SWING_DEG: f64 = 60.0;
+/// A hill of a box, ten percent: pitched by this many degrees (`tyre_grip.rs`).
+const HILL_DEG: f64 = 5.71;
+
+/// The car's heading, degrees about its own up: left positive.
+fn heading_deg(sim: &Sim, car: EntityId) -> f64 {
+    sim.world().entity(car).unwrap().rotation_y_deg
+}
+
+/// An angle's change, degrees, within half a turn either way.
+fn wrap_deg(degrees: f64) -> f64 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
+}
+
+#[test]
+fn a_car_at_speed_swings_its_tail_on_the_handbrake_where_the_turn_alone_holds_it() {
+    // As a driver does it: the handbrake with the clutch down and the wheel turned a third.
+    // The rear wheels lock and their contacts slide as a whole, so the tail comes round: at
+    // some moment of the two seconds the car's heading has swung further than the same
+    // turn's by more than `HANDBRAKE_TURN_SWING_DEG`.
+    let mut runs = Vec::new();
+    for handbrake in [0.0, 1.0] {
+        let (mut sim, car) = sim_of(powered(0.5));
+        launch(&mut sim, car, HANDBRAKE_TURN_MPS);
+        ticks(&mut sim, 15);
+        drive(
+            &mut sim,
+            car,
+            VehicleInput {
+                steer: 0.3,
+                handbrake,
+                clutch: 1.0,
+                ..VehicleInput::ZERO
+            },
+        );
+        let mut heading = heading_deg(&sim, car);
+        let mut turned = 0.0;
+        let mut headings = Vec::new();
+        let (mut rear_slip, mut front_slip) = (0.0_f64, 0.0_f64);
+        for tick in 0..HANDBRAKE_TURN_TICKS {
+            sim.step(1);
+            let now = heading_deg(&sim, car);
+            turned += wrap_deg(now - heading);
+            heading = now;
+            headings.push(turned);
+            // The slip as the turn begins, before either car slides of its own accord.
+            if tick < 15 {
+                let state = sim.vehicle(car).unwrap();
+                let (front, rear) = state.wheels.split_at(2);
+                rear_slip = rear_slip.min(rear[0].slip_ratio).min(rear[1].slip_ratio);
+                front_slip = front_slip
+                    .max(front[0].slip_ratio.abs())
+                    .max(front[1].slip_ratio.abs());
+            }
+        }
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        runs.push((headings, rear_slip, front_slip));
+    }
+    let (plain, braked) = (&runs[0].0, &runs[1].0);
+    // The most the handbrake turn leads the plain turn by, over the two seconds.
+    let lead = plain
+        .iter()
+        .zip(braked.iter())
+        .map(|(a, b)| (b - a).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        lead > HANDBRAKE_TURN_SWING_DEG,
+        "the handbrake turn leads the turn by {lead} deg at most: {plain:?} against {braked:?}"
+    );
+    // The rear wheels read as locked, at full longitudinal slip, on the handbrake from its
+    // first ticks. Without it they are never locked: the engine drags them while the clutch
+    // is still opening, and no further.
+    assert!(
+        runs[1].1 <= -0.9 && runs[0].1 > -0.9,
+        "rear slip ratio: {} on the handbrake, {} without",
+        runs[1].1,
+        runs[0].1
+    );
+    assert!(
+        runs[1].2 < 0.9 && runs[0].2 < 0.9,
+        "the front wheels are never locked: {} {}",
+        runs[1].2,
+        runs[0].2
+    );
+}
+
+/// The car on a hill of ten percent, as `tyre_grip.rs` makes it: a box pitched under it,
+/// the car pitched with it, its handbrake on and six seconds gone by for its tyres to
+/// settle.
+fn parked_on_the_hill(vehicle: Vehicle) -> (Sim, EntityId) {
+    let mut world = common::flat_world(0.0);
+    let half = HILL_DEG.to_radians() * 0.5;
+    world
+        .add_entity(EntityDraft {
+            name: "Hill".into(),
+            position: [0.0, 0.0, 100.0],
+            pitch_deg: HILL_DEG,
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [4.0, 0.4, 60.0],
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let up = [0.0, half.pcos(), -half.psin()];
+    let height = REST_M + RADIUS_M + 0.3;
+    let at = [up[0] * height, 0.2 + up[1] * height, 100.0 + up[2] * height];
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: at,
+            pitch_deg: HILL_DEG,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(MASS_KG)),
+                Component::Vehicle(Vehicle {
+                    wheels: wheels(),
+                    ..vehicle
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            handbrake: 1.0,
+            ..VehicleInput::ZERO
+        },
+    )
+    .unwrap();
+    sim.step(360);
+    (sim, car)
+}
+
+#[test]
+fn a_parked_car_holds_on_its_handbrake_to_the_bit_on_the_flat_and_two_runs_agree_on_a_hill() {
+    // With the `brakes` block the handbrake is a torque on the rear wheels, without it the
+    // force of the brakes on them: a wheel the handbrake holds at a standstill holds as a
+    // spring does, and the new sliding of a locked contact is nothing at a standstill.
+    let blocked = Vehicle {
+        drag: 0.5,
+        brakes: Some(Brakes::default()),
+        ..Vehicle::default()
+    };
+    let by_force = Vehicle {
+        drag: 0.5,
+        ..Vehicle::default()
+    };
+    for vehicle in [&blocked, &by_force] {
+        let (mut sim, car) = sim_of(vehicle.clone());
+        drive(
+            &mut sim,
+            car,
+            VehicleInput {
+                handbrake: 1.0,
+                ..VehicleInput::ZERO
+            },
+        );
+        ticks(&mut sim, 120);
+        let before = physics_hash(&sim);
+        let state = sim.vehicle(car).unwrap();
+        assert!(state.speed_mps.abs() < 1.0e-3, "{state:?}");
+        for wheel in &state.wheels {
+            assert_eq!(wheel.skid, 1.0, "{wheel:?}");
+            assert!(wheel.slip_ratio.abs() < 1.0e-6, "{wheel:?}");
+        }
+        // The hash of the physics alone (the whole state's holds the tick): that of a car at
+        // rest is the same ten seconds on, as step 2's is with its brakes on or off.
+        ticks(&mut sim, 600);
+        assert_eq!(physics_hash(&sim), before, "{:?}", sim.problems());
+        // Let go: on the flat it stays where it stood, to the bit.
+        drive(&mut sim, car, VehicleInput::ZERO);
+        ticks(&mut sim, 1);
+        let let_go = physics_hash(&sim);
+        assert!(sim.vehicle(car).unwrap().speed_mps.abs() < 1.0e-3);
+        ticks(&mut sim, 120);
+        assert_eq!(physics_hash(&sim), let_go);
+    }
+    // On the hill the pull is 1170 N: the rear wheels' grip is twice that. There the hold
+    // catches the car on most ticks, not all, so it is held to a micrometre, not to the
+    // bit, and two runs end on the same hash.
+    let parked = |vehicle: &Vehicle| {
+        let (mut sim, car) = parked_on_the_hill(vehicle.clone());
+        let settled = common::pos(&sim, car);
+        ticks(&mut sim, 300);
+        let now = common::pos(&sim, car);
+        let wandered = (0..3)
+            .map(|axis| (now[axis] - settled[axis]).abs())
+            .fold(0.0, f64::max);
+        assert!(wandered < 1.0e-6, "{settled:?} {now:?}");
+        let state = sim.vehicle(car).unwrap();
+        assert!(state.speed_mps.abs() < 1.0e-3, "{state:?}");
+        for wheel in &state.wheels {
+            assert!(wheel.contact && wheel.skid == 1.0, "{wheel:?}");
+        }
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        sim.state_hash()
+    };
+    for vehicle in [&blocked, &by_force] {
+        assert_eq!(parked(vehicle), parked(vehicle));
+    }
+}
+
+#[test]
+fn the_handbrake_holds_whatever_wheels_are_furthest_back_however_few_there_are() {
+    // A vehicle whose wheels all stand as far back as each other has no others: its
+    // handbrake holds them all. Two wheels on one axle, or one alone, fall over, and
+    // nothing crashes: the run is finite and two of them agree.
+    let run = |positions: &[[f64; 3]]| {
+        let mut world = common::flat_world(0.0);
+        let wheels: Vec<Wheel> = positions
+            .iter()
+            .map(|position| Wheel {
+                tyre_pressure_kpa: Some(220.0),
+                ..Wheel::at(*position)
+            })
+            .collect();
+        let count = wheels.len();
+        let car = world
+            .add_entity(EntityDraft {
+                name: "Cart".into(),
+                position: [0.0, REST_M + RADIUS_M, 100.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size: [1.8, 0.6, 4.0],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(MASS_KG)),
+                    Component::Vehicle(Vehicle {
+                        wheels,
+                        drag: 0.5,
+                        ..Vehicle::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(1);
+        sim.impulse_body(car, [0.0, 0.0, -MASS_KG * 5.0], [0.0; 3], None)
+            .unwrap();
+        sim.set_vehicle_input(
+            car,
+            VehicleInput {
+                handbrake: 1.0,
+                ..VehicleInput::ZERO
+            },
+        )
+        .unwrap();
+        ticks(&mut sim, 180);
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        let state = sim.vehicle(car).unwrap();
+        assert!(state.speed_mps.is_finite(), "{state:?}");
+        assert_eq!(state.wheels.len(), count);
+        assert!(
+            state
+                .wheels
+                .iter()
+                .all(|wheel| wheel.slip_ratio.is_finite() && wheel.lateral_force_n.is_finite()),
+            "{state:?}"
+        );
+        sim.state_hash()
+    };
+    for positions in [
+        vec![[-0.8, 0.0, 0.0], [0.8, 0.0, 0.0]],
+        vec![[0.0, 0.0, -1.3], [-0.8, 0.0, 1.3], [0.8, 0.0, 1.3]],
+        vec![[0.0, 0.0, 0.0]],
+    ] {
+        assert_eq!(run(&positions), run(&positions), "{positions:?}");
+    }
+}
+
+/// The car with a `steering` block of the default rate, `damping_nm_s` of damping and the
+/// default inertia, on the powered car.
+fn steered_vehicle(damping_nm_s: f64) -> Vehicle {
+    Vehicle {
+        steering: Some(gamecraft_world::Steering {
+            rate_dps: 60.0,
+            half_rate_mps: gamecraft_world::limits::STEER_HALF_RATE_DEFAULT_MPS,
+            inertia_kg_m2: gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
+            damping_nm_s,
+        }),
+        ..powered(0.5)
+    }
+}
+
+/// The aligning moment of the car's front tyres on its steering, newton-metres.
+fn steering_moment(sim: &Sim, car: EntityId) -> f64 {
+    let state = sim.vehicle(car).unwrap();
+    state.wheels[0].aligning_torque_nm + state.wheels[1].aligning_torque_nm
+}
+
+/// The car of `tune` launched at `mps`, the clutch down, `steer` of the lock held for `held`
+/// ticks.
+fn holding(mps: f64, steer: f64, held: u32, tune: Vehicle) -> (Sim, EntityId) {
+    let (mut sim, car) = sim_of(tune);
+    launch(&mut sim, car, mps);
+    ticks(&mut sim, 15);
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            steer,
+            clutch: 1.0,
+            ..VehicleInput::ZERO
+        },
+    );
+    ticks(&mut sim, held);
+    (sim, car)
+}
+
+#[test]
+fn a_steering_let_go_at_10_mps_from_20_deg_is_home_within_six_seconds() {
+    // 10 m/s, 20 degrees held, let go. The moment of the tyres' trail brings the wheels back
+    // towards straight as the car rolls. At this lock the front tyres are at their peak, where
+    // the trail is nothing: the steering stands until the car has slowed a little, and then
+    // returns, slower as the slip angle at the front falls with it: home, within two degrees,
+    // after six seconds, and there it stays.
+    let (mut sim, car) = holding(10.0, 0.44, 60, steered_vehicle(200.0));
+    let held = sim.vehicle(car).unwrap().steer_deg;
+    assert!((held - 19.8).abs() < 1.0e-9, "20 degrees held: {held}");
+    assert!(
+        steering_moment(&sim, car) <= 0.0,
+        "the tyres never turn it further out: {}",
+        steering_moment(&sim, car)
+    );
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            clutch: 1.0,
+            ..VehicleInput::ZERO
+        },
+    );
+    let mut after = Vec::new();
+    for _ in 0..7 {
+        ticks(&mut sim, 60);
+        after.push(sim.vehicle(car).unwrap().steer_deg);
+    }
+    eprintln!("let go at 10 m/s from {held} deg: {after:?}");
+    assert!(after[1] < held - 0.5, "two seconds on: {:?}", after);
+    assert!(after[5].abs() < 2.0, "home within six seconds: {after:?}");
+    assert!(after[6].abs() < 2.0, "and there it stays: {after:?}");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_steering_let_go_at_15_mps_weaves_past_the_centre_once_and_settles() {
+    // Faster, from less lock, the return is quick, and on the default damping the steering
+    // is underdamped: past the centre by a couple of degrees within a second, home within a
+    // second and a half, and there it stays.
+    let (mut sim, car) = holding(15.0, 0.5, 30, steered_vehicle(200.0));
+    let held = sim.vehicle(car).unwrap().steer_deg;
+    assert!(
+        (9.0..13.0).contains(&held),
+        "half the lock at 15 m/s, a quarter of a second: {held}"
+    );
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            clutch: 1.0,
+            ..VehicleInput::ZERO
+        },
+    );
+    let (mut least, mut marks) = (held, Vec::new());
+    for tick in 1..=90 {
+        sim.step(1);
+        let now = sim.vehicle(car).unwrap().steer_deg;
+        least = least.min(now);
+        if tick % 6 == 0 {
+            marks.push(format!("{now:.2}"));
+        }
+    }
+    eprintln!("let go at 15 m/s from {held} deg: {marks:?}");
+    assert!(
+        (-4.0..-1.0).contains(&least),
+        "it weaves past the centre once: {least} ({marks:?})"
+    );
+    let home = sim.vehicle(car).unwrap().steer_deg;
+    assert!(home.abs() < 0.5, "home within a second and a half: {home}");
+    ticks(&mut sim, 60);
+    let stood = sim.vehicle(car).unwrap().steer_deg;
+    assert!(stood.abs() < 0.5, "and there it stays: {stood}");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
 #[test]
 fn reverse_and_back_again() {
     // A wide flat world: the engine alone takes some 20 s to stop a car rolling backwards
@@ -1201,6 +1613,7 @@ fn spec_of(vehicle: &Vehicle) -> gamecraft_sim::physics::VehicleSpec {
         lateral_curvature: wheel.lateral_curvature,
         longitudinal_shape: wheel.longitudinal_shape,
         longitudinal_curvature: wheel.longitudinal_curvature,
+        pneumatic_trail_m: wheel.pneumatic_trail_m,
     };
     gamecraft_sim::physics::VehicleSpec {
         wheels: vehicle.wheels.iter().map(wheel).collect(),
@@ -1303,6 +1716,7 @@ fn one_wheel_in_the_air_an_open_differential_gives_little_and_a_locked_axle_pull
                         throttle: 1.0,
                         ..Drive::COAST
                     },
+                    SteeringAsk::HELD,
                     gravity,
                     DT,
                 )

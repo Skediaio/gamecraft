@@ -3,13 +3,14 @@
 //! entity that is not a body cannot be a vehicle.
 
 use crate::limits::{
-    MAX_TEXT_CHARS, SEAT_ROLE_MAX_CHARS, TYRE_DAMPING_DEFAULT_N_S_PER_M, TYRE_PRESSURE_DEFAULT_KPA,
+    MAX_TEXT_CHARS, SEAT_ROLE_MAX_CHARS, STEER_DAMPING_DEFAULT_NM_S, STEER_HALF_RATE_DEFAULT_MPS,
+    STEER_INERTIA_DEFAULT_KG_M2, TYRE_DAMPING_DEFAULT_N_S_PER_M, TYRE_PRESSURE_DEFAULT_KPA,
     TYRE_SIDEWALL_DEFAULT_M, TYRE_WIDTH_DEFAULT_M, VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX,
     WHEEL_BUMP_STOP_DEFAULT_M, WHEEL_MASS_DEFAULT_KG, WHEEL_RADIUS_DEFAULT_M,
 };
 use crate::{
-    AntiRollBar, Body, Component, EntityDraft, EntityId, Seat, Shape, Vehicle, Wheel, World,
-    WorldCamera,
+    AntiRollBar, Body, Component, EntityDraft, EntityId, Seat, Shape, Steering, Vehicle, Wheel,
+    World, WorldCamera,
 };
 
 fn shape() -> Component {
@@ -959,4 +960,100 @@ fn the_grip_fields_are_written_only_when_given_and_checked_by_name_with_the_near
         .unwrap()
         .set_component(Component::Vehicle(vehicle));
     w.validate().unwrap();
+}
+
+#[test]
+fn a_tyre_s_pneumatic_trail_and_the_steering_s_inertia_and_damping_are_written_only_when_given() {
+    // A wheel of a file written before step 8: no trail in its text.
+    let json = serde_json::to_string(&Component::Vehicle(car())).unwrap();
+    assert!(!json.contains("pneumatic_trail_m"), "{json}");
+    // Given: written after the grip, and read back the same.
+    let mut wheel = gripped();
+    wheel.pneumatic_trail_m = Some(0.05);
+    let component = Component::Vehicle(Vehicle {
+        wheels: vec![wheel],
+        ..Vehicle::default()
+    });
+    let text = serde_json::to_string(&component).unwrap();
+    assert!(
+        text.ends_with(r#""longitudinal_curvature":0.5,"pneumatic_trail_m":0.05}]}"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Component>(&text).unwrap(), component);
+    // The steering: its inertia and damping are written only when they are not the defaults,
+    // and a damping of 0 is a number given, so it is written.
+    fn steering(inertia_kg_m2: f64, damping_nm_s: f64) -> Steering {
+        Steering {
+            rate_dps: 60.0,
+            half_rate_mps: STEER_HALF_RATE_DEFAULT_MPS,
+            inertia_kg_m2,
+            damping_nm_s,
+        }
+    }
+    let with = |steering: Steering| {
+        Component::Vehicle(Vehicle {
+            steering: Some(steering),
+            ..car()
+        })
+    };
+    let text = serde_json::to_string(&with(steering(
+        STEER_INERTIA_DEFAULT_KG_M2,
+        STEER_DAMPING_DEFAULT_NM_S,
+    )))
+    .unwrap();
+    assert!(text.contains(r#""steering":{"rate_dps":60.0}"#), "{text}");
+    let read = |fields: &str| {
+        serde_json::from_str::<Component>(&format!(
+            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0.0,-1.3],"steer":true}}],"steering":{{"rate_dps":60.0{fields}}}}}"#
+        ))
+        .unwrap()
+    };
+    let given = read(r#","inertia_kg_m2":2.5,"damping_nm_s":0.0"#);
+    let text = serde_json::to_string(&given).unwrap();
+    assert!(
+        text.contains(r#""steering":{"rate_dps":60.0,"inertia_kg_m2":2.5,"damping_nm_s":0.0}"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Component>(&text).unwrap(), given);
+    // Left out, the two are the defaults, as given explicitly.
+    assert_eq!(
+        read(""),
+        read(&format!(
+            r#","inertia_kg_m2":{},"damping_nm_s":{}"#,
+            STEER_INERTIA_DEFAULT_KG_M2, STEER_DAMPING_DEFAULT_NM_S
+        ))
+    );
+    // Out of range: by name, with the range.
+    let (w, car_id, _) = world_with_car();
+    for (needle, expected, change) in [
+        (
+            "vehicle.wheels[1].pneumatic_trail_m",
+            "from 0 to 5",
+            (|vehicle: &mut Vehicle| vehicle.wheels[1].pneumatic_trail_m = Some(-0.01))
+                as VehicleChange,
+        ),
+        (
+            "vehicle.wheels[3].pneumatic_trail_m",
+            "from 0 to 5",
+            (|vehicle: &mut Vehicle| vehicle.wheels[3].pneumatic_trail_m = Some(6.0))
+                as VehicleChange,
+        ),
+        (
+            "vehicle.steering.inertia_kg_m2",
+            "from 0.05 to 1000",
+            (|vehicle: &mut Vehicle| {
+                vehicle.steering = Some(steering(0.01, STEER_DAMPING_DEFAULT_NM_S))
+            }) as VehicleChange,
+        ),
+        (
+            "vehicle.steering.damping_nm_s",
+            "from 0 to",
+            (|vehicle: &mut Vehicle| {
+                vehicle.steering = Some(steering(STEER_INERTIA_DEFAULT_KG_M2, -5.0))
+            }) as VehicleChange,
+        ),
+    ] {
+        let e = refused(&w, car_id, change);
+        assert!(e.contains(needle) && e.contains(expected), "{needle}: {e}");
+    }
 }
