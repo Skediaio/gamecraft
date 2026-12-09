@@ -63,11 +63,16 @@ fn rifle() -> Launcher {
     }
 }
 
-/// The car with a driver's seat, a passenger's seat whose `weapons` is `weapons`, and where
-/// `mount` says a gunner's seat with that ring mount: the box with a body, the vehicle whose
-/// steering wheels are in front (the entity's -z) and driven wheels behind. The driver's seat
-/// says nothing of `weapons`: it is left to the default.
-fn car(world: &mut gamecraft_world::World, weapons: bool, mount: Option<RingMount>) -> EntityId {
+/// The car with a driver's seat, a passenger's seat whose `weapons` is `weapons` where it is
+/// said (`None`: the seat is built as one that says nothing of it), and where `mount` says a
+/// gunner's seat with that ring mount: the box with a body, the vehicle whose steering wheels
+/// are in front (the entity's -z) and driven wheels behind. The driver's seat says nothing of
+/// `weapons`: it is left to the default.
+fn car(
+    world: &mut gamecraft_world::World,
+    weapons: Option<bool>,
+    mount: Option<RingMount>,
+) -> EntityId {
     let front = |x: f64| Wheel {
         steer: true,
         ..Wheel::at([x, 0.0, -WHEELBASE_M / 2.0])
@@ -76,16 +81,22 @@ fn car(world: &mut gamecraft_world::World, weapons: bool, mount: Option<RingMoun
         drive: true,
         ..Wheel::at([x, 0.0, WHEELBASE_M / 2.0])
     };
+    let passenger = Seat::at("passenger", PASSENGER_SEAT, PASSENGER_EXIT);
     let mut seats = vec![
         Seat::at("driver", DRIVER_SEAT, DRIVER_EXIT).with_role("driver"),
-        Seat::at("passenger", PASSENGER_SEAT, PASSENGER_EXIT).with_weapons(weapons),
+        match weapons {
+            Some(weapons) => passenger.with_weapons(weapons),
+            None => passenger,
+        },
     ];
     seats.extend(mount.map(|mount| {
+        let gunner = Seat::at("gunner", GUNNER_SEAT, GUNNER_EXIT).with_role("gunner");
         Seat {
             mount: Some(mount),
-            ..Seat::at("gunner", GUNNER_SEAT, GUNNER_EXIT)
-                .with_role("gunner")
-                .with_weapons(weapons)
+            ..match weapons {
+                Some(weapons) => gunner.with_weapons(weapons),
+                None => gunner,
+            }
         }
     }));
     world
@@ -138,7 +149,7 @@ fn scene(
     launcher: Launcher,
 ) -> (Sim, EntityId, EntityId, EntityId) {
     let mut world = common::flat_world(GROUND);
-    let car = car(&mut world, weapons, mount);
+    let car = car(&mut world, Some(weapons), mount);
     let driver = person(&mut world, "driver", DRIVER_AT, launcher.clone());
     let passenger = person(&mut world, "passenger", PASSENGER_AT, launcher);
     let mut sim = Sim::new(world).unwrap();
@@ -309,9 +320,23 @@ fn leaving_the_seat_gives_the_weapon_back_at_once() {
 }
 
 #[test]
-fn the_field_changes_no_hash_while_nobody_sits_in_the_seat() {
-    let run = |weapons: bool| {
-        let (mut sim, car, driver, _passenger) = scene(weapons, None, rifle());
+fn a_seat_built_with_weapons_true_is_the_same_document_as_one_that_says_nothing_of_it() {
+    // The same run from a world whose passenger's seat says nothing of `weapons` and from one
+    // whose seat says `weapons: true`: the text of the vehicle, and the state hash after the
+    // driver drove and fired (the still world's hash is taken of the document's text).
+    let run = |weapons: Option<bool>| {
+        let mut world = common::flat_world(GROUND);
+        let car = car(&mut world, weapons, None);
+        let text = serde_json::to_string(
+            &world
+                .entity(car)
+                .and_then(|e| e.vehicle())
+                .expect("the car is a vehicle"),
+        )
+        .unwrap();
+        let driver = person(&mut world, "driver", DRIVER_AT, rifle());
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(30);
         sim.enter(driver, car, Some("driver")).unwrap();
         sim.set_input(
             driver,
@@ -323,11 +348,12 @@ fn the_field_changes_no_hash_while_nobody_sits_in_the_seat() {
         )
         .unwrap();
         step(&mut sim, 240);
-        sim.state_hash()
+        (text, sim.state_hash())
     };
-    // The driver's seat says nothing of `weapons` in either world: only the empty passenger's
-    // differs, and a seat nobody sits in is nowhere in the state.
-    assert_eq!(run(true), run(false));
+    assert_eq!(run(None), run(Some(true)), "the default is not written");
+    // Said false, the seat is other text, so another still world, as after any edit: the hash
+    // follows the document.
+    assert_ne!(run(None).1, run(Some(false)).1);
 }
 
 #[test]
@@ -350,7 +376,7 @@ fn a_weapons_false_seat_still_sends_the_gunner_to_its_mount() {
         elevation_deg_s: 20.0,
     };
     let mut world = common::flat_world(GROUND);
-    let car = car(&mut world, false, Some(mount));
+    let car = car(&mut world, Some(false), Some(mount));
     let gunner = person(&mut world, "gunner", [1.6, GROUND, 100.2], rifle());
     let mut sim = Sim::new(world).unwrap();
     sim.step(30);
@@ -387,7 +413,7 @@ fn a_weapons_false_seat_still_sends_the_gunner_to_its_mount() {
 #[test]
 fn a_seated_character_without_a_weapon_is_nothing_to_draw_down() {
     let mut world = common::flat_world(GROUND);
-    let car = car(&mut world, false, None);
+    let car = car(&mut world, Some(false), None);
     let passenger = world
         .add_entity(EntityDraft {
             name: "passenger".into(),

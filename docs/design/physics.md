@@ -1176,8 +1176,11 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   held as it was, and where the character has a pose the picture draws it lowered
   (`weapon_down` with `by` `seat`: the toggle's pose, up the moment it stands;
   `held-weapon.md`); a reload, a switch of slot and a fire mode were never a seated character's
-  to begin with. Nothing of it is simulation state or an event: the seat is text of the
-  document and who sits where is hashed already, so every hash is as it was. It says nothing of
+  to begin with. Nothing of it is simulation state or an event, and nothing new is hashed:
+  who sits where is hashed as before, and a seat that says nothing of `weapons` is the text it
+  always was, so every hash of every world written before the field exists is as it was (the
+  still world's hash is taken of the document's text: a seat that says `weapons: false` is
+  another document, as after any edit). It says nothing of
   the seat's ring mount, which its gunner traverses and fires as ever (*A ring mount*): a
   gunner's own weapon is simply quiet too. It is read back by `vehicle.enter`,
   `vehicle.inspect`, `entity.get` (`seated`) and `sim.state` (`seated.weapons`), and
@@ -1206,8 +1209,9 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   Space the handbrake, S the back pedal, and the seat's eye and the vehicle's orbit as cameras;
   since the follow-up of the same day the seat's eye in the world as the vehicle is turned, on
   foot and in a seat without one a standing body's eyes, and asking for the eye no simulation
-  state; since 2026-12-09 the sim's `seat_weapons` tests: the default keeps a seated
-  character's shot and every hash, a seat with `weapons` false fires nothing, aims nothing and
+  state; since 2026-12-09 the sim's `seat_weapons` tests: the default fires as before and is
+  the same text, so the same hash, as a seat that says nothing of it, a seat with `weapons`
+  false fires nothing, aims nothing and
   is refused by `sim.fire` naming the seat, its mount is fired as ever, and the weapon is back
   the tick after `vehicle.exit`; the engine's: the refusals and the fields of `entity.get`,
   `sim.state`, `vehicle.enter` and `sim.input`'s note; the world's: the field read with its

@@ -18,9 +18,12 @@ seat from which nobody shoots, without taking the weapon away). Decisions:
   input reaches the weapon the character carries of its own. A boolean, not a list of what
   a seat allows: the request is a yes or a no per seat, and a list is a pack's business; if a
   second, unrelated pack needs more, that is a decision of its own.
-- **Nothing is kept and nothing is hashed for it.** Who sits where is hashed already
-  (`HASH_MARK_SEATS`) and the seat is text of the document, so every hash of every world is as
-  it was: with the default the gate `Sim::may_use_own_weapon` is true wherever anybody is.
+- **Nothing is kept and nothing new is hashed for it.** Who sits where is hashed already
+  (`HASH_MARK_SEATS`), and a seat that says nothing of `weapons` is the text it always was, so
+  every hash of every world written before the field exists is as it was (the still world's
+  hash is taken of the document's text, so a document that sets `weapons: false` is another
+  document, as after any edit). With the default the gate `Sim::may_use_own_weapon` is true
+  wherever anybody is.
 - **The refusal is where the shot would leave, and in `sim.fire`.** `Sim::may_use_own_weapon`
   keeps a shot from leaving (`shoot`), steadies no aim and holds no breath for it (`breathe`)
   and moves no zero (`adjust_zeroes`); `sim.fire` is refused naming the seat, as it is for a

@@ -332,7 +332,14 @@ fn getting_out_or_a_seat_that_lets_again_gives_the_weapon_back() {
     s.run("vehicle.exit", &json!({"entity": "Passenger"}))
         .unwrap();
     assert!(seated(&mut s, "Passenger").is_null());
+    // The rate since the shot before passes while the trigger is let go; held again, one
+    // shot leaves in the next tick.
+    step(&mut s, 6);
     s.run("sim.input", &json!({"entity": "Passenger", "fire": true}))
         .unwrap();
-    assert_eq!(step(&mut s, 1)["shots"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        step(&mut s, 1)["shots"].as_array().unwrap().len(),
+        1,
+        "on foot the trigger fires again"
+    );
 }
