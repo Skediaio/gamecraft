@@ -8,10 +8,11 @@
 //! it covers, a low roof stops a rise, and nothing is pushed out of what has no inside.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use gamecraft_math::{Orientation, Portable, deg_to_rad};
 use gamecraft_world::{
-    ConvexHull, Entity, EntityId, ModelBox, ModelPart, ShapeKind, TriMesh, World,
+    ConvexHull, Entity, EntityId, HeightField, ModelBox, ModelPart, ShapeKind, TriMesh, World,
     prism::{contains, nearest_edge},
 };
 
@@ -74,7 +75,8 @@ enum Footprint {
     /// corners.
     Tilted(Box<Facets>),
     /// A prism standing upright: solid between its outline and its holes, from its bottom to
-    /// its top, met as a box is met.
+    /// its top, met as a box is met. One on the terrain has its walls down to the ground
+    /// under their corners ([`Prism::on_the_ground`]).
     Prism(Box<Prism>),
     /// The convex hull of a model's mesh, on the world axes: where its corners and triangles
     /// put its surface is where it is solid, met as a tipped box is.
@@ -142,6 +144,10 @@ struct Prism {
     bounds: ([f64; 2], [f64; 2]),
     /// How far the farthest point of the rings lies from the centre of the footprint.
     reach: f64,
+    /// A prism on the terrain (`shape.base` `terrain`): its walls go down to the ground
+    /// under their corners, so its bottom is the lowest of them, and it is made again when
+    /// the ground is another field ([`Solids::set_ground`]).
+    on_the_ground: bool,
 }
 
 /// A solid with flat faces on the world axes: a box tipped by a pitch or a roll (a box that
@@ -185,6 +191,9 @@ pub(crate) struct Solids {
     solids: Vec<Solid>,
     /// The entity of each solid, in the same order: sorted.
     owners: Vec<EntityId>,
+    /// The ground the solids of the prisms on it were made from ([`Solids::add`],
+    /// [`Solids::set_ground`]).
+    ground: Option<Arc<HeightField>>,
     /// The panel of each door, where its swing has it ([`crate::doors`]): written every tick
     /// it moves, so it is kept apart from the solids made once.
     doors: BTreeMap<EntityId, Solid>,
@@ -204,7 +213,7 @@ impl Solids {
         if e.door().is_some() {
             return;
         }
-        if let Some(solid) = Solid::from_entity(e) {
+        if let Some(solid) = Solid::from_entity(e, self.ground.as_deref()) {
             self.solids.push(solid);
             self.owners.push(e.id);
         }
@@ -212,6 +221,31 @@ impl Solids {
             self.solids.push(solid);
             self.owners.push(e.id);
         }
+    }
+
+    /// The ground the solids are made from: that of the prisms on it is made again when it
+    /// is another field than the one they were made from (the same field under a change that
+    /// does not touch it, so nothing is made then). A prism on it stands on the entity's base
+    /// until the ground is known.
+    pub(crate) fn set_ground(&mut self, ground: Option<Arc<HeightField>>, world: &World) {
+        let same = match (&self.ground, &ground) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        for (solid, owner) in self.solids.iter_mut().zip(&self.owners) {
+            if let Footprint::Prism(prism) = &solid.footprint
+                && prism.on_the_ground
+                && let Some(entity) = world.entity(*owner)
+                && let Some(now) = Solid::from_entity(entity, ground.as_deref())
+            {
+                *solid = now;
+            }
+        }
+        self.ground = ground;
     }
 
     /// Brings the solids from the entities they were made for to those of `world` for the
@@ -237,7 +271,10 @@ impl Solids {
             // The solids the entity had go out; its own come in below.
             while old.peek().is_some_and(|(_, owner)| *owner == id) && old.next().is_some() {}
             if let Some(entity) = world.entity(id) {
-                let mut now = Solids::default();
+                let mut now = Solids {
+                    ground: self.ground.clone(),
+                    ..Solids::default()
+                };
                 now.add(world, entity);
                 solids.extend(now.solids);
                 owners.extend(now.owners);
@@ -272,10 +309,11 @@ impl Solids {
     /// Puts the panel of door `id` where its entity stands in `world`; away when the entity
     /// is no door with a solid box anymore.
     pub(crate) fn set_door(&mut self, world: &World, id: EntityId) {
+        let ground = self.ground.clone();
         match world
             .entity(id)
             .filter(|e| e.door().is_some())
-            .and_then(Solid::from_entity)
+            .and_then(|entity| Solid::from_entity(entity, ground.as_deref()))
         {
             Some(solid) => {
                 self.doors.insert(id, solid);
@@ -435,7 +473,7 @@ impl Solid {
     }
 
     /// The solid of an entity: a solid shape on an entity that is not a character.
-    fn from_entity(entity: &Entity) -> Option<Solid> {
+    fn from_entity(entity: &Entity, ground: Option<&HeightField>) -> Option<Solid> {
         let shape = entity.shape()?;
         if !shape.solid || entity.character().is_some() || entity.body().is_some() {
             return None;
@@ -448,9 +486,14 @@ impl Solid {
         let [px, py, pz] = entity.position;
         let orientation = entity.orientation();
         if shape.kind == ShapeKind::Prism {
-            // The document refuses a prism that is tilted: its walls are met as vertical
-            // planes over its outline, scaled along the entity's own axes and turned by its
-            // yaw. It reads no size: the height is its own, by the y scale.
+            // A prism that stands still is upright (a rigid one is a body, met as the hull
+            // of its extrusion is): its walls are met as vertical planes over its outline,
+            // scaled along the entity's own axes and turned by its yaw. It reads no size: the
+            // height is its own, by the y scale. One on the terrain has its walls down to
+            // the ground under their corners ([`gamecraft_world::Shape::bottoms_on`]): its
+            // bottom is the lowest of them.
+            let bottoms = shape.bottoms_on(entity, ground);
+            let lowest = bottoms.iter().flatten().fold(0.0_f64, |low, y| low.min(*y));
             let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
             let rings = shape
                 .prism_rings(s)
@@ -466,9 +509,13 @@ impl Solid {
                 .collect();
             let solid = Solid {
                 centre: [px, pz],
-                bottom: py,
+                bottom: py + lowest,
                 top: py + shape.height_m.unwrap_or(0.0) * s.y,
-                footprint: Footprint::Prism(Box::new(Prism::new(rings, [px, pz]))),
+                footprint: Footprint::Prism(Box::new(Prism::new(
+                    rings,
+                    [px, pz],
+                    !shape.base.is_flat(),
+                ))),
             };
             return solid.finite().then_some(solid);
         }
@@ -1381,8 +1428,8 @@ impl Tilted {
 
 impl Prism {
     /// The prism of world `rings` whose footprint is centred on `centre` (the entity's
-    /// position): its box around them and its reach.
-    fn new(rings: Vec<Vec<[f64; 2]>>, centre: [f64; 2]) -> Prism {
+    /// position): its box around them, its reach, and whether it is one on the terrain.
+    fn new(rings: Vec<Vec<[f64; 2]>>, centre: [f64; 2], on_the_ground: bool) -> Prism {
         let mut bounds: Option<([f64; 2], [f64; 2])> = None;
         let mut reach = 0.0f64;
         for p in rings.iter().flatten() {
@@ -1403,6 +1450,7 @@ impl Prism {
             rings,
             bounds: bounds.unwrap_or((centre, centre)),
             reach,
+            on_the_ground,
         }
     }
 
@@ -2383,7 +2431,7 @@ mod tests {
                 ..gamecraft_world::EntityDraft::default()
             })
             .expect("a prism the document takes");
-        Solid::from_entity(world.entity(id).expect("added")).expect("a solid prism")
+        Solid::from_entity(world.entity(id).expect("added"), None).expect("a solid prism")
     }
 
     #[test]

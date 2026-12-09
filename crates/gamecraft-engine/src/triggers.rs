@@ -281,12 +281,20 @@ pub(crate) struct PlayLog {
     /// ([`Self::note_shots`]): what a host without a window plays in its pictures
     /// ([`crate::Session::shots`]). Never hashed.
     pub(crate) shots: Vec<gamecraft_sim::Shots>,
+    /// Those of them the window has not taken yet, in order and each once
+    /// ([`crate::Session::take_shots`]): the window plays a shot as it comes, and takes it
+    /// from the same list a picture is taken from. Let go of with the rest. Never hashed.
+    pub(crate) shots_fresh: Vec<gamecraft_sim::Shots>,
 }
 
 /// How long the launchers' shots are kept for a picture: the kick of a shot is over in half a
 /// second and the lever's clip in a quarter, and a picture is taken within that of the steps
 /// it draws. As long as the window keeps its own.
 pub(crate) const SHOTS_KEPT_S: f64 = 1.0;
+/// Most shots kept, over every launcher: the oldest go for newer ones beyond this, so the
+/// cost stays bounded whatever a firefight costs the simulation (256 is sixteen times the
+/// flashes a picture shows at the same time, `gamecraft_render::MAX_FLASHES`).
+pub(crate) const SHOTS_MAX: usize = 256;
 
 impl PlayLog {
     /// A log nothing played in yet: the standing emitters of the world are not read.
@@ -298,11 +306,24 @@ impl PlayLog {
     }
 
     /// Keeps what the launchers did in a tick ([`gamecraft_sim::Sim::take_fired`]) for the
-    /// pictures of a host without a window, and lets go of what is [`SHOTS_KEPT_S`] old.
+    /// pictures of a host without a window and for the window ([`Self::take_shots`]), and
+    /// lets go of what is [`SHOTS_KEPT_S`] old or, beyond [`SHOTS_MAX`], oldest.
     pub(crate) fn note_shots(&mut self, fired: &[gamecraft_sim::Shots], now_s: f64) {
         self.shots.extend(fired.iter().cloned());
-        self.shots
-            .retain(|s| now_s - s.tick as f64 * gamecraft_sim::DT < SHOTS_KEPT_S);
+        self.shots_fresh.extend(fired.iter().cloned());
+        let kept =
+            |s: &gamecraft_sim::Shots| now_s - s.tick as f64 * gamecraft_sim::DT < SHOTS_KEPT_S;
+        self.shots.retain(kept);
+        self.shots_fresh.retain(kept);
+        if self.shots.len() > SHOTS_MAX {
+            let _ = self.shots.drain(..self.shots.len() - SHOTS_MAX);
+        }
+    }
+
+    /// What the launchers did in the ticks stepped since the last call, in order and each
+    /// once: the window's ([`crate::Session::take_shots`]).
+    pub(crate) fn take_shots(&mut self) -> Vec<gamecraft_sim::Shots> {
+        std::mem::take(&mut self.shots_fresh)
     }
 }
 

@@ -276,6 +276,10 @@ but not the face (a helmet hides neither; a hood with a mask hides both).
 Built 2026-12-03 as the worn list of the character's `model` (`characters.md`, *Gear on the
 wearer*; `gamecraft_world::gear`). A character wears at most one item per slot. Items are resolved from the lowest layer up; a higher layer may hide body
 regions and nodes of lower layers, cover their sockets, and ask a lower item for a variant.
+Since 2026-12-08 the layer column is also the default: an item whose `layer` is 0 takes the
+usual layer of its slot (`gear::default_layer`), and a higher layer's `hides` leaves the
+triangles of that region out of every lower layer, not only of the body
+(`characters.md`, *Layers hide what they cover*).
 
 | Slot | Layer | Kind | Mount | Usually hides | Usually covers or provides |
 |---|---|---|---|---|---|
@@ -307,10 +311,12 @@ regions and nodes of lower layers, cover their sockets, and ask a lower item for
   helmet's `socket_nvg`).
 - **An item**, in the research's form (`id`, `slot`, `layer`, `kind`, `mesh`, `mount`,
   `hides`, `covers`, `provides_sockets`, `wants_variant`, `first_person: both | third_only`):
-  `hides` is a union over everything worn; a socket covered by a higher layer drops its mount;
-  `wants_variant: {uniform_top: "deflated"}` swaps the lower item's mesh for its variant while
-  the higher one is worn; `third_only` items (helmet, NVG, face) are not drawn in the first
-  person.
+  `hides` is a union over everything worn (the body's nodes by name, and the triangles of the
+  lower layers by the region of the triangle: every entry is one of the sixteen regions above,
+  and another name is refused with the nearest one); a socket covered by a higher layer drops
+  its mount; `wants_variant: {uniform_top: "deflated"}` swaps the lower item's mesh for its
+  variant while the higher one is worn; `third_only` items (helmet, NVG, face) are not drawn
+  in the first person. `entity.get` says how a list comes out (`control-protocol.md`).
 
 ## How a pack uses it
 
@@ -402,7 +408,10 @@ What a game's artist or script needs to make uniforms, armour, helmets and weapo
    bore along -Z, +Y up. `socket_hand_r` holds it in the hand's grip frame.
 5. **Say what an item hides**: the body regions it covers fully, by name
    (`body_torso`, `body_upperarm_l`, ...), and the sockets it covers. Covering partly is not
-   hiding: a short sleeve does not hide `body_upperarm_l`.
+   hiding: a short sleeve does not hide `body_upperarm_l`. A region an item hides is not
+   drawn in the body nor in anything worn under it, so a vest over a shirt says `body_torso`
+   and the shirt's torso triangles go (2026-12-08; `characters.md`, *Layers hide what they
+   cover*): the vest must then cover the whole region, front, back and sides.
 6. **Leave room for what goes over it**: a shirt worn under a plate carrier needs a
    `deflated` variant (the same item, flattened where the carrier presses), or the carrier
    is made over the shirt's full volume.
@@ -435,7 +444,10 @@ skinned model is.
 - **Slots, layers, variants and the first-person rule** (`roadmap.md`, M6). Built since
   2026-12-01: a gear item skinned on this skeleton is drawn on its wearer's palette, remapped
   by joint name (`characters.md`, *Drawing*); a rigid item on a bone socket follows the joint;
-  what it hides of the body it declares in `asset.extras.gamecraft.gear.hides`.
+  what it hides of the body it declares in `asset.extras.gamecraft.gear.hides`. The slots,
+  the layers, the variants and the first-person rule are the worn list's since 2026-12-03,
+  and the hidden-under-layer rules since 2026-12-08 (`characters.md`, *Gear on the wearer* and
+  *Layers hide what they cover*).
 - **Clips**: the mannequin has its four stance clips and, since 2026-12-01, procedural
   locomotion clips (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`); locomotion clips
   retargeted from CMU, 100STYLE or other free libraries to this skeleton come with the

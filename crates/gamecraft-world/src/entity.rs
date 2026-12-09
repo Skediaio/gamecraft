@@ -3,7 +3,7 @@
 use crate::door::Door;
 use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine, item_collider};
-use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
+use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, PRISM_BODY_POINTS_MAX};
 use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Effect,
@@ -132,8 +132,9 @@ impl Entity {
     /// The rules of a `body` component on this entity: it is no character (one stands upright
     /// and moves by its input), no child (one is moved by its parent, a body by the physics),
     /// it has a `shape` or a `model` to be the body of, and the mass it takes when none is
-    /// given (its shape's volume at the default density) is one a body can have. It may have
-    /// children: they ride with it, and what they may be is the world's check
+    /// given (its shape's volume at the default density) is one a body can have. A prism is a
+    /// body when its outline is convex and has no holes ([`Self::check_prism_body`]). It may
+    /// have children: they ride with it, and what they may be is the world's check
     /// ([`crate::World::validate`]).
     fn check_body(&self, ctx: Ctx, body: &Body) -> Result<(), WorldError> {
         if self.character().is_some() {
@@ -160,19 +161,11 @@ impl Entity {
                  `item.volume_l`; give the entity one of the three",
             ));
         }
-        if self
+        if let Some(shape) = self
             .shape()
-            .is_some_and(|shape| shape.kind == crate::ShapeKind::Prism)
+            .filter(|shape| shape.kind == crate::ShapeKind::Prism)
         {
-            // The physics meets a prism as the triangles of its surface, which have no
-            // inside for a body to be: it is a fixed collider, as a building is.
-            return Err(ctx.invalid(
-                "components",
-                "{\"type\": \"body\"}",
-                "a prism is a fixed collider, never a rigid body: a body is the `shape` of its \
-                 entity when that is a box, a sphere or a cylinder, or its `model`'s box; give \
-                 the entity one of those, or take the `body` off",
-            ));
+            self.check_prism_body(ctx, shape)?;
         }
         if self
             .model()
@@ -223,13 +216,91 @@ impl Entity {
         Ok(())
     }
 
+    /// The rules of a `body` on a prism (2026-12-08): its bottom is flat (`base` is not
+    /// `terrain`), and its outline is convex with no holes and at most
+    /// [`PRISM_BODY_POINTS_MAX`] points, for the body is met as the hull of its extrusion
+    /// ([`Shape::extrusion`]), which fills a courtyard or a missing quadrant (a decomposition
+    /// of a concave outline is open). The hull is built here, as the simulation builds it, and
+    /// refused when the physics could not meet it: the document never accepts a body the
+    /// simulation cannot make.
+    fn check_prism_body(&self, ctx: Ctx, shape: &Shape) -> Result<(), WorldError> {
+        // The shape's own rules first: a fault of its rings is said as such.
+        shape.validate(ctx)?;
+        if !shape.base.is_flat() {
+            return Err(ctx.invalid(
+                "shape.base",
+                "\"terrain\"",
+                "a rigid prism has a flat bottom: `base` \"terrain\" is for a prism that stands \
+                 still, its walls taken down to the ground; take the `body` off, or leave `base` \
+                 out",
+            ));
+        }
+        if !shape.holes.is_empty() {
+            return Err(ctx.invalid(
+                "shape.holes",
+                format!("{} holes", shape.holes.len()),
+                "a rigid prism has no holes: its body is the hull of its extrusion, which would \
+                 fill them (a body of a concave prism is open); take the `body` off, or leave \
+                 the holes out",
+            ));
+        }
+        if shape.outline.len() > PRISM_BODY_POINTS_MAX {
+            return Err(ctx.invalid(
+                "shape.outline",
+                format!("{} points", shape.outline.len()),
+                format!(
+                    "a rigid prism's outline has at most {PRISM_BODY_POINTS_MAX} points: the \
+                     hull of its extrusion has twice as many corners; take the `body` off, or \
+                     give the prism fewer points"
+                ),
+            ));
+        }
+        if let Some(point) = crate::prism::concave_at(&shape.outline) {
+            return Err(ctx.invalid(
+                || format!("shape.outline[{point}]"),
+                shape
+                    .outline
+                    .get(point)
+                    .map_or("none".to_owned(), |p| format!("[{},{}]", p[0], p[1])),
+                "a rigid prism's outline is convex: its body is the hull of its extrusion, which \
+                 would fill this corner (a body of a concave prism is open); take the `body` \
+                 off, or move the point out",
+            ));
+        }
+        match shape.extrusion(self.scale) {
+            Ok(hull) if hull.is_valid() => Ok(()),
+            Ok(_) => Err(ctx.invalid(
+                "shape.outline",
+                format!("{} points", shape.outline.len()),
+                "the hull of this prism's extrusion has too many faces for the physics to meet; \
+                 give the prism fewer points, or take the `body` off",
+            )),
+            Err(why) => Err(ctx.invalid(
+                "shape.outline",
+                format!("{} points", shape.outline.len()),
+                format!(
+                    "the hull of this prism's extrusion cannot be built ({why}); a rigid prism \
+                     is a solid, so give it corners that do not lie on one line and a height, \
+                     or take the `body` off"
+                ),
+            )),
+        }
+    }
+
     /// The volume of the body's collider, cubic metres: that of its shape's collider
     /// ([`ShapeCollider`], the very one the simulation builds the body from, sized and summed
-    /// the same way), that of the cube of an item's volume ([`crate::item_collider`]), or
-    /// `None` for a model (the volume of its asset's bounds is the host's to hand over) and
-    /// for anything that cannot be a body.
+    /// the same way), the hull of a prism's extrusion ([`Shape::extrusion`]: what a rigid
+    /// prism's body is met as, its volume summed as the simulation sums it), that of the cube
+    /// of an item's volume ([`crate::item_collider`]), or `None` for a model (the volume of
+    /// its asset's bounds is the host's to hand over) and for anything that cannot be a body.
     pub(crate) fn body_volume_m3(&self) -> Option<f64> {
         if let Some(shape) = self.shape() {
+            if shape.kind == crate::ShapeKind::Prism {
+                return shape
+                    .extrusion(self.scale)
+                    .ok()
+                    .map(|hull| hull.volume_m3());
+            }
             return Some(ShapeCollider::of(shape, self.scale).0.volume_m3());
         }
         let item = self.item()?;
@@ -1045,11 +1116,13 @@ impl Entity {
                  can be tilted)",
             ));
         }
-        // A prism stands upright too: its walls are met and drawn as vertical planes over
-        // its outline. A box, a sphere or a cylinder can be tilted.
-        if self
-            .shape()
-            .is_some_and(|shape| shape.kind == crate::ShapeKind::Prism)
+        // A prism that stands still stands upright too: its walls are met and drawn as
+        // vertical planes over its outline. A box, a sphere or a cylinder can be tilted, and
+        // a rigid prism is tilted by the physics as it tumbles (its hull is what is met).
+        if self.body().is_none()
+            && self
+                .shape()
+                .is_some_and(|shape| shape.kind == crate::ShapeKind::Prism)
             && !self.orientation().is_upright()
         {
             let pitch = self.pitch_deg != 0.0;
@@ -1057,7 +1130,7 @@ impl Entity {
                 if pitch { "pitch_deg" } else { "roll_deg" },
                 if pitch { self.pitch_deg } else { self.roll_deg },
                 "a prism stands upright: its pitch and its roll are 0 (a box, a sphere or a \
-                 cylinder can be tilted)",
+                 cylinder can be tilted, and a prism with a `body` is tilted as it tumbles)",
             ));
         }
         self.scale.validate(ctx)?;

@@ -402,7 +402,7 @@ pub use zones::Limbs;
 /// a `model` with collider boxes (once the host handed its parts over). Not a character, and
 /// not a body (its collider moves with it: [`Sim::is_body`]).
 pub fn is_solid(world: &World, entity: &Entity) -> bool {
-    colliders::fixed(world, entity).is_some()
+    colliders::fixed(world, entity, None).is_some()
 }
 
 /// Whether the collisions of the character `character` pass over the entity `id` of `world`:
@@ -1305,6 +1305,9 @@ pub struct Sim {
     walls_of: Option<(Arc<HeightField>, Arc<HeightField>)>,
     /// The roads whose walls stand as a collider in the physics.
     wall_roads: Vec<EntityId>,
+    /// The ground the colliders of the prisms on the terrain were made from
+    /// ([`Sim::sync_footing`]): made again when it is another field.
+    feet_of: Option<Arc<HeightField>>,
     /// The ruts the wheels left in soft ground ([`ruts`]): state of the running world, hashed
     /// with it and written into the document only by [`Sim::into_world`]. Made from the
     /// document's layer when the simulation starts, kept as it is by a take-over between
@@ -1840,6 +1843,7 @@ impl Sim {
             natural: None,
             walls_of: None,
             wall_roads: Vec::new(),
+            feet_of: None,
             ruts: Ruts::EMPTY,
             ruts_view: None,
             tick: 0,
@@ -2389,6 +2393,13 @@ impl Sim {
     /// later): its latest shot, or else its pull on an empty magazine.
     pub fn last_shot(&self, id: EntityId) -> Option<&Shots> {
         self.fired.get(&id)
+    }
+
+    /// What the host is not told of yet, over every launcher, by entity: the shots `sim.fire`
+    /// fired in the tick the world stands on, which the next step reports. A picture taken
+    /// before that step shows them.
+    pub fn shots_pending(&self) -> impl Iterator<Item = &Shots> {
+        self.fired.values()
     }
 
     /// The ammunition the launcher of `id` fires next out of its magazine, when it names a
@@ -7724,6 +7735,7 @@ impl Sim {
             self.statics_made = false;
             self.waiting.clear();
             self.terrain_of = None;
+            self.feet_of = None;
         }
     }
 
@@ -7809,6 +7821,8 @@ impl Sim {
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
         }
+        // The solids of the prisms on the terrain, from the ground there is now.
+        self.solids.set_ground(self.heights.clone(), &self.world);
         if !self.physics.has_dynamic() {
             // Nothing steps and nothing collides: the fixed colliders are not kept. The
             // queries still answer for the ground, off a terrain kept apart
@@ -7820,6 +7834,54 @@ impl Sim {
         self.sync_terrain();
         self.sync_walls();
         self.sync_statics(before, touched);
+        self.sync_footing();
+    }
+
+    /// The prisms on the terrain (`shape.base` `terrain`), whose walls are taken down to
+    /// the ground. The solids the characters meet are made again from another ground
+    /// ([`solid::Solids::set_ground`]); the colliders are made again when the ground is
+    /// another field than the one they were made from (another terrain, or a road that
+    /// starts or stops levelling it): every fixed collider, in id order, as a whole
+    /// take-over makes them, so the library holds them in the same order after either. An
+    /// entity a whole take-over finds unchanged keeps its collider, so a prism on the
+    /// terrain would else meet the ground there was. The ground is the same under a change
+    /// that does not touch it, and a world without a prism on the terrain never makes a
+    /// collider again for it.
+    fn sync_footing(&mut self) {
+        let Some(field) = self.heights.clone() else {
+            self.feet_of = None;
+            return;
+        };
+        if self
+            .feet_of
+            .as_ref()
+            .is_some_and(|from| Arc::ptr_eq(from, &field))
+        {
+            return;
+        }
+        // Colliders kept from another ground (when nothing was kept, as after the first
+        // take-over, all were made from this ground).
+        let kept = self.feet_of.is_some() && self.statics_made;
+        self.feet_of = Some(field);
+        if !kept || !self.stands_on_the_ground() {
+            return;
+        }
+        for id in std::mem::take(&mut self.statics) {
+            self.physics.remove(id);
+        }
+        let order: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
+        let waited = std::mem::take(&mut self.waiting);
+        self.make_statics(&order, true, waited);
+    }
+
+    /// Whether any entity is a prism on the terrain (`shape.base` `terrain`), whose collider
+    /// follows the ground.
+    fn stands_on_the_ground(&self) -> bool {
+        self.world.entities().any(|entity| {
+            entity.shape().is_some_and(|shape| {
+                shape.kind == gamecraft_world::ShapeKind::Prism && !shape.base.is_flat()
+            })
+        })
     }
 
     /// The colliders of the retaining walls of the roads with a `wall`
@@ -8491,7 +8553,7 @@ impl Sim {
         if self.world.is_stowed(id) {
             return Ok(());
         }
-        let Some(fixed) = colliders::fixed(&self.world, entity) else {
+        let Some(fixed) = colliders::fixed(&self.world, entity, self.heights.as_deref()) else {
             return Ok(());
         };
         if !self.physics.has_room() {

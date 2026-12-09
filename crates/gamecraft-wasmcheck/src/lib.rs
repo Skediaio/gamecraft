@@ -102,6 +102,12 @@
 //! the stops, the ball and the rays. So the hull a platform builds from a mesh is the same
 //! hull on every target: its own quickhull decides where a character stops.
 //!
+//! The prism with a body (`prism-body`, 2026-12-08): on a slope of 12 degrees a prism on the
+//! terrain meets a character and a ray down to the ground under its base, a rigid prism pushed
+//! high up tips over and lies on a side face, and the ground is made steeper under them while
+//! the world plays. The hash every second, then where each ended and the ray. So a
+//! convex hull a platform builds from an extrusion, and the walls a platform takes down to the
+//! ground, are the same on every target.
 //! The triangles (`trimesh-walls`, 2026-12-08): two models with the `trimesh` collider whose
 //! triangles the host hands over, an L-shaped wall and an arch; a character rests in the L's
 //! inner corner, where the box around it had no room, and one walks through the arch's
@@ -456,6 +462,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "prism-footprint",
         run: scenarios::prism_footprint,
+    },
+    Scenario {
+        name: "prism-body",
+        run: scenarios::prism_body,
     },
     Scenario {
         name: "convex-hulls",
