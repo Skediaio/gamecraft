@@ -9402,3 +9402,61 @@ has a test, red before green).
 Out, and left open (`attachments.md`, *Open*): a suppressor on a kit weapon's model or on a
 `weapons` slot does not silence today (`sound::shot_level_db` reads the shooter's own `model`
 only); the eyepiece's picture through an `aim_zoom` mount whose model declares no lens.
+
+### 2026-12-09: A steering is a state the tyres' self-aligning moment moves once the driver lets go, a wheel the handbrake holds slides as a whole, and no pinned hash moves
+
+Vehicle dynamics step 8 (`design/vehicle-dynamics.md`, *Step 8*): the two items step 2 left
+open. In `gamecraft-world` the data (a wheel's `pneumatic_trail_m`, the `steering` block's
+`inertia_kg_m2` and `damping_nm_s`), in `gamecraft-sim` the model (`SteeringModel`, the slide
+of a contact the handbrake locks), in the engine the commands and the catalog.
+
+- **`steer` 0 with a `steering` block means *let go*; until today it meant *back to the centre
+  at the block's rate*.** The angle of the steering wheels and how fast it changes are the
+  steering's state, moved every substep by the moment of each steering wheel's tyre (its trail
+  times its sideways force) against the block's `inertia_kg_m2` and `damping_nm_s`. Chosen over
+  keeping the block's return rate and adding the moment on top: two models of one motion
+  cannot both be right, and a driver who lets go of a wheel gets the tyres' moment and nothing
+  else. What is lost: a steering that centred itself at a standstill; a driver who wants the
+  wheels straight asks for it. A vehicle without the block is as it was, to the bit.
+- **The defaults: a trail of 0.08 of the wheel's radius, 4.29 kg·m², 200 N·m·s, 5 N·m of
+  friction.** The trail is a wheel's field now (0 to 5 m), and its default is where step 4 put
+  it: an estimate of this repository, of the order public references give a road tyre (35 mm
+  at small slip angles); that it is greatest at no slip and falls to nothing at the peak of the
+  sideways force is Milliken and Milliken's (1995, chapter 2). The inertia is two of the
+  default wheels as discs. The damping is about critical for the default car (2.5 kN·m per
+  radian of steering on 4.29 kg·m²: 205), so it comes home without weaving; on the sprint's
+  5.5 t 4x4 (13 kN·m per radian) it leaves a damping ratio of 0.4 and the steering weaves past
+  the centre once: a pack tunes it. The friction is there so that a steering that drives
+  straight with the hand off keeps its hash to the bit and one that has come home stays there.
+- **A wheel the handbrake holds slides as a whole, and only that wheel.** Step 2's friction
+  ellipse left a locked wheel 0.79 of its load to hold a turn with (measured), so the
+  handbrake barely swung the nose: @DEC_TURN@. A locked tyre's force is the sliding friction
+  along the way its contact slides, so a wheel the handbrake holds, whose rim turns under a
+  quarter of its contact's speed, and whose contact slides faster than 0.5 m/s, gives the
+  curve's force at full slip times the sideways share of its slide (0.09 of the load when it
+  slides lengthways; all it had when it slides sideways only); its lengthways force is as it
+  was. Chosen over the same rule for every locked wheel: the driver of Ridgeback Run's pinned
+  lap brakes in its corners (53 of 933 input records, 41 of them steering), and a general rule
+  moved its hashes for a change that scene never asked for. The two floors are there for a car
+  parked on a slope with its handbrake on: a tyre that hardly moves holds as a spring does.
+- **The fence is the spring's.** The aligning moment of the tyres is a spring on the steering's
+  inertia and the damping a damper; a steering too light for them at the vehicle's
+  `wheel_substeps` is refused naming `steering.inertia_kg_m2`, the least inertia that stands
+  and the substeps that would do, as a strut too stiff is (2026-12-05).
+- **The name stays `aligning_torque_nm`.** The brief's `aligning_moment_nm` was not adopted:
+  the reading has had its name since step 4 and renames break readers for nothing.
+- **Hashes: none moves.** The steering's rate is hashed under the steering's mark, and only
+  while it turns: a world without a `steering` block, or with one whose wheels stand still,
+  hashes as before; no pinned play uses the handbrake. A new scene, `handbrake-turn` of
+  `gamecraft-wasmcheck` (two cars turn for a second and a half, the one on the handbrake
+  further; both steerings come home; both stop), pins the step natively and in wasm.
+- **Not in this step, and said so in the design.** Caster's mechanical trail, which a real
+  steering leans on at full lock where the tyre's own moment is small; the steering column and
+  its ratio; a wheel the service brakes lock, which keeps the ellipse's sideways force.
+
+Why: rule 3 (the step is a fixed order of sums and portable powers, and the state hash is the
+oracle: pinned natively and in wasm), rule 4 (`steer_deg`, `aligning_torque_nm` and the tyre's
+trail are read; the refusal names its field and the way out), rule 6 (the block is set while
+playing, and the fence speaks in `problems`), rule 8 (the trail, the inertia and the damping
+have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
+a hostile number is refused or ignored, never a panic).
