@@ -21,8 +21,8 @@ use gamecraft_engine::Session;
 use gamecraft_math::Rng;
 use gamecraft_net::session::{moving, record};
 use gamecraft_net::{
-    ClientId, ClientState, Event, Hello, Link, Loopback, NetClient, NetServer, Profile, Role,
-    SeatState, ServerConfig, SessionConfig, capture,
+    ClientId, ClientState, Event, Hello, INTERP_TICKS, Link, Loopback, NetClient, NetServer, Pose,
+    Profile, Replica, Role, SeatState, ServerConfig, SessionConfig, capture,
 };
 use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
 use serde_json::{Map, Value, json};
@@ -109,6 +109,11 @@ struct Host {
     applied: BTreeMap<(u32, u64), Map<String, Value>>,
     joined: BTreeMap<u32, (Role, Vec<EntityId>)>,
     absent: Vec<u32>,
+    /// The server's replicas of every tick.
+    history: BTreeMap<u64, BTreeMap<EntityId, Replica>>,
+    /// What each client showed after each tick: its index, the tick, its render tick, and
+    /// the pose of every moving entity it holds at that render tick.
+    shown: Vec<(usize, u64, u64, BTreeMap<EntityId, Pose>)>,
 }
 
 fn journal_len(session: &Session) -> u64 {
@@ -131,6 +136,8 @@ impl Host {
             applied: BTreeMap::new(),
             joined: BTreeMap::new(),
             absent: Vec::new(),
+            history: BTreeMap::new(),
+            shown: Vec::new(),
         }
     }
 
@@ -204,6 +211,7 @@ fn run(
         host.session.run("sim.step", &json!({"ticks": 1})).unwrap();
         assert_eq!(host.tick(), now);
         let replicas = capture(host.session.live().unwrap());
+        host.history.insert(now, replicas.clone());
         let frames = host.net.send(now, host.session.current_world(), &replicas);
         for (conn, frame) in frames {
             let peer = peers.iter_mut().find(|peer| peer.conn == conn).unwrap();
@@ -214,6 +222,13 @@ fn run(
                 peer.client.receive(&frame).unwrap();
             }
             peer.replies.extend(peer.client.take_replies());
+            let render = peer.client.render_tick();
+            let timeline = peer.client.timeline();
+            let poses = timeline
+                .entities()
+                .filter_map(|id| Some((id, timeline.pose(id, render)?)))
+                .collect();
+            host.shown.push((index, now, render, poses));
             let input = act(index, now, &mut peer.client);
             let stamped = input.as_ref().map(|input| (now + LEAD, input));
             if let Some((tick, input)) = &stamped {
@@ -576,4 +591,113 @@ fn hostile_packets_are_errors_never_panics_and_do_not_disturb_another_seat() {
     assert_eq!(stats.inputs_missing, 0);
     assert!(stats.inputs_applied > 50, "{stats:?}");
     assert!(host.net.stats().bad_packets > 1000);
+}
+
+/// The distance between a shown pose and a replica, metres.
+fn off_m(pose: &Pose, replica: &Replica) -> f64 {
+    let p = replica.position();
+    (0..3)
+        .map(|k| (pose.position[k] - p[k]).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Step 3's oracle: what a client shows of another player is where the server had it
+/// `interp_ticks` before the newest state the client heard of, exactly where a state of that
+/// tick arrived and on the line between two states elsewhere, across lost packets; and an
+/// engine session over the client's world answers `entity.get` with it.
+#[test]
+fn a_client_shows_the_other_player_where_the_server_had_it_interp_ticks_ago() {
+    let (world, ids, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    for (conn, name) in ["ana", "ben"].into_iter().enumerate() {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, Role::Player), world.clone()).unwrap();
+        peers.push(peer(conn, client, lossy(), u64::from(conn) * 11));
+    }
+    run(&mut host, &mut peers, 1..=360, |index, now, client| {
+        (client.state() == ClientState::Seated).then(|| walk(index, now))
+    });
+    assert!(peers.iter().all(|peer| peer.down.stats().lost > 5));
+    // Each player's own character and the other's.
+    let own = |index: usize| host.joined.get(&(index as u32 + 1)).unwrap().1[0];
+    assert_eq!([own(0), own(1)], [ids[0], ids[1]]);
+
+    let (mut exact, mut between, mut worst) = (0, 0, 0.0_f64);
+    for (index, now, render, poses) in &host.shown {
+        let other = own(1 - index);
+        let Some(pose) = poses.get(&other) else {
+            continue;
+        };
+        // Once the client hears of the server, the render tick follows it at `interp_ticks`
+        // and the latency.
+        if *now > 60 {
+            assert!(
+                *render + INTERP_TICKS <= *now && *now <= *render + INTERP_TICKS + 20,
+                "client {index} at {now} shows {render}"
+            );
+        }
+        let server = host.history.get(render).unwrap().get(&other).unwrap();
+        let off = off_m(pose, server);
+        worst = worst.max(off);
+        if peers[*index].client.timeline().has_state(other, *render) || *pose == Pose::of(server) {
+            exact += 1;
+        } else {
+            between += 1;
+        }
+        // A walk at a few metres a second, turning slowly: between two states a few ticks
+        // apart the straight line is centimetres from the path.
+        assert!(
+            off < 0.05,
+            "client {index} at {now}: {off} m off at {render}"
+        );
+    }
+    println!("shown: {exact} on a state, {between} between; worst {worst:.4} m");
+    // States arrive every third tick and the render tick is six behind the newest, so it
+    // falls on a state unless that state's packet was lost.
+    assert!(exact > 200 && between > 20, "{exact} {between}");
+
+    // `entity.get` on a client: an engine session over its world at a tick of a state it
+    // received answers the server's replica of that tick, to the millimetre.
+    let client = &peers[0].client;
+    let other = own(1);
+    let tick = (0..=client.render_tick())
+        .rev()
+        .find(|tick| client.timeline().has_state(other, *tick))
+        .unwrap();
+    let mut session = Session::new(client.world_at(tick));
+    let got = session.run("entity.get", &json!({"id": other.0})).unwrap();
+    let server = host.history.get(&tick).unwrap().get(&other).unwrap();
+    let position: Vec<f64> = serde_json::from_value(got["position"].clone()).unwrap();
+    assert_eq!(position, server.position().to_vec(), "{got}");
+    let yaw = got["rotation_y_deg"].as_f64().unwrap();
+    let want = gamecraft_net::replica::turn_to_deg(server.rotation[0]);
+    assert!((yaw - want).abs() < 1e-9, "{yaw} {want}");
+    // The proxy is a record of the server's, without a pose of its own: its components are
+    // the server's.
+    let ours = client.world().entity(other).unwrap();
+    assert_eq!(
+        ours.components,
+        host.session
+            .current_world()
+            .entity(other)
+            .unwrap()
+            .components
+    );
+    // `net.state` of a client says what it shows.
+    let state = client.state_json();
+    assert_eq!(state["render_tick"], json!(client.render_tick()));
+    assert_eq!(state["interp_ticks"], json!(INTERP_TICKS));
+}
+
+#[test]
+fn a_client_refuses_an_interpolation_delay_past_ten_seconds() {
+    let (world, _, _) = world();
+    let mut client = NetClient::new(hello("ana", Role::Player), world).unwrap();
+    client.set_interp_ticks(0).unwrap();
+    client.set_interp_ticks(600).unwrap();
+    let error = client.set_interp_ticks(601).unwrap_err().to_string();
+    assert!(error.contains("interp_ticks"), "{error}");
 }

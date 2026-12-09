@@ -3,7 +3,7 @@
 Decided 2026-12-09 (`decisions.md`, *The network model*). It replaces the proposal of
 2026-12-05, which had every client simulate the whole world from the server's journal. That
 proposal was written before the target was known; what it got right is kept and named below.
-Steps 1 and 2 of the plan are built (`crates/gamecraft-net`); everything else named here that
+Steps 1 to 3 of the plan are built (`crates/gamecraft-net`); everything else named here that
 does not exist yet is *(planned)*.
 
 ## The target
@@ -499,6 +499,36 @@ master, every link at 3 ticks of latency, 2 of jitter, 10 % loss and 5 % duplica
 [`NetServer`]: ../../crates/gamecraft-net/src/session.rs
 [`NetClient`]: ../../crates/gamecraft-net/src/session.rs
 
+## As built: step 3 (2026-12-09)
+
+A client's world, in `gamecraft-net`'s `view` module and `NetClient`:
+
+- **The timeline.** After every state packet the client keeps, per entity it holds, the
+  states it received with the server's tick each is of (at most 32 each). An entity it no
+  longer holds is forgotten.
+- **The render tick** is `interp_ticks` (6 by default, at most 600) behind the newest state
+  received. At six, with a state every third tick, one lost packet is bridged: the render
+  tick still lies between two states.
+- **The pose** at the render tick is the state of that tick when one arrived, exactly (the
+  millimetres back to metres, as the server's replica); between two states, on the straight
+  line between them, each angle the shorter way round. Before the first state it is the first,
+  past the newest the newest: a proxy is never extrapolated, never somewhere the server did not
+  put it.
+- **`NetClient::shown_world`** (and `world_at(tick)`) is the document the client holds with
+  every moving entity placed at its pose: a `World`, so an engine session over it answers
+  `world.inspect` and `entity.get`, and a renderer draws it. Nothing in it is stepped; no
+  behaviour or input moves a proxy. `net.state` of a client gives `render_tick` and
+  `interp_ticks`.
+
+The design's *`Sim` of its own* on the client is left to step 4, which needs it for the
+prediction of the client's own character; for the others a world placed at the render tick is
+the whole of it.
+
+| Test | Oracle |
+|---|---|
+| `tests/session.rs`: a client shows the other player where the server had it | over links that lose 10 % and duplicate 5 %, after every tick and for each client, the other player's shown pose equals the server's replica of the render tick wherever a state of that tick arrived, and is within 5 cm of it where the render tick fell between states; the render tick follows the server's at `interp_ticks` plus the latency; `entity.get` through an engine session over the client's world answers the server's replica of that tick to the millimetre |
+| `apps/gamecraft-cli/tests/net_view.rs` | a picture of a client's world from over its own character's shoulder shows the other player: drawn without that proxy, the picture differs by thousands of pixels centred where the shown pose projects (`net-view-client.png`) |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -515,7 +545,7 @@ nothing of a step keeps its file text and its hash.
    `environment.set` reach both clients in journal order, each client's document of its
    relevant entities equals the server's, an input lost once still acts in its tick, and
    `net.state` reports it all.
-3. **A client's world.** The client session: the static document and the proxies in a `Sim`
+3. **A client's world.** Built 2026-12-09, above. The client session: the static document and the proxies in a `Sim`
    of its own; replicas written into it at the render tick, interpolated; proxies that no
    behaviour or input steps; `world.inspect`, `entity.get` and `view.render` on a client.
    **Done when** a client's `entity.get` of a remote character is the server's of

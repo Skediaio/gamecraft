@@ -29,8 +29,8 @@ milestone below has a *Done when*. The order:
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
-3. **M9, many players**: the model is decided and its first two steps built (2026-12-09);
-   then the eight other steps of `design/networking.md`, proven by the networked example.
+3. **M9, many players**: the model is decided and its first three steps built (2026-12-09);
+   then the seven other steps of `design/networking.md`, proven by the networked example.
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -50,7 +50,7 @@ What is left, per milestone (the details are in each section):
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08), a hedge as a wall and a fallen trunk as cover (2026-12-08) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
-| M9 Many players | the model decided; steps 1 and 2 of ten built, the replication core and the session over it, without a socket (2026-12-09, `design/networking.md`) | steps 3 to 10 of the design: a client's world, prediction, sockets, rights, late join, events and lag compensation, scale, the networked example |
+| M9 Many players | the model decided; steps 1 to 3 of ten built, the replication core, the session over it and a client's world, without a socket (2026-12-09, `design/networking.md`) | steps 4 to 10 of the design: prediction, sockets, rights, late join, events and lag compensation, scale, the networked example |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
@@ -1799,8 +1799,13 @@ Ten steps:
   buffered by tick; a silent seat goes absent. Over lossy links a game master's commands reach
   both players in journal order, their documents equal the server's for what they hold, and
   every input acts in its tick (`design/networking.md`, *As built: step 2*).
-- **Steps 3 to 10**: a client's world with interpolated proxies; prediction
-  and reconciliation; sockets (`gamecraft-cli serve --net`, the page's `?net=`); rights and
+- ~~**Step 3, a client's world**~~: built 2026-12-09 (`gamecraft-net`'s `view`). The states a
+  client received kept by tick; the others shown `interp_ticks` (6) behind the newest,
+  interpolated and never extrapolated; `NetClient::shown_world` is a `World` an engine session
+  answers `entity.get` over and a renderer draws. Over lossy links the shown pose is the
+  server's of the render tick, exactly where its state arrived (`design/networking.md`,
+  *As built: step 3*).
+- **Steps 4 to 10**: prediction and reconciliation; sockets (`gamecraft-cli serve --net`, the page's `?net=`); rights and
   game masters; late join, return and the long run; events and lag compensation; scale (128
   clients, 5000 entities, the grid, WebTransport); the networked example.
 

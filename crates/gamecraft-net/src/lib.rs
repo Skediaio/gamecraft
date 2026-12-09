@@ -20,7 +20,10 @@
 //!   ([`message`]: requests, replies, the edits of the document and the records of moving
 //!   entities), and the inputs buffered by tick ([`input`]: the binary input record); and
 //!   [`NetClient`], which says hello, keeps its document and sends its inputs with the ones
-//!   not yet acknowledged.
+//!   not yet acknowledged;
+//! - [`view`]: what a client shows (step 3): the [`Timeline`] of the states it received and
+//!   the others' poses at the render tick, interpolated, so that [`NetClient::shown_world`] is
+//!   a world an engine session reads (`entity.get`) and a renderer draws.
 //!
 //! There is no socket, no clock and no thread here: time is the tick a caller hands in, and a
 //! whole server with its clients is a pure function of its seeds, which is what its tests pin.
@@ -44,6 +47,7 @@ pub mod reliable;
 pub mod replica;
 pub mod server;
 pub mod session;
+pub mod view;
 pub mod wire;
 
 pub use client::{Client, ClientStats, Held};
@@ -58,6 +62,7 @@ pub use session::{
     ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats, SessionConfig,
     SessionStats,
 };
+pub use view::{INTERP_TICKS, Pose, Timeline};
 
 /// The version of the protocol this build speaks: the first byte of every packet.
 pub const PROTOCOL_VERSION: u8 = 1;

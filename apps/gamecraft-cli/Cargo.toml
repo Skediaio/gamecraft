@@ -30,3 +30,5 @@ serde_json = { workspace = true }
 png = { workspace = true }
 # The turn of a frame a test expects (attachment.posed).
 gamecraft-math = { workspace = true }
+# A client's world drawn (net_view).
+gamecraft-net = { workspace = true }

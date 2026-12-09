@@ -42,6 +42,7 @@ use crate::packet::{
 use crate::reliable::{Inbox, Outbox};
 use crate::replica::Replica;
 use crate::server::{ClientId, PeerStats, Server, ServerConfig};
+use crate::view::{INTERP_TICKS, Timeline};
 use crate::{MAX_CLIENTS, MAX_INPUTS_PER_PACKET, MAX_PACKET_BYTES, NetError};
 
 /// How often a client says hello until it is answered, ticks.
@@ -1254,6 +1255,10 @@ pub struct NetClient {
     replies: Vec<(u64, Result<Value, String>)>,
     edits: VecDeque<(u64, Option<String>)>,
     clock: Option<Clock>,
+    /// The states received, by tick, for what the client shows.
+    timeline: Timeline,
+    /// How far behind the newest state the client shows the others, ticks.
+    interp_ticks: u64,
     stats: NetClientStats,
 }
 
@@ -1280,8 +1285,51 @@ impl NetClient {
             replies: Vec::new(),
             edits: VecDeque::new(),
             clock: None,
+            timeline: Timeline::new(),
+            interp_ticks: INTERP_TICKS,
             stats: NetClientStats::default(),
         })
+    }
+
+    /// Shows the others `ticks` behind the newest state received (default
+    /// [`INTERP_TICKS`]); at most 600.
+    pub fn set_interp_ticks(&mut self, ticks: u64) -> Result<(), NetError> {
+        if ticks > 600 {
+            return Err(NetError::Config {
+                field: "interp_ticks",
+                detail: format!(
+                    "{ticks}; a client shows the others 0 to 600 ticks in the past (6 bridges \
+                     one lost packet at twenty a second)"
+                ),
+            });
+        }
+        self.interp_ticks = ticks;
+        Ok(())
+    }
+
+    /// The states received, by tick.
+    pub fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// The tick the client shows: `interp_ticks` behind the newest state received.
+    pub fn render_tick(&self) -> u64 {
+        self.timeline.render_tick(self.interp_ticks)
+    }
+
+    /// The client's world at the server's tick `tick`: the document it holds with every
+    /// moving entity it holds placed where it was then, interpolated between the states
+    /// around that tick (`view`). Nothing in it is stepped: the proxies are where the server
+    /// put them.
+    pub fn world_at(&self, tick: u64) -> World {
+        let mut world = self.world.clone();
+        self.timeline.place(&mut world, tick);
+        world
+    }
+
+    /// The client's world as it is shown: at the render tick ([`NetClient::render_tick`]).
+    pub fn shown_world(&self) -> World {
+        self.world_at(self.render_tick())
     }
 
     /// Where the client is in the handshake.
@@ -1382,6 +1430,7 @@ impl NetClient {
             }
             TYPE_STATE => {
                 self.replication.receive(bytes)?;
+                self.timeline.record(&self.replication);
                 self.drop_acknowledged_inputs();
                 Ok(())
             }
@@ -1598,6 +1647,8 @@ impl NetClient {
             "inputs_pending": self.inputs.len(),
             "inputs_sent": self.stats.inputs_sent,
             "held": self.replication.len(),
+            "render_tick": self.render_tick(),
+            "interp_ticks": self.interp_ticks,
             "document": {
                 "entities": self.world.entity_count(),
                 "edits": self.stats.doc_edits,
