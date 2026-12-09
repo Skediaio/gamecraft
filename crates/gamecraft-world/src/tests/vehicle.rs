@@ -938,7 +938,7 @@ fn a_tyre_s_pneumatic_trail_and_the_steering_s_inertia_and_damping_are_written_o
     assert!(text.contains(r#""steering":{"rate_dps":60.0}"#), "{text}");
     let read = |fields: &str| {
         serde_json::from_str::<Component>(&format!(
-            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0.0,-1.3],"steer":true}}],"steering":{{"rate_dps":60.0{fields}}}}"#
+            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0.0,-1.3],"steer":true}}],"steering":{{"rate_dps":60.0{fields}}}}}"#
         ))
         .unwrap()
     };
