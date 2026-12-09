@@ -1984,7 +1984,11 @@ fn the_revive_downed_scenario_stabilises_unstabilises_heals_revives_and_lets_one
 
 /// The hashes of the incapacitation are pinned: what a tourniquet, its removal, a heal and
 /// a revive do to a character down and alive, and what is hashed of them, moves them on
-/// purpose, natively and in wasm alike.
+/// purpose, natively and in wasm alike. The last is the text of the revived and the dead
+/// characters' state, not a state hash: it lists `up_since_tick` of the revived for half a
+/// minute (a record for a picture, in no hash: 2026-12-09, `design/animation.md`, *Down and
+/// alive, and getting up*), and moved for that alone; the state hashes and the events are
+/// those of 2026-12-05.
 #[test]
 fn the_revive_downed_scenario_hashes_as_pinned() {
     let o = outcome("revive-downed");
@@ -2003,7 +2007,7 @@ fn the_revive_downed_scenario_hashes_as_pinned() {
         ("tick 1380", "bdcd8d3ba61c1a77"),
         ("the second died", "d5dee39a2ace67d2"),
         ("17 events", "21aec0c2c6f7e363"),
-        ("the revived and the dead", "ffd95b45fe735079"),
+        ("the revived and the dead", "7193a0248729ba19"),
     ];
     assert_eq!(got, pinned, "{got:?}");
 }

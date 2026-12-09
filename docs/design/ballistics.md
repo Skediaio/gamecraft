@@ -2373,5 +2373,7 @@ The open item closed: `animation.md`, *Down and alive, and getting up*, has the 
   `gamecraft-sim/tests/it/revive.rs` and `gamecraft-engine/tests/it/revive.rs` (the tick kept
   half a minute, to the tick), the unit test of `incapacity.rs` (the record in no hash). The
   tests were committed before what makes them pass: the engine's failed on the missing field,
-  the others did not compile without the module. No pinned hash is meant to move: the
-  wasm-hash job of the full gate is to say so.
+  the others did not compile without the module. No state hash moved: the wasm-hash job of
+  the full gate says so, natively and in wasm. One pin of a state's text did, on purpose:
+  `revive-downed`'s "the revived and the dead" is the `sim.state` of the two, which lists
+  `up_since_tick` (re-pinned 2026-12-09).
