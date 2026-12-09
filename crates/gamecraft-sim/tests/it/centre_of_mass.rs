@@ -366,36 +366,35 @@ fn dive_under_braking(offset_m: [f64; 3]) -> (f64, f64) {
 
 #[test]
 fn a_car_dives_less_under_braking_with_its_centre_of_mass_lowered() {
-    // Braking at `a` moves `m a h / L` of the car's weight from the rear axle to the front
-    // one, `h` the height of the centre of mass and `L` the wheelbase. Each axle's two
-    // springs give `2 x 30 m` newtons a metre, so the front sinks and the rear rises by `a h
-    // / (60 L)`, and the nose dives by twice that over the wheelbase: `a h / (30 L^2)`
-    // radians, steady. The dive is in proportion to the height of the centre.
-    let (high_dive, high_m) = dive_under_braking([0.0; 3]);
-    let (low_dive, low_m) = dive_under_braking([0.0, -0.5, 0.0]);
+    // Braking at `a` moves weight from the rear axle to the front one in proportion to the
+    // height of the centre of mass: `m a / L` newtons for every metre of height, `L` the
+    // wheelbase. Each axle's two springs give `2 x 30 m` newtons a metre, so for every metre
+    // the centre is lowered the front sinks and the rear rises `a / (60 L)` less, and the
+    // nose dives `a / (30 L^2)` radians less: 1.4 degrees a metre here. That slope holds
+    // wherever the wheel model takes the height from, so it is what is measured: the peak
+    // of the dive with the centre where the box has it, 0.15 m lower and 0.3 m lower.
+    const STEP_M: f64 = 0.15;
+    let dives = [0.0, -STEP_M, -2.0 * STEP_M].map(|y| dive_under_braking([0.0, y, 0.0]));
     // The centre of the box is 0.3 m above its base, which rides at the rest length and
-    // the radius less the sag `g / (4 x 30)`; lowered, half a metre below that.
+    // the radius less the sag `g / (4 x 30)`; lowered, that much below it.
     let ride = REST_M + RADIUS_M - GRAVITY_MPS2 / (4.0 * STIFFNESS);
-    assert!((high_m - (ride + 0.3)).abs() < 0.02, "{high_m} m");
-    assert!((low_m - (ride - 0.2)).abs() < 0.02, "{low_m} m");
-    let steady = |h: f64| {
-        let a = BRAKE_N / MASS_KG;
-        (a * h / (STIFFNESS * WHEELBASE_M * WHEELBASE_M)).to_degrees()
-    };
-    // The peak of the dive is the steady angle and what the springs swing beyond it: at
-    // least most of it, at most twice.
-    for (dive, h) in [(high_dive, high_m), (low_dive, low_m)] {
+    for ((_, h), lowered) in dives.into_iter().zip([0.0, STEP_M, 2.0 * STEP_M]) {
         assert!(
-            dive > 0.6 * steady(h) && dive < 2.0 * steady(h),
-            "a dive of {dive} degrees with the centre {h} m up; steady {}",
-            steady(h)
+            (h - (ride + 0.3 - lowered)).abs() < 0.02,
+            "{h} m: {dives:?}"
         );
     }
-    // Lowered from 0.87 m to 0.37 m, it dives well under two thirds as far.
-    assert!(
-        low_dive < 0.65 * high_dive,
-        "{low_dive} degrees lowered against {high_dive}"
-    );
+    let [(plain, _), (lower, _), (lowest, _)] = dives;
+    // It dives, and less with every step down.
+    assert!(plain > 0.3 && lower < plain && lowest < lower, "{dives:?}");
+    let a = BRAKE_N / MASS_KG;
+    let per_step = (a * STEP_M / (STIFFNESS * WHEELBASE_M * WHEELBASE_M)).to_degrees();
+    for less in [plain - lower, lower - lowest] {
+        assert!(
+            (less - per_step).abs() < 0.3 * per_step,
+            "{less} degrees less for {STEP_M} m, the closed form says {per_step}: {dives:?}"
+        );
+    }
 }
 
 #[test]
