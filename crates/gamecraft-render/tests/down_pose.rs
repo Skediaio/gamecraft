@@ -894,11 +894,17 @@ fn a_body_down_and_alive_breathes_and_a_revived_one_gets_up() {
     );
     assert!(halfway.problems.is_empty(), "{:?}", halfway.problems);
     let half_pelvis = joint_in_picture(&r, id, &sk, "pelvis");
+    let half_head = joint_in_picture(&r, id, &sk, "head");
     let _ = still(&mut r, camera, since + 2.0 * GET_UP_S, None);
     let up_pelvis = joint_in_picture(&r, id, &sk, "pelvis");
+    let up_head = joint_in_picture(&r, id, &sk, "head");
     println!(
         "the pelvis lies at {lying_pelvis:?}, is halfway at {half_pelvis:?} and stands at \
          {up_pelvis:?}"
+    );
+    println!(
+        "the head is halfway at {half_head:?} and stands at {up_head:?} (the body's up, \
+         halfway: {(half_head - half_pelvis).normalize().to_array():?})"
     );
     assert!(up_pelvis.y > 0.8, "it stands: {up_pelvis:?}");
     assert!(

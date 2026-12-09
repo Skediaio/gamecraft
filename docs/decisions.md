@@ -9689,9 +9689,20 @@ a revived one was upright again in one tick. Decisions:
   **In no state hash:** nothing in the simulation acts on it, the `revived` event and the
   journal say the tick, and a record in the hash would move every pinned hash of a revive for
   a picture's sake. A unit test clears the record and finds the same hash; the wasm-hash job
-  of the full gate is to confirm that no pin moved. `sim.state`, `sim.step` and `gm.overview`
+  of the full gate found every state hash the same, natively and in wasm. One pin of a
+  state's *text* moved on purpose: the wasmcheck scenario `revive-downed` hashes the
+  `sim.state` of the revived and the dead, which lists the tick (re-pinned 2026-12-09).
+  `sim.state`, `sim.step` and `gm.overview`
   list it as `up_since_tick` while it is kept (rule 4: whatever the engine knows, an agent
   can ask for).
+- **The first frame of getting up restarts the character's locomotion.** The blend goes to
+  what the locomotion draws, and nothing of a state plays on the step it is entered (0.2 s to
+  fade in, a picture's step cut at a quarter of a second): the full gate of 2026-12-09 found
+  a revived body still lying three quarters of a second after it came up, in a still whose
+  host had drawn no frame between. A restart leaves the stance alone from the first step; a
+  crossfade asked for later, into a walk, is not cut short. Chosen over blending to the stance
+  pose regardless of the locomotion: at 1 the get-up hands over to what the locomotion draws,
+  and that must be the same pose.
 - **What a still can do.** The renderer keeps the pose a body down and alive was last drawn
   in; a picture that never drew it lying (a still asked between the down and the revive, with
   no frame between) has nothing to get up from and shows the stance. Reconstructing the lying

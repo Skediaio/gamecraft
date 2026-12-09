@@ -22,7 +22,9 @@
 //!   the joints' local transforms on the line and along the arc, so no bone is stretched,
 //!   and the pelvis carried from where it lay to where it stands by the one screw motion
 //!   that takes it there (`screw`): for a body on its side a swing up about a line by its
-//!   feet.
+//!   feet. The first frame of getting up restarts the character's locomotion in that stance
+//!   ([`crate::locomotion::LocomotionState::restart`]): what the blend goes to is what the
+//!   locomotion draws, and its crossfade out of prone would only lag that.
 //!
 //! The host says which it is ([`Life::of`]) as it hands the body over
 //! ([`crate::rig::BodyMotion::life`]); the renderer never asks the simulation. Like the pose,

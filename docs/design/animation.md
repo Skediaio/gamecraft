@@ -505,12 +505,20 @@ by the engine from its skeleton, as the pose of a seat is; no asset of its own i
   by where they were and its head travels about two metres. At 0 it is the picture it lay in;
   at 1 the stance. A picture that never drew the body
   lying (a still asked of a host that drew no frame between the down and the revive) has
-  nothing to get up from and shows the stance.
+  nothing to get up from and shows the stance. **The first frame of getting up restarts the
+  character's locomotion in that stance** (`LocomotionState::restart`): the blend goes to what
+  the locomotion draws, and its crossfade out of prone would else lag it (nothing of a state
+  plays on the step it is entered, 0.2 s to fade in, and a picture's step is cut at a quarter
+  of a second). Found on the full gate of 2026-12-09, on the first run of the still: a host
+  that drew no frame between the down and a picture three quarters of a second after the
+  revive showed the body still lying, its pelvis over its feet.
 - **The simulation keeps one thing more** for it: `Sim::up_since_tick`, the tick a character
   came back up in, kept half a minute (`incapacity.rs`, `UP_SINCE_KEPT_TICKS`). Not in the
   state hash: the `revived` event and the journal say the tick, and nothing in the simulation
   acts on it; a unit test of `incapacity.rs` clears the record and finds the same hash. No
-  pinned hash moved. Down again, the tick goes.
+  state hash moved. One pin of a state's *text* did, on purpose: the wasmcheck scenario
+  `revive-downed` hashes the `sim.state` of the revived and the dead, which lists
+  `up_since_tick` (re-pinned natively and as wasm on 2026-12-09). Down again, the tick goes.
 
 The same inputs give the same bits; nothing of this module is hashed and nothing reaches the
 simulation (rule 9: `gamecraft-render` reads the simulation's record through what the host
@@ -535,7 +543,12 @@ its feet travel less far than the head does; nothing changes for a pose that is 
 share that is not a number, a body without a pelvis, a body without hands by the name. In the
 simulation: `gamecraft-sim/tests/it/revive.rs` (the tick kept half a minute to the tick, gone
 for one that goes down again, never for the dead a command raises) and
-`gamecraft-engine/tests/it/revive.rs` (`sim.step` and `sim.state` list `up_since_tick`).
+`gamecraft-engine/tests/it/revive.rs` (`sim.step` and `sim.state` list `up_since_tick`), and
+`crates/gamecraft-render/tests/locomotion.rs` (a state restarted plays the stance of the
+motion alone from its first step, to the bit as one that stood all along; not restarted, the
+prone pose to the bit on the step the stance is entered). In the wasmcheck scenario
+`revive-downed` the state hashes and the events are those of 2026-12-05 and its pin of the
+state's text moved for `up_since_tick`.
 Drawn, on the full gate's GPU shard: a dead body lies still though its model's `prone_idle` is
 animated (two pictures three seconds apart, pixel for pixel, one palette to the bit), a body
 down and alive at the bottom of a breath with nothing else to move is the dead body's pose to

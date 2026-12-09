@@ -2993,6 +2993,10 @@ pub struct WorldRenderer {
     /// The pose each character down and alive was last drawn lying in, by entity: what it
     /// gets up from once it is up again ([`crate::downpose`], *Getting up*).
     lying: BTreeMap<EntityId, crate::downpose::Lying>,
+    /// The characters that got up from lying in the frame or picture before, by entity: the
+    /// first frame of getting up restarts a character's locomotion in its stance
+    /// ([`LocomotionState::restart`]), the ones after step it as ever ([`crate::downpose`]).
+    rising: BTreeMap<EntityId, ()>,
     /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
     /// and node ([`Self::reload_offsets`]).
     reload_offsets: BTreeMap<(EntityId, String), Vec3>,
@@ -3704,6 +3708,7 @@ impl WorldRenderer {
             plays: BTreeMap::new(),
             downs: BTreeMap::new(),
             lying: BTreeMap::new(),
+            rising: BTreeMap::new(),
             reload_offsets: BTreeMap::new(),
             holds: BTreeMap::new(),
             gear: BTreeMap::new(),
@@ -5988,6 +5993,7 @@ impl WorldRenderer {
             downs,
             holds,
             lying,
+            rising,
             gear,
             socket_frames,
             ..
@@ -6039,8 +6045,18 @@ impl WorldRenderer {
                     .is_some_and(Entity::is_down);
                 let life = bodies.get(id).map_or(downpose::Life::Up, |b| b.life);
                 let playing = if down && !life.breathes() { 0.0 } else { dt };
+                let showing = life.shows(down);
+                // The first frame of getting up from lying: its locomotion starts over in the
+                // stance it is in now. What the get-up blends to is what the locomotion draws,
+                // and its crossfade out of prone would only lag that: nothing of the stance
+                // plays on the step it is entered, so a host that drew no frame between (a
+                // still after the revive) blended the body to the prone pose it is leaving.
+                let starts_rising = showing == downpose::Showing::Rises && !rising.contains_key(id);
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) if !seated => {
+                        if starts_rising {
+                            state.restart();
+                        }
                         state.step(set, &rig.skeleton, &motion, playing).drawn
                     }
                     _ => rig.skeleton.stance(&rig.stance, &motion),
@@ -6193,8 +6209,9 @@ impl WorldRenderer {
                 // over [`downpose::GET_UP_S`] from the pose it was last drawn lying in
                 // ([`crate::downpose`]). What the host says of it stands under the world's:
                 // one the world shows up does not breathe, one it shows down does not get up.
-                match life.shows(down) {
+                match showing {
                     downpose::Showing::Breathes => {
+                        rising.remove(id);
                         let e = world.and_then(|w| w.entity(*id));
                         // A clip named `down` in the model plays over the whole body, looped,
                         // from the entity's own point of it; without one, the procedural breath.
@@ -6231,6 +6248,7 @@ impl WorldRenderer {
                         }
                     }
                     downpose::Showing::Rises => {
+                        rising.insert(*id, ());
                         let share = match life {
                             downpose::Life::GettingUp { since_s } => {
                                 downpose::get_up_share(since_s, time_s)
@@ -6253,6 +6271,7 @@ impl WorldRenderer {
                     }
                     downpose::Showing::AsItIs => {
                         lying.remove(id);
+                        rising.remove(id);
                     }
                 }
                 let globals = rig.skeleton.globals(&drawn.pose);
@@ -6666,8 +6685,10 @@ impl WorldRenderer {
         }
         built.characters = characters;
         raised.retain(|id, _| held_now.contains_key(id));
-        // What is kept of a character down and alive goes with the character.
+        // What is kept of a character down and alive, and of one getting up, goes with the
+        // character.
         lying.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
+        rising.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
         *holds = holds_now;
         *gear = gear_now;
         for note in notes {
