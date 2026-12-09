@@ -80,6 +80,7 @@ crates/
   gamecraft-index        L4  the derived SQL index of a project (Turso), native only
   gamecraft-gm           L4  extension: the game master's mode of the window (a rule of the world turns it on)
   gamecraft-wasmcheck    L4  deterministic scenarios run natively and as wasm in Node; their hashes must match
+  gamecraft-net          L4  many players: replicas of what moves, relevancy, acknowledged deltas in a byte budget, a loopback link
 apps/
   gamecraft-cli          L5  headless CLI: commands, run, batch, serve, mcp, render
   gamecraft              L5  the window, native and in the browser: walk, look, play (winit on wgpu)

@@ -8,6 +8,92 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: The network model: an authoritative server that replicates relevant state, clients that predict what they play, and the seven forks closed
+
+M9. The developer gave the target on 2026-12-09 and left the model to whoever builds it: one
+open world tens of kilometres wide with AI, vehicles and props, up to about 64 to 128 players
+and game masters, late joins and returns over sessions of hours, native and browser clients
+together, and a player's own character and vehicle that answer at once at 50 to 200 ms. The
+proposal of 2026-12-05 (every client simulates the whole world from the server's journal, with
+rollback) was written before that target and is replaced; `design/networking.md` is rewritten
+to the model below, with its sources. The seven forks of *Networking model* (*Open*) are
+closed:
+
+1. **The model: an authoritative server with state replication by relevancy, and prediction of
+   the player's own entities.** The server alone simulates the world; each client is sent the
+   quantised state of the entities relevant to it, as acknowledged differences, most urgent
+   first, within a byte budget; a client predicts its own character and the vehicle it drives
+   with the same simulation code and corrects itself against the server's exact answer.
+   *Rejected:* the proposal's input-authoritative journal with rollback (the client's work
+   grows with the world and is redone on every correction, at a cost of the latency in ticks;
+   the public record has it at 2 to 8 players and nothing near 64; a join pays for the
+   session's length; every client holds everything), and plain lockstep (the same, plus a
+   round trip of input delay and a wait for the slowest peer).
+2. **The whole world on every client: no.** A client holds the static document and the moving
+   entities relevant to it, and nothing else. *Rejected:* accepting that a browser can read the
+   whole world, which the proposal itself ruled out for play against strangers; a server for
+   128 people is that.
+3. **Behaviours are simulated by the server alone.** A client receives what they do, as state,
+   document edits and events. *Rejected:* behaviours on every client, which need every input
+   they read, the whole world again.
+4. **The transport: one link of datagrams; WebSocket first, WebTransport second, WebRTC not.**
+   The protocol treats every packet as one that may be lost, repeated or late, and builds its
+   own small reliable channel for what must arrive, so the same packets run on a WebSocket
+   (every browser, never lost, sometimes stalled) and on WebTransport datagrams (Chrome 97,
+   Firefox 114, Safari 26.4; Baseline since March 2026), which a client tries first once the
+   link exists and falls back from. *Rejected:* a protocol that needs TCP's order (it would
+   keep head-of-line stalls for good), WebTransport alone (older browsers, networks that block
+   UDP), and WebRTC data channels (ICE, STUN, TURN and a signalling channel for a client and a
+   server that need none).
+5. **The snapshot at join: the document and the neighbourhood, never a replay.** A joining
+   client receives what the server's document differs by from the project both opened, as one
+   compacted document, then the relevant entities whole, nearest first, as any client without
+   baselines does. Its cost does not grow with the hours played. *Rejected:* a save replayed
+   with ten-minute epochs (it bounds the replay instead of removing it, and needs the whole
+   world on the client), and a binary snapshot of the whole simulation (the same). Epochs
+   stay, as the persistent server's own saves.
+6. **An absent player's character: a neutral input by default**, with `hold`, `release` and
+   `remove` as the document's other choices, after 10 seconds without a packet; the seat is
+   kept 300 seconds for its token. *Rejected as the default:* holding the last input (a
+   character that walks on and keeps firing with nobody there).
+7. **The bind address: `127.0.0.1` by default**, opened on purpose by the host. *Rejected:*
+   listening on every address by default (a server nobody meant to publish).
+
+What goes with them:
+
+- **Determinism is kept and is no longer what carries a session.** The server's journal, its
+  saves and its state hash are as they are; the client's predictor is the simulation itself,
+  so a prediction is wrong only when something it could not know touched it; and a server
+  with its clients over the loopback is a pure function of its seeds. A client has no state
+  hash of the server to compare, so three exact oracles replace it: a replica equals the
+  server's quantised state of the tick it is labelled with (built, step 1); a hash over the
+  replicas a client acknowledged (step 7); and the predicted character against the server's
+  unquantised state at each acknowledged input (step 4). M9's *Done when* is reworded to
+  them.
+- **State is quantised to integers on the server** (a millimetre, a 65536th of a turn, a
+  centimetre a second), so equality is exact and a difference is small integers. A millimetre
+  holds over the whole range: distance from the origin costs bytes in a first record, never
+  precision.
+- **Baselines are per entity, not per snapshot**, moved by the acknowledgement of the packet
+  that carried the state. With a byte budget not every entity is in every packet, so a
+  snapshot both sides hold whole does not exist.
+- **The server is the only authority.** No client owns a body or decides a hit; shared
+  authority is documented as fit for co-operative play only.
+- **Lag compensation rewinds what the shooter saw, capped at 250 ms**, and a game may change
+  the cap or turn it off.
+- **The numbers are a start, each a named constant or a field of the configuration**: 20
+  packets a second, 1200 bytes a packet (192 kbit/s a client at the worst), relevant within
+  1000 m and until 1100 m, 100 ms of interpolation delay. Step 9 revisits them by measurement.
+- **Ten steps**, each for one worker with a *Done when* a machine checks; step 1, the
+  replication core without a socket (`crates/gamecraft-net`, L4), is built with this
+  decision.
+
+Why: the target is the scale at which the public record has one model and not the other
+(`design/networking.md`, *Why not the proposal of 2026-12-05* and *Sources*); a browser client
+must do work that does not grow with the world; and rules 3, 4 and 11 are kept by oracles
+that fit a client that holds a part: exact where the model promises exactness, and said where
+it does not.
+
 ### 2026-12-09: `glamx` 0.3.1 is built from a patched copy, so that the eigensolver of every body's inertia goes through `libm`; the copy goes when upstream has the change
 
 Pull request 33: CI's `wasm-hash` job refused `decomposed-crate`, the first scenario whose
@@ -8338,29 +8424,14 @@ a rule that answers events with commands, no compiled code in a pack in M5, and 
 untrusted code behind a work limit. Step 1, expressions in triggers, is built; the entry above
 stays here until M5 is done.
 
-### Networking model (blocks M9)
+### Networking model (blocked M9; closed 2026-12-09)
 
-An authoritative server with replication and prediction is assumed. Open: the transport for
-browsers, and whether determinism is used for more than testing (rollback, lockstep).
-
-**The design of 2026-12-05** (`design/networking.md`, a proposal, nothing built) recommends
-an input-authoritative server whose journal every client simulates, prediction with rollback
-on the client, a hash check every 60 ticks and a snapshot (a save and the entries since) at
-join, on return and on a mismatch. The developer settles:
-
-- **The model**: input-authoritative with prediction and rollback (recommended); state
-  snapshots and prediction if clients must stay light; lockstep if a round trip of input
-  delay is acceptable.
-- **The whole world on every client**, readable in a browser: accepted for M9 (recommended);
-  state replication with interest management for games with hidden information.
-- **Who simulates the behaviours**: everybody, as part of the world (recommended); or the
-  server alone, its decisions sent as commands, for worlds too heavy for a browser.
-- **The transport for browsers**: WebSocket first, WebTransport later behind the same link
-  trait (recommended).
-- **The snapshot at join**: a save, replayed, with epochs of ten minutes (recommended; it
-  follows the decision of 2026-12-04 on the checkpoint); or a binary state snapshot now.
-- **An absent player's character**: a neutral input (recommended); or its last input held.
-- **The bind address**: `127.0.0.1` by default, opened on purpose by the host (recommended).
+Closed 2026-12-09 (*The network model*, above): an authoritative server that replicates the
+state relevant to each client, clients that predict what they play, one link of datagrams
+with WebSocket first, a join that costs the document and the neighbourhood, a neutral input
+for an absent player and `127.0.0.1` as the bind address. The proposal of 2026-12-05 (an
+input-authoritative journal every client simulates, with rollback) was not taken; what of it
+is kept is listed in `design/networking.md`.
 
 ### A game's own assets, and attachment points (blocks the first game outside this repository)
 
