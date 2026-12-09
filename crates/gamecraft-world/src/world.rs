@@ -2,7 +2,7 @@
 
 use crate::attachments::{Socket, Sockets};
 use crate::audio::AudioEnvironment;
-use crate::decompose::Decompose;
+use crate::decompose::{Decompose, ModelDecomposition};
 use crate::deformation::Deformation;
 use crate::error::Ctx;
 use crate::format::{Format, Read};
@@ -17,8 +17,8 @@ use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, Model, ModelClip,
-    ModelClips, ModelCollider, ModelDecomposition, ModelHull, ModelHulls, ModelMesh, ModelMeshes,
-    ModelPart, NodePart, Nodes,
+    ModelClips, ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodePart,
+    Nodes,
 };
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
