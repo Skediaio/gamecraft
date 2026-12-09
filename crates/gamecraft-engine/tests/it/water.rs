@@ -519,7 +519,7 @@ fn bad_rivers_are_refused_by_name_and_change_nothing() {
         (
             "entity.add",
             json!({"name": "Bad", "position": [0, 0, 0], "components": [{"type": "water",
-                "river": {"points": [[0, 0], [1, 0]], "levels_m": [0, 0], "level_m": 1}}]}),
+                "river": {"points": [[0, 0], [1, 0]], "levels_m": [0, 0]}, "level_m": 1}]}),
             &["water.level_m", "river.levels_m"][..],
         ),
     ] {
