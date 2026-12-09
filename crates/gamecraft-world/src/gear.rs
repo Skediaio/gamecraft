@@ -1051,14 +1051,7 @@ mod tests {
         let regions = triangle_regions(&names, &joints, &weights, &indices);
         assert_eq!(
             regions,
-            vec![
-                Some(torso),
-                Some(torso),
-                Some(arm),
-                Some(torso),
-                region_index("body_hand_l"),
-                None,
-            ]
+            vec![torso, torso, arm, torso, region_index("body_hand_l"), None,]
         );
         // An index list cut short, and a weight that is not a number: drawn, never a panic.
         let regions = triangle_regions(&names, &joints, &weights, &[1, 1]);
@@ -1099,7 +1092,8 @@ mod tests {
         );
         assert_eq!(vest.layer_of(), 40);
         assert_eq!(belt.layer_of(), 10);
-        let r = resolve(&[shirt.clone(), vest.clone(), belt.clone()]);
+        let worn = [shirt.clone(), vest.clone(), belt.clone()];
+        let r = resolve(&worn);
         assert_eq!(r.problems, Vec::<String>::new());
         let of = |id: &str| r.items.iter().find(|i| i.worn.id == id).unwrap();
         assert_eq!(
@@ -1148,14 +1142,16 @@ mod tests {
         // The same list with the vest at the shirt's layer: both draw.
         let mut twin = vest.clone();
         twin.layer = shirt.layer_of();
-        let r = resolve(&[shirt.clone(), twin, belt.clone()]);
+        let worn = [shirt.clone(), twin, belt.clone()];
+        let r = resolve(&worn);
         assert_eq!(of_in(&r, "shirt").hidden, Regions::NONE);
         assert_eq!(
             of_in(&r, "belt").hidden.names().collect::<Vec<_>>(),
             ["body_torso", "body_upperarm_l", "body_upperarm_r"]
         );
         // A shirt alone hides its own regions of the body and nothing of itself.
-        let r = resolve(&[shirt]);
+        let worn = [shirt];
+        let r = resolve(&worn);
         assert_eq!(of_in(&r, "shirt").hidden, Regions::NONE);
         assert_eq!(
             of_in(&r, "shirt").regions.names().collect::<Vec<_>>(),
