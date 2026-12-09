@@ -597,7 +597,8 @@ impl Picker<'_> {
     /// it comes first: a bound there is a bound past the row, into the open.
     fn a_bound_cover(&self, c: &CoverPoint, threat: [f64; 3]) -> bool {
         c.around.is_some()
-            && shelter_m(self.solids, c, threat).is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
+            && shelter_m(self.world, self.solids, c, threat)
+                .is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
     }
 
     /// The candidates whose way is checked (and whose peek is looked for when they can be
@@ -664,7 +665,7 @@ impl Picker<'_> {
         // beside was nearer than the row ahead, took the whole cap, and the query never saw
         // the cover to bound to (2026-12-07).
         let bearing = self.ask.towards.and_then(|t| bearing(self.ask.feet, t));
-        let near: Vec<(f64, EntityId, &crate::solid::Solid)> = self
+        let mut near: Vec<(f64, EntityId, &crate::solid::Solid)> = self
             .solids
             .with_owners()
             .filter_map(|(id, s)| {

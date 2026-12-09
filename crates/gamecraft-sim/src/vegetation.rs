@@ -397,7 +397,7 @@ fn through_hedge(h: &HalfHedge, from: [f64; 3], dir: [f64; 3]) -> Option<Inside>
     let (ex, ez) = (h.to[0] - h.from[0], h.to[1] - h.from[1]);
     let length = (ex * ex + ez * ez).sqrt();
     let mut enter = f64::INFINITY;
-    let mut leave = 0.0;
+    let mut leave: f64 = 0.0;
     let mut starts_inside = false;
     let mut take = |cut: Option<ray::Cut>| {
         if let Some(cut) = cut {
