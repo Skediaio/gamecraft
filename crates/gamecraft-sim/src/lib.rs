@@ -6262,7 +6262,7 @@ impl Sim {
             .inputs
             .iter()
             .filter(|(_, i)| i.zero_adjust != 0)
-            .filter(|(id, _)| self.may_use_own_weapon(*id))
+            .filter(|(id, _)| self.may_use_own_weapon(**id))
             .filter(|(id, _)| self.world.entity(**id).is_some_and(|e| !e.is_down()))
             .map(|(id, i)| (*id, i.zero_adjust))
             .collect();

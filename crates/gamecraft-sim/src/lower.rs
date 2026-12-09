@@ -232,6 +232,9 @@ impl State {
             hasher.write_u64(match raise.by {
                 DownBy::Lowered => 0,
                 DownBy::Run => 1,
+                // No raise carries a seat's refusal ([`crate::Sim::weapon_down`]): nothing is
+                // kept for it, so this is never written.
+                DownBy::Seat => 2,
             });
             hasher.write_u64(u64::from(raise.left));
         }
