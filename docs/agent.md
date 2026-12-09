@@ -229,7 +229,10 @@ built, saved and changed with commands like everything else.
   `sim.input {entity: "Scout", throttle: 1}` drives it (added to the vehicle's own input; a
   passenger's is refused). `vehicle.exit {entity: "Scout"}` puts it on the seat's `exit` point or
   the nearest free ground beside it. `entered` and `exited` are events for triggers, and a seated
-  character is `seated` in `sim.state`. `ai.drive {entity: "Scout", to: [40, -60], speed_mps: 8}`
+  character is `seated` in `sim.state`, whose `weapons` says whether the seat lets it use the
+  weapon it carries of its own: `weapons: false` on a seat (true unless set) keeps that weapon
+  quiet while the character sits there, its `fire`, `aiming` and `reload` doing nothing to it,
+  and `sim.fire` refused naming the seat; it is back the tick the character gets out. `ai.drive {entity: "Scout", to: [40, -60], speed_mps: 8}`
   steers a seated driver's vehicle to a point by pure pursuit and `ai.inspect` shows the order
   (`arrived`, `distance_m`); `to` left out ends it (`design/physics.md`, *Seats*; `design/ai.md`,
   *Driving*).

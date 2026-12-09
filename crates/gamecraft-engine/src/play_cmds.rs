@@ -120,14 +120,16 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      design/ballistics.md, *Plates wear*), reload?: {done, total_s, left_s, empty} (the reload \
      under way, for the picture: how far it is, 0 to 1, its whole time and whether the weapon \
      was empty; only while one is: `design/held-weapon.md`, *A visible reload*), \
-     weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle or \
-     by `run` while it runs; `raising_s` is the time until it is up, 0 while it stays down, \
+     weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle, \
+     by `run` while it runs or by `seat` while it sits in a seat whose `weapons` is false, \
+     since 2026-12-09; `raising_s` is the time until it is up, 0 while it stays down, \
      over the whole `raise_s`; nothing fires until then; only while it is: \
      `design/held-weapon.md`, *Lowered on a toggle*), \
-     seated?: {vehicle, seat, role, throttle, steer, brake, handbrake?, clutch?, gear_up?, \
-     gear_down?, diff_lock?} (only while it sits in a seat of a \
-     vehicle: which, and what its input asks of the vehicle, which drives it from a driver's \
-     seat; `design/physics.md`, *Seats*)]";
+     seated?: {vehicle, seat, role, weapons, throttle, steer, brake, handbrake?, clutch?, \
+     gear_up?, gear_down?, diff_lock?} (only while it sits in a seat of a \
+     vehicle: which, whether the seat lets it use its own weapon (`weapons`: false keeps it \
+     quiet while it sits there, since 2026-12-09), and what its input asks of the vehicle, \
+     which drives it from a driver's seat; `design/physics.md`, *Seats*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -371,6 +373,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     "vehicle": seated.vehicle.0,
                     "seat": seat.id,
                     "role": seat.role,
+                    "weapons": seat.weapons,
                     "throttle": input.map_or(0.0, |i| i.throttle),
                     "steer": input.map_or(0.0, |i| i.steer),
                     "brake": input.map_or(0.0, |i| i.brake),
@@ -1148,7 +1151,11 @@ fn input_spec() -> CommandSpec {
         like a character's (design/physics.md, Vehicles). A character seated in a driver's \
         seat (vehicle.enter) takes the three as well, beside its own fields: they drive that \
         vehicle, added to its own input, and go when it leaves the seat; one on foot or in \
-        another seat is refused them, by name (design/physics.md, Seats). A vehicle with a \
+        another seat is refused them, by name (design/physics.md, Seats). A character in a \
+        seat whose `weapons` is false (since 2026-12-09) keeps the weapon it carries of its \
+        own quiet while it sits there: `fire`, `aiming`, `reload` and `fire_mode` act on \
+        nothing of it, and the answer's `note` says so; a seat's ring mount is served as ever. \
+        A vehicle with a \
         `drivetrain` block takes the `handbrake` and the `clutch` pedal too, and the buttons \
         `gear_up` and `gear_down` of a manual gearbox and `diff_lock` of lockable \
         differentials, which act once each time they turn true (design/vehicle-dynamics.md, \
@@ -1276,7 +1283,9 @@ fn input_spec() -> CommandSpec {
                 T::Boolean,
                 "Held: the character's launcher fires every `rate_s` while it has shots. With \
                  a body in its hands (a `throw` block) the hold charges a throw instead, and \
-                 letting it go throws the body along the look.",
+                 letting it go throws the body along the look. A seat whose `weapons` is false \
+                 keeps the launcher quiet while the character sits in it (design/physics.md, \
+                 *Seats*): the value is kept and counts again once it is out.",
             ),
             param(
                 "aiming",
@@ -1904,10 +1913,14 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // Input as data: the record is stored whole, whatever the camera. Where the world's camera
     // takes none (or only the heading) of the look, the answer says so for the look fields
     // this call gave: they move the character, its head and its aim, never the view.
-    if let Some(note) = look_note(sim.world(), &p)
+    // In a seat whose `weapons` is false, the weapon fields given here say so too: they act
+    // on nothing while the character sits there (`design/physics.md`, *Seats*).
+    let mut notes: Vec<String> = look_note(sim.world(), &p).into_iter().collect();
+    notes.extend(crate::seat_cmds::weapons_note(sim, id, &p));
+    if !notes.is_empty()
         && let Some(map) = answer.as_object_mut()
     {
-        map.insert("note".into(), Value::String(note));
+        map.insert("note".into(), Value::String(notes.join(" ")));
     }
     Ok(answer)
 }
@@ -1965,7 +1978,7 @@ const DRIVETRAIN_FIELDS: [&str; 4] = ["clutch", "gear_up", "gear_down", "diff_lo
 
 /// Whether `p` asks for the field `name`: given, and on (a number that is not 0, or true).
 /// Off, a pedal or a button is nothing, so a window may send its zeros to any vehicle.
-fn asked(p: &Params<'_>, name: &str) -> bool {
+pub(crate) fn asked(p: &Params<'_>, name: &str) -> bool {
     match p.value(name) {
         Some(Value::Bool(on)) => *on,
         Some(v) => v.as_f64().is_some_and(|v| v != 0.0),

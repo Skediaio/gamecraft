@@ -3858,9 +3858,10 @@ impl Sim {
     /// leaves at the speed of the launcher's own round at its barrel, or of the round its
     /// magazine names at it (`docs/design/ballistics.md`, *The barrel*). An error when the
     /// entity has no launcher, is down, the launcher is not ready (it names how long to
-    /// wait), the launcher names a round the host handed no card of (it names the round), or
-    /// the round would leave the launcher's barrel at nothing (it names the round and the
-    /// barrel).
+    /// wait), the launcher names a round the host handed no card of (it names the round), the
+    /// round would leave the launcher's barrel at nothing (it names the round and the
+    /// barrel), the character serves a ring mount (it says how the mount is fired) or sits in
+    /// a seat whose `weapons` is false (it names the seat; [`Sim::may_use_own_weapon`]).
     pub fn fire(
         &mut self,
         id: EntityId,
@@ -3894,6 +3895,20 @@ impl Sim {
                     .and_then(|v| v.seats.get(at.seat))
                     .map_or("", |seat| seat.id.as_str()),
                 at.vehicle
+            )));
+        }
+        // A seat whose `weapons` is false keeps the character's own weapon quiet while it
+        // sits there (`docs/design/physics.md`, *Seats*): said here, where a command asks for
+        // a shot; its stored `fire` is simply not acted on.
+        if !self.may_use_own_weapon(id)
+            && let Some(seated) = self.seated(id)
+            && let Some((vehicle, seat)) = self.seat_of(seated)
+        {
+            return Err(SimError::NotReady(format!(
+                "entity {id} sits in seat \"{}\" of entity {}, whose `weapons` is false: the one \
+                 seated there cannot use its own weapon. It fires again once it leaves the seat \
+                 (vehicle.exit), and the seat lets it with `weapons` true (vehicle.set)",
+                seat.id, vehicle.id
             )));
         }
         let keeping = self.acting_slot(id);
@@ -4703,11 +4718,14 @@ impl Sim {
                     .is_some_and(|kept| kept.switching.is_some());
             // A switch or a reload of a character with weapon slots fires nothing.
             let busy = self.kit_busy(id);
-            // A gunner serving a ring mount fires the mount's launcher, not its own.
+            // A gunner serving a ring mount fires the mount's launcher, not its own, and a
+            // seat whose `weapons` is false keeps the character's own weapon quiet
+            // (`Sim::may_use_own_weapon`; `docs/design/physics.md`, *Seats*).
             let live = entity.character().is_some()
                 && !entity.is_down()
                 && !off_hands
                 && self.mount_at(id).is_none()
+                && self.may_use_own_weapon(id)
                 && !switching
                 && !busy
                 && !transferring
@@ -6452,12 +6470,16 @@ impl Sim {
 
     /// Every tick an input holds `zero_adjust`, the zero of its character's launcher moves one
     /// setting along the list the launcher declares, as far as its ends ([`weapon`] docs). A
-    /// launcher without a list keeps its fixed zero, and nothing is kept for it.
+    /// launcher without a list keeps its fixed zero, and nothing is kept for it. A seat whose
+    /// `weapons` is false keeps the zero of the one in it where it is
+    /// ([`Sim::may_use_own_weapon`]); the launcher of a seat's mount is another's, stepped
+    /// where the mount is served (`mounts.rs`).
     fn adjust_zeroes(&mut self) {
         let steps: Vec<(EntityId, i8)> = self
             .inputs
             .iter()
             .filter(|(_, i)| i.zero_adjust != 0)
+            .filter(|(id, _)| self.may_use_own_weapon(**id))
             .filter(|(id, _)| self.world.entity(**id).is_some_and(|e| !e.is_down()))
             .map(|(id, i)| (*id, i.zero_adjust))
             .collect();
@@ -6546,7 +6568,12 @@ impl Sim {
             .map(|(id, i)| {
                 (
                     *id,
-                    i.hold_breath && i.aiming && !self.world.is_transferring(*id),
+                    // The aim steadies a shot that can leave: a seat that refuses the
+                    // character its own weapon is no aim, and holds no breath for it.
+                    i.hold_breath
+                        && i.aiming
+                        && self.may_use_own_weapon(*id)
+                        && !self.world.is_transferring(*id),
                 )
             })
             .collect();

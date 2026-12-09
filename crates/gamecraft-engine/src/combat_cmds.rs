@@ -126,7 +126,10 @@ fn fire_spec() -> CommandSpec {
          round's card at the launcher's barrel; *The barrel*). Refused while the launcher is \
          not ready (it says how long to wait), the entity is down, the launcher names a round \
          no catalog has (it names the round), or the round would leave its barrel at nothing \
-         (it names the round and the barrel).",
+         (it names the round and the barrel). Refused, naming the seat, for a character seated \
+         in a seat whose `weapons` is false (design/physics.md, *Seats*; since 2026-12-09): its \
+         input's `fire` is not acted on either while it sits there, and it fires again once \
+         it leaves the seat.",
         vec![
             param(
                 "entity",
