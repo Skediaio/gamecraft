@@ -1164,7 +1164,7 @@ impl Host {
                                 grounded: body.grounded,
                                 run: sim.input(id).is_some_and(|i| i.run),
                                 aiming: sim.input(id).is_some_and(|i| i.aiming),
-                                seat: crate::host::SeatState::of(sim.seated_as_driver(id)),
+                                seat: crate::host::SeatState::of_pose(sim.seat_pose(id)),
                                 swimming: sim.swimming(id).unwrap_or_default(),
                                 under_water: sim.diving(id).is_some_and(|d| d.under),
                                 down_alive: sim.downed(id).is_some_and(|downed| !downed.is_dead()),

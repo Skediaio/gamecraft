@@ -90,6 +90,42 @@ colliders (`docs/design/physics.md`, *The centre of mass*).
   again at rest, as for its mass. A change that keeps the body's motion can come when a game
   needs it.
 
+### 2026-12-09: A seat fits its seated pose with a `cushion` and `feet` point, says a standing occupant with `posture`, and only a cushioned seat moves the simulation's eye
+
+Roadmap M4, step 8, vehicles, and M6, animation (`design/physics.md`, *Seats*;
+`design/animation.md`, *Sitting*; a pack's request: a crewman on a low seat with his head
+through the roof, and a gunner who should stand in his ring). Decisions:
+
+- **Points in the entity's frame, as `position` and `eye` are.** `cushion` is the point
+  between the hips' joints, `feet` the point on the floor between the soles, both optional.
+  Rejected: a cushion height and a leg room as numbers relative to `position` (a seat's
+  cushion is not always over its base: a bench's is behind it), and a whole seat pose asset
+  (the engine makes the pose from the skeleton, as for every seat so far). The joint, not the
+  cushion's top, is the point: the closed form a test can check, and a pack measures it as a
+  hand over the cushion. `position` stays the floor and the body's base, so nothing else of a
+  seat (exit, hit, hash) changes meaning.
+- **`posture: "sit" | "stand"`, default `sit`, written only when `stand`.** A text, not a
+  boolean, so a later posture (kneeling, lying in a bunk) is one more value and no new field;
+  a role does not imply it (a pack's gunner may sit at a remote sight). A standing seat with a
+  `cushion` or `feet` is refused, naming the field.
+- **The simulation sees the eye only of a cushioned seat.** The eyes of its occupant stand over
+  the cushion by its eye height less 0.52 of its height (`SEAT_HIPS_SHARE`, the hips' joint of
+  a standing body, as people measure; the skeleton of the picture is not the simulation's),
+  for its camera and for the shots of its own weapon (`Sim::bore`), because a shot from a
+  standing body's eyes over a low seat leaves through the roof. Perception, cover and sound
+  still take a standing body's eyes over the base (open in *Seats*): that changes what others
+  see, a larger change of its own. A standing occupant already had a standing body's eyes over
+  the seat's floor, so `stand` changes the picture only. An `eye` given wins over the
+  cushion, for the camera and the shots alike. Every world written before the fields hashes as
+  it did: the fields are written only when given, and nothing is read from a seat without them.
+- **The renderer gets the fit through the seat it already had.** `Seat::Fitted(SeatFit)` and
+  `Seat::Stand` are variants of the render crate's `Seat` (and `SeatState` of the automation),
+  so no body motion grew a field; the host makes them from `Sim::seat_pose`, which turns the
+  points into the occupant's own frame (`gamecraft_world::Seat::fit`). The legs are solved with
+  the leg solver of the feet on uneven ground under any shift, not only a vertical one
+  (`plant_leg_by`); the seat of today goes through the same code with a vertical shift and
+  keeps its bits.
+
 ### 2026-12-09: The network model: an authoritative server that replicates relevant state, clients that predict what they play, and the seven forks closed
 
 M9. The developer gave the target on 2026-12-09 and left the model to whoever builds it: one

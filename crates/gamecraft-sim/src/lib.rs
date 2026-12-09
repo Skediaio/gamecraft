@@ -372,7 +372,7 @@ pub use physics::{
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
-pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
+pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -2726,7 +2726,7 @@ impl Sim {
             turned.yaw_deg = yaw;
         }
         if pitch && let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id) {
-            let from = combat::muzzle(me, launcher, &self.posture_or_default(id));
+            let from = self.bore(me, launcher, &self.posture_or_default(id));
             // The allowance is the bore's; a zero already raises the bore over the look.
             let elevation = self.zero_elevation_deg(id, launcher);
             turned.pitch_deg =
@@ -3307,7 +3307,7 @@ impl Sim {
             if magazine.left == 0 && !magazine.reloading {
                 magazine.reloading = true;
                 magazine.ready_in_s = launcher.reload_s.max(launcher.rate_s);
-                let point = combat::muzzle(entity, launcher, &self.posture_or_default(id));
+                let point = self.bore(entity, launcher, &self.posture_or_default(id));
                 self.slot_magazines.insert(key, magazine);
                 self.record(
                     id,
@@ -3451,6 +3451,16 @@ impl Sim {
     /// puts it ([`aim::aim_point`]).
     pub(crate) fn aim_point(&self, entity: &Entity) -> [f64; 3] {
         aim::aim_point_at(entity, &self.posture_or_default(entity.id))
+    }
+
+    /// Where the launcher of `entity` fires from, its bore ([`combat::muzzle`]): a character
+    /// seated in a seat with a `cushion` aims from its seated eyes ([`Sim::fitted_seat_eye`],
+    /// since 2026-12-09), `sight_height_m` lower with a sight; anybody else as ever.
+    pub(crate) fn bore(&self, entity: &Entity, launcher: &Launcher, posture: &Posture) -> [f64; 3] {
+        match self.fitted_seat_eye(entity.id) {
+            Some(eye) if entity.character().is_some() => combat::lower_to_bore(eye, launcher),
+            _ => combat::muzzle(entity, launcher, posture),
+        }
     }
 
     /// Where the eyes of the character `id` are, world metres: over its feet by its stance,
@@ -4000,7 +4010,7 @@ impl Sim {
         }
         let projectile_id = self.next_projectile;
         let posture = self.posture_or_default(id);
-        let point = combat::muzzle(entity, launcher, &posture);
+        let point = self.bore(entity, launcher, &posture);
         let shot = match combat::try_fire(
             &self.field(),
             entity,
@@ -4795,7 +4805,7 @@ impl Sim {
                     &mut magazine,
                     combat::Shot {
                         shooter: id,
-                        from: combat::muzzle(entity, launcher, &posture),
+                        from: self.bore(entity, launcher, &posture),
                         yaw_deg: i.yaw_deg,
                         pitch_deg: i.pitch_deg,
                         number: 0,
@@ -4846,7 +4856,7 @@ impl Sim {
                 case,
             }) = pulled
             {
-                let point = combat::muzzle(entity, launcher, &posture);
+                let point = self.bore(entity, launcher, &posture);
                 let source = self.shot_source(entity, launcher, point, round.as_deref());
                 if let combat::Pulled::Projectile(projectile) = what {
                     self.next_projectile = self.next_projectile.saturating_add(1);
@@ -4903,7 +4913,7 @@ impl Sim {
                 }
                 // Pulled on an empty magazine: said once per pull, while it lasts.
                 if self.dry_pulled.insert(id) {
-                    let point = combat::muzzle(entity, launcher, &posture);
+                    let point = self.bore(entity, launcher, &posture);
                     self.record(
                         id,
                         self.tick.saturating_add(1),
@@ -5496,7 +5506,7 @@ impl Sim {
                         // it, and the picture is told, to play the lever's clip.
                         if parts::follow_selector(&mut self.part_states, id, launcher, mode) {
                             let posture = self.posture_or_default(id);
-                            let point = combat::muzzle(entity, launcher, &posture);
+                            let point = self.bore(entity, launcher, &posture);
                             let tick = self.tick.saturating_add(1);
                             self.fired
                                 .entry(id)
@@ -5763,7 +5773,7 @@ impl Sim {
                 let moved = parts::follow_selector(&mut self.part_states, id, launcher, mode);
                 if moved && let Some(entity) = self.world.entity(id) {
                     let posture = self.posture_or_default(id);
-                    let point = combat::muzzle(entity, launcher, &posture);
+                    let point = self.bore(entity, launcher, &posture);
                     let tick = self.tick.saturating_add(1);
                     self.fired
                         .entry(id)

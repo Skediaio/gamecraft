@@ -1313,8 +1313,22 @@ impl Skeleton {
         locals: &mut [Trs],
         globals: &[Mat4],
     ) -> f32 {
+        self.plant_leg_by(leg, Vec3::new(0.0, dy, 0.0), pole, planted, locals, globals)
+    }
+
+    /// [`Skeleton::plant_leg`] under any shift `up` of the body (model units), not only a
+    /// vertical one: a seat fitted to its cushion moves the hips forward or aside as well
+    /// ([`Skeleton::sits`]).
+    pub(crate) fn plant_leg_by(
+        &self,
+        leg: [usize; 3],
+        up: Vec3,
+        pole: Vec3,
+        planted: Vec3,
+        locals: &mut [Trs],
+        globals: &[Mat4],
+    ) -> f32 {
         let [h, k, f] = leg;
-        let up = Vec3::new(0.0, dy, 0.0);
         let (hip, knee, ankle) = (origin(globals, h), origin(globals, k), origin(globals, f));
         let Some(mut solved) = two_bone(
             hip + up,

@@ -9307,6 +9307,9 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: None,
         },
         Seat {
@@ -9319,6 +9322,9 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: None,
         },
     ];
@@ -12416,6 +12422,9 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: None,
         },
         Seat {
@@ -12428,6 +12437,9 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: Some(mount),
         },
     ];
@@ -12971,6 +12983,9 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
         eye: None,
         door: true,
         weapons: true,
+        posture: gamecraft_world::SeatPosture::Sit,
+        cushion: None,
+        feet: None,
         mount: None,
     }];
     let car = world

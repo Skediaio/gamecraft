@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::{DQuat, DVec3, StateHasher, wrap_deg, yaw_forward};
-use gamecraft_world::{Character, Entity, EntityId, Seat, World};
+use gamecraft_world::{Character, Entity, EntityId, Seat, SeatFit, World};
 
 use crate::events::EventKind;
 use crate::motion::Surroundings;
@@ -195,6 +195,19 @@ fn on_foot(
     Ok(())
 }
 
+/// How a character is posed in its seat, as a host draws it ([`Sim::seat_pose`];
+/// `docs/design/animation.md`, *Sitting*): plain data of the seat, nothing of it hashed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatPose {
+    /// The seat is a driver's: its hands go to the wheel.
+    pub driver: bool,
+    /// Its occupant stands ([`Seat::posture`]): drawn standing on the seat's floor.
+    pub stands: bool,
+    /// The seat's cushion and feet in the occupant's own frame ([`Seat::fit`]); `None`: the
+    /// seated pose of a seat without them.
+    pub fit: Option<SeatFit>,
+}
+
 impl Sim {
     /// The seat the character `id` sits in, `None` on foot.
     pub fn seated(&self, id: EntityId) -> Option<Seated> {
@@ -209,19 +222,45 @@ impl Sim {
         Some((entity, seat))
     }
 
-    /// Where the eyes of the player seated in a seat with an `eye` are, world metres: the
-    /// seat's eye in the vehicle's own frame, turned and moved as the running world has the
-    /// vehicle ([`Sim::eye`]). `None` on foot and in a seat without one, whose player's eyes
-    /// are a standing body's over the seat's base. Asking leaves the state hash as it was.
+    /// Where the eyes of the player seated in a seat with an `eye` or a `cushion` are, world
+    /// metres: the seat's eye, else over its cushion by the rise of a sitting body's eyes
+    /// ([`Seat::seated_eye`], since 2026-12-09), in the vehicle's own frame, turned and moved
+    /// as the running world has the vehicle ([`Sim::eye`]). `None` on foot and in a seat with
+    /// neither, or one whose occupant stands, whose player's eyes are a standing body's over
+    /// the seat's base. Asking leaves the state hash as it was.
     pub fn seat_eye(&self, id: EntityId) -> Option<[f64; 3]> {
         let (vehicle, seat) = self.seat_of(self.seated(id)?)?;
-        let eye = seat.eye?;
+        let character = self.world.entity(id)?.character()?;
+        let eye = seat.seated_eye(character.height_m, character.eye_height_m)?;
         let turn: gamecraft_math::DQuat = vehicle.orientation().quaternion();
         Some(
             (gamecraft_math::DVec3::from_array(vehicle.position)
                 + turn * gamecraft_math::DVec3::from_array(eye))
             .to_array(),
         )
+    }
+
+    /// Where the eyes of the character `id` are while it sits in a seat with a `cushion`
+    /// ([`Sim::seat_eye`]): the eyes its own weapon aims from ([`Sim::bore`]). `None` on foot
+    /// and in any other seat, whose shots leave from a standing body's eyes over the seat's
+    /// base, as they always did, so every world written before the field is shot as it was.
+    pub fn fitted_seat_eye(&self, id: EntityId) -> Option<[f64; 3]> {
+        let (_, seat) = self.seat_of(self.seated(id)?)?;
+        if seat.cushion.is_none() || seat.stands() {
+            return None;
+        }
+        self.seat_eye(id)
+    }
+
+    /// How the character `id` is posed in its seat, for a host that draws it
+    /// (`docs/design/animation.md`, *Sitting*): `None` on foot. Asking changes nothing.
+    pub fn seat_pose(&self, id: EntityId) -> Option<SeatPose> {
+        let (_, seat) = self.seat_of(self.seated(id)?)?;
+        Some(SeatPose {
+            driver: seat.is_driver(),
+            stands: seat.stands(),
+            fit: seat.fit(),
+        })
     }
 
     /// Where the character `id` sits, for a host that poses it

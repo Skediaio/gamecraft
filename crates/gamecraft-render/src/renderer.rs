@@ -6090,7 +6090,7 @@ impl WorldRenderer {
                 let in_water = played.draws();
                 // A character in a seat sits ([`crate::seated`]) on the stance pose: its feet
                 // do not move it, so no locomotion clip plays and no foot is put on ground.
-                let seated = motion.seat != crate::seated::Seat::None;
+                let seated = motion.seat.is_seated();
                 // What the host says of the character being down, under the world's word
                 // ([`crate::downpose`]): one the world shows down and that is not down and
                 // alive is dead, and does not play on: a step of no time holds the pose its

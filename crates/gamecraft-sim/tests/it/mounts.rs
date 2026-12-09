@@ -97,6 +97,9 @@ fn mount_car(
         eye: None,
         door: true,
         weapons: true,
+        posture: gamecraft_world::SeatPosture::Sit,
+        cushion: None,
+        feet: None,
         mount: None,
     };
     let front = |x: f64| Wheel {
