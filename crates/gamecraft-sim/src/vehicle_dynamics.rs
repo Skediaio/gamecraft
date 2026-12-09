@@ -914,11 +914,11 @@ fn smooth_step(t: f64) -> f64 {
 /// How much a wheel the handbrake holds slides as a locked one, 0 to 1: nothing for a rim
 /// that turns at [`LOCKED_RIM_SHARE`] of its contact's speed or faster, a smooth step to 1
 /// for one that stands still, and nothing while the contact slides under
-/// [`LOCKED_SLIDE_MIN_MPS`]: a tyre that hardly moves holds as a spring does. A speed that
-/// is not finite holds.
+/// [`LOCKED_SLIDE_MIN_MPS`]: a tyre that hardly moves holds as a spring does, exactly so
+/// under [`LOCKED_SLIDE_STILL_MPS`]. A speed that is not finite holds.
 fn locked_share(rim_mps: f64, floor_mps: f64, slide_speed_mps: f64) -> f64 {
     if !(rim_mps.is_finite() && floor_mps.is_finite() && floor_mps > 0.0)
-        || !slide_speed_mps.is_finite()
+        || !(slide_speed_mps.is_finite() && slide_speed_mps >= LOCKED_SLIDE_STILL_MPS)
     {
         return 0.0;
     }
@@ -1338,6 +1338,12 @@ pub const LOCKED_RIM_SHARE: f64 = 0.25;
 /// it is a slide: at a standstill and under a slow creep a tyre holds as a spring does (a
 /// car parked on a slope with its handbrake on does not slide sideways).
 pub const LOCKED_SLIDE_MIN_MPS: f64 = 0.5;
+/// Under this, metres per second, a locked wheel's contact is not sliding at all and its
+/// share of the slide is exactly nothing: a tenth of a millimetre a second is the jitter of a
+/// car that stands. A smooth step would leave a share of a millionth of a billionth there,
+/// and with it a force that differs from the spring's in the last bit, every tick: enough
+/// for a car that holds on its handbrake to the bit to drift.
+pub const LOCKED_SLIDE_STILL_MPS: f64 = 1.0e-4;
 /// How fast a wheel follows the sinkage the ground answers with at most, metres per second: a
 /// wheel dropped on mud does not step down by its whole rut at once, and a wheel that comes
 /// out of a rut climbs at the same pace (`vehicle-dynamics-research.md`, *4.6*). How much of
@@ -4690,9 +4696,11 @@ mod tests {
             200.0,
         );
         front.steer = true;
-        // Heavy enough for the wheel's own fence to stand at one substep, so that only the
-        // steering's is left to refuse.
+        // Heavy enough for the wheel's own fence to stand at one substep, and with a lengthways
+        // slip spring a corner of 600 kg carries there, so that only the steering's is left to
+        // refuse.
         front.wheel_mass_kg = Some(1000.0);
+        front.slip_stiffness = Some(10.0);
         let mut spec = vehicle(vec![front], substeps, Vec::new());
         spec.steering = Some(gamecraft_world::Steering {
             rate_dps: 60.0,
@@ -4888,19 +4896,19 @@ mod tests {
         let ground = [flat(0.0)];
         let mut asks = [TyreAsk::FREE];
         asks[0].steer = 0.1;
-        let step = |state: &mut Dynamics, body: &Chassis| {
+        let step = |state: &mut Dynamics, body: &Chassis, asks: &[TyreAsk; 1]| {
             model.step_driven(
                 state,
                 body,
                 &ground,
-                &asks,
+                asks,
                 &crate::drivetrain::Drive::COAST,
                 SteeringAsk::RELEASED,
                 GRAVITY,
                 DT,
             )
         };
-        let tick = step(&mut state, &body).unwrap();
+        let tick = step(&mut state, &body, &asks).unwrap();
         let wheel = &tick.wheels[0];
         assert!(
             wheel.lateral_force_n.abs() > 100.0 && wheel.aligning_torque_nm > STEERING_STICTION_NM,
@@ -4911,16 +4919,21 @@ mod tests {
         assert_eq!((state.steer_rad, state.steer_rate_rad_s), (0.1, 0.0));
         // One still turning when its vehicle came to rest is still too.
         state.steer_rate_rad_s = 0.3;
-        step(&mut state, &body).unwrap();
+        step(&mut state, &body, &asks).unwrap();
         assert_eq!((state.steer_rad, state.steer_rate_rad_s), (0.1, 0.0));
-        // Rolling on, over [`STEERING_STILL_MPS`], the same wind-up turns it: the wheel rolls
-        // freely, at the speed of its contact.
-        let speed = STEERING_STILL_MPS + 1.0;
+        // Rolling on, over [`STEERING_STILL_MPS`], a steering held a little off straight turns
+        // back: the wheel rolls freely, at the speed of its contact, and its tyre's moment is
+        // against the angle it holds. (At a tenth of a radian it is past its peak, where the
+        // trail is nothing: the oracles of a steering coming home keep away from it.)
+        let speed = STEERING_STILL_MPS + 3.0;
         body.velocity = [0.0, 0.0, -speed];
+        state.steer_rad = 0.03;
+        asks[0].steer = 0.03;
+        state.wheels[0].slip_lateral = 0.0;
         state.wheels[0].spin_rad_s = speed / RADIUS;
-        step(&mut state, &body).unwrap();
+        step(&mut state, &body, &asks).unwrap();
         assert!(
-            state.steer_rad > 0.1 && state.steer_rate_rad_s > 0.0,
+            state.steer_rad < 0.03 && state.steer_rate_rad_s < 0.0,
             "{} {}",
             state.steer_rad,
             state.steer_rate_rad_s
@@ -5550,6 +5563,22 @@ mod grip_tests {
         assert_eq!(locked_share(0.0, 10.0, f64::NAN), 0.0);
         assert_eq!(locked_share(0.0, 10.0, 10.0), 1.0);
         assert_eq!(locked_share(-0.0, 10.0, 10.0), 1.0);
+        // A contact that stands, or only jitters as a standing car's does, slides as a
+        // locked one not at all, exactly: the spring's force is the tyre's, to the bit.
+        assert_eq!(locked_share(0.0, 10.0, 0.0), 0.0);
+        assert_eq!(locked_share(0.0, 10.0, 1.0e-9), 0.0);
+        assert_eq!(locked_share(0.0, 10.0, LOCKED_SLIDE_STILL_MPS * 0.5), 0.0);
+        let standing = ContactSlip {
+            forward_mps: 1.0e-9,
+            side_mps: -2.0e-9,
+            rim_mps: 0.0,
+            speed_mps: 0.0,
+        };
+        assert_eq!(
+            grip.force_keeping(4000.0, 0.3, stored, &standing, None, 1.0),
+            grip.force_keeping(4000.0, 0.3, stored, &standing, None, 0.0),
+            "a wheel the handbrake holds at a standstill is step 2's tyre, to the bit"
+        );
     }
 }
 

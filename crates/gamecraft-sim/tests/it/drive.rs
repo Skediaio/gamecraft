@@ -1036,39 +1036,6 @@ fn a_steering_let_go_turns_back_at_the_moment_of_its_tyres_over_its_damping() {
     );
 }
 
-/// TEMPORARY: prints where the steering stands as the 4x4 settles and pulls away, then fails.
-#[test]
-fn probe_where_the_steering_stands() {
-    let (mut sim, car) = sim();
-    let mut report = Vec::new();
-    for tick in 0..180 {
-        if tick % 30 == 0 || tick == 179 {
-            let state = sim.vehicle(car).unwrap();
-            report.push(format!(
-                "tick {tick}: steer {:.4}, front sideways {:.1} and {:.1} N, aligning {:.2} and \
-                 {:.2}, speed {}",
-                state.steer_deg,
-                state.wheels[0].lateral_force_n,
-                state.wheels[1].lateral_force_n,
-                state.wheels[0].aligning_torque_nm,
-                state.wheels[1].aligning_torque_nm,
-                state.speed_mps
-            ));
-        }
-        sim.step(1);
-    }
-    accelerate(&mut sim, car, 10.0);
-    let place = at(&sim, car);
-    let state = sim.vehicle(car).unwrap();
-    report.push(format!(
-        "after the run to 10 m/s: at {place:?}, steer {:.4}, heading {:.3}, speed {}",
-        state.steer_deg,
-        sim.world().entity(car).unwrap().rotation_y_deg,
-        state.speed_mps
-    ));
-    panic!("PROBE\n{}", report.join("\n"));
-}
-
 #[test]
 fn the_pedals_of_the_keys_are_a_function_of_speed_alone() {
     // The rule in closed form: a brake and a reverse throttle at 1 m/s forward is the brake

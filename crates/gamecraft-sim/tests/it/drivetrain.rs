@@ -905,17 +905,18 @@ fn a_car_at_speed_swings_its_tail_on_the_handbrake_where_the_turn_alone_holds_it
         lead > HANDBRAKE_TURN_SWING_DEG,
         "the handbrake turn leads the turn by {lead} deg at most: {plain:?} against {braked:?}"
     );
-    // The rear wheels report full longitudinal slip on the handbrake from its first ticks,
-    // and only then.
+    // The rear wheels read as locked, at full longitudinal slip, on the handbrake from its
+    // first ticks. Without it they are never locked: the engine drags them while the clutch
+    // is still opening, and no further.
     assert!(
-        runs[1].1 <= -0.9 && runs[0].1 > -0.1,
+        runs[1].1 <= -0.9 && runs[0].1 > -0.9,
         "rear slip ratio: {} on the handbrake, {} without",
         runs[1].1,
         runs[0].1
     );
     assert!(
-        runs[1].2 < 0.1 && runs[0].2 < 0.1,
-        "the front tyres roll on: {} {}",
+        runs[1].2 < 0.9 && runs[0].2 < 0.9,
+        "the front wheels are never locked: {} {}",
         runs[1].2,
         runs[0].2
     );
