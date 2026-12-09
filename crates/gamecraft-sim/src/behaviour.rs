@@ -803,6 +803,9 @@ pub(crate) struct Mind<'a> {
     pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
     /// The plant species the engine handed over: the crowns that hide an enemy.
     pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
+    /// The water areas of the running world: what a line under their surface loses
+    /// ([`crate::perception`]).
+    pub(crate) water: &'a crate::water::Waters,
     /// The shooters a shot has revealed, each until the tick it is no longer.
     pub(crate) revealed: &'a BTreeMap<EntityId, u64>,
     /// Every character's input: what it decided last tick, or this tick when its id is lower
@@ -842,6 +845,7 @@ impl Mind<'_> {
             index: self.index,
             bodies: self.bodies,
             plants: self.plants,
+            waters: self.water,
             revealed: self.revealed,
             tick: self.tick,
         }

@@ -72,6 +72,7 @@ mod scale;
 mod seat_weapons;
 mod seats;
 mod settings_and_care;
+mod sight_water;
 mod soft_ground;
 mod solids;
 mod sound;
