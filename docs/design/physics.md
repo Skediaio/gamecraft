@@ -563,11 +563,14 @@ and its roll in a bend: `[0, -0.3, 0]` lowers the centre by 0.3 m.
   its offset asks for with the mass it had, turned with the body and added to the centre of
   all it carries; a plank on a support 0.2 m wide stays with its centre 0.05 m from its
   middle and tips to the side of its centre at 0.3 m; a car of 1200 kg braking with 6000 N
-  from 10 m/s dives less in proportion to how far its centre is lowered: the peak of the
-  dive is 0.65 degrees with the centre where the box has it, 0.51 at 0.15 m lower and 0.38 at
-  0.3 m lower, two equal steps, each 0.64 of the `a / (30 L^2)` radians a metre that the
-  springs alone would give (`L` the wheelbase, 30 their stiffness per kilogram), which is
-  the most a step can take off; two runs agree on every hash. The `centre-of-mass` scenario of
+  from 10 m/s dives less in proportion to how far its centre is lowered: while it still has
+  half its speed its nose is 1.19, 0.98, 0.77 and 0.49 degrees down with the centre 0.868,
+  0.718, 0.568 and 0.368 m above the ground, 0.95 to 0.97 of the `a h / (30 L^2)` radians
+  the springs give (`L` the wheelbase, 30 their stiffness per kilogram, `h` the height), the
+  springs' moment answering the tyres' at the ground to within 0.3 %, and the peak, in the
+  last ticks of the stop as the wheels near rest, 1.15 to 1.16 of it (2026-12-09, measured
+  from a level the car rolls at: `design/vehicle-dynamics.md`, *Step 1*, *As built*); two
+  runs agree on every hash. The `centre-of-mass` scenario of
   `gamecraft-wasmcheck` plays planks and a tumbling cube natively and as wasm.
 
 ### Convex decomposition (2026-12-09)
