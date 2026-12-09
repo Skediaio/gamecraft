@@ -64,6 +64,7 @@ mod revive;
 mod roads;
 mod rounds;
 mod scale;
+mod seat_weapons;
 mod seats;
 mod settings_and_care;
 mod soft_ground;

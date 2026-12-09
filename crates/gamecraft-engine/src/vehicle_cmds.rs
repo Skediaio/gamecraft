@@ -996,7 +996,8 @@ fn inspect_spec() -> CommandSpec {
          trail (`aligning_torque_nm`: positive to the left, so negative in a turn to the left; \
          read, not applied). The vehicle's `substeps`, and `problem`: null, \
          or why its wheels were not stepped in a tick. And its `seats` with whoever sits in \
-         each (`occupant`, null when free). With hit zones (design/physics.md, *Vehicle \
+         each (`occupant`, null when free) and whether each lets the one in it use its own \
+         weapon (`weapons`; design/physics.md, *Seats*). With hit zones (design/physics.md, *Vehicle \
          damage*): each wheel's `flat` (its zone at no health), `engine_runs` (false while an \
          engine zone is at no health or a tank is empty), and its `zones`: each by `name`, what \
          it is for (`part`), whether a round goes on into it (`hollow`), its `health` and \
@@ -1014,7 +1015,7 @@ fn inspect_spec() -> CommandSpec {
          drive_torque_nm, brake_torque_nm, tyre_deflection_m, \
          tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim, sinkage_m, \
          rut_depth_m, compaction_n, ground_pressure_pa, soil_friction, aligning_torque_nm}], \
-         seats: [{id, role, occupant}], zones: [{name, part, hollow, health, health_max, fuel_l, \
+         seats: [{id, role, weapons, occupant, mount}], zones: [{name, part, hollow, health, health_max, fuel_l, \
          leaked_l}], engine_runs, enter_reach_m, enter_prompt}",
         json!({"entity": "Crate"}),
     )
@@ -1157,6 +1158,7 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
             json!({
                 "id": seat.id,
                 "role": seat.role,
+                "weapons": seat.weapons,
                 "occupant": occupants.get(index).copied().flatten().map(|who| who.0),
                 "mount": mount,
             })

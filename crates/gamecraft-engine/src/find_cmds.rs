@@ -37,7 +37,8 @@ fn get_spec() -> CommandSpec {
          its placement, its layer, its prefab and overrides, its parent and children, its effective \
          components, the ground beneath it, its health, what the mounts of a weapon leave of it \
          when one declares a factor, and while playing a \
-         character's body and stored input, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, and while something the navigation mesh does not know holds a character back, since when and by what. A model that wears gear says how its worn list comes out: per item its layer and the regions it hides, and what a layer over it hides of it.",
+         character's body and stored input, the seat it sits in with whether it lets the one in \
+         it use its own weapon, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, and while something the navigation mesh does not know holds a character back, since when and by what. A model that wears gear says how its worn list comes out: per item its layer and the regions it hides, and what a layer over it hides of it.",
         vec![
             param(
                 "id",
@@ -57,7 +58,10 @@ fn get_spec() -> CommandSpec {
              character while playing; `off_ground_ticks` only while its jump has a grace after \
              an edge), input: null | \
              {{forward, right, yaw_deg, pitch_deg, run, jump, interact, fire}} (the input \
-             stored for a character while playing), health: null | {{max, current, armor, \
+             stored for a character while playing), seated?: {{vehicle, seat, role, weapons}} \
+             (a character seated in a vehicle while playing: the seat, and whether it lets the \
+             one in it use its own weapon, false since 2026-12-09 only where a pack says so; \
+             design/physics.md, *Seats*), health: null | {{max, current, armor, \
              down}}, behaviour: null | {BEHAVIOUR_DOC} (while playing), magazine: null | \
              {{left, shots, ready_in_s, reloading}} (a launcher while playing), parts: null | \
              {{{PARTS_DOC}}} (a launcher's held parts while it declares them), loose: \
@@ -221,6 +225,11 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         crate::parts_cmds::put_parts(fields, sim, id);
         // Only while a plate that wears took something: a fresh one lists none.
         crate::plate_cmds::put_plates(fields, sim, id);
+        // Only while it sits in a seat: which, and whether the seat lets it use its own
+        // weapon (`design/physics.md`, *Seats*).
+        if let Some(seated) = crate::seat_cmds::seated_json(sim, id) {
+            fields.insert("seated".to_owned(), seated);
+        }
         // Only while something the navigation mesh does not know holds the character back:
         // since when, by what and where (`design/navigation.md`, *Held back by what the mesh
         // does not know*).
