@@ -749,7 +749,12 @@ mod tests {
     #[test]
     fn a_shot_over_the_heads_tests_nobody() {
         let places = [[1.0, 0.0, 1.0], [9.0, 0.0, 2.0], [20.0, 0.0, 30.0]];
-        let (world, _) = world_of(&places, |_| Character::default());
+        let (mut world, characters) = world_of(&places, |_| Character::default());
+        // All facing east (+X): where a round drops them they lie away from the segment
+        // below, which climbs at x = 1, in the first one's cell only.
+        for &id in &characters {
+            world.entity_mut(id).unwrap().rotation_y_deg = 270.0;
+        }
         let cells = cells_of(&world, standing);
         let mut offered = Vec::new();
         // Over the heads: nobody, though the segment crosses the cells of the first two.

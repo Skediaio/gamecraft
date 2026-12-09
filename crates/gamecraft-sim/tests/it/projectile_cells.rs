@@ -21,8 +21,9 @@
 //! ```
 //! - [`a_body_a_round_drops_while_the_tick_flies_is_hit_as_the_walk_hits_it`] is the oracle
 //!   for the one thing a round changes while the tick's rounds fly: a wound that breaks a leg
-//!   puts the body on the ground at once, and the rounds behind it must meet it where it lies,
-//!   as the walk over every character does.
+//!   puts the body on the ground at once, and the rounds behind it meet it where it lies, as
+//!   the walk over every character does: the cells hold both capsules of such a body, and the
+//!   narrow phase takes the posture of the moment.
 //! - [`fifty_rounds_over_two_hundred_characters_test_every_character_by_the_walk_and_a_few_by_the_cells`]
 //!   is the work counted in a scene of 200 characters with 50 rounds in flight, both ways.
 
@@ -768,11 +769,6 @@ fn fifty_rounds_over_two_hundred_characters_test_every_character_by_the_walk_and
  {
     let walk = counted(CharacterLookup::Walk);
     let cells = counted(CharacterLookup::Cells);
-    // PROBE (temporary; to read the numbers from the job's log).
-    assert!(
-        walk.tests == 0 && cells.tests == 0,
-        "PROBE walk {walk:?} cells {cells:?}"
-    );
     // The same scene both ways: as many characters, as many substeps flown, as many rounds left.
     assert_eq!(
         (walk.characters, walk.substeps, walk.flying),

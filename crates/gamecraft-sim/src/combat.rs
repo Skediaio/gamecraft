@@ -1692,14 +1692,18 @@ mod tests {
                 4 => 0.1,
                 _ => rng.range(0.1, 1.0),
             };
+            let height_m = rng.range(1.5, 2.1);
             let id = world
                 .add_entity(EntityDraft {
                     name: "body".into(),
                     position: [rng.range(-35.0, 35.0), 0.0, rng.range(-35.0, 35.0)],
                     rotation_y_deg: 0.0,
                     components: vec![Component::Character(Character {
-                        height_m: rng.range(1.5, 2.1),
+                        height_m,
                         radius_m: rng.range(0.2, 0.4),
+                        // 15 cm under the crown, as the default body's: the document refuses
+                        // eyes above the body.
+                        eye_height_m: height_m - 0.15,
                         ..Character::default()
                     })],
                     ..EntityDraft::default()
