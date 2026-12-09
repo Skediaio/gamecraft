@@ -904,7 +904,7 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     points together, 0.01 m between points, 0.01 m2 of area; a ring that crosses, touches or
     holds another is refused naming its field), read whichever way round they are written and
     stored the one way round (one given the other way is reversed; `entity.add` says so in
-    `notes`), and a prism stands upright and is never a `body`. Characters are pushed out by its walls and
+    `notes`); a prism without a `body` stands upright. Characters are pushed out by its walls and
     round its inner corners, a ray is cut through its walls, roof and floor (wall by wall, so a
     courtyard measures the wall it is in), a line of sight and a projectile meet it, the
     physics holds its surface as a fixed triangle mesh a body rests on, the navigation raster
@@ -914,8 +914,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     refused. A world without a prism keeps every hash: the kind is the last of the enum, the
     three fields are written only when set, the far levels write a prism's rings only for a
     prism, and the physics inserts its collider only for one (`prism-footprint` is the
-    wasmcheck oracle; no hash moved). Open: a prism that is a rigid body, a prism tilted or
-    swept along a slope.
+    wasmcheck oracle; no hash moved). ~~Open: a prism that is a rigid body, a prism tilted or
+    swept along a slope.~~ Done 2026-12-08 (`decisions.md`, *A prism with a convex outline is a
+    rigid body*): a prism with a `body` is the hull of its extrusion (a convex outline of
+    at most 128 points, no holes: the document refuses the others, naming the corner, the
+    holes, the count or the base), it tilts as it tumbles and a ray, a character, the raster
+    and the index meet it turned; `shape.base` `terrain` takes a standing prism's walls down
+    to the ground under each corner from one function (`Shape::bottoms_on`) for the physics,
+    the rays, the characters' solids, the raster and the renderer, and the collider follows a
+    change of the ground under a running world. `prism-body` is the wasmcheck oracle; a flat
+    prism and a world without one keep every hash.
 
 **Done when:** an agent builds a world of at least 4 km from commands alone (edited terrain,
 forests, roads, a town of prefabs), saves it as a project with a mod layered over it, loads it
@@ -1274,8 +1282,11 @@ walks, runs, crouches and lies as the simulation has it (`design/characters.md`,
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
 feet on uneven ground, retargeted mocap for the clips, and `anim.*`. The retargeting and
-its four mocap commands are done since 2026-12-06 (next); the `anim.*` that play a clip are
-still open.
+its four mocap commands are done since 2026-12-06 (next); the `anim.*` that play a clip
+(`anim.play`, `anim.stop`, `anim.playing`) are done since 2026-12-07; the hidden-under-layer
+rules since 2026-12-08 (*Layers hide what they cover*, `design/characters.md`: a worn item's
+`hides` are not drawn in the body nor in any lower layer, by the region of each triangle, and
+`entity.get`'s `gear` and `view.render`'s `covered_triangles` say what was left out).
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
@@ -1365,7 +1376,11 @@ standing (`tests/anim_play.rs`).
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
 date): (a) gear skinned to the wearer's skeleton by joint name, rigid gear on bone sockets
-that follow their joint, and the hidden-under-layer rules; ~~(b) a rig checked against the
+that follow their joint, and ~~the hidden-under-layer rules~~ done 2026-12-08
+(`design/characters.md`, *Layers hide what they cover*: the region of a triangle by the joints
+that weigh most on it, a higher layer's `hides` leaves it out of every lower layer, equal
+layers both draw, the slot's usual layer where an item sets none; `entity.get`'s `gear` and
+`view.render`'s `covered_triangles`); ~~(b) a rig checked against the
 canonical skeleton at import, refused or mapped by name~~ done 2026-12-03 (`design/skeleton.md`,
 *A rig checked at import*: joints matched by name after a joint map beside the file, weighted
 extra joints follow their nearest canonical ancestor, a rig without a canonical root or with

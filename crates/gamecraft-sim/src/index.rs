@@ -135,7 +135,7 @@ fn parts_box(
                     [half[0] / 2.0, half[1] / 2.0, half[2] / 2.0],
                     orientation,
                 ),
-                // The document refuses a tilted prism; its box is taken as if it stood.
+                // A rigid prism that tumbles: the box around its corners, turned as it is.
                 gamecraft_world::ShapeKind::Prism => prism_box(e, shape),
             }
         } else {
@@ -187,8 +187,11 @@ fn parts_box(
         }
     });
     // Include the rigid collider even when a model uses mesh parts or disables
-    // its ordinary model collider. The rigid shape's offset is authoritative.
+    // its ordinary model collider. The rigid shape's offset is authoritative. A rigid
+    // prism's corners are above, both caps of them: its hull would build for nothing.
     if e.body().is_some()
+        && e.shape()
+            .is_none_or(|shape| shape.kind != gamecraft_world::ShapeKind::Prism)
         && let Ok(spec) = crate::colliders::dynamic(world, e)
     {
         use crate::physics::Shape;
@@ -240,8 +243,9 @@ fn parts_box(
     finite.then_some((lo, hi))
 }
 
-/// The smallest box around a prism's outline on the ground, turned by its entity's yaw and
-/// placed at its position.
+/// The smallest box around a prism on the ground: every corner of its rings at its base and
+/// at its roof, turned as its entity is (a rigid prism tumbles) and placed at its position.
+/// An upright one is the box around its outline, as it always was.
 fn prism_box(e: &Entity, shape: &gamecraft_world::Shape) -> (f64, f64, f64, f64) {
     let (mut x0, mut z0, mut x1, mut z1) = (
         f64::INFINITY,
@@ -250,12 +254,15 @@ fn prism_box(e: &Entity, shape: &gamecraft_world::Shape) -> (f64, f64, f64, f64)
         f64::NEG_INFINITY,
     );
     let orientation = e.orientation();
+    let roof = shape.height_m.unwrap_or(0.0) * e.scale.y;
     for point in shape.prism_rings(e.scale).iter().flatten() {
-        let c = orientation.turn([point[0], 0.0, point[1]]);
-        x0 = x0.min(e.position[0] + c[0]);
-        z0 = z0.min(e.position[2] + c[2]);
-        x1 = x1.max(e.position[0] + c[0]);
-        z1 = z1.max(e.position[2] + c[2]);
+        for y in [0.0, roof] {
+            let c = orientation.turn([point[0], y, point[1]]);
+            x0 = x0.min(e.position[0] + c[0]);
+            z0 = z0.min(e.position[2] + c[2]);
+            x1 = x1.max(e.position[0] + c[0]);
+            z1 = z1.max(e.position[2] + c[2]);
+        }
     }
     (x0, z0, x1, z1)
 }

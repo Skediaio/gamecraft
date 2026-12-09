@@ -15,14 +15,51 @@
 //! order: deterministic on every platform, and never panicking. The work is bounded: a ring
 //! holds at most [`crate::limits::PRISM_POINTS_MAX`] points, and the cap is cut in quadratic
 //! work ([`triangulate`]).
+//!
+//! **Where the bottom is.** A prism stands on its entity's base: its floor at y = 0 of the
+//! entity's own frame ([`Base::Flat`]). A prism on the terrain ([`Base::Terrain`], 2026-12-08)
+//! has its walls taken down to the ground under each of their corners ([`bottoms`]) while its
+//! roof stays where it is; the physics, the rays and the renderer read those corners from the
+//! one function, [`crate::Shape::bottoms_on`].
 
 use crate::limits::{
     PRISM_AREA_MIN_M2, PRISM_HOLES_MAX, PRISM_POINT_GAP_MIN_M, PRISM_POINTS_MAX, PRISM_POINTS_MIN,
     PRISM_POINTS_TOTAL_MAX, SHAPE_SIZE_MAX_M,
 };
+use serde::{Deserialize, Serialize};
 
 /// A point of a ring on the ground plane: x and z, metres.
 pub type Point = [f64; 2];
+
+/// Where the bottom of a prism meets the ground (`shape.base`): on its entity's base, or on
+/// the terrain under each of its corners ([`bottoms`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Base {
+    /// The bottom is the entity's base: the floor lies at y = 0 of the entity's own frame.
+    #[default]
+    Flat,
+    /// The bottom follows the ground under every corner of the outline and of its holes, and
+    /// the roof stays at `height_m`: a building on a hillside neither floats over its low
+    /// corner nor sinks at its high one. For a prism that stands still; a rigid body has a
+    /// flat bottom.
+    Terrain,
+}
+
+impl Base {
+    /// Whether it is [`Base::Flat`], the default, which the document leaves out.
+    pub fn is_flat(&self) -> bool {
+        *self == Base::Flat
+    }
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Base::Flat => "flat",
+            Base::Terrain => "terrain",
+        }
+    }
+}
 
 /// The unit normal of the roof of a prism, and of its floor.
 const UP: [f64; 3] = [0.0, 1.0, 0.0];
@@ -99,6 +136,44 @@ pub fn rings_of(
         None => 0.0,
     };
     (rings, area_m2)
+}
+
+/// Whether `ring` is convex: it never turns the other way than it runs ([`concave_at`]). A
+/// point on a straight edge is allowed. `false` for fewer than three points, for a ring that
+/// is not finite, and for one of no area.
+pub fn is_convex(ring: &[Point]) -> bool {
+    ring.len() >= PRISM_POINTS_MIN && twice_signed_area(ring) != 0.0 && concave_at(ring).is_none()
+}
+
+/// The first point of `ring` where it is not convex ([`is_convex`]): the middle of the first
+/// three consecutive points that turn the other way than the ring runs, within the tolerance
+/// on a turn at its scale (a point on a straight edge turns no way). `None` for a convex ring.
+/// A ring that is not finite names its first point.
+pub fn concave_at(ring: &[Point]) -> Option<usize> {
+    let n = ring.len();
+    if n < PRISM_POINTS_MIN {
+        return None;
+    }
+    let clockwise = is_clockwise(ring);
+    let tolerance = turn_tolerance(scale_of(ring.iter().copied()));
+    (0..n)
+        .find(|&i| {
+            let (a, b, c) = (ring.get(i), ring.get((i + 1) % n), ring.get((i + 2) % n));
+            match (a, b, c) {
+                (Some(a), Some(b), Some(c))
+                    if a.iter().chain(b).chain(c).all(|v| v.is_finite()) =>
+                {
+                    let t = turn(*a, *b, *c);
+                    if clockwise {
+                        t > tolerance
+                    } else {
+                        t < -tolerance
+                    }
+                }
+                _ => true,
+            }
+        })
+        .map(|i| (i + 1) % n)
 }
 
 /// Twice the signed area of the triangle (`a`, `b`, `c`) in (x, z) as the algebra counts it:
@@ -725,6 +800,54 @@ pub fn triangulate(rings: &[Vec<Point>]) -> Result<Vec<[Point; 3]>, String> {
     Ok(triangles)
 }
 
+/// The shape of the bottom of a prism: a height under every point of every ring
+/// ([`bottoms`]).
+pub type Bottoms = Vec<Vec<f64>>;
+
+/// The height of the bottom of a prism under every point of its `rings` ([`rings_of`] gives
+/// them), in the entity's own frame (its base at y = 0): empty for [`Base::Flat`], whose floor
+/// is the base. For [`Base::Terrain`], what `ground` says under each corner: the ground there
+/// as a height in that frame, or `None` where there is none (such a corner stands on the
+/// base, as the prism were flat there). The bottom never rises above the roof: a corner whose
+/// ground is above `height_m` is buried to the roof, and its wall is left out.
+pub fn bottoms(
+    rings: &[Vec<Point>],
+    base: Base,
+    height_m: f64,
+    ground: &mut dyn FnMut(Point) -> Option<f64>,
+) -> Bottoms {
+    if base == Base::Flat {
+        return Vec::new();
+    }
+    rings
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .map(|&p| ground(p).unwrap_or(0.0).min(height_m))
+                .collect()
+        })
+        .collect()
+}
+
+/// The height of the bottom under point `i` of ring `r` ([`Bottoms`]): 0 for a prism on its
+/// base, whose bottoms are empty. `Err`, with the sentence, for bottoms that do not fit the
+/// rings or hold a number that is not finite.
+fn under(bottoms: &[Vec<f64>], r: usize, i: usize) -> Result<f64, String> {
+    if bottoms.is_empty() {
+        return Ok(0.0);
+    }
+    match bottoms.get(r).and_then(|under| under.get(i)) {
+        Some(height) if height.is_finite() => Ok(*height),
+        Some(_) => Err(format!(
+            "the bottom of a prism is not a finite number under point {i} of its ring {r}"
+        )),
+        None => Err(format!(
+            "the bottom of a prism has no height under point {i} of its ring {r}: it needs one \
+             a corner of every ring"
+        )),
+    }
+}
+
 /// The surface of a prism as triangles in its own frame (its base at y = 0): the roof and the
 /// floor over the cap's triangles, and a wall per edge of every ring. Normals are unit
 /// length and point out of the solid; triangles are counter-clockwise seen from outside.
@@ -762,29 +885,92 @@ impl PrismMesh {
     }
 
     /// The surface of the prism of `rings` (as [`rings_of`] gives them, [`check`] having
-    /// accepted them) `height_m` high: the roof at y = `height_m` and the floor at y = 0 over
-    /// [`triangulate`]'s triangles, and a wall per edge with its outward normal. The walls'
-    /// corners are shared by two triangles each; the roof's and the floor's are not (their
-    /// normals are flat). `Err`, with the sentence, for a height that is not above 0 or a
-    /// cap that is not finite.
+    /// accepted them) `height_m` high, on its base: the roof at y = `height_m` and the floor
+    /// at y = 0 over [`triangulate`]'s triangles, and a wall per edge with its outward normal.
+    /// The walls' corners are shared by two triangles each; the roof's and the floor's are not
+    /// (their normals are flat). `Err`, with the sentence, for a height that is not above 0 or
+    /// a cap that is not finite.
     pub fn build(rings: &[Vec<Point>], height_m: f64) -> Result<PrismMesh, String> {
-        Self::make(rings, height_m, true)
+        Self::make(rings, height_m, &[], true)
     }
 
     /// The walls and the roof of the prism of `rings`, `height_m` high ([`PrismMesh::build`]
     /// without its floor): what is drawn, as the floor is under the ground the prism stands
     /// on. `Err`, with the sentence, as `build`'s.
     pub fn build_surface(rings: &[Vec<Point>], height_m: f64) -> Result<PrismMesh, String> {
-        Self::make(rings, height_m, false)
+        Self::make(rings, height_m, &[], false)
     }
 
-    fn make(rings: &[Vec<Point>], height_m: f64, floor: bool) -> Result<PrismMesh, String> {
+    /// [`PrismMesh::build`] of a prism on the terrain: its walls and its floor taken down to
+    /// the heights of [`bottoms`] under each corner ([`Base::Terrain`]), its roof where it
+    /// is. A wall's end whose bottom is at the roof is buried: that triangle is left out.
+    /// Empty bottoms are a prism on its base. `Err`, with the sentence, as `build`'s, and for
+    /// bottoms that do not fit the rings.
+    pub fn build_on(
+        rings: &[Vec<Point>],
+        height_m: f64,
+        bottoms: &[Vec<f64>],
+    ) -> Result<PrismMesh, String> {
+        Self::make(rings, height_m, bottoms, true)
+    }
+
+    /// [`PrismMesh::build_surface`] of a prism on the terrain, as [`PrismMesh::build_on`]
+    /// is [`PrismMesh::build`].
+    pub fn build_surface_on(
+        rings: &[Vec<Point>],
+        height_m: f64,
+        bottoms: &[Vec<f64>],
+    ) -> Result<PrismMesh, String> {
+        Self::make(rings, height_m, bottoms, false)
+    }
+
+    fn make(
+        rings: &[Vec<Point>],
+        height_m: f64,
+        bottoms: &[Vec<f64>],
+        floor: bool,
+    ) -> Result<PrismMesh, String> {
         if !(height_m.is_finite() && height_m > 0.0) {
             return Err(format!(
                 "a prism {height_m} m high: the height must be a finite number above 0"
             ));
         }
+        if !bottoms.is_empty()
+            && (bottoms.len() != rings.len()
+                || rings
+                    .iter()
+                    .zip(bottoms)
+                    .any(|(ring, under)| ring.len() != under.len()))
+        {
+            return Err(
+                "the bottom of a prism has a height a corner of every ring, no more and no \
+                 fewer"
+                    .to_owned(),
+            );
+        }
+        // The bottom under ring `r`, point `i`, never above the roof.
+        let low = |r: usize, i: usize| under(bottoms, r, i).map(|y| y.min(height_m));
         let cap = triangulate(rings)?;
+        // A prism on the terrain: where each corner of the cap is among the rings' points,
+        // by the bits of its place, so that the floor finds the bottom under it.
+        let mut corners: std::collections::BTreeMap<[u64; 2], (usize, usize)> =
+            std::collections::BTreeMap::new();
+        if !bottoms.is_empty() {
+            for (r, ring) in rings.iter().enumerate() {
+                for (i, p) in ring.iter().enumerate() {
+                    corners
+                        .entry([p[0].to_bits(), p[1].to_bits()])
+                        .or_insert((r, i));
+                }
+            }
+        }
+        let floor_at = |p: &Point| -> Result<f64, String> {
+            match corners.get(&[p[0].to_bits(), p[1].to_bits()]) {
+                Some(&(r, i)) => low(r, i),
+                None if bottoms.is_empty() => Ok(0.0),
+                None => Err("a corner of a prism's floor is no corner of its rings".to_owned()),
+            }
+        };
         let mut mesh = PrismMesh::default();
         for [a, b, c] in &cap {
             // Counter-clockwise in (x, z) faces down: the roof takes the triangle reversed.
@@ -797,29 +983,40 @@ impl PrismMesh {
             );
             mesh.triangle(ra, rc, rb);
             if floor {
+                // The floor is at the bottom under each corner: the ground's heights for a
+                // prism on the terrain, the base for one on its base.
                 let (fa, fb, fc) = (
-                    mesh.vertex([a[0], 0.0, a[1]], down)?,
-                    mesh.vertex([b[0], 0.0, b[1]], down)?,
-                    mesh.vertex([c[0], 0.0, c[1]], down)?,
+                    mesh.vertex([a[0], floor_at(a)?, a[1]], down)?,
+                    mesh.vertex([b[0], floor_at(b)?, b[1]], down)?,
+                    mesh.vertex([c[0], floor_at(c)?, c[1]], down)?,
                 );
                 mesh.triangle(fa, fb, fc);
             }
         }
-        for ring in rings {
-            for (_, a, b) in edges(ring) {
+        for (r, ring) in rings.iter().enumerate() {
+            for (i, a, b) in edges(ring) {
                 let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
                 let length = (dx * dx + dz * dz).sqrt();
                 if !(length.is_finite() && length > 0.0) {
                     continue;
                 }
-                // The solid is on the left of the way: the right-hand normal points out.
+                // The solid is on the left of the way: the right-hand normal points out. A
+                // wall is vertical, so its normal is the same wherever its bottom is.
                 let normal = [dz / length, 0.0, -dx / length];
-                let a0 = mesh.vertex([a[0], 0.0, a[1]], normal)?;
-                let b0 = mesh.vertex([b[0], 0.0, b[1]], normal)?;
+                let (low_a, low_b) = (low(r, i)?, low(r, (i + 1) % ring.len().max(1))?);
+                let a0 = mesh.vertex([a[0], low_a, a[1]], normal)?;
+                let b0 = mesh.vertex([b[0], low_b, b[1]], normal)?;
                 let a1 = mesh.vertex([a[0], height_m, a[1]], normal)?;
                 let b1 = mesh.vertex([b[0], height_m, b[1]], normal)?;
-                mesh.triangle(a0, b1, b0);
-                mesh.triangle(a0, a1, b1);
+                // (a0, b1, b0) and (a0, a1, b1); an end whose bottom is at the roof makes
+                // one of the two a line, and both ends buried make the whole wall one.
+                let (live_a, live_b) = (low_a < height_m, low_b < height_m);
+                if live_b {
+                    mesh.triangle(a0, b1, b0);
+                }
+                if live_a {
+                    mesh.triangle(a0, a1, b1);
+                }
             }
         }
         Ok(mesh)
@@ -1236,5 +1433,147 @@ mod tests {
         let triangles = triangulate(&flat).expect("cuts");
         assert!(close(area_of(&triangles), area_flat));
         assert!(triangles.iter().all(|[a, b, c]| turn(*a, *b, *c) > 0.0));
+    }
+
+    /// A square of 4 by 4, as the algebra counts it counter-clockwise.
+    fn square() -> Vec<Point> {
+        vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]
+    }
+
+    /// Whether every triangle of `mesh` faces out of the solid, as its vertex normals say.
+    fn faces_out(mesh: &PrismMesh) -> bool {
+        let v = |i: u32| mesh.positions.get(i as usize).copied().unwrap_or([0.0; 3]);
+        mesh.indices.as_chunks::<3>().0.iter().all(|[a, b, c]| {
+            let (pa, pb, pc) = (v(*a), v(*b), v(*c));
+            let (u, w) = (
+                [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]],
+                [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]],
+            );
+            let cross = [
+                u[1] * w[2] - u[2] * w[1],
+                u[2] * w[0] - u[0] * w[2],
+                u[0] * w[1] - u[1] * w[0],
+            ];
+            let n = mesh.normals.get(*a as usize).copied().unwrap_or([0.0; 3]);
+            let area = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+            area > 0.0 && cross[0] * n[0] + cross[1] * n[1] + cross[2] * n[2] > 0.0
+        })
+    }
+
+    #[test]
+    fn a_convex_ring_never_turns_the_other_way() {
+        assert!(is_convex(&square()));
+        // A point on a straight edge turns no way: still convex.
+        let with_mid = vec![[0.0, 0.0], [2.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        assert!(is_convex(&with_mid));
+        // A slanted square, far from the origin.
+        let slanted = vec![
+            [9000.0, -8000.0],
+            [9004.0, -8001.0],
+            [9003.0, -7996.0],
+            [8999.0, -7997.0],
+        ];
+        assert_eq!(
+            concave_at(&slanted),
+            None,
+            "{}",
+            twice_signed_area(&slanted)
+        );
+        assert!(is_convex(&slanted));
+        // The L turns the other way at its inner corner, whichever way it runs, and names
+        // that point.
+        assert_eq!(concave_at(&ell()), Some(3));
+        assert!(!is_convex(&ell()));
+        let mut back = ell();
+        back.reverse();
+        assert_eq!(concave_at(&back), Some(2));
+        assert_eq!(back.get(2), Some(&[2.0, 2.0]));
+        // Too few points or one that is not finite: no convex ring.
+        assert!(!is_convex(&[[0.0, 0.0], [1.0, 0.0]]));
+        assert!(!is_convex(&[[0.0, 0.0], [1.0, 0.0], [0.0, f64::NAN]]));
+        assert_eq!(concave_at(&[]), None);
+        // The base is written as it is named, and left out when it is flat.
+        assert_eq!(
+            serde_json::to_string(&Base::Terrain).unwrap(),
+            "\"terrain\""
+        );
+        assert_eq!(serde_json::to_string(&Base::default()).unwrap(), "\"flat\"");
+        assert!(Base::default().is_flat());
+        assert!(!Base::Terrain.is_flat());
+    }
+
+    #[test]
+    fn a_prism_on_the_terrain_has_its_walls_taken_down_to_the_ground() {
+        let rings = rings_of(&square(), &[], [1.0; 2]).0;
+        // The ground rises 0.2 m a metre along x.
+        let slope = |p: Point| Some(0.2 * p[0]);
+        let under = bottoms(&rings, Base::Terrain, 3.0, &mut |p| slope(p));
+        assert_eq!(under, vec![vec![0.0, 0.8, 0.8, 0.0]]);
+        // A flat prism has no bottoms: its floor is its base.
+        assert!(bottoms(&rings, Base::Flat, 3.0, &mut |_| None).is_empty());
+        // The ground above the roof is buried to it; no ground at all is the base.
+        let buried = bottoms(&rings, Base::Terrain, 3.0, &mut |p| Some(3.0 * p[0]));
+        assert_eq!(buried, vec![vec![0.0, 3.0, 3.0, 0.0]]);
+        assert_eq!(
+            bottoms(&rings, Base::Terrain, 3.0, &mut |_| None),
+            vec![vec![0.0; 4]]
+        );
+        let mesh = PrismMesh::build_on(&rings, 3.0, &under).expect("builds on the slope");
+        assert_eq!(
+            mesh.triangle_count(),
+            12,
+            "two caps and two triangles a wall"
+        );
+        assert_eq!(
+            mesh.positions.len(),
+            28,
+            "three a cap triangle, four a wall"
+        );
+        assert!(faces_out(&mesh), "every wall still faces out");
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            // A corner of the roof at 3, of the floor on the ground; nothing else.
+            let on_the_ground = (p[1] - 0.2 * p[0]).abs() < 1e-12;
+            assert!(p[1] == 3.0 || on_the_ground, "{p:?}");
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!(close(len, 1.0), "{n:?}");
+            // The walls stay vertical: their normals are horizontal.
+            if n[1] == 0.0 {
+                assert!(p[0] == 0.0 || p[0] == 4.0 || p[2] == 0.0 || p[2] == 4.0);
+            }
+        }
+        // The wall x = 4 runs from the ground at 0.8 to the roof; the wall x = 0 from 0.
+        let highs: Vec<f64> = mesh
+            .positions
+            .iter()
+            .filter(|p| p[0] == 4.0)
+            .map(|p| p[1])
+            .collect();
+        assert!(highs.iter().all(|y| *y == 0.8 || *y == 3.0), "{highs:?}");
+        let lows: Vec<f64> = mesh
+            .positions
+            .iter()
+            .filter(|p| p[0] == 0.0)
+            .map(|p| p[1])
+            .collect();
+        assert!(lows.iter().all(|y| *y == 0.0 || *y == 3.0), "{lows:?}");
+        // Zeros are the flat prism, to the bit; what is drawn is the same without its floor.
+        assert_eq!(
+            PrismMesh::build_on(&rings, 3.0, &[vec![0.0; 4]]).unwrap(),
+            PrismMesh::build(&rings, 3.0).unwrap()
+        );
+        let drawn = PrismMesh::build_surface_on(&rings, 3.0, &under).unwrap();
+        assert_eq!(drawn.triangle_count(), mesh.triangle_count() - 2);
+        assert!(drawn.normals.iter().all(|n| n[1] == 0.0 || n[1] == 1.0));
+        assert_eq!(drawn.positions.len(), mesh.positions.len() - 6);
+        // A wall buried along its whole length has no triangles, one buried at an end has one.
+        let half = PrismMesh::build_on(&rings, 3.0, &buried).unwrap();
+        assert_eq!(half.triangle_count(), 8);
+        assert!(faces_out(&half));
+        assert!(half.positions.iter().all(|p| p[1] <= 3.0));
+        // Bottoms that do not fit the rings are refused, with a sentence.
+        let short = PrismMesh::build_on(&rings, 3.0, &[vec![0.0; 3]]).unwrap_err();
+        assert!(short.contains("a corner of every ring"), "{short}");
+        let none = PrismMesh::build_on(&rings, 3.0, &[]).unwrap();
+        assert_eq!(none, PrismMesh::build(&rings, 3.0).unwrap());
     }
 }

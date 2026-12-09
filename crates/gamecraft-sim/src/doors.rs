@@ -607,7 +607,7 @@ impl Sim {
         let fixed = self
             .world
             .entity(id)
-            .and_then(|e| crate::colliders::fixed(&self.world, e));
+            .and_then(|e| crate::colliders::fixed(&self.world, e, self.heights.as_deref()));
         if let Some(crate::colliders::Fixed::Shape { pose, .. }) = fixed {
             let _ = self.physics.move_fixed(id, pose);
         }

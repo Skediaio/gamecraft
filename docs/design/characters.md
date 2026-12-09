@@ -14,7 +14,9 @@ retargeted mocap with its `anim.import`, `anim.list`, `anim.get` and `anim.check
 `anim.stop` and `anim.playing`, 2026-12-07; `animation.md`, *Playing a clip by name*). The split between the engine and
 the renderer is a proposal the owner has not decided (`decisions.md`, *A game's own assets*
 names the content question; *Skinned meshes are drawn by skinned items, posed per instance*
-says how they are drawn).
+says how they are drawn). Since 2026-12-08 a layer hides what it covers of the layers under
+it (*Layers hide what they cover*), which closes the roadmap's open item of the
+hidden-under-layer rules.
 
 ## The rule the picture follows
 
@@ -311,8 +313,12 @@ derived is stored): a slot holds one item, the first of the list (a later one is
 the picture's `problems` says so); items go from the lowest layer up; an item of a lower layer
 mounted on a socket that a higher one `covers` is dropped; a higher item's `wants_variant`
 swaps the mesh of the item in that slot of a lower layer for the named variant (said when it
-has none); `hides` is the union over what is worn. The inventory's container slot with
-`worn: true` will fill the same list later: nothing links them now.
+has none); `hides` is the union over what is worn. An item whose `layer` is 0 takes the usual
+layer of its slot (`gamecraft_world::gear::default_layer`: the *Layer* column of
+`skeleton.md`'s table, `uniform_top` 20, `armour` 40, ...), so a list that names slots and no
+layers still orders itself; an item of a slot the table does not name, or no slot, is at 0.
+The inventory's container slot with `worn: true` will fill the same list later: nothing links
+them now.
 
 - **Skinned gear** (`mount: skeleton`) is drawn by the renderer's existing wearable path: the
   item's skin is bound to the wearer's skeleton by joint name, it takes the wearer's palette, so it
@@ -324,17 +330,92 @@ has none); `hides` is the union over what is worn. The inventory's container slo
   follows the socket's joint: its origin is the socket's point on the posed body
   (`WorldRenderer::worn_frame_of`).
 - **Hiding**: the nodes of the wearer's own model named in the union of `hides`, and in
-  the `extras.gamecraft.gear.hides` of every skinned item's file, are not drawn.
+  the `extras.gamecraft.gear.hides` of every skinned item's file, are not drawn; and since
+  2026-12-08 the triangles of the wearer and of every lower layer that lie in those regions
+  (*Layers hide what they cover*).
 - **First person**: an item with `third_only` is not drawn for the character the view is
   through (`set_hidden_character`); the viewer's own body is left out as before.
 - **Assets**: the meshes and variants of the worn list are handed over with the other models
   (`attachments::visit_assets`).
 - **Command surface**: `entity.set_component` / `entity.add` take `wears` in the model
-  component's JSON (`control-protocol.md`).
+  component's JSON (`control-protocol.md`); `entity.get` says how the list comes out (`gear`:
+  per item its layer, the regions it hides and those a higher layer hides of it). A `hides`
+  entry that is no body region is refused, naming the nearest one.
 - **Checked** (`tests/gear_worn.rs`, `tests/helmet_look.rs`, `tests/gear_poses.rs`, one file
   `gear_worn` split by subject on 2026-12-07; `gamecraft-world` `gear::tests`): the table's rules; the
   vest's torso hidden (the body's triangles fall); a rigid helmet's origin on `socket_head`,
   standing and crouched; `third_only` not drawn for the viewer; a model that does not fit named.
+
+## Layers hide what they cover
+
+Built 2026-12-08 (the roadmap's open item *the hidden-under-layer rules*; `decisions.md` of
+that date). Where a layer covers another, the one under it poked through when the skin moved:
+a shirt's chest through a vest at a shoulder, at a hip, in a crouch, because the two are
+weighted to different joints and no garment is modelled over another's every pose. The rule
+is a body-part mask: each worn item says which body regions it covers, and a region covered by
+an outer layer is not drawn for anything under it. Render-only: nothing of it is in a document,
+and no hash moves.
+
+- **The regions** are the sixteen of `skeleton.md` (*Body regions*: `body_head`, `body_neck`,
+  `body_torso`, `body_pelvis`, `body_upperarm_l/r`, `body_forearm_l/r`, `body_hand_l/r`,
+  `body_thigh_l/r`, `body_shin_l/r`, `body_foot_l/r`), as one table in
+  `gamecraft_world::gear` with the canonical joints of each: every joint of the canonical
+  skeleton lies in exactly one, and a joint the table does not name in none. The list is the
+  one the mannequin's region nodes are named by, so a garment names in `hides` what it covered
+  there before.
+- **The region of a triangle** (`gear::triangle_regions`): over its three corners the weights
+  are summed per region, and the region with the most wins, the lowest on a tie, as
+  `tools/characters/base_body.py` splits a body. A palette row counts for the region of the
+  canonical joint it *follows* (the rig check's name for the row: a joint map applied, an
+  extra weighted joint following its nearest canonical ancestor), so a pouch joint under
+  `spine_03` lies in the torso. A rigid primitive has no region, nor has a triangle whose
+  corners the lists do not both hold, with a weight that is not a number, or bound to joints
+  the table does not name: those are drawn.
+- **What covers what** ([`gear::resolve`]): an item's regions are its `hides` (and what its
+  file declares in `asset.extras.gamecraft.gear.hides`). For each worn item, the regions of
+  the items at a **higher** layer are `Item::hidden`: its triangles there are not drawn.
+  Items of the same layer both draw whole (equal layers hide nothing of each other); an item
+  hides nothing of itself. The body is under everything: it is not drawn in the union of all
+  that is worn, by the names of its nodes as before *and* by the region of its triangles, so
+  a body that is not split into region nodes (another rig under a name map) is hidden too. A
+  gear **attachment** on the skeleton (the older path, not in the worn list) hides the body's
+  nodes and regions by its file's declaration, and no layer: it has none.
+- **One function decides** ([`Regions::hides`]): a triangle of region `r` is drawn unless the
+  set of regions covered over its item holds `r`; a triangle of no region is always drawn.
+  Tested without a GPU (`gamecraft-world`'s `gear::tests`): the region of a triangle from its
+  weights; a vest over a shirt hides the shirt's torso triangles and keeps its sleeves; equal
+  layers both draw; hostile lists resolve.
+- **The layer of an item** is its own, else the usual layer of its slot
+  ([`gear::default_layer`]: the table of `skeleton.md`), so a pack that names slots and no
+  layers gets clothing under a vest under plates under pouches: `uniform_bottom` 10,
+  `uniform_top` 20, `gloves`, `boots` and `face` 30, `eyewear` and `armour` 40, `headset` 45,
+  `chest_rig` and `helmet` 50, `backpack` and `nvg` 60.
+- **In the renderer** (`gamecraft-render/src/renderer.rs`, `build_variant`): the body of a
+  character and each worn item are drawn through a variant of their model with the triangles
+  of the covered regions left out of every skinned prim (the vertices stay, the indices go),
+  built once per set of nodes and regions at the sync that needs it, kept with the model, as
+  the variants that leave nodes out are; a rigid part stays whole, a set that could not be
+  built is said and drawn. The level of detail, the palette per instance and the culling are
+  as for the model as it is.
+- **Nothing hidden** (rule 4): `entity.get` of a character answers `gear` with, per worn item,
+  its layer, the regions it hides, the regions of it a higher layer hides and by which items,
+  the union and the problems of the list; `view.render`'s `stats.models` rows carry
+  `covered_triangles`, the triangles the instances drawn leave out
+  (`control-protocol.md`).
+- **Never a panic** (rule 12): a `hides` entry that is no region is refused by the world's
+  validation with the field, the name and the nearest region (`body_torsoo` →
+  `body_torso`); a list that was never validated resolves without one (a name that is no
+  region hides nothing); a body without a skeleton has no skinned prims, so nothing is
+  filtered; an item that covers nothing is drawn whole.
+- **Checked** (`tests/gear_worn.rs`, `a_vest_hides_the_shirt_under_it`, GPU): a shirt in three
+  primitives, its chest bound to `spine_05` under a vest bound to `spine_03` and sleeves on
+  the upper arms; crouched, the vest's `hides` leaves the chest's twelve triangles out
+  (`covered_triangles` 12, the two sleeves' 24 stay), and with the two at one layer both draw
+  whole. The stills `gear-layers-before.png` and `gear-layers-after.png` are the evidence.
+
+Not done: a partial cover (a short sleeve, a low-cut vest) still needs the lower item's own
+`variants` (`deflated`) or a finer split of the regions; the regions are the canonical body's,
+not a pack's own.
 
 ## Levels of detail of skinned meshes
 
