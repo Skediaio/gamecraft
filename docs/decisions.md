@@ -48,12 +48,15 @@ placed on a hillside at anything but the lowest ground floats over its low corne
   triangle mesh of that surface), a ray (`ray::cut_prism_on`), a walking character's solid
   (from the lowest corner up), the navigation raster and the renderer all ask it, so they
   meet and draw the same walls.
-- **The collider and the solid follow the ground.** Another terrain is always taken over
-  whole. The ground also changes under a take-over a change keeps to what it touched, when a
-  road starts or stops levelling it: then every fixed collider is made again, in id order
-  (`Sim::sync_footing`), and the solids of the prisms on it too (`Solids::set_ground`), so
-  the library holds them as a whole take-over of the same change makes them: both step to
-  the same hash.
+- **The collider and the solid follow the ground.** The ground changes under a running world
+  by another terrain (a whole take-over) and by a road that starts or stops levelling it (a
+  take-over kept to what the change touched). Neither makes the collider of a prism on the
+  terrain again by itself: a whole take-over keeps the collider of an entity it finds
+  unchanged, and the other renews only what was touched. So whenever the field is another
+  one, every fixed collider is made again, in id order (`Sim::sync_footing`), and the solids
+  of the prisms on it too (`Solids::set_ground`): the library holds the same colliders in the
+  same order after either, and both step to the same hash. A world without a prism on the
+  terrain makes none again.
 - **The renderer never merges a prism on the terrain into a far level.** What it draws follows
   the ground, which a cell's content hash does not hold, so a cached level could be stale
   after a sculpt; its own item draws at every distance, as a cable's does. A flat prism is

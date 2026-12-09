@@ -904,8 +904,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     three fields are written only when set, the far levels write a prism's rings only for a
     prism, and the physics inserts its collider only for one (`prism-footprint` is the
     wasmcheck oracle; no hash moved). ~~Open: a prism that is a rigid body, a prism tilted or
-    swept along a slope.~~ Done 2026-12-08 (`decisions.md`, *A prism with a convex outline can
-    be a rigid body*): a prism with a `body` is the hull of its extrusion (a convex outline of
+    swept along a slope.~~ Done 2026-12-08 (`decisions.md`, *A prism with a convex outline is a
+    rigid body*): a prism with a `body` is the hull of its extrusion (a convex outline of
     at most 128 points, no holes: the document refuses the others, naming the corner, the
     holes, the count or the base), it tilts as it tumbles and a ray, a character, the raster
     and the index meet it turned; `shape.base` `terrain` takes a standing prism's walls down

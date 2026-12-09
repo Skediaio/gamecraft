@@ -372,10 +372,11 @@ ticks (the test of `take_over` with bodies).
   picture are the same walls. A wall's bottom is straight between the ground under its two
   ends, so a dip within the length of a wall (the detail of a cell) is not followed: put
   corners where the ground turns. When the ground is another field under a running world
-  (a road that starts or stops levelling it; another terrain is a whole take-over) the
-  collider and the solid are made again, every fixed collider in id order as a whole
-  take-over makes them (`Sim::sync_footing`, `Solids::set_ground`): the take-over of the
-  change and the whole take-over step to the same hash. The still is `prism-slope.png`, of `prism_slope` in
+  (another terrain, or a road that starts or stops levelling it) the collider and the solid
+  are made again, every fixed collider in id order (`Sim::sync_footing`,
+  `Solids::set_ground`), after a whole take-over as after one kept to what the change
+  touched (a whole one keeps the collider of an entity it finds unchanged): both step to the
+  same hash. The still is `prism-slope.png`, of `prism_slope` in
   `gamecraft-render`: a block on its base floats over the slope at its low wall, one on the
   terrain meets it.
 - **A prism with a `body` (2026-12-08)** is the convex hull of its extrusion: the scaled
