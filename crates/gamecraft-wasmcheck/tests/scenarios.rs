@@ -140,6 +140,11 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "convex-hulls",
             "trimesh-walls",
             "decomposed-crate",
+            "decomp-diag",
+            "decomp-diag-boxes",
+            "decomp-diag-one",
+            "decomp-diag-fixed",
+            "decomp-diag-floor",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
@@ -340,19 +345,65 @@ fn the_decomposed_scenario_hashes_each_second_the_parts_the_ball_the_stop_and_th
     let o = outcome("decomposed-crate");
     let mut labels = labels(&o);
     assert_eq!(
-        labels.split_off(11),
+        labels.split_off(12),
         ["the parts", "the ball", "where it stopped", "the rays"],
         "{labels:?}"
     );
+    // The parts' corners come second, after tick 0, and say which parts every platform made.
+    assert_eq!(labels.remove(1), "the parts' corners", "{labels:?}");
     let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
     assert_eq!(labels, expected);
-    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    let got: Vec<&str> = o
+        .hashes
+        .iter()
+        .filter(|(label, _)| label.starts_with("tick "))
+        .map(|(_, h)| h.as_str())
+        .collect();
     if got != DECOMPOSED_HASHES {
         let mut pins = String::new();
         for h in got {
             writeln!(&mut pins, "    \"{h}\",").unwrap();
         }
         panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
+/// The diagnostic plays (`decomp-diag`, `decomp-diag-boxes`, `decomp-diag-one`,
+/// `decomp-diag-fixed`, `decomp-diag-floor`: temporary, 2026-12-09) run natively for sixty
+/// ticks, the hash of tick 0 and then one label a number under the loupe, every tick.
+#[test]
+fn the_diagnostic_plays_name_every_number_of_sixty_ticks() {
+    for name in [
+        "decomp-diag",
+        "decomp-diag-boxes",
+        "decomp-diag-one",
+        "decomp-diag-fixed",
+        "decomp-diag-floor",
+    ] {
+        let o = outcome(name);
+        let labels = labels(&o);
+        assert_eq!(labels.first(), Some(&"tick 0"), "{name}");
+        assert!(
+            labels
+                .iter()
+                .skip(1)
+                .all(|label| label.starts_with("diag ")),
+            "{name}"
+        );
+        let last = labels.last().copied();
+        assert!(
+            last.is_some_and(|label| label.starts_with("diag 60 state ")),
+            "{name}: {} labels, the last {last:?}",
+            labels.len()
+        );
+        for tick in 1..=60u64 {
+            let prefix = format!("diag {tick} state ");
+            assert_eq!(
+                labels.iter().filter(|l| l.starts_with(&prefix)).count(),
+                1,
+                "{name}: {prefix}"
+            );
+        }
     }
 }
 

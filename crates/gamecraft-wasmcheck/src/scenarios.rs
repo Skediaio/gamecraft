@@ -10,10 +10,10 @@ use gamecraft_sim::{BrainState, TICK_HZ};
 use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Attachment, AttachmentCollider, Body, Character, Component, ConvexHull, EntityDraft, EntityId,
-    Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider, ModelHull, ModelHulls,
-    ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Terrain, TerrainSource,
-    TriMesh, Vehicle, VehicleZone, Wheel, World,
+    Attachment, AttachmentCollider, Body, Character, Component, ConvexHull, Decompose, EntityDraft,
+    EntityId, Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider,
+    ModelDecomposition, ModelHull, ModelHulls, ModelMesh, ModelMeshes, RingMount, Seat, Shape,
+    ShapeKind, Socket, Terrain, TerrainSource, TriMesh, Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -11091,8 +11091,10 @@ fn crate_triangles() -> Vec<[[f64; 3]; 3]> {
 /// the floor and one from the side the wall. The hash every second for ten seconds; then
 /// `entity.get`'s count of the parts of each crate (the same for both: one asset, one
 /// setting), the ball, where the character stopped and the two rays, each checked against
-/// what the crate is, and hashed. So the parts a platform splits a mesh into, and how its
-/// physics meets them, are the same on every target.
+/// what the crate is, and hashed. Second, after the hash of tick 0, the parts as they were
+/// made: every corner of every part and its triangles, bit for bit, so a platform that
+/// splits the mesh otherwise is named before any tick the parts are met in. So the parts a
+/// platform splits a mesh into, and how its physics meets them, are the same on every target.
 pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(World::new("decomposed", 52));
     run(
@@ -11312,8 +11314,34 @@ pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
         }
         rays.push(json!([found.0, found.1, found.2]));
     }
+    // The parts as the simulation made them: every corner of every part, in its order, and
+    // its triangles, bit for bit. The static hash of tick 0 holds them too, but this says it
+    // in a label of its own, right after that tick.
+    let mut corners = Vec::new();
+    for decomposition in play.session.document().model_decompositions(asset) {
+        for part in &decomposition.parts.hulls {
+            corners.push(json!([
+                part.name,
+                part.hull
+                    .points()
+                    .iter()
+                    .map(|p| p.iter().map(|v| v.to_bits()).collect::<Vec<u64>>())
+                    .collect::<Vec<_>>(),
+                part.hull.faces(),
+            ]));
+        }
+    }
     // The play is over before its hashes are pushed: it held the list while it ran.
     drop(play);
+    // Second, after tick 0: a platform that splits the mesh otherwise is named here, before
+    // any tick the parts are met in.
+    hashes.insert(
+        1,
+        (
+            "the parts' corners".to_owned(),
+            hash_text(&json!(corners).to_string()),
+        ),
+    );
     hashes.push(("the parts".to_owned(), hash_text(&json!(parts).to_string())));
     hashes.push((
         "the ball".to_owned(),
@@ -11325,6 +11353,347 @@ pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
     ));
     hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
     Ok(())
+}
+
+/// The bits of a number, as 16 hex digits: a negative zero and a positive one, or two values
+/// that differ in no more than their last bit, do not give the same text.
+fn bits(v: f64) -> String {
+    format!("{:016x}", v.to_bits())
+}
+
+/// The bits of three numbers, apart.
+fn bits3(v: [f64; 3]) -> String {
+    v.iter().map(|x| bits(*x)).collect::<Vec<_>>().join(" ")
+}
+
+/// One tick of a play under the loupe ([`diag_play`]): for every rigid body the bits of its
+/// pose, its velocity and its sleep, for every character the bits of its place, its speed
+/// and whether it stands on something, for every touch the solver gave the bits of its depth,
+/// its impulse, its point and its normal, and the state hash. Each goes under a label of its
+/// own that ends in the bits themselves, with one hash for all: when the wasm run parts from
+/// the native one, `cargo xtask wasm-hash` names the tick, the body, the number and the bits
+/// on both sides.
+fn loupe(
+    play: &mut Play,
+    rigids: &[(&str, EntityId)],
+    characters: &[(&str, EntityId)],
+) -> Result<(), String> {
+    let Some(sim) = play.session.live() else {
+        return Err("the simulation stopped during the play".to_owned());
+    };
+    let tick = sim.tick();
+    let physics = sim.physics();
+    let mut say = |what: String, value: String| {
+        play.hashes
+            .push((format!("diag {tick} {what} {value}"), "0".repeat(16)));
+    };
+    for (name, id) in rigids {
+        let rigid = physics
+            .rigid(*id)
+            .map_err(|e| format!("`{name}` has no body the physics moves: {e}"))?;
+        say(format!("{name} position"), bits3(rigid.pose.position));
+        say(
+            format!("{name} rotation"),
+            rigid
+                .pose
+                .rotation
+                .iter()
+                .map(|v| bits(*v))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        say(format!("{name} velocity"), bits3(rigid.velocity.linear));
+        say(format!("{name} spin"), bits3(rigid.velocity.angular));
+        say(format!("{name} sleeping"), rigid.sleeping.to_string());
+    }
+    for (name, id) in characters {
+        let body = sim
+            .body(*id)
+            .ok_or_else(|| format!("`{name}` is no body of the simulation"))?;
+        let entity = sim
+            .world()
+            .entity(*id)
+            .ok_or_else(|| format!("`{name}` is not in the world"))?;
+        say(format!("{name} position"), bits3(entity.position));
+        say(format!("{name} yaw"), bits(entity.rotation_y_deg));
+        say(format!("{name} velocity"), bits3(body.velocity));
+        say(format!("{name} grounded"), body.grounded.to_string());
+    }
+    for touch in physics.touching() {
+        let other = touch
+            .b
+            .map_or_else(|| "ground".to_owned(), |id| format!("entity {id}"));
+        let pair = format!("touch entity {} {other}", touch.a);
+        say(format!("{pair} depth"), bits(touch.depth_m));
+        say(format!("{pair} impulse"), bits(touch.impulse_ns));
+        say(format!("{pair} point"), bits3(touch.point));
+        say(format!("{pair} normal"), bits3(touch.normal));
+    }
+    say("state".to_owned(), hex(sim.state_hash()));
+    Ok(())
+}
+
+/// What the crate of a diagnostic play collides as ([`diag_play`]).
+#[derive(Clone, Copy)]
+enum Parts {
+    /// The parts the simulation makes of the triangles, as `decomposed-crate` has them.
+    Made,
+    /// Five exact boxes handed over: the floor and the four walls.
+    Boxes,
+    /// One exact box handed over: the whole crate's.
+    One,
+    /// One exact box handed over: the floor's.
+    Floor,
+}
+
+impl Parts {
+    /// The boxes handed over for it: `None` when the simulation makes the parts itself.
+    fn boxes(self) -> Option<Vec<[[f64; 3]; 2]>> {
+        let (t, s) = (0.2, 2.0);
+        let (low, high) = (0.0, s);
+        match self {
+            Parts::Made => None,
+            Parts::Boxes => Some(vec![
+                [[low, low, low], [high, t, high]],
+                [[low, low, low], [t, high, high]],
+                [[s - t, low, low], [high, high, high]],
+                [[low, low, low], [high, high, t]],
+                [[low, low, s - t], [high, high, high]],
+            ]),
+            Parts::One => Some(vec![[[low, low, low], [high, high, high]]]),
+            Parts::Floor => Some(vec![[[low, low, low], [high, t, high]]]),
+        }
+    }
+}
+
+/// Hands over the parts of the crate as the boxes `boxes`, made with the default settings,
+/// for the asset `asset` whose collision meshes are `meshes`.
+fn hand_over(
+    session: &mut Session,
+    asset: &str,
+    meshes: Vec<ModelMesh>,
+    boxes: Vec<[[f64; 3]; 2]>,
+) -> Result<(), String> {
+    let mut hulls = Vec::with_capacity(boxes.len());
+    for [min, max] in boxes {
+        let mut corners = Vec::with_capacity(8);
+        for x in [min[0], max[0]] {
+            for y in [min[1], max[1]] {
+                for z in [min[2], max[2]] {
+                    corners.push([x, y, z]);
+                }
+            }
+        }
+        let hull = ConvexHull::of_mesh(&corners)
+            .map_err(|e| format!("the box from {min:?} to {max:?} is no hull: {e}"))?;
+        hulls.push(ModelHull {
+            name: "Crate_collider".to_owned(),
+            material: Some("wood".to_owned()),
+            hull,
+        });
+    }
+    let (resolution, max_parts) = Decompose::DEFAULT.resolved();
+    session.set_model_decompositions(std::collections::BTreeMap::from([(
+        asset.to_owned(),
+        vec![ModelDecomposition {
+            resolution,
+            max_parts,
+            meshes,
+            parts: ModelHulls {
+                hulls,
+                notes: Vec::new(),
+            },
+        }],
+    )]));
+    Ok(())
+}
+
+/// A diagnostic play (temporary, 2026-12-09, for the wasm-hash difference of the pull
+/// request that brings `decomposed-crate`): the world of that scenario as the arguments
+/// say, on flat ground, stepped one tick at a time for sixty ticks, each tick under the
+/// [`loupe`]. `body` is the mass of the crate at the origin when it is a body; `fixed`
+/// makes it a fixed crate instead; `turned` adds the second crate, fixed and turned; `ball`
+/// drops the ball over the first crate; `walker` is the character walking at the second one.
+fn diag_play(
+    hashes: &mut Hashes,
+    kind: Parts,
+    body: Option<u32>,
+    fixed: bool,
+    turned: bool,
+    ball: bool,
+    walker: bool,
+) -> Result<(), String> {
+    let mut session = Session::new(World::new("diag", 52));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    let asset = "models/crate.glb";
+    session.set_model_bounds(std::collections::BTreeMap::from([(
+        asset.to_owned(),
+        ModelBounds {
+            min: [0.0; 3],
+            max: [2.0; 3],
+        },
+    )]));
+    let meshes = vec![ModelMesh {
+        name: "Crate_collider".to_owned(),
+        material: Some("wood".to_owned()),
+        mesh: mesh_of_triangles(&crate_triangles()),
+    }];
+    session.set_model_meshes(std::collections::BTreeMap::from([(
+        asset.to_owned(),
+        ModelMeshes {
+            meshes: meshes.clone(),
+            notes: Vec::new(),
+        },
+    )]));
+    if let Some(boxes) = kind.boxes() {
+        hand_over(&mut session, asset, meshes, boxes)?;
+    }
+    let add = |session: &mut Session,
+               name: &str,
+               at: [f64; 3],
+               yaw: f64,
+               components: Vec<Value>|
+     -> Result<EntityId, String> {
+        let answer = run(
+            session,
+            "entity.add",
+            &json!({
+                "name": name, "position": at, "rotation_y_deg": yaw, "components": components,
+            }),
+        )?;
+        answer
+            .get("id")
+            .and_then(Value::as_u64)
+            .map(EntityId)
+            .ok_or_else(|| format!("`entity.add` of {name} gave no id: {answer}"))
+    };
+    let turned_yaw = 30.0;
+    let turned_at = [8.0, 0.0, 0.0];
+    let mut rigids = Vec::new();
+    let mut characters = Vec::new();
+    if let Some(mass_kg) = body {
+        rigids.push((
+            "Crate",
+            add(
+                &mut session,
+                "Crate",
+                [0.0, 0.0, 0.0],
+                0.0,
+                vec![
+                    json!({
+                        "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
+                    }),
+                    json!({"type": "body", "mass_kg": mass_kg}),
+                ],
+            )?,
+        ));
+    }
+    if fixed {
+        add(
+            &mut session,
+            "Fixed",
+            [0.0, 0.0, 0.0],
+            0.0,
+            vec![json!({
+                "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
+            })],
+        )?;
+    }
+    if turned {
+        add(
+            &mut session,
+            "Turned",
+            turned_at,
+            turned_yaw,
+            vec![json!({
+                "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
+            })],
+        )?;
+    }
+    if ball {
+        rigids.push((
+            "Ball",
+            add(
+                &mut session,
+                "Ball",
+                [1.0, 3.0, 1.0],
+                0.0,
+                vec![
+                    json!({"type": "shape", "kind": "sphere", "size": [0.6, 0.6, 0.6]}),
+                    json!({"type": "body", "mass_kg": 1}),
+                ],
+            )?,
+        ));
+    }
+    if walker {
+        // 4 m south of the turned crate's south wall, a third of the way along it.
+        let (s, c) = deg_to_rad(turned_yaw).psin_cos();
+        let (along, back) = (1.07, -4.0);
+        let from = [
+            turned_at[0] + along * c + back * s,
+            0.0,
+            turned_at[2] - along * s + back * c,
+        ];
+        characters.push((
+            "Walker",
+            add(
+                &mut session,
+                "Walker",
+                from,
+                0.0,
+                vec![json!({"type": "character"})],
+            )?,
+        ));
+    }
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    if walker {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Walker", "forward": 1, "yaw_deg": turned_yaw + 180.0}),
+        )?;
+    }
+    for _ in 1..=60u64 {
+        run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        loupe(&mut play, &rigids, &characters)?;
+    }
+    drop(play);
+    Ok(())
+}
+
+/// `decomp-diag`: the world of `decomposed-crate`, one tick at a time for a second, each
+/// tick under the [`loupe`]. Temporary (2026-12-09): it is here to name the tick, the body
+/// and the number where the wasm run parts from the native one.
+pub fn decomp_diag(hashes: &mut Hashes) -> Result<(), String> {
+    diag_play(hashes, Parts::Made, Some(500), false, true, true, true)
+}
+
+/// `decomp-diag-boxes`: [`Parts::Boxes`], the crate a body of 500 kg and the ball, no second
+/// crate and no walker. Temporary, like [`decomp_diag`].
+pub fn decomp_diag_boxes(hashes: &mut Hashes) -> Result<(), String> {
+    diag_play(hashes, Parts::Boxes, Some(500), false, false, true, false)
+}
+
+/// `decomp-diag-one`: [`Parts::One`], the crate a body of 500 kg, nothing else. Temporary,
+/// like [`decomp_diag`].
+pub fn decomp_diag_one(hashes: &mut Hashes) -> Result<(), String> {
+    diag_play(hashes, Parts::One, Some(500), false, false, false, false)
+}
+
+/// `decomp-diag-fixed`: [`Parts::Made`], the crate fixed at the origin, and the ball dropped
+/// into it. Temporary, like [`decomp_diag`].
+pub fn decomp_diag_fixed(hashes: &mut Hashes) -> Result<(), String> {
+    diag_play(hashes, Parts::Made, None, true, false, true, false)
+}
+
+/// `decomp-diag-floor`: [`Parts::Floor`], the floor alone a body of 50 kg, and the ball.
+/// Temporary, like [`decomp_diag`].
+pub fn decomp_diag_floor(hashes: &mut Hashes) -> Result<(), String> {
+    diag_play(hashes, Parts::Floor, Some(50), false, false, true, false)
 }
 
 /// The bounds of the rifle and the car of [`attachment_body`]: 1 m long and 0.1 m high, and

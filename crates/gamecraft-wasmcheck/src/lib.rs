@@ -479,6 +479,28 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "decomposed-crate",
         run: scenarios::decomposed_crate,
     },
+    // Temporary (2026-12-09): the diagnostic plays of the wasm-hash difference of the pull
+    // request that brings `decomposed-crate`; they go when it is found.
+    Scenario {
+        name: "decomp-diag",
+        run: scenarios::decomp_diag,
+    },
+    Scenario {
+        name: "decomp-diag-boxes",
+        run: scenarios::decomp_diag_boxes,
+    },
+    Scenario {
+        name: "decomp-diag-one",
+        run: scenarios::decomp_diag_one,
+    },
+    Scenario {
+        name: "decomp-diag-fixed",
+        run: scenarios::decomp_diag_fixed,
+    },
+    Scenario {
+        name: "decomp-diag-floor",
+        run: scenarios::decomp_diag_floor,
+    },
     Scenario {
         name: "save-resume",
         run: save_resume::scenario,
