@@ -2,7 +2,9 @@
 //!
 //! **The recipe** is a leader, its members and a spacing: `{"type": "team", "leader": 3,
 //! "members": [3, 4, 5, 6], "spacing_m": 4}` is a squad whose leader is entity 3; out of
-//! contact the others keep 4, 8 and 12 m behind it, in a file (`gamecraft_sim::teams`). The
+//! contact the others keep 4, 8 and 12 m behind it, in a file (`gamecraft_sim::teams`);
+//! `formation` names the shape they keep out of contact, a `file` (the default), a `wedge` or
+//! a `line` abreast. The
 //! behaviour's `team` is a character's *side* (red, blue): a `team` component is a squad of
 //! one side that acts together. `share_delay_s` and `share_loss` say what one member's
 //! knowledge of an enemy is worth to the others and when; `bound_s` is the step of the
@@ -66,6 +68,53 @@ fn is_default_bound(v: &f64) -> bool {
     is(v, TEAM_BOUND_DEFAULT_S)
 }
 
+/// The shape the members of a [`Team`] keep out of contact (`docs/design/ai.md`, *Teams*,
+/// *Formations*; the places themselves are `gamecraft_sim::teams`): named by `team.add` and
+/// `team.set` with `formation`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Formation {
+    /// A file: the leader first, each follower `spacing_m` behind the one in front of it.
+    #[default]
+    File,
+    /// A wedge: the followers in pairs behind the leader, the first pair one `spacing_m`
+    /// back and one `spacing_m` out to either side of it, each next pair one `spacing_m`
+    /// farther back and out; the follower with the lower id of a pair on the leader's right.
+    Wedge,
+    /// A line abreast: the followers beside the leader on its line, each pair one
+    /// `spacing_m` farther out to either side of it, the lower id of a pair on its right.
+    Line,
+}
+
+impl Formation {
+    /// Every formation, as in JSON.
+    pub const NAMES: [&'static str; 3] = ["file", "wedge", "line"];
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Formation::File => "file",
+            Formation::Wedge => "wedge",
+            Formation::Line => "line",
+        }
+    }
+
+    /// The formation of a name as in JSON; `None` for any other.
+    pub fn from_name(name: &str) -> Option<Formation> {
+        match name {
+            "file" => Some(Formation::File),
+            "wedge" => Some(Formation::Wedge),
+            "line" => Some(Formation::Line),
+            _ => None,
+        }
+    }
+
+    /// Whether it is the default, the file (serde's `skip_serializing_if` passes the value).
+    fn is_file(&self) -> bool {
+        *self == Formation::File
+    }
+}
+
 /// A squad that acts together: a leader, its members and a spacing (the module docs).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +152,11 @@ pub struct Team {
     /// holds, before they swap, 1 to 3600. Default [`TEAM_BOUND_DEFAULT_S`].
     #[serde(default = "default_bound", skip_serializing_if = "is_default_bound")]
     pub bound_s: f64,
+    /// The shape the members keep out of contact: `file` (each follower behind the one in
+    /// front of it), `wedge` or `line` abreast ([`Formation`]). Default [`Formation::File`];
+    /// written only when it is not the file.
+    #[serde(default, skip_serializing_if = "Formation::is_file")]
+    pub formation: Formation,
 }
 
 impl Team {
@@ -116,6 +170,7 @@ impl Team {
             share_delay_s: TEAM_SHARE_DELAY_DEFAULT_S,
             share_loss: TEAM_SHARE_LOSS_DEFAULT,
             bound_s: TEAM_BOUND_DEFAULT_S,
+            formation: Formation::File,
         }
     }
 
@@ -334,5 +389,43 @@ mod tests {
         let bare: Team = serde_json::from_value(serde_json::json!({"members": [4]})).unwrap();
         assert_eq!(bare.leader, None);
         assert_eq!(bare.spacing_m, TEAM_SPACING_DEFAULT_M);
+        assert_eq!(bare.formation, Formation::File);
+    }
+
+    #[test]
+    fn the_formation_is_written_only_when_it_is_not_the_file_and_reads_back() {
+        assert_eq!(Formation::NAMES, ["file", "wedge", "line"]);
+        for name in Formation::NAMES {
+            assert_eq!(Formation::from_name(name).map(Formation::name), Some(name));
+        }
+        assert_eq!(Formation::from_name("column"), None);
+        for (name, formation) in [
+            ("wedge", Formation::Wedge),
+            ("line", Formation::Line),
+            ("file", Formation::File),
+        ] {
+            let team = Team {
+                formation,
+                ..Team::of(vec![EntityId(3), EntityId(4), EntityId(5)])
+            };
+            let v = serde_json::to_value(&team).unwrap();
+            let written = v.get("formation").and_then(|f| f.as_str());
+            assert_eq!(
+                written,
+                if formation == Formation::File {
+                    None
+                } else {
+                    Some(name)
+                }
+            );
+            let back: Team = serde_json::from_value(v).unwrap();
+            assert_eq!(back, team, "{name} reads back");
+        }
+        assert!(
+            serde_json::from_value::<Team>(
+                serde_json::json!({"members": [4], "formation": "square"})
+            )
+            .is_err()
+        );
     }
 }

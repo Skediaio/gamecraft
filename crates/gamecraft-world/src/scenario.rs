@@ -462,6 +462,26 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A team, or a behaviour on its own, first knows an enemy (`docs/design/ai.md`, *Teams*,
+    /// *Contact as an event*): `who` is the member that first knew it, `target` the enemy.
+    Contact {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this enemy, or enemies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A team, or a behaviour on its own, knows no enemy any more, for a time: `who` is the
+    /// member that knew the enemy last, `target` the enemy it knew.
+    ContactLost {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this enemy, or enemies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A projectile went through a solid layer of a material and flies on. `who` is the
     /// shooter, `target` the entity it went through.
     Penetrate {
@@ -780,6 +800,8 @@ impl When {
             When::Down { .. } => "down",
             When::Heard { .. } => "heard",
             When::NavHeld { .. } => "nav.held",
+            When::Contact { .. } => "contact",
+            When::ContactLost { .. } => "contact_lost",
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
@@ -845,6 +867,8 @@ impl When {
                 | When::Died { .. }
                 | When::Revived { .. }
                 | When::NavHeld { .. }
+                | When::Contact { .. }
+                | When::ContactLost { .. }
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
@@ -893,6 +917,8 @@ impl When {
             | When::Down { who, target }
             | When::Heard { who, target }
             | When::NavHeld { who, target }
+            | When::Contact { who, target }
+            | When::ContactLost { who, target }
             | When::Penetrate { who, target }
             | When::Ricochet { who, target }
             | When::Fragment { who, target }

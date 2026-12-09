@@ -132,7 +132,10 @@ fn set_spec() -> CommandSpec {
          follows its alertness: from `wary_at` (default aware) it walks at `wary_pace`, \
          pauses `wary_pause_s` at each corner of its route and looks towards the last shot it \
          heard (remembered for `wary_s`) or the enemy it last knew; from `alert_at` (default \
-         combat) it leaves its route to search there for `search_s`, and returns. Leaves the \
+         combat) it leaves its route to search there for `search_s`, and returns. With \
+         `crouch_when_wary` (default false) that patrol crouches from `wary_at` on, in whatever \
+         state it is, until it is calm again, unless ordered to stand or lie (`gm.order`). \
+         Leaves the \
          rest of the behaviour (team, mode, route, ranges) as it is; a character without a \
          behaviour gets one with the defaults. `held_after_s` (0.1 to 60, default 1) is how \
          long a character that walks the navigation mesh makes less than a quarter of the \
@@ -239,6 +242,13 @@ fn set_spec() -> CommandSpec {
             )
             .unit("s"),
             param(
+                "crouch_when_wary",
+                T::Boolean,
+                "Whether a patrol crouches while it is wary or alert, from `wary_at` until it is \
+                 calm again, in whatever state it is; a stance ordered with `gm.order` wins. \
+                 Default false.",
+            ),
+            param(
                 "held_after_s",
                 T::Number,
                 "How long a character that walks the navigation mesh makes less than a quarter \
@@ -271,9 +281,9 @@ fn set_spec() -> CommandSpec {
         "{set: [{id, name, behaviour: {graph, skill, precision, spot_time_s, aim_settle_s, \
          aim_error_mrad, aim_error_floor_mrad, reaction_s, courage, cover_search_m, \
          concealment_weight, concealed_fire_range_m, calm_s, alertness, wary_at, alert_at, \
-         wary_pace, wary_pause_s, wary_s, held?}}]}",
+         wary_pace, wary_pause_s, wary_s, crouch_when_wary, held?}}]}",
         json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5,
-               "held_after_s": 0.5, "held_tries": 1}),
+               "held_after_s": 0.5, "held_tries": 1, "crouch_when_wary": true}),
     )
 }
 
@@ -299,6 +309,7 @@ fn numbers_json(b: &Behaviour) -> Value {
         "wary_pace": b.wary_pace,
         "wary_pause_s": b.wary_pause_s,
         "wary_s": b.wary_s,
+        "crouch_when_wary": b.crouch_when_wary,
     });
     // Only a behaviour given the block: one without it goes by the engine's numbers.
     if let Some(held) = &b.held
@@ -383,6 +394,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         thresholds.push((name, level));
     }
     let graph = p.str("graph")?.map(str::to_owned);
+    let crouch_when_wary = p.bool("crouch_when_wary")?;
     // The `held` block: its seconds, and its tries as a whole number.
     let mut held = gamecraft_world::HeldRule::default();
     let mut held_given: Vec<&str> = Vec::new();
@@ -407,11 +419,12 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         && thresholds.is_empty()
         && graph.is_none()
         && held_given.is_empty()
+        && crouch_when_wary.is_none()
     {
         let names: Vec<&str> = NUMBERS.iter().map(|n| n.0).collect();
         return Err(bad(format!(
             "nothing to set; give at least one of {}, `wary_at`, `alert_at`, `state`, `graph`, \
-             `held_after_s` or `held_tries`",
+             `held_after_s`, `held_tries` or `crouch_when_wary`",
             names.join(", ")
         )));
     }
@@ -434,6 +447,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         if let Some(a) = state {
             b.alertness = a;
+        }
+        if let Some(c) = crouch_when_wary {
+            b.crouch_when_wary = c;
         }
         if let Some(g) = &graph {
             b.graph = g.clone();

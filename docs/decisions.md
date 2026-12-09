@@ -156,6 +156,55 @@ No state hash moved: nothing of it is simulation state. Open, and written down
 (`design/animation.md`): the first-person camera of a picture does not take the picture's
 spring kick of the player's own shot; the weapon's kick, the flash and the clips do.
 
+### 2026-12-08: A team reports contact as an event, its leader waits for a follower left behind, a patrol takes a stance from alertness, and a team has a formation
+
+M7's three open items of `design/ai.md` (*What is not here yet*), built in one go. Decisions:
+
+- **Contact is an event, said once, by the rule of the team's contact.** `contact` is raised
+  the tick a team, or a behaviour on its own, first reacts to an enemy it can name (alert,
+  engaging or searching: `teams::in_contact`, the rule that starts the bounding overwatch),
+  as `{tick, event, team?, entity, enemy, position}`: the member that sees the enemy it reacts
+  to (equals: the lower id), else the first that reacts, the enemy and where it last knew it.
+  `contact_lost` follows once nobody knows any enemy for `CONTACT_LOST_S` (10 s), naming the
+  member, the enemy and the place of the last knowing. Chosen over a per-member "spotted"
+  event (the event says *the team* met the enemy, which is what a game master and a script
+  need, and `$who`/`$target` fit the triggers as they are) and over a shorter loss (what is
+  known fades over `calm_s` first, and a search counts as knowing: a peek, a bound and a
+  search are one fight, not three contacts). A contact that returns within the time is the
+  same contact. A contact nobody can name an enemy of (a behaviour without the numbers that
+  only heard a shot) says nothing. What is kept to say it is a report of the state, in no
+  hash: the event is a consequence of the simulation, never an input.
+- **A leader waits for a follower further than 15 m behind its place, for at most 30 s.**
+  Counted along the leader's facing, so a follower beside its place is not behind; the leader
+  goes on at 5 m, or when the follower is no one to wait for (down, gone, taken over, a guard
+  on its post), and after the time it waits for that follower no more until it has been near
+  its place once. The bound keeps a stuck member from freezing a team, which was the point:
+  without it a follower behind a wall would have held its leader for ever. A leader without a
+  behaviour that decides (a player's) waits for nobody. `WAIT_FOR_M`, `WAIT_UNTIL_M` and
+  `WAIT_MAX_S` are the engine's constants, not data of the team: nothing in a world's file
+  moves. What a leader waits for is hashed, only while it waits, under the teams' mark.
+- **The stance from alertness is a flag of the behaviour, `crouch_when_wary`, and it counts as
+  one of the AI numbers.** A patrol's mode is derived from what it knows, which needs the
+  knowledge; a behaviour that set only the flag and kept no numbers would never be wary. The
+  crouch is what the input asks for, in any state the patrol is in while wary or alert (a
+  wary patrol walking on crouches, so does one fighting from cover); nothing is kept, so a
+  world where nobody sets the flag hashes as it did, and so does one where nobody is ever
+  wary. An order of `gm.order` (`stance:<name>`) wins, as an order should over a habit.
+- **A formation is one field of the team, with the file as the default.** `formation` is
+  `file`, `wedge` or `line`; the place of a follower is `teams::offsets` (how far back, how
+  far out), a wedge of 45 degrees in pairs (the lower id of a pair on the leader's right, as
+  the wedge of `gm.order` has it) and a line centred on the leader. Written only when it is
+  not the file, so no document changes; `column` is taken as the file, the game master's
+  word. One field rather than a table of offsets per rank: three shapes cover what a squad
+  does on the move, and a table would be data nobody can read. The bounding overwatch leaves
+  the formation, as it left the file.
+
+Why: a game's scripts and a game master must know when a team meets the enemy without reading
+every brain; a team that walks round a wall loses a member for good if nobody waits; and a
+wary patrol that walks upright was the most visible gap between the alertness a patrol has
+and what it does with it. Every hash of a world that sets none of it holds: nothing of it is
+written unless a flag is set, a leader waits or a formation is named.
+
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
 Picture parity, two gaps found on 2026-12-08 ("a picture shows what the window shows").
@@ -2047,7 +2096,6 @@ Decisions:
 - **A refused try is still an event.** `door.open` with a `who` on a locked door fails, naming
   the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
   try, not for the command's success (`Edit::raise_even_when_failed`).
-
 
 ### 2026-12-04: A tyre's force comes from its slip by the Magic Formula over a stored slip, and the library's grip is retired
 
@@ -7742,7 +7790,6 @@ project was open.
   local storage, as before: it has no files. The command line's own file arguments (`--file`,
   `--from`, a journal's path) stay relative to the folder it runs in.
 
-
 ## Open
 
 ### Brakes and tyres: the default brake locks the rear wheels
@@ -8002,7 +8049,6 @@ release, and the zips were never made on a Windows system. Decisions:
 Why: the build hosts have no linker for Windows, and a cross-build on mingw was never tried
 on the system it is for; GitHub's Windows runner has the toolchain, and the export is one
 command that runs there as on Linux. The job is complete but untested: no release has run it.
-
 
 ### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
 
@@ -8795,7 +8841,6 @@ mechanism (`AGENTS.md`, rule 16): a card and a launcher say numbers, no weapon i
   says it while a launcher acts (`recoil-and-sway`: its "kick and sway" checkpoints). The
   other scenarios' checkpoints are state hashes and stand.
 
-
 ### 2026-12-06: A character held back by what the mesh does not know says so after a second, is got round by a sidestep and then a new way, and its order fails naming what held it
 
 M7's last open point of the mesh (`design/navigation.md`, *Held back by what the mesh does
@@ -9014,7 +9059,6 @@ standing in the car where a head should be was worse than no driver in the pictu
   the model's place.
 - **No hash moves**: a document that hides nobody keeps its text, and the flag is not state the
   simulation hashes.
-
 
 ### 2026-12-08: Any entity can belong to another; a body and a character carry their children, and below them a child holds no collider
 

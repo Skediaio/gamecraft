@@ -32,17 +32,32 @@
 //!   line of fire ([`HOLD_FIRE_ANGLE_DEG`]). The behaviours make the inputs (`behaviour.rs`,
 //!   *Teams*).
 //!
+//! - **Contact as an event** ([`Contacts::report`], 2026-12-08): the tick a team, or a
+//!   behaviour on its own, first reacts to an enemy ([`in_contact`]) is said once as a
+//!   `contact` event, naming the member that first knew the enemy, the enemy and where it
+//!   last knew it; once nobody knows any enemy at all for [`CONTACT_LOST_S`], that is said
+//!   once as `contact_lost`. A contact that returns within the time is the same contact.
+//!   What is kept to say it is a report of the state, never a decision: it is in no hash.
+//! - **A leader that waits** ([`waiting`], 2026-12-08): out of contact, a follower further
+//!   than [`WAIT_FOR_M`] behind its place, counted along the leader's facing, has the leader
+//!   stand until it is within [`WAIT_UNTIL_M`] of it again, for at most [`WAIT_MAX_S`]: a
+//!   member that cannot reach never freezes the team. `team.inspect` says `waiting_for`.
+//! - **Formations** ([`place`], 2026-12-08): where a follower's place lies, by the team's
+//!   `formation`: a file (each behind the one in front), a wedge or a line abreast.
+//!
 //! All of it is simulation state, in the hash under [`HASH_MARK_TEAMS`] only while a team has
-//! a member that acts: a world without teams hashes as it did.
+//! a member that acts: a world without teams hashes as it did. What a leader waits for is in
+//! that mark only while it waits.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use gamecraft_math::StateHasher;
-use gamecraft_world::{Entity, EntityId, World};
+use gamecraft_math::{StateHasher, yaw_forward};
+use gamecraft_world::{BehaviourMode, Entity, EntityId, Formation, World};
 use serde::Serialize;
 
 use crate::ai::{CoverPhase, Knowledge};
 use crate::behaviour::{Brain, BrainState};
+use crate::events::EventKind;
 use crate::{DT, TICK_HZ};
 
 /// Marks what the teams know and do in the state hash (only while any has a member).
@@ -79,6 +94,43 @@ pub const HOLD_FIRE_CLEARANCE_M: f64 = 0.5;
 /// ahead of it: there its arms and what it holds reach the line of any shot (two soldiers
 /// that share a point stand this close).
 pub const HOLD_FIRE_BESIDE_M: f64 = 1.0;
+/// Seconds after nobody of a team, or of a behaviour on its own, knows any enemy at all
+/// before the simulation says the contact is lost ([`EventKind::ContactLost`]; 2026-12-08):
+/// what is known of an enemy fades over `calm_s` before that, and a knowledge that comes back
+/// within the time is one contact. Long enough that a peek at a cover, a bound and a search
+/// for what was lost are one fight; the engine's constant, so no world's file or hash moves.
+pub const CONTACT_LOST_S: f64 = 10.0;
+/// How far behind its place in the formation a follower must be, metres, for its leader to
+/// wait for it out of contact ([`waiting`]; 2026-12-08), counted along the leader's facing:
+/// a follower beside its place is not behind. A leader walks a metre and a half a second and
+/// a follower that keeps up runs five, so a follower more than this behind is one that a
+/// wall, a door or a fight held up, not one that stops a moment to look.
+pub const WAIT_FOR_M: f64 = 15.0;
+/// The leader that waits goes on once the follower is within this distance of its place,
+/// metres ([`WAIT_FOR_M`]). A follower this close keeps up from here on.
+pub const WAIT_UNTIL_M: f64 = 5.0;
+/// How long a leader waits for a follower at most, seconds ([`waiting`]): then it goes on,
+/// and waits for that follower no more until it has been near its place once.
+pub const WAIT_MAX_S: f64 = 30.0;
+/// How far back each pair of a wedge lies behind the pair before it, as a share of the
+/// team's `spacing_m` ([`offsets`]): a wedge of 45 degrees.
+pub const WEDGE_BACK_SHARE: f64 = 1.0;
+/// How far out to either side each pair of a wedge lies from the pair before it, as a share
+/// of the `spacing_m` ([`offsets`]).
+pub const WEDGE_SIDE_SHARE: f64 = 1.0;
+/// How far out to either side each pair of a line abreast lies from the pair before it, as a
+/// share of the `spacing_m` ([`offsets`]).
+pub const LINE_SIDE_SHARE: f64 = 1.0;
+
+/// A time in whole ticks, rounded: how long a rule of the teams counts.
+fn ticks_of(seconds: f64) -> u64 {
+    let ticks = (seconds * f64::from(TICK_HZ)).round();
+    if ticks.is_finite() && ticks >= 1.0 {
+        ticks as u64
+    } else {
+        0
+    }
+}
 
 /// A team as the simulation sees it this tick: its data, the members that act (by id) and
 /// who leads.
@@ -95,6 +147,8 @@ pub(crate) struct TeamView {
     pub bound_s: f64,
     /// `share_delay_s` in ticks, rounded: a member tells what it has known this long.
     pub delay_ticks: u64,
+    /// The shape the followers keep out of contact.
+    pub formation: Formation,
 }
 
 impl TeamView {
@@ -138,11 +192,80 @@ pub(crate) fn views(world: &World, team_entities: &[EntityId]) -> Vec<TeamView> 
                 } else {
                     0
                 },
+                formation: t.formation,
             })
         })
         .collect();
     views.sort_by_key(|v| v.id);
     views
+}
+
+/// The follower the leader waits for, and since which tick ([`waiting`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct WaitingFor {
+    /// The follower, by id.
+    pub who: EntityId,
+    /// The tick the leader began to wait.
+    pub since: u64,
+}
+
+/// How far back and how far out from the leader's line follower `rank` keeps its place (0
+/// the leader), metres, by the team's formation: a file has each follower `rank` times the
+/// spacing behind the leader; a wedge has the followers in pairs, pair `k` (`k` is
+/// `(rank + 1) / 2`) `k` spacings back and as far out; a line abreast has the pairs on the
+/// leader's line, as far out. Of a pair the follower with the lower id is on the leader's
+/// right.
+pub fn offsets(formation: Formation, rank: usize, spacing_m: f64) -> (f64, f64) {
+    let spacing = spacing_m.max(0.0);
+    match formation {
+        Formation::File => (rank as f64 * spacing, 0.0),
+        Formation::Wedge => {
+            let out = rank.div_ceil(2) as f64 * spacing;
+            (
+                out * WEDGE_BACK_SHARE,
+                side_of(rank) * out * WEDGE_SIDE_SHARE,
+            )
+        }
+        Formation::Line => {
+            let out = rank.div_ceil(2) as f64 * spacing;
+            (0.0, side_of(rank) * out * LINE_SIDE_SHARE)
+        }
+    }
+}
+
+/// Which side of the leader's line the follower of `rank` keeps its place on: the lower id
+/// of a pair (an odd rank) on the right (+1), the higher (an even rank) on the left (-1).
+fn side_of(rank: usize) -> f64 {
+    if rank % 2 == 1 { 1.0 } else { -1.0 }
+}
+
+/// Where follower `rank` of `view` keeps its place, by the team's formation ([`offsets`]):
+/// behind the leader at `at` the way it faces (`yaw_deg`), out to a side, on its height.
+pub(crate) fn place(view: &TeamView, rank: usize, at: [f64; 3], yaw_deg: f64) -> [f64; 3] {
+    let f = yaw_forward(yaw_deg);
+    let (back, side) = offsets(view.formation, rank, view.spacing_m);
+    // Right of the facing: the forward turned a quarter clockwise seen from above.
+    let (rx, rz) = (-f.z, f.x);
+    [
+        at[0] - f.x * back + rx * side,
+        at[1],
+        at[2] - f.z * back + rz * side,
+    ]
+}
+
+/// How far `member` lies behind `place`, counted along the facing `yaw_deg` of the leader
+/// (`yaw_forward`), metres: negative when it is ahead of its place. `None` for a place or a
+/// member that is not where a number says (a NaN position is nobody's).
+pub(crate) fn behind_m(yaw_deg: f64, place: [f64; 3], member: [f64; 3]) -> Option<f64> {
+    let f = yaw_forward(yaw_deg);
+    if ![f.x, f.z, place[0], place[2], member[0], member[2]]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let along = f.x * (member[0] - place[0]) + f.z * (member[2] - place[2]);
+    Some(-along)
 }
 
 /// The bounding overwatch a team is in.
@@ -215,6 +338,13 @@ pub(crate) struct TeamMind {
     pub leader: EntityId,
     /// The bounding overwatch.
     pub overwatch: Overwatch,
+    /// The follower the leader waits for, out of contact, and since which tick
+    /// ([`waiting`]); hashed only while a leader waits.
+    pub waiting: Option<WaitingFor>,
+    /// The follower the leader stopped waiting for because the time ran out: it is not
+    /// waited for again until it has been near its place once ([`waiting`]); hashed only
+    /// while set.
+    pub gave_up: Option<EntityId>,
 }
 
 impl TeamMind {
@@ -239,6 +369,17 @@ impl TeamMind {
                 hasher.write_u64(k.since);
             }
         }
+        // What the leader waits for, only while it does (a world where no leader ever waits
+        // hashes as it did).
+        if let Some(waiting) = &self.waiting {
+            hasher.write_u64(1);
+            hasher.write_u64(waiting.who.0);
+            hasher.write_u64(waiting.since);
+        }
+        if let Some(gave_up) = self.gave_up {
+            hasher.write_u64(2);
+            hasher.write_u64(gave_up.0);
+        }
     }
 }
 
@@ -252,6 +393,325 @@ fn in_contact(brain: &Brain) -> bool {
         .ai
         .as_ref()
         .is_some_and(|a| a.best_known() >= crate::ai::REACT_KNOWLEDGE)
+}
+
+/// What a contact is said of: the enemy `brain` reacts to, else the one it knows best (the
+/// lowest id on a tie), and where it last knew the enemy: its knowledge, else where it last
+/// saw one, else where the enemy stands, else where the member itself stands. `None` when
+/// it names no enemy (a behaviour without the numbers searching for a shot it heard).
+fn contact_of(world: &World, member: EntityId, brain: &Brain) -> Option<(EntityId, [f64; 3])> {
+    let ai = brain.ai.as_ref();
+    let enemy = brain.state.target().or_else(|| {
+        ai.and_then(|a| {
+            a.knowledge
+                .iter()
+                .filter(|(_, k)| k.knowledge > 0.0)
+                .min_by(|(ea, ka), (eb, kb)| kb.knowledge.total_cmp(&ka.knowledge).then(ea.cmp(eb)))
+                .map(|(e, _)| *e)
+        })
+    })?;
+    let finite = |p: [f64; 3]| p.iter().all(|c| c.is_finite());
+    let position = ai
+        .and_then(|a| a.knowledge.get(&enemy))
+        .map(|k| k.last_known)
+        .or(brain.last_seen)
+        .or_else(|| world.entity(enemy).map(|e| e.position))
+        .filter(|p| finite(*p))
+        .or_else(|| {
+            world
+                .entity(member)
+                .map(|e| e.position)
+                .filter(|p| finite(*p))
+        })?;
+    Some((enemy, position))
+}
+
+/// What is kept to say `contact` and `contact_lost` once each (the module docs): a report
+/// of the state, never a decision, so it is in no hash.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ContactReport {
+    /// The contact was said and not yet said to be lost.
+    said: bool,
+    /// The tick from which nobody knew any enemy, while that lasts.
+    unknown_since: Option<u64>,
+    /// The member the contact is said of, the enemy and where it last knew it: whom the
+    /// `contact_lost` names.
+    entity: EntityId,
+    enemy: EntityId,
+    position: [f64; 3],
+}
+
+impl Default for ContactReport {
+    fn default() -> Self {
+        ContactReport {
+            said: false,
+            unknown_since: None,
+            entity: EntityId(0),
+            enemy: EntityId(0),
+            position: [0.0; 3],
+        }
+    }
+}
+
+/// Every team with a member that acts (by the id of its entity) and every behaviour on its
+/// own (by the character's id): what is kept to say `contact` and `contact_lost` once each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Contacts {
+    teams: BTreeMap<EntityId, ContactReport>,
+    lone: BTreeMap<EntityId, ContactReport>,
+}
+
+/// Whether `id` is a behaviour on its own this tick: a character that stands, with a
+/// behaviour that decides, in none of the teams.
+fn on_its_own(
+    id: EntityId,
+    world: &World,
+    brains: &BTreeMap<EntityId, Brain>,
+    taken_over: &BTreeSet<EntityId>,
+    in_a_team: &BTreeSet<EntityId>,
+) -> bool {
+    brains.contains_key(&id)
+        && !taken_over.contains(&id)
+        && !in_a_team.contains(&id)
+        && world
+            .entity(id)
+            .is_some_and(|e| e.character().is_some() && !e.is_down())
+}
+
+impl Contacts {
+    /// Says `contact` and `contact_lost` for every team and every behaviour on its own, from
+    /// what they knew at the end of the tick before (the module docs, *Contact as an
+    /// event*): the teams by the id of their entity, then the others by id. What is kept of
+    /// a team without a member that acts, or of a character gone, down or taken over, is
+    /// dropped.
+    pub(crate) fn report(
+        &mut self,
+        views: &[TeamView],
+        world: &World,
+        brains: &BTreeMap<EntityId, Brain>,
+        taken_over: &BTreeSet<EntityId>,
+        tick: u64,
+    ) -> Vec<EventKind> {
+        let mut raised = Vec::new();
+        let in_a_team: BTreeSet<EntityId> = views
+            .iter()
+            .flat_map(|v| v.members.iter().copied())
+            .collect();
+        self.teams.retain(|id, _| views.iter().any(|v| v.id == *id));
+        self.lone
+            .retain(|id, _| on_its_own(*id, world, brains, taken_over, &in_a_team));
+        for view in views {
+            let deciding: Vec<EntityId> = view
+                .members
+                .iter()
+                .copied()
+                .filter(|m| !taken_over.contains(m))
+                .collect();
+            let report = self.teams.entry(view.id).or_default();
+            episode(
+                Some(view.id),
+                &deciding,
+                world,
+                brains,
+                report,
+                &mut raised,
+                tick,
+            );
+        }
+        let alone: Vec<EntityId> = brains
+            .keys()
+            .copied()
+            .filter(|id| on_its_own(*id, world, brains, taken_over, &in_a_team))
+            .collect();
+        for id in alone {
+            let report = self.lone.entry(id).or_default();
+            episode(None, &[id], world, brains, report, &mut raised, tick);
+        }
+        raised
+    }
+}
+
+/// One contact episode of a team (`team` the entity of its component, `deciding` the members
+/// that decide) or of a behaviour on its own (`team` `None`, itself the only member), from
+/// what they knew at the end of the tick before: a `contact` is raised the tick one of them
+/// first reacts to an enemy and can name it, naming the member that sees the enemy it reacts
+/// to (equals: the lower id), else the first that reacts, else the first that knows one;
+/// then, while any reacts or knows any enemy at all, whom the episode is about follows the
+/// best informed; once none does for [`CONTACT_LOST_S`], a `contact_lost` is raised, naming
+/// the member, the enemy and the place it last knew. A contact that returns within the time
+/// is the same contact.
+fn episode(
+    team: Option<EntityId>,
+    deciding: &[EntityId],
+    world: &World,
+    brains: &BTreeMap<EntityId, Brain>,
+    report: &mut ContactReport,
+    raised: &mut Vec<EventKind>,
+    tick: u64,
+) {
+    // (member, enemy, where it last knew it, whether the member reacts to an enemy).
+    let mut known: Vec<(EntityId, EntityId, [f64; 3], bool)> = Vec::new();
+    for &m in deciding {
+        let Some(brain) = brains.get(&m) else {
+            continue;
+        };
+        let reacts = in_contact(brain);
+        if let Some((enemy, position)) = contact_of(world, m, brain) {
+            known.push((m, enemy, position, reacts));
+        } else if reacts {
+            known.push((m, EntityId(0), [0.0; 3], true));
+        }
+    }
+    let knows = known.iter().any(|k| k.3) || known.iter().any(|k| k.1 != EntityId(0));
+    let named = known.iter().find(|k| k.1 != EntityId(0));
+    if !report.said {
+        if !known.iter().any(|k| k.3) {
+            return;
+        }
+        let sees = |k: &(EntityId, EntityId, [f64; 3], bool)| {
+            brains
+                .get(&k.0)
+                .and_then(|b| b.ai.as_ref())
+                .and_then(|a| a.knowledge.get(&k.1))
+                .is_some_and(|k| k.seen)
+        };
+        let first = known
+            .iter()
+            .find(|k| k.3 && k.1 != EntityId(0) && sees(k))
+            .or_else(|| known.iter().find(|k| k.3 && k.1 != EntityId(0)))
+            .or(named);
+        let Some(&(entity, enemy, position, _)) = first else {
+            // One that reacts to an enemy it cannot name (a behaviour without the numbers,
+            // searching for one it lost): said when one of them can.
+            return;
+        };
+        raised.push(EventKind::Contact {
+            team,
+            entity,
+            enemy,
+            position,
+        });
+        report.said = true;
+        report.unknown_since = None;
+        report.entity = entity;
+        report.enemy = enemy;
+        report.position = position;
+        return;
+    }
+    if let Some(&(entity, enemy, position, _)) =
+        known.iter().find(|k| k.3 && k.1 != EntityId(0)).or(named)
+    {
+        report.unknown_since = None;
+        report.entity = entity;
+        report.enemy = enemy;
+        report.position = position;
+    } else if knows {
+        report.unknown_since = None;
+    } else {
+        let since = *report.unknown_since.get_or_insert(tick);
+        if tick.saturating_sub(since) >= ticks_of(CONTACT_LOST_S) {
+            raised.push(EventKind::ContactLost {
+                team,
+                entity: report.entity,
+                enemy: report.enemy,
+                position: report.position,
+            });
+            *report = ContactReport::default();
+        }
+    }
+}
+
+/// Has every leader that waits for a follower do so or go on ([`waiting`], the module docs),
+/// out of contact only: a follower that decides and falls in behind the leader (not one
+/// taken over, not a guard on its post) further than [`WAIT_FOR_M`] behind its place has the
+/// leader stand, until it is within [`WAIT_UNTIL_M`] of it, or it is no follower any more,
+/// or [`WAIT_MAX_S`] passed; then the leader goes on and waits for that follower no more
+/// until it has been near its place once. A leader without a behaviour that decides (a
+/// player's, one taken over) waits for nobody.
+pub(crate) fn waiting(
+    views: &[TeamView],
+    world: &World,
+    brains: &BTreeMap<EntityId, Brain>,
+    taken_over: &BTreeSet<EntityId>,
+    minds: &mut BTreeMap<EntityId, TeamMind>,
+    tick: u64,
+) {
+    let max = ticks_of(WAIT_MAX_S);
+    for view in views {
+        let Some(mind) = minds.get_mut(&view.id) else {
+            continue;
+        };
+        if mind.overwatch.in_contact() {
+            mind.waiting = None;
+            continue;
+        }
+        let leader_decides =
+            !taken_over.contains(&view.leader) && brains.contains_key(&view.leader);
+        let Some(leader) = world.entity(view.leader) else {
+            mind.waiting = None;
+            continue;
+        };
+        if !leader_decides {
+            mind.waiting = None;
+            continue;
+        }
+        // How far behind its place each follower that falls in lies, the farthest first.
+        let mut behind: Vec<(EntityId, f64)> = Vec::new();
+        for &m in &view.members {
+            if m == view.leader
+                || taken_over.contains(&m)
+                || !brains.contains_key(&m)
+                || !falls_in(world, m)
+            {
+                continue;
+            }
+            let (Some(member), Some(rank)) = (world.entity(m), view.rank_of(m)) else {
+                continue;
+            };
+            if let Some(far) = behind_m(
+                leader.rotation_y_deg,
+                place(view, rank, leader.position, leader.rotation_y_deg),
+                member.position,
+            ) {
+                behind.push((m, far));
+            }
+        }
+        behind.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        // Near its place, or no follower that falls in any more.
+        let caught_up = |id: EntityId| {
+            behind
+                .iter()
+                .find(|(m, _)| *m == id)
+                .is_none_or(|(_, far)| *far <= WAIT_UNTIL_M)
+        };
+        if mind.gave_up.is_some_and(caught_up) {
+            mind.gave_up = None;
+        }
+        if let Some(waiting) = mind.waiting {
+            if caught_up(waiting.who) {
+                mind.waiting = None;
+            } else if tick.saturating_sub(waiting.since) >= max {
+                mind.gave_up = Some(waiting.who);
+                mind.waiting = None;
+            }
+        }
+        if mind.waiting.is_none()
+            && let Some(&(who, far)) = behind.first()
+            && far > WAIT_FOR_M
+            && mind.gave_up != Some(who)
+        {
+            mind.waiting = Some(WaitingFor { who, since: tick });
+        }
+    }
+}
+
+/// Whether `id` is a follower that falls in behind its leader when the team forms up: it has
+/// a behaviour whose mode is not `guard` (a guard keeps its post, 2026-12-06).
+fn falls_in(world: &World, id: EntityId) -> bool {
+    world
+        .entity(id)
+        .and_then(Entity::behaviour)
+        .is_some_and(|b| b.mode != BehaviourMode::Guard)
 }
 
 /// Tells every team what its members know ([`share`], the module docs). A member an agent
@@ -359,6 +819,8 @@ pub(crate) fn overwatch(
             members: view.members.clone(),
             leader: view.leader,
             overwatch: Overwatch::None,
+            waiting: None,
+            gave_up: None,
         });
         mind.members.clone_from(&view.members);
         mind.leader = view.leader;
@@ -462,6 +924,63 @@ mod tests {
     }
 
     #[test]
+    fn the_formations_put_each_follower_at_its_place() {
+        // A file: each follower a spacing behind the one in front, on the leader's line.
+        assert_eq!(offsets(Formation::File, 0, 3.0), (0.0, 0.0));
+        assert_eq!(offsets(Formation::File, 1, 3.0), (3.0, 0.0));
+        assert_eq!(offsets(Formation::File, 3, 3.0), (9.0, 0.0));
+        // A wedge: pairs, each a spacing farther back and out; the lower id on the right.
+        assert_eq!(offsets(Formation::Wedge, 0, 3.0), (0.0, 0.0));
+        assert_eq!(offsets(Formation::Wedge, 1, 3.0), (3.0, 3.0));
+        assert_eq!(offsets(Formation::Wedge, 2, 3.0), (3.0, -3.0));
+        assert_eq!(offsets(Formation::Wedge, 3, 3.0), (6.0, 6.0));
+        assert_eq!(offsets(Formation::Wedge, 4, 3.0), (6.0, -6.0));
+        // A line abreast: the pairs on the leader's line, farther out each.
+        assert_eq!(offsets(Formation::Line, 1, 3.0), (0.0, 3.0));
+        assert_eq!(offsets(Formation::Line, 2, 3.0), (0.0, -3.0));
+        assert_eq!(offsets(Formation::Line, 5, 3.0), (0.0, 9.0));
+        // The leader at the origin facing north: a wedge's first pair 3 m south of it, the
+        // lower id 3 m to the east (its right), the higher 3 m to the west; the leader's own
+        // place is where it stands.
+        let wedge = TeamView {
+            formation: Formation::Wedge,
+            id: EntityId(9),
+            leader: EntityId(5),
+            members: vec![EntityId(5)],
+            spacing_m: 3.0,
+            share_loss: 0.2,
+            bound_s: 20.0,
+            delay_ticks: 120,
+        };
+        let at = |rank| place(&wedge, rank, [0.0, 1.0, 0.0], 0.0);
+        assert_eq!(at(1), [3.0, 1.0, 3.0]);
+        assert_eq!(at(2), [-3.0, 1.0, 3.0]);
+        assert_eq!(at(0), [0.0, 1.0, 0.0]);
+        // Facing west (yaw 90): behind is east, its right is north.
+        let west = |rank| place(&wedge, rank, [10.0, 1.0, 10.0], 90.0);
+        assert_eq!(west(1), [13.0, 1.0, 7.0]);
+        assert_eq!(west(2), [13.0, 1.0, 13.0]);
+        // Behind its place, counted along the leader's facing: south is behind a leader
+        // that faces north, north is ahead; beside it is neither; a NaN is nobody's.
+        assert_eq!(
+            behind_m(0.0, [0.0, 0.0, -3.0], [0.0, 0.0, 12.0]),
+            Some(15.0)
+        );
+        assert_eq!(behind_m(0.0, [0.0, 0.0, -3.0], [8.0, 0.0, -3.0]), Some(0.0));
+        assert_eq!(
+            behind_m(0.0, [0.0, 0.0, -3.0], [0.0, 0.0, -5.0]),
+            Some(-2.0)
+        );
+        // Facing west (yaw 90): east is behind.
+        assert_eq!(behind_m(90.0, [0.0; 3], [4.0, 0.0, 0.0]), Some(4.0));
+        assert_eq!(behind_m(90.0, [0.0; 3], [-4.0, 0.0, 0.0]), Some(-4.0));
+        assert_eq!(behind_m(0.0, [f64::NAN, 0.0, 0.0], [0.0, 0.0, 0.0]), None);
+        assert_eq!(behind_m(f64::NAN, [0.0; 3], [0.0; 3]), None);
+        assert_eq!(ticks_of(CONTACT_LOST_S), 600);
+        assert_eq!(ticks_of(WAIT_MAX_S), 1800);
+    }
+
+    #[test]
     fn a_member_is_ranked_by_its_place_among_the_members_that_act() {
         let view = TeamView {
             id: EntityId(9),
@@ -471,6 +990,7 @@ mod tests {
             share_loss: 0.2,
             bound_s: 20.0,
             delay_ticks: 120,
+            formation: Formation::File,
         };
         assert_eq!(view.index_of(EntityId(3)), Some(0));
         assert_eq!(view.index_of(EntityId(8)), Some(2));

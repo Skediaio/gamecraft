@@ -1932,6 +1932,14 @@ pub struct Behaviour {
     /// 15.
     #[serde(skip_serializing_if = "is_fifteen")]
     pub wary_s: f64,
+    /// Whether a patrol crouches while it is wary or alert (`docs/design/ai.md`, *A stance
+    /// from alertness*): from the alertness `wary_at` every input it writes asks for the
+    /// crouch, walking and standing alike, until it is calm again; a stance ordered with a
+    /// `stance:<name>` tag (`gm.order`) wins. One of the AI numbers: a behaviour that sets
+    /// only this one knows its enemies gradually and has a patrol's mode. Default false;
+    /// written only when true.
+    #[serde(skip_serializing_if = "is_off")]
+    pub crouch_when_wary: bool,
     /// How it chooses the fire mode of its launcher by the range to what it fires at
     /// (`docs/design/ai.md`, *The fire mode by range*): the first rule whose `within_m`
     /// covers the range names the mode, and a rule without `within_m` (the last) any range.
@@ -2109,6 +2117,7 @@ impl Default for Behaviour {
             wary_pace: 0.5,
             wary_pause_s: 2.0,
             wary_s: DEFAULT_WARY_S,
+            crouch_when_wary: false,
             select: Vec::new(),
             shot_interval_s: None,
             held: None,
@@ -2319,9 +2328,9 @@ impl Behaviour {
     }
 
     /// Whether any of skill, precision, detection, settling, courage, cover, concealment,
-    /// calm, alertness and the patrol's numbers is not at its default. A behaviour of a world
-    /// that sets none of them decides as it always did, and the simulation keeps no
-    /// knowledge, stress or alertness for it.
+    /// calm, alertness, the patrol's numbers and the stance from alertness is not at its
+    /// default. A behaviour of a world that sets none of them decides as it always did, and
+    /// the simulation keeps no knowledge, stress or alertness for it.
     pub fn uses_ai_numbers(&self) -> bool {
         let d = Behaviour::default();
         self.skill != d.skill
@@ -2340,5 +2349,6 @@ impl Behaviour {
             || self.wary_pace != d.wary_pace
             || self.wary_pause_s != d.wary_pause_s
             || self.wary_s != d.wary_s
+            || self.crouch_when_wary
     }
 }
