@@ -572,6 +572,16 @@ pub const WATER_POINT_GAP_MIN_M: f64 = 0.01;
 /// Fastest a `water` area flows (`water.flow`, on either axis), metres per second: faster than
 /// the strongest tidal race (about 10 m/s), and far below the fastest a body is given.
 pub const WATER_FLOW_MAX_MPS: f64 = 20.0;
+/// How far the eye reaches through a water that does not say it (`water.visibility_m`),
+/// metres: a clear pond, in which a diver three metres down is made out and one fifteen metres
+/// down is not.
+pub const WATER_VISIBILITY_DEFAULT_M: f64 = 10.0;
+/// Least how far the eye reaches through a water (`water.visibility_m`), metres: water in
+/// flood, a wall of silt a tenth of a metre thick.
+pub const WATER_VISIBILITY_MIN_M: f64 = 0.1;
+/// Most how far the eye reaches through a water (`water.visibility_m`), metres: the clearest
+/// ocean water gives about 80.
+pub const WATER_VISIBILITY_MAX_M: f64 = 1000.0;
 
 /// Most points of a river's course (`water.river.points`): the water at a point is found from
 /// the nearest piece of the course, so a course is kept to a length a world asks about often; a

@@ -4222,6 +4222,171 @@ pub fn swim_across(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Sight under water (`docs/design/water.md`, *Sight under water*): a red guard with a rifle
+/// and a behaviour on the shore of a 3 m deep pond, and two blue divers on its bed, one 3 m
+/// and one 15 m of the line under water. What the two lines of sight say and what `gm.sight`
+/// says of the guard while editing; then 10 s of play, hashed every second (the guard engages
+/// the near diver, its rounds are spent in the water, and it never knows the far one); then
+/// what it sees and knows.
+pub fn sight_water(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("sight-water", 53));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({"name": "Pond", "level_m": 3, "outline": [[-5, -40], [5, -40], [5, -10], [-5, -10]]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Guard",
+            "position": [0, 0, 0],
+            "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "launcher", "rate_s": 1},
+                {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0.5},
+                {"type": "tags", "tags": ["team:red"]}
+            ]
+        }),
+    )?;
+    let id_of = |added: &Value| -> Result<Value, String> {
+        added
+            .get("id")
+            .cloned()
+            .ok_or_else(|| format!("`entity.add` gives no id: {added}"))
+    };
+    let near = id_of(&run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Near",
+            "position": [0, 0, -13],
+            "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "tags", "tags": ["team:blue"]}
+            ]
+        }),
+    )?)?;
+    let far = id_of(&run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Far",
+            "position": [0, 0, -25],
+            "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "tags", "tags": ["team:blue"]}
+            ]
+        }),
+    )?)?;
+    // The lines from the guard's eyes on the shore to each diver's: clear, 3 m and 15 m of
+    // them under the surface, 0.7 and 0 of the visibility left.
+    let eye = [0.0, 1.65, 0.0];
+    let near_line = run(
+        &mut session,
+        "query.line_of_sight",
+        &json!({"from": eye, "to": [0, 1.65, -13]}),
+    )?;
+    let far_line = run(
+        &mut session,
+        "query.line_of_sight",
+        &json!({"from": eye, "to": [0, 1.65, -25]}),
+    )?;
+    let said = |line: &Value| -> Option<(bool, f64, f64, usize)> {
+        Some((
+            line.get("clear")?.as_bool()?,
+            line.get("visibility")?.as_f64()?,
+            line.get("under_water_m")?.as_f64()?,
+            line.get("water")?.as_array()?.len(),
+        ))
+    };
+    let lines = json!([near_line, far_line]);
+    let near_line = said(lines.get(0).unwrap_or(&Value::Null));
+    let far_line = said(lines.get(1).unwrap_or(&Value::Null));
+    let about = |v: f64, want: f64| (v - want).abs() < 1e-6;
+    if !near_line.is_some_and(|l| l.0 && about(l.1, 0.7) && about(l.2, 3.0) && l.3 == 1)
+        || !far_line.is_some_and(|l| l.0 && l.1 == 0.0 && about(l.2, 15.0) && l.3 == 1)
+    {
+        return Err(format!(
+            "the lines under the pond are not as designed: {lines}"
+        ));
+    }
+    hashes.push(("lines".to_owned(), hash_text(&lines.to_string())));
+    let sight = run(&mut session, "gm.sight", &json!({"from": "Guard"}))?;
+    let listed = |sight: &Value| -> Vec<Value> {
+        sight
+            .get("characters")
+            .and_then(Value::as_array)
+            .map(|seen| {
+                seen.iter()
+                    .map(|c| json!([c.get("name"), c.get("visibility"), c.get("under_water_m")]))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let seen = listed(&sight);
+    if seen.as_slice() != [json!(["Near", 0.7, 3.0])].as_slice() {
+        return Err(format!(
+            "`gm.sight` does not list the near diver alone: {seen:?}"
+        ));
+    }
+    hashes.push(("sight".to_owned(), hash_text(&sight.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..10 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // The guard's knowledge (the overview's state, target and sight, and what `gm.sight`
+    // lists): the far diver is never in it.
+    let overview = run(&mut play, "gm.overview", &json!({}))?;
+    let guard = overview
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| {
+            cs.iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some("Guard"))
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
+    let sight = run(&mut play, "gm.sight", &json!({"from": "Guard"}))?;
+    let knowledge = json!([
+        guard.get("state"),
+        guard.get("target"),
+        guard.get("sees"),
+        listed(&sight)
+    ]);
+    // The near diver it may see (and shoot): any other, the far one in particular, is a
+    // diver under too much water.
+    let seen_ids = knowledge
+        .get(2)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if seen_ids.contains(&far) || seen_ids.iter().any(|id| id != &near) || listed(&sight).len() > 1
+    {
+        return Err(format!(
+            "the guard sees a diver under too much water: {knowledge}"
+        ));
+    }
+    hashes.push(("knowledge".to_owned(), hash_text(&knowledge.to_string())));
+    Ok(())
+}
+
 /// A drowned body floats (`docs/design/water.md`, *Diving and breath*). A pond 3 m deep holds
 /// a swimmer with one second of breath that dives with the crouch and drowns, a body drowned
 /// before it was placed that never had the `swim` block, and a living character without the

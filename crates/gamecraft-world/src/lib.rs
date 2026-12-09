@@ -361,8 +361,9 @@ pub use vehicle::{
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{
-    Water, WaterArea, WaterSurface, depth_at, flow_at, inside_outline, surface_at, water_area,
-    water_areas,
+    UnderWater, WATER_SIGHT_HALVINGS, WATER_SIGHT_STATION_M, WATER_SIGHT_STATIONS_MAX, Water,
+    WaterArea, WaterStretch, WaterSurface, depth_at, flow_at, inside_outline, sight_share,
+    surface_at, under_water, under_water_through, water_area, water_areas,
 };
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
 pub use world_camera::{CameraLook, CameraMode, CameraProjection, CameraTarget, WorldCamera};
