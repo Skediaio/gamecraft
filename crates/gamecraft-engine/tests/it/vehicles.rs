@@ -1385,7 +1385,7 @@ fn a_steering_block_is_data_through_the_commands_and_a_steering_let_go_comes_bac
     refuse(
         &mut s,
         "vehicle.set",
-        &json!({"entity": "Car", "steering": {"rate_dps": 60.0, "dampening": 4.0}}),
+        json!({"entity": "Car", "steering": {"rate_dps": 60.0, "dampening": 4.0}}),
         &[
             "`steering.dampening` is not a field of `steering`",
             "the nearest is \"damping_nm_s\"",
@@ -1394,13 +1394,13 @@ fn a_steering_block_is_data_through_the_commands_and_a_steering_let_go_comes_bac
     refuse(
         &mut s,
         "vehicle.set",
-        &json!({"entity": "Car", "steering": {"rate_dps": 60.0, "inertia_kg_m2": 0.0}}),
+        json!({"entity": "Car", "steering": {"rate_dps": 60.0, "inertia_kg_m2": 0.0}}),
         &["vehicle.steering.inertia_kg_m2 is 0", "0.05 to 1000"],
     );
     refuse(
         &mut s,
         "vehicle.set",
-        &json!({"entity": "Car", "steering": {"rate_dps": 60.0, "damping_nm_s": -1.0}}),
+        json!({"entity": "Car", "steering": {"rate_dps": 60.0, "damping_nm_s": -1.0}}),
         &["vehicle.steering.damping_nm_s is -1", "from 0 to"],
     );
     // With no damping the steering weaves: the default's for the drive.

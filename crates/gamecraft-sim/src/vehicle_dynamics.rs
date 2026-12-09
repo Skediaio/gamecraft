@@ -4847,7 +4847,6 @@ mod tests {
             inertia_kg_m2: 0.0,
             damping_nm_s: f64::NAN,
             max_steer_rad: f64::NAN,
-            ..steering
         };
         assert_eq!(broken.after(0.1, 0.0, 0.0, h), None);
         let broken = SteeringModel {
