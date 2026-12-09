@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use gamecraft_automation::{Host, NetBackend, rpc};
 use gamecraft_net::ws::{self, FrameReader, Incoming};
 use gamecraft_net::{
-    ClientId, ClientState, Hello, NetClient, NetServer, Role, ServerConfig, SessionConfig, capture,
+    ClientId, ClientState, Hello, NetClient, NetServer, Plan, Role, ServerConfig, SessionConfig,
+    capture,
 };
 use gamecraft_world::World;
 use serde_json::{Map, Value, json};
@@ -78,6 +79,14 @@ enum Note {
 struct Shared {
     net: Rc<RefCell<NetServer>>,
     now: Rc<Cell<u64>>,
+    epochs: Rc<Epochs>,
+}
+
+/// Where the server's epochs go and how many were dropped for want of a folder: in
+/// `net.state`, so an agent sees that a run's history is being lost (AGENTS.md rule 4).
+struct Epochs {
+    dir: Option<String>,
+    dropped: Cell<u64>,
 }
 
 impl Shared {
@@ -120,7 +129,14 @@ impl NetBackend for Shared {
 
     fn state(&mut self) -> Result<Value, String> {
         let now = self.now.get();
-        self.with(|net| net.state_json(now))
+        let mut state = self.with(|net| net.state_json(now))?;
+        if let Some(object) = state.as_object_mut() {
+            object.insert(
+                "epochs".to_string(),
+                json!({"dir": self.epochs.dir, "dropped": self.epochs.dropped.get()}),
+            );
+        }
+        Ok(state)
     }
 }
 
@@ -232,8 +248,10 @@ fn journal_len(host: &Host) -> u64 {
 
 /// Ends the journal's epoch when it is due: every [`EPOCH_TICKS`] with an epoch folder, and
 /// always before the journal fills (three quarters of its cap), so a run of hours never stops
-/// recording. With a folder the epoch is written there (`net.save`); without, it is dropped.
-fn epoch_due(host: &mut Host, epoch_dir: Option<&str>, since: &mut u64, now: u64) {
+/// recording. With a folder the epoch is written there (`net.save`); without, it is dropped,
+/// said on standard error each time and counted in `net.state`'s `epochs.dropped`.
+fn epoch_due(host: &mut Host, epochs: &Epochs, since: &mut u64, now: u64) {
+    let epoch_dir = epochs.dir.as_deref();
     let entries = host.session().journal().map_or(0, |j| j.entries.len());
     let full = entries >= host.session().journal_cap() / 4 * 3;
     let timed = epoch_dir.is_some() && now.saturating_sub(*since) >= EPOCH_TICKS;
@@ -251,9 +269,12 @@ fn epoch_due(host: &mut Host, epoch_dir: Option<&str>, since: &mut u64, now: u64
         },
         None => {
             if host.session_mut().begin_epoch().is_ok() {
+                epochs.dropped.set(epochs.dropped.get().saturating_add(1));
                 eprintln!(
-                    "gamecraft-cli: the journal was full; a new epoch starts and the old one is \
-                     dropped (give --epoch-dir to keep it)"
+                    "gamecraft-cli: warning: the journal was full; a new epoch starts and the \
+                     old one is dropped ({} dropped so far), so this run can no longer be \
+                     replayed or recovered: give --epoch-dir to keep its epochs",
+                    epochs.dropped.get()
                 );
             }
         }
@@ -283,9 +304,20 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>, epoch_dir: Option<&
         .map_err(|e| CliError::Failed(e.to_string()))?;
     let net = Rc::new(RefCell::new(net));
     let clock = Rc::new(Cell::new(0));
+    let epochs = Rc::new(Epochs {
+        dir: epoch_dir.map(str::to_string),
+        dropped: Cell::new(0),
+    });
+    if epoch_dir.is_none() {
+        eprintln!(
+            "gamecraft-cli: no --epoch-dir: the journal's epochs are not kept, and a run long \
+             enough to fill the journal drops its oldest epoch (net.state counts them)"
+        );
+    }
     host.set_net(Some(Box::new(Shared {
         net: net.clone(),
         now: clock.clone(),
+        epochs: epochs.clone(),
     })));
 
     let (notes, inbox) = channel();
@@ -324,7 +356,7 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>, epoch_dir: Option<&
         let _ = host.session_mut().run("sim.step", &json!({"ticks": 1}));
         // `net.save` asks the network session whether it serves: it is let go meanwhile.
         drop(served);
-        epoch_due(&mut host, epoch_dir, &mut epoch_since, now);
+        epoch_due(&mut host, &epochs, &mut epoch_since, now);
         let Ok(mut net) = net.try_borrow_mut() else {
             continue;
         };
@@ -463,13 +495,18 @@ fn connect(url: &str) -> Result<(TcpStream, FrameReader), CliError> {
 }
 
 /// `gamecraft-cli join ws://ADDR/ --file WORLD [--name N] [--role R] [--ticks N]
-/// [--walk YAW]`: a headless client. It plays for `--ticks` (600) ticks, walking towards `--walk`
-/// degrees when given, and prints what it knows as JSON: `net.state` of the client and every
-/// entity of the world it shows.
+/// [--walk YAW | --plan FILE]`: a headless client. It plays for `--ticks` (600) ticks, walking
+/// towards `--walk` degrees, or following the seat's plan of `--plan` (`gamecraft_net::plan`:
+/// walk to, take, put down, wait until near, send a command), and prints what it knows as
+/// JSON: `net.state` of the client, the plan's state, the scenario's variables and objectives
+/// and every entity of the world it shows. With a plan it stops early once the plan is done
+/// or failed; a failed plan is exit code 1.
 pub fn join(raw: &[String]) -> Res {
     let a = Args::parse(
         raw,
-        &["--file", "--pack", "--name", "--role", "--ticks", "--walk"],
+        &[
+            "--file", "--pack", "--name", "--role", "--ticks", "--walk", "--plan",
+        ],
         &[],
     )?;
     if a.help() {
@@ -499,6 +536,24 @@ pub fn join(raw: &[String]) -> Res {
     let walk = match a.value("--walk")? {
         Some(_) => Some(number("--walk", 0.0)?),
         None => None,
+    };
+    let mut plan = match a.value("--plan")? {
+        None => None,
+        Some(_) if walk.is_some() => {
+            return Err(CliError::Usage(
+                "give --walk or --plan, not both: a plan says where to walk".into(),
+            ));
+        }
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| CliError::Failed(format!("cannot read the plan {path}: {e}")))?;
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|e| CliError::Usage(format!("the plan {path} is not JSON: {e}")))?;
+            Some(
+                Plan::from_json(&value)
+                    .map_err(|e| CliError::Usage(format!("the plan {path}: {e}")))?,
+            )
+        }
     };
     let role = match a.value("--role")?.unwrap_or("player") {
         "player" => Role::Player,
@@ -575,14 +630,26 @@ pub fn join(raw: &[String]) -> Res {
         if closed {
             break;
         }
-        let input = walk
-            .filter(|_| client.state() == ClientState::Seated)
-            .map(|yaw| {
-                let mut input = Map::new();
-                input.insert("forward".to_string(), json!(1.0));
-                input.insert("yaw_deg".to_string(), json!(yaw));
+        let input = match plan.as_mut() {
+            Some(plan) => {
+                // A plan's own error (a request the session cannot take) ends the client.
+                let input = plan
+                    .tick(now, &mut client)
+                    .map_err(|e| CliError::Failed(e.to_string()))?;
+                if plan.done() || plan.failed().is_some() {
+                    break;
+                }
                 input
-            });
+            }
+            None => walk
+                .filter(|_| client.state() == ClientState::Seated)
+                .map(|yaw| {
+                    let mut input = Map::new();
+                    input.insert("forward".to_string(), json!(1.0));
+                    input.insert("yaw_deg".to_string(), json!(yaw));
+                    input
+                }),
+        };
         // The input is for the server's tick a little ahead: half a round trip on a local
         // network and room for jitter.
         let lead = client.clock().map_or(0, |clock| clock.tick) + 8;
@@ -604,9 +671,25 @@ pub fn join(raw: &[String]) -> Res {
         .entities()
         .map(|e| json!({"id": e.id.0, "name": e.name, "position": e.position}))
         .collect();
+    let vars: Map<String, Value> = shown
+        .vars
+        .iter()
+        .map(|(name, value)| (name.clone(), value.to_json()))
+        .collect();
+    let objectives = serde_json::to_value(&shown.objectives).unwrap_or(Value::Null);
+    let failed = plan
+        .as_ref()
+        .and_then(|plan| plan.failed().map(str::to_string));
     commands::print_json(&json!({
         "net": client.state_json(),
         "closed": closed,
+        "plan": plan.as_ref().map(Plan::state_json),
+        "vars": vars,
+        "objectives": objectives,
         "entities": entities,
-    }))
+    }))?;
+    match failed {
+        Some(why) => Err(CliError::Failed(format!("the plan failed: {why}"))),
+        None => Ok(()),
+    }
 }

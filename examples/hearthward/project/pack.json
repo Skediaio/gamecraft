@@ -1,0 +1,16 @@
+{
+  "gamecraft_pack": 1,
+  "id": "hearthward",
+  "name": "Hearthward",
+  "version": "0.1.0",
+  "worlds": [
+    "commons"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/hearthward.json"
+    ],
+    "default": "hearthward"
+  }
+}

@@ -5,7 +5,7 @@
 //! A refusal is a sentence that names the command, the seat and the way out. A command the
 //! engine does not know passes: the session refuses it with its own sentence.
 
-use gamecraft_engine::{Right, Session, own_param};
+use gamecraft_engine::{Acts, Right, Session, own_target};
 use gamecraft_world::EntityId;
 use serde_json::Value;
 
@@ -54,8 +54,8 @@ pub fn check(
     }
 }
 
-/// A player's command for a character: the one it names must be one the seat plays, or the
-/// vehicle one of them sits in.
+/// A player's command for a character: the one it names must be one the seat plays, the
+/// vehicle one of them sits in, or the body one of them holds.
 fn own(
     seat: u32,
     owned: &[EntityId],
@@ -63,7 +63,7 @@ fn own(
     params: &Value,
     session: &Session,
 ) -> Result<(), String> {
-    let Some(param) = own_param(method) else {
+    let Some((param, acts)) = own_target(method) else {
         return Ok(());
     };
     let mine = || {
@@ -87,30 +87,38 @@ fn own(
             mine()
         ));
     };
-    let allowed = match param {
-        "vehicle" => session.live().is_some_and(|sim| {
+    let allowed = match acts {
+        Acts::Vehicle => session.live().is_some_and(|sim| {
             owned
                 .iter()
                 .any(|id| sim.seated(*id).is_some_and(|s| s.vehicle == named))
         }),
-        _ => owned.contains(&named),
+        Acts::Held => session.live().is_some_and(|sim| {
+            sim.holder_of(named)
+                .is_some_and(|holder| owned.contains(&holder))
+        }),
+        Acts::Character => owned.contains(&named),
     };
-    if allowed {
-        Ok(())
-    } else if param == "vehicle" {
-        Err(format!(
+    match (allowed, acts) {
+        (true, _) => Ok(()),
+        (false, Acts::Vehicle) => Err(format!(
             "{method}: refused for seat {seat}: no character this seat plays ({}) sits in \
              vehicle {}; a player aims the mount of the vehicle it sits in",
             mine(),
             named.0
-        ))
-    } else {
-        Err(format!(
+        )),
+        (false, Acts::Held) => Err(format!(
+            "{method}: refused for seat {seat}: entity {} is not in the hands of a character \
+             this seat plays ({}); a player puts down or throws what its own characters hold",
+            named.0,
+            mine()
+        )),
+        (false, Acts::Character) => Err(format!(
             "{method}: refused for seat {seat}: entity {} is not a character this seat plays \
              ({}); a player acts for its own characters, a game master for any",
             named.0,
             mine()
-        ))
+        )),
     }
 }
 

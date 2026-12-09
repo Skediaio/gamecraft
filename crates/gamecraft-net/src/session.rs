@@ -41,7 +41,7 @@ use crate::control::{
 };
 use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
-use crate::message::{DocEdit, Message};
+use crate::message::{DocEdit, Message, ScenarioState};
 use crate::packet::{
     TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
 };
@@ -945,12 +945,15 @@ impl NetServer {
         }
         let environment = (self.shown.environment != self.base.environment)
             .then(|| self.shown.environment.clone());
+        let scenario = (!ScenarioState::of(&self.shown).held_by(&self.base))
+            .then(|| ScenarioState::of(&self.shown));
         Message::Document(Box::new(DocEdit {
             journal: self.journal,
             command: None,
             next_entity_id: self.shown.next_entity_id().0,
             entities,
             environment,
+            scenario,
         }))
         .encode()
     }
@@ -1187,13 +1190,17 @@ impl NetServer {
             None
         };
         let next_changed = world.next_entity_id() != self.shown.next_entity_id();
+        // The scenario's variables and objectives are looked at every time: a round's end or
+        // a score is what a player waits for.
+        let scenario =
+            (!ScenarioState::of(&self.shown).held_by(world)).then(|| ScenarioState::of(world));
         // The shown world is the server's now, but for an environment that was not looked at.
         let kept_environment = self.shown.environment.clone();
         self.shown = world.clone();
         if !check_environment {
             self.shown.environment = kept_environment;
         }
-        if entities.is_empty() && environment.is_none() && !next_changed {
+        if entities.is_empty() && environment.is_none() && scenario.is_none() && !next_changed {
             return Ok(());
         }
         let bytes = Message::Document(Box::new(DocEdit {
@@ -1202,6 +1209,7 @@ impl NetServer {
             next_entity_id: world.next_entity_id().0,
             entities,
             environment,
+            scenario,
         }))
         .encode()?;
         count(&mut self.stats.doc_edits, 1);
@@ -2264,6 +2272,10 @@ impl NetClient {
                 }
                 if let Some(environment) = edit.environment {
                     self.world.environment = environment;
+                }
+                if let Some(scenario) = edit.scenario {
+                    self.world.vars = scenario.vars;
+                    self.world.objectives = scenario.objectives;
                 }
                 self.world_version = self.world_version.wrapping_add(1);
                 count(&mut self.stats.doc_edits, 1);

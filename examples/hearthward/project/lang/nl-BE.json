@@ -1,0 +1,27 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "nl-BE",
+  "messages": {
+    "hearthward.title": "Hearthward",
+    "hearthward.rules1": "De hoeder legt een gloeiend kooltje op de heide. Breng het naar de haard voor het afkoelt.",
+    "hearthward.rules2": "Loop naar het kooltje, kijk ernaar en druk op E om het in je handen te nemen.",
+    "hearthward.rules3": "De haard neemt het kooltje alleen uit de tweede paar handen:",
+    "hearthward.rules4": "draag het naar de overgeefsteen, zet het neer (E) en laat de andere hoeder het overnemen.",
+    "hearthward.rules5": "Twee minuten vanaf het moment dat het kooltje neergelegd is. Een worp telt ook als overgave.",
+    "hearthward.keys1": "W A S D: stappen.  Muis: kijken.  E: nemen, neerzetten.  Linkermuisknop: werpen.",
+    "hearthward.keys2": "Esc: pauze.",
+    "hearthward.again": "Opnieuw spelen",
+    "hearthward.won": "De haard brandt",
+    "hearthward.won_passes": "Het kooltje is {passes} keer van hand gewisseld.",
+    "hearthward.lost": "Het kooltje is afgekoeld",
+    "hearthward.lost_line": "Twee minuten voorbij en de haard is nog donker.",
+    "hearthward.hud_passes": "Overgaven: {value}",
+    "hearthward.hud_held": "Je draagt het kooltje ({value}): E om het neer te zetten",
+    "hearthward.msg_welcome": "Twee hoeders, één kooltje: wacht tot de hoeder het neerlegt.",
+    "hearthward.msg_placed": "Het kooltje ligt klaar. Neem het, en geef het door.",
+    "hearthward.msg_passed": "Het kooltje is van hand gewisseld.",
+    "hearthward.msg_hand_on": "De haard neemt het kooltje pas als het doorgegeven is.",
+    "hearthward.msg_won": "De haard brandt!",
+    "hearthward.msg_lost": "Het kooltje is afgekoeld voor het de haard bereikte."
+  }
+}

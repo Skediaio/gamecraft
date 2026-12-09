@@ -26,6 +26,9 @@
 //!   when it differs, written and stepped again from ([`Predictor`]).
 //! - [`ws`]: WebSocket framing (step 5), pure: the handshake and the frames a host's socket
 //!   carries the packets in.
+//! - [`plan`]: a seat's plan (step 10): what an agent playing over the network does, as data
+//!   (walk to, take, put down, wait until near, send a command), carried out against what its
+//!   client shows.
 //! - [`view`]: what a client shows (step 3): the [`Timeline`] of the states it received and
 //!   the others' poses at the render tick, interpolated, so that [`NetClient::shown_world`] is
 //!   a world an engine session reads (`entity.get`) and a renderer draws.
@@ -51,6 +54,7 @@ pub mod lagcomp;
 pub mod link;
 pub mod message;
 pub mod packet;
+pub mod plan;
 pub mod predict;
 pub mod reliable;
 pub mod replica;
@@ -66,8 +70,9 @@ pub use control::{Check, Clock, Hello, NetEvent, Refusal, Role, SessionPacket, W
 pub use error::NetError;
 pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
 pub use link::{Link, LinkStats, Loopback, Profile};
-pub use message::{DocEdit, Message};
+pub use message::{DocEdit, Message, ScenarioState};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
+pub use plan::Plan;
 pub use predict::{Exact, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig, Work};

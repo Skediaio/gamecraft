@@ -51,18 +51,32 @@ const HOST: &[&str] = &[
     "sim.load",
 ];
 
-/// The play commands a player sends for its own character, with the parameter that names it:
-/// the character itself (`entity`), or the vehicle one of its characters sits in (`vehicle`).
-const OWN: &[(&str, &str)] = &[
-    ("sim.input", "entity"),
-    ("sim.fire", "entity"),
-    ("sim.release", "entity"),
-    ("vehicle.enter", "entity"),
-    ("vehicle.exit", "entity"),
-    ("vehicle.aim", "vehicle"),
-    ("body.pick_up", "entity"),
-    ("body.put_down", "entity"),
-    ("body.throw", "entity"),
+/// What the parameter of an [`Right::Own`] command names, so the server knows which seat's
+/// it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Acts {
+    /// A character: the seat must play it.
+    Character,
+    /// A vehicle: one of the seat's characters must sit in it.
+    Vehicle,
+    /// A body in somebody's hands: one of the seat's characters must hold it.
+    Held,
+}
+
+/// The play commands a player sends for its own character, with the parameter that names what
+/// it acts through: the character itself (`entity` of `sim.input`, `by` of `body.pick_up`), the
+/// vehicle one of its characters sits in (`vehicle`), or the body one of them holds (`entity`
+/// of `body.put_down` and `body.throw`).
+const OWN: &[(&str, &str, Acts)] = &[
+    ("sim.input", "entity", Acts::Character),
+    ("sim.fire", "entity", Acts::Character),
+    ("sim.release", "entity", Acts::Character),
+    ("vehicle.enter", "entity", Acts::Character),
+    ("vehicle.exit", "entity", Acts::Character),
+    ("vehicle.aim", "vehicle", Acts::Vehicle),
+    ("body.pick_up", "by", Acts::Character),
+    ("body.put_down", "entity", Acts::Held),
+    ("body.throw", "entity", Acts::Held),
 ];
 
 /// The commands that are the player's own: its screen, its menus, its music and its records,
@@ -103,18 +117,24 @@ pub fn right_of(name: &str, scope: Scope) -> Right {
         Scope::Query => Right::Anyone,
         Scope::World => Right::GameMaster,
         Scope::Play if HOST.contains(&name) => Right::Host,
-        Scope::Play if OWN.iter().any(|(own, _)| *own == name) => Right::Own,
+        Scope::Play if OWN.iter().any(|(own, ..)| *own == name) => Right::Own,
         Scope::Play if READS.contains(&name) => Right::Anyone,
         Scope::Play => Right::GameMaster,
     }
 }
 
 /// The parameter of an [`Right::Own`] command that names what it acts for: `entity` for the
-/// character itself, `vehicle` for the vehicle one of the player's characters sits in. `None`
-/// for any other command.
+/// character itself (`by` for `body.pick_up`), `vehicle` for the vehicle one of the player's
+/// characters sits in, `entity` for the body one of them holds. `None` for any other command.
 pub fn own_param(name: &str) -> Option<&'static str> {
+    own_target(name).map(|(param, _)| param)
+}
+
+/// The parameter of an [`Right::Own`] command and what it names ([`Acts`]). `None` for any
+/// other command.
+pub fn own_target(name: &str) -> Option<(&'static str, Acts)> {
     OWN.iter()
-        .find_map(|(own, param)| (*own == name).then_some(*param))
+        .find_map(|(own, param, acts)| (*own == name).then_some((*param, *acts)))
 }
 
 #[cfg(test)]
@@ -134,8 +154,13 @@ mod tests {
         for name in HOST.iter().chain(READS) {
             assert_eq!(scope(name), Scope::Play, "{name}");
         }
-        for (name, _) in OWN {
+        for (name, param, _) in OWN {
             assert_eq!(scope(name), Scope::Play, "{name}");
+            let spec = session.spec(name).unwrap();
+            assert!(
+                spec.params.iter().any(|p| p.name == *param),
+                "{name} has no parameter `{param}`"
+            );
         }
         for name in LOCAL {
             scope(name);
@@ -154,6 +179,10 @@ mod tests {
         assert_eq!(own_param("vehicle.aim"), Some("vehicle"));
         assert_eq!(own_param("sim.fire"), Some("entity"));
         assert_eq!(own_param("entity.add"), None);
+        // `body.pick_up`'s `entity` is the body: the character that takes it is `by`.
+        assert_eq!(own_target("body.pick_up"), Some(("by", Acts::Character)));
+        assert_eq!(own_target("body.put_down"), Some(("entity", Acts::Held)));
+        assert_eq!(own_target("body.throw"), Some(("entity", Acts::Held)));
         assert_eq!(Right::GameMaster.name(), "game_master");
     }
 

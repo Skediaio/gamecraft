@@ -8,14 +8,17 @@
 //!   control protocol for the server's session, answered by a **reply**,
 //!   `{"reply": {"id", "ok", "result" | "error"}}`;
 //! - an **edit of the document**, `{"doc": {"journal", "command", "next_entity_id",
-//!   "entities", "environment"}}`: what one journaled command, or the ticks since the last
-//!   edit, changed of what every client holds (the entities that do not move, and the
-//!   environment), as records (`[id, entity]`, or `[id, null]` for one that is gone);
+//!   "entities", "environment", "scenario"}}`: what one journaled command, or the ticks since
+//!   the last edit, changed of what every client holds (the entities that do not move, the
+//!   environment, and the scenario's variables and objectives, whole when one changed), as
+//!   records (`[id, entity]`, or `[id, null]` for one that is gone);
 //! - the **records** of moving entities, `{"records": [[id, entity | null], ...]}`: the
 //!   document record of an entity that moves travels to a client with its first replica and
 //!   leaves with it, without its pose, which the replicas carry.
 
-use gamecraft_world::{Entity, EntityId, Environment};
+use std::collections::BTreeMap;
+
+use gamecraft_world::{Entity, EntityId, Environment, Objective, VarValue};
 use serde_json::{Map, Value, json};
 
 use crate::NetError;
@@ -36,6 +39,65 @@ pub struct DocEdit {
     pub entities: Vec<(EntityId, Option<Entity>)>,
     /// The environment, when it changed.
     pub environment: Option<Environment>,
+    /// The scenario's variables and objectives, whole, when one of them changed: what a
+    /// player's interface reads (a score, a round's end).
+    pub scenario: Option<ScenarioState>,
+}
+
+/// The state of a scenario every client holds: its variables and its objectives
+/// (`docs/design/scenarios.md`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScenarioState {
+    /// The variables, by name.
+    pub vars: BTreeMap<String, VarValue>,
+    /// The objectives, in the document's order.
+    pub objectives: Vec<Objective>,
+}
+
+impl ScenarioState {
+    /// The scenario state of `world`.
+    pub fn of(world: &gamecraft_world::World) -> ScenarioState {
+        ScenarioState {
+            vars: world.vars.clone(),
+            objectives: world.objectives.clone(),
+        }
+    }
+
+    /// Whether `world` holds this state.
+    pub fn held_by(&self, world: &gamecraft_world::World) -> bool {
+        world.vars == self.vars && world.objectives == self.objectives
+    }
+
+    fn to_json(&self) -> Result<Value, NetError> {
+        let vars: Map<String, Value> = self
+            .vars
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_json()))
+            .collect();
+        let objectives = serde_json::to_value(&self.objectives)
+            .map_err(|e| malformed(format!("the objectives cannot be written: {e}")))?;
+        Ok(json!({"vars": vars, "objectives": objectives}))
+    }
+
+    fn from_json(value: Value) -> Result<ScenarioState, NetError> {
+        let Value::Object(mut body) = value else {
+            return Err(malformed("an edit's `scenario` is not an object"));
+        };
+        let vars = match take(&mut body, "vars") {
+            Value::Object(vars) => vars
+                .into_iter()
+                .map(|(name, value)| {
+                    VarValue::from_json(&value)
+                        .map(|value| (name.clone(), value))
+                        .map_err(|e| malformed(format!("the variable `{name}`: {e}")))
+                })
+                .collect::<Result<BTreeMap<_, _>, _>>()?,
+            _ => return Err(malformed("a scenario's `vars` is not an object")),
+        };
+        let objectives = serde_json::from_value(take(&mut body, "objectives"))
+            .map_err(|e| malformed(format!("the objectives cannot be read: {e}")))?;
+        Ok(ScenarioState { vars, objectives })
+    }
 }
 
 /// A message of the reliable channel.
@@ -160,6 +222,9 @@ impl Message {
                         })?,
                     );
                 }
+                if let Some(scenario) = &edit.scenario {
+                    doc.insert("scenario".into(), scenario.to_json()?);
+                }
                 json!({ "doc": Value::Object(doc) })
             }
             Message::Records(records) => json!({ "records": records_json(records)? }),
@@ -227,12 +292,17 @@ impl Message {
                             malformed(format!("the environment cannot be read: {e}"))
                         })?),
                     };
+                let scenario = match take(&mut body, "scenario") {
+                    Value::Null => None,
+                    value => Some(ScenarioState::from_json(value)?),
+                };
                 Ok(Message::Document(Box::new(DocEdit {
                     journal,
                     command,
                     next_entity_id,
                     entities,
                     environment,
+                    scenario,
                 })))
             }
             other => Err(malformed(format!(
@@ -285,6 +355,17 @@ mod tests {
                 next_entity_id: 13,
                 entities: vec![(EntityId(1), Some(entity())), (EntityId(9), None)],
                 environment: Some(environment),
+                scenario: Some(ScenarioState {
+                    vars: BTreeMap::from([
+                        ("passes".to_string(), VarValue::Number(1.0)),
+                        ("carrier".to_string(), VarValue::Text("3".to_string())),
+                        ("lit".to_string(), VarValue::Bool(true)),
+                    ]),
+                    objectives: serde_json::from_value(json!([
+                        {"id": "hearth", "title": "Light the hearth", "status": "done"}
+                    ]))
+                    .unwrap(),
+                }),
             })),
             Message::Records(vec![(EntityId(1), Some(entity()))]),
         ];
@@ -309,6 +390,10 @@ mod tests {
             r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [[1]]}}"#,
             r#"{"records": [[1, {"id": 2}]]}"#,
             r#"{"records": [["x", null]]}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "scenario": 3}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "scenario": {"vars": []}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "scenario": {"vars": {"a": null}, "objectives": []}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "scenario": {"vars": {}, "objectives": [{"id": 1}]}}}"#,
             r#"{"nothing": {}}"#,
         ] {
             assert!(Message::decode(text.as_bytes()).is_err(), "{text}");

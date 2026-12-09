@@ -236,12 +236,14 @@ Options:
 
 pub const JOIN: &str = "\
 Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
-                       [--role player|spectator|game_master] [--ticks N] [--walk YAW]
+                       [--role player|spectator|game_master] [--ticks N]
+                       [--walk YAW | --plan FILE]
 
 A headless client of a server started with `serve --net`: it opens the same world file (the
 server refuses another world or another engine build, saying so), takes a seat, plays for
 --ticks ticks at sixty a second and prints what it knows as one JSON object: the client's
-net.state and every entity of the world it shows, the others where it shows them.
+net.state, the plan's state, the scenario's vars and objectives as the server sent them, and
+every entity of the world it shows, the others where it shows them.
 
 Options:
   --file FILE      The world the server plays (both open it)
@@ -249,7 +251,14 @@ Options:
   --name NAME      The name of the seat (default player)
   --role ROLE      player (default), spectator or game_master
   --ticks N        How long to play (default 600: ten seconds)
-  --walk YAW       Walk forward, facing YAW degrees (0 faces north, -Z), the whole time";
+  --walk YAW       Walk forward, facing YAW degrees (0 faces north, -Z), the whole time
+  --plan FILE      Follow a seat's plan, a JSON list of steps carried out against what this
+                   client shows: {\"walk_to\": [x, z] | NAME, \"within_m\", \"run\"},
+                   {\"take\": NAME} (body.pick_up), {\"put_down\": NAME}, {\"wait\": TICKS},
+                   {\"wait_near\": NAME, \"to\": [x, z] | NAME, \"within_m\"},
+                   {\"request\": COMMAND, \"params\": {...}}; each may give \"max_ticks\".
+                   It stops when the plan is done; a failed plan is exit code 1
+                   (examples/hearthward/plans)";
 
 pub const MCP: &str = "\
 Usage: gamecraft-cli mcp [--automation-read-root DIR] [--automation-write-root DIR]
