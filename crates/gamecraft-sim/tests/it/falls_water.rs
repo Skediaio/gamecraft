@@ -165,7 +165,7 @@ fn a_fall_into_deep_water_costs_nothing_up_to_its_safe_entry_speed() {
     // A pond 3 m deep. From 10 m the feet reach the surface after 7 m, at 11.7 m/s: a fall
     // that downs a soldier on the ground. It goes on to the bed, and nobody is hurt: no
     // `fall`, a `splash` where the feet went in.
-    assert!(impact(7.0) > FALL_DOWN_MPS && impact(7.0) < WATER_SAFE_ENTRY_MPS);
+    assert!((FALL_DOWN_MPS..WATER_SAFE_ENTRY_MPS).contains(&impact(7.0)));
     let (mut sim, id) = dropped_in(3.0, 10.0, None, Health::default());
     assert_eq!(sim.water_entry(id), None, "in the air, over the water");
     let (events, tick) = land(&mut sim, id, 200);
@@ -202,7 +202,7 @@ fn a_fall_into_deep_water_costs_nothing_up_to_its_safe_entry_speed() {
 fn above_the_safe_entry_speed_deep_water_costs_the_line_over_it() {
     // From 20 m: 17 m to the surface, 18.3 m/s, 2.3 m/s over the safe entry speed: 41 of a
     // soldier's 100. Said with the speed at the surface, not the faster one at the bed.
-    assert!(impact(17.0) > WATER_SAFE_ENTRY_MPS && impact(17.0) < WATER_FATAL_ENTRY_MPS);
+    assert!((WATER_SAFE_ENTRY_MPS..WATER_FATAL_ENTRY_MPS).contains(&impact(17.0)));
     let (mut sim, id) = dropped_in(3.0, 20.0, None, Health::default());
     let (events, tick) = land(&mut sim, id, 300);
     let fall = the_fall(&events, id, tick);
@@ -218,7 +218,7 @@ fn above_the_safe_entry_speed_deep_water_costs_the_line_over_it() {
         "{damage}"
     );
     assert!((damage - (FULL - health(&sim, id))).abs() < 1e-9);
-    assert!(damage > 38.0 && damage < 44.0, "{damage}");
+    assert!((38.0..44.0).contains(&damage), "{damage}");
     assert_eq!(pos(&sim, id)[1], 0.0, "on the bed");
     downs_are(&events, id, tick, 0);
     // A swimmer by the same fall loses the same, on the surface.
@@ -285,12 +285,12 @@ fn water_too_shallow_to_swim_in_is_ground() {
     let (dry_events, _) = land(&mut sim, dry, 200);
     let dry_fall = of_kind(&dry_events, "fall")[0].clone();
     let dry_damage = number(&dry_fall, "damage");
-    assert!(dry_damage > 0.0 && dry_damage < FULL);
+    assert!((0.0..FULL).contains(&dry_damage));
     // Up to as deep as a character wades, the bed stops the fall as the ground does, by the
     // speed at the bed: swimmer or not.
     for level in [0.3, WADE_MAX_DEPTH_M] {
-        for swim in [None, Some(Swim::on())] {
-            let (mut sim, id) = dropped_in(level, 4.0, swim, Health::default());
+        for swims in [false, true] {
+            let (mut sim, id) = dropped_in(level, 4.0, swims.then(Swim::on), Health::default());
             let (events, tick) = land(&mut sim, id, 200);
             let fall = the_fall(&events, id, tick);
             assert!(
@@ -300,19 +300,19 @@ fn water_too_shallow_to_swim_in_is_ground() {
             assert_eq!(health(&sim, id), FULL - dry_damage);
             assert!(is_the_speed_of(number(&fall, "speed_mps"), 4.0));
             assert_eq!(pos(&sim, id)[1], 0.0, "on the bed");
-            assert_eq!(sim.swimming(id), swim.as_ref().map(|_| false));
+            assert_eq!(sim.swimming(id), swims.then_some(false));
             assert_eq!(sim.water_entry(id), None);
         }
     }
     // Deeper than it wades, from 5 m (3.4 m to the surface, 8.2 m/s): nothing, and the
     // swimmer floats.
     let (mut sim, id) = dropped_in(1.6, 5.0, Some(Swim::on()), Health::default());
-    let (events, tick) = land(&mut sim, id, 200);
+    let (events, _) = land(&mut sim, id, 200);
     assert!(of_kind(&events, "fall").is_empty(), "{events:?}");
     assert_eq!(health(&sim, id), FULL);
     assert_eq!(sim.swimming(id), Some(true));
     let (mut sim, id) = dropped_in(1.6, 5.0, None, Health::default());
-    let (events, tick) = land(&mut sim, id, 200);
+    let (events, _) = land(&mut sim, id, 200);
     assert!(of_kind(&events, "fall").is_empty(), "{events:?}");
     assert_eq!(health(&sim, id), FULL);
     assert_eq!(pos(&sim, id)[1], 0.0);
@@ -355,7 +355,7 @@ fn the_entry_speed_is_kept_from_the_surface_to_the_landing_and_the_run_is_the_sa
         .filter_map(|(tick, speed)| speed.map(|speed| (*tick, speed)))
         .collect();
     assert!(
-        kept.len() > 60 && kept.len() < 100,
+        (60..100).contains(&kept.len()),
         "{} ticks under water",
         kept.len()
     );
@@ -368,7 +368,7 @@ fn the_entry_speed_is_kept_from_the_surface_to_the_landing_and_the_run_is_the_sa
         first.1,
         first.0
     );
-    assert!(kept.iter().all(|(_, speed)| speed == first.1));
+    assert!(kept.iter().all(|(_, speed)| *speed == first.1));
     assert_eq!(
         last.0 + 1,
         sim.tick(),

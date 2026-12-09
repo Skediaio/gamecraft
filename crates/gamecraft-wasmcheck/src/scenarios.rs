@@ -11983,7 +11983,9 @@ pub fn fall_into_water(hashes: &mut Hashes) -> Result<(), String> {
     // the safe entry speed, by the speed of 17 m of air (the pond is 3 m deep); the boots
     // take the armour off it, once; 60 m is all of it, from the water's fatal entry speed;
     // and a metre of water is ground, by the speed of the landing on its bed.
-    let event_of = |e: &Value| e.get("event").and_then(Value::as_str);
+    fn event_of(e: &Value) -> Option<&str> {
+        e.get("event").and_then(Value::as_str)
+    }
     let count = |kind: &str| {
         landings
             .iter()

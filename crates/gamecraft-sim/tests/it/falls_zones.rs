@@ -30,6 +30,11 @@ fn impact(h: f64) -> f64 {
     (2.0 * GRAVITY_MPS2 * h).sqrt()
 }
 
+/// Whether `speed` is the closed-form speed of a drop of `h`, within one tick.
+fn is_the_speed_of(speed: f64, h: f64) -> bool {
+    (speed - impact(h)).abs() <= ONE_TICK_MPS + 1e-9
+}
+
 /// The health a fall takes on the ground by its speed: linear over the safe speed.
 fn line_over(speed_mps: f64) -> f64 {
     FALL_DAMAGE_PER_MPS * (speed_mps - gamecraft_sim::FALL_SAFE_MPS)
@@ -299,7 +304,7 @@ fn boots_are_the_one_armour_a_landing_meets() {
     let (mut bare, bare_id) = dropped(4.0, health_of(100.0, 0.0), Some(HitZones::default()), None);
     let (bare_events, _) = land(&mut bare, bare_id);
     let line = number(&the_fall(&bare_events, bare_id, bare.tick()), "damage");
-    assert!(line > 45.0 && line < 57.0, "{line}");
+    assert!((45.0..57.0).contains(&line), "{line}");
     // A vest, a shin guard from halfway up the zone, or nothing over the legs: the `armor`
     // of the health does not count, as it never did for a fall.
     for plates in [
@@ -408,9 +413,4 @@ fn a_second_landing_takes_more_off_the_legs() {
         (left - expected).abs() < 1e-9 && (right - expected).abs() < 1e-9,
         "{left} {right}"
     );
-}
-
-/// Whether `speed` is the closed-form speed of a drop of `h`, within one tick.
-fn is_the_speed_of(speed: f64, h: f64) -> bool {
-    (speed - impact(h)).abs() <= ONE_TICK_MPS + 1e-9
 }
