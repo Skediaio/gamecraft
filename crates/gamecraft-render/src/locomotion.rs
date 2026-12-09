@@ -1232,6 +1232,21 @@ impl LocomotionState {
         self.last
     }
 
+    /// Starts over in its machine, as a new one does ([`Self::default`]): nothing plays until
+    /// the next step, which enters the state the motion asks for without a fade. For a
+    /// character that gets up from lying (`crate::downpose`): what it blends to is what its
+    /// locomotion draws, and the crossfade out of the prone state would only lag that. On the
+    /// step a state is entered nothing of it plays yet, so a host that drew no frame between
+    /// the down and a picture after the revive (a still, three quarters of a second on) would
+    /// blend the body to the prone pose it is leaving (found on the full gate, 2026-12-09).
+    pub fn restart(&mut self) {
+        self.instance = Instance::new();
+        self.last = None;
+        self.active = None;
+        self.params = None;
+        self.shown = None;
+    }
+
     /// The machine's instance: the states that still play, with their clocks.
     pub fn instance(&self) -> &Instance {
         &self.instance

@@ -84,7 +84,10 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      `health` has an `incapacitation` block that is on and it went down: since when it is down, \
      who downed it, how long it has before it dies (null while it is stabilised, nothing of its \
      wounds bleeding) and, once it died, when and of what: `design/ballistics.md`, *Down, revive \
-     and die*), blood_lost_ml?: number, bleed_ml_per_min?: \
+     and die*), up_since_tick?: number (the tick it came back up in after lying down and alive, \
+     by a revive or by a command that gave it its health; only while it is up again, for half a \
+     minute: a picture blends its getting up from it: `design/animation.md`, *Down and alive, \
+     and getting up*), blood_lost_ml?: number, bleed_ml_per_min?: \
      number (what its bleeding wounds cost so far and how fast it bleeds; from its first \
      bleeding wound or tourniquet until it dies: a character down and alive goes on bleeding: \
      `design/ballistics.md`, *Bleeding*), \
@@ -2206,20 +2209,25 @@ fn listen(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 /// `incapacitation` block that is on and that went down: since when it is down, who downed
 /// it, and how long it has before it dies (null while it is stabilised, nothing of its wounds
 /// bleeding) or, once it died, when and of what (`design/ballistics.md`, *Down, revive and
-/// die*). `None` for a character with no such record (on its feet, or dead at once in a world
-/// without the block).
+/// die*); and the tick it came back up in, while that is kept (half a minute after a revive or
+/// a command that gave it its health: a picture blends its getting up from it,
+/// `design/animation.md`, *Down and alive, and getting up*). `None` for a character with no
+/// such record and no such tick (on its feet, or dead at once in a world without the block).
 pub(crate) fn downed_fields(sim: &Sim, id: EntityId) -> Option<Vec<(&'static str, Value)>> {
-    let downed = sim.downed(id)?;
-    let mut fields = vec![
-        ("down_since_tick", json!(downed.since_tick)),
-        ("downed_by", json!(downed.who)),
-    ];
-    if let Some((tick, cause)) = downed.death {
-        fields.push(("died", json!({"tick": tick, "cause": cause.name()})));
-    } else {
-        fields.push(("down_dies_in_s", json!(downed.dies_in_s(sim.tick()))));
+    let mut fields = Vec::new();
+    if let Some(downed) = sim.downed(id) {
+        fields.push(("down_since_tick", json!(downed.since_tick)));
+        fields.push(("downed_by", json!(downed.who)));
+        if let Some((tick, cause)) = downed.death {
+            fields.push(("died", json!({"tick": tick, "cause": cause.name()})));
+        } else {
+            fields.push(("down_dies_in_s", json!(downed.dies_in_s(sim.tick()))));
+        }
     }
-    Some(fields)
+    if let Some(tick) = sim.up_since_tick(id) {
+        fields.push(("up_since_tick", json!(tick)));
+    }
+    (!fields.is_empty()).then_some(fields)
 }
 
 fn state_spec() -> CommandSpec {

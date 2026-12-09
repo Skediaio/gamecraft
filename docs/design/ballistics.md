@@ -1,7 +1,6 @@
 # Projectiles, ballistics, damage and simple behaviour
 
 The mechanisms prototype P2 (a skirmish: a small map, one rifle, a few enemies) needs, and of
-The mechanisms prototype P2 (a skirmish: a small map, one rifle, a few enemies) needs, and of
 M5's military pack. Status: flight, hits and damage built 2026-11-18 (see *As built*); cover in
 vegetation, the range a moving target is seen at and the flash of a shot were added 2026-11-28
 (see *Cover in vegetation*); materials, penetration and ricochet built 2026-11-29 (*Materials*);
@@ -10,7 +9,8 @@ breaks up in a body built 2026-12-01 (*Bodies*); a plate that wears, cracks and 
 2026-12-03 (*Plates wear*); the spall of a plate and a trigger on `plate_failed` built
 2026-12-09 (*Spall*); treatment as data (dressings, splints, heals, a tourniquet taken
 off, applications that take time and are interrupted) built 2026-12-05 (*Treatment and
-healing*). The rifle, its cartridge and the enemies are
+healing*); what a character down and alive looks like, and getting up after a revive, built
+2026-12-09 (`animation.md`, *Down and alive, and getting up*). The rifle, its cartridge and the enemies are
 pack data; everything here names no weapon (AGENTS.md rule 16).
 
 ## Projectiles
@@ -1387,7 +1387,11 @@ alive** instead of dead at once, on a clock; and one treatment more, a revive, s
    A world that begins with a character at 0 and the block on starts its clock at tick 0.
 7. **The state.** `sim.state` lists a character that is down and alive with `down_since_tick`,
    `downed_by` and `down_dies_in_s` (how long it has before it dies; `null` while it is
-   stabilised), and once it died with `died: {tick, cause}`. `health.down` is true for both;
+   stabilised), and once it died with `died: {tick, cause}`. One that came back up, by a
+   revive or by a command that gave it its health, is listed with `up_since_tick` while it is
+   up again and for half a minute after (2026-12-09: for a picture that blends its getting
+   up, `animation.md`, *Down and alive, and getting up*; in no hash). `health.down` is true
+   for both;
    `gm.overview` lists the same fields of its characters, and the HUD's `health.dead` and
    `health.down_dies_in_s` (`design/hud.md`) tell them apart: the built-in profile says
    "YOU ARE DOWN" with the clock for the one and "YOU ARE DEAD" for the other, and the game
@@ -1887,9 +1891,10 @@ is the source of what a helmet and a plate cover.
   hours, then the limb is lost): a splint raises a broken limb and a tourniquet comes off
   (*Treatment and healing*, 2026-12-05), nothing more. The window has no key for a treatment:
   it is a command only.
-- What a character down and alive looks like (it lies as one that fell; nothing shows that
+- ~~What a character down and alive looks like (it lies as one that fell; nothing shows that
   it breathes, and getting up after a revive is a change of stance from one tick to the
-  next): animation, M6. Built otherwise: *Down, revive and die* (2026-12-05).
+  next): animation, M6.~~ (done 2026-12-09: `animation.md`, *Down and alive, and getting
+  up*, and *As built* below.) Built otherwise: *Down, revive and die* (2026-12-05).
 - A launcher or a round card that says which standard projectile its `ballistic_coefficient` is
   a figure of. Most sporting bullets are published with a G1 figure, and no one number turns
   it into a G7 one (the form factor changes with the Mach number). The engine has the G1 table
@@ -2648,3 +2653,39 @@ every character but the one left out.
   by the red run) and pinned. `crates/gamecraft-engine/tests/it/healing.rs`:
   `the_state_shows_the_phase_of_an_application_and_the_time_left` (`sim.state`, `entity.get`,
   a journal replay to the same hash).
+
+## As built: down and alive, and getting up (2026-12-09)
+
+The open item closed: `animation.md`, *Down and alive, and getting up*, has the design.
+
+- `gamecraft-render/src/downpose.rs` (the renderer only; nothing is hashed and nothing reaches
+  the simulation): `Life` (`up`, `down_alive`, `dead`, `getting_up {since_s}`) and what a
+  picture does with it (`shows`: as it is, it breathes, it rises; the world's word over the
+  record); the breath (`BREATH_HZ` 0.25, `BREATH_RISE_M` 0.02: the ribcage turns about the
+  body's forward axis through the middle of the spine), the small movements (`FIDGET_PERIOD_S`
+  7, `FIDGET_S` 1.4, `FIDGET_HEAD_DEG` 7, `FIDGET_HAND_DEG` 10: hashed from the entity's id and
+  the number of the period, never a random source), a clip named `down` by name, and the
+  getting up (`GET_UP_S` 1.5: `Skeleton::rises`, the joints blended and the pelvis carried by
+  one screw motion, `screw`). In `renderer.rs`: a body the world shows down and that is not
+  down and alive is stepped with no time (it lies still, its animated `prone_idle` included);
+  the pose it last lay in is kept per character to get up from. `BodyMotion::life` carries
+  what the host says.
+- `gamecraft-sim/src/incapacity.rs`: `Sim::up_since_tick`, the tick a character came back up
+  in (a revive, or a command that gave a character down and alive its health), kept
+  `UP_SINCE_KEPT_TICKS` (half a minute) and in no state hash. Gone when it goes down again,
+  never made for the dead a command raises.
+- The hosts: `BodyState {down_alive, up_since_tick}` (`gamecraft-automation`), filled from the
+  simulation for `view.render`; the window (`apps/gamecraft/src/game.rs`) and the CLI's
+  pictures (`apps/gamecraft-cli/src/gpu.rs`) fill `BodyMotion::life`.
+- The state: `sim.state`, `sim.step` and `gm.overview` list `up_since_tick` (7 above).
+- Tests, red before green: `crates/gamecraft-render/tests/down_pose.rs` (the chooser, the
+  numbers, the pose on the box mannequin and on the engine's mannequin, on the CPU; the
+  stills on the full gate's GPU shard: `down-dead.png`, `down-alive-breath-bottom.png`,
+  `down-alive-breath-top.png`, `down-get-up-halfway.png`),
+  `gamecraft-sim/tests/it/revive.rs` and `gamecraft-engine/tests/it/revive.rs` (the tick kept
+  half a minute, to the tick), the unit test of `incapacity.rs` (the record in no hash). The
+  tests were committed before what makes them pass: the engine's failed on the missing field,
+  the others did not compile without the module. No state hash moved: the wasm-hash job of
+  the full gate says so, natively and in wasm. One pin of a state's text did, on purpose:
+  `revive-downed`'s "the revived and the dead" is the `sim.state` of the two, which lists
+  `up_since_tick` (re-pinned 2026-12-09).

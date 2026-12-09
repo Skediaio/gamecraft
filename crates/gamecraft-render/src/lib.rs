@@ -91,6 +91,7 @@ mod camera;
 mod culling;
 mod debug_draw;
 pub mod decals;
+pub mod downpose;
 pub mod effects;
 pub mod foot_ik;
 pub mod glow;

@@ -1199,7 +1199,7 @@ impl Sim {
                 TreatKind::Revive => {
                     // Up again from this tick; its bleeding counts again from what was lost,
                     // and can down it again from the next tick.
-                    revived = self.revive(target, treater, &treatment.data);
+                    revived = self.revive(target, treater, &treatment.data, tick);
                     self.recheck_bleed_slot_from(target, tick.saturating_add(1))
                 }
             };

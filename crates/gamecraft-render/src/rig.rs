@@ -71,6 +71,10 @@ pub struct BodyMotion {
     /// Its eye is under the surface: a diver, or a body that went under. Where it floats at
     /// the surface with its eye out, this is false.
     pub under_water: bool,
+    /// Down and alive, down and dead, or up again from lying down and alive
+    /// ([`crate::downpose`]): whether the picture shows it breathe where it lies, or blends
+    /// its getting up. `Up` for a character on its feet.
+    pub life: crate::downpose::Life,
 }
 
 impl Default for BodyMotion {
@@ -91,6 +95,7 @@ impl Default for BodyMotion {
             seat: crate::seated::Seat::None,
             swimming: false,
             under_water: false,
+            life: crate::downpose::Life::Up,
         }
     }
 }

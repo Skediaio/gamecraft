@@ -529,6 +529,73 @@ fn a_crossfade_is_monotone_and_ends_exactly_in_the_target() {
     assert_eq!(out.time_s, 0.0);
 }
 
+/// A character that gets up from lying plays its stance from the first step:
+/// [`LocomotionState::restart`] leaves nothing of the prone state under the state the motion
+/// enters, however long the step. Without it the first step after the motion changed plays
+/// nothing of the new state (as above), so for a host that drew no frame between (a still a
+/// quarter of a second of clock or more after the revive: the renderer cuts a picture's step
+/// there) the picture was the prone body it is leaving. What it blends to is what its
+/// locomotion draws (`downpose.rs`): on the full gate of 2026-12-09 a revived body was still
+/// lying three quarters of a second after it came up.
+#[test]
+fn a_restarted_state_plays_the_stance_of_the_motion_from_the_first_step() {
+    let (sk, set) = mannequin();
+    let lying = Motion {
+        upright: 0.0,
+        reach_m: 1.5,
+        ..Motion::default()
+    };
+    let up = Motion::default();
+    let hips = sk.joint("hips").unwrap();
+    let pelvis = |out: &LocomotionPose| sk.globals(&out.drawn.pose)[hips];
+
+    // Lying, in pictures that go back in time: stepped, with no time passing.
+    let mut locomotion = LocomotionState::default();
+    let mut prone = None;
+    for _ in 0..3 {
+        let out = locomotion.step(&set, &sk, &lying, 0.0);
+        assert_eq!(out.state, state(Band::Prone, Mode::Idle));
+        prone = Some(out);
+    }
+    let prone = prone.expect("stepped lying");
+
+    // Not restarted: the stance is entered, and nothing of it plays on that step. What is
+    // drawn is the prone body (to the bit: the prone idle's clock turns its head alone).
+    let lagging = locomotion.step(&set, &sk, &up, 0.25);
+    assert_eq!(lagging.state, state(Band::Stand, Mode::Idle));
+    assert_eq!(
+        lagging.fading,
+        Some(0.0),
+        "entered on this step: nothing of it plays yet"
+    );
+    assert_eq!(weight_of(&set, &lagging, PRONE_IDLE), 1.0);
+    assert_eq!(weight_of(&set, &lagging, IDLE), 0.0);
+    assert_eq!(bits(&[pelvis(&lagging)]), bits(&[pelvis(&prone)]));
+
+    // Restarted: the stance plays alone from the first step, as one that stood all along
+    // draws it (its idle at its first key), and it goes on as any state does.
+    let mut restarted = LocomotionState::default();
+    for _ in 0..3 {
+        let _ = restarted.step(&set, &sk, &lying, 0.0);
+    }
+    assert_eq!(restarted.state(), Some(state(Band::Prone, Mode::Idle)));
+    restarted.restart();
+    assert_eq!(restarted.state(), None, "nothing plays until the next step");
+    let out = restarted.step(&set, &sk, &up, 0.25);
+    assert_eq!(out.state, state(Band::Stand, Mode::Idle));
+    assert_eq!(out.fading, None, "no crossfade: the stance plays alone");
+    assert_eq!(weight_of(&set, &out, PRONE_IDLE), 0.0);
+    assert_eq!(weight_of(&set, &out, IDLE), 1.0);
+    assert_ne!(bits(&[pelvis(&out)]), bits(&[pelvis(&prone)]));
+    let mut stood = LocomotionState::default();
+    let own = stood.step(&set, &sk, &up, 0.0);
+    assert_eq!(bits(&out.palette(&sk)), bits(&own.palette(&sk)));
+    // A crossfade into the next state after it is not cut short.
+    let walk = restarted.step(&set, &sk, &moving(WALK_SPEED), DT_TEST);
+    assert_eq!(walk.state, state(Band::Stand, Mode::Move));
+    assert_eq!(walk.fading, Some(0.0));
+}
+
 /// The feet cross at the cadence the speed implies: a walk cycle of `WALK_PERIOD` seconds
 /// captured at `WALK_SPEED` has the ankles pass each other every half cycle, so at speed `v`
 /// they cross every `WALK_PERIOD / (2 x rate)` seconds, the rate being the quotient until it

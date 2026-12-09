@@ -1390,3 +1390,94 @@ fn with_the_block_off_or_unused_no_hash_moves() {
     assert_eq!(of_kind(&log, "revived").len(), 1, "{log:?}");
     assert_eq!(of_kind(&log, "died").len(), 0, "{log:?}");
 }
+
+#[test]
+fn the_tick_a_character_came_back_up_in_is_kept_half_a_minute_for_a_picture() {
+    // Down in tick 1, revived in tick 361: the tick it came up in is said from there, for
+    // half a minute, then it goes. For a picture that blends its getting up from it
+    // (`docs/design/animation.md`, *Down and alive, and getting up*); the hash is
+    // `incapacity`'s own test's, which may look inside.
+    let (w, f) = field(
+        health(100.0, Some(block(10.0, 0.3, None))),
+        WITHIN_REACH_M,
+        &[("Reviver", reviver(6.0, None))],
+        false,
+    );
+    let mut sim = Sim::new(w).unwrap();
+    assert_eq!(sim.up_since_tick(f.target), None);
+    assert_eq!(sim.up_since_tick(f.medic), None);
+    let mut log = Vec::new();
+    shoot_down(&mut sim, &f, &mut log);
+    assert_eq!(
+        sim.up_since_tick(f.target),
+        None,
+        "down, it has not come up"
+    );
+    sim.treat(f.medic, Treat::with_item(f.target, None, "Reviver"))
+        .unwrap();
+    log.extend(sim.take_events());
+    run(&mut sim, 359, &mut log);
+    assert_eq!(sim.tick(), 360);
+    assert_eq!(sim.up_since_tick(f.target), None);
+    run(&mut sim, 1, &mut log);
+    assert_eq!(sim.tick(), 361);
+    assert_eq!(of_kind(&log, "revived").len(), 1, "{log:?}");
+    assert_eq!(sim.up_since_tick(f.target), Some(361));
+    assert_eq!(sim.up_since_tick(f.medic), None);
+    // Kept half a minute: still there 1800 ticks after it came up, gone the tick after.
+    run(&mut sim, 1800, &mut log);
+    assert_eq!(sim.tick(), 2161);
+    assert_eq!(sim.up_since_tick(f.target), Some(361));
+    run(&mut sim, 1, &mut log);
+    assert_eq!(sim.tick(), 2162);
+    assert_eq!(sim.up_since_tick(f.target), None);
+
+    // A command that gives a character down and alive its health again: up from that tick,
+    // with no event.
+    let (w, f) = field(
+        health(100.0, Some(block(10.0, 0.3, None))),
+        WITHIN_REACH_M,
+        &[],
+        false,
+    );
+    let mut sim = Sim::new(w).unwrap();
+    let mut log = Vec::new();
+    shoot_down(&mut sim, &f, &mut log);
+    run(&mut sim, 9, &mut log);
+    let mut raised = sim.world().clone();
+    raised
+        .entity_mut(f.target)
+        .unwrap()
+        .set_component(Component::Health(health(
+            50.0,
+            Some(block(10.0, 0.3, None)),
+        )));
+    sim.replace_world(raised).unwrap();
+    assert_eq!(sim.up_since_tick(f.target), Some(10));
+    assert!(sim.take_events().is_empty());
+    // Down again by a round: it is no longer one that came back up. Left to die of its
+    // clock and raised by a command: the dead did not get up from lying alive, and keeps no
+    // tick.
+    log.clear();
+    shoot_down(&mut sim, &f, &mut log);
+    assert_eq!(sim.up_since_tick(f.target), None);
+    run(&mut sim, 600, &mut log);
+    assert!(sim.is_dead(f.target), "{}", sim.tick());
+    let mut raised = sim.world().clone();
+    raised
+        .entity_mut(f.target)
+        .unwrap()
+        .set_component(Component::Health(health(
+            50.0,
+            Some(block(10.0, 0.3, None)),
+        )));
+    sim.replace_world(raised).unwrap();
+    assert_eq!(health_of(&sim, f.target), 50.0);
+    assert_eq!(
+        sim.up_since_tick(f.target),
+        None,
+        "the dead raised by a command did not get up from lying alive"
+    );
+    // One that never went down keeps no tick.
+    assert_eq!(sim.up_since_tick(f.medic), None);
+}

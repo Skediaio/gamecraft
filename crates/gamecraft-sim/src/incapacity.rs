@@ -26,6 +26,10 @@
 //!   stays, so there is something to dress, and goes on growing while it is down.
 //! - **With the block off** (every world before it) there is no record, nothing is written in
 //!   the state hash, a hit, a fall or a clock at 0 kills as it did, and a revive is refused.
+//! - **The tick it came back up in** ([`Sim::up_since_tick`]). A revive, or a command that
+//!   gives a character down and alive its health again, keeps the tick for half a minute: a
+//!   picture blends its getting up from it (`docs/design/animation.md`, *Down and alive, and
+//!   getting up*). Not in the state hash, as nothing in the simulation acts on it.
 
 use std::collections::BTreeMap;
 
@@ -41,6 +45,10 @@ use crate::{PendingDown, Sim, TICK_HZ, Treat};
 /// The mark of the down and alive, and of the dead, in the state hash: written only where
 /// there is any.
 pub(crate) const HASH_MARK_DOWNED: u64 = 0xD1ED_1ACA_D1ED_1ACA;
+
+/// How long the tick a character came back up in is kept ([`Sim::up_since_tick`]): half a
+/// minute, far longer than any picture's getting up.
+pub(crate) const UP_SINCE_KEPT_TICKS: u64 = 30 * TICK_HZ as u64;
 
 /// Why a character that was down and alive died ([`EventKind::Died`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -235,6 +243,20 @@ impl Sim {
         self.downs.get(&id).is_some_and(|d| d.death.is_none())
     }
 
+    /// The tick the character `id` came back up in after lying down and alive: by a revive,
+    /// or by a command that gave a character down and alive its health again; `None` while it
+    /// is down, for one that never did, and `UP_SINCE_KEPT_TICKS` ticks after it. For a
+    /// picture, which blends its getting up from that tick (`docs/design/animation.md`,
+    /// *Down and alive, and getting up*). Not in the state hash: the `revived` event and the
+    /// journal say the tick, and nothing in the simulation acts on it.
+    pub fn up_since_tick(&self, id: EntityId) -> Option<u64> {
+        // One the world shows down went down again, whatever way it was downed: it is not up.
+        if self.world.entity(id).is_some_and(Entity::is_down) {
+            return None;
+        }
+        self.ups.get(&id).copied()
+    }
+
     /// The character `id` went down in the tick `tick`, downed by `who` in `zone` (the zone
     /// its `down` event names): with the block on it is down and alive, its record is made
     /// and its bleeding is kept (it goes on bleeding, to be dressed); without it, it died at
@@ -247,6 +269,8 @@ impl Sim {
         zone: Option<String>,
         tick: u64,
     ) -> bool {
+        // Down again: it is no longer one that came back up.
+        self.ups.remove(&id);
         goes_down(
             &self.world,
             &mut self.downs,
@@ -261,8 +285,17 @@ impl Sim {
 
     /// The characters down and alive whose clock counts to `tick` or to a tick before it die
     /// now (`cause: clock`), each with a `died` event, in id order. From that tick they bleed
-    /// no more: the record of what they lost goes. Nothing while nobody is down.
+    /// no more: the record of what they lost goes. Nothing while nobody is down. The tick a
+    /// character came back up in ([`Sim::up_since_tick`]) goes half a minute after it.
     pub(crate) fn expire_downs(&mut self, tick: u64) -> Vec<EventKind> {
+        if !self.ups.is_empty() {
+            // A round, a fall or a command can down a character by a way that does not pass
+            // by [`Sim::goes_down`]: the record of one the world shows down goes here.
+            self.ups.retain(|id, since| {
+                tick.saturating_sub(*since) <= UP_SINCE_KEPT_TICKS
+                    && !self.world.entity(*id).is_some_and(Entity::is_down)
+            });
+        }
         let due: Vec<EntityId> = self
             .downs
             .iter()
@@ -362,12 +395,14 @@ impl Sim {
     /// its `bleed_down_share` it goes down again at the next tick unless the bleeding is
     /// stopped or blood is given back). The `revived` event; `None` when the character is not
     /// down and alive (it died meanwhile: nothing is applied) or its `max` health is nothing
-    /// sensible (a world built in code: it stays down).
+    /// sensible (a world built in code: it stays down). The tick it is up from is kept half a
+    /// minute for a picture ([`Sim::up_since_tick`]).
     pub(crate) fn revive(
         &mut self,
         target: EntityId,
         treater: EntityId,
         data: &TreatmentData,
+        tick: u64,
     ) -> Option<EventKind> {
         let block = self
             .world
@@ -387,6 +422,7 @@ impl Sim {
             return None;
         }
         self.downs.remove(&target);
+        self.ups.insert(target, tick);
         if let Some(health_now) = self.world.entity_mut(target).and_then(Entity::health_mut) {
             health_now.current = health;
         }
@@ -404,8 +440,27 @@ impl Sim {
     /// down by a command: no event, and its clock starts here, the character itself its
     /// cause. What a character that is down and alive bled is kept with it.
     pub(crate) fn sync_downs(&mut self, world: &World) {
+        // One the new world shows up again, alive, came back up from here: a command gave a
+        // character down and alive its health. The dead raised by a command did not get up
+        // from lying alive, and keeps no tick.
+        let up_again: Vec<EntityId> = self
+            .downs
+            .iter()
+            .filter(|(id, downed)| {
+                !downed.is_dead()
+                    && self.bodies.contains_key(id)
+                    && world.entity(**id).is_some_and(|e| !e.is_down())
+            })
+            .map(|(id, _)| *id)
+            .collect();
         self.downs.retain(|id, _| {
             self.bodies.contains_key(id) && world.entity(*id).is_some_and(Entity::is_down)
+        });
+        for id in up_again {
+            self.ups.insert(id, self.tick);
+        }
+        self.ups.retain(|id, _| {
+            self.bodies.contains_key(id) && world.entity(*id).is_some_and(|e| !e.is_down())
         });
         let started: Vec<(EntityId, Downed)> = self
             .bodies
@@ -454,5 +509,99 @@ impl Sim {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_world::{
+        Character, Component, EntityDraft, Incapacitation, Terrain, TreatmentKind,
+    };
+
+    /// A flat range that begins with the target down and alive (at 0 health, the block on:
+    /// ten seconds, brought back with three tenths of it) and a medic in full health beside it.
+    fn field() -> (Sim, EntityId, EntityId) {
+        let mut world = World::new("range", 1);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let body =
+            |name: &str, at: [f64; 3], current: f64, block: Option<Incapacitation>| EntityDraft {
+                name: name.into(),
+                position: at,
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Health(Health {
+                        max: 100.0,
+                        current,
+                        incapacitation: block,
+                        ..Health::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            };
+        let target = world
+            .add_entity(body(
+                "Target",
+                [0.0, 0.0, 0.0],
+                0.0,
+                Some(Incapacitation {
+                    enabled: true,
+                    bleed_out_s: 10.0,
+                    revive_health: 0.3,
+                    die_above_damage: None,
+                }),
+            ))
+            .expect("a valid entity");
+        let medic = world
+            .add_entity(body("Medic", [1.0, 0.0, 0.0], 100.0, None))
+            .expect("a valid entity");
+        let mut sim = Sim::new(world).expect("a valid world");
+        sim.step(5);
+        (sim, target, medic)
+    }
+
+    #[test]
+    fn the_tick_a_character_came_up_in_is_kept_half_a_minute_and_is_in_no_state_hash() {
+        let (mut sim, target, medic) = field();
+        assert!(sim.down_alive(target));
+        assert_eq!(sim.up_since_tick(target), None, "it has not come up");
+        let revive = TreatmentData {
+            kind: TreatmentKind::Revive,
+            applies_to: None,
+            duration_s: 1.0,
+            stop_share: None,
+            function_share: None,
+            health_per_s: None,
+            blood_ml_per_s: None,
+            up_to: None,
+            revive_health: None,
+        };
+        let revived = sim
+            .revive(target, medic, &revive, sim.tick())
+            .expect("a character down and alive is revived");
+        assert_eq!(revived.name(), "revived");
+        assert_eq!(sim.up_since_tick(target), Some(5));
+        assert_eq!(sim.up_since_tick(medic), None);
+        // In no state hash: with the record gone the hash is the same.
+        let hashed = sim.state_hash();
+        sim.ups.clear();
+        assert_eq!(
+            sim.state_hash(),
+            hashed,
+            "the tick a character came up in is in no state hash"
+        );
+        // Kept half a minute from the tick it came up in, then gone.
+        sim.ups.insert(target, 5);
+        sim.step(1800);
+        assert_eq!(sim.tick(), 1805);
+        assert_eq!(sim.up_since_tick(target), Some(5));
+        sim.step(1);
+        assert_eq!(sim.tick(), 1806);
+        assert_eq!(sim.up_since_tick(target), None);
     }
 }
