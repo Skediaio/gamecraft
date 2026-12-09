@@ -4787,11 +4787,11 @@ mod tests {
         );
         assert!(message.contains("newton-metres per radian"), "{message}");
         // With no damping the tyres' spring rings: 1072 N·m per radian (the trail of 2.5 cm
-        // over 42.7 kN/rad) on 0.05 kg·m² wants three substeps, or 0.3 kg·m².
+        // over 42.7 kN/rad) on 0.05 kg·m² wants three substeps, or 0.30 kg·m².
         let err = steered(0.05, 0.0, 1).check(600.0, G, DT).unwrap_err();
         assert!(
             err.message()
-                .contains("give at least 0.3, or wheel_substeps 3 or more"),
+                .contains("give at least 0.30, or wheel_substeps 3 or more"),
             "{}",
             err.message()
         );

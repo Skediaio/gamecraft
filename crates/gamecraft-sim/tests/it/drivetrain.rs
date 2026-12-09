@@ -11,7 +11,7 @@
 )]
 
 use crate::common;
-use gamecraft_math::Portable;
+use gamecraft_math::{Portable, StateHasher};
 use gamecraft_sim::drivetrain::{Drive, LAUNCH_ENGAGEMENT_MIN};
 use gamecraft_sim::vehicle_dynamics::{
     Chassis, ContactPlane, Dynamics, SteeringAsk, TyreAsk, VehicleModel,
@@ -172,6 +172,14 @@ fn ticks(sim: &mut Sim, count: u32) {
 
 fn speed(sim: &Sim, car: EntityId) -> f64 {
     sim.vehicle(car).unwrap().speed_mps
+}
+
+/// The state hash of the physics alone, as a replay is checked with: it holds no tick, so a
+/// car at rest keeps it from one tick to the next.
+fn physics_hash(sim: &Sim) -> u64 {
+    let mut hasher = StateHasher::new();
+    sim.physics().write_state(&mut hasher);
+    hasher.finish()
 }
 
 /// The drivetrain's readings of the last step.
@@ -1003,22 +1011,24 @@ fn a_parked_car_holds_on_its_handbrake_to_the_bit_on_the_flat_and_two_runs_agree
             },
         );
         ticks(&mut sim, 120);
-        let before = sim.state_hash();
+        let before = physics_hash(&sim);
         let state = sim.vehicle(car).unwrap();
         assert!(state.speed_mps.abs() < 1.0e-3, "{state:?}");
         for wheel in &state.wheels {
             assert_eq!(wheel.skid, 1.0, "{wheel:?}");
             assert!(wheel.slip_ratio.abs() < 1.0e-6, "{wheel:?}");
         }
+        // The hash of the physics alone (the whole state's holds the tick): that of a car at
+        // rest is the same ten seconds on, as step 2's is with its brakes on or off.
         ticks(&mut sim, 600);
-        assert_eq!(sim.state_hash(), before, "{:?}", sim.problems());
+        assert_eq!(physics_hash(&sim), before, "{:?}", sim.problems());
         // Let go: on the flat it stays where it stood, to the bit.
         drive(&mut sim, car, VehicleInput::ZERO);
         ticks(&mut sim, 1);
-        let let_go = sim.state_hash();
+        let let_go = physics_hash(&sim);
         assert!(sim.vehicle(car).unwrap().speed_mps.abs() < 1.0e-3);
         ticks(&mut sim, 120);
-        assert_eq!(sim.state_hash(), let_go);
+        assert_eq!(physics_hash(&sim), let_go);
     }
     // On the hill the pull is 1170 N: the rear wheels' grip is twice that. There the hold
     // catches the car on most ticks, not all, so it is held to a micrometre, not to the
