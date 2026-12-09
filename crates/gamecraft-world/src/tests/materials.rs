@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 fn drywall() -> Material {
     Material {
+        spall: None,
         effect: None,
         resistance_mpa: 270.0,
         hard: false,
@@ -23,6 +24,7 @@ fn drywall() -> Material {
 
 fn steel() -> Material {
     Material {
+        spall: None,
         effect: None,
         resistance_mpa: 5400.0,
         hard: true,
@@ -115,6 +117,7 @@ fn a_material_reads_with_its_defaults() {
     assert_eq!(
         m,
         Material {
+            spall: None,
             effect: None,
             resistance_mpa: 100.0,
             hard: false,
@@ -506,6 +509,7 @@ fn the_parts_carry_what_they_are_made_of() {
 
 fn ceramic() -> Material {
     Material {
+        spall: None,
         effect: None,
         resistance_mpa: 5000.0,
         hard: true,
@@ -619,4 +623,160 @@ fn bad_wear_names_the_field() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("materials.sand.wear.radius_m"), "{e}");
+}
+
+/// A steel plate that spalls: eight fragments of half a gram at 150 m/s in a cone of 20
+/// degrees, each going 5 cm through tissue.
+fn spalling_steel() -> Material {
+    let mut m = steel();
+    m.spall = Some(crate::Spall {
+        fragments: 8,
+        mass_kg: 0.0005,
+        speed_mps: 150.0,
+        cone_deg: 20.0,
+        depth_m: 0.05,
+    });
+    m
+}
+
+#[test]
+fn a_material_without_spall_writes_what_it_did_and_one_with_spall_round_trips() {
+    // A material that does not spall writes the text it always did: no key.
+    assert!(!wall_world().to_json().unwrap().contains("spall"));
+    assert!(!EXAMPLE_PRETTY.contains("spall"));
+    assert_eq!(
+        serde_json::from_str::<Material>(r#"{"resistance_mpa": 100}"#)
+            .unwrap()
+            .spall,
+        None
+    );
+    let m: Material = serde_json::from_str(
+        r#"{"resistance_mpa": 5400.0, "hard": true, "ricochet_deg": 20.0, "deflect_mrad_per_m": 100.0, "density_kg_m3": 7850.0, "spall": {"fragments": 8, "mass_kg": 0.0005, "speed_mps": 150.0, "cone_deg": 20.0, "depth_m": 0.05}}"#,
+    )
+    .unwrap();
+    assert_eq!(m, spalling_steel());
+    // The block is written after `wear`, each field of it, and only when it is there.
+    let mut w = wall_world();
+    w.materials
+        .insert("spalling_steel".into(), spalling_steel());
+    let mut both = ceramic();
+    both.spall = Some(crate::Spall {
+        fragments: 1,
+        mass_kg: 0.001,
+        speed_mps: 100.0,
+        cone_deg: 90.0,
+        depth_m: 0.01,
+    });
+    w.materials.insert("ceramic".into(), both);
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains(
+            "\"spall\": {\n        \"fragments\": 8,\n        \"mass_kg\": 0.0005,\n        \"speed_mps\": 150.0,\n        \"cone_deg\": 20.0,\n        \"depth_m\": 0.05\n      }"
+        ),
+        "{text}"
+    );
+    let after_wear = text.find("\"wear\"").unwrap() < text.find("\"spall\"").unwrap();
+    assert!(after_wear, "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.material("spalling_steel"), Some(&spalling_steel()));
+    assert_eq!(back.material("drywall").unwrap().spall, None);
+    // A world built in code compares and reads the same.
+    assert_eq!(
+        serde_json::to_string(&spalling_steel().spall).unwrap(),
+        r#"{"fragments":8,"mass_kg":0.0005,"speed_mps":150.0,"cone_deg":20.0,"depth_m":0.05}"#
+    );
+}
+
+#[test]
+fn bad_spall_names_the_field() {
+    let good = spalling_steel().spall.unwrap();
+    let msg = |spall: crate::Spall| {
+        let mut w = wall_world();
+        let mut m = spalling_steel();
+        m.spall = Some(spall);
+        w.materials.insert("spalling_steel".into(), m);
+        invalid(&w)
+    };
+    for (fragments, why) in [(0, "from 1 to 16"), (17, "from 1 to 16")] {
+        let m = msg(crate::Spall {
+            fragments,
+            ..good.clone()
+        });
+        assert!(
+            m.contains("materials.spalling_steel.spall.fragments") && m.contains(why),
+            "{m}"
+        );
+    }
+    for (mass_kg, why) in [(0.0, "above 0"), (2.0, "at most 1")] {
+        let m = msg(crate::Spall {
+            mass_kg,
+            ..good.clone()
+        });
+        assert!(
+            m.contains("materials.spalling_steel.spall.mass_kg") && m.contains(why),
+            "{m}"
+        );
+    }
+    for (speed_mps, why) in [(0.0, "above 0"), (3000.0, "at most 2000")] {
+        let m = msg(crate::Spall {
+            speed_mps,
+            ..good.clone()
+        });
+        assert!(
+            m.contains("materials.spalling_steel.spall.speed_mps") && m.contains(why),
+            "{m}"
+        );
+    }
+    for (cone_deg, why) in [(0.0, "above 0"), (91.0, "at most 90")] {
+        let m = msg(crate::Spall {
+            cone_deg,
+            ..good.clone()
+        });
+        assert!(
+            m.contains("materials.spalling_steel.spall.cone_deg") && m.contains(why),
+            "{m}"
+        );
+    }
+    for (depth_m, why) in [(0.0, "above 0"), (6.0, "at most 5")] {
+        let m = msg(crate::Spall {
+            depth_m,
+            ..good.clone()
+        });
+        assert!(
+            m.contains("materials.spalling_steel.spall.depth_m") && m.contains(why),
+            "{m}"
+        );
+    }
+    // A number that is not finite (a world built in code) is refused too.
+    let m = msg(crate::Spall {
+        mass_kg: f64::NAN,
+        ..good.clone()
+    });
+    assert!(m.contains("materials.spalling_steel.spall.mass_kg"), "{m}");
+    let m = msg(crate::Spall {
+        cone_deg: f64::NAN,
+        ..good.clone()
+    });
+    assert!(m.contains("materials.spalling_steel.spall.cone_deg"), "{m}");
+    // A file's problems are said where serde sees them, and the block takes no other field.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "materials": {"sand": {"resistance_mpa": 100, "spall": {"fragments": 0, "mass_kg": 0.001, "speed_mps": 100.0, "cone_deg": 20.0, "depth_m": 0.05}}}}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("materials.sand.spall.fragments"), "{e}");
+    assert!(
+        serde_json::from_str::<Material>(
+            r#"{"resistance_mpa": 100, "spall": {"fragments": 2, "mass_kg": 0.001, "speed_mps": 100.0, "cone_deg": 20.0, "depth_m": 0.05, "count": 2}}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<Material>(
+            r#"{"resistance_mpa": 100, "spall": {"fragments": 2, "mass_kg": 0.001, "speed_mps": 100.0, "cone_deg": 20.0}}"#
+        )
+        .is_err()
+    );
 }

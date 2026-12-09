@@ -58,6 +58,7 @@ fn material(
     deflect_mrad_per_m: f64,
 ) -> Material {
     Material {
+        spall: None,
         effect: None,
         resistance_mpa,
         hard,

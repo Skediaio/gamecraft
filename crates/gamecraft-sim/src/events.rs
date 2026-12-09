@@ -4,7 +4,8 @@
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
-//! `ricochet`, `fracture`, `wounded`, `bleeding`, `plate_failed`, `splash` and `spent`; the
+//! `ricochet`, `fragment`, `spall`, `fracture`, `wounded`, `bleeding`, `plate_failed`,
+//! `splash` and `spent`; the
 //! combat module writes those). Pure
 //! functions of the world after a tick, so every platform detects the same events in the
 //! same order. What the detection needs of the world ([`Watch`]) is gathered when the
@@ -304,6 +305,47 @@ pub enum EventKind {
         /// its way ended outside a zone of the body (out of the body's capsule, where no zone
         /// lay further along its way, or at the bound of zones a fragment may meet), so not
         /// left in the body. 0 for a fragment whose depth ran out in a zone.
+        exit_j: Vec<f64>,
+    },
+    /// A plate of `target` threw fragments off its back face into the body behind it
+    /// (`crate::zones`; `docs/design/ballistics.md`, *Spall*, 2026-12-09): the round stopped in
+    /// the plate (`stopped`) or went through it, and the plate's material says it spalls. `who`
+    /// fired the round; `zone` is the zone the plate covers and `plate` the material it is
+    /// made of; `point` is on the back of the plate where the round's way meets it, world
+    /// metres. `fragments` is how many were thrown, `mass_kg` the mass of one and `speed_mps`
+    /// its speed: `energy_j` the energy each left with (never more in all than the round left
+    /// in the plate). `zones[i]` are the zones of the body fragment `i` went through, in order,
+    /// and `exit_j[i]` the energy it still had where its way ended outside a zone, as on a
+    /// `fragment` event. It comes before the `hit` of a round the plate stopped, after the
+    /// `penetrate` of one it let through. A trigger waits for it with `{"event": "spall",
+    /// "who"?, "target"?}`.
+    Spall {
+        /// The projectile's number.
+        projectile: u64,
+        /// The entity whose launcher fired it (`$who`).
+        shooter: EntityId,
+        /// The character whose plate spalled (`$target`).
+        target: EntityId,
+        /// Where the round's way meets the back of the plate, world metres.
+        point: [f64; 3],
+        /// The zone of the body the plate covers.
+        zone: String,
+        /// The plate, by the material it is made of.
+        plate: String,
+        /// The round stopped in the plate; false: it went through.
+        stopped: bool,
+        /// How many fragments the plate threw.
+        fragments: u32,
+        /// The mass of one fragment, kilograms.
+        mass_kg: f64,
+        /// Its speed where it left the plate, metres per second.
+        speed_mps: f64,
+        /// The energy one fragment left with, joules.
+        energy_j: f64,
+        /// For each fragment, the zones of the body it went through, in order.
+        zones: Vec<Vec<String>>,
+        /// For each fragment, in the order of `zones`: the energy, joules, it still had where
+        /// its way ended outside a zone of the body, so not left in one.
         exit_j: Vec<f64>,
     },
     /// A projectile bounced off a surface it met at a grazing angle and flies on: `who` fired
@@ -1052,6 +1094,7 @@ impl EventKind {
             EventKind::Splash { .. } => "splash",
             EventKind::Spent { .. } => "spent",
             EventKind::Fragment { .. } => "fragment",
+            EventKind::Spall { .. } => "spall",
             EventKind::Vault { .. } => "vault",
             EventKind::PickedUp { .. } => "picked_up",
             EventKind::PutDown { .. } => "put_down",
@@ -1135,6 +1178,7 @@ impl EventKind {
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. }
             | EventKind::Fragment { shooter, .. }
+            | EventKind::Spall { shooter, .. }
             | EventKind::PlateFailed { shooter, .. }
             | EventKind::VehicleHit { shooter, .. }
             | EventKind::Spent { shooter, .. } => Some(*shooter),
@@ -1165,6 +1209,7 @@ impl EventKind {
             | EventKind::PutDown { target, .. }
             | EventKind::Thrown { target, .. }
             | EventKind::Fragment { target, .. }
+            | EventKind::Spall { target, .. }
             | EventKind::Fracture { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } | EventKind::PlateFailed { target, .. } => {
                 Some(*target)
