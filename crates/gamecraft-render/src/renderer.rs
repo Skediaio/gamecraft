@@ -2988,6 +2988,9 @@ pub struct WorldRenderer {
     reloads: BTreeMap<EntityId, ReloadPose>,
     /// The clip each character plays by name, by entity ([`Self::set_plays`]).
     plays: BTreeMap<EntityId, plays::ClipPlay>,
+    /// What the water drew of each character in the frames before, so that a change of pose
+    /// in it is eased ([`crate::swim`]).
+    waters: BTreeMap<EntityId, crate::swim::WaterState>,
     /// How far each character's weapon is down, by entity ([`Self::set_down`]).
     downs: BTreeMap<EntityId, hold::Down>,
     /// The pose each character down and alive was last drawn lying in, by entity: what it
@@ -3706,6 +3709,7 @@ impl WorldRenderer {
             raised: BTreeMap::new(),
             reloads: BTreeMap::new(),
             plays: BTreeMap::new(),
+            waters: BTreeMap::new(),
             downs: BTreeMap::new(),
             lying: BTreeMap::new(),
             rising: BTreeMap::new(),
@@ -5991,6 +5995,7 @@ impl WorldRenderer {
             reloads,
             plays,
             downs,
+            waters,
             holds,
             lying,
             rising,
@@ -6010,6 +6015,8 @@ impl WorldRenderer {
         // The bodies: the models posed by their own rig. The palettes are kept by character,
         // the hidden one's too (what it carries is posed with it), and so are the fit and the
         // globals of the pose, for what is mounted on a bone socket.
+        // What the water drew is kept for the bodies there are ([`crate::swim`]).
+        waters.retain(|id, _| bodies.contains_key(id));
         for (gi, group) in characters.iter_mut().enumerate() {
             if group.items.iter().all(|item| item.skin.is_none()) {
                 continue;
@@ -6031,8 +6038,34 @@ impl WorldRenderer {
             // but one hidden without being followed did not).
             group.last.clear();
             group.posed.clear();
+            let clips: &[crate::keyframes::Clip] =
+                m.animation.as_ref().map_or(&[], |a| a.clips.as_slice());
             for (at, id) in group.ids.iter().enumerate() {
-                let motion = motion_of(world, *id, bodies);
+                // In the water ([`crate::swim`]): a swimmer lies forward, a diver is pitched
+                // along its way, from what the host says of the body and of its velocity. A
+                // body that is down is drawn lying, as always; its pose is the placement's, and
+                // the water carries it: it plays no clip of walking while a flow takes it.
+                let entity = world.and_then(|w| w.entity(*id));
+                let body = bodies.get(id).copied().unwrap_or_default();
+                let down = entity.is_some_and(Entity::is_down);
+                let water = crate::swim::WaterPose::of(
+                    body.swimming,
+                    body.under_water,
+                    body.velocity.get(1).copied().unwrap_or(0.0) as f32,
+                    down,
+                );
+                let played = waters.entry(*id).or_default().step(water, clips, dt);
+                let host = motion_of(world, *id, bodies);
+                let motion = if body.swimming && down {
+                    crate::swim::carried(host)
+                } else {
+                    crate::swim::motion_in_water(
+                        host,
+                        water,
+                        played.clip.is_some() || played.before.is_some(),
+                    )
+                };
+                let in_water = played.draws();
                 // A character in a seat sits ([`crate::seated`]) on the stance pose: its feet
                 // do not move it, so no locomotion clip plays and no foot is put on ground.
                 let seated = motion.seat != crate::seated::Seat::None;
@@ -6040,10 +6073,7 @@ impl WorldRenderer {
                 // ([`crate::downpose`]): one the world shows down and that is not down and
                 // alive is dead, and does not play on: a step of no time holds the pose its
                 // locomotion had, so nothing of an idle sways it.
-                let down = world
-                    .and_then(|w| w.entity(*id))
-                    .is_some_and(Entity::is_down);
-                let life = bodies.get(id).map_or(downpose::Life::Up, |b| b.life);
+                let life = body.life;
                 let playing = if down && !life.breathes() { 0.0 } else { dt };
                 let showing = life.shows(down);
                 // The first frame of getting up from lying: its locomotion starts over in the
@@ -6066,8 +6096,11 @@ impl WorldRenderer {
                 let play = plays.get(id);
                 // The feet on the ground the host found under them ([`Self::set_feet_ground`]),
                 // before anything is held: the weapon's place is taken from the fit as it ends.
+                // Not in the water: a body in it is turned about the level it floats at, and
+                // no foot of it stands on ground.
                 if let Some(ground) = feet_ground.get(id)
                     && !seated
+                    && !in_water
                     && let Some(e) = world.and_then(|w| w.entity(*id))
                     && !e.is_down()
                     && e.orientation().is_upright()
@@ -6204,6 +6237,18 @@ impl WorldRenderer {
                             }
                         }
                     }
+                }
+                // The pose in the water ([`crate::swim`]): the model's own clips where it has
+                // them, and else the whole body turned about the level it floats at, its
+                // `swim` block's `float_depth_m` over its base.
+                if in_water {
+                    let pivot = Vec3::new(
+                        0.0,
+                        crate::swim::float_point_m(entity.and_then(Entity::character)),
+                        0.0,
+                    );
+                    rig.skeleton
+                        .swims(&mut drawn, clips, &played, &motion, pivot);
                 }
                 // Down and alive, it breathes where it lies; up again from lying, it gets up
                 // over [`downpose::GET_UP_S`] from the pose it was last drawn lying in

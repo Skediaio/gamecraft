@@ -1755,7 +1755,10 @@ is the source of what a helmet and a plate cover.
 - ~~Commands to add, change and remove a material of the table while playing~~ (done
   2026-12-07: `material.set` and `material.remove`, *As built: the table while the world plays*).
   A pack's `world.json` still brings the table, merged by name across packs.
-- Characters in a cell list for projectiles: the one walk per substep that remains (M5 step 4).
+- ~~Characters in a cell list for projectiles: the one walk per substep that remains (M5 step
+  4)~~: done 2026-11-29 (*As built*, *Who a substep tests*); closed for good 2026-12-09, when
+  a body that a round dropped while the tick's rounds fly was found to lie outside the list
+  (*As built: the cells cover the whole tick*).
 - Spall of a steel plate that a round goes through or stops in (fragments forward of the
   plate into the zone behind it), and a trigger on `plate_failed`: the brief's fourth wear
   field, left out of *Plates wear* until the fragment mechanism can start at a plate's back.
@@ -1820,6 +1823,8 @@ is the source of what a helmet and a plate cover.
   them; a cell also knows the heights its characters reach, so a shot over their heads tests
   none. The hit is the one a walk over every character gave: the candidates come in id order,
   through the same capsule test and the same choice (the nearest, ties to the lowest id).
+  Since 2026-12-09 the list also holds the capsule of where a round drops a body in that tick,
+  and the substep tests the posture of the moment (*As built: the cells cover the whole tick*).
   `Sim::set_character_lookup` with `Walk` brings the walk back as the reference: the battle
   oracle of `tests/projectile_cells.rs` plays a seeded fight both ways and compares every hit,
   every `down` and the hash of every tick. Before this (2026-11-29) every substep of every
@@ -2341,6 +2346,75 @@ tests of `ballistics.rs` hold the closed form to its numbers (90.5 m/s and 0.485
 M855) for service numbers and for hostile ones, and `advance_for` to `advance` for a whole
 substep, bit for bit. The engine's test that a burst is raised where a round hits now finds
 none under the pond (`crates/gamecraft-engine/tests/it/effects.rs`).
+
+## As built: the cells cover the whole tick (2026-12-09)
+
+The list of 2026-11-29 (*As built*, *Who a substep tests*) held one capsule per character: as
+its posture put it when the flight began. But a round changes a body while the tick's rounds
+are still flying: a wound that breaks a leg puts the body on the ground at once
+(`combat::wound_body`, *Bodies*), and from the next substep on the walk over every character
+(the reference, `Sim::set_character_lookup`) tests the body **where it lies**, while the cells
+tested the capsule frozen at the rebuild. The two lookups disagreed, and with them the hits and
+the hash, two ways: a round at the height of a standing body's chest, passing where the body
+had stood, hit the soldier that lay there (the test of 2026-12-09 says so, red before green);
+and a round that met the lying body ahead of its feet, where the standing footprint does not
+reach, was hit by the walk and missed by the cells. Nothing pinned had met it: the scenarios
+with bones fire one round at a time, and a round ends at its own hit.
+
+- **The list is a list of capsules, not of characters** (`gamecraft_sim::cells`). For a
+  character whose `Posture::dropped()` is another posture (standing, crouching; not one already
+  prone) it holds two: the capsule of its posture where it stands, and the capsule of where a
+  broken leg puts it. Each lies in the cells of its own footprint, grown by a centimetre, and
+  has its own heights. Those two are every capsule a substep of the tick can test: the
+  characters move before the projectiles fly and nothing writes a position while they fly;
+  the one thing a round writes is that posture, and `dropped` of `dropped` is `dropped`.
+- **A substep tests the posture of the moment** (`combat::impact`): one test per character for
+  both lookups, the capsule computed from the posture the body has when the substep tests it,
+  as the walk always did. So the narrow phase is the same test by construction, and the cells
+  only have to offer the walk's candidates: a superset, in id order, through the same choice
+  (the nearest, ties to the lowest id). The walk was not changed instead: what a run did before
+  the cells existed is what the walk does, and that is what the cells must give.
+- **The lying capsule is cheap to offer.** It is low (the collider of the prone notch: 0.36 m
+  for a body of 1.8 m, as thin as 0.18 m) and reaches 1.2 m ahead of the feet, so it touches
+  one to four cells, beside those of the standing capsule; and because each capsule has its
+  own heights, a round at the height of a standing body's chest is not offered the body that
+  lies in a cell it crosses, so the count below did not move. No cap and no constant was
+  added: `MAX_CHARACTER_CELLS` and the margin apply to each capsule as they did to one.
+- **Never panics.** A capsule whose footprint is not finite (a body at a place that is not a
+  number) or lies beyond any cell (a place like 1e300 m) is found in every cell, as a giant
+  is; zero characters offer nothing; a segment of no length takes its own cell; the cell cap
+  is per capsule.
+- **The work, counted** (rule 18; `tests/projectile_cells.rs`,
+  `fifty_rounds_over_two_hundred_characters_test_every_character_by_the_walk_and_a_few_by_the_cells`).
+  A scene of 200 bystanders with hit zones in a 600 m square and 50 gunners 100 m south of
+  its edge, whose rounds go through tissue (5 m, the most the document allows), so that no
+  round ends at a character; counted over 20 ticks after the shooters' grace, while all 50
+  rounds are among the crowd and none has landed: 8,000 substeps. By the walk over every
+  character 2,000,250 capsule tests: the 250 characters (bystanders and gunners) on each of
+  8,001 asks (a substep asks once more for the body its round went through), 250.0 per substep.
+  Through the cells as they were on 2026-12-08: 127, 0.016 per substep, one in 15,752 of the
+  walk. Through the cells of this day, both capsules in the list: 127 again. The rounds of
+  this scene leave at 1.5 m and nobody drops in it, so a lying capsule (0.37 m at most) is
+  never offered; what the second capsule costs is a few more tests where rounds fly low among
+  bodies that fall, and never a lost hit. Timings were not taken again (no build server for
+  this change); those of 2026-11-29 stand.
+
+Tests, red before green (`crates/gamecraft-sim/tests/it/projectile_cells.rs`):
+`a_body_a_round_drops_while_the_tick_flies_is_hit_as_the_walk_hits_it` plays three posts
+firing at once at a soldier facing north with bones in its thighs: the first round breaks its
+right leg in the sixth substep of the tick, the round behind it at the height of a standing
+chest passes over it and ends on the ground, and the round from the north meets it ahead of its
+feet, all in that tick; every event and the hash of every tick are the walk's, to the bit (on
+2026-12-08 the second round hit the soldier that lay there). The unit tests of `cells.rs`:
+a segment is offered every capsule of the tick it meets, standing or lying, over two hundred
+bodies, a hundred of them at a random posture; a body a round drops is found where it lies,
+over a cell line its standing footprint does not cross, and not at the height of a standing
+chest; a character where no cell is is found everywhere. The unit test of `combat.rs`,
+`the_cells_give_the_first_hit_the_walk_gives_over_a_whole_tick`, is the property: over 200
+random scenes (72,000 segments, a shooter left out of one in three, a character out of this
+world in one scene in three), with a share of the bodies dropped where they stand between one
+round and the next, every segment's first hit is the walk's, to the bit, and the walk tests
+every character but the one left out.
 
 ## As built: down and alive, and getting up (2026-12-09)
 

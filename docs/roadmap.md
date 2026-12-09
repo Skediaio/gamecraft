@@ -391,7 +391,9 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   entities since 2026-11-26, a `flow` that carries swimmers, waders and loose bodies along since
   2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
   and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
-  a line since 2026-12-08 (`design/water.md`, *Rivers*); several surfaces in one picture are open.
+  a line since 2026-12-08 (`design/water.md`, *Rivers*); the pose in the water (a swimmer, a
+  diver) and a drowned body at the surface since 2026-12-09 (`design/water.md`, *The pose in the
+  water*); several surfaces in one picture are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -644,7 +646,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). A river along a line, a
     `river` on the `water` component: a strip along a course with a level per point and a current
     that runs along it, read by every rule that reads an area, drawn as a sloped strip: done
-    2026-12-08 (`design/water.md`, *Rivers*). Open: several surfaces in one picture.
+    2026-12-08 (`design/water.md`, *Rivers*). The pose of a swimmer and of a diver, and a drowned
+    body floating with its chest at the surface: done 2026-12-09 (`design/water.md`, *The pose in
+    the water*). Open: several surfaces in one picture.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
@@ -1248,7 +1252,10 @@ downs the character is computed where the rate changes and goes through the same
   keeps the walk over every character as the reference the battle oracles compare against), and
   the work is counted (`Sim::character_tests`, `Sim::layers_crossed`). What still walks the
   characters once per tick, not per substep: hearing (once per shot) and a behaviour's search
-  for an enemy.
+  for an enemy. 2026-12-09: the list holds a body's capsule as it lies where a round that
+  breaks its leg drops it in the tick too, and a substep tests the posture of the moment, so
+  the cells give the walk's hit wherever a body falls while rounds fly; the last line of
+  *Open* in `design/ballistics.md` is closed (*As built: the cells cover the whole tick*).
 
 Begun 2026-11-29 out of turn, from the ballistics research: a launcher's sight height and far
 zero (`design/ballistics.md`, *The sight*): the bore below the sight line, raised by the
@@ -1967,8 +1974,13 @@ Pulled forward in part (2026-11-28, play tests):
   done 2026-11-29 (`design/falls.md`). A character with `health` that lands faster than
   6 m/s (a 1.8 m drop) loses health by the impact speed, is down at 11.5 m/s (a 6.7 m drop, two
   storeys) and loses all of it from 16 m/s; a `fall` event, and `down` as a hit gives it. No
-  document field and no pinned hash moved. Open: hit zones (the legs), a trigger on `fall`,
-  water that softens a landing.
+  document field and no pinned hash moved. Water and hit zones done 2026-12-09
+  (`design/falls.md`, *In water* and *Hit zones*): a fall into water deep enough to swim in
+  costs by the speed of the entry (nothing up to 16 m/s, a 13 m drop; all of it from 30.5 m/s,
+  100 ft/s), shallow water stays ground; a body with hit zones takes a landing on its legs, and
+  boots are the one armour it meets; a trigger waits for `fall` by `who`; the entry speed is
+  state, hashed only while somebody is in such a fall. Open: what a hurt leg does to walking
+  (a pack's).
 - ~~**A held item's view of its own: binoculars, a compass**~~ (a game's request): done
   2026-12-01 (`design/held-weapon.md`, *Held view*). An attachment declares a `held_view`:
   `fov_deg` or `zoom`, an `overlay` image over the picture, `raise_s`, a compass `needle` that

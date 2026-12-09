@@ -39,9 +39,10 @@
 //!   where the water is no deeper than it wades, and from there it wades ashore. A bank more
 //!   than a step above the level it floats at is a wall to it: it swims on along the bank to
 //!   where the shore is low enough to get out.
-//! - **It lands in it.** A fall into deep water lands on the surface at the speed of the
-//!   fall, and hurts nobody: a fall is stopped by the ground, and the water there is not the
-//!   ground it hit.
+//! - **It lands in it.** A fall into deep water lands on the surface, and costs what
+//!   [`crate::falls`] says of a fall into water: by the speed it entered the water with,
+//!   nothing up to [`crate::falls::WATER_SAFE_ENTRY_MPS`]. A fall into water too shallow to
+//!   swim in is stopped by the bed, as a fall onto the ground is.
 //! - **It shows.** `sim.state` and `sim.step` say `swimming: true` of a character in deep
 //!   water, and the state hash writes who swims, only while the document has the block: every
 //!   world without it hashes as it did.
@@ -271,6 +272,8 @@ impl Waters {
 
     /// The water a character landing with its feet at `feet` splashes in: the surface that
     /// counts at (`x`, `z`) when it lies above the feet, with its level. `None` on dry land.
+    /// Said too of the feet of a falling body that are under a surface, crossing it or not:
+    /// what tells the tick a body entered the water ([`crate::falls`]).
     pub(crate) fn landing(&self, x: f64, z: f64, feet: f64) -> Option<(EntityId, f64)> {
         let surface = gamecraft_world::surface_at(&self.areas, x, z)?;
         (surface.level > feet && surface.level.is_finite())

@@ -1,19 +1,33 @@
 //! Falls: what a landing costs (`docs/design/falls.md`). A character that lands after a
-//! fall, at `v` metres per second downwards (the speed at the end of the tick its feet reach
-//! the ground), and has a `health`:
+//! fall, and has a `health`:
 //!
-//! - up to [`FALL_SAFE_MPS`]: nothing; a jump lands there;
-//! - from there up to [`FALL_FATAL_MPS`]: it loses [`FALL_DAMAGE_PER_MPS`] * (`v` -
-//!   [`FALL_SAFE_MPS`]) health, at most what it has, as a hit takes it ([`crate::combat`]):
-//!   `armor` does not count, a vest stops no landing. The line reaches a full default health
-//!   (100) at [`FALL_DOWN_MPS`]: a character with that health is down there, one with more
-//!   stays up until its health is used up;
-//! - from [`FALL_FATAL_MPS`]: it is down at once, whatever its health.
+//! - **On the ground, and in water too shallow to soften the fall** (not deeper than
+//!   [`crate::water::WADE_MAX_DEPTH_M`]), at `v` metres per second downwards (the speed at the
+//!   end of the tick its feet reach the ground):
+//!   - up to [`FALL_SAFE_MPS`]: nothing; a jump lands there;
+//!   - from there up to [`FALL_FATAL_MPS`]: it loses [`FALL_DAMAGE_PER_MPS`] * (`v` -
+//!     [`FALL_SAFE_MPS`]) health, at most what it has, as a hit takes it
+//!     ([`crate::combat`]): `armor` does not count, a vest stops no landing. The line reaches
+//!     a full default health (100) at [`FALL_DOWN_MPS`]: a character with that health is down
+//!     there, one with more stays up until its health is used up;
+//!   - from [`FALL_FATAL_MPS`]: it is down at once, whatever its health.
+//! - **In water deep enough to swim in**, by `u`, the speed at the end of the tick its feet
+//!   crossed the surface going down ([`Landing`]): up to [`WATER_SAFE_ENTRY_MPS`] nothing (a
+//!   drop of about 13 m); from there the same line, by the speed over that one; from
+//!   [`WATER_FATAL_ENTRY_MPS`] down at once, whatever its health. A character that floats
+//!   lands on the surface and one that does not on the bed under it; the water it fell
+//!   through is what the landing is by either way.
 //!
-//! A landing faster than [`FALL_SAFE_MPS`] is a `fall` event ([`crate::EventKind::Fall`]); a
-//! fall that uses up the health is a `down` event too, as the hit that does is. The health is
-//! in the state hash already, so a world in which nobody lands faster than [`FALL_SAFE_MPS`]
+//! A body with hit zones takes the loss on its legs ([`Legs`]), and the boots it wears over
+//! them are the one armour a landing meets.
+//!
+//! A landing that cost health is a `fall` event ([`crate::EventKind::Fall`]); a fall that uses
+//! up the health is a `down` event too, as the hit that does is. The health is in the state
+//! hash already, and the speed a body is falling into deep water with only while anybody is,
+//! so a world in which nobody is hurt by a landing, and every world without deep water,
 //! hashes as it did.
+
+use gamecraft_world::{HitZone, Limb, Plate};
 
 /// The vertical impact speed, metres per second, up to which a landing hurts nobody: a drop
 /// of about 1.8 m (`v^2 / (2 g)`), a table, a wall, any jump.
@@ -27,17 +41,112 @@ pub const FALL_FATAL_MPS: f64 = 16.0;
 /// The health a landing takes per metre per second over [`FALL_SAFE_MPS`]: a full default
 /// health (100) over the span from [`FALL_SAFE_MPS`] to [`FALL_DOWN_MPS`].
 pub const FALL_DAMAGE_PER_MPS: f64 = 100.0 / (FALL_DOWN_MPS - FALL_SAFE_MPS);
+/// The speed of entry into deep water, metres per second downwards (the speed at the end of
+/// the tick the feet crossed the surface), up to which a fall into it hurts nobody: a drop of
+/// about 13 m, as high as the fall that downs on the ground. Water closes over a body about
+/// as fast as a fall that kills it on land (`docs/design/falls.md`, *In water*).
+pub const WATER_SAFE_ENTRY_MPS: f64 = 16.0;
+/// From this speed of entry into deep water, metres per second downwards, a fall downs at
+/// once, whatever the character's health: about 100 ft/s, the speed over which a feet-first
+/// fall into water is as likely to kill as not (`docs/design/falls.md`, *In water*). A drop
+/// of about 47 m.
+pub const WATER_FATAL_ENTRY_MPS: f64 = 30.5;
 
-/// What a landing at `speed_mps` downwards takes from a character whose health is `current`
-/// (above 0): the health lost, at most `current`; nothing at or below [`FALL_SAFE_MPS`].
+/// The health a landing at `speed_mps` downwards takes from a character whose health is
+/// `current` (above 0): the health lost, at most `current`; nothing at or below
+/// [`FALL_SAFE_MPS`].
 pub(crate) fn lost(current: f64, speed_mps: f64) -> f64 {
-    if !(speed_mps.is_finite() && speed_mps > FALL_SAFE_MPS) {
+    by_line(current, speed_mps, FALL_SAFE_MPS, FALL_FATAL_MPS)
+}
+
+/// What a landing in deep water takes from a character whose health is `current` (above 0),
+/// by the speed `entry_mps` it entered the water with: the health lost, at most `current`;
+/// nothing at or below [`WATER_SAFE_ENTRY_MPS`], all of it from [`WATER_FATAL_ENTRY_MPS`].
+pub(crate) fn lost_in_water(current: f64, entry_mps: f64) -> f64 {
+    by_line(
+        current,
+        entry_mps,
+        WATER_SAFE_ENTRY_MPS,
+        WATER_FATAL_ENTRY_MPS,
+    )
+}
+
+/// The health a landing at `speed_mps` takes over `safe_mps`, by [`FALL_DAMAGE_PER_MPS`]: at
+/// most `current`, and all of it from `fatal_mps`. A speed that is not a number takes
+/// nothing (the movement never lands at one).
+fn by_line(current: f64, speed_mps: f64, safe_mps: f64, fatal_mps: f64) -> f64 {
+    if !(speed_mps.is_finite() && speed_mps > safe_mps) {
         return 0.0;
     }
-    if speed_mps >= FALL_FATAL_MPS {
+    if speed_mps >= fatal_mps {
         return current;
     }
-    (FALL_DAMAGE_PER_MPS * (speed_mps - FALL_SAFE_MPS)).min(current)
+    (FALL_DAMAGE_PER_MPS * (speed_mps - safe_mps)).min(current)
+}
+
+/// A landing after a fall, as the step of a character hands it to the rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Landing {
+    /// The vertical speed at the end of the tick the feet reached the ground, metres per
+    /// second downwards: the bed under shallow water as much as dry ground.
+    pub speed_mps: f64,
+    /// The speed the body entered deep water with, metres per second downwards, when it lands
+    /// in water deep enough to swim in: what the landing is by, whoever lands where. `None`
+    /// for every other landing.
+    pub entry_mps: Option<f64>,
+}
+
+/// Where the loss of a landing goes on a body with hit zones ([`legs`]): the zones of its
+/// legs, by limb.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Legs {
+    /// Each zone that is a leg's, in the order of the body: its name, its limb and the share
+    /// of the loss it takes, by the zone's `damage` (alike when none says any); the shares
+    /// add up to 1.
+    pub zones: Vec<(String, Limb, f64)>,
+    /// The zone that takes most of the loss, the first of the body among equals: the `down`
+    /// of a fall that uses up the health names it.
+    pub most: String,
+}
+
+/// The legs of a body with `zones` ([`Legs`]): `None` when no zone of the body is a leg's,
+/// and the loss is what it always was, on no zone in particular.
+pub(crate) fn legs(zones: &[HitZone]) -> Option<Legs> {
+    let mut found: Vec<(&HitZone, Limb, f64)> = Vec::new();
+    for zone in zones {
+        if let Some(limb @ (Limb::LegLeft | Limb::LegRight)) = zone.limb {
+            let weight = if zone.damage.is_finite() && zone.damage > 0.0 {
+                zone.damage
+            } else {
+                0.0
+            };
+            found.push((zone, limb, weight));
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let total = found.iter().fold(0.0, |sum, (_, _, weight)| sum + weight);
+    let by_damage = total.is_finite() && total > 0.0;
+    let even = 1.0 / found.len() as f64;
+    let mut most = String::new();
+    let mut best = f64::NEG_INFINITY;
+    let mut taken = Vec::with_capacity(found.len());
+    for (zone, limb, weight) in found {
+        let share = if by_damage { weight / total } else { even };
+        if share > best {
+            best = share;
+            most = zone.name.clone();
+        }
+        taken.push((zone.name.clone(), limb, share));
+    }
+    Some(Legs { zones: taken, most })
+}
+
+/// Whether `plate` is a boot for a landing: armour over a zone that is a leg's ([`Legs`]),
+/// worn from the zone's lower end up, as a boot is from the ankle.
+pub(crate) fn is_boot(plate: &Plate, legs: &Legs) -> bool {
+    plate.from <= 0.0 && legs.zones.iter().any(|(name, _, _)| name == &plate.zone)
 }
 
 #[cfg(test)]
@@ -73,5 +182,101 @@ mod tests {
         assert!(lost(1000.0, just_under) < 1000.0);
         assert_eq!(lost(1000.0, FALL_FATAL_MPS), 1000.0);
         assert_eq!(lost(1000.0, 100.0), 1000.0);
+    }
+
+    #[test]
+    fn water_takes_nothing_up_to_its_safe_entry_speed_and_all_from_its_fatal_one() {
+        assert_eq!(lost_in_water(100.0, 0.0), 0.0);
+        assert_eq!(lost_in_water(100.0, WATER_SAFE_ENTRY_MPS), 0.0);
+        assert_eq!(lost_in_water(100.0, f64::NAN), 0.0);
+        assert_eq!(lost_in_water(100.0, f64::NEG_INFINITY), 0.0);
+        // Ordered at compile time, and the water's safe speed is the ground's fatal one.
+        const _: () = assert!(
+            FALL_SAFE_MPS < FALL_FATAL_MPS
+                && FALL_FATAL_MPS <= WATER_SAFE_ENTRY_MPS
+                && WATER_SAFE_ENTRY_MPS < WATER_FATAL_ENTRY_MPS
+        );
+        assert_eq!(lost_in_water(100.0, WATER_FATAL_ENTRY_MPS), 100.0);
+        assert_eq!(lost_in_water(1000.0, f64::INFINITY), 0.0);
+        // The same line as on the ground, over the water's safe speed: half of it at the
+        // middle of the span, a full default health 5.5 m/s over the safe speed.
+        let middle = (WATER_SAFE_ENTRY_MPS + WATER_FATAL_ENTRY_MPS) / 2.0;
+        assert!((lost_in_water(1000.0, middle) - FALL_DAMAGE_PER_MPS * 7.25).abs() < 1e-9);
+        let down = WATER_SAFE_ENTRY_MPS + (FALL_DOWN_MPS - FALL_SAFE_MPS);
+        assert!((lost_in_water(100.0, down) - 100.0).abs() < 1e-9);
+        assert_eq!(lost_in_water(30.0, down), 30.0, "never more than it has");
+    }
+
+    #[test]
+    fn the_constants_match_their_drops() {
+        let drop_of = |v: f64| v * v / (2.0 * crate::GRAVITY_MPS2);
+        assert!((drop_of(WATER_SAFE_ENTRY_MPS) - 13.0).abs() < 0.1);
+        assert!((drop_of(WATER_FATAL_ENTRY_MPS) - 47.4).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_default_legs_split_a_landing_alike_and_a_zone_that_counts_more_takes_more() {
+        let alike = legs(&HitZone::defaults()).expect("the defaults have legs");
+        assert_eq!(alike.most, "leg_left", "the first of the body among equals");
+        assert_eq!(alike.zones.len(), 2);
+        assert_eq!(
+            (alike.zones[0].0.as_str(), alike.zones[0].1),
+            ("leg_left", Limb::LegLeft)
+        );
+        assert_eq!(
+            (alike.zones[1].0.as_str(), alike.zones[1].1),
+            ("leg_right", Limb::LegRight)
+        );
+        let sum: f64 = alike.zones.iter().map(|(_, _, share)| share).sum();
+        assert!((sum - 1.0).abs() < 1e-12);
+        assert_eq!(alike.zones[0].2, alike.zones[1].2);
+        // The right leg counts three times the left: a quarter and three quarters, and the
+        // `down` names the right.
+        let mut zones = HitZone::defaults();
+        for zone in zones.iter_mut() {
+            match zone.name.as_str() {
+                "leg_left" => zone.damage = 0.3,
+                "leg_right" => zone.damage = 0.9,
+                _ => {}
+            }
+        }
+        let weighted = legs(&zones).expect("legs");
+        assert_eq!(weighted.most, "leg_right");
+        assert!((weighted.zones[0].2 - 0.25).abs() < 1e-12);
+        assert!((weighted.zones[1].2 - 0.75).abs() < 1e-12);
+        // A body whose legs count nothing splits alike; one without a leg's zone has none.
+        let mut mute = HitZone::defaults();
+        for zone in mute.iter_mut().filter(|z| z.limb.is_some()) {
+            zone.damage = 0.0;
+        }
+        assert_eq!(legs(&mute), Some(alike.clone()));
+        let no_legs: Vec<HitZone> = HitZone::defaults()
+            .into_iter()
+            .filter(|zone| zone.limb.is_none())
+            .collect();
+        assert!(legs(&no_legs).is_none());
+        assert!(legs(&[]).is_none());
+    }
+
+    #[test]
+    fn a_boot_is_armour_over_a_leg_from_its_lower_end_up() {
+        let legs = legs(&HitZone::defaults()).expect("the defaults have legs");
+        let boot = Plate {
+            zone: "leg_right".into(),
+            ..Plate::default()
+        };
+        assert!(is_boot(&boot, &legs));
+        // A shin guard from halfway up the zone is no boot for a landing.
+        let guard = Plate {
+            zone: "leg_right".into(),
+            from: 0.5,
+            ..Plate::default()
+        };
+        assert!(!is_boot(&guard, &legs));
+        let vest = Plate {
+            zone: "thorax".into(),
+            ..Plate::default()
+        };
+        assert!(!is_boot(&vest, &legs), "a vest is not worn over a leg");
     }
 }

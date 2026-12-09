@@ -267,6 +267,8 @@ impl GpuPictures {
                                 gamecraft_render::seated::Seat::Wheel
                             }
                         },
+                        swimming: state.swimming,
+                        under_water: state.under_water,
                         // Down and alive, dead, or up again from lying: what the picture
                         // shows of it (`gamecraft_render::downpose`).
                         life: gamecraft_render::downpose::Life::of(

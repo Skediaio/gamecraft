@@ -19,6 +19,13 @@
 //! ```sh
 //! cargo test --release -p gamecraft-sim --test it projectile_cells -- --ignored --nocapture
 //! ```
+//! - [`a_body_a_round_drops_while_the_tick_flies_is_hit_as_the_walk_hits_it`] is the oracle
+//!   for the one thing a round changes while the tick's rounds fly: a wound that breaks a leg
+//!   puts the body on the ground at once, and the rounds behind it meet it where it lies, as
+//!   the walk over every character does: the cells hold both capsules of such a body, and the
+//!   narrow phase takes the posture of the moment.
+//! - [`fifty_rounds_over_two_hundred_characters_test_every_character_by_the_walk_and_a_few_by_the_cells`]
+//!   is the work counted in a scene of 200 characters with 50 rounds in flight, both ways.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -31,10 +38,10 @@
 
 use gamecraft_math::{Portable, Rng, rad_to_deg};
 use gamecraft_sim::aim;
-use gamecraft_sim::{CharacterLookup, EventKind, Input, PROJECTILE_SUBSTEPS, Sim, Stance};
+use gamecraft_sim::{CharacterLookup, Event, EventKind, Input, PROJECTILE_SUBSTEPS, Sim, Stance};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, HitZones, Launcher, Terrain,
-    TerrainSource, World,
+    Character, Component, EntityDraft, EntityId, Health, HitZone, HitZones, Launcher, Limb,
+    Terrain, TerrainSource, World,
 };
 use std::time::{Duration, Instant};
 
@@ -52,6 +59,18 @@ const GUNS_Z_M: f64 = 400.0;
 const PITCH_DEG: f64 = 0.2;
 /// Ticks a timing steps.
 const TICKS: u32 = 30;
+/// Bystanders in the scene the work is counted in.
+const SCENE_CHARACTERS: usize = 200;
+/// Rounds in flight in the scene the work is counted in.
+const SCENE_ROUNDS: usize = 50;
+/// Ticks of a shooter's grace that are stepped before the work is counted: 0.25 s, in which a
+/// shooter's own capsule is left out of every ask of its round, and one more (the ages are
+/// sums of tick lengths).
+const GRACE_TICKS: u32 = 16;
+/// Ticks the work is counted over, after the grace: the rounds are among the crowd by then
+/// (the first bystanders are 100 m from the gunners) and none has landed (a round at this
+/// speed and pitch is 0.9 s, 54 ticks, in the air).
+const SCENE_TICKS: u32 = 20;
 
 /// A gunner's launcher: one round, no spread, heard by nobody.
 fn gun() -> Launcher {
@@ -119,19 +138,30 @@ fn gun_through() -> Launcher {
     }
 }
 
-/// [`ROUNDS`] gunners in a row at `z = GUNS_Z_M`, spread over the crowd's width: characters
-/// with a launcher, standing still ([`gun_through`] when `zoned`). Their ids.
-fn add_guns(world: &mut World, zoned: bool) -> Vec<EntityId> {
-    (0..ROUNDS)
+/// A gunner's launcher for the scene the work is counted in: [`gun`], with a round that goes
+/// the deepest the document allows through tissue, so it leaves every body it meets and flies
+/// on: no round ends at a character, and each flies all eight substeps of every tick until it
+/// reaches the ground.
+fn through() -> Launcher {
+    Launcher {
+        tissue_depth_m: Some(5.0),
+        ..gun()
+    }
+}
+
+/// `rounds` gunners in a row at `z = GUNS_Z_M`, spread over the crowd's width: characters with
+/// a launcher, standing still, each made by `launcher`. Their ids.
+fn add_guns(world: &mut World, rounds: usize, launcher: impl Fn() -> Launcher) -> Vec<EntityId> {
+    (0..rounds)
         .map(|i| {
-            let x = -CROWD_HALF_M + 2.0 * CROWD_HALF_M * (i as f64 + 0.5) / ROUNDS as f64;
+            let x = -CROWD_HALF_M + 2.0 * CROWD_HALF_M * (i as f64 + 0.5) / rounds as f64;
             world
                 .add_entity(EntityDraft {
                     name: "gun".into(),
                     position: [x, 0.0, GUNS_Z_M],
                     components: vec![
                         Component::Character(crate::common::at_rest(Character::default())),
-                        Component::Launcher(if zoned { gun_through() } else { gun() }),
+                        Component::Launcher(launcher()),
                     ],
                     ..EntityDraft::default()
                 })
@@ -187,7 +217,11 @@ fn fire(sim: &mut Sim, guns: &[EntityId], seed: u64, aimed: bool) {
             };
         sim.fire(gun, Some(yaw_deg), Some(pitch_deg)).unwrap();
     }
-    assert_eq!(sim.projectiles().len(), ROUNDS, "every round is in flight");
+    assert_eq!(
+        sim.projectiles().len(),
+        guns.len(),
+        "every round is in flight"
+    );
 }
 
 /// The `hit` and `down` events handed out since now, as text with every number's bits.
@@ -263,7 +297,7 @@ fn per_tick(ticks: u32, elapsed: Duration) -> f64 {
 /// stay in flight, and how many characters their substeps test.
 fn timed(characters: usize, seed: u64, lookup: CharacterLookup) {
     let mut world = crowd(characters, seed, false, false);
-    let guns = add_guns(&mut world, false);
+    let guns = add_guns(&mut world, ROUNDS, gun);
     let mut sim = Sim::new(world).unwrap();
     sim.set_character_lookup(lookup);
     // One tick for the bodies to find the ground, then the tick without rounds.
@@ -327,7 +361,9 @@ fn battle(
     zoned: bool,
 ) -> (Vec<String>, Vec<u64>) {
     let mut world = crowd(count, seed, true, zoned);
-    let guns = add_guns(&mut world, zoned);
+    let guns = add_guns(&mut world, ROUNDS, || {
+        if zoned { gun_through() } else { gun() }
+    });
     let mut sim = Sim::new(world).unwrap();
     sim.set_character_lookup(lookup);
     // A third stands, a third crouches, a third lies down; all lean some way; every other
@@ -448,7 +484,7 @@ fn a_shooter_does_not_hit_itself_while_the_grace_lasts() {
 #[test]
 fn rounds_over_a_crowd_test_a_fraction_of_a_character_per_substep() {
     let mut world = crowd(1000, 31, false, false);
-    let guns = add_guns(&mut world, false);
+    let guns = add_guns(&mut world, ROUNDS, gun);
     let mut sim = Sim::new(world).unwrap();
     sim.step(1);
     fire(&mut sim, &guns, 77, true);
@@ -479,4 +515,282 @@ fn timings_of_a_tick_with_rounds_in_flight() {
             timed(characters, 7, lookup);
         }
     }
+}
+
+/// A launcher on a post (not a character): an M855, no spread, going 20 cm through tissue,
+/// firing from `muzzle_height_m` over the post's foot.
+fn post(muzzle_height_m: f64) -> Launcher {
+    Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 1,
+        reload_s: 2.5,
+        damage_per_joule: 0.05,
+        muzzle_height_m,
+        max_flight_s: 10.0,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.2),
+        ..Launcher::default()
+    }
+}
+
+/// A post with a launcher at `position`, firing from `muzzle_height_m`.
+fn add_post(world: &mut World, name: &str, position: [f64; 3], muzzle_height_m: f64) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position,
+            components: vec![Component::Launcher(post(muzzle_height_m))],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// The eight zones of the body, with a bone in each thigh that a round breaks on 50 J left.
+fn body_with_bones() -> HitZones {
+    HitZones {
+        zones: HitZone::defaults()
+            .into_iter()
+            .map(|zone| match zone.limb {
+                Some(Limb::LegLeft | Limb::LegRight) => HitZone {
+                    bone_radius: Some(0.25),
+                    fracture_above_j: Some(50.0),
+                    ..zone
+                },
+                _ => zone,
+            })
+            .collect(),
+    }
+}
+
+/// A flat range of 1 km without wind.
+fn range() -> World {
+    let mut world = World::new("dropped while the tick flies", 2026);
+    world.terrain = Some(Terrain {
+        size_m: 1024.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    world
+}
+
+/// Fires one round from the post `gun` along `yaw_deg`, level: the round's id.
+fn shoot(sim: &mut Sim, gun: EntityId, yaw_deg: f64) -> u64 {
+    sim.fire(gun, Some(yaw_deg), Some(0.0))
+        .unwrap()
+        .expect("a round flies")
+}
+
+/// What [`dropped_at_once`] played.
+struct Dropped {
+    /// The soldier.
+    target: EntityId,
+    /// The rounds of the posts `Leg`, `Chest` and `Head`, in the order they fired.
+    rounds: [u64; 3],
+    /// Every event as text with every number's bits.
+    texts: Vec<String>,
+    /// The hash of every tick.
+    hashes: Vec<u64>,
+    /// Every event.
+    events: Vec<Event>,
+}
+
+/// A soldier facing north 10 m ahead of the origin, with bones in its thighs, and three posts
+/// that fire at once, in this order: `Leg` along the axis of its right thigh (at the origin),
+/// `Chest` 3 m behind the origin at the height of a standing body's chest, and `Head` 14 m
+/// ahead of the soldier at the height of a lying one, firing back at it. The first round
+/// breaks the leg in the sixth substep of the tick, and from then on the body lies: the round
+/// at the height of the chest passes over it (where it stood when the cells of the tick were
+/// made), and the round from the north meets it ahead of its feet, where it did not reach
+/// standing. Played `ticks` finding the characters through `lookup`.
+fn dropped_at_once(lookup: CharacterLookup, ticks: u32) -> Dropped {
+    let mut world = range();
+    let target = world
+        .add_entity(EntityDraft {
+            name: "Target".into(),
+            position: [0.0, 0.0, -10.0],
+            rotation_y_deg: 0.0,
+            components: vec![
+                Component::Character(crate::common::at_rest(Character::default())),
+                Component::Health(Health::default()),
+                Component::HitZones(body_with_bones()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let leg = add_post(&mut world, "Leg", [0.105, 0.0, 0.0], 0.4);
+    let chest = add_post(&mut world, "Chest", [0.0, 0.0, 3.0], 1.2);
+    let head = add_post(&mut world, "Head", [0.0, 0.0, -24.0], 0.2);
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_character_lookup(lookup);
+    // The body finds the ground.
+    for _ in 0..10 {
+        sim.step(1);
+    }
+    sim.take_events();
+    let rounds = [
+        shoot(&mut sim, leg, 0.0),
+        shoot(&mut sim, chest, 0.0),
+        shoot(&mut sim, head, 180.0),
+    ];
+    let mut texts = Vec::new();
+    let mut hashes = Vec::new();
+    let mut events = Vec::new();
+    for _ in 0..ticks {
+        sim.step(1);
+        hashes.push(sim.state_hash());
+        for event in sim.take_events() {
+            texts.push(format!("{} {:?}", event.tick, event.kind));
+            events.push(event);
+        }
+    }
+    Dropped {
+        target,
+        rounds,
+        texts,
+        hashes,
+        events,
+    }
+}
+
+/// A body that a round drops while the tick's rounds still fly is hit where it lies, as the
+/// walk over every character hits it: the hits, every other event and the hash of every tick
+/// are the walk's, to the bit.
+#[test]
+fn a_body_a_round_drops_while_the_tick_flies_is_hit_as_the_walk_hits_it() {
+    let cells = dropped_at_once(CharacterLookup::Cells, 120);
+    let walk = dropped_at_once(CharacterLookup::Walk, 120);
+    let (leg, chest, head) = (cells.rounds[0], cells.rounds[1], cells.rounds[2]);
+    // The tick as meant: the round along the thigh broke the leg.
+    let broken = cells.events.iter().find_map(|e| match &e.kind {
+        EventKind::Fracture { target, limb, .. }
+            if *target == cells.target && *limb == Limb::LegRight =>
+        {
+            Some(e.tick)
+        }
+        _ => None,
+    });
+    let Some(broken) = broken else {
+        panic!("the leg was not broken: {:?}", cells.texts)
+    };
+    let hit_of = |projectile: u64| -> Option<(u64, Option<EntityId>)> {
+        cells.events.iter().find_map(|e| match &e.kind {
+            EventKind::Hit {
+                projectile: p,
+                target,
+                ..
+            } if *p == projectile => Some((e.tick, *target)),
+            _ => None,
+        })
+    };
+    // The round along the thigh stopped in it that tick.
+    assert_eq!(
+        hit_of(leg),
+        Some((broken, Some(cells.target))),
+        "the round along the thigh"
+    );
+    // The round at the height of a standing body's chest passed over the body where it lay:
+    // it never hits the soldier, and ends on the ground beyond.
+    let chest_hit = hit_of(chest).expect("the round at chest height ends somewhere");
+    assert!(
+        chest_hit.1.is_none(),
+        "it hit the soldier that lay there: {chest_hit:?}"
+    );
+    // The round from the north met the body where it lies, the same tick.
+    assert_eq!(
+        hit_of(head),
+        Some((broken, Some(cells.target))),
+        "the round from the north"
+    );
+    // The oracle.
+    assert_eq!(cells.texts, walk.texts, "the same events, to the bit");
+    assert_eq!(cells.hashes, walk.hashes, "the same hash every tick");
+}
+
+/// The work of the flight in the scene the work is counted in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Counted {
+    /// Characters in the world: the bystanders and the gunners.
+    characters: u64,
+    /// Substeps the rounds flew while the work was counted: eight per round per tick, as no
+    /// round ended in those ticks.
+    substeps: u64,
+    /// Characters the substeps tested ([`Sim::character_tests`]).
+    tests: u64,
+    /// Rounds in flight when the counting ended.
+    flying: usize,
+}
+
+/// The work of the flight over [`SCENE_TICKS`] ticks: [`SCENE_CHARACTERS`] bystanders with hit
+/// zones, [`SCENE_ROUNDS`] gunners whose rounds go through them ([`through`]), fired into the
+/// crowd; counted once the shooters' grace is over (in it a shooter's own capsule is left out
+/// of every ask), while every round is among the crowd and none has landed.
+fn counted(lookup: CharacterLookup) -> Counted {
+    let mut world = crowd(SCENE_CHARACTERS, 31, true, true);
+    let guns = add_guns(&mut world, SCENE_ROUNDS, through);
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_character_lookup(lookup);
+    sim.step(1);
+    fire(&mut sim, &guns, 77, false);
+    let characters = characters(&sim).len() as u64;
+    for _ in 0..GRACE_TICKS {
+        sim.step(1);
+        sim.take_events();
+    }
+    let before = sim.character_tests();
+    let mut substeps = 0u64;
+    for _ in 0..SCENE_TICKS {
+        substeps += sim.projectiles().len() as u64 * u64::from(PROJECTILE_SUBSTEPS);
+        sim.step(1);
+        sim.take_events();
+    }
+    let tests = sim.character_tests() - before;
+    Counted {
+        characters,
+        substeps,
+        tests,
+        flying: sim.projectiles().len(),
+    }
+}
+
+/// The work oracle (AGENTS.md rule 18) in a scene of 200 characters with 50 rounds in flight:
+/// by the walk every ask along a segment tests every character, so the count is the characters
+/// times the asks (the substeps, and one more per body a round went through); through the cells
+/// a substep tests the characters of the cells its segment crosses, a hundredth of it or less.
+#[test]
+fn fifty_rounds_over_two_hundred_characters_test_every_character_by_the_walk_and_a_few_by_the_cells()
+ {
+    let walk = counted(CharacterLookup::Walk);
+    let cells = counted(CharacterLookup::Cells);
+    // The same scene both ways: as many characters, as many substeps flown, as many rounds left.
+    assert_eq!(
+        (walk.characters, walk.substeps, walk.flying),
+        (cells.characters, cells.substeps, cells.flying)
+    );
+    assert_eq!(
+        walk.flying, SCENE_ROUNDS,
+        "no round ended while the work was counted"
+    );
+    let asks = walk.tests / walk.characters;
+    assert_eq!(
+        walk.tests,
+        walk.characters * asks,
+        "by the walk every ask tests every character: {walk:?}"
+    );
+    assert!(
+        asks >= walk.substeps,
+        "the asks are the substeps and the passings through: {walk:?}"
+    );
+    assert!(cells.tests > 0, "the cells test some characters: {cells:?}");
+    assert!(
+        cells.tests * 100 < walk.tests,
+        "a hundredth of the walk or less: walk {walk:?}, cells {cells:?}"
+    );
 }

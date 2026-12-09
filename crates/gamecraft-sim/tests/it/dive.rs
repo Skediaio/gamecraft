@@ -2,7 +2,9 @@
 //! the crouch input at a named speed, down to the bed, rises with the jump input and, with
 //! neither, more slowly to the level it floats at; its eye going under starts its breath, which
 //! comes back at the surface, and out of breath it loses health until it goes down by
-//! drowning; the same run twice ends on the same hash; wading drowns nobody, whatever is under.
+//! drowning; the same run twice ends on the same hash; wading drowns nobody, whatever is under;
+//! a body that is down in deep water rises to float with its chest at the surface, a flow
+//! carries it along, and the living and the wadeable are as they were.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,10 +15,10 @@
 
 use crate::common;
 
-use common::{flat_world, pos, settle};
+use common::{add_character, flat_world, pos, settle};
 use gamecraft_sim::{
-    BREATH_RECOVER_S, Cause, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DT, Event,
-    EventKind, Input, Sim, Stance,
+    BREATH_RECOVER_S, Cause, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S,
+    DROWNED_FLOAT_DEPTH_M, DT, Event, EventKind, Input, Sim, Stance,
 };
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, Health, SWIM_BREATH_DEFAULT_S, Swim, Water, World,
@@ -62,6 +64,50 @@ fn diver_as(world: &mut World, position: [f64; 3], swim: Swim, character: Charac
             ..EntityDraft::default()
         })
         .unwrap()
+}
+
+/// A character that is down (`health` 0) at `position`: a body drowned before it was placed.
+fn dead(world: &mut World, position: [f64; 3], character: Character) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "dead".into(),
+            position,
+            components: vec![
+                Component::Character(character),
+                Component::Health(Health {
+                    current: 0.0,
+                    ..Health::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// A river `level` deep over the flat ground within ±100 m of the origin, flowing at `flow`
+/// metres per second on the world axes.
+fn river(level: f64, flow: [f64; 2]) -> World {
+    let mut world = flat_world(0.0);
+    world
+        .add_entity(EntityDraft {
+            name: "River".into(),
+            position: [0.0, level, 0.0],
+            components: vec![Component::Water(
+                Water::new(
+                    0.0,
+                    vec![
+                        [-100.0, -100.0],
+                        [100.0, -100.0],
+                        [100.0, 100.0],
+                        [-100.0, 100.0],
+                    ],
+                )
+                .with_flow(flow),
+            )],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
 }
 
 /// One tick, with the events of it.
@@ -339,16 +385,44 @@ fn out_of_breath_it_loses_health_and_goes_down_by_drowning() {
     };
     assert!(who == id && target == id);
     assert_eq!(cause, Some(Cause::Drowning));
-    // Down at the bed: no input reaches it, it rises as any body does to the level it floats
-    // at, loses nothing more and goes down no second time.
+    // Down at the bed: no input reaches it, it loses nothing more and goes down no second
+    // time. It rises as any body without an input does, at the buoyancy speed and never in a
+    // tick: ten seconds take it 5 m up, not yet to the surface.
     events.extend(run(&mut sim, 600));
     assert_eq!(health(&sim, id), 0.0, "dead is dead");
     assert_eq!(count(&events, |k| matches!(k, EventKind::Down { .. })), 1);
     assert!(
-        (pos(&sim, id)[1] - 4.5).abs() < 0.02,
-        "a drowned body comes to the surface: {}",
+        (pos(&sim, id)[1] - 600.0 * DIVE_BUOYANCY_MPS * DT).abs() < 0.02,
+        "a drowned body rises slowly from the bed: {}",
         pos(&sim, id)[1]
     );
+    // And where it comes to rest is the surface: a body that is down floats with its chest
+    // at it, not hanging at a living swimmer's depth with its head under. (The tick it
+    // arrives in it still says it rises, as a diver at its bed does; the next it rests.)
+    let level = 6.0 - DROWNED_FLOAT_DEPTH_M;
+    let (ticks, more) = until(&mut sim, 120, |s| {
+        (pos(s, id)[1] - level).abs() < 1e-9 && s.body(id).is_some_and(|b| b.velocity == [0.0; 3])
+    });
+    events.extend(more);
+    assert!(
+        (83..=90).contains(&ticks),
+        "0.7 m more at 0.5 m/s, and the tick it rests in: {ticks}"
+    );
+    let at = pos(&sim, id);
+    assert!(
+        (at[1] + DROWNED_FLOAT_DEPTH_M - 6.0).abs() < 1e-9,
+        "its chest at the surface: {}",
+        at[1] + DROWNED_FLOAT_DEPTH_M
+    );
+    assert!(
+        (at[1] - 4.5).abs() > 1.0,
+        "not the depth a living body hangs at: {}",
+        at[1]
+    );
+    let body = sim.body(id).unwrap();
+    assert!(body.grounded && body.swimming && body.velocity == [0.0; 3]);
+    assert_eq!(sim.swimming(id), Some(true));
+    assert_eq!(count(&events, |k| matches!(k, EventKind::Down { .. })), 1);
 }
 
 #[test]
@@ -497,4 +571,144 @@ fn a_breath_that_is_no_breath_is_refused_by_name() {
         let err = err.to_string();
         assert!(err.contains("character.swim.breath_s"), "{bad}: {err}");
     }
+}
+
+#[test]
+fn a_drowned_body_floats_with_its_chest_at_the_surface_and_a_flow_carries_it() {
+    // A river 3 m deep, flowing east at 2 m/s, and two bodies lying drowned on its bed 10 m
+    // apart: one had the `swim` block, one never did. The dead do not swim, they are buoyant:
+    // both float, block or none, and the water carries both as it carries a swimmer.
+    let make = || {
+        let mut world = river(3.0, [2.0, 0.0]);
+        let plain = dead(&mut world, [0.0, 0.0, -5.0], Character::default());
+        let swimmer = dead(
+            &mut world,
+            [0.0, 0.0, 5.0],
+            Character {
+                swim: Some(Swim::on()),
+                ..Character::default()
+            },
+        );
+        (world, plain, swimmer)
+    };
+    let (world, plain, swimmer) = make();
+    let mut sim = Sim::new(world).unwrap();
+    let both = [plain, swimmer];
+    // The first tick: neither leaps to the surface. Each is afloat from it, carried by the
+    // whole flow, and rises by one tick of the buoyancy.
+    tick(&mut sim);
+    for id in both {
+        assert!(sim.body(id).unwrap().swimming, "afloat from the first tick");
+        let at = pos(&sim, id);
+        assert!(
+            (at[1] - DIVE_BUOYANCY_MPS * DT).abs() < 1e-9,
+            "one tick up: {}",
+            at[1]
+        );
+        let v = sim.body(id).unwrap().velocity;
+        assert!(
+            (v[0] - 2.0).abs() < 1e-9
+                && (v[1] - DIVE_BUOYANCY_MPS).abs() < 1e-9
+                && v[2].abs() < 1e-9,
+            "the flow and the rise: {v:?}"
+        );
+    }
+    // Only the one with the block is said to swim, as `sim.state` says it: the other floats
+    // all the same.
+    assert_eq!(sim.swimming(plain), None);
+    assert_eq!(sim.swimming(swimmer), Some(true));
+    // 2.7 m at 0.5 m/s is 324 ticks, and there each rests: its chest at the surface, where
+    // a body hanging at a living swimmer's depth kept its head a metre and a half under. (The
+    // tick it arrives in it still says it rises, as a diver at its bed does; the next it
+    // rests.)
+    let (ticks, _) = until(&mut sim, 400, |s| {
+        both.iter().all(|id| {
+            (pos(s, *id)[1] - (3.0 - DROWNED_FLOAT_DEPTH_M)).abs() < 1e-9
+                && s.body(*id).is_some_and(|b| b.velocity[1] == 0.0)
+        })
+    });
+    assert!(
+        (323..=328).contains(&ticks),
+        "2.7 m at 0.5 m/s, and the tick it rests in: {ticks}"
+    );
+    let t = f64::from(ticks + 1) * DT;
+    for id in both {
+        let at = pos(&sim, id);
+        assert!(
+            (at[1] + DROWNED_FLOAT_DEPTH_M - 3.0).abs() < 1e-9,
+            "its chest at the surface: {}",
+            at[1] + DROWNED_FLOAT_DEPTH_M
+        );
+        assert!(
+            (at[0] - 2.0 * t).abs() < 1e-6,
+            "carried by the whole flow: {} after {t} s",
+            at[0]
+        );
+        let v = sim.body(id).unwrap().velocity;
+        assert!(
+            (v[0] - 2.0).abs() < 1e-9 && v[1].abs() < 1e-9 && v[2].abs() < 1e-9,
+            "at rest on the water, going with it: {v:?}"
+        );
+        assert!(sim.body(id).unwrap().grounded);
+    }
+    // Ten seconds more: still at the surface, 20 m further down the river. And the same run
+    // twice is the same state.
+    run(&mut sim, 600);
+    for id in both {
+        let at = pos(&sim, id);
+        assert!(
+            (at[1] - (3.0 - DROWNED_FLOAT_DEPTH_M)).abs() < 1e-9,
+            "it stays: {}",
+            at[1]
+        );
+        assert!(
+            (at[0] - 2.0 * (t + 10.0)).abs() < 1e-6,
+            "and goes on down the river: {}",
+            at[0]
+        );
+    }
+    let (world, ..) = make();
+    let mut twice = Sim::new(world).unwrap();
+    twice.step(ticks + 1 + 600);
+    assert_eq!(sim.state_hash(), twice.state_hash(), "the same run twice");
+}
+
+#[test]
+fn the_living_float_not_and_water_too_shallow_to_float_holds_a_body_on_its_bed() {
+    assert_eq!(
+        DROWNED_FLOAT_DEPTH_M,
+        Character::default().radius_m,
+        "a body lying on its side, the middle of it a radius over its base"
+    );
+    // The same river, still: beside a drowned body a living character without the block
+    // stands on the bed, where it was placed. The change is the dead's.
+    let mut world = river(3.0, [0.0, 0.0]);
+    let wader = add_character(&mut world, [0.0, 0.0, -5.0]);
+    let drowned = dead(&mut world, [0.0, 0.0, 5.0], Character::default());
+    let mut sim = Sim::new(world).unwrap();
+    run(&mut sim, 400);
+    assert_eq!(sim.swimming(wader), None, "no block: it never swims");
+    assert!(pos(&sim, wader)[1].abs() < 1e-9, "on the bed, as before");
+    assert!(
+        (pos(&sim, drowned)[1] - 2.7).abs() < 1e-9,
+        "the dead one floats"
+    );
+
+    // A pond 1.4 m deep, less than a character wades: nothing to float in. A drowned body
+    // lies on its bed.
+    let mut world = pond(1.4);
+    let shallow = dead(&mut world, [7.0, 0.0, 0.0], Character::default());
+    let mut sim = Sim::new(world).unwrap();
+    run(&mut sim, 400);
+    assert_eq!(sim.swimming(shallow), None, "too shallow to float in");
+    assert!(pos(&sim, shallow)[1].abs() < 1e-9, "on the bed");
+
+    // And on dry land a body that is down lies where it was put.
+    let mut world = flat_world(0.0);
+    let ashore = dead(&mut world, [5.0, 0.0, 5.0], Character::default());
+    let mut sim = Sim::new(world).unwrap();
+    run(&mut sim, 400);
+    assert_eq!(sim.swimming(ashore), None);
+    assert!((pos(&sim, ashore)[1]).abs() < 1e-9, "on the ground");
+    assert_eq!(pos(&sim, ashore), [5.0, 0.0, 5.0]);
 }

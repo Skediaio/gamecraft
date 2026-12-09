@@ -4220,6 +4220,106 @@ pub fn swim_across(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A drowned body floats (`docs/design/water.md`, *Diving and breath*). A pond 3 m deep holds
+/// a swimmer with one second of breath that dives with the crouch and drowns, a body drowned
+/// before it was placed that never had the `swim` block, and a living character without the
+/// block standing on the bed beside them; a river of the same depth, flowing east at 2 m/s,
+/// holds a third drowned body. Nobody leaps to the surface in a tick. Hashes: tick 0 and
+/// every second for 20 s (by then the three drowned float with their chests at the surface
+/// and the one in the river is 40 m downstream), then where the four ended.
+pub fn drowned_float(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("drowned", 9));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    for water in [
+        json!({"name": "Pond", "level_m": 3, "outline": [[-60, -20], [-20, -20], [-20, 20], [-60, 20]]}),
+        json!({"name": "River", "level_m": 3, "outline": [[-10, -20], [50, -20], [50, 20], [-10, 20]], "flow": [2, 0]}),
+    ] {
+        run(&mut session, "water.add", &water)?;
+    }
+    for (name, position, components) in [
+        (
+            "Diver",
+            [-51.0, 1.5, -5.0],
+            json!([{"type": "character", "swim": {"enabled": true, "breath_s": 1}}, {"type": "health"}]),
+        ),
+        (
+            "Floater",
+            [-51.0, 0.0, 5.0],
+            json!([{"type": "character"}, {"type": "health", "current": 0}]),
+        ),
+        ("Wader", [-40.0, 0.0, -15.0], json!([{"type": "character"}])),
+        (
+            "Drifter",
+            [-5.0, 0.0, 0.0],
+            json!([{"type": "character"}, {"type": "health", "current": 0}]),
+        ),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": position, "components": components}),
+        )?;
+    }
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Diver", "stance": "crouch"}),
+    )?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..20 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // Where they ended after 20 s: the three drowned at the level a body lying in the water
+    // floats at, its chest at the surface, the one in the river 40 m downstream; the living
+    // character without the block on the bed, as before.
+    let mut ended = Vec::new();
+    for name in ["Diver", "Floater", "Drifter", "Wader"] {
+        let e = run(&mut play, "entity.get", &json!({"id": name}))?;
+        ended.push(json!([name, e.get("position")]));
+    }
+    let where_they_ended = Value::Array(ended);
+    let at = |who: usize| -> Result<[f64; 3], String> {
+        let p = where_they_ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .ok_or_else(|| format!("no position in {where_they_ended}"))?;
+        let mut xyz = [0.0; 3];
+        for (i, c) in xyz.iter_mut().enumerate() {
+            *c = p
+                .get(i)
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("no coordinate {i} in {p}"))?;
+        }
+        Ok(xyz)
+    };
+    let [diver, floater, drifter, wader] = [at(0)?, at(1)?, at(2)?, at(3)?];
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+    let resting = 3.0 - gamecraft_sim::DROWNED_FLOAT_DEPTH_M;
+    let drowned = [diver, floater, drifter];
+    if !drowned.iter().all(|b| close(b[1], resting))
+        || !close(diver[0], -51.0)
+        || !close(floater[0], -51.0)
+        || !close(drifter[0], 35.0)
+        || wader[1].abs() > 1e-9
+    {
+        return Err(format!(
+            "the drowned did not float as designed: {where_they_ended}"
+        ));
+    }
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&where_they_ended.to_string()),
+    ));
+    Ok(())
+}
+
 /// The arguments of the hard probe of the expressions: every transcendental function of the
 /// facade once, through `gamecraft_math::Portable` (a platform function that slips in is
 /// caught here, natively against Node).
@@ -12327,6 +12427,213 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
              {left_m} m to the side"
         ));
     }
+    Ok(())
+}
+
+/// Falls into water (`docs/design/falls.md`, *In water* and *Hit zones*): a pond 3 m deep
+/// with four soldiers dropped into it from 10 m (a soft entry), 20 m (a hard one), 20 m in
+/// boots with 20 of armour, and 60 m (all of it, from the water's fatal entry speed), and one
+/// soldier dropped from 20 m into water a metre deep, which is ground. Nobody swims: each
+/// sinks to the bed it lands on; the one that goes down in the pond rises from it to the
+/// surface again, a body that is down in deep water (`docs/design/water.md`, *Diving and
+/// breath*). Hashes: tick 0 and every second for 5 s, the `fall`, `down` and `splash` events
+/// of their landings as JSON, and at the end their health and the function of their legs.
+pub fn fall_into_water(hashes: &mut Hashes) -> Result<(), String> {
+    const NAMES: [&str; 5] = ["Soft", "Hard", "Booted", "Fatal", "Puddled"];
+    const ONE_TICK_MPS: f64 = gamecraft_sim::GRAVITY_MPS2 * gamecraft_sim::DT;
+    let impact = |height_m: f64| (2.0 * gamecraft_sim::GRAVITY_MPS2 * height_m).sqrt();
+    let mut session = Session::new(World::new("into-water", 51));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "material.set",
+        &json!({"name": "leather", "resistance_mpa": 60}),
+    )?;
+    for water in [
+        json!({"name": "Pond", "level_m": 3, "outline": [[-10, -20], [40, -20], [40, 20], [-10, 20]]}),
+        json!({"name": "Puddle", "level_m": 1, "outline": [[50, -20], [70, -20], [70, 20], [50, 20]]}),
+    ] {
+        run(&mut session, "water.add", &water)?;
+    }
+    let zones = json!({"type": "hit_zones"});
+    let boots = json!({"type": "plates", "plates": [
+        {"zone": "leg_left", "facing": "all", "material": "leather", "thickness_m": 0.005},
+        {"zone": "leg_right", "facing": "all", "material": "leather", "thickness_m": 0.005},
+    ]});
+    let mut ids: Vec<u64> = Vec::new();
+    let plain = json!({"type": "health"});
+    let armored = json!({"type": "health", "armor": 20});
+    for (name, x, height_m, extra) in [
+        ("Soft", 0.0, 10.0, vec![plain.clone()]),
+        ("Hard", 10.0, 20.0, vec![plain.clone(), zones.clone()]),
+        ("Booted", 20.0, 20.0, vec![armored, zones, boots]),
+        ("Fatal", 30.0, 60.0, vec![plain.clone()]),
+        ("Puddled", 60.0, 20.0, vec![plain]),
+    ] {
+        let mut components = vec![json!({"type": "character"})];
+        components.extend(extra);
+        let id = run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": [x, height_m, 0.0], "components": components}),
+        )?
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("no id for {name}"))?;
+        ids.push(id);
+    }
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let mut landings = Vec::new();
+    for _ in 0..5 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        if let Some(events) = answer.get("events").and_then(Value::as_array) {
+            landings.extend(
+                events
+                    .iter()
+                    .filter(|e| {
+                        e.get("event").and_then(Value::as_str).is_some_and(|kind| {
+                            kind == "fall" || kind == "down" || kind == "splash"
+                        })
+                    })
+                    .cloned(),
+            );
+        }
+        checkpoint(&play, hashes)?;
+    }
+    hashes.push((
+        "landings".to_owned(),
+        hash_text(&Value::Array(landings.clone()).to_string()),
+    ));
+    // The landings, by the rule: the soft entry costs nothing; the hard one is the line over
+    // the safe entry speed, by the speed of 17 m of air (the pond is 3 m deep); the boots
+    // take the armour off it, once; 60 m is all of it, from the water's fatal entry speed;
+    // and a metre of water is ground: the whole 20 m, by the speed of the landing on its bed.
+    fn event_of(e: &Value) -> Option<&str> {
+        e.get("event").and_then(Value::as_str)
+    }
+    let count = |kind: &str| {
+        landings
+            .iter()
+            .filter(|e| event_of(e) == Some(kind))
+            .count()
+    };
+    let said = |who: u64, field: &str| -> Result<f64, String> {
+        landings
+            .iter()
+            .find(|e| {
+                event_of(e) == Some("fall") && e.get("who").and_then(Value::as_u64) == Some(who)
+            })
+            .and_then(|e| e.get(field))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no fall of {who} in {landings:?}"))
+    };
+    let [soft, hard, booted, fatal, puddled] =
+        <[u64; 5]>::try_from(ids.as_slice()).map_err(|_| "five soldiers".to_owned())?;
+    let soft_entry = landings.iter().all(|e| {
+        !(event_of(e) == Some("fall") && e.get("who").and_then(Value::as_u64) == Some(soft))
+    });
+    let line = gamecraft_sim::FALL_DAMAGE_PER_MPS
+        * (said(hard, "speed_mps")? - gamecraft_sim::WATER_SAFE_ENTRY_MPS);
+    let held = count("fall") == 4
+        && count("down") == 2
+        && soft_entry
+        && (said(hard, "speed_mps")? - impact(17.0)).abs() <= ONE_TICK_MPS + 1e-9
+        && (said(hard, "damage")? - line).abs() < 1e-9
+        && (said(booted, "damage")? - (line - 20.0)).abs() < 1e-9
+        && said(fatal, "speed_mps")? >= gamecraft_sim::WATER_FATAL_ENTRY_MPS
+        && (said(fatal, "speed_mps")? - impact(57.0)).abs() <= ONE_TICK_MPS + 1e-9
+        && said(fatal, "damage")? == 100.0
+        && (said(puddled, "speed_mps")? - impact(20.0)).abs() <= ONE_TICK_MPS + 1e-9
+        && said(puddled, "damage")? == 100.0;
+    if !held {
+        return Err(format!(
+            "the falls into water did not go as designed: {landings:?}"
+        ));
+    }
+    let hard_damage = said(hard, "damage")?;
+    let booted_damage = said(booted, "damage")?;
+    // At the end: the soft one whole; the hard ones hurt, each leg by half of it over the
+    // health's maximum; the other two down.
+    let state = run(&mut play, "sim.state", &json!({}))?;
+    let characters = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "no characters in sim.state".to_owned())?;
+    let mut ended = Vec::new();
+    for (name, id) in NAMES.iter().zip(&ids) {
+        let c = characters
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_u64) == Some(*id))
+            .ok_or_else(|| format!("no {name} in the state"))?;
+        let health = c
+            .get("health")
+            .ok_or_else(|| format!("no health for {name}"))?;
+        // The function of the legs, for a body with hit zones; `null` for one without.
+        let legs = c
+            .get("limbs")
+            .map(|limbs| json!([limbs["leg_left"], limbs["leg_right"]]))
+            .unwrap_or(Value::Null);
+        ended.push(json!([
+            name,
+            health.get("current"),
+            health.get("down"),
+            legs
+        ]));
+    }
+    let current = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no health in {ended:?}"))
+    };
+    let down = |who: usize| -> Result<bool, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(2))
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("no `down` in {ended:?}"))
+    };
+    let left_leg = |who: usize| -> Result<Option<f64>, String> {
+        ended
+            .get(who)
+            .map(|one| {
+                one.get(3)
+                    .and_then(|legs| legs.get(0))
+                    .and_then(Value::as_f64)
+            })
+            .ok_or_else(|| format!("no legs in {ended:?}"))
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let leg_after = |damage: f64| 1.0 - 0.5 * (damage / 100.0);
+    let as_designed = close(current(0)?, 100.0)
+        && left_leg(0)?.is_none()
+        && !down(0)?
+        && close(current(1)?, 100.0 - hard_damage)
+        && left_leg(1)?.is_some_and(|leg| close(leg, leg_after(hard_damage)))
+        && !down(1)?
+        && close(current(2)?, 100.0 - booted_damage)
+        && left_leg(2)?.is_some_and(|leg| close(leg, leg_after(booted_damage)))
+        && !down(2)?
+        && close(current(3)?, 0.0)
+        && left_leg(3)?.is_none()
+        && down(3)?
+        && close(current(4)?, 0.0)
+        && left_leg(4)?.is_none()
+        && down(4)?;
+    if !as_designed {
+        return Err(format!("they did not end as designed: {ended:?}"));
+    }
+    hashes.push((
+        "health and legs".to_owned(),
+        hash_text(&Value::Array(ended).to_string()),
+    ));
     Ok(())
 }
 
