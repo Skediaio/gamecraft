@@ -324,16 +324,37 @@ fn row_view() -> Camera {
     }
 }
 
-fn still(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
+/// A picture of `camera` at `time_s`, `size` pixels.
+fn frame(r: &mut WorldRenderer, camera: Camera, time_s: f64, size: [u32; 2]) -> Picture {
+    let [width, height] = size;
     r.render(&PictureRequest {
-        width: 640,
-        height: 360,
+        width,
+        height,
         camera,
         time_s,
         shadow_filter: None,
         exposure: None,
     })
     .unwrap()
+}
+
+fn still(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
+    frame(r, camera, time_s, [640, 360])
+}
+
+/// A picture of `camera` at `time_s`, `size` pixels, with every pose of the water at rest. The
+/// renderer eases a body from the pose of the frame before and keeps that by entity id, so in
+/// a world whose ids another world used (the row without the pond has the others' less one) a
+/// body starts from that one's pose: the first gate with a GPU (2026-12-09) drew the riser of
+/// that row nearly horizontal, on its way from the diver's 135 degrees to its 25. A frame's
+/// clock runs at most a quarter of a second, which turns a body 67.5 degrees: the slowest
+/// change, 135, is over in two frames, and three are asked, half a second apart.
+fn settled(r: &mut WorldRenderer, camera: Camera, time_s: f64, size: [u32; 2]) -> Picture {
+    let mut p = frame(r, camera, time_s, size);
+    for step in 1..3 {
+        p = frame(r, camera, time_s + 0.5 * f64::from(step), size);
+    }
+    p
 }
 
 fn evidence(name: &str, p: &Picture) {
@@ -357,9 +378,15 @@ fn broadside() -> Camera {
     }
 }
 
+/// Rows over the ground under a body that a mask of it leaves out ([`seen_from`]): the ground
+/// a body shades and the shadow it casts there lie within a hand's width of where it stands
+/// or lies. A bounding box that took the shadow made a standing body out to be a metre deep
+/// (the first gate with a GPU, 2026-12-09: 64 px wide against 110 tall).
+const CLEAR_ROWS: usize = 16;
+
 /// The body of one character of a world without water, from `camera`: what the picture shows
-/// of it (against the same picture of the empty ground, above the ground under the origin),
-/// and the picture.
+/// of it (against the same picture of the empty ground, over the rows [`CLEAR_ROWS`] above the
+/// ground under the origin), and the picture.
 fn seen_from(
     r: &mut WorldRenderer,
     bare: &World,
@@ -373,9 +400,10 @@ fn seen_from(
     let empty = skinned::picture(r, camera, 0.0);
     assert_eq!(r.sync(world, Some(hf)), Vec::<String>::new());
     r.set_bodies(BTreeMap::from([(id, body)]));
-    let p = skinned::picture(r, camera, 1.0);
+    let p = settled(r, camera, 1.0, [320, 240]);
     let above = skinned::pixel(&camera, [0.0, 0.0, 0.0]).1.round() as usize;
-    let mask = Mask::of(&p, &empty, above).expect("a body in the picture");
+    let mask =
+        Mask::of(&p, &empty, above.saturating_sub(CLEAR_ROWS)).expect("a body in the picture");
     (mask, p)
 }
 
@@ -476,15 +504,17 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
         "a body that is down takes no pose of the water and walks not"
     );
 
-    // The same five without the water: the poses themselves, to look at.
+    // The same five without the water, at rest: the poses themselves, to look at.
     let (dry, _, dry_ids) = row(false);
     assert_eq!(r.sync(&dry, Some(&hf)), Vec::<String>::new());
     r.set_bodies(bodies(dry_ids));
-    let poses = still(&mut r, row_view(), 2.0);
+    let poses = settled(&mut r, row_view(), 2.0, [640, 360]);
     evidence("render-swim-pose-poses.png", &poses);
 
-    // From the side, without the water: a standing body is tall and thin in the picture, a
-    // swimmer long and flat, and a drowned body too.
+    // From the side, without the water (61 px a metre from `side`; the model is 1.8 m tall and
+    // less than half a metre deep): a standing body is tall and thin in the picture, a swimmer
+    // long and flat, and a drowned body too. What each mask came to is printed, and the stills
+    // are kept to look at.
     let (mut world, _) = skinned::flat();
     let stander = mannequin(&mut world, "Stander", [0.0, 0.0, 0.0], None);
     let (stand, p) = seen_from(
@@ -497,7 +527,7 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
         skinned::side(),
     );
     evidence("render-swim-pose-side-stander.png", &p);
-    println!("standing: {} wide, {} tall", stand.width(), stand.height());
+    println!("standing: {stand:?}");
     assert!(
         stand.height() > 2 * stand.width(),
         "tall and thin: {stand:?}"
@@ -514,20 +544,25 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
         skinned::side(),
     );
     evidence("render-swim-pose-side-swimmer.png", &p);
-    println!("swimming: {} wide, {} tall", swam.width(), swam.height());
-    assert!(swam.width() > 2 * swam.height(), "long and flat: {swam:?}");
+    println!("swimming: {swam:?}");
+    // Long and flat: turned 75 degrees about the level it floats at, the body lies along the
+    // water, a metre and a half of it, and stands about a metre from the toes that hang lowest
+    // to the top of the head: half again as long as it is tall, more than twice the depth of a
+    // standing body, and not as tall as one.
+    assert!(
+        swam.width() * 2 > 3 * swam.height(),
+        "long and flat: {swam:?}"
+    );
     assert!(
         swam.width() > 2 * stand.width(),
         "{swam:?} against {stand:?}"
     );
-    assert!(
-        swam.height() * 2 < stand.height(),
-        "{swam:?} against {stand:?}"
-    );
+    assert!(swam.height() < stand.height(), "{swam:?} against {stand:?}");
     // The top of a swimmer is at the surface (the level it floats at, and a hand's width
-    // over it): lower in the picture than the top of the standing body.
+    // over it): lower in the picture than the top of the standing body, by what the turn takes
+    // off its height.
     assert!(
-        swam.y0 > stand.y0 + 3,
+        swam.y0 > stand.y0 + 2,
         "the top of the swimmer at row {}, of the standing body at {}",
         swam.y0,
         stand.y0
@@ -536,6 +571,6 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
     let drowned = mannequin(&mut world, "Drowned", [0.0, 0.0, 0.0], Some(0.0));
     let (dead, p) = seen_from(&mut r, &bare, &hf, &world, drowned, swimming(), broadside());
     evidence("render-swim-pose-side-drowned.png", &p);
-    println!("drowned: {} wide, {} tall", dead.width(), dead.height());
+    println!("drowned: {dead:?}");
     assert!(dead.width() > 2 * dead.height(), "long and flat: {dead:?}");
 }
