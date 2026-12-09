@@ -83,6 +83,9 @@ pub const LABEL_RICOCHET: u64 = 0x21C0_CE77_21C0_CE77;
 /// fragments go (forked from the world seed, by the round's id and its turns;
 /// [`crate::zones`]).
 pub const LABEL_FRAGMENTATION: u64 = 0xF4A6_3E47_F4A6_3E47;
+/// The label of the stream that says where the fragments a plate throws off its back face go
+/// (forked from the world seed, by the round's id and its turns; [`crate::zones`]).
+pub const LABEL_SPALL: u64 = 0x5A41_11AB_5A41_11AB;
 
 /// What a round does in a layer of a material.
 #[derive(Clone, Copy, Debug, PartialEq)]

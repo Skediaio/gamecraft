@@ -388,6 +388,8 @@ impl Happening {
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
+            | (Happening::Sim(EventKind::PlateFailed { .. }), When::PlateFailed { .. })
+            | (Happening::Sim(EventKind::Spall { .. }), When::Spall { .. })
             | (Happening::Sim(EventKind::Splash { .. }), When::Splash { .. })
             | (Happening::Sim(EventKind::Fall { .. }), When::Fall { .. })
             | (Happening::Sim(EventKind::Dived { .. }), When::Dived { .. })
@@ -1045,6 +1047,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
+        | When::PlateFailed { who, target }
+        | When::Spall { who, target }
         | When::Dived { who, target }
         | When::Surfaced { who, target }
         | When::Splash { who, target, .. }
