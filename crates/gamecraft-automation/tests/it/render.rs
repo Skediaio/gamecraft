@@ -1073,6 +1073,87 @@ fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_a
     assert!(seen.borrow().last().unwrap().request.marks.is_empty());
 }
 
+/// The window and a picture take the same shots from one list, each once: what the window is
+/// handed (`gamecraft_engine::Session::take_shots`) is what `view.render` is handed, shot for
+/// shot, read by the same function. A shot `sim.fire` fired in the tick the world stands on
+/// is in a picture taken before the step that reports it, and the step tells the same shot,
+/// not a second one. A shot of an entity removed since is handed over as it was, and a new
+/// start keeps nothing.
+#[test]
+fn the_window_and_a_picture_take_the_same_shots_each_once() {
+    use gamecraft_sim::DT;
+    let (mut h, seen) = host_with_pictures(range());
+    let rifleman = EntityId(1);
+    let shots = |seen: &Rc<RefCell<Vec<Seen>>>| -> Vec<ShotState> {
+        seen.borrow().last().unwrap().request.shots.clone()
+    };
+    let deeds = |shots: &[ShotState]| -> Vec<(EntityId, ShotKind, f64)> {
+        shots.iter().map(|s| (s.entity, s.shot, s.at_s)).collect()
+    };
+    // What the window makes of a report, as `Game::note_shots` does.
+    let plays = |h: &mut Host, report: &gamecraft_sim::Shots| -> Vec<ShotState> {
+        let sim = h.session().live().unwrap();
+        ShotState::of(report, |id| sim.launcher_of(id))
+    };
+    ok(&mut h, "sim.start", json!({}));
+    assert!(h.session_mut().take_shots().is_empty(), "nothing stepped");
+    // `sim.fire` fires now, at the tick the world stands on, and the next `sim.step` reports
+    // it: a picture between the two shows it all the same, and the window is not told yet.
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
+    ok(&mut h, "view.render", json!({}));
+    let first = shots(&seen);
+    assert_eq!(
+        deeds(&first),
+        vec![(rifleman, ShotKind::Fire, 0.0)],
+        "{first:?}"
+    );
+    assert!(
+        h.session_mut().take_shots().is_empty(),
+        "the window is told by the step"
+    );
+    // The step reports the same shot: one in the picture, not a second one, and once to the
+    // window: what the window plays is what the picture shows.
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(shots(&seen), first, "the same shot, kept once");
+    let stepped = h.session_mut().take_shots();
+    assert_eq!(stepped.len(), 1, "{stepped:?}");
+    assert_eq!(
+        plays(&mut h, &stepped[0]),
+        first,
+        "the window's is the picture's"
+    );
+    assert!(h.session_mut().take_shots().is_empty(), "each once");
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(shots(&seen), first, "and again");
+    // A shot of an entity removed since is handed over as it was: with its launcher gone its
+    // clip plays as authored, and the picture never fails on it.
+    ok(&mut h, "sim.step", json!({"ticks": 6}));
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    ok(&mut h, "entity.remove", json!({"id": 1}));
+    ok(&mut h, "view.render", json!({}));
+    let gone = shots(&seen);
+    assert_eq!(
+        deeds(&gone),
+        vec![
+            (rifleman, ShotKind::Fire, 0.0),
+            (rifleman, ShotKind::Fire, 7.0 * DT)
+        ],
+        "{gone:?}"
+    );
+    assert!(
+        gone.iter().all(|s| s.cycle.is_none()),
+        "as their launcher is gone: {gone:?}"
+    );
+    // Stopped and started again: nothing of the shots before, to the window or the picture.
+    ok(&mut h, "sim.stop", json!({}));
+    ok(&mut h, "sim.start", json!({}));
+    assert!(h.session_mut().take_shots().is_empty(), "after a start");
+    ok(&mut h, "view.render", json!({}));
+    assert!(shots(&seen).is_empty(), "after a start");
+}
+
 #[test]
 fn configured_picture_cameras_override_the_world_without_editing_it() {
     let (mut h, seen) = host_with_pictures(host());
