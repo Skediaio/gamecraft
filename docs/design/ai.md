@@ -743,13 +743,15 @@ last press of `fire`. A world without rules keeps every hash.
   reaction and the fire, with the cap on the sighting.
 - `gamecraft-sim/tests/it/cover_lines.rs` (2026-12-08): two hedge plants close together hide
   a chest in the gap between them and three apart do not, the top of the crown included; the
-  places behind a hedge are one cover, behind every segment and every gap, concealed and
-  protecting nothing, the same on the document and in the running world; a lying trunk's
-  places are for a lying body (a thicker one for a crouched body, a tall one standing), a
-  post is no trunk; a guard lies down behind a log, is out of sight there, fires standing
-  from its peek and hits, the same fight the same hash; an order to stay prone wins over the
-  crouch a trunk asks for; a guard behind a hedge is never known well enough to be reacted
-  to from 60 m.
+  places behind a hedge are one cover, concealed and protecting nothing, behind every segment
+  and every gap of a row planted 1.6 m apart and behind every segment only of one planted
+  0.8 m apart (none twice), the same on the document and in the running world; a lying
+  trunk's places are for a lying body (a thicker one for a crouched body, a tall one
+  standing), a post is no trunk; a guard takes a log from the alert, engages once it has
+  spotted its enemy, lies down behind the wood, is out of sight there, rises at its peek,
+  fires standing and hits, the same fight the same hash; an order to stay prone wins over
+  the crouch a trunk asks for, at the peek too; a guard that starts in the open in front of a
+  hedge goes behind it and is never known well enough to be reacted to from 54 m.
 - `gamecraft-engine/tests/it/queries.rs`: a truss of upright and rolled bars is the same to
   `query.line_of_sight`, to the shooter's behaviour and to its round (a line through a gap is
   clear for all three, a line into a bar is blocked for all three and is cover); a wall to the

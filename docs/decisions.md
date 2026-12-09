@@ -77,6 +77,16 @@ hedge is a wall* and *A fallen trunk*). Decisions:
 - **A low wall is still no cover for a standing soldier.** Its places are weighed with a
   standing body; crouching behind a wall stays an open item (`ai.md`, *What is not here
   yet*), to be taken with a lean.
+- **A gap of a hedge is the gap to the next plant only, and a body behind a trunk rises at
+  its peek before it sees its enemy** (2026-12-09, when the tests of `cover_lines.rs` ran
+  for the first time). A plant two along is a neighbour too (2 m against segments a metre
+  apart), and the middle of that gap is the plant between them: its place was made twice,
+  and a long tight row spent its 24 places on doubles, so a place is made across a gap only
+  where no plant of the hedge stands over it. A lying body behind a log half a metre thick
+  sees nothing over the wood, and the peek rose only for an enemy in view: it never rose.
+  At the peek point it rises now into the stance it was ordered to, and fires from there;
+  ordered lower it stays down. No world before had a hedge kind or a trunk, so no hash
+  moves but the one of the scenario `ai-hedge-trunk`.
 
 ### 2026-12-08: A split of a stack is `inventory.move` without `to`, and a slot in a box is a list of its own
 

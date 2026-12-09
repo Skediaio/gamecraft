@@ -102,14 +102,15 @@ fn plant(world: &mut World, name: &str, position: [f64; 3], species: &str) -> En
     )
 }
 
-/// A row of nine hedge plants 1.6 m apart along x (within [`HEDGE_GAP_M`], with a gap each),
-/// 3 m north of the origin.
-fn hedge_row(w: &mut World) {
+/// A row of nine hedge plants along x, `step_m` apart from centre to centre and centred on
+/// the origin, 3 m north of it. The threat of these tests is north too: the places behind the
+/// row lie south of it.
+fn hedge_row(w: &mut World, step_m: f64) {
     for i in 0..9 {
         plant(
             w,
             &format!("Hedge {i}"),
-            [0.8 * f64::from(i) - 3.2, 0.0, -3.0],
+            [step_m * (f64::from(i) - 4.0), 0.0, -3.0],
             "hedge",
         );
     }
@@ -218,13 +219,18 @@ fn soldier(
 }
 
 /// A red guard at `at` facing north with the AI numbers, a 12 m search for cover and no
-/// reaction time, its behaviour tuned by `tune`, with `extra` components.
+/// reaction time, its behaviour tuned by `tune`, with `extra` components and the tags
+/// `ordered` beside the one that names its team (`stance:prone`: what `gm.order` leaves): a
+/// character has one tags component.
 fn hider(
     w: &mut World,
     at: [f64; 3],
     tune: impl FnOnce(Behaviour) -> Behaviour,
+    ordered: &[&str],
     extra: Vec<Component>,
 ) -> EntityId {
+    let mut tags = vec!["team:red".to_string()];
+    tags.extend(ordered.iter().map(|t| (*t).to_string()));
     soldier(
         w,
         "guard",
@@ -241,7 +247,7 @@ fn hider(
                 view_range_m: 100.0,
                 ..Behaviour::default()
             })),
-            team("red"),
+            Component::Tags(Tags { tags }),
         ]
         .into_iter()
         .chain(extra)
@@ -387,38 +393,57 @@ fn two_hedge_plants_close_together_are_one_wall_of_leaves() {
 
 #[test]
 fn the_query_offers_the_places_behind_a_hedge_as_one_wall() {
+    fn hedge_places(found: &[CoverPoint]) -> Vec<&CoverPoint> {
+        found
+            .iter()
+            .filter(|c| c.source == CoverSource::Hedge)
+            .collect()
+    }
     let mut w = field();
-    hedge_row(&mut w);
+    // Planted a little loose: 1.6 m from centre to centre, a metre of open ground between
+    // two crowns.
+    hedge_row(&mut w, 1.6);
     let (joined, loose) = (species(true), species(false));
-    let threats = [threat_at([0.0, 1.6, -20.0])];
-    let ask = ask([0.0, 0.0, 0.0], 10.0, &threats);
+    let threats = [threat_at([0.8, 1.6, -20.0])];
+    // Asked 3 m south of the row, in line with one of its gaps.
+    let ask = ask([0.8, 0.0, 0.0], 10.0, &threats);
     let hedge = cover::evaluate_world(&w, None, &joined, &ask);
-    let places: Vec<&CoverPoint> = hedge
-        .iter()
-        .filter(|c| c.source == CoverSource::Hedge)
-        .collect();
-    // Behind every plant of the row and across every gap between two: 9 + 8 places, all
-    // behind the row (the threat is north), every one of them concealed by the leaves and
-    // protected by nothing.
+    let places = hedge_places(&hedge);
+    // Behind every plant of the row and across every gap between two, each once: 9 + 8
+    // places, all behind the row (the threat is north), every one concealed by the leaves
+    // and protected by nothing.
     assert_eq!(places.len(), 17, "{places:?}");
     assert!(
         places.iter().all(|c| c.protection == 0.0
             && c.stance == Stance::Stand
             && c.concealment > 0.9
             && c.point[2] > -2.3
-            && c.point[2] < -1.9
-            && c.point[0].abs() < 4.6),
+            && c.point[2] < -1.9),
         "{places:?}"
     );
+    let near = |x: f64| {
+        places
+            .iter()
+            .filter(|c| (c.point[0] - x).abs() < 0.4)
+            .count()
+    };
+    for i in 0..9 {
+        let x = 1.6 * (f64::from(i) - 4.0);
+        assert_eq!(near(x), 1, "one place behind the plant at {x}: {places:?}");
+    }
+    for j in 0..8 {
+        let x = 1.6 * (f64::from(j) - 3.5);
+        assert_eq!(near(x), 1, "one place across the gap at {x}: {places:?}");
+    }
     // The best of the whole query is a place of the hedge: the one straight behind the gap
-    // in the middle of the row, the nearest there is.
+    // the character is asked in line with, the nearest there is.
     let best = hedge.first().unwrap();
     assert_eq!(best.source, CoverSource::Hedge, "{best:?}");
     assert_eq!(best.protection, 0.0);
     assert_eq!(best.reachable, Some(true));
     assert!(best.concealment > 0.9, "{best:?}");
     assert!(
-        best.point[0].abs() < 0.2 && (best.point[2] + 2.1).abs() < 0.1,
+        (best.point[0] - 0.8).abs() < 0.05 && (best.point[2] + 2.1).abs() < 0.1,
         "{best:?}"
     );
     // A place behind the gap conceals as fully as one behind a plant; the same plants, not of
@@ -435,9 +460,10 @@ fn the_query_offers_the_places_behind_a_hedge_as_one_wall() {
     };
     let shrubs = cover::evaluate_world(&w, None, &loose, &ask);
     assert!(shrubs.iter().all(|c| c.source != CoverSource::Hedge));
+    // Where the character stands, in the open, the shrubs conceal nothing.
     assert_eq!(
         here(&shrubs),
-        None,
+        Some(0.0),
         "not where the character stands: {shrubs:?}"
     );
     assert_eq!(
@@ -460,6 +486,34 @@ fn the_query_offers_the_places_behind_a_hedge_as_one_wall() {
     sim.set_plant_species(Arc::clone(&joined));
     settle(&mut sim);
     assert_eq!(sim.cover(&ask), hedge);
+    // Planted tighter than a metre (0.8 m apart), the row has no gap over a metre: one place
+    // behind every plant and none twice. A plant two along is a neighbour of the first too,
+    // but the one between them makes that gap no gap: until 2026-12-09 its middle gave the
+    // middle plant's place a second time, and nine plants offered sixteen places.
+    let mut tight = field();
+    hedge_row(&mut tight, 0.8);
+    let found = cover::evaluate_world(&tight, None, &joined, &ask);
+    let places = hedge_places(&found);
+    assert_eq!(places.len(), 9, "{places:?}");
+    assert!(
+        places.iter().all(|c| c.protection == 0.0
+            && c.stance == Stance::Stand
+            && c.concealment > 0.9
+            && c.point[2] > -2.3
+            && c.point[2] < -1.9),
+        "{places:?}"
+    );
+    for i in 0..9 {
+        let x = 0.8 * (f64::from(i) - 4.0);
+        assert_eq!(
+            places
+                .iter()
+                .filter(|c| (c.point[0] - x).abs() < 0.3)
+                .count(),
+            1,
+            "one place behind the plant at {x}: {places:?}"
+        );
+    }
 }
 
 #[test]
@@ -583,6 +637,7 @@ fn a_guard_lies_down_behind_a_fallen_trunk_and_fires_from_its_peek() {
         &mut w,
         [12.0, 0.0, 0.0],
         |b| Behaviour { calm_s: 600.0, ..b },
+        &[],
         vec![rifle()],
     );
     let blue = armed(&mut w, "blue", [12.0, 0.0, -30.0], 180.0);
@@ -592,7 +647,9 @@ fn a_guard_lies_down_behind_a_fallen_trunk_and_fires_from_its_peek() {
         (sim, guard, blue, log)
     };
     let (mut sim, guard, blue, log) = fight();
-    // It knows the enemy at once and takes the trunk: the place that hides a lying body.
+    // It knows the enemy soon enough to react to it (knowledge 0.25, `design/ai.md`,
+    // *Knowledge*) and takes the trunk from the alert: a behaviour in a fight, alert included,
+    // fights from cover (*Cover*). The place is the one that hides a lying body.
     let chosen = first_tick(&mut sim, 120, |s| {
         s.ai(guard)
             .is_some_and(|a| a.cover.is_some_and(|c| c.at.source == CoverSource::Trunk))
@@ -606,10 +663,25 @@ fn a_guard_lies_down_behind_a_fallen_trunk_and_fires_from_its_peek() {
     step_to(&mut sim, chosen + 5);
     assert_eq!(
         sim.brain(guard).unwrap().state,
-        BrainState::Engage { target: blue }
+        BrainState::Alert {
+            target: blue,
+            wait_s: 0.0
+        }
     );
+    // It engages only once it has spotted its enemy, knowledge 1: at 30 m that is its spot
+    // time over the distance's gain, 0.3 s after it first saw it. Its reaction time is 0, so
+    // nothing is left to wait.
+    let engaged = first_tick(&mut sim, chosen + 60, |s| {
+        matches!(
+            s.brain(guard).unwrap().state,
+            BrainState::Engage { target } if target == blue
+        )
+    })
+    .expect("it engages once it has spotted its enemy");
+    assert!(engaged <= chosen + 30, "in its spot time: tick {engaged}");
     // It goes there and lies down behind the log: hidden from the blue soldier while it is
-    // down, standing up to fire from where it is, and down again: every tick counted.
+    // down, standing up at its peek to fire from where it is, and down again: every tick
+    // counted.
     let mut down_since = None;
     let mut up_since = None;
     let mut first_shot = None;
@@ -668,8 +740,10 @@ fn a_guard_lies_down_behind_a_fallen_trunk_and_fires_from_its_peek() {
             CoverPhase::Move { .. } => {}
         }
     }
-    // Its first shot came as soon as its eyes were over the log, while it rose.
-    let (shot_at, upright) = first_shot.expect("it fires from its peek within 20 s");
+    // Its first shot came behind the log, its eyes over the wood: it fires as it goes down
+    // there (it fights from where it stands while it still sees the enemy), and again
+    // standing at its peek.
+    let (shot_at, upright) = first_shot.expect("it fires from behind the log within 20 s");
     assert!(
         upright >= 0.3,
         "it fired with its eyes over the wood: {upright} at tick {shot_at}"
@@ -693,9 +767,8 @@ fn an_order_to_keep_a_stance_wins_over_the_one_the_trunk_needs() {
         &mut w,
         [12.0, 0.0, 0.0],
         |b| Behaviour { calm_s: 600.0, ..b },
-        vec![Component::Tags(Tags {
-            tags: vec!["stance:prone".into()],
-        })],
+        &["stance:prone"],
+        vec![],
     );
     let _blue = armed(&mut w, "blue", [12.0, 0.0, -30.0], 180.0);
     let mut sim = Sim::new(w).unwrap();
@@ -717,6 +790,15 @@ fn an_order_to_keep_a_stance_wins_over_the_one_the_trunk_needs() {
         "it stays prone"
     );
     assert!(sim.world().entity(guard).unwrap().position[2] < -1.0);
+    // Nor does it rise at its peek, where a body without the order stands up to fire: twelve
+    // seconds more, every tick counted.
+    let mut peak = 0.0;
+    let end = sim.tick() + 60 * 12;
+    while sim.tick() < end {
+        sim.step(1);
+        peak = peak.max(sim.posture(guard).unwrap().upright);
+    }
+    assert!(peak <= 0.21, "it never rises: {peak}");
 }
 
 #[test]
@@ -724,22 +806,25 @@ fn a_guard_hides_behind_a_hedge_and_is_not_spotted_from_afar() {
     const RUN: u64 = 900;
     let hides = |hedge: bool| {
         let mut w = field();
-        hedge_row(&mut w);
-        // Between the middle two plants of the row, 3 m in front of it.
+        hedge_row(&mut w, 1.6);
+        // In the open, 3 m in front of the row on the enemy's side and in line with one of
+        // its gaps; the enemy 54 m north of it.
         let guard = hider(
             &mut w,
-            [0.5, 0.0, 0.0],
+            [0.8, 0.0, -6.0],
             |b| Behaviour { calm_s: 120.0, ..b },
+            &[],
             vec![],
         );
-        let blue = watcher(&mut w, [0.5, 0.0, -60.0]);
+        let blue = watcher(&mut w, [0.8, 0.0, -60.0]);
         let mut sim = Sim::new(w).unwrap();
         sim.set_plant_species(species(hedge));
         (sim, guard, blue)
     };
     let (mut sim, guard, blue) = hides(true);
-    // It knows the enemy at 60 m at once, and goes for the cover in reach: the hedge, behind
-    // the gap nearest to it.
+    // It knows the enemy at 54 m soon enough to react to it (knowledge 0.25: a sixth of a
+    // second, `design/ai.md`, *Knowledge*) and goes for the cover in reach: the hedge, behind
+    // the gap it stands in line with, the nearest of its places.
     let left = first_tick(&mut sim, 120, |s| {
         s.ai(guard).is_some_and(|a| {
             a.cover
@@ -751,14 +836,25 @@ fn a_guard_hides_behind_a_hedge_and_is_not_spotted_from_afar() {
     let c = sim.ai(guard).unwrap().cover.unwrap();
     assert_eq!(c.at.protection, 0.0);
     assert!(
-        (c.at.point[0] - 0.5).abs() < 0.6,
-        "behind the gap: {:?}",
+        (c.at.point[0] - 0.8).abs() < 0.1 && (c.at.point[2] + 2.1).abs() < 0.1,
+        "behind the gap, a metre behind the row: {:?}",
         c.at.point
     );
-    step_to(&mut sim, left + 5);
-    assert_eq!(
-        sim.brain(guard).unwrap().state,
-        BrainState::Engage { target: blue }
+    // It was on the alert for the enemy when it took the hedge, and engages it without having
+    // spotted it (knowledge 1 takes its whole spot time of 0.5 s at 54 m): turned round to go,
+    // it no longer sees the enemy, and a behaviour hidden in the leaves with its reaction time
+    // over engages what it knows (`design/ai.md`, *Concealment*).
+    let engaged = first_tick(&mut sim, left + 60, |s| {
+        matches!(
+            s.brain(guard).unwrap().state,
+            BrainState::Engage { target } if target == blue
+        )
+    })
+    .expect("it engages its enemy");
+    let known_then = sim.ai(guard).unwrap().knows(blue);
+    assert!(
+        known_then < 1.0,
+        "before it ever spotted it: {known_then} at tick {engaged}"
     );
     // Behind the hedge it stays, hidden, for 15 s; the enemy gets to know it only while it
     // crossed the open, never as far as reacting to it (counted: every tick).
@@ -781,6 +877,16 @@ fn a_guard_hides_behind_a_hedge_and_is_not_spotted_from_afar() {
             }
             hidden_since.get_or_insert(tick);
             assert!(p[2] < -1.5, "behind the row: {p:?}");
+        } else {
+            // On its way: straight back through the gap, in the open until the row hides it.
+            assert!(
+                matches!(cover.phase, CoverPhase::Move { .. }),
+                "{cover:?} at {p:?}"
+            );
+            assert!(
+                (p[0] - 0.8).abs() < 0.4,
+                "straight back through the gap: {p:?}"
+            );
         }
         most_known = most_known.max(sim.ai(blue).unwrap().knows(guard));
     }
@@ -797,7 +903,7 @@ fn a_guard_hides_behind_a_hedge_and_is_not_spotted_from_afar() {
         BrainState::Engage { target: blue }
     );
     // The same plants, not of a hedge kind: the gap in front of the guard is no cover, and
-    // what it finds behind a plant is a shrub's place, two metres further.
+    // what it finds is a shrub's place behind one of the two plants beside it.
     let (mut sim, guard, blue) = hides(false);
     let left = first_tick(&mut sim, 120, |s| {
         s.ai(guard)
@@ -810,8 +916,8 @@ fn a_guard_hides_behind_a_hedge_and_is_not_spotted_from_afar() {
     assert_eq!(c.at.source, CoverSource::Plant);
     let x = c.at.point[0];
     assert!(
-        (x + 0.85).abs() < 0.1 || (x - 0.85).abs() < 0.1,
-        "behind the plant at -0.8 or the one at 0.8: {:?}",
+        x.abs() < 0.1 || (x - 1.6).abs() < 0.1,
+        "behind the plant at 0 or the one at 1.6: {:?}",
         c.at.point
     );
     let _ = blue;
