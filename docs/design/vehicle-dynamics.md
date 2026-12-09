@@ -1,11 +1,13 @@
 # Vehicle dynamics: suspension, tyres, drivetrain and soft ground
 
-Status: **step 1 is built (2026-12-04)**; steps 2 to 5 are target design (2026-12-05). A vehicle
-rides our own wheel model since step 1 (*Step 1*, *As built*): springs and dampers with real
-numbers stepped 8 times in a tick, tyres that hold air, a body that holds still at rest. A tyre
-is still a spring along the axle without a slip curve, and the engine is one force, until steps 2
-and 3. Before step 1 a vehicle rode Rapier's ray-cast controller with the suspension capped at a
-stiffness of 2000 and a damping of 100 because the impulse scheme rang above them. This document
+Status: **steps 1 to 5 are built** (step 4, soft ground, 2026-12-07; step 5, the game,
+2026-12-08) **and step 8, the steering's own state and the handbrake turn (2026-12-09)**; each
+step's *As built* says what is there and what differs from the design. A vehicle rides our own
+wheel model since step 1 (*Step 1*, *As built*): springs and dampers with real numbers stepped 8
+times in a tick, tyres that hold air and take their force from slip (step 2), a body that holds
+still at rest. Before step 1 a vehicle rode Rapier's ray-cast controller with the suspension
+capped at a stiffness of 2000 and a damping of 100 because the impulse scheme rang above them.
+This document
 is the plan to make a vehicle drive like the real thing: springs and dampers with real numbers, tyres
 that hold air and take a landing, grip that comes from slip, a drivetrain with gears and
 differentials, and ground that gives way under a heavy wheel. It is one level: the body stays
@@ -174,7 +176,7 @@ our own measurements, never from another engine's code, files or numbers.
   the friction ellipse (a tyre that brakes hard steers less); load sensitivity (twice the load
   gives less than twice the grip); a relaxation length, so the force builds up over the first
   part of a metre rolled and a standing car does not jitter. A self-aligning moment for the
-  steering is data for a pack's force feedback.
+  steering, which moves a steering the driver has let go of (*Step 8*).
 - **Grip per surface.** The terrain's materials and the solids' materials already name what
   they are made of (the step sounds use them). A surface table maps each to a friction
   multiplier and a rolling resistance (asphalt, concrete, gravel, grass, mud, sand, snow, ice),
@@ -233,10 +235,10 @@ our own measurements, never from another engine's code, files or numbers.
     slip ratio; two runs equal; on ice the same locked stop 8.5 times longer (11.8 m against
     1.4 m at 5 m/s) with every wheel reading the ice and a tenth of its grip, a wheel spun
     on ice at a slip ratio over 0.9 and the car at 0.19 m/s after a second, asphalt under
-    full rain stopping 1.39 times longer at 0.7 of its grip. Open: the limit circle and the
-    handbrake turn as oracles (the latter wants a handbrake, an input the drivetrain of step
-    3 can bring), the self-aligning moment for a steering that is itself a state, and a wet
-    surface that dries.
+    full rain stopping 1.39 times longer at 0.7 of its grip. Open: the limit circle, and a
+    wet surface that dries. Closed since: the handbrake turn as an oracle (the handbrake came
+    with step 3, the swing of the tail with step 8, 2026-12-09) and the self-aligning moment
+    for a steering that is itself a state (step 8).
   - **The hashes.** Four scenes with a car moved and were re-pinned natively and in wasm
     with the reason: `vehicles-straight-turn-stop`, `vehicle-seats` (a checkpoint later),
     `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed.
@@ -366,11 +368,12 @@ our own measurements, never from another engine's code, files or numbers.
     solve, not a parameter of the world. (2) *Rolling back in a forward gear shifted up:* the
     gearbox read its input speed unsigned. It is signed now, so rolling back never shifts up.
   - **The steering rate.** `steering {rate_dps, half_rate_mps}` of the vehicle: the wheels turn
-    towards the lock asked for at `rate_dps` over `1 + (speed / half_rate_mps)^2`, and back to
-    the centre at the same rate: at a standstill the wheel goes end to end in about a second
-    (60 deg/s over 60 degrees of lock), at 20 m/s a sixth of it (6 degrees in half a second, the
-    full lock in 2.5). A world without the block takes the lock at once, and its hash is what it
-    was.
+    towards the lock asked for at `rate_dps` over `1 + (speed / half_rate_mps)^2`: at a
+    standstill the wheel goes end to end in about a second (60 deg/s over 60 degrees of lock),
+    at 20 m/s a sixth of it (6 degrees in half a second, the full lock in 2.5). Asked nothing,
+    the wheels went back to the centre at the same rate until step 8 made them a steering of
+    their own, moved by the tyres (*Step 8*). A world without the block takes the lock at once,
+    and its hash is what it was.
   - **The back pedal and the handbrake.** See `design/physics.md`, *Seats*.
 
 ## Step 4: soft ground
@@ -456,8 +459,9 @@ our own measurements, never from another engine's code, files or numbers.
   - **The self-aligning moment.** A tyre's pneumatic trail is 8 % of its radius while it hardly
     slides, and shrinks to nothing at the slip where its sideways force peaks; the moment of the
     trail about the steering axis is `aligning_torque_nm` of `vehicle.inspect`, to the right in a
-    turn to the left. It is read and not applied: applying it would move every turning car's
-    hash, and the steering has no model of its own yet (step 8).
+    turn to the left. This step read it and applied nothing: applying it would have moved every
+    turning car's hash, and the steering had no model of its own. Step 8 gives it one, to the
+    vehicles that have a `steering` block only, so the hashes of every other world stay.
   - **Not modelled, and said so.** The ruts do not change the grip or the sinkage of the ground
     beside them (multiple passes pack a soil further; a second wheel finds the cell as the first
     left it, and no more); nothing tows a car yet, rocks it or lets air out of its tyres by a
@@ -528,6 +532,113 @@ roof for ten seconds has lost. Dry and in the rain, with a best time per weather
 
 Not done here: a seated pose and a model for the driver, a driver's seat that looks around
 with the mouse, damage, pace notes, a second car on the course.
+
+## Step 8: the steering's own state, and the handbrake turn
+
+The two items step 2 left open: the self-aligning moment for a steering that is itself a state,
+and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `steering` block's
+`inertia_kg_m2` and `damping_nm_s`, a wheel's `pneumatic_trail_m`; `gamecraft-sim`:
+`vehicle_dynamics`'s `SteeringModel` and the slide of a contact the handbrake locks;
+`gamecraft-engine`: `vehicle.add`, `vehicle.set` and the catalog). What was built, and why:
+
+- **Asked nothing, the steering is let go.** A vehicle with a `steering` block reads `steer` 0
+  as *the driver has let go*. The angle of its steering wheels and how fast it changes are the
+  steering's state (`steer_deg` of `vehicle.inspect`). Every substep the moment of each
+  steering wheel's tyre about its axis, its trail times its sideways force, turns that state
+  against the block's `inertia_kg_m2` and `damping_nm_s`: the rate takes the moment less the
+  damping's, and the angle the new rate, as far as the lock. While the driver asks an angle the
+  block's rate moves the wheels as before, and the moment is only read.
+- **The numbers, and where they come from.**
+  - *The trail* is a wheel's field, `pneumatic_trail_m` (0 to 5 m). Left out it is 0.08 of the
+    wheel's radius, 2.8 cm on the default wheel: the size is an estimate of this repository, of
+    the order public references give a road tyre (35 mm at small slip angles), kept where step
+    4 put it. That it is greatest at no slip and shrinks to nothing at the slip where the
+    sideways force peaks is the textbook's (Milliken and Milliken, *Race Car Vehicle Dynamics*,
+    1995, chapter 2, *Aligning torque and pneumatic trail*), as step 4 already read it; a
+    wheel given a trail of 0 has no moment and its steering does not align itself.
+  - *The inertia*, `inertia_kg_m2` (0.05 to 1000), left out `STEER_INERTIA_DEFAULT_KG_M2` 4.29:
+    two of the default wheels, each 35 kg and 0.35 m in radius, as discs about the axis.
+  - *The damping*, `damping_nm_s` (0 to 1e5), left out 200 N·m·s: about critical for the
+    default car, whose two front tyres turn the steering back with 2.5 kN·m per radian (twice
+    the square root of that times the inertia is 205). On the 5.5 t 4x4 of the sprint, whose
+    tyres give 13 kN·m per radian, the same damping leaves a damping ratio of 0.4: let go at
+    8 m/s from half a lock, its steering is home within two degrees in a second and a half and
+    never more than half a degree past the centre. A pack tunes it.
+  - *The steering's own friction*: 5 N·m. A moment no greater than that, the kingpins' and the
+    rack's resistance, moves a steering that is still not at all, so a car that drives straight
+    with its steering let go keeps its hash to the bit, and a steering that has come home
+    stays there.
+  - *Under walking pace it stands.* Below 2 m/s over the ground (`STEERING_STILL_MPS`) a
+    steering let go of does not move at all, in angle or in rate. The moment grows with the
+    lateral force, and that with the square of the speed, so it is little at a crawl, where a
+    driver turns the wheel by hand. And a tyre that has settled keeps the sideways wind-up of
+    its body's bounce (200 to 400 N on each front tyre of the 4x4 at rest) until it has rolled a
+    relaxation length or two: no moment to steer by. Without the bound that wind-up kept the
+    4x4's released steering at 3.8° after it had settled, and the car crept and veered.
+- **What it does.** A steering let go of in a turn comes back towards straight as the vehicle
+  rolls, at about the moment over the damping (0.4 rad/s for 80 N·m with the default damping).
+  Let go at 10 m/s from 20°, the default car's is home, within two degrees, in six seconds (its
+  front tyres are at their peak at first, where the trail is nothing: it waits for the car to
+  slow); let go at 15 m/s from 11°, home within half a degree in a second and a half, weaving
+  past the centre once, by one to four degrees. Under walking pace and at a standstill it stays
+  where it is: no tyre turns it. And it is hashed: the angle
+  was already, under the steering's mark; its rate is hashed only while it turns, so a steering
+  that stands still hashes as it did.
+- **The handbrake turn.** The handbrake itself is step 3's: a torque on the wheels the `brakes`
+  block names (left out, the wheels furthest back), or the brakes' force on those wheels
+  without a block. What was missing is what a locked wheel does sideways. Step 2's friction
+  ellipse leaves a wheel at full longitudinal slip a share of its sideways force (0.79 of the
+  load on the default car's locked wheel, measured), so a locked rear barely swung the nose:
+  a turn at 15 m/s went 68 degrees in a second and a half with the steering alone and 73 with
+  the handbrake (a Python twin of step 2's model, before this step; 146 with the slide). A real
+  locked tyre has no grip left to hold a turn with: its force is the sliding friction along the
+  way its contact slides. So a wheel the handbrake holds, whose rim turns under a quarter of
+  its contact's speed (`LOCKED_RIM_SHARE`), slides as a whole once its contact slides faster
+  than 0.5 m/s (`LOCKED_SLIDE_MIN_MPS`): its sideways force becomes the curve's at full slip
+  times the share of the slide that is sideways (0.09 of the load on that locked wheel),
+  blended smoothly between rolling and locked, and between a creep and a slide. Its lengthways
+  force is as it was. The floor is there for a car parked on a slope with its handbrake on: a
+  tyre that hardly moves holds as a spring does, and exactly so under a tenth of a millimetre a
+  second (`LOCKED_SLIDE_STILL_MPS`): the share is nothing, not a millionth of a billionth, so
+  the parked car holds to the bit (a smooth step alone left that much, and a force differing in
+  the last bit every tick, and the car drifted).
+- **Only a wheel the handbrake holds.** A wheel the service brakes lock is step 2's tyre to
+  the bit. A general rule for locked wheels moved the pinned scenes of Ridgeback Run, whose
+  driver brakes in corners (41 of its 933 input records steer by more than 0.03 while braking);
+  this one moves none, since no pinned play uses the handbrake and no pinned car has a
+  `steering` block.
+- **The fence.** A steering too light for its tyres at its `wheel_substeps` is refused, as a
+  spring too stiff is: the tyres' aligning moment is a spring on the inertia and the damping a
+  damper, each with its rate; the error names `steering.inertia_kg_m2`, the least inertia that
+  stands, and the substeps that would do.
+- **Oracles, as tests.** In `gamecraft-sim`: the steering's step against the closed form
+  (moment over inertia, damping, the lock, the friction), the refusal and its advice, and a
+  locked contact's forces (0.79 of the load sideways before, 0.09 after; a contact that slides
+  sideways only keeps what it had; one that stands is step 2's tyre, to the bit), and a steering
+  let go of that stands while its vehicle does, though its tyre is wound up, and turns back
+  once it rolls; `tests/it/drivetrain.rs`: a car at 15 m/s with the wheel turned a third leads,
+  within two seconds, the same turn without the handbrake by more than 60°, its rear wheels at
+  full longitudinal slip from the first ticks and never locked without (the engine's drag on
+  them while the clutch opens is the most it does to them); a steering let go at 10 m/s from
+  20° and at 15 m/s, as above; `tests/it/drive.rs`: the 4x4 let go at 8 m/s from half a lock
+  starts back at once, is home within two degrees in a second and a half and never more than
+  half a degree past the centre, and with a damping of 1000 N·m·s turns back at the tyres'
+  moment over the damping, tick by tick; at a standstill, and from rest, it stays where it
+  is. A parked car holds on its handbrake to the bit on the flat, with the `brakes`
+  block and by force, and two runs end on the same hash on a hill of ten percent. In
+  `gamecraft-engine`: the block and the trail through the commands, refused by name, and a
+  steering let go read back by `vehicle.inspect`. The scene `handbrake-turn` of
+  `gamecraft-wasmcheck` pins it natively and in wasm: two default cars with a `steering` block
+  reach 11.1 m/s in four and a half seconds at full throttle and turn at a fifth of the lock
+  for a second and a half, one of them with its handbrake; it has then turned 95.5° and the
+  other 46.9° (the oracle asks a lead of 30°); the plain car's steering, let go three seconds
+  before, is home within 3° (it reads 0.03°); both stop by the fourteenth second; nineteen
+  hashes.
+- **Not modelled, and said so.** The moment comes from the pneumatic trail only: a steering
+  axis that leans (caster) gives a mechanical trail no slip shrinks, which a real car leans on
+  at full lock and low speed, where the tyre's own moment is small. The steering column, its
+  ratio and the steering wheel are not there (a pack's force feedback reads
+  `aligning_torque_nm`). A wheel the service brakes lock keeps the ellipse's sideways force.
 
 ## Later
 
