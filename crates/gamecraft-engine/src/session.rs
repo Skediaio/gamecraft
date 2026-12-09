@@ -668,6 +668,24 @@ impl Session {
         self.live.as_ref()
     }
 
+    /// Puts the character `id` of the running world in `state` ([`Sim::set_character_state`]):
+    /// what a client that predicts its own character does when the server's state differs
+    /// from its own (`docs/design/networking.md`, *Prediction and reconciliation*). Not a
+    /// command: the state is the server's, written into the client's copy of a world it does
+    /// not own; the document is untouched. Refused while nothing plays, and as the simulation
+    /// refuses it.
+    pub fn set_character_state(
+        &mut self,
+        id: gamecraft_world::EntityId,
+        state: &gamecraft_sim::CharacterState,
+    ) -> Result<(), String> {
+        let sim = self.live.as_mut().ok_or_else(|| {
+            format!("no simulation runs, so character {id} has no state to write; run sim.start")
+        })?;
+        sim.set_character_state(id, state)
+            .map_err(|e| e.to_string())
+    }
+
     /// What the running simulation has of the launchers' separable parts for a picture
     /// ([`crate::parts_state`]): nothing while nothing plays.
     pub fn parts(&self) -> crate::PartsState {

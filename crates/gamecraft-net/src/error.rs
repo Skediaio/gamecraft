@@ -49,6 +49,8 @@ pub enum NetError {
         /// What it is, and what it may be.
         detail: String,
     },
+    /// The client's prediction could not go on: why, as a sentence.
+    Predict(String),
 }
 
 impl fmt::Display for NetError {
@@ -82,6 +84,7 @@ impl fmt::Display for NetError {
             NetError::Config { field, detail } => {
                 write!(f, "the configuration's `{field}` is invalid: {detail}")
             }
+            NetError::Predict(why) => write!(f, "the prediction cannot go on: {why}"),
         }
     }
 }

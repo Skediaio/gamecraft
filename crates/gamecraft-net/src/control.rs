@@ -15,6 +15,7 @@ use gamecraft_world::EntityId;
 
 use crate::NetError;
 use crate::packet::{TYPE_HELLO, TYPE_REFUSE, TYPE_SESSION, TYPE_WELCOME, header, read_header};
+use crate::predict::Exact;
 use crate::reliable::{FRAGMENT_BYTES, Unit};
 use crate::server::MAX_OWNED;
 use crate::wire::{Reader, Writer};
@@ -122,12 +123,15 @@ pub struct Clock {
 }
 
 /// The packet of the reliable channel, both ways.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SessionPacket {
     /// Every unit up to this number has arrived.
     pub ack: u64,
     /// The server's clock; `None` from a client.
     pub clock: Option<Clock>,
+    /// The exact states of the characters the seat plays, each with the tick it is of
+    /// (`predict`); empty from a client. At most [`MAX_OWNED`].
+    pub owners: Vec<(EntityId, u64, Exact)>,
     /// Units of the channel, at most [`MAX_UNITS_PER_PACKET`].
     pub units: Vec<Unit>,
 }
@@ -305,16 +309,29 @@ impl SessionPacket {
                 max: MAX_UNITS_PER_PACKET,
             });
         }
+        if self.owners.len() > MAX_OWNED {
+            return Err(NetError::TooLarge {
+                what: "the owner states of a session packet",
+                size: self.owners.len(),
+                max: MAX_OWNED,
+            });
+        }
         let mut w = Writer::new();
         header(&mut w, TYPE_SESSION);
         w.var_u64(self.ack);
-        match self.clock {
-            Some(clock) => {
-                w.u8(1);
-                w.var_u64(clock.tick);
-                w.var_i64(clock.depth);
+        let flags = u8::from(self.clock.is_some()) | (u8::from(!self.owners.is_empty()) << 1);
+        w.u8(flags);
+        if let Some(clock) = self.clock {
+            w.var_u64(clock.tick);
+            w.var_i64(clock.depth);
+        }
+        if !self.owners.is_empty() {
+            w.var_u64(self.owners.len() as u64);
+            for (id, tick, exact) in &self.owners {
+                w.var_u64(id.0);
+                w.var_u64(*tick);
+                exact.write(&mut w);
             }
-            None => w.u8(0),
         }
         w.var_u64(self.units.len() as u64);
         for unit in &self.units {
@@ -337,19 +354,30 @@ impl SessionPacket {
     pub fn decode(bytes: &[u8]) -> Result<SessionPacket, NetError> {
         let mut r = read_header(bytes, TYPE_SESSION)?;
         let ack = r.var_u64("channel acknowledgement")?;
-        let clock = match r.u8("clock flag")? {
-            0 => None,
-            1 => Some(Clock {
+        let flags = r.u8("session flags")?;
+        if flags > 3 {
+            return Err(NetError::Malformed {
+                what: "session flags",
+                detail: format!("{flags}; 1 is a clock, 2 owner states, 3 both"),
+            });
+        }
+        let clock = if flags & 1 != 0 {
+            Some(Clock {
                 tick: r.var_u64("clock tick")?,
                 depth: r.var_i64("input depth")?,
-            }),
-            other => {
-                return Err(NetError::Malformed {
-                    what: "clock flag",
-                    detail: format!("{other}; 0 is no clock and 1 a clock"),
-                });
-            }
+            })
+        } else {
+            None
         };
+        let mut owners = Vec::new();
+        if flags & 2 != 0 {
+            let count = r.count("owner states", MAX_OWNED)?;
+            for _ in 0..count {
+                let id = EntityId(r.var_u64("owned entity")?);
+                let tick = r.var_u64("owner state tick")?;
+                owners.push((id, tick, Exact::read(&mut r)?));
+            }
+        }
         let count = r.count("units", MAX_UNITS_PER_PACKET)?;
         let mut units = Vec::with_capacity(count);
         for _ in 0..count {
@@ -375,7 +403,12 @@ impl SessionPacket {
             units.push(Unit { seq, last, bytes });
         }
         r.finish("session packet")?;
-        Ok(SessionPacket { ack, clock, units })
+        Ok(SessionPacket {
+            ack,
+            clock,
+            owners,
+            units,
+        })
     }
 }
 
@@ -413,6 +446,19 @@ mod tests {
                 tick: 600,
                 depth: -2,
             }),
+            owners: vec![(
+                EntityId(4),
+                598,
+                Exact {
+                    position: [1.25, 0.0, -3.5],
+                    rotation_y_deg: 90.0,
+                    velocity: [0.0, -0.5, 1.0],
+                    posture: [1.0, 0.0, 0.0, 0.0],
+                    limbs: [1.0; 4],
+                    off_ground_ticks: 0,
+                    flags: 1,
+                },
+            )],
             units: vec![
                 Unit {
                     seq: 42,
@@ -446,6 +492,7 @@ mod tests {
         let quiet = SessionPacket {
             ack: 0,
             clock: None,
+            owners: Vec::new(),
             units: Vec::new(),
         };
         assert_eq!(
@@ -521,7 +568,7 @@ mod tests {
         assert!(matches!(
             SessionPacket::decode(w.as_bytes()),
             Err(NetError::Malformed {
-                what: "clock flag",
+                what: "session flags",
                 ..
             })
         ));

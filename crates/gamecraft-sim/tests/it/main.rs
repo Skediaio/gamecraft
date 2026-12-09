@@ -12,6 +12,7 @@ mod bleed_walk;
 mod bodies;
 mod body_walk;
 mod carry;
+mod character_state;
 mod clock;
 mod colliders;
 mod combat;

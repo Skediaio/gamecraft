@@ -30,6 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gamecraft_math::Rng;
+use gamecraft_sim::Sim;
 use gamecraft_world::{Entity, EntityId, World};
 use serde_json::{Map, Value, json};
 
@@ -39,10 +40,15 @@ use crate::message::{DocEdit, Message};
 use crate::packet::{
     TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
 };
+use crate::predict::{Exact, exact_states};
 use crate::reliable::{Inbox, Outbox};
 use crate::replica::Replica;
-use crate::server::{ClientId, PeerStats, Server, ServerConfig};
+use crate::server::{ClientId, MAX_OWNED, PeerStats, Server, ServerConfig};
 use crate::view::{INTERP_TICKS, Timeline};
+
+/// How many owner states a client keeps for its host at most: a host that never takes them
+/// does not make the client grow.
+const OWNER_STATES_KEPT: usize = 64;
 use crate::{MAX_CLIENTS, MAX_INPUTS_PER_PACKET, MAX_PACKET_BYTES, NetError};
 
 /// How often a client says hello until it is answered, ticks.
@@ -352,6 +358,9 @@ pub struct NetServer {
     events: Vec<Event>,
     /// Welcomes and refusals, sent with the next packets.
     direct: Vec<(ClientId, Vec<u8>)>,
+    /// The exact states of the characters seats play, with the tick they are of
+    /// ([`NetServer::note_owners`]).
+    owner_states: BTreeMap<EntityId, (u64, Exact)>,
     stats: SessionStats,
 }
 
@@ -377,6 +386,7 @@ impl NetServer {
             shown: world.clone(),
             journal: 0,
             last_environment_check: 0,
+            owner_states: BTreeMap::new(),
             next_input_tick: 0,
             events: Vec::new(),
             direct: Vec::new(),
@@ -777,10 +787,12 @@ impl NetServer {
 
     fn session_packet(&mut self, now: u64, seat_id: u32, bytes: &[u8]) -> Result<(), NetError> {
         let packet = SessionPacket::decode(bytes)?;
-        if packet.clock.is_some() {
+        if packet.clock.is_some() || !packet.owners.is_empty() {
             return Err(NetError::Malformed {
-                what: "clock flag",
-                detail: "a client sends no clock; the server's tick is the server's".to_string(),
+                what: "session flags",
+                detail: "a client sends no clock and no owner state; the server's tick and \
+                         states are the server's"
+                    .to_string(),
             });
         }
         let Some(seat) = self.seats.get_mut(&seat_id) else {
@@ -1082,9 +1094,22 @@ impl NetServer {
                 let d = i128::from(newest) - i128::from(now);
                 i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX })
             });
+            let owners = if cadence {
+                seat.owned
+                    .iter()
+                    .filter_map(|id| {
+                        let (tick, exact) = self.owner_states.get(id)?;
+                        Some((*id, *tick, *exact))
+                    })
+                    .take(MAX_OWNED)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let packet = SessionPacket {
                 ack: seat.inbox.through(),
                 clock: Some(Clock { tick: now, depth }),
+                owners,
                 units,
             };
             let Ok(bytes) = packet.encode() else {
@@ -1096,6 +1121,21 @@ impl NetServer {
             out.push((conn, bytes));
         }
         out
+    }
+
+    /// Reads the exact state of every character a seat plays off `sim`, the server's running
+    /// simulation after the step of tick `now`: the next session packets carry them to their
+    /// seats, for the clients' reconciliation (`predict`). A host calls it after each step.
+    pub fn note_owners(&mut self, now: u64, sim: &Sim) {
+        let owned: Vec<EntityId> = self
+            .seats
+            .values()
+            .flat_map(|seat| seat.owned.iter().copied())
+            .collect();
+        self.owner_states = exact_states(sim, &owned)
+            .into_iter()
+            .map(|(id, exact)| (id, (now, exact)))
+            .collect();
     }
 
     /// The seats, in seat order: id, role, state and the entities it plays.
@@ -1259,6 +1299,14 @@ pub struct NetClient {
     timeline: Timeline,
     /// How far behind the newest state the client shows the others, ticks.
     interp_ticks: u64,
+    /// The server's exact states of the characters this seat plays, newest first come,
+    /// waiting for the host's predictor ([`NetClient::take_owner_states`]).
+    owner_states: Vec<(EntityId, u64, Exact)>,
+    /// The newest tick of an owner state received.
+    newest_owner_tick: u64,
+    /// Counts the changes of the world the client holds (an edit, a record that came or
+    /// went), so that a predictor knows when to take it again.
+    world_version: u64,
     stats: NetClientStats,
 }
 
@@ -1287,6 +1335,9 @@ impl NetClient {
             clock: None,
             timeline: Timeline::new(),
             interp_ticks: INTERP_TICKS,
+            owner_states: Vec::new(),
+            newest_owner_tick: 0,
+            world_version: 0,
             stats: NetClientStats::default(),
         })
     }
@@ -1305,6 +1356,18 @@ impl NetClient {
         }
         self.interp_ticks = ticks;
         Ok(())
+    }
+
+    /// The server's exact states of the characters this seat plays that arrived since the last
+    /// call, oldest first, each with the tick it is of: what a [`Predictor`](crate::Predictor) reconciles with.
+    pub fn take_owner_states(&mut self) -> Vec<(EntityId, u64, Exact)> {
+        std::mem::take(&mut self.owner_states)
+    }
+
+    /// Counts every change of the world the client holds; a predictor over an older count
+    /// takes the world again ([`Predictor::restart`](crate::Predictor::restart)).
+    pub fn world_version(&self) -> u64 {
+        self.world_version
     }
 
     /// The states received, by tick.
@@ -1461,6 +1524,16 @@ impl NetClient {
     fn session_packet(&mut self, bytes: &[u8]) -> Result<(), NetError> {
         let packet = SessionPacket::decode(bytes)?;
         self.outbox.acknowledge(packet.ack);
+        for (id, tick, exact) in &packet.owners {
+            // A packet overtaken by a newer one says nothing new.
+            if *tick >= self.newest_owner_tick {
+                self.newest_owner_tick = *tick;
+                self.owner_states.push((*id, *tick, *exact));
+            }
+        }
+        while self.owner_states.len() > OWNER_STATES_KEPT {
+            self.owner_states.remove(0);
+        }
         if let Some(clock) = packet.clock
             && self.clock.is_none_or(|held| held.tick <= clock.tick)
         {
@@ -1507,6 +1580,7 @@ impl NetClient {
                 if let Some(environment) = edit.environment {
                     self.world.environment = environment;
                 }
+                self.world_version = self.world_version.wrapping_add(1);
                 count(&mut self.stats.doc_edits, 1);
                 self.edits.push_back((edit.journal, edit.command));
                 while self.edits.len() > MAX_EDIT_LOG {
@@ -1529,6 +1603,7 @@ impl NetClient {
 
     /// Puts a record into the document held, or takes the entity out.
     fn apply_record(&mut self, id: EntityId, entity: Option<Entity>) {
+        self.world_version = self.world_version.wrapping_add(1);
         let Some(entity) = entity else {
             self.world.remove_entity(id);
             count(&mut self.stats.records_applied, 1);
@@ -1616,6 +1691,7 @@ impl NetClient {
             let packet = SessionPacket {
                 ack: self.inbox.through(),
                 clock: None,
+                owners: Vec::new(),
                 units,
             };
             out.push(packet.encode()?);

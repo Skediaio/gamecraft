@@ -21,6 +21,9 @@
 //!   entities), and the inputs buffered by tick ([`input`]: the binary input record); and
 //!   [`NetClient`], which says hello, keeps its document and sends its inputs with the ones
 //!   not yet acknowledged;
+//! - [`predict`]: the client's prediction of what it plays (step 4): its own session stepped
+//!   on its own input at once, a ring of copies, and the server's exact state compared and,
+//!   when it differs, written and stepped again from ([`Predictor`]).
 //! - [`view`]: what a client shows (step 3): the [`Timeline`] of the states it received and
 //!   the others' poses at the render tick, interpolated, so that [`NetClient::shown_world`] is
 //!   a world an engine session reads (`entity.get`) and a renderer draws.
@@ -43,6 +46,7 @@ pub mod input;
 pub mod link;
 pub mod message;
 pub mod packet;
+pub mod predict;
 pub mod reliable;
 pub mod replica;
 pub mod server;
@@ -56,6 +60,7 @@ pub use error::NetError;
 pub use link::{Link, LinkStats, Loopback, Profile};
 pub use message::{DocEdit, Message};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
+pub use predict::{Exact, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig};
 pub use session::{

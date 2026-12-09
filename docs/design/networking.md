@@ -3,7 +3,7 @@
 Decided 2026-12-09 (`decisions.md`, *The network model*). It replaces the proposal of
 2026-12-05, which had every client simulate the whole world from the server's journal. That
 proposal was written before the target was known; what it got right is kept and named below.
-Steps 1 to 3 of the plan are built (`crates/gamecraft-net`); everything else named here that
+Steps 1 to 4 of the plan are built (`crates/gamecraft-net`); everything else named here that
 does not exist yet is *(planned)*.
 
 ## The target
@@ -209,7 +209,7 @@ for what is far.
 **Hidden information** follows: a client never receives what is not relevant to it. What is
 relevant it does receive, also behind a wall; sight-based relevancy is not in M9.
 
-## Prediction and reconciliation *(planned, step 4)*
+## Prediction and reconciliation (built in step 4, *As built: step 4*)
 
 **The client's world is small.** It holds the static document and the entities relevant to it,
 in a `Sim` of its own. Each client tick:
@@ -529,6 +529,47 @@ the whole of it.
 | `tests/session.rs`: a client shows the other player where the server had it | over links that lose 10 % and duplicate 5 %, after every tick and for each client, the other player's shown pose equals the server's replica of the render tick wherever a state of that tick arrived, and is within 5 cm of it where the render tick fell between states; the render tick follows the server's at `interp_ticks` plus the latency; `entity.get` through an engine session over the client's world answers the server's replica of that tick to the millimetre |
 | `apps/gamecraft-cli/tests/net_view.rs` | a picture of a client's world from over its own character's shoulder shows the other player: drawn without that proxy, the picture differs by thousands of pixels centred where the shown pose projects (`net-view-client.png`) |
 
+## As built: step 4 (2026-12-09)
+
+Prediction and reconciliation, in `gamecraft-net`'s `predict` module, over two small
+additions below it: `Sim::character_state` and `Sim::set_character_state` (`gamecraft-sim`:
+what a tick of a character's movement reads and writes, its entity's position and yaw and its
+`Body`) and `Session::set_character_state` (`gamecraft-engine`, not a command: the server's
+state written into a client's copy).
+
+- **The exact owner state** (`Exact`): position, yaw, velocity, posture, limbs, the ticks off
+  the ground and three flags, as their bits (125 bytes at most). After each step the host
+  calls `NetServer::note_owners`; every session packet of the send cadence carries the states
+  of the characters its seat plays, labelled with their tick. Inputs act by tick, so that tick
+  is also the last input applied. A client's session packet that carries one is refused.
+- **The predictor** (`Predictor`) runs an engine session of its own over the world the client
+  shows and steps it with the engine's own commands (`sim.input`, `sim.step`), so an input does
+  on the client what it does on the server, to the bit. It starts from the first owner state
+  and steps to the tick of the newest input sent. Every tick it places the others where the
+  client shows them, applies the own input, steps, and keeps a copy of the session (a ring of
+  120 ticks). A server state is compared with the prediction of its tick: equal, nothing
+  happens; different, the copy of that tick takes it and the ticks since are stepped again with
+  the inputs sent. When the client's world changes (an edit, a record that came or went), the
+  predictor starts again from the newest server state and steps back to where it was
+  (`NetClient::world_version`).
+- **Follow mode is the default**: a client without a predictor shows its own character as it
+  shows the others.
+
+**Open**: the steering of the client's lead (the session packet's `depth` is there to read;
+the tests stamp a fixed lead of the latency plus four ticks); the smoothing of a correction on
+the display pose; the cost of a copy in Node (natively it is printed by the first test); a
+vehicle the player drives. The engine has no shove of one character by another (characters
+walk through each other, `gamecraft-sim`), so the correction is proven with a move the client
+cannot foresee: the server puts the character two metres aside, as a game master's
+`entity.set` does.
+
+| Test (`tests/session.rs`) | Oracle |
+|---|---|
+| a player predicts its own walk to the bit at 100 ms each way | the prediction made as a key is pressed already walks and equals the server's state of that tick; every server state equals the prediction of its tick, bit for bit, and nothing is ever corrected |
+| a move the client cannot foresee | is corrected within a round trip (12 ticks); before it and from a round trip after it every prediction is the server's state of its tick, to the bit |
+| the sweep of 50, 100 and 200 ms | eight moves of a walking player: one or two corrections each, the ticks stepped again a second reported, growing with the latency, no input missing |
+| `gamecraft-sim`: a state written into another simulation | goes on as the original, to the bit; a state that is not a character's or not finite is refused and changes nothing |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -551,7 +592,7 @@ nothing of a step keeps its file text and its hash.
    **Done when** a client's `entity.get` of a remote character is the server's of
    `interp_ticks` ago within the quantisation, across a lost packet, and a picture of a
    client's world shows the other player (looked at).
-4. **Prediction and reconciliation.** The exact owner state with the last input applied; the
+4. **Prediction and reconciliation.** Built 2026-12-09, above. The exact owner state with the last input applied; the
    client's lead and its steering; the ring of copies and the resimulation; the smoothing of
    display poses; follow mode; the cost of a copy measured natively and in Node. **Done when**
    at 100 ms each way the own character moves in the tick after the press, its predicted state

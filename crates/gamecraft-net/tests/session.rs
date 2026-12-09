@@ -22,8 +22,9 @@ use gamecraft_engine::Session;
 use gamecraft_math::Rng;
 use gamecraft_net::session::{moving, record};
 use gamecraft_net::{
-    ClientId, ClientState, Event, Hello, INTERP_TICKS, Link, Loopback, NetClient, NetServer, Pose,
-    Profile, Replica, Role, SeatState, ServerConfig, SessionConfig, capture,
+    ClientId, ClientState, Event, Exact, Hello, INTERP_TICKS, Link, Loopback, NetClient, NetServer,
+    Pose, Predictor, Profile, Replica, Role, SeatState, ServerConfig, SessionConfig, capture,
+    exact_states,
 };
 use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
 use serde_json::{Map, Value, json};
@@ -100,6 +101,18 @@ struct Peer {
     sent: BTreeMap<u64, Map<String, Value>>,
     /// Its requests' replies.
     replies: Vec<(u64, Result<Value, String>)>,
+    /// How far ahead of the server's tick it stamps its input.
+    lead: u64,
+    /// Whether it predicts its own character, and its predictor once it runs.
+    predict: bool,
+    predictor: Option<Predictor>,
+    /// The world version its predictor took, and the newest exact state of its own character.
+    version: u64,
+    last_exact: Option<(u64, Exact)>,
+    /// After every tick: the local tick, the tick predicted and the own state predicted.
+    predicted: Vec<(u64, u64, Exact)>,
+    /// Each correction: the local tick it was made at and the server's tick it was of.
+    corrections: Vec<(u64, u64)>,
 }
 
 /// The server's host: the engine's session and the network session.
@@ -112,6 +125,8 @@ struct Host {
     absent: Vec<u32>,
     /// The server's replicas of every tick.
     history: BTreeMap<u64, BTreeMap<EntityId, Replica>>,
+    /// The server's exact states of the characters seats play, of every tick.
+    exact: BTreeMap<u64, BTreeMap<EntityId, Exact>>,
     /// What each client showed after each tick: its index, the tick, its render tick, and
     /// the pose of every moving entity it holds at that render tick.
     shown: Vec<(usize, u64, u64, BTreeMap<EntityId, Pose>)>,
@@ -138,6 +153,7 @@ impl Host {
             joined: BTreeMap::new(),
             absent: Vec::new(),
             history: BTreeMap::new(),
+            exact: BTreeMap::new(),
             shown: Vec::new(),
         }
     }
@@ -213,6 +229,10 @@ fn run(
         assert_eq!(host.tick(), now);
         let replicas = capture(host.session.live().unwrap());
         host.history.insert(now, replicas.clone());
+        host.net.note_owners(now, host.session.live().unwrap());
+        let owned: Vec<EntityId> = host.joined.values().flat_map(|(_, o)| o.clone()).collect();
+        host.exact
+            .insert(now, exact_states(host.session.live().unwrap(), &owned));
         let frames = host.net.send(now, host.session.current_world(), &replicas);
         for (conn, frame) in frames {
             let peer = peers.iter_mut().find(|peer| peer.conn == conn).unwrap();
@@ -231,10 +251,12 @@ fn run(
                 .collect();
             host.shown.push((index, now, render, poses));
             let input = act(index, now, &mut peer.client);
-            let stamped = input.as_ref().map(|input| (now + LEAD, input));
+            let lead = peer.lead;
+            let stamped = input.as_ref().map(|input| (now + lead, input));
             if let Some((tick, input)) = &stamped {
                 peer.sent.insert(*tick, (*input).clone());
             }
+            predict(peer, now, now + lead, input.as_ref());
             for frame in peer.client.send(now, stamped).unwrap() {
                 peer.up.send(now, frame).unwrap();
             }
@@ -250,6 +272,72 @@ fn peer(conn: u32, client: NetClient, profile: Profile, seed: u64) -> Peer {
         up: Loopback::new(profile, seed + 100),
         sent: BTreeMap::new(),
         replies: Vec::new(),
+        lead: LEAD,
+        predict: false,
+        predictor: None,
+        version: 0,
+        last_exact: None,
+        predicted: Vec::new(),
+        corrections: Vec::new(),
+    }
+}
+
+/// A client's prediction, after it received the tick's packets and stamped its input for
+/// `tick`: reconcile with the owner states that arrived, start or restart the predictor, and
+/// predict the tick.
+fn predict(peer: &mut Peer, now: u64, tick: u64, input: Option<&Map<String, Value>>) {
+    if !peer.predict || peer.client.state() != ClientState::Seated {
+        return;
+    }
+    let Some(&own) = peer.client.welcome().and_then(|w| w.owned.first()) else {
+        return;
+    };
+    for (id, at, exact) in peer.client.take_owner_states() {
+        if id != own {
+            continue;
+        }
+        peer.last_exact = Some((at, exact));
+        if let Some(p) = peer.predictor.as_mut()
+            && p.reconcile(at, &exact).unwrap() > 0
+        {
+            peer.corrections.push((now, at));
+        }
+    }
+    let render = peer.client.render_tick();
+    let timeline = peer.client.timeline();
+    let proxies: Vec<(EntityId, Pose)> = timeline
+        .entities()
+        .filter_map(|id| Some((id, timeline.pose(id, render)?)))
+        .collect();
+    let version = peer.client.world_version();
+    if peer.predictor.is_none() {
+        let Some((at, exact)) = peer.last_exact else {
+            return;
+        };
+        let mut p = Predictor::start(
+            peer.client.shown_world(),
+            own,
+            at,
+            &exact,
+            peer.sent.get(&at),
+        )
+        .unwrap();
+        for t in at + 1..tick {
+            p.predict(t, peer.sent.get(&t), proxies.clone()).unwrap();
+        }
+        peer.predictor = Some(p);
+        peer.version = version;
+    } else if version != peer.version {
+        if let (Some(p), Some((at, exact))) = (peer.predictor.as_mut(), peer.last_exact) {
+            p.restart(peer.client.shown_world(), at, &exact).unwrap();
+        }
+        peer.version = version;
+    }
+    if let Some(p) = peer.predictor.as_mut() {
+        if tick > p.tick() {
+            p.predict(tick, input, proxies).unwrap();
+        }
+        peer.predicted.push((now, p.tick(), p.state().unwrap()));
     }
 }
 
@@ -701,4 +789,215 @@ fn a_client_refuses_an_interpolation_delay_past_ten_seconds() {
     client.set_interp_ticks(600).unwrap();
     let error = client.set_interp_ticks(601).unwrap_err().to_string();
     assert!(error.contains("interp_ticks"), "{error}");
+}
+
+/// Links of `latency` ticks each way, nothing lost.
+fn clean(latency_ticks: u64) -> Profile {
+    Profile {
+        latency_ticks,
+        jitter_ticks: 0,
+        loss_per_mille: 0,
+        duplicate_per_mille: 0,
+    }
+}
+
+/// Ana (predicting) and Ben, players over links of `latency` ticks each way, stamping their
+/// input `latency + 4` ticks ahead.
+fn two_players(host: &mut Host, world: &World, latency: u64) -> Vec<Peer> {
+    let mut peers = Vec::new();
+    for (conn, name) in ["ana", "ben"].into_iter().enumerate() {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, Role::Player), world.clone()).unwrap();
+        let mut p = peer(conn, client, clean(latency), u64::from(conn) * 13);
+        p.lead = latency + 4;
+        p.predict = conn == 1;
+        peers.push(p);
+    }
+    peers
+}
+
+/// Step 4's first oracle: at 100 ms each way the own character moves in the very tick its
+/// input is for, as the client presses, and the prediction of every tick the server answers
+/// equals the server's state to the bit: nothing is ever corrected on open ground.
+#[test]
+fn a_player_predicts_its_own_walk_to_the_bit_at_a_hundred_milliseconds_each_way() {
+    const PRESS: u64 = 150;
+    let (world, ids, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = two_players(&mut host, &world, 6);
+    run(&mut host, &mut peers, 1..=450, |index, now, client| {
+        if client.state() != ClientState::Seated || (index == 0 && now < PRESS) {
+            return None;
+        }
+        Some(walk(index, now))
+    });
+    let peer = &peers[0];
+    let lead = peer.lead;
+    let p = peer.predictor.as_ref().unwrap();
+    let stats = *p.stats();
+    println!("prediction at 100 ms: {stats:?}");
+    assert_eq!(stats.corrected, 0, "{stats:?}");
+    assert!(stats.matched > 100, "{stats:?}");
+    let mut compared = 0;
+    for (tick, states) in &host.exact {
+        if let (Some(predicted), Some(server)) = (p.state_at(*tick), states.get(&ids[0])) {
+            assert!(
+                predicted.same(server),
+                "tick {tick}: {predicted:?} {server:?}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 50, "{compared}");
+    // The press: the prediction made as it is pressed already walks, and is what the server
+    // did in that tick, `lead` ticks later.
+    let made = |now: u64| *peer.predicted.iter().find(|entry| entry.0 == now).unwrap();
+    let (before, pressed) = (made(PRESS - 1), made(PRESS));
+    assert_eq!(pressed.1, PRESS + lead);
+    assert_ne!(before.2.position, pressed.2.position);
+    let server = host.exact[&(PRESS + lead)][&ids[0]];
+    assert!(pressed.2.same(&server), "{:?} {server:?}", pressed.2);
+    assert_ne!(
+        host.exact[&(PRESS + lead - 1)][&ids[0]].position,
+        server.position
+    );
+
+    // What a copy of the client's world costs, natively (the ring keeps one a tick).
+    let world_entities = p.session().live().unwrap().world().entity_count();
+    let started = std::time::Instant::now();
+    let copies: Vec<_> = (0..100).map(|_| p.session().clone()).collect();
+    let each = started.elapsed().as_secs_f64() * 1e6 / copies.len() as f64;
+    println!("a copy of the client's session of {world_entities} entities: {each:.1} us");
+}
+
+/// A move of the own character the client cannot foresee (the server puts it 2 m aside, as a
+/// game master's `entity.set` does) is corrected within a round trip: after it, every
+/// prediction equals the server's state of its tick again, to the bit.
+#[test]
+fn a_move_the_client_cannot_foresee_is_corrected_within_a_round_trip() {
+    const MOVED: u64 = 201;
+    const ROUND_TRIP: u64 = 12;
+    let (world, ids, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = two_players(&mut host, &world, 6);
+    let act = |index: usize, now: u64, client: &mut NetClient| {
+        (client.state() == ClientState::Seated && index == 1).then(|| walk(index, now))
+    };
+    run(&mut host, &mut peers, 1..MOVED, act);
+    let at = host
+        .session
+        .current_world()
+        .entity(ids[0])
+        .unwrap()
+        .position;
+    host.session
+        .run(
+            "entity.set",
+            &json!({"id": ids[0].0, "position": [at[0] + 2.0, at[1], at[2]]}),
+        )
+        .unwrap();
+    run(&mut host, &mut peers, MOVED..=400, act);
+    let peer = &peers[0];
+    let stats = *peer.predictor.as_ref().unwrap().stats();
+    println!(
+        "after the move: {stats:?}, corrections {:?}",
+        peer.corrections
+    );
+    assert!(stats.corrected >= 1 && stats.resimulated > 0, "{stats:?}");
+    let (made_at, of) = peer.corrections[0];
+    assert!(
+        of >= MOVED && made_at <= MOVED + ROUND_TRIP,
+        "{:?}",
+        peer.corrections
+    );
+    let server = |tick: u64| host.exact[&tick][&ids[0]];
+    assert!(server(MOVED).position[0] > at[0] + 1.99);
+    for (now, tick, state) in &peer.predicted {
+        if *tick > 400 {
+            continue;
+        }
+        // Before the move and a round trip after it, a prediction is the server's state.
+        if *tick < MOVED || *now >= MOVED + ROUND_TRIP {
+            assert!(state.same(&server(*tick)), "at {now}, tick {tick}");
+        }
+    }
+}
+
+/// The sweep: at 50, 100 and 200 ms each way, a walking player moved by the server every
+/// second; how many ticks the client steps again a second, reported.
+#[test]
+fn the_sweep_of_fifty_a_hundred_and_two_hundred_ms_reports_the_ticks_stepped_again() {
+    let mut rates = Vec::new();
+    for (ms, latency) in [(50, 3_u64), (100, 6), (200, 12)] {
+        let (world, ids, _) = world();
+        let mut host = Host::new(world.clone());
+        let mut peers = two_players(&mut host, &world, latency);
+        let act = |index: usize, now: u64, client: &mut NetClient| {
+            (client.state() == ClientState::Seated).then(|| walk(index, now))
+        };
+        run(&mut host, &mut peers, 1..=120, act);
+        let moves = 8;
+        for k in 0..moves {
+            let at = host
+                .session
+                .current_world()
+                .entity(ids[0])
+                .unwrap()
+                .position;
+            host.session
+                .run(
+                    "entity.set",
+                    &json!({"id": ids[0].0, "position": [at[0] + 0.5, at[1], at[2]]}),
+                )
+                .unwrap();
+            let from = 121 + k * 60;
+            run(&mut host, &mut peers, from..=from + 59, act);
+        }
+        let peer = &peers[0];
+        let stats = *peer.predictor.as_ref().unwrap().stats();
+        let seconds = (moves * 60) as f64 / 60.0;
+        let rate = stats.resimulated as f64 / seconds;
+        println!(
+            "{ms} ms each way: {} corrections, {} ticks stepped again, {rate:.1} a second; {stats:?}",
+            stats.corrected, stats.resimulated
+        );
+        assert!(
+            stats.corrected >= moves && stats.corrected <= 2 * moves,
+            "{stats:?}"
+        );
+        // A correction steps again from the server's tick to the client's: the latency of the
+        // state, the lead of the input, a packet's wait.
+        let most = peer.lead + latency + 3;
+        assert!(stats.resimulated <= stats.corrected * most, "{stats:?}");
+        assert_eq!(host.net.seat_stats(1).unwrap().inputs_missing, 0);
+        rates.push(rate);
+    }
+    assert!(rates[0] < rates[1] && rates[1] < rates[2], "{rates:?}");
+}
+
+#[test]
+fn a_predictor_refuses_a_tick_it_predicted_and_one_too_far_ahead() {
+    let (world, ids, _) = world();
+    let state = {
+        let mut session = Session::new(world.clone());
+        session.run("sim.start", &json!({})).unwrap();
+        session.run("sim.step", &json!({"ticks": 1})).unwrap();
+        exact_states(session.live().unwrap(), &[ids[0]])[&ids[0]]
+    };
+    let mut p = Predictor::start(world.clone(), ids[0], 10, &state, None).unwrap();
+    assert!(p.predict(10, None, Vec::new()).is_err());
+    assert!(p.predict(10 + 601, None, Vec::new()).is_err());
+    p.predict(11, None, Vec::new()).unwrap();
+    // A state of a tick it never predicted is dropped, not an error.
+    assert_eq!(p.reconcile(5, &state).unwrap(), 0);
+    assert_eq!(p.stats().dropped, 1);
+    // A character that is not in the world cannot be predicted.
+    assert!(Predictor::start(world, EntityId(999), 10, &state, None).is_err());
+    // An engine session that does not play has no character state to write.
+    let mut idle = Session::new(World::new("idle", 1));
+    let error = idle
+        .set_character_state(ids[0], &gamecraft_sim::CharacterState::default())
+        .unwrap_err();
+    assert!(error.contains("sim.start"), "{error}");
 }
