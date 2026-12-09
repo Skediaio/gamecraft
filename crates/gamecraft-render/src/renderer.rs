@@ -65,6 +65,7 @@ use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
 
+use crate::downpose;
 use crate::picture_log;
 
 /// The output format: sRGB-encoded RGBA8.
@@ -2978,6 +2979,9 @@ pub struct WorldRenderer {
     plays: BTreeMap<EntityId, plays::ClipPlay>,
     /// How far each character's weapon is down, by entity ([`Self::set_down`]).
     downs: BTreeMap<EntityId, hold::Down>,
+    /// The pose each character down and alive was last drawn lying in, by entity: what it
+    /// gets up from once it is up again ([`crate::downpose`], *Getting up*).
+    lying: BTreeMap<EntityId, crate::downpose::Lying>,
     /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
     /// and node ([`Self::reload_offsets`]).
     reload_offsets: BTreeMap<(EntityId, String), Vec3>,
@@ -3688,6 +3692,7 @@ impl WorldRenderer {
             reloads: BTreeMap::new(),
             plays: BTreeMap::new(),
             downs: BTreeMap::new(),
+            lying: BTreeMap::new(),
             reload_offsets: BTreeMap::new(),
             holds: BTreeMap::new(),
             gear: BTreeMap::new(),
@@ -5971,6 +5976,7 @@ impl WorldRenderer {
             plays,
             downs,
             holds,
+            lying,
             gear,
             socket_frames,
             ..
@@ -6013,9 +6019,18 @@ impl WorldRenderer {
                 // A character in a seat sits ([`crate::seated`]) on the stance pose: its feet
                 // do not move it, so no locomotion clip plays and no foot is put on ground.
                 let seated = motion.seat != crate::seated::Seat::None;
+                // What the host says of the character being down, under the world's word
+                // ([`crate::downpose`]): one the world shows down and that is not down and
+                // alive is dead, and does not play on: a step of no time holds the pose its
+                // locomotion had, so nothing of an idle sways it.
+                let down = world
+                    .and_then(|w| w.entity(*id))
+                    .is_some_and(Entity::is_down);
+                let life = bodies.get(id).map_or(downpose::Life::Up, |b| b.life);
+                let playing = if down && !life.breathes() { 0.0 } else { dt };
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) if !seated => {
-                        state.step(set, &rig.skeleton, &motion, dt).drawn
+                        state.step(set, &rig.skeleton, &motion, playing).drawn
                     }
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
@@ -6161,6 +6176,72 @@ impl WorldRenderer {
                                 notes.push(note);
                             }
                         }
+                    }
+                }
+                // Down and alive, it breathes where it lies; up again from lying, it gets up
+                // over [`downpose::GET_UP_S`] from the pose it was last drawn lying in
+                // ([`crate::downpose`]). What the host says of it stands under the world's:
+                // one the world shows up does not breathe, one it shows down does not get up.
+                match life.shows(down) {
+                    downpose::Showing::Breathes => {
+                        let e = world.and_then(|w| w.entity(*id));
+                        // A clip named `down` in the model plays over the whole body, looped,
+                        // from the entity's own point of it; without one, the procedural breath.
+                        let clip = m
+                            .animation
+                            .as_ref()
+                            .and_then(|a| a.clips.iter().find(|c| c.name == downpose::DOWN_CLIP));
+                        if let Some(e) = e {
+                            match clip {
+                                Some(clip) => {
+                                    let play = plays::ClipPlay {
+                                        clip: clip.name.clone(),
+                                        time_s: time_s
+                                            + downpose::phase(*id) * f64::from(clip.duration),
+                                        weight: 1.0,
+                                        looped: true,
+                                        layer: plays::PlayLayer::Body,
+                                    };
+                                    let masks = plays::Masks::of(&rig.skeleton);
+                                    plays::overlay(&rig.skeleton, &masks, &mut drawn, clip, &play);
+                                }
+                                None => {
+                                    rig.skeleton.breathes(&mut drawn, &motion, *id, time_s);
+                                }
+                            }
+                            lying.insert(
+                                *id,
+                                downpose::Lying {
+                                    instance: character_pose(e, group.body),
+                                    fit: drawn.fit,
+                                    pose: drawn.pose.clone(),
+                                },
+                            );
+                        }
+                    }
+                    downpose::Showing::Rises => {
+                        let share = match life {
+                            downpose::Life::GettingUp { since_s } => {
+                                downpose::get_up_share(since_s, time_s)
+                            }
+                            _ => 1.0,
+                        };
+                        if let (Some(e), Some(from)) =
+                            (world.and_then(|w| w.entity(*id)), lying.get(id))
+                        {
+                            rig.skeleton.rises(
+                                from,
+                                character_pose(e, group.body),
+                                &mut drawn,
+                                share,
+                            );
+                        }
+                        if share >= 1.0 {
+                            lying.remove(id);
+                        }
+                    }
+                    downpose::Showing::AsItIs => {
+                        lying.remove(id);
                     }
                 }
                 let globals = rig.skeleton.globals(&drawn.pose);
@@ -6574,6 +6655,8 @@ impl WorldRenderer {
         }
         built.characters = characters;
         raised.retain(|id, _| held_now.contains_key(id));
+        // What is kept of a character down and alive goes with the character.
+        lying.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
         *holds = holds_now;
         *gear = gear_now;
         for note in notes {

@@ -9339,3 +9339,79 @@ has a test, red before green).
 Out, and left open (`attachments.md`, *Open*): a suppressor on a kit weapon's model or on a
 `weapons` slot does not silence today (`sound::shot_level_db` reads the shooter's own `model`
 only); the eyepiece's picture through an `aim_zoom` mount whose model declares no lens.
+
+### 2026-12-09: A body down and alive breathes and a revived one gets up on the picture's clock; the simulation keeps the tick it came up in, out of every hash, and a dead body's clock stands still
+
+Roadmap item M6, *What a character down and alive looks like, and getting up* (the open item
+of `design/ballistics.md`; `design/animation.md`, *Down and alive, and getting up*). A
+character at health 0 looked the same whether it was dead or down and alive on its clock, and
+a revived one was upright again in one tick. Decisions:
+
+- **Made by the engine from the skeleton, not an asset.** A breath is one turn of the ribcage
+  (about the body's forward axis through the joint at the middle of the spine, from the
+  shoulder line down to the pelvis: `spine_03` on the canonical body), by the angle that lifts
+  the base of the shoulder line 2 cm at the character's size, fifteen times a minute; a small
+  movement is a forearm's swing from its elbow or a turn of the head, one every seven seconds
+  of 1.4 s. Why no clip of the engine's own (the decisions of 2026-11-29 on captures stand):
+  the pose of a seat is made the same way, and no file under a licence the engine may ship has
+  a wounded breath. A file may say it with a clip named `down` instead, read by name and
+  played looped over the whole body; the engine's mannequin has none, so that road is
+  untested in a picture.
+- **Which body moves, how and when is a hash of the entity's id and the time**
+  (`gamecraft_math::noise` at a lattice node: the id for where a body's breath starts, the
+  number of the period for its movement), never a random source: the same body at the same
+  time always moves the same, and two bodies down together do not move as one. Rule 3 on the
+  picture's side: nothing is hashed and nothing reaches the simulation; the clock is the
+  picture's (`time_s` of the frame), so a still at a time and the frame at it agree.
+- **The host says which it is** (`BodyMotion::life`: up, down and alive, dead, or up again
+  since a time), from the simulation's record (`Sim::downed`, alive while it is not dead in
+  it) and the world (`Entity::is_down`), never the renderer asking the simulation: rule 9, as
+  the seat is handed over. The world's word stands over the record: a character the world
+  shows up does not breathe, one it shows down does not get up. So a revive done in the tick
+  of the down (the world shows it down that frame) lies one frame and rises the next, and a
+  world without the block, where 0 is dead at once, reads as dead.
+- **A dead body does not play on.** Until today the mannequin's `prone_idle` (animated: its
+  spine and head sway over four seconds) played on a corpse. The renderer now steps the
+  locomotion of a body the world shows down, that is not down and alive, with no time: the
+  pose it had is held, bit for bit from frame to frame. A body down and alive keeps its clock:
+  its prone idle plays under the breath. Chosen over a still stance pose because a pack's
+  prone idle is where its own lying is, and a corpse frozen in the pose it died in is right.
+- **Getting up is one screw motion**, over `GET_UP_S` (1.5 s), eased in and out: every joint's
+  local transform blends from the pose the body was last drawn lying in to the stance it is in
+  now, and the pelvis is carried from where it lay to where it stands by the one helical
+  motion that takes the one frame to the other, which for a body on its side is a swing up
+  about a line by its feet (the turn that rolls it off its side and the turn that stands it
+  up are one, about a diagonal). Why not a line (the instance's place lerped): a body is
+  rigid; the line would stretch the legs' bones or slide the feet, the screw keeps every
+  length and keeps the feet by where they were. Why not a clip: no `get_up` clip exists under a licence the
+  engine may ship, and one with root motion needs the instance to follow it, which is a
+  mechanism for when a pack brings such a clip. The 1.5 s is the picture's own lag behind the
+  simulation, which has the character up from the tick of its revive: short, so that the two
+  are not long apart (a shot at it in that second and a half lands on a body still rising).
+- **The simulation keeps the tick a character came back up in** (`Sim::up_since_tick`), made
+  by a revive and by a command that gives a character down and alive its health again, kept
+  half a minute, gone when it goes down again, never made for the dead a command raises (they
+  did not get up from lying alive). Why in the simulation and not read from the events: a
+  host that joins late, or a window that did not see the event, would have nothing to go by.
+  **In no state hash:** nothing in the simulation acts on it, the `revived` event and the
+  journal say the tick, and a record in the hash would move every pinned hash of a revive for
+  a picture's sake. A unit test clears the record and finds the same hash; the wasm-hash job
+  of the full gate is to confirm that no pin moved. `sim.state`, `sim.step` and `gm.overview`
+  list it as `up_since_tick` while it is kept (rule 4: whatever the engine knows, an agent
+  can ask for).
+- **What a still can do.** The renderer keeps the pose a body down and alive was last drawn
+  in; a picture that never drew it lying (a still asked between the down and the revive, with
+  no frame between) has nothing to get up from and shows the stance. Reconstructing the lying
+  pose afterwards was not built: it would guess at a pose the picture never had.
+
+Why: rule 3 (the same inputs give the same bits, here of the picture; no hash moves), rule 4
+(`up_since_tick` in the state), rule 5 and 6 (an agent's still and a running world draw the
+same), rule 8 (every rate, amplitude and time a named constant), rule 9 (the renderer reads
+what the host hands over), rule 11 (red before green: the tests were committed first and were
+red), rule 12 (no skeleton, a revive in the tick of the down, a time that is not a number:
+nothing panics, nothing changes), rule 16 (a capability in the engine; a game's own `down` or
+`get_up` clip is its pack's), rule 17 (the stills are the evidence of the full gate).
+
+Out, and left open (`animation.md`, *Not yet*): getting up as it really goes (a roll on to a
+knee, a push off a hand) is a clip or a sequence of poses for a pack to bring; a `get_up` clip
+by name is not read; a still between the down and the revive shows the stance.

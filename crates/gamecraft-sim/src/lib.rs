@@ -1606,6 +1606,12 @@ pub struct Sim {
     /// or leaves (a character down and alive keeps it: [`incapacitation`]). In
     /// the state hash only while there is any.
     bleeds: BTreeMap<EntityId, Bleeding>,
+    /// The tick each character that was down and alive came back up in, by character
+    /// ([`Sim::up_since_tick`]): a revive, or a command that gave it its health again. Kept
+    /// half a minute, for a picture that blends its getting up from it; not in the state hash:
+    /// the `revived` event and the journal say the tick, and nothing in the simulation acts on
+    /// it.
+    ups: BTreeMap<EntityId, u64>,
     /// What the plates that wear took, by character ([`wear`] docs): made by the first hit
     /// on such a plate or by `plate.set_wear`, gone when the plate is replaced or the
     /// character leaves. In the state hash only while there is any.
@@ -1941,6 +1947,7 @@ impl Sim {
             pending_downs: BTreeMap::new(),
             downs: BTreeMap::new(),
             bleeds: BTreeMap::new(),
+            ups: BTreeMap::new(),
             wear: BTreeMap::new(),
             treatments: BTreeMap::new(),
             zeros: BTreeMap::new(),

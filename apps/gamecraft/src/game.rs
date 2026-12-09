@@ -2251,7 +2251,18 @@ impl Game {
             .ids()
             .filter_map(|id| {
                 let posture = self.poses.posture_at(id, alpha)?;
-                let character = world.entity(id)?.character()?;
+                let e = world.entity(id)?;
+                let character = e.character()?;
+                // Down and alive, dead, or up again from lying: what the picture shows of it
+                // (`gamecraft_render::downpose`), from what the simulation says under the
+                // world's word.
+                let life = live.map_or(gamecraft_render::downpose::Life::Up, |sim| {
+                    gamecraft_render::downpose::Life::of(
+                        sim.downed(id).is_some_and(|downed| !downed.is_dead()),
+                        e.is_down(),
+                        sim.up_since_tick(id),
+                    )
+                });
                 // Where it sits: a seated body is posed sitting
                 // (`gamecraft_render::seated`).
                 let seat = live.and_then(|sim| sim.seated_as_driver(id)).map_or(
@@ -2291,6 +2302,7 @@ impl Game {
                         run,
                         aiming,
                         seat,
+                        life,
                     },
                 ))
             })

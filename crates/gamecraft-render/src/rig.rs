@@ -65,6 +65,10 @@ pub struct BodyMotion {
     /// Where the character sits: in no seat, in the driver's seat or in another
     /// ([`crate::seated`]).
     pub seat: crate::seated::Seat,
+    /// Down and alive, down and dead, or up again from lying down and alive
+    /// ([`crate::downpose`]): whether the picture shows it breathe where it lies, or blends
+    /// its getting up. `Up` for a character on its feet.
+    pub life: crate::downpose::Life,
 }
 
 impl Default for BodyMotion {
@@ -83,6 +87,7 @@ impl Default for BodyMotion {
             run: false,
             aiming: false,
             seat: crate::seated::Seat::None,
+            life: crate::downpose::Life::Up,
         }
     }
 }

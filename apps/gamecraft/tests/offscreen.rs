@@ -992,6 +992,11 @@ impl Pictures for SharedPictures {
                         aiming: state.aiming,
 
                         seat: gamecraft_render::seated::Seat::None,
+                        life: gamecraft_render::downpose::Life::of(
+                            state.down_alive,
+                            e.is_down(),
+                            state.up_since_tick,
+                        ),
                     },
                 ))
             })

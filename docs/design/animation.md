@@ -453,6 +453,97 @@ down by the pelvis' drop, to 1.39 m); on the engine's mannequin a drop between 0
 the head's top under a cab's roof with room to spare, the hands over the knees and on the rim,
 no leg or arm longer than its bones, and nothing moved for a body that does not sit.
 
+### Down and alive, and getting up (2026-12-09)
+
+A character at health 0 lies on its side, as one that fell (its head to the left of where it
+faced, its side on the ground). Until this day
+it looked the same whether it was dead or down and alive on its clock (`ballistics.md`, *Down,
+revive and die*), and a revived one was upright again in one tick. Built 2026-12-09 (roadmap
+M6, the open item of `ballistics.md`; `downpose.rs`): what a body down and alive does is made
+by the engine from its skeleton, as the pose of a seat is; no asset of its own is needed.
+
+- **The host says which it is**, with the body it hands over each frame
+  (`BodyMotion::life`, `downpose::Life`): `up` (on its feet), `down_alive` (the simulation's
+  record says so: `Sim::downed`, not dead in it), `dead`, or `getting_up {since_s}` (up again
+  since the simulation's time `Sim::up_since_tick` names). Both hosts fill it in: the window
+  from the simulation and the display's world, the automation's `BodyState` with `down_alive`
+  and `up_since_tick` for the CLI's and a host's pictures. The world's word stands over a
+  record that disagrees with it: a character the world shows up does not breathe, and one it
+  shows down does not get up (a revive in the tick it went down lies that frame).
+- **Down and alive: it breathes.** Over the pose it lies in (its stance's prone pose, or the
+  `prone_idle` its locomotion plays) the ribcage turns about the body's forward axis through
+  the joint at the middle of the spine, from the shoulder line down to the pelvis (`spine_03`
+  on the canonical body; the middle of what there is on any other), by the angle that lifts
+  the base of the shoulder line `BREATH_RISE_M` (0.02 m at the character's size) at the top of
+  a breath: `BREATH_HZ` (0.25) breaths a second, fifteen a minute, each body at a point of its
+  cycle of its own (a hash of its id), so bodies down together do not breathe as one. The
+  lift is towards the body's right, the side that faces the sky where it lies on its left.
+- **And now and then it moves a hand or its head.** In every period of `FIDGET_PERIOD_S`
+  (7 s) one small movement of `FIDGET_S` (1.4 s), smooth up and down: a forearm swings
+  `FIDGET_HAND_DEG` (10) from its elbow (a hand is the joint named `hand_l` or `hand_r`; a
+  model without the name has no movement of the hand), or the head turns `FIDGET_HEAD_DEG`
+  (7) and nods a third of it, as often as both hands together. Which, which way and when is
+  a hash of the entity's id and the number of the period (`gamecraft_math::noise` at a
+  lattice node), never a random source: the same body at the same time always moves the same.
+- **A file may say it with a clip instead:** a clip named `down` in the character's set plays
+  looped over the whole body while it is down and alive, on the picture's clock from the
+  entity's own point of it. The engine's mannequin has none, and no example does.
+- **Dead, it lies still.** None of the above, and its locomotion is stepped with no time from
+  the frame the world shows it down without a record that says alive: the pose it had is
+  held, so an animated `prone_idle` (the mannequin's sways its spine and head over four
+  seconds) no longer moves a corpse. A world without the block, where 0 is dead at once, says
+  nothing of it: the host's `up` is read as dead while the world shows the character down.
+- **Getting up takes `GET_UP_S` (1.5 s)**, eased in and out, from the tick the simulation says
+  the character came back up in (a revive, or a command that gave a character down and alive
+  its health again; `sim.state` lists `up_since_tick` while it is up again and for half a
+  minute). The renderer keeps the pose each body down and alive was last drawn lying in, and
+  blends: every joint's local transform from the lying pose to the stance the character is in
+  now (its weapon pose and its feet on the ground included), so no bone is stretched, and
+  the pelvis carried from where it lay to where it stands by the one screw motion that takes
+  it there: for a body on its side a swing up about a line by its feet (the turn that rolls
+  it off its side and the turn that stands it up are one, about a diagonal), so its feet stay
+  by where they were and its head travels about two metres. At 0 it is the picture it lay in;
+  at 1 the stance. A picture that never drew the body
+  lying (a still asked of a host that drew no frame between the down and the revive) has
+  nothing to get up from and shows the stance.
+- **The simulation keeps one thing more** for it: `Sim::up_since_tick`, the tick a character
+  came back up in, kept half a minute (`incapacity.rs`, `UP_SINCE_KEPT_TICKS`). Not in the
+  state hash: the `revived` event and the journal say the tick, and nothing in the simulation
+  acts on it; a unit test of `incapacity.rs` clears the record and finds the same hash. No
+  pinned hash moved. Down again, the tick goes.
+
+The same inputs give the same bits; nothing of this module is hashed and nothing reaches the
+simulation (rule 9: `gamecraft-render` reads the simulation's record through what the host
+hands over, it never asks it). A body without a pelvis does not breathe; one without hands by
+the name only turns its head; a time that is not a number, a share that is not a number and a
+pose that is not finite change nothing.
+
+**Checked** (`crates/gamecraft-render/tests/down_pose.rs`), red before green. On the CPU:
+the chooser (down and alive breathes, dead does not, up again gets up, the world's word over
+the record, a revive in the tick of the down); the get-up goes from 0 to 1 over its time,
+eased (0.15625 at a quarter, 0.5 halfway, 0.84375 at three quarters), never back, and a time
+that is not a number is up; fifteen breaths a minute from the bottom to the top, bodies do not
+breathe as one; one small movement every period and no more, the same for the same body at the
+same time, different for two bodies, smooth, never a panic at any time; on the box mannequin
+and on the engine's mannequin the breath lifts the base of the shoulder line 0.02 m towards
+the body's right, the head further, and leaves the pelvis, the lower spine and the legs to the
+bit; a head's turn moves its eyes centimetres and leaves a hand, a forearm's swing moves its
+hand and leaves the head, the pelvis and the legs (both over the breath alone at the same
+time, to the bit); getting up starts where it lay (its locals to the bit), ends standing,
+comes up and ahead and never back, never above where it stands, keeps the body's length, and
+its feet travel less far than the head does; nothing changes for a pose that is not finite, a
+share that is not a number, a body without a pelvis, a body without hands by the name. In the
+simulation: `gamecraft-sim/tests/it/revive.rs` (the tick kept half a minute to the tick, gone
+for one that goes down again, never for the dead a command raises) and
+`gamecraft-engine/tests/it/revive.rs` (`sim.step` and `sim.state` list `up_since_tick`).
+Drawn, on the full gate's GPU shard: a dead body lies still though its model's `prone_idle` is
+animated (two pictures three seconds apart, pixel for pixel, one palette to the bit), a body
+down and alive at the bottom of a breath with nothing else to move is the dead body's pose to
+the bit, at the top of the breath its shoulder line has risen 0.02 m towards the sky and slid
+nowhere, and a revived body is between lying and standing three quarters of a second after it
+came up. The stills: `down-dead.png`, `down-alive-breath-bottom.png`,
+`down-alive-breath-top.png`, `down-get-up-halfway.png`.
+
 ### Not yet
 
 - Captures under a licence the engine may ship, with directional variants, turns in place,
@@ -468,6 +559,10 @@ no leg or arm longer than its bones, and nothing moved for a body that does not 
   new play cut; a clip's root travel is not taken out and it does not steer the character (a
   clip that turns or travels shows in place); and a play on a character that the far level of
   a cell merges is not seen.
+- Getting up as it really goes (a roll on to a knee, a push off a hand): today's is one swing
+  up about the feet, the fall run back (*Down and alive, and getting up*, 2026-12-09); a
+  `get_up` clip or a sequence of poses is for a pack to bring. A `down` clip is read by name
+  only.
 
 ## Playing a clip by name
 

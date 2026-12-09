@@ -1165,6 +1165,8 @@ impl Host {
                                 run: sim.input(id).is_some_and(|i| i.run),
                                 aiming: sim.input(id).is_some_and(|i| i.aiming),
                                 seat: crate::host::SeatState::of(sim.seated_as_driver(id)),
+                                down_alive: sim.downed(id).is_some_and(|downed| !downed.is_dead()),
+                                up_since_tick: sim.up_since_tick(id),
                             },
                         ))
                     })
