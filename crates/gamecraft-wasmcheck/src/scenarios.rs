@@ -11968,16 +11968,18 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
             hidden_at = Some(tick);
         }
         let v = run(&mut play, "ai.inspect", &json!({"entity": "Blue west"}))?;
-        // The most the blue soldier knows of anyone (it faces the hider only).
+        // What the blue soldier facing the hedge knows of the hider (it also comes to know
+        // the lier across the field whenever that one stands up to fire).
         let known = v
             .get("knowledge")
             .and_then(Value::as_array)
-            .map(|known| {
+            .and_then(|known| {
                 known
                     .iter()
-                    .filter_map(|k| k.get("knowledge").and_then(Value::as_f64))
-                    .fold(0.0, f64::max)
+                    .find(|k| k.get("entity").and_then(Value::as_u64) == Some(hider))
             })
+            .and_then(|k| k.get("knowledge"))
+            .and_then(Value::as_f64)
             .unwrap_or(0.0);
         best_known = best_known.max(known);
         let v = run(&mut play, "ai.inspect", &json!({"entity": "Lier"}))?;
