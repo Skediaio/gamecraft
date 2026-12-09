@@ -8,6 +8,45 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: A seat says whether the one in it may use its own weapon: `weapons`, true unless the document says else, read where a shot would leave
+
+Roadmap M4, step 8, vehicles (`design/physics.md`, *Seats*; a game's request: a passenger
+seat from which nobody shoots, without taking the weapon away). Decisions:
+
+- **The field is `weapons`, a boolean of the seat, true by default and written only when
+  false.** It sits beside `door`: data of the document, not simulation state, read where an
+  input reaches the weapon the character carries of its own. A boolean, not a list of what
+  a seat allows: the request is a yes or a no per seat, and a list is a pack's business; if a
+  second, unrelated pack needs more, that is a decision of its own.
+- **Nothing is kept and nothing new is hashed for it.** Who sits where is hashed already
+  (`HASH_MARK_SEATS`), and a seat that says nothing of `weapons` is the text it always was, so
+  every hash of every world written before the field exists is as it was (the still world's
+  hash is taken of the document's text, so a document that sets `weapons: false` is another
+  document, as after any edit). With the default the gate `Sim::may_use_own_weapon` is true
+  wherever anybody is.
+- **The refusal is where the shot would leave, and in `sim.fire`.** `Sim::may_use_own_weapon`
+  keeps a shot from leaving (`shoot`), steadies no aim and holds no breath for it (`breathe`)
+  and moves no zero (`adjust_zeroes`); `sim.fire` is refused naming the seat, as it is for a
+  gunner serving a ring mount. The input's values are stored as ever: a `fire` still held when
+  the character gets out fires from the next tick. No event and no `problems` line: it is a
+  rule of the seat that stands while the character sits, not something that happens.
+- **What was already so stays so.** A seated character never reloaded, switched slot or
+  changed a fire mode: those presses are the walk loop's, which skips anybody seated. So
+  `weapons` false changes firing, the aim, the breath and the zero, nothing else.
+- **The picture draws the weapon lowered, as a toggle puts it.** `Sim::weapon_down` says
+  `by: "seat"` as a read (`lower::DownBy::Seat`), for the weapon of its own in the hands;
+  the window and the automation's `DownState` draw the toggle's pose, and it is up the moment
+  the character stands (no raise is animated: the sitting and the standing pose are different
+  rigs). `sim.state` says `weapon_down` as for any other cause.
+- **A seat's mount is not its own weapon.** A gunner serves the ring mount whatever `weapons`
+  says (the request); the gunner's own weapon is quiet as in any other seat.
+- **Said where it is read.** `vehicle.enter`, `vehicle.inspect`, `entity.get` (`seated`) and
+  `sim.state` (`seated.weapons`) carry it beside the seat's role: it is the seat's fact, and a
+  character on foot has none. `sim.input` notes when the weapon fields it gives act on
+  nothing. Rejected: a `can_fire` field of the character (true for a hundred reasons and false
+  for a hundred more, and this one is a document's), and a command to holster (a command
+  causes something; here the document does).
+
 ### 2026-12-08: A hedge is a species flag and a slab of leaves; a fallen trunk is a lying cylinder, and a cover says the stance its place was weighed in
 
 Roadmap M7, *Cover that knows a hedge as a wall and a fallen trunk* (`design/ai.md`, *A
@@ -38,6 +77,44 @@ hedge is a wall* and *A fallen trunk*). Decisions:
 - **A low wall is still no cover for a standing soldier.** Its places are weighed with a
   standing body; crouching behind a wall stays an open item (`ai.md`, *What is not here
   yet*), to be taken with a lean.
+
+### 2026-12-08: A split of a stack is `inventory.move` without `to`, and a slot in a box is a list of its own
+
+Two open points of the inventory screen (a rucksack of forty items showed a handful and
+nothing else; a stack of sixty rounds could not be halved to give some away). Decisions:
+
+- **No second command: `inventory.move {item, count}` without `to` splits a stack in its own
+  slot.** A command of its own (`item.split {item, count}`) was considered and dropped: a
+  split already was a move with `count`; only the place was missing. Without `to` the units
+  become a new item beside the stack, for the game master's hand at once and, with `who`, as
+  the character's timed move, checked and landed by the same code (`World::split_in_place`
+  names the slot; the slot must hold the stack whole, which a split leaves as it was in units,
+  volume and mass). One rule for the three callers: the engine's hand, `plan_transfer` and
+  the screen. Refused naming `count` and the nearest valid value: the whole stack, none, more
+  than it has, a single unit, an item on the ground, and a stack out of endless stock (a copy
+  would land and grow the stock).
+- **The screen's count entry is window state, the split is the command.** A press on a stack
+  (`ui.act {op: "split", item}`, the key `inventory_split`, Shift with the left button) opens
+  the entry at half; its plus, minus, the wheel over it and `split_count` only move a number
+  in the session; a second press, the entry's button or the key makes the split, which is
+  journaled as `inventory.move {who, item, count}`, entry for entry what an agent sends. Text
+  input is open, so the entry is half with a plus and a minus, not a field. It lies on the band
+  of the moves under way (one move row fewer while it is open): the refusal's line below it is
+  at 0.935 of the picture, where a second row would not fit at a text size of 2.
+- **A slot the layout draws in a box is a list of its own, by one rule.** `box_rows` counts the
+  rows of a box from its height, the layout's text size and the player's, as `rows_shown` does
+  for a pane; the engine keeps a scroll per box (`ui.act {op: "scroll", pane, slot, by}`, the
+  wheel over the box), bounded to the slot's items, and says it in `ui.state` as
+  `window: {first, total, fits}`; the picture draws from it and shows a sign with a count above
+  and below the box's name. Chosen over counting a box's items in the pane's list (the pane's
+  scroll is kept to its own rows, 2026-12-08) because a box is where a long slot *is*: the pane
+  cannot show it, and the box can scroll inside itself without moving anything else.
+
+Why: rule 1 (what the screen does is a command first, so an agent can do the same) and rule 4
+(nothing hidden: the scroll of a box and the count of an entry are in `ui.state`, never only
+in pixels). The state hash of a world nobody splits in does not move: nothing in the document
+or the simulation changed, `to` only became optional, and `ui.state` and `ui.act` gained
+fields (`window`, `split`) beside the ones they had.
 
 ### 2026-12-08: A prism with a convex outline is a rigid body as the hull of its extrusion, and a prism on the terrain has its walls taken down to the ground
 

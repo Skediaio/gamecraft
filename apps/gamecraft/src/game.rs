@@ -1907,16 +1907,17 @@ impl Game {
             }
             Some(Action::InventoryDrop) => self.inventory_key(inventory::InventoryKey::Drop),
             Some(Action::InventoryFold) => self.inventory_key(inventory::InventoryKey::Fold),
+            Some(Action::InventorySplit) => self.inventory_key(inventory::InventoryKey::Split),
             // Esc also calls off what the game master was placing, and closes the map and the
             // inventory screen.
             Some(Action::Release) => {
                 // Esc closes what is open, one thing at a time: the game master's camera or
-                // placing, the map, the inventory screen, a menu. With none of them open it
-                // opens the pause menu (`game/menu.rs`).
+                // placing, the map, the inventory screen (its count entry of a split first), a
+                // menu. With none of them open it opens the pause menu (`game/menu.rs`).
                 let other = self.gm_camera().is_some() || self.map_open() || self.inventory_open();
                 self.gm_cancel();
                 self.map_cancel();
-                self.inventory_close();
+                self.inventory_escape();
                 if self.menu_open() || !other {
                     self.menu_pressed();
                 }
