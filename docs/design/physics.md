@@ -448,6 +448,10 @@ ticks (the test of `take_over` with bodies).
   inner corner of an L, one through an arch's opening), a ball driven at the wall of a second
   L and held a radius from it, two rounds and four rays, hashed every second for ten seconds,
   its native checkpoints pinned.
+- **A `model` component with the `decomposed` collider (2026-12-09)** is every collision mesh
+  of its asset split into convex parts: a body of it is one rigid body with one collider per
+  part, so a crate with an open top keeps its hollow where the hull had a lid (*Convex
+  decomposition*, below).
 - **The colliders of a model's attachments are the model's (2026-12-06).** An attachment may
   declare a box and a mass (`design/attachments.md`, *A mount's collider and mass*). A fixed
   model is one fixed cuboid per box, its own first and then one per attachment that declares
@@ -479,6 +483,67 @@ ticks (the test of `take_over` with bodies).
   world over the cap has thousands waiting): it costs what it touched
   (`Sim::takeover_colliders` counts it, as `Sim::takeover_reads` does the rest); with room
   the list is walked once, until the room is gone.
+
+### Convex decomposition (2026-12-09)
+
+A `model` component with the `decomposed` collider is every collision mesh of its asset (read
+as the `trimesh` collider reads it) split into convex parts, for a model that moves: a body
+of it is one rigid body with one collider per part (`Shape::Decomposed`), each a
+`ConvexPolyhedron` as a hull is, so a crate with an open top keeps its hollow where the hull
+of its mesh had a lid. A fixed model meets as the parts too.
+
+**The parts are derived data the simulation makes itself** (AGENTS.md rule 2), through the
+physics adapter (`gamecraft_sim::physics::decompose`, the only file that names the library),
+from the triangles the host hands over for `trimesh`: once for an asset and a group of
+settings, when a model of the asset first takes the collider. They are handed to the world
+(`World::set_model_decompositions`), kept while the triangles are the same, made again when
+they change, and a host may hand them over ready-made. A document names only the settings
+and refuses one outside its range, naming the field: `resolution` (voxels along the longest
+side of a mesh, 8 to 64, 32 left out) and `max_parts` (1 to 32, 8 left out).
+
+**The split** is the library's V-HACD (its port of Mamou's *Volumetric Hierarchical
+Approximate Convex Decomposition*, in the pinned `parry3d-f64`: no dependency added). The
+triangles are voxelised on the grid and the inside is flooded from them (a hollow that opens
+upwards stays air); the volume is cut by axis-aligned planes, weighed as Mamou weighs them,
+until a part is nearly convex (a concavity of a hundredth of the whole) or the tree has 128
+leaves, whatever cap was asked for, so a crate comes apart into its floor and its walls
+before anything is merged. Each part is then the engine's own quickhull of the corners of its
+surface voxels, and over the cap the smallest part is merged into the neighbour it fits best
+(the hull that adds the least volume), so two halves of a wall go back together before a part
+grows into a hollow.
+
+**The same triangles and settings give the same parts on every platform** (rule 3): the
+triangles are sorted and their winding is not read, the split is arithmetic on the grid in a
+fixed order, every function beyond the four operations goes through the library's `libm` (the
+physics' `enhanced-determinism`), and the quickhull sorts its points. The library asserts
+where the engine returns an error; its panic is caught and is a refusal like the others.
+
+**What cannot be split is refused by name:** a mesh with no triangle, a vertex that is not
+finite, one that is flat or on a line, a corner a million metres away, or more than 16 384
+triangles (a quarter of the most a collision mesh holds). The model then collides as its
+bounding box, or as the parts of its other meshes, and `sim.state`'s `problems` say which
+entity and mesh. Until the triangles are handed over the model is its box.
+
+**What meets the parts:** the library meets each as a convex shape (a character's capsule, a
+ball, a hull); the solids of a moving body are one per part, so a character stands on the
+floor of a crate and is held by its walls; a ray or a line of sight is cut by a part's faces;
+and the spatial index grows over every part's corners. The parts a model meets are in the
+static hash under a mark of their own, only when there are any: a world without them hashes
+as it did. `entity.get` says `collider_parts`, and a body's JSON its `parts`
+(`decisions.md`, 2026-12-09).
+
+**What a decomposition costs** (AGENTS.md rule 18): voxels proportional to the cube of the
+resolution (66 by 66 by 66 at the most), for every node of a tree of at most seven levels
+about fifty passes over the node's voxels (one per cutting plane tried), and one hull per
+leaf of at most 4096 points; all of it once for an asset and a group of settings, when a
+model of it first takes the collider, never in a tick. MEASUREMENT-PENDING A body then carries one
+collider per part (8 by default, 32 at the most), each capped at 256 corners as any hull is.
+The parts reach half a voxel past the mesh (the corners of the surface voxels), so a body
+floats that far above the ground: 3 cm for a 2 m crate on the default grid. The oracle across
+targets is `decomposed-crate` of `gamecraft-wasmcheck`: a crate open on top met at the parts
+of its mesh, a ball at rest on its floor, a character stopped a radius from a second, turned
+crate's wall, and two rays, hashed every second for ten seconds, its native checkpoints
+pinned.
 
 ### Characters stay ours
 

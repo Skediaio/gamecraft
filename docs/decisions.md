@@ -8,6 +8,55 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: A model with a `body` takes the `decomposed` collider: its meshes split into convex parts by the library's V-HACD, behind the physics adapter
+
+Item 11's open point: a crate, an L-shaped beam or a chair that moves is a body whose hollow
+stays open, where the `convex` hull of its mesh had a lid over it.
+
+- **`collider: "decomposed"`**, or `{"shape": "decomposed", "resolution": 48, "max_parts":
+  8}`: every collision mesh of the asset (as the `trimesh` collider reads them) is split into
+  convex parts, and a body of the model is one rigid body with one collider per part, each a
+  `ConvexPolyhedron` the library meets as it meets a hull. A fixed model with the collider
+  meets as the parts too (a character, a ray, a projectile). Chosen over a triangle mesh for
+  a moving body (which has no inside: refused with `trimesh`, as before) and over the hull
+  (which fills a hollow).
+- **The split is the library's own V-HACD** (its port of Mamou's *Volumetric Hierarchical
+  Approximate Convex Decomposition*, in the pinned `parry3d-f64`): no dependency is added and
+  it stays behind the adapter (`gamecraft_sim::physics::decompose`, the only file that names
+  the library). The tree is cut until a part is nearly convex, in at most 128 leaves however
+  few parts are wanted, so a crate comes apart into its floor and its walls; the cap is kept
+  by merging, where the smallest part goes into the neighbour whose hull with it adds the
+  least volume, so two halves of a wall go back together before a part grows into a hollow.
+  Each part is the engine's own quickhull of the corners of its surface voxels (it refuses
+  where the library asserts; a panic of the library's is caught and is a refusal).
+- **The parts are derived data** (AGENTS.md rule 2): the simulation makes them, once for an
+  asset and a group of settings, from the triangles the host hands over for `trimesh`, when
+  a model of the asset first takes the collider, and hands them to the world
+  (`World::set_model_decompositions`); a host may hand them over ready-made. A document names
+  only the settings; nothing of the parts is written to a file. They are kept while the
+  triangles are the same and made again when they change.
+- **The same triangles and settings give the same parts on every platform** (rule 3): the
+  triangles are sorted and their winding is not read, the split is arithmetic on the voxel
+  grid in a fixed order, every function beyond the four operations goes through the library's
+  `libm` (the physics' `enhanced-determinism`), and the quickhull sorts its points. The parts
+  a model meets are in the static hash under a mark of their own, only when there are any:
+  no hash made before moves. The oracle across targets is `decomposed-crate` of
+  `gamecraft-wasmcheck`.
+- **Caps, named constants of `gamecraft-world`** (`limits.rs`): 8 to 64 voxels along the
+  longest side of a mesh, 32 left out (a 31st of the crate's 2 m); 1 to 32 parts a mesh, 8
+  left out; a mesh of more than 16 384 triangles (a quarter of the most a collision mesh
+  holds) is not split. The document refuses a setting outside its range, naming the field.
+  A mesh that cannot be split (no triangle, a vertex that is not finite, flat or on a line, a
+  corner a million metres away, too many triangles) is refused with a sentence that names
+  the mesh: the model then collides as its bounding box, or as the parts of its other meshes,
+  and `sim.state`'s `problems` say which. Until the triangles are handed over the model is
+  its box.
+- **`entity.get` says `collider_parts`** and a body's JSON its `parts`: how many colliders
+  the model's own collider is made of, as rule 4 asks.
+- **Open, written down as such:** the parts of a voxel grid reach half a voxel past the mesh
+  (a body floats that far above the ground: 3 cm for a 2 m crate on the default grid); a
+  mesh with more than 32 parts' worth of shape is merged, and what that fills is not said.
+
 ### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
 
 Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
