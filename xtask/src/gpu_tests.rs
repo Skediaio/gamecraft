@@ -109,6 +109,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "colliders", 105),
     gpu("gamecraft-render", "decals", 195),
     gpu("gamecraft-render", "depth", 155),
+    // Counted until its first gate reports: two renderers made for stills (40 s), two syncs with
+    // the mannequin uploaded (16 s), nine pictures of 960x540 (9 s), and 30 s for the rest.
+    gpu("gamecraft-render", "down_pose", 96),
     gpu("gamecraft-render", "echo", 55),
     gpu("gamecraft-render", "emissive", 80),
     gpu("gamecraft-render", "far_cache", 482),
