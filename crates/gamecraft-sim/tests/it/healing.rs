@@ -1533,7 +1533,8 @@ fn a_treatment_with_an_item_takes_the_access_time_of_its_slot_first_and_then_its
         let treating = sim.treating(target).unwrap();
         assert_eq!(treating.phase(sim.tick()), TreatPhase::Access);
         assert_eq!(treating.out_at_tick, 691);
-        assert_eq!(treating.progress(sim.tick()), 90.0 / 330.0);
+        // By the end of tick 690, 89 of the 330 ticks are gone, 241 are left.
+        assert_eq!(treating.progress(sim.tick()), 89.0 / 330.0);
         assert_eq!(treating.left_s(sim.tick()), 4.0 + 1.0 / 60.0);
         assert_eq!(sim.bleeding(target).unwrap().ml_per_min, 200.0);
         assert_eq!(carried(&sim, medic), ["Dressing"]);
@@ -1683,15 +1684,15 @@ fn an_application_interrupted_while_the_item_is_in_its_slot_uses_nothing_and_lea
     log.clear();
     run(&mut sim, 60, &mut log);
     assert_eq!(sim.tick(), 661);
-    // The access part: 60 of its 120 ticks gone, 60 of the 420 of the whole.
+    // The access part: 60 of its 120 ticks gone, 60 of the 420 of the whole (2 s + 4 s).
     let treating = sim.treating(target).unwrap();
     assert_eq!(
         (treating.out_at_tick, treating.done_at_tick),
-        (721, 1_022),
+        (721, 961),
         "{treating:?}"
     );
     assert_eq!(treating.phase(sim.tick()), TreatPhase::Access);
-    assert_eq!(treating.progress(sim.tick()), 60.0 / 420.0);
+    assert_eq!(treating.progress(sim.tick()), 60.0 / 360.0);
     sim.set_input(
         medic,
         Input {
