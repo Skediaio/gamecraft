@@ -1021,7 +1021,7 @@ fn a_mesh_without_parts_leaves_the_box_and_says_why() {
 
 #[test]
 fn the_parts_are_kept_over_a_change_and_made_again_when_the_triangles_change() {
-    let mut world = measured(ModelCollider::Decomposed(DEFAULT));
+    let world = measured(ModelCollider::Decomposed(DEFAULT));
     let crate_id = world
         .entities()
         .find(|entity| entity.model().is_some())

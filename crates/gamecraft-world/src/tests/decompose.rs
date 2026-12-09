@@ -600,7 +600,8 @@ fn a_model_with_a_body_may_be_decomposed() {
 #[test]
 fn a_model_written_auto_takes_its_asset_s_decomposed() {
     let mut w = world_with(ruin(ModelCollider::Auto), Vec::new()).unwrap();
-    let entity = w.entities().next().unwrap();
+    let id = w.entities().next().unwrap().id;
+    let collider = |w: &World| w.entity(id).and_then(|e| w.model_collider(e).cloned());
     w.set_model_defaults(BTreeMap::from([(
         ASSET.to_string(),
         ModelCollider::Decomposed(Decompose {
@@ -609,8 +610,8 @@ fn a_model_written_auto_takes_its_asset_s_decomposed() {
         }),
     )]));
     assert_eq!(
-        w.model_collider(entity),
-        Some(&ModelCollider::Decomposed(Decompose {
+        collider(&w),
+        Some(ModelCollider::Decomposed(Decompose {
             resolution: Some(48),
             max_parts: None
         }))
@@ -629,5 +630,5 @@ fn a_model_written_auto_takes_its_asset_s_decomposed() {
         }),
     )]));
     assert!(w.all_model_defaults().is_empty());
-    assert_eq!(w.model_collider(entity), Some(&ModelCollider::Box));
+    assert_eq!(collider(&w), Some(ModelCollider::Box));
 }
