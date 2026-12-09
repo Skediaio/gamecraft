@@ -400,6 +400,31 @@ Its oracles, all over the loopback with time as data:
 | bad packets | random bytes, every truncation of a valid packet and wild counts are errors, never panics |
 | the measurement | bytes a tick per client for 128 players, spread over 8 km and crowded, pinned |
 
+**Measured** (the pinned test; 128 clients, the defaults, 3 ticks of latency, no loss, the
+second 300 ticks of 600; scripted walkers at 1.5 m/s that also turn, in integers):
+
+| | Spread: 2128 entities over 8 km, 1128 of them walking | A crowd: 628 entities within 200 m, all walking |
+|---|---|---|
+| Relevant to a client, on average | 93 | 628 (all) |
+| Down, per client | 214 bytes a tick: 12.8 kB/s, 103 kbit/s | 398 bytes a tick: 23.9 kB/s, 191 kbit/s (the budget) |
+| Down, the busiest client | 309 bytes a tick: 18.5 kB/s | 398 bytes a tick: 23.9 kB/s |
+| Largest packet | 1199 bytes | 1199 bytes |
+| Records that waited for a later packet | 0 | 536 of 628 a packet: an entity is updated about 3 times a second on average, the near ones more often |
+| Up, per client (acknowledgements only) | 9.4 bytes a tick: 0.56 kB/s | the same |
+| Distances computed per send | 272,384: every client against every entity | 80,384 |
+
+A record of a walker that moved and turned is about 13 bytes. The server of the spread world
+sends 1.6 MB/s in all, that of the crowd 3.1 MB/s. Two things the numbers say for later
+steps: a crowd is bound by the budget, so the priority decides what a fight looks like (step
+9: direction, size, and a slower rate for what is far); and the all-pairs test is what the
+grid of step 9 replaces.
+
+**Found by the first run**: under loss and jitter an overtaken record named a baseline that
+the newer record had already let go, and was counted as a missing baseline (362 in the run),
+which also kept its packet from being acknowledged. Such a record is stale: the newer state
+is held. It is now counted so, and a baseline truly missing stays an error of the protocol
+that the tests hold at zero.
+
 It does not yet apply a replica to a client's world, send a document, order inputs by tick,
 or open a socket.
 
