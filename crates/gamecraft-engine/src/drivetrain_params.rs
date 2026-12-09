@@ -56,15 +56,23 @@ pub(crate) const BRAKES_PARAM_DOC: &str = "The brakes as a torque on each wheel 
     `torque_nm`). null takes the block away: the brake is `brake_force_n` again.";
 
 /// The `steering` parameter of the vehicle commands.
-pub(crate) const STEERING_PARAM_DOC: &str = "How fast the steering wheels move towards the \
-    angle asked of them (design/physics.md, *Vehicles*): {rate_dps, half_rate_mps?}. `rate_dps` \
-    (required) 1 to 720, degrees of road wheel per second at a standstill: 50 takes a \
-    25-degree lock from the centre to full lock in half a second. The rate falls with the \
-    forward speed, over 1 + (speed / half_rate_mps)^2: half at `half_rate_mps` (0.5 to 100, \
-    left out 10 m/s) and a fifth at twice it. Nothing asked takes the wheels back to the \
-    centre at the same rate. Left out or null, the wheels take the asked angle at once. A \
+pub(crate) const STEERING_PARAM_DOC: &str = "The steering of the vehicle \
+    (design/physics.md, *Vehicles*; design/vehicle-dynamics.md, *Step 8*): {rate_dps, \
+    half_rate_mps?, inertia_kg_m2?, damping_nm_s?}. While an angle is asked, the wheels move \
+    towards it at `rate_dps` (required) 1 to 720, degrees of road wheel per second at a \
+    standstill: 50 takes a 25-degree lock from the centre to full lock in half a second. The \
+    rate falls with the forward speed, over 1 + (speed / half_rate_mps)^2: half at \
+    `half_rate_mps` (0.5 to 100, left out 10 m/s) and a fifth at twice it. Once `steer` asks \
+    nothing, the steering is let go: the self-aligning moment of \
+    its tyres (each wheel's `pneumatic_trail_m` times its sideways force, read as \
+    `aligning_torque_nm`) turns it back towards straight as the vehicle rolls, against the \
+    steering's `inertia_kg_m2` (0.05 to 1000, left out 4.29: two of the default wheels) and \
+    its `damping_nm_s` (0 to 1e5 newton-metre-seconds, left out 200, about critical): it comes \
+    back at the moment over the damping, 0.4 rad/s for 80 newton-metres, and stays where it is \
+    at a standstill. Left out or null, the wheels take the asked angle at once and keep it. A \
     vehicle needs a wheel that steers to have it; a field that is not the block's is refused \
-    with the nearest, and a number out of its range by the document's check, by name.";
+    with the nearest, and a number out of its range by the document's check, by name; a \
+    steering too light for its tyres at its `wheel_substeps` is refused with the least inertia.";
 
 /// The `drivetrain` block the parameter's value gives.
 pub(crate) fn drivetrain_of(value: &Value) -> Result<Drivetrain, CommandError> {
@@ -88,7 +96,11 @@ pub(crate) fn brakes_of(value: &Value) -> Result<Brakes, CommandError> {
 
 /// The `steering` block the parameter's value gives.
 pub(crate) fn steering_of(value: &Value) -> Result<Steering, CommandError> {
-    block(value, "steering", "{rate_dps, half_rate_mps?}")
+    block(
+        value,
+        "steering",
+        "{rate_dps, half_rate_mps?, inertia_kg_m2?, damping_nm_s?}",
+    )
 }
 
 /// The block `value` gives, read as a document reads it. `name` is the parameter, `notation`

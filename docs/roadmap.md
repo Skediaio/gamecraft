@@ -45,13 +45,13 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05), saves by slot from a data menu with the list of the saved games, and one save root for slots and relative paths (2026-12-06) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); any entity can belong to another and the tick carries a mover's children: `entity.add` below a `parent`, `entity.attach`, `entity.detach` (2026-12-08); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); the vehicle sprint (2026-12-08): a heavy 4x4 as data drives and turns within its oracles, and a player drives it from the window (the driving keys, seats with doors, a seat's eye and the vehicle's orbit as cameras, a dashboard on the built-in HUD (since the same day over a picture whose camera follows the vehicle too: `view.render`'s `hud` shows the seated character's), and since the follow-up of the same day a seated pose made from the skeleton and the seat's eye as the simulation's); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); vehicle dynamics step 8, a steering that is a state the tyres' self-aligning moment moves when the driver lets go, and a handbrake turn (2026-12-09); a character picks up, charges and throws a body (2026-12-05); any entity can belong to another and the tick carries a mover's children: `entity.add` below a `parent`, `entity.attach`, `entity.detach` (2026-12-08); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); the vehicle sprint (2026-12-08): a heavy 4x4 as data drives and turns within its oracles, and a player drives it from the window (the driving keys, seats with doors, a seat's eye and the vehicle's orbit as cameras, a dashboard on the built-in HUD (since the same day over a picture whose camera follows the vehicle too: `view.render`'s `hud` shows the seated character's), and since the follow-up of the same day a seated pose made from the skeleton and the seat's eye as the simulation's); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08); a seat's `weapons` says whether the one in it may use the weapon it carries of its own (2026-12-09) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08); what a character down and alive looks like, a breath and now and then a small movement made from the skeleton with a dead body lying still, and getting up over 1.5 s after a revive from the tick the simulation keeps out of every hash (2026-12-09, `design/animation.md`, *Down and alive, and getting up*) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); getting up as it really goes, from a pack's clip |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -147,8 +147,15 @@ found these gaps, now part of the milestones named:
   and `sim.state`, and the oracles in tests (`design/vehicle-dynamics.md`, *Step 2*, *As
   built*), the four scenes with a car re-pinned natively and in wasm; **grip per surface**
   (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
-  asphalt to ice, wet under rain, read by every wheel. Open of it: the self-aligning moment
-  and a handbrake turn. Steps 3 and 4 are done (2026-12-06: the M4 row above).
+  asphalt to ice, wet under rain, read by every wheel. Open of it: the limit circle, and a
+  wet surface that dries. Steps 3 and 4 are done (2026-12-06: the M4 row above).
+  **Vehicle dynamics step 8, the steering's own state and the handbrake turn, is done
+  (2026-12-09)**: the two items step 2 left open. With a `steering` block, `steer` 0 lets the
+  steering go and the self-aligning moment of its tyres (`pneumatic_trail_m`, a wheel's field)
+  brings it back towards straight as the vehicle rolls, against the block's `inertia_kg_m2`
+  and `damping_nm_s`; a wheel the handbrake holds slides as a whole, so a car at speed swings
+  its tail; no pinned hash moves; the scene `handbrake-turn` pins it natively and in wasm
+  (`design/vehicle-dynamics.md`, *Step 8*).
   **Step 5, a game that shows it, is done (2026-12-08)**: Ridgeback Run
   (`examples/ridgeback-run`, example 4), a time trial whose car is these four steps as they
   are, on three of the engine's surfaces, dry and in the rain; what it asked of the engine is
@@ -384,7 +391,7 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   entities since 2026-11-26, a `flow` that carries swimmers, waders and loose bodies along since
   2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
   and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
-  a line, and several surfaces in one picture, are open.
+  a line since 2026-12-08 (`design/water.md`, *Rivers*); several surfaces in one picture are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -634,8 +641,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     off). A `flow` on the water that carries what is in it along, a swimmer at the whole flow, a
     wader by a share of it, a loose body by drag, with `water_flow_mps` in the ground queries and
     `sim.state`: done 2026-12-08. Swimming 2026-12-05 and diving, breath under water and drowning
-    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). Open: several surfaces in
-    one picture, a river along a line.
+    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). A river along a line, a
+    `river` on the `water` component: a strip along a course with a level per point and a current
+    that runs along it, read by every rule that reads an area, drawn as a sloped strip: done
+    2026-12-08 (`design/water.md`, *Rivers*). Open: several surfaces in one picture.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
@@ -904,7 +913,7 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     points together, 0.01 m between points, 0.01 m2 of area; a ring that crosses, touches or
     holds another is refused naming its field), read whichever way round they are written and
     stored the one way round (one given the other way is reversed; `entity.add` says so in
-    `notes`), and a prism stands upright and is never a `body`. Characters are pushed out by its walls and
+    `notes`); a prism without a `body` stands upright. Characters are pushed out by its walls and
     round its inner corners, a ray is cut through its walls, roof and floor (wall by wall, so a
     courtyard measures the wall it is in), a line of sight and a projectile meet it, the
     physics holds its surface as a fixed triangle mesh a body rests on, the navigation raster
@@ -914,8 +923,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     refused. A world without a prism keeps every hash: the kind is the last of the enum, the
     three fields are written only when set, the far levels write a prism's rings only for a
     prism, and the physics inserts its collider only for one (`prism-footprint` is the
-    wasmcheck oracle; no hash moved). Open: a prism that is a rigid body, a prism tilted or
-    swept along a slope.
+    wasmcheck oracle; no hash moved). ~~Open: a prism that is a rigid body, a prism tilted or
+    swept along a slope.~~ Done 2026-12-08 (`decisions.md`, *A prism with a convex outline is a
+    rigid body*): a prism with a `body` is the hull of its extrusion (a convex outline of
+    at most 128 points, no holes: the document refuses the others, naming the corner, the
+    holes, the count or the base), it tilts as it tumbles and a ray, a character, the raster
+    and the index meet it turned; `shape.base` `terrain` takes a standing prism's walls down
+    to the ground under each corner from one function (`Shape::bottoms_on`) for the physics,
+    the rays, the characters' solids, the raster and the renderer, and the collider follows a
+    change of the ground under a running world. `prism-body` is the wasmcheck oracle; a flat
+    prism and a world without one keep every hash.
 
 **Done when:** an agent builds a world of at least 4 km from commands alone (edited terrain,
 forests, roads, a town of prefabs), saves it as a project with a mod layered over it, loads it
@@ -1076,7 +1093,10 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   into the nearest free seat with a door, out by the seat's door, and `seat_next`/`seat_previous`
   inside; and a round through the cabin goes on into the seated characters; since the
   follow-up of the same day the one seated is drawn sitting, a pose made from its skeleton,
-  and the seat's eye is where the simulation has the player's eyes);
+  and the seat's eye is where the simulation has the player's eyes; since 2026-12-09 a seat's
+  `weapons` (true) says whether the one in it may use the weapon it carries of its own: false
+  keeps it quiet while the character sits there and the picture draws it lowered, a seat's
+  mount is served as ever, and no hash changes; `design/physics.md`, *Seats*);
 - hit zones with armour from data (**done 2026-12-08**): each wheel, the engine, the fuel tank
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events
@@ -1745,8 +1765,9 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   Escape, or when the other goes out of reach, is gone or may no longer be taken from; the character
   stands still meanwhile and the simulation runs on. Magazines show by feel (the HUD profile's
   bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
-  **Open:** scrolling a long slot (the rest is counted, "+N more"), egui-winit (the window feeds
-  the screen through its own pointer path, `design/ui.md`), a split of a stack on the screen.
+  **Open:** egui-winit (the window feeds the screen through its own pointer path,
+  `design/ui.md`). (A long slot in a box and a split of a stack on the screen were open here
+  until 2026-12-08; see the bullet below.)
 - ~~**Folded containers on the inventory screen**~~: done 2026-12-06 (`design/ui.md`,
   `decisions.md`, 2026-12-06). An item that holds items and sits in a slot is one row, with a
   mark, its name and a count of what it holds, until a press unfolds it in place (the key bound
@@ -1757,6 +1778,18 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   journal. A container starts folded unless its item kind says `starts_folded: false`. The
   example pack's kit (`examples/inventory-demo`, `evidence-fold.json`). **Open:** unfolding
   near the bottom of a full list does not scroll its rows into view.
+- ~~**A long slot and a split of a stack on the inventory screen**~~: done 2026-12-08
+  (`design/ui.md`, `decisions.md`, 2026-12-08). A slot the layout draws in a box is a list of
+  its own: the box shows as many item rows as it is tall (`box_rows`, one rule for the engine,
+  the window and a picture), the wheel over it and `ui.act {op: "scroll", pane, slot, by}`
+  scroll it, bounded to the slot's items, `ui.state` says what it shows (`window`), and a sign
+  above and below its name counts what is left out. A stack splits through a count entry (the
+  key `inventory_split`, Shift with the left button: half the stack, a plus and a minus, a
+  *Split* button, Escape) into `inventory.move {who, item, count}` without `to`, which takes
+  the units off the stack into a new item beside it; refusals name `count` and the nearest
+  valid value. Tests: `gamecraft-engine`'s `tests/it/inventory.rs`,
+  `tests/it/ui_screen.rs`, the renderer's, the window's, and a still of each in
+  `gamecraft-cli`'s `gpu.rs` (`out/inv-split-evidence/`).
 - ~~**Pack fonts**~~: done 2026-12-05 (`design/ui.md`, *Fonts*; `decisions.md`, 2026-12-05). A
   pack names two fonts by id in `pack.json` (`fonts: {body, title?}`), TrueType or OpenType
   files under `assets/fonts/` with their licence records (CC0 or CC-BY in this repository), and

@@ -1038,7 +1038,7 @@ fn the_grip_of_a_tyre_is_data_through_the_commands_and_refused_by_name() {
     let grip = json!({"peak_friction": 1.2, "load_sensitivity": 0.05, "reference_load_n": 3500,
         "cornering_stiffness_n_per_rad": 50000, "slip_stiffness": 18, "relaxation_length_m": 0.3,
         "lateral_shape": 1.4, "lateral_curvature": -1, "longitudinal_shape": 1.5,
-        "longitudinal_curvature": 0.5});
+        "longitudinal_curvature": 0.5, "pneumatic_trail_m": 0.05});
     let mut front = json!({"position": [-0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": 220});
     for (name, value) in grip.as_object().unwrap() {
         front[name] = value.clone();
@@ -1124,6 +1124,16 @@ fn the_grip_of_a_tyre_is_data_through_the_commands_and_refused_by_name() {
             "longitudinal_curvature",
             json!(-9),
             vec!["vehicle.wheels[0].longitudinal_curvature", "-5"],
+        ),
+        (
+            "pneumatic_trail_m",
+            json!(6.0),
+            vec!["vehicle.wheels[0].pneumatic_trail_m", "5"],
+        ),
+        (
+            "pneumatic_trail_m",
+            json!(-0.1),
+            vec!["vehicle.wheels[0].pneumatic_trail_m", "from 0 to"],
         ),
     ] {
         refuse(
@@ -1332,5 +1342,145 @@ fn a_tyre_reads_the_surface_under_it_and_the_rain() {
             (wheel["grip"].as_f64().unwrap() - 0.07).abs() < 1e-12,
             "{wheel}"
         );
+    }
+}
+
+#[test]
+fn a_steering_block_is_data_through_the_commands_and_a_steering_let_go_comes_back() {
+    let steering =
+        |rate_dps: f64, inertia_kg_m2: f64, damping_nm_s: f64| gamecraft_world::Steering {
+            rate_dps,
+            half_rate_mps: gamecraft_world::limits::STEER_HALF_RATE_DEFAULT_MPS,
+            inertia_kg_m2,
+            damping_nm_s,
+        };
+    let mut s = Session::new(world_with_car_at("Car", 0.65, |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(220.0);
+        }
+        vehicle.steering = Some(steering(
+            120.0,
+            gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
+            gamecraft_world::limits::STEER_DAMPING_DEFAULT_NM_S,
+        ));
+    }));
+    // The block is written as the document writes it: its inertia and damping only when given.
+    let steering_of = |s: &mut Session| {
+        s.run("entity.get", &json!({"id": "Car"})).unwrap()["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "vehicle")
+            .unwrap()["steering"]
+            .clone()
+    };
+    assert_eq!(steering_of(&mut s), json!({"rate_dps": 120.0}));
+    let given = json!({"rate_dps": 120.0, "inertia_kg_m2": 2.5, "damping_nm_s": 0.0});
+    let answer = s
+        .run("vehicle.set", &json!({"entity": "Car", "steering": given}))
+        .unwrap();
+    assert_eq!(answer["vehicle"]["steering"], given, "{answer}");
+    assert_eq!(steering_of(&mut s), given);
+    // Unknown by the nearest, out of range by name with the range: the document's check.
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "steering": {"rate_dps": 60.0, "dampening": 4.0}}),
+        &[
+            "`steering.dampening` is not a field of `steering`",
+            "it has rate_dps, half_rate_mps, inertia_kg_m2, damping_nm_s",
+        ],
+    );
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "steering": {"rate_dps": 60.0, "inertia_kg_m2": 0.0}}),
+        &["vehicle.steering.inertia_kg_m2 is 0", "0.05 to 1000"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "steering": {"rate_dps": 60.0, "damping_nm_s": -1.0}}),
+        &["vehicle.steering.damping_nm_s is -1", "from 0 to"],
+    );
+    // With no damping the steering weaves: the default's for the drive.
+    s.run(
+        "vehicle.set",
+        &json!({"entity": "Car", "steering": {"rate_dps": 120.0}}),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    s.run(
+        "sim.input",
+        &json!({"entity": "Car", "throttle": 1.0, "steer": 0.0}),
+    )
+    .unwrap();
+    let mut speed = 0.0;
+    for _ in 0..20 {
+        s.run("sim.step", &json!({"seconds": 1})).unwrap();
+        speed = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap()["speed_mps"]
+            .as_f64()
+            .unwrap();
+        if speed >= 9.0 {
+            break;
+        }
+    }
+    assert!(speed >= 9.0, "{speed} m/s");
+    // Half a lock held: the wheels are there, and their tyres' moment turns them back.
+    s.run(
+        "sim.input",
+        &json!({"entity": "Car", "throttle": 1.0, "steer": 0.5}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 30})).unwrap();
+    let held = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    let moment = |read: &Value| {
+        read["wheels"][0]["aligning_torque_nm"].as_f64().unwrap()
+            + read["wheels"][1]["aligning_torque_nm"].as_f64().unwrap()
+    };
+    let held_deg = held["steer_deg"].as_f64().unwrap();
+    assert!(held_deg > 20.0, "{held}");
+    assert!(moment(&held) <= 0.0, "never further out: {held}");
+    // Let go: it comes back towards straight as the car rolls, its tyres' moment with it:
+    // on its way after three seconds, home within two degrees after six. At this lock the
+    // front tyres start at their peak, where the trail is nothing, so the steering waits
+    // for the car to slow a little first.
+    s.run(
+        "sim.input",
+        &json!({"entity": "Car", "throttle": 1.0, "steer": 0.0}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"seconds": 3})).unwrap();
+    let on_the_way = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(
+        on_the_way["steer_deg"].as_f64().unwrap() < held_deg - 0.5 && moment(&on_the_way) <= 0.0,
+        "three seconds on it is on its way back: {on_the_way}"
+    );
+    s.run("sim.step", &json!({"seconds": 3})).unwrap();
+    let back = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(
+        back["steer_deg"].as_f64().unwrap().abs() < 2.0,
+        "let go, the steering comes back: {back}"
+    );
+    assert!(back["speed_mps"].as_f64().unwrap() > 2.0, "{back}");
+    // A steering too light for its tyres is refused while playing, naming the field and the
+    // least inertia.
+    s.run(
+        "vehicle.set",
+        &json!({"entity": "Car", "steering": {"rate_dps": 60.0, "inertia_kg_m2": 0.05,
+            "damping_nm_s": 200.0}}),
+    )
+    .unwrap();
+    let state = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let problems = state["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{state}");
+    let problem = problems[0].as_str().unwrap();
+    for part in [
+        "'s vehicle was not made",
+        "steering.inertia_kg_m2",
+        "would ring on it at 8 substeps: give at least",
+    ] {
+        assert!(problem.contains(part), "{part}: {problem}");
     }
 }

@@ -153,7 +153,9 @@ const SHAPE_FIELDS: &[Field] = &[
         "\"box\"|\"sphere\"|\"cylinder\"|\"prism\"",
         None,
         "Required. A box (turned with the entity), a sphere, an upright cylinder, or a prism: an \
-         outline extruded over height_m, upright, a fixed collider never a rigid body.",
+         outline extruded over height_m. A prism stands upright, unless it has a `body`: a \
+         convex outline without holes is then a rigid body, the hull of its extrusion, and \
+         tumbles as it is pushed.",
     ),
     field(
         "size",
@@ -169,6 +171,16 @@ const SHAPE_FIELDS: &[Field] = &[
         Some("m"),
         "A prism's height, 0.001 to 10000, before the entity's y scale: it stands on the \
          entity's position. Only a prism has it.",
+    ),
+    field(
+        "base",
+        "\"flat\"|\"terrain\"",
+        None,
+        "Where the bottom of a prism is; only a prism has it. flat (the default, left out): on \
+         the entity's base. terrain: the bottom follows the ground under each corner of the \
+         outline and of its holes, and the roof stays at height_m, so a building on a hillside \
+         neither floats over its low corner nor sinks at its high one. The world must then have \
+         a terrain, and the prism stands still (no `body`: a rigid prism has a flat bottom).",
     ),
     field(
         "outline",
@@ -1049,6 +1061,23 @@ const WATER_FIELDS: &[Field] = &[
          a share that grows with the depth, a loose rigid body by drag. Left out (or [0, 0]): \
          still water, which carries nothing.",
     ),
+    field(
+        "river",
+        "{points, levels_m, width_m?, speed_mps?}|null",
+        None,
+        "A river instead of an area. points: the course, [[x, z], ...] offsets from the entity's \
+         position (turned by its rotation_y_deg, times its scale along x and z), 2 to 256 \
+         points from the source to the mouth, consecutive points at least 0.01 m apart. \
+         levels_m: the height of the surface above the entity's position (times its scale along \
+         y) at each point of the course, one per point, each at most the one before it (a river \
+         falls or stays level). width_m: 0.1 to 500 metres, default 6 (times the middle of the \
+         scale). speed_mps: how fast the water runs in mid-stream, 0 to 20 metres per second, \
+         default 0 (still water); a quarter of it at the banks. Water lies within half the width \
+         of the course, and its level and flow there follow the nearest piece of the course. \
+         With a river, level_m is 0, the outline is empty and the flow is [0, 0]: a water is an \
+         area or a river, never both. water.add takes world points and makes the offsets. Left \
+         out: the water is an area.",
+    ),
 ];
 
 const CABLE_FIELDS: &[Field] = &[
@@ -1739,7 +1768,7 @@ const VEHICLE_FIELDS: &[Field] = &[
         wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, \
         tyre_damping_n_s_per_m, peak_friction, load_sensitivity, reference_load_n, \
         cornering_stiffness_n_per_rad, slip_stiffness, relaxation_length_m, lateral_shape, \
-        lateral_curvature, longitudinal_shape, longitudinal_curvature}]",
+        lateral_curvature, longitudinal_shape, longitudinal_curvature, pneumatic_trail_m}]",
         None,
         "Required, 1 to 32. The wheels in the entity's own frame: `position` [x, y, z] from \
          its base (required); `radius_m` 0.01 to 50 (left out 0.35); `suspension_m` the \
@@ -1765,7 +1794,10 @@ const VEHICLE_FIELDS: &[Field] = &[
          `relaxation_length_m` 0.01 to 5 m (0.2) how far it rolls before its sideways force \
          follows a new slip, and `lateral_shape`, `longitudinal_shape` 1 to 2 (1.3, 1.65) and \
          `lateral_curvature`, `longitudinal_curvature` -5 to 0.9 (0), the shape of its two \
-         force curves (`design/vehicle-dynamics.md`, *Step 2*). A wheel rolls towards the \
+         force curves (`design/vehicle-dynamics.md`, *Step 2*); and `pneumatic_trail_m` 0 to \
+         5 m (0.08 of the wheel's radius), how far behind the centre of its contact its \
+         sideways force acts while it hardly slides, the self-aligning moment of a steering \
+         wheel (`design/vehicle-dynamics.md`, *Step 8*). A wheel rolls towards the \
          entity's -z, its facing.",
     ),
     field(
@@ -1891,14 +1923,17 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "steering",
-        "{rate_dps, half_rate_mps?}",
+        "{rate_dps, half_rate_mps?, inertia_kg_m2?, damping_nm_s?}",
         None,
-        "How fast the steering wheels move towards the angle asked of them, falling with the \
-         speed (design/physics.md, *Vehicles*): `rate_dps` 1 to 720, degrees of road wheel per \
-         second at a standstill (50 takes a 25-degree lock from the centre in half a second), \
-         halved at `half_rate_mps` 0.5 to 100 m/s (10); nothing asked takes them back to the \
-         centre at the same rate. Left out: they take the asked angle at once. Written only \
-         when given.",
+        "The steering: how fast the steering wheels move towards the angle asked of them, \
+         falling with the speed (design/physics.md, *Vehicles*), and how their tyres bring \
+         them back once let go (design/vehicle-dynamics.md, *Step 8*): `rate_dps` 1 to 720, \
+         degrees of road wheel per second at a standstill (50 takes a 25-degree lock from the \
+         centre in half a second), halved at `half_rate_mps` 0.5 to 100 m/s (10); asked \
+         nothing, the wheels come back towards straight by their tyres' self-aligning moment \
+         as the vehicle rolls, against `inertia_kg_m2` 0.05 to 1000 (4.29) and `damping_nm_s` 0 \
+         to 1e5 newton-metre-seconds (200). Left out: they take the asked angle at once and \
+         keep it. Written only when given.",
     ),
     field(
         "zones",
@@ -2257,11 +2292,13 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "water",
         summary: "An area covered by a flat water surface at one level, over an outline of the \
-                  ground plane or everywhere (the sea). A character whose feet are under it \
-                  wades, slower by the depth, and water deeper than 1.5 m is refused; rays and \
-                  projectiles pass through it. A `flow` makes it carry what is in it: a \
-                  swimmer, a wader, a loose body. Drawn as the renderer's water: one surface, \
-                  the sea or the largest area.",
+                  ground plane or everywhere (the sea); or, with `river`, a strip of water along \
+                  a course whose surface falls from point to point and whose water runs along \
+                  it. A character whose feet are under it wades, slower by the depth, and water \
+                  deeper than 1.5 m is refused (or swum); rays pass through it and rounds are \
+                  slowed in it. A `flow`, or a river's `speed_mps`, makes it carry what is in it: \
+                  a swimmer, a wader, a loose body. Drawn as the renderer's water: the sea, each \
+                  area as a pond and each river as a strip along its course.",
         fields: WATER_FIELDS,
         minimal: || json!({"type": "water"}),
         example: || json!({"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}),
@@ -2351,7 +2388,8 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "body",
         summary: "A rigid body: while a simulation runs the physics moves the entity's `shape` \
-                  (a box, a cylinder or a sphere) or, without one, its `model`'s bounding box. It \
+                  (a box, a cylinder, a sphere, or a convex prism without holes) or, without one, \
+                  its `model`'s bounding box. It \
                   falls, tumbles, lands and sleeps, and every tick its position and three angles \
                   are written back into the entity. body.add, body.set_velocity, body.impulse and \
                   body.teleport drive it while playing. Not on a character (one stands upright), nor \
@@ -2654,15 +2692,26 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     ),
     (
         "shape",
-        &[|| {
-            json!({
-                "type": "shape",
-                "kind": "prism",
-                "height_m": 3,
-                "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
-                "holes": [[[2.0, 2.0], [2.0, 4.0], [6.0, 4.0], [6.0, 2.0]]],
-            })
-        }],
+        &[
+            || {
+                json!({
+                    "type": "shape",
+                    "kind": "prism",
+                    "height_m": 3,
+                    "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+                    "holes": [[[2.0, 2.0], [2.0, 4.0], [6.0, 4.0], [6.0, 2.0]]],
+                })
+            },
+            || {
+                json!({
+                    "type": "shape",
+                    "kind": "prism",
+                    "height_m": 3,
+                    "base": "terrain",
+                    "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+                })
+            },
+        ],
     ),
     (
         "treatment",
@@ -2680,6 +2729,21 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "joint", "kind": "spherical", "cone_deg": 30.0, "axis": [0.0, 1.0, 0.0]}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
+    ),
+    // A water is an area or a river: the example shows an area, this one a river.
+    (
+        "water",
+        &[|| {
+            json!({
+                "type": "water",
+                "river": {
+                    "points": [[0.0, 0.0], [40.0, -2.0], [90.0, 4.0]],
+                    "levels_m": [0.0, -0.6, -1.5],
+                    "width_m": 5.0,
+                    "speed_mps": 1.2,
+                },
+            })
+        }],
     ),
 ];
 

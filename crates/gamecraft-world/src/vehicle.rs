@@ -19,26 +19,28 @@ use crate::error::Ctx;
 use crate::limits::{
     ANTI_ROLL_MAX_N_PER_M, FUEL_CAPACITY_MAX_L, FUEL_LEAK_DEFAULT_L_PER_S, FUEL_LEAK_MAX_L_PER_S,
     MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT, SEAT_ROLE_MAX_CHARS,
+    STEER_DAMPING_DEFAULT_NM_S, STEER_DAMPING_MAX_NM_S, STEER_DAMPING_MIN_NM_S,
     STEER_HALF_RATE_DEFAULT_MPS, STEER_HALF_RATE_MAX_MPS, STEER_HALF_RATE_MIN_MPS,
+    STEER_INERTIA_DEFAULT_KG_M2, STEER_INERTIA_MAX_KG_M2, STEER_INERTIA_MIN_KG_M2,
     STEER_RATE_MAX_DPS, STEER_RATE_MIN_DPS, TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD,
     TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN,
     TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LOAD_SENSITIVITY_MAX, TYRE_PEAK_FRICTION_MAX,
-    TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_MAX_N,
-    TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_MAX_M, TYRE_RELAXATION_LENGTH_MIN_M,
-    TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_MAX_M, TYRE_SIDEWALL_MIN_M,
-    TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M,
-    VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
-    VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M,
-    VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG,
-    VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX,
-    VEHICLE_WHEEL_SUBSTEPS_DEFAULT, VEHICLE_WHEEL_SUBSTEPS_MAX, VEHICLE_WHEELS_MAX,
-    VEHICLE_ZONES_MAX, WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX,
-    WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX, WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG,
-    WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M,
-    WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
-    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M, ZONE_ARMOUR_MAX_MM, ZONE_BOX_MAX_M,
-    ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS, ZONE_PART_MAX_CHARS,
-    ZONE_PART_WHEEL, ZONE_PARTS, ZONE_RICOCHET_DEFAULT_DEG,
+    TYRE_PEAK_FRICTION_MIN, TYRE_PNEUMATIC_TRAIL_MAX_M, TYRE_PNEUMATIC_TRAIL_MIN_M,
+    TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_MAX_N, TYRE_REFERENCE_LOAD_MIN_N,
+    TYRE_RELAXATION_LENGTH_MAX_M, TYRE_RELAXATION_LENGTH_MIN_M, TYRE_SHAPE_MAX, TYRE_SHAPE_MIN,
+    TYRE_SIDEWALL_MAX_M, TYRE_SIDEWALL_MIN_M, TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN,
+    TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M, VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT,
+    VEHICLE_DRAG_MAX, VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT,
+    VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N,
+    VEHICLE_MAX_STEER_DEFAULT_DEG, VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT,
+    VEHICLE_SEATS_MAX, VEHICLE_WHEEL_SUBSTEPS_DEFAULT, VEHICLE_WHEEL_SUBSTEPS_MAX,
+    VEHICLE_WHEELS_MAX, VEHICLE_ZONES_MAX, WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_DAMPING_DEFAULT,
+    WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX, WHEEL_MASS_MAX_KG,
+    WHEEL_MASS_MIN_KG, WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M,
+    WHEEL_SPRING_MAX_N_PER_M, WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX,
+    WHEEL_SUSPENSION_DEFAULT_M, WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M, ZONE_ARMOUR_MAX_MM,
+    ZONE_BOX_MAX_M, ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS,
+    ZONE_PART_MAX_CHARS, ZONE_PART_WHEEL, ZONE_PARTS, ZONE_RICOCHET_DEFAULT_DEG,
 };
 use crate::vehicle_sound::VehicleSound;
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
@@ -218,6 +220,14 @@ pub struct Wheel {
     /// [`crate::limits::TYRE_CURVATURE_DEFAULT`]. Written only when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub longitudinal_curvature: Option<f64>,
+    /// How far behind the centre of its contact the tyre's sideways force acts while it hardly
+    /// slides: its pneumatic trail, metres, [`TYRE_PNEUMATIC_TRAIL_MIN_M`] to
+    /// [`TYRE_PNEUMATIC_TRAIL_MAX_M`], which gives a steering wheel its self-aligning moment
+    /// (`docs/design/vehicle-dynamics.md`, *Step 8*). Left out:
+    /// [`crate::limits::TYRE_PNEUMATIC_TRAIL_SHARE`] of the wheel's radius. Written only when
+    /// given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pneumatic_trail_m: Option<f64>,
 }
 
 /// An anti-roll bar of a vehicle: a torsion spring between the two wheels of an axle. When
@@ -532,6 +542,15 @@ impl Wheel {
                 )?;
             }
         }
+        if let Some(v) = self.pneumatic_trail_m {
+            ctx.range(
+                || at("pneumatic_trail_m"),
+                v,
+                TYRE_PNEUMATIC_TRAIL_MIN_M,
+                TYRE_PNEUMATIC_TRAIL_MAX_M,
+                " metres behind the centre of the contact",
+            )?;
+        }
         Ok(())
     }
 }
@@ -568,6 +587,7 @@ impl Default for Wheel {
             lateral_curvature: None,
             longitudinal_shape: None,
             longitudinal_curvature: None,
+            pneumatic_trail_m: None,
         }
     }
 }
@@ -1099,6 +1119,14 @@ pub struct Seat {
     #[serde(default = "is_true")]
     #[serde(skip_serializing_if = "is_true")]
     pub door: bool,
+    /// Whether the one seated here may use the weapon it carries of its own (since
+    /// 2026-12-09; `docs/design/physics.md`, *Seats*): `false` keeps that weapon quiet while
+    /// the character sits there, whatever its input's `fire`, `aiming` and `reload` say, and
+    /// the picture draws it lowered. It says nothing of a `mount`: a gunner serves it as ever.
+    /// Left out: true, the weapon is used as it is on foot. Written only when false.
+    #[serde(default = "is_true")]
+    #[serde(skip_serializing_if = "is_true")]
+    pub weapons: bool,
     /// The ring mount a gunner seated here traverses and fires (`docs/design/physics.md`,
     /// *A ring mount*): the nodes of the model that turn, the launcher, the limits and the
     /// rates. Left out: nobody seated here serves a weapon.
@@ -1126,6 +1154,8 @@ struct SeatFields {
     eye: Option<[f64; 3]>,
     #[serde(default = "seat_door_default")]
     door: bool,
+    #[serde(default = "seat_weapons_default", deserialize_with = "seat_weapons")]
+    weapons: bool,
     #[serde(default)]
     mount: Option<crate::RingMount>,
 }
@@ -1133,6 +1163,23 @@ struct SeatFields {
 /// A seat's `door` when a file leaves it out.
 fn seat_door_default() -> bool {
     true
+}
+
+/// A seat's `weapons` when a file leaves it out: the occupant may use its own weapon, as it
+/// always could before the field existed.
+fn seat_weapons_default() -> bool {
+    true
+}
+
+/// A seat's `weapons` as a file gives it: true or false. Anything else is refused naming the
+/// field, with the reason (a plain boolean's message names no field of the seat).
+fn seat_weapons<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool::deserialize(deserializer).map_err(|why| {
+        serde::de::Error::custom(format!("`weapons` of a seat must be true or false: {why}"))
+    })
 }
 
 impl<'de> Deserialize<'de> for Seat {
@@ -1152,6 +1199,7 @@ impl<'de> Deserialize<'de> for Seat {
             camera,
             eye: fields.eye,
             door: fields.door,
+            weapons: fields.weapons,
             mount: fields.mount,
         })
     }
@@ -1169,6 +1217,7 @@ impl Seat {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         }
     }
@@ -1177,6 +1226,20 @@ impl Seat {
     pub fn with_role(mut self, role: &str) -> Seat {
         self.role = role.to_owned();
         self
+    }
+
+    /// The same seat, saying whether the one in it may use the weapon it carries of its own
+    /// ([`Seat::weapons`]).
+    pub fn with_weapons(mut self, weapons: bool) -> Seat {
+        self.weapons = weapons;
+        self
+    }
+
+    /// Whether the one seated here may use the weapon it carries of its own: the seat's
+    /// `weapons`, true unless the document says else. Not simulation state: it is read where
+    /// an input reaches that weapon.
+    pub fn own_weapons(&self) -> bool {
+        self.weapons
     }
 
     /// Whether the seat is entered from outside, through its door.
@@ -1385,10 +1448,11 @@ pub struct Vehicle {
     /// when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brakes: Option<Brakes>,
-    /// How fast the steering wheels move towards the angle asked of them, falling with the
-    /// speed, and back to the centre when nothing is asked (`docs/design/physics.md`,
-    /// *Vehicles*). Left out: the wheels take the asked angle at once, as before. Written only
-    /// when given.
+    /// The steering of the vehicle: how fast the steering wheels move towards the angle
+    /// asked of them, falling with the speed, and how the tyres' self-aligning moment moves
+    /// them back towards straight once the driver lets go ([`Steering`];
+    /// `docs/design/physics.md`, *Vehicles*). Left out: the wheels take the asked angle at
+    /// once and keep it, as before. Written only when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<Steering>,
     /// Its hit zones, at most [`VEHICLE_ZONES_MAX`], in the order they are listed and
@@ -1718,10 +1782,15 @@ fn is_default_drag(v: &f64) -> bool {
     *v == VEHICLE_DRAG_DEFAULT
 }
 
-/// How the steering wheels of a vehicle move towards the angle asked of them
-/// (`docs/design/physics.md`, *Vehicles*): a rate that falls with the speed, so a driver
-/// cannot swing the wheels from lock to lock at pace, and the same rate back to the centre
-/// when nothing is asked.
+/// The steering of a vehicle (`docs/design/physics.md`, *Vehicles*): how fast its steering
+/// wheels move towards the angle asked of them, and how the tyres' self-aligning moment
+/// moves them once the driver lets go (`docs/design/vehicle-dynamics.md`, *Step 8*). While
+/// the driver asks an angle the wheels turn towards it at a rate that falls with the speed,
+/// so a driver cannot swing them from lock to lock at pace. Asked nothing (a `steer` of 0),
+/// they are released: the angle and how fast it changes are the steering's own state, moved
+/// by the moment of each tyre's pneumatic trail against the steering's inertia and damping,
+/// so a steering that is let go of in a turn comes back towards straight as the car rolls
+/// and stays where it is at a standstill.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Steering {
@@ -1737,6 +1806,24 @@ pub struct Steering {
         skip_serializing_if = "is_default_half_rate"
     )]
     pub half_rate_mps: f64,
+    /// The inertia of the steering about the steering wheels' axes, kilograms times metres
+    /// squared, [`STEER_INERTIA_MIN_KG_M2`] to [`STEER_INERTIA_MAX_KG_M2`]: what the tyres'
+    /// self-aligning moment has to turn. Left out: [`STEER_INERTIA_DEFAULT_KG_M2`]. Written
+    /// only when not the default.
+    #[serde(
+        default = "default_steering_inertia",
+        skip_serializing_if = "is_default_steering_inertia"
+    )]
+    pub inertia_kg_m2: f64,
+    /// The damping of the steering, newton-metre-seconds: the moment that opposes how fast
+    /// the steering wheels turn about their axes, [`STEER_DAMPING_MIN_NM_S`] to
+    /// [`STEER_DAMPING_MAX_NM_S`]. Left out: [`STEER_DAMPING_DEFAULT_NM_S`]. Written only
+    /// when not the default.
+    #[serde(
+        default = "default_steering_damping",
+        skip_serializing_if = "is_default_steering_damping"
+    )]
+    pub damping_nm_s: f64,
 }
 
 impl Steering {
@@ -1767,6 +1854,20 @@ impl Steering {
             STEER_HALF_RATE_MIN_MPS,
             STEER_HALF_RATE_MAX_MPS,
             " metres per second",
+        )?;
+        ctx.range(
+            "vehicle.steering.inertia_kg_m2",
+            self.inertia_kg_m2,
+            STEER_INERTIA_MIN_KG_M2,
+            STEER_INERTIA_MAX_KG_M2,
+            " kilograms times metres squared",
+        )?;
+        ctx.range(
+            "vehicle.steering.damping_nm_s",
+            self.damping_nm_s,
+            STEER_DAMPING_MIN_NM_S,
+            STEER_DAMPING_MAX_NM_S,
+            " newton-metre-seconds",
         )
     }
 }
@@ -1777,4 +1878,20 @@ fn default_half_rate() -> f64 {
 
 fn is_default_half_rate(v: &f64) -> bool {
     *v == STEER_HALF_RATE_DEFAULT_MPS
+}
+
+fn default_steering_inertia() -> f64 {
+    STEER_INERTIA_DEFAULT_KG_M2
+}
+
+fn is_default_steering_inertia(v: &f64) -> bool {
+    *v == STEER_INERTIA_DEFAULT_KG_M2
+}
+
+fn default_steering_damping() -> f64 {
+    STEER_DAMPING_DEFAULT_NM_S
+}
+
+fn is_default_steering_damping(v: &f64) -> bool {
+    *v == STEER_DAMPING_DEFAULT_NM_S
 }

@@ -102,7 +102,11 @@ Per voxel column, in the order of height:
   base to its top, over its footprint (scaled and turned as the simulation turns it); a sphere
   is taken as the cylinder around it, which blocks a little more than the ball does. A prism is
   a span over its own rings, the material between its outline and its holes (2026-12-06): a
-  courtyard is walkable ground and the missing quadrant of an L is not blocked. The top of
+  courtyard is walkable ground and the missing quadrant of an L is not blocked. One on the
+  terrain (2026-12-08) is a span from its lowest corner, where its walls go down to the
+  ground; a rigid prism that is tilted is the upright prism around the turned corners of the
+  hull of its extrusion, from its lowest to its highest corner, as a model's hull is, and
+  nothing stands on it. The top of
   a box, a cylinder or a prism is a surface to walk on; a sphere's is not. A door's panel, 4 cm as a rule
   and so thinner than a voxel, takes every column whose square it crosses, not only those whose
   centre it holds (2026-12-04): the only way through a doorway is the door's link.
@@ -117,7 +121,8 @@ Per voxel column, in the order of height:
   around its eight corners, turned as the simulation turns them. It contains the box everywhere,
   so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which
   plans round it (*What is not here yet*).
-- **Water** (`water` components): the highest surface over the column; its depth over a surface
+- **Water** (`water` components): the highest surface over the column, an area's at its level or
+  a river's at the level of its course there (`water.md`, *Rivers*); its depth over a surface
   decides whether that surface is walkable. For an agent that swims, water deeper than
   `max_depth_m` is itself a surface to swim on (*Swimming*).
 - **Characters** never block (they move; the simulation pushes them).

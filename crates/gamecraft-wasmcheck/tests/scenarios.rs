@@ -110,6 +110,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-damage",
+            "handbrake-turn",
             "character-body-lanes",
             "vault-wall",
             "recoil-and-sway",
@@ -136,14 +137,29 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "revive-downed",
             "behaviour-graph",
             "prism-footprint",
+            "prism-body",
             "convex-hulls",
             "trimesh-walls",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
             "water-flow",
+            "river-carry",
         ]
     );
+}
+
+/// The `river-carry` scenario (`docs/design/water.md`, *Rivers*) hashes what the ground says
+/// at three places, every second for 30 s, and where two swimmers carried by a river ended.
+#[test]
+fn the_river_carry_scenario_hashes_the_ground_each_second_and_where_they_ended() {
+    let o = outcome("river-carry");
+    let mut expected: Vec<String> = vec!["the ground".to_owned()];
+    for tick in 0..=30 {
+        expected.push(format!("tick {}", tick * 60));
+    }
+    expected.push("where they ended".to_owned());
+    assert_eq!(labels(&o), expected);
 }
 
 /// The barrel scenario (`barrel-velocity`) hashes tick 0, four `query.aim` answers with the
@@ -222,6 +238,16 @@ fn the_prism_scenario_hashes_each_second_the_stops_and_the_rays() {
     let mut expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
     expected.extend(["where they stopped".to_owned(), "the rays".to_owned()]);
     assert_eq!(labels(&outcome("prism-footprint")), expected);
+}
+
+/// The prism with a body (`prism-body`) hashes every second for ten seconds, five after the
+/// push and three after the ground changed, then where the walker and the tall prism ended
+/// before and after, and the ray.
+#[test]
+fn the_prism_body_scenario_hashes_each_second_the_ends_and_the_ray() {
+    let mut expected: Vec<String> = (0..=18).map(|i| format!("tick {}", i * 60)).collect();
+    expected.extend(["where they ended".to_owned(), "the ray".to_owned()]);
+    assert_eq!(labels(&outcome("prism-body")), expected);
 }
 
 /// The native checkpoints of `convex-hulls`, pinned on 2026-12-07: a wedge and a ramp met at
@@ -2742,6 +2768,89 @@ fn recoil_and_sway_hashes_as_pinned() {
             .map(|(label, hash)| format!("        (\"{label}\", \"{hash}\"),"))
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+/// The handbrake-turn scene's (`handbrake-turn`) hashes: tick 0, tick 60, the throttle, every
+/// 60 of the drive to tick 300, the turn, ticks 360 and 420, the release, every 60 of it to
+/// tick 600, the brake and every 60 to tick 840.
+const HANDBRAKE_TURN_HASHES: usize = 19;
+
+/// The native hashes of the handbrake-turn scene (`handbrake-turn`).
+const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
+    "898e8da9e32a8719",
+    "7e6131779b211105",
+    "eaf4f1db111d0a2e",
+    "a779a59572151656",
+    "c674c11e2721a180",
+    "0558aa1dee63f559",
+    "b86a35fdfb61587a",
+    "4ba63cb7e9bbcabb",
+    "897eb7ca57fda155",
+    "19a701ab37c35133",
+    "ad8dd8f55a8820ae",
+    "1fd3f43f76de23b1",
+    "c13ceb30c4ed7d50",
+    "53e998b99f2c9c25",
+    "50f186e7b9398f19",
+    "0a9af7c25e932113",
+    "9707e8d2dcff948d",
+    "8d70fa5e3d6e998c",
+    "1fc2c438482d8d94",
+];
+
+/// The handbrake-turn scene (`handbrake-turn`, `docs/design/vehicle-dynamics.md`, *Step 8*):
+/// two cars turn, the one on the handbrake further; the plain car's steering comes home when
+/// let go; both stop; the hashes are those of the day the scene was written.
+#[test]
+fn the_handbrake_turn_scene_hashes_are_pinned_and_the_tail_swings() {
+    let o = outcome("handbrake-turn");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(HANDBRAKE_TURN_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "speed after four and a half seconds at full throttle, thousandths of a metre per second",
+            "heading the plain car turned in the second and a half of the handbrake, thousandths of a degree",
+            "heading the handbrake car turned in its second and a half, thousandths of a degree",
+            "steer of the plain car three seconds after it was let go, thousandths of a degree",
+            "steer of the handbrake car three seconds after it was let go, thousandths of a degree",
+            "speed of the plain car at the end of the braking, thousandths of a metre per second",
+            "speed of the handbrake car at the end of the braking, thousandths of a metre per second",
+            "problems",
+        ],
+        "{readings:?}"
+    );
+    let expected: Vec<String> = [
+        "tick 0",
+        "tick 60",
+        "full throttle",
+        "tick 120",
+        "tick 180",
+        "tick 240",
+        "tick 300",
+        "turning",
+        "tick 360",
+        "tick 420",
+        "let go",
+        "tick 480",
+        "tick 540",
+        "tick 600",
+        "braking",
+        "tick 660",
+        "tick 720",
+        "tick 780",
+        "tick 840",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(
+        &got[..HANDBRAKE_TURN_HASHES],
+        &HANDBRAKE_TURN_PINS,
+        "{got:?}"
     );
 }
 

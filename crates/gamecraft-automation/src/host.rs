@@ -374,8 +374,8 @@ impl ShotState {
 }
 
 /// How far a weapon is down, as the picture draws it (`docs/design/held-weapon.md`, *Lowered
-/// on a toggle* and *The run pose*): 0 (up) to 1, from what the simulation says
-/// ([`DownState::of`]).
+/// on a toggle* and *The run pose*; a seat's refusal draws as the toggle's, since 2026-12-09):
+/// 0 (up) to 1, from what the simulation says ([`DownState::of`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DownState {
     /// Lowered on a toggle: low against the chest, the muzzle down.
@@ -409,6 +409,13 @@ impl DownState {
             gamecraft_sim::DownBy::Run => DownState {
                 lowered: 0.0,
                 run: amount,
+            },
+            // A seat that refuses the character its own weapon (since 2026-12-09;
+            // `design/physics.md`, *Seats*): low against the chest, as the toggle puts it,
+            // and staying down while it sits there.
+            gamecraft_sim::DownBy::Seat => DownState {
+                lowered: amount,
+                run: 0.0,
             },
         }
     }

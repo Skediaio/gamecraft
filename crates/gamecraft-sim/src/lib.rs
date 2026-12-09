@@ -401,7 +401,7 @@ pub use zones::Limbs;
 /// a `model` with collider boxes (once the host handed its parts over). Not a character, and
 /// not a body (its collider moves with it: [`Sim::is_body`]).
 pub fn is_solid(world: &World, entity: &Entity) -> bool {
-    colliders::fixed(world, entity).is_some()
+    colliders::fixed(world, entity, None).is_some()
 }
 
 /// Whether the collisions of the character `character` pass over the entity `id` of `world`:
@@ -1304,6 +1304,9 @@ pub struct Sim {
     walls_of: Option<(Arc<HeightField>, Arc<HeightField>)>,
     /// The roads whose walls stand as a collider in the physics.
     wall_roads: Vec<EntityId>,
+    /// The ground the colliders of the prisms on the terrain were made from
+    /// ([`Sim::sync_footing`]): made again when it is another field.
+    feet_of: Option<Arc<HeightField>>,
     /// The ruts the wheels left in soft ground ([`ruts`]): state of the running world, hashed
     /// with it and written into the document only by [`Sim::into_world`]. Made from the
     /// document's layer when the simulation starts, kept as it is by a take-over between
@@ -1845,6 +1848,7 @@ impl Sim {
             natural: None,
             walls_of: None,
             wall_roads: Vec::new(),
+            feet_of: None,
             ruts: Ruts::EMPTY,
             ruts_view: None,
             tick: 0,
@@ -3838,9 +3842,10 @@ impl Sim {
     /// leaves at the speed of the launcher's own round at its barrel, or of the round its
     /// magazine names at it (`docs/design/ballistics.md`, *The barrel*). An error when the
     /// entity has no launcher, is down, the launcher is not ready (it names how long to
-    /// wait), the launcher names a round the host handed no card of (it names the round), or
-    /// the round would leave the launcher's barrel at nothing (it names the round and the
-    /// barrel).
+    /// wait), the launcher names a round the host handed no card of (it names the round), the
+    /// round would leave the launcher's barrel at nothing (it names the round and the
+    /// barrel), the character serves a ring mount (it says how the mount is fired) or sits in
+    /// a seat whose `weapons` is false (it names the seat; [`Sim::may_use_own_weapon`]).
     pub fn fire(
         &mut self,
         id: EntityId,
@@ -3874,6 +3879,20 @@ impl Sim {
                     .and_then(|v| v.seats.get(at.seat))
                     .map_or("", |seat| seat.id.as_str()),
                 at.vehicle
+            )));
+        }
+        // A seat whose `weapons` is false keeps the character's own weapon quiet while it
+        // sits there (`docs/design/physics.md`, *Seats*): said here, where a command asks for
+        // a shot; its stored `fire` is simply not acted on.
+        if !self.may_use_own_weapon(id)
+            && let Some(seated) = self.seated(id)
+            && let Some((vehicle, seat)) = self.seat_of(seated)
+        {
+            return Err(SimError::NotReady(format!(
+                "entity {id} sits in seat \"{}\" of entity {}, whose `weapons` is false: the one \
+                 seated there cannot use its own weapon. It fires again once it leaves the seat \
+                 (vehicle.exit), and the seat lets it with `weapons` true (vehicle.set)",
+                seat.id, vehicle.id
             )));
         }
         let keeping = self.acting_slot(id);
@@ -4683,11 +4702,14 @@ impl Sim {
                     .is_some_and(|kept| kept.switching.is_some());
             // A switch or a reload of a character with weapon slots fires nothing.
             let busy = self.kit_busy(id);
-            // A gunner serving a ring mount fires the mount's launcher, not its own.
+            // A gunner serving a ring mount fires the mount's launcher, not its own, and a
+            // seat whose `weapons` is false keeps the character's own weapon quiet
+            // (`Sim::may_use_own_weapon`; `docs/design/physics.md`, *Seats*).
             let live = entity.character().is_some()
                 && !entity.is_down()
                 && !off_hands
                 && self.mount_at(id).is_none()
+                && self.may_use_own_weapon(id)
                 && !switching
                 && !busy
                 && !transferring
@@ -6336,12 +6358,16 @@ impl Sim {
 
     /// Every tick an input holds `zero_adjust`, the zero of its character's launcher moves one
     /// setting along the list the launcher declares, as far as its ends ([`weapon`] docs). A
-    /// launcher without a list keeps its fixed zero, and nothing is kept for it.
+    /// launcher without a list keeps its fixed zero, and nothing is kept for it. A seat whose
+    /// `weapons` is false keeps the zero of the one in it where it is
+    /// ([`Sim::may_use_own_weapon`]); the launcher of a seat's mount is another's, stepped
+    /// where the mount is served (`mounts.rs`).
     fn adjust_zeroes(&mut self) {
         let steps: Vec<(EntityId, i8)> = self
             .inputs
             .iter()
             .filter(|(_, i)| i.zero_adjust != 0)
+            .filter(|(id, _)| self.may_use_own_weapon(**id))
             .filter(|(id, _)| self.world.entity(**id).is_some_and(|e| !e.is_down()))
             .map(|(id, i)| (*id, i.zero_adjust))
             .collect();
@@ -6430,7 +6456,12 @@ impl Sim {
             .map(|(id, i)| {
                 (
                     *id,
-                    i.hold_breath && i.aiming && !self.world.is_transferring(*id),
+                    // The aim steadies a shot that can leave: a seat that refuses the
+                    // character its own weapon is no aim, and holds no breath for it.
+                    i.hold_breath
+                        && i.aiming
+                        && self.may_use_own_weapon(*id)
+                        && !self.world.is_transferring(*id),
                 )
             })
             .collect();
@@ -7731,6 +7762,7 @@ impl Sim {
             self.statics_made = false;
             self.waiting.clear();
             self.terrain_of = None;
+            self.feet_of = None;
         }
     }
 
@@ -7816,6 +7848,8 @@ impl Sim {
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
         }
+        // The solids of the prisms on the terrain, from the ground there is now.
+        self.solids.set_ground(self.heights.clone(), &self.world);
         if !self.physics.has_dynamic() {
             // Nothing steps and nothing collides: the fixed colliders are not kept. The
             // queries still answer for the ground, off a terrain kept apart
@@ -7827,6 +7861,54 @@ impl Sim {
         self.sync_terrain();
         self.sync_walls();
         self.sync_statics(before, touched);
+        self.sync_footing();
+    }
+
+    /// The prisms on the terrain (`shape.base` `terrain`), whose walls are taken down to
+    /// the ground. The solids the characters meet are made again from another ground
+    /// ([`solid::Solids::set_ground`]); the colliders are made again when the ground is
+    /// another field than the one they were made from (another terrain, or a road that
+    /// starts or stops levelling it): every fixed collider, in id order, as a whole
+    /// take-over makes them, so the library holds them in the same order after either. An
+    /// entity a whole take-over finds unchanged keeps its collider, so a prism on the
+    /// terrain would else meet the ground there was. The ground is the same under a change
+    /// that does not touch it, and a world without a prism on the terrain never makes a
+    /// collider again for it.
+    fn sync_footing(&mut self) {
+        let Some(field) = self.heights.clone() else {
+            self.feet_of = None;
+            return;
+        };
+        if self
+            .feet_of
+            .as_ref()
+            .is_some_and(|from| Arc::ptr_eq(from, &field))
+        {
+            return;
+        }
+        // Colliders kept from another ground (when nothing was kept, as after the first
+        // take-over, all were made from this ground).
+        let kept = self.feet_of.is_some() && self.statics_made;
+        self.feet_of = Some(field);
+        if !kept || !self.stands_on_the_ground() {
+            return;
+        }
+        for id in std::mem::take(&mut self.statics) {
+            self.physics.remove(id);
+        }
+        let order: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
+        let waited = std::mem::take(&mut self.waiting);
+        self.make_statics(&order, true, waited);
+    }
+
+    /// Whether any entity is a prism on the terrain (`shape.base` `terrain`), whose collider
+    /// follows the ground.
+    fn stands_on_the_ground(&self) -> bool {
+        self.world.entities().any(|entity| {
+            entity.shape().is_some_and(|shape| {
+                shape.kind == gamecraft_world::ShapeKind::Prism && !shape.base.is_flat()
+            })
+        })
     }
 
     /// The colliders of the retaining walls of the roads with a `wall`
@@ -8414,7 +8496,7 @@ impl Sim {
         if self.world.is_stowed(id) {
             return Ok(());
         }
-        let Some(fixed) = colliders::fixed(&self.world, entity) else {
+        let Some(fixed) = colliders::fixed(&self.world, entity, self.heights.as_deref()) else {
             return Ok(());
         };
         if !self.physics.has_room() {
@@ -10005,6 +10087,7 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
                 lateral_curvature: wheel.lateral_curvature,
                 longitudinal_shape: wheel.longitudinal_shape,
                 longitudinal_curvature: wheel.longitudinal_curvature,
+                pneumatic_trail_m: wheel.pneumatic_trail_m,
             })
             .collect(),
         substeps: vehicle.wheel_substeps,

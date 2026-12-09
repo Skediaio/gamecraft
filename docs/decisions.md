@@ -8,6 +8,146 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: A seat says whether the one in it may use its own weapon: `weapons`, true unless the document says else, read where a shot would leave
+
+Roadmap M4, step 8, vehicles (`design/physics.md`, *Seats*; a game's request: a passenger
+seat from which nobody shoots, without taking the weapon away). Decisions:
+
+- **The field is `weapons`, a boolean of the seat, true by default and written only when
+  false.** It sits beside `door`: data of the document, not simulation state, read where an
+  input reaches the weapon the character carries of its own. A boolean, not a list of what
+  a seat allows: the request is a yes or a no per seat, and a list is a pack's business; if a
+  second, unrelated pack needs more, that is a decision of its own.
+- **Nothing is kept and nothing new is hashed for it.** Who sits where is hashed already
+  (`HASH_MARK_SEATS`), and a seat that says nothing of `weapons` is the text it always was, so
+  every hash of every world written before the field exists is as it was (the still world's
+  hash is taken of the document's text, so a document that sets `weapons: false` is another
+  document, as after any edit). With the default the gate `Sim::may_use_own_weapon` is true
+  wherever anybody is.
+- **The refusal is where the shot would leave, and in `sim.fire`.** `Sim::may_use_own_weapon`
+  keeps a shot from leaving (`shoot`), steadies no aim and holds no breath for it (`breathe`)
+  and moves no zero (`adjust_zeroes`); `sim.fire` is refused naming the seat, as it is for a
+  gunner serving a ring mount. The input's values are stored as ever: a `fire` still held when
+  the character gets out fires from the next tick. No event and no `problems` line: it is a
+  rule of the seat that stands while the character sits, not something that happens.
+- **What was already so stays so.** A seated character never reloaded, switched slot or
+  changed a fire mode: those presses are the walk loop's, which skips anybody seated. So
+  `weapons` false changes firing, the aim, the breath and the zero, nothing else.
+- **The picture draws the weapon lowered, as a toggle puts it.** `Sim::weapon_down` says
+  `by: "seat"` as a read (`lower::DownBy::Seat`), for the weapon of its own in the hands;
+  the window and the automation's `DownState` draw the toggle's pose, and it is up the moment
+  the character stands (no raise is animated: the sitting and the standing pose are different
+  rigs). `sim.state` says `weapon_down` as for any other cause.
+- **A seat's mount is not its own weapon.** A gunner serves the ring mount whatever `weapons`
+  says (the request); the gunner's own weapon is quiet as in any other seat.
+- **Said where it is read.** `vehicle.enter`, `vehicle.inspect`, `entity.get` (`seated`) and
+  `sim.state` (`seated.weapons`) carry it beside the seat's role: it is the seat's fact, and a
+  character on foot has none. `sim.input` notes when the weapon fields it gives act on
+  nothing. Rejected: a `can_fire` field of the character (true for a hundred reasons and false
+  for a hundred more, and this one is a document's), and a command to holster (a command
+  causes something; here the document does).
+
+### 2026-12-08: A split of a stack is `inventory.move` without `to`, and a slot in a box is a list of its own
+
+Two open points of the inventory screen (a rucksack of forty items showed a handful and
+nothing else; a stack of sixty rounds could not be halved to give some away). Decisions:
+
+- **No second command: `inventory.move {item, count}` without `to` splits a stack in its own
+  slot.** A command of its own (`item.split {item, count}`) was considered and dropped: a
+  split already was a move with `count`; only the place was missing. Without `to` the units
+  become a new item beside the stack, for the game master's hand at once and, with `who`, as
+  the character's timed move, checked and landed by the same code (`World::split_in_place`
+  names the slot; the slot must hold the stack whole, which a split leaves as it was in units,
+  volume and mass). One rule for the three callers: the engine's hand, `plan_transfer` and
+  the screen. Refused naming `count` and the nearest valid value: the whole stack, none, more
+  than it has, a single unit, an item on the ground, and a stack out of endless stock (a copy
+  would land and grow the stock).
+- **The screen's count entry is window state, the split is the command.** A press on a stack
+  (`ui.act {op: "split", item}`, the key `inventory_split`, Shift with the left button) opens
+  the entry at half; its plus, minus, the wheel over it and `split_count` only move a number
+  in the session; a second press, the entry's button or the key makes the split, which is
+  journaled as `inventory.move {who, item, count}`, entry for entry what an agent sends. Text
+  input is open, so the entry is half with a plus and a minus, not a field. It lies on the band
+  of the moves under way (one move row fewer while it is open): the refusal's line below it is
+  at 0.935 of the picture, where a second row would not fit at a text size of 2.
+- **A slot the layout draws in a box is a list of its own, by one rule.** `box_rows` counts the
+  rows of a box from its height, the layout's text size and the player's, as `rows_shown` does
+  for a pane; the engine keeps a scroll per box (`ui.act {op: "scroll", pane, slot, by}`, the
+  wheel over the box), bounded to the slot's items, and says it in `ui.state` as
+  `window: {first, total, fits}`; the picture draws from it and shows a sign with a count above
+  and below the box's name. Chosen over counting a box's items in the pane's list (the pane's
+  scroll is kept to its own rows, 2026-12-08) because a box is where a long slot *is*: the pane
+  cannot show it, and the box can scroll inside itself without moving anything else.
+
+Why: rule 1 (what the screen does is a command first, so an agent can do the same) and rule 4
+(nothing hidden: the scroll of a box and the count of an entry are in `ui.state`, never only
+in pixels). The state hash of a world nobody splits in does not move: nothing in the document
+or the simulation changed, `to` only became optional, and `ui.state` and `ui.act` gained
+fields (`window`, `split`) beside the ones they had.
+
+### 2026-12-08: A prism with a convex outline is a rigid body as the hull of its extrusion, and a prism on the terrain has its walls taken down to the ground
+
+Roadmap M3, item 22, the open line *a prism that is a rigid body, a prism tilted or swept
+along a slope* (the decision of 2026-12-06 left it open). An agent that gives a block, a wedge
+or a kerb a `body` expects it to fall and tumble like the box next to it, and a building
+placed on a hillside at anything but the lowest ground floats over its low corner. Decisions:
+
+- **A rigid prism is the convex hull of its extrusion, and nothing the hull would misdescribe
+  is taken.** The outline at the base and at the height, hulled by the engine's own quickhull
+  (`Shape::extrusion`), as a model's one hull is a body; the mass is the hull's volume at the
+  material's density, as every shape's is. The document refuses, naming the fault: a concave
+  outline (`shape.outline[3] is [2,2]`, the inner corner the hull would fill), holes (the hull
+  would fill the courtyard), more than 128 outline points (the hull has twice the corners; the
+  library caps a polyhedron at 256), and `base: "terrain"` (a rigid prism has a flat bottom).
+  The check builds the very hull the simulation builds and refuses one the library could not
+  meet, so the document never holds a body the simulation cannot make. Chosen over a dynamic
+  triangle mesh (the library has none: a mesh has no volume and no inside) and over keeping
+  the refusal of 2026-12-06. A decomposition of a concave outline into convex parts stays
+  open: it is derived data with a solver of its own, for outlines an agent rarely gives a body.
+- **A prism that stands still stays upright, and one with a `body` is tilted as it tumbles.**
+  The upright rule of 2026-12-06 now holds only without a `body`. Turned, a prism is what a
+  ray cuts as its hull (`ray::cut_convex`, as a model's hull), what a character is pushed out
+  of as out of a tipped box (the facets of the placed hull), what the navigation raster takes
+  as the upright prism around the turned corners, and what the spatial index boxes around the
+  corners of both caps. Upright, every cut, solid and collider is built as before, to the bit.
+- **`base: "terrain"`: the bottom follows the ground under each corner, the roof stays at
+  `height_m`, the walls stay vertical.** A sheared prism: each wall runs from its corner's
+  bottom, the ground there less the entity's base, up to the roof. Chosen over tilting the
+  whole prism to the slope (a wedge of gap under one side, the roof tilted, a courtyard's floor
+  sloped) and over the import's rule of the lowest ground (right for a building, which is
+  buried where the ground rises; wrong for a prism an agent places at the mean or the high
+  ground, which would float). A corner off the terrain stands on the entity's base; a corner
+  under ground above the roof is buried to the roof and its wall triangles are left out. A
+  wall's bottom is straight between its ends' ground, so the detail of the ground within a
+  wall's length is not followed (a corner goes where the ground turns). The world must have
+  a terrain (`shape.base` is refused, naming it), and the prism must stand still.
+- **One function gives the corners to every reader**: `Shape::bottoms_on`. The collider (the
+  triangle mesh of that surface), a ray (`ray::cut_prism_on`), a walking character's solid
+  (from the lowest corner up), the navigation raster and the renderer all ask it, so they
+  meet and draw the same walls.
+- **The collider and the solid follow the ground.** The ground changes under a running world
+  by another terrain (a whole take-over) and by a road that starts or stops levelling it (a
+  take-over kept to what the change touched). Neither makes the collider of a prism on the
+  terrain again by itself: a whole take-over keeps the collider of an entity it finds
+  unchanged, and the other renews only what was touched. So whenever the field is another
+  one, every fixed collider is made again, in id order (`Sim::sync_footing`), and the solids
+  of the prisms on it too (`Solids::set_ground`): the library holds the same colliders in the
+  same order after either, and both step to the same hash. A world without a prism on the
+  terrain makes none again.
+- **The renderer never merges a prism on the terrain into a far level.** What it draws follows
+  the ground, which a cell's content hash does not hold, so a cached level could be stale
+  after a sculpt; its own item draws at every distance, as a cable's does. A flat prism is
+  merged as before. (Chosen over hashing the ground into every cell: the far cache's keys are
+  files on disk, and a field is megabytes.)
+- **No hash moved.** `base` is written only when it is `terrain`, the kind stays last of the
+  enum, and a world without a prism, or with flat ones, serialises, hashes and steps as
+  before. The oracle across targets is `prism-body` of `gamecraft-wasmcheck`: a character and
+  a ray meet a wall down to the ground under its base, a rigid prism pushed high up tips over
+  and lies on a side face, and the ground is made steeper under them while the world plays.
+- **The import keeps flat bottoms.** `geodata.import` stands a building on the lowest ground
+  under it, which is the same picture as walls taken down to the ground there, so it leaves
+  `base` out.
+
 ### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
 
 Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
@@ -139,6 +279,49 @@ a game master on a running world. Decisions:
 
 Open after this: a river along a line, currents that vary over an area or over time, floating
 bodies, a flowing pond in the picture.
+
+### 2026-12-08: A river is a strip along a course, with a level per point and a current along it
+
+The roadmap's water item left "a river along a line" open. A `water` component with a `river` is
+one now (`design/water.md`, *Rivers*): a polyline of 2 to 256 points with a level at each, a
+width and a speed, read by every rule that reads an area and drawn as a sloped strip. Decisions:
+
+- **A river is a form of the `water` component, not a component of its own** (`river` beside
+  `outline`; one of the two, never both). Depth, wading, swimming, the flow's carry, the splash,
+  rounds in water, the ground queries and the navigation mesh were all written over "the surface
+  that covers a point": one more kind of surface goes through the same door. A new component
+  would have doubled each of them.
+- **A level per point (`levels_m`), not a fall per metre.** A river follows a valley, whose fall
+  is not the same everywhere: a steep piece between two close points is rapids, a level one a
+  pool. A constant fall makes every reach alike, and a slope that changes would have needed
+  breakpoints anyway. The surface never rises along the course (refused), and falls in a
+  straight line between two points.
+- **One width for the whole river** (`width_m`), one strip with round ends. A river that widens
+  is two rivers, as a weir is (a step in the surface is refused).
+- **The water is found from the nearest piece of the course**, and the piece downstream counts
+  where two are as near, so a course that crosses itself is its lower reach there. Every reader
+  goes through one function (`water_areas`' `surface_at`), as for an area: of several waters the
+  highest surface counts.
+- **The current runs along the piece, at `speed_mps` times a share that falls from the whole in
+  mid-stream to a quarter at the banks** (`RIVER_BANK_FLOW_SHARE`; a parabola). It is the area's
+  `flow` at the point: what a flow does (*Flow*) needed no change. The share at the banks is not
+  0, so nothing that floats is stuck at an edge where two pieces meet. `speed_mps` 0 is a river
+  that carries nothing, and the path is skipped bit for bit as still water is.
+- **The entity stands at the source, on the surface;** points are offsets in its frame, as a
+  road's are (turned and scaled), levels times its scale in height, the width as a road's width.
+  `water.add` and `water.set` take the form; the answers gain `length_m` and `fall_m`.
+- **The picture is one sloped strip per river** (`gamecraft_render::mesh::water_strip`), with the
+  pond's water material: an item with a reflection plane at the top of what is visible of it, so
+  a long river's planar reflections are right only near that height. One plane per height band
+  of an item is a VisionCraft feature, to ask for there (rule 13); a river's current does not
+  reach the picture, as a pond's does not.
+- **Crossings of a sloped surface are searched along the way** (8 stations, then 32 halvings:
+  `RiverCourse::crossing` and `leaving`). Flat areas keep their exact old arithmetic, so no
+  world without a river moved a hash. All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`
+  only; `gamecraft-wasmcheck`'s `river-carry` scenario plays it natively and as wasm.
+
+Open after this: a river that shapes the terrain (a bed cut into the ground), a river that
+widens, a sloped river's reflections in the picture.
 
 ### 2026-12-08: A clip of a model's nodes loops and blends where its file says so, a model may autoplay a clip, and a host without a window is handed the steps' shots
 
@@ -9339,6 +9522,75 @@ has a test, red before green).
 Out, and left open (`attachments.md`, *Open*): a suppressor on a kit weapon's model or on a
 `weapons` slot does not silence today (`sound::shot_level_db` reads the shooter's own `model`
 only); the eyepiece's picture through an `aim_zoom` mount whose model declares no lens.
+
+### 2026-12-09: A steering is a state the tyres' self-aligning moment moves once the driver lets go, a wheel the handbrake holds slides as a whole, and no pinned hash moves
+
+Vehicle dynamics step 8 (`design/vehicle-dynamics.md`, *Step 8*): the two items step 2 left
+open. In `gamecraft-world` the data (a wheel's `pneumatic_trail_m`, the `steering` block's
+`inertia_kg_m2` and `damping_nm_s`), in `gamecraft-sim` the model (`SteeringModel`, the slide
+of a contact the handbrake locks), in the engine the commands and the catalog.
+
+- **`steer` 0 with a `steering` block means *let go*; until today it meant *back to the centre
+  at the block's rate*.** The angle of the steering wheels and how fast it changes are the
+  steering's state, moved every substep by the moment of each steering wheel's tyre (its trail
+  times its sideways force) against the block's `inertia_kg_m2` and `damping_nm_s`. Chosen over
+  keeping the block's return rate and adding the moment on top: two models of one motion
+  cannot both be right, and a driver who lets go of a wheel gets the tyres' moment and nothing
+  else. What is lost: a steering that centred itself at a standstill; a driver who wants the
+  wheels straight asks for it. A vehicle without the block is as it was, to the bit.
+- **The defaults: a trail of 0.08 of the wheel's radius, 4.29 kg·m², 200 N·m·s, 5 N·m of
+  friction.** The trail is a wheel's field now (0 to 5 m), and its default is where step 4 put
+  it: an estimate of this repository, of the order public references give a road tyre (35 mm
+  at small slip angles); that it is greatest at no slip and falls to nothing at the peak of the
+  sideways force is Milliken and Milliken's (1995, chapter 2). The inertia is two of the
+  default wheels as discs. The damping is about critical for the default car (2.5 kN·m per
+  radian of steering on 4.29 kg·m²: 205), so it comes home without weaving; on the sprint's
+  5.5 t 4x4 (13 kN·m per radian) it leaves a damping ratio of 0.4: its steering is home in a
+  second and a half and no more than half a degree past the centre. A pack tunes it. The
+  friction is there so that a steering that drives straight with the hand off keeps its hash
+  to the bit and one that has come home stays there.
+- **Under walking pace a steering let go of stands.** Below 2 m/s over the ground the tyres'
+  moment does not move it, in angle or in rate. A settled tyre keeps the sideways wind-up of
+  its body's bounce until it has rolled a relaxation length or two, and that wind-up (200 to
+  400 N on each front tyre of the 4x4 at rest) turned the released steering all the time the
+  car stood: it ended at 3.8°, crept and veered. The moment grows with the square of the
+  speed and is little at a crawl, where a driver turns the wheel by hand.
+- **A wheel the handbrake holds slides as a whole, and only that wheel.** Step 2's friction
+  ellipse left a locked wheel 0.79 of its load to hold a turn with (measured), so the
+  handbrake barely swung the nose: a turn at 15 m/s with the wheel at a third went 68° in a
+  second and a half with the steering alone and 73° with the handbrake (a Python twin of step
+  2's model). A locked tyre's force is the sliding friction
+  along the way its contact slides, so a wheel the handbrake holds, whose rim turns under a
+  quarter of its contact's speed, and whose contact slides faster than 0.5 m/s, gives the
+  curve's force at full slip times the sideways share of its slide (0.09 of the load when it
+  slides lengthways; all it had when it slides sideways only); its lengthways force is as it
+  was. Chosen over the same rule for every locked wheel: the driver of Ridgeback Run's pinned
+  lap brakes in its corners (53 of 933 input records, 41 of them steering), and a general rule
+  moved its hashes for a change that scene never asked for. The two floors are there for a car
+  parked on a slope with its handbrake on: a tyre that hardly moves holds as a spring does,
+  and under a tenth of a millimetre a second exactly so, or the car does not hold to the bit.
+- **The fence is the spring's.** The aligning moment of the tyres is a spring on the steering's
+  inertia and the damping a damper; a steering too light for them at the vehicle's
+  `wheel_substeps` is refused naming `steering.inertia_kg_m2`, the least inertia that stands
+  and the substeps that would do, as a strut too stiff is (2026-12-05).
+- **The name stays `aligning_torque_nm`.** The brief's `aligning_moment_nm` was not adopted:
+  the reading has had its name since step 4 and renames break readers for nothing.
+- **Hashes: none moves.** The steering's rate is hashed under the steering's mark, and only
+  while it turns: a world without a `steering` block, or with one whose wheels stand still,
+  hashes as before; no pinned play uses the handbrake. A new scene, `handbrake-turn` of
+  `gamecraft-wasmcheck` (two cars turn for a second and a half, the one on the handbrake
+  further by 48.6°; the other car's steering comes home once let go, within 3°, and reads
+  0.03°; both stop), pins the step natively and in wasm.
+- **Not in this step, and said so in the design.** Caster's mechanical trail, which a real
+  steering leans on at full lock where the tyre's own moment is small; the steering column and
+  its ratio; a wheel the service brakes lock, which keeps the ellipse's sideways force.
+
+Why: rule 3 (the step is a fixed order of sums and portable powers, and the state hash is the
+oracle: pinned natively and in wasm), rule 4 (`steer_deg`, `aligning_torque_nm` and the tyre's
+trail are read; the refusal names its field and the way out), rule 6 (the block is set while
+playing, and the fence speaks in `problems`), rule 8 (the trail, the inertia and the damping
+have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
+a hostile number is refused or ignored, never a panic).
 
 ### 2026-12-09: A body down and alive breathes and a revived one gets up on the picture's clock; the simulation keeps the tick it came up in, out of every hash, and a dead body's clock stands still
 

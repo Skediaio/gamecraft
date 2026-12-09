@@ -101,6 +101,28 @@ pub fn scroll_max(total: usize, fits: usize) -> usize {
     total.saturating_sub(fits.max(1))
 }
 
+/// How many item rows the box of a slot shows at once (2026-12-08): the box is `height` tall,
+/// a share of the pane's content under its title, and a row is as tall as the text
+/// ([`rows_shown`]); one at least, since a box lower than a row still shows one item row.
+/// Like a pane's rows it follows the layout's text size and the player's, never the picture's
+/// size, so what `ui.state` says of a box and what the picture draws agree.
+pub fn box_rows(height: f64, text_size: f64, ui_scale: f64) -> usize {
+    let text_size = if text_size.is_finite() && text_size > 0.0 {
+        text_size
+    } else {
+        DEFAULT_TEXT_SIZE
+    };
+    let scale = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale
+    } else {
+        crate::settings::DEFAULT_UI_SCALE
+    };
+    let row = text_size * scale * ROW_OVER_CAPS;
+    // The pane's content under its title, in rows.
+    let content = (PANES_Y[1] - PANES_Y[0]) / row - TITLE_ROWS;
+    ((height * content).floor().max(1.0) as usize).min(MAX_ROWS)
+}
+
 /// A pane of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -510,6 +532,45 @@ pub struct SlotView {
     pub items: Vec<ItemView>,
     /// How many it holds at most.
     pub max_count: Option<u32>,
+    /// What the box of the slot shows of its items, for a slot the layout draws in a box
+    /// (2026-12-08): the box is a list of its own, which scrolls when the slot holds more than
+    /// it has rows. `ui.state` says it for each slot in a box, and nothing for any other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<SlotWindow>,
+}
+
+/// What the box of a slot shows of the slot's items: the first one drawn is item `first` of
+/// the slot, counting from 0 (the scroll of the box), `fits` rows are drawn and the slot holds
+/// `total`. What is left out is above ([`SlotWindow::above`]) or below
+/// ([`SlotWindow::below`]), and the picture shows a sign for each. The window's state, like a
+/// pane's scroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SlotWindow {
+    /// The first item drawn, counting the slot's items from 0.
+    pub first: usize,
+    /// The items of the slot.
+    pub total: usize,
+    /// The item rows the box shows at once ([`box_rows`]).
+    pub fits: usize,
+}
+
+impl SlotWindow {
+    /// How far the box can be scrolled, in rows ([`scroll_max`]): the scroll that puts its
+    /// last item in its last row.
+    pub fn max_scroll(&self) -> usize {
+        scroll_max(self.total, self.fits)
+    }
+
+    /// The items above the first one drawn.
+    pub fn above(&self) -> usize {
+        self.first
+    }
+
+    /// The items below the last one drawn.
+    pub fn below(&self) -> usize {
+        self.total
+            .saturating_sub(self.first.saturating_add(self.fits))
+    }
 }
 
 /// What a pane is.
@@ -594,8 +655,27 @@ pub struct RefusalView {
     pub item: Option<u64>,
 }
 
+/// How far the boxes of the screen are scrolled, by slot: a slot the layout draws in a box
+/// is a list of its own ([`SlotWindow`]), and this says how far down it is, in rows. The
+/// window's, like [`Scroll`]; forgotten when the screen closes.
+pub type BoxScroll = BTreeMap<SlotTarget, u32>;
+
+/// The count entry of a split on the screen (2026-12-08): a press on a stack opened it with
+/// half the stack, its plus and minus change the count, and the split sends
+/// `inventory.move {who, item, count}`. While it is open nothing is sent; `ui.state` reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SplitView {
+    /// The stack.
+    pub item: u64,
+    /// The units the split takes off it.
+    pub count: u32,
+    /// The units of the stack now.
+    pub of: u32,
+}
+
 /// How far the list of each pane is scrolled down, in rows: row `n` of a pane's list is
-/// the first one drawn. The window's, like the screen: not in the world or the journal.
+/// the first one drawn. The window's, like the screen: not in the world or the journal. The
+/// scroll of a slot in a box is kept apart ([`BoxScroll`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Scroll {
     /// The own pane's list.
@@ -646,6 +726,9 @@ pub struct ScreenView {
     pub refusal: Option<RefusalView>,
     /// The running world's time (0 on a document).
     pub time_s: f64,
+    /// The count entry of a split while one is open (2026-12-08).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<SplitView>,
 }
 
 impl ScreenView {
@@ -654,6 +737,70 @@ impl ScreenView {
         match pane {
             Pane::Own => &self.own,
             Pane::Other => &self.other,
+        }
+    }
+
+    /// The pane `pane`, to change.
+    pub fn pane_mut(&mut self, pane: Pane) -> &mut PaneView {
+        match pane {
+            Pane::Own => &mut self.own,
+            Pane::Other => &mut self.other,
+        }
+    }
+
+    /// The count entry for the stack `item` with `count` units, as the screen shows it now:
+    /// `None` when the stack is no longer on the screen or has one unit left, else its count
+    /// kept from 1 to one less than the stack's units.
+    pub fn split_kept(&self, item: u64, count: u32) -> Option<SplitView> {
+        let (_, shown) = self.shown_item(item)?;
+        if shown.count < 2 {
+            return None;
+        }
+        Some(SplitView {
+            item,
+            count: count.clamp(1, shown.count - 1),
+            of: shown.count,
+        })
+    }
+
+    /// Says for every slot the layout draws in a box what its box shows
+    /// ([`SlotView::window`]): how many item rows it has ([`box_rows`]) and which item is
+    /// the first one drawn, from `boxes` (the scroll of each box), kept to what the slot
+    /// holds now, so a list that shrank under its scroll is answered as it is. The engine
+    /// calls this for `ui.state` and a picture; without a layout no slot is in a box.
+    pub fn show_windows(&mut self, layout: Option<&Layout>, boxes: &BoxScroll, ui_scale: f64) {
+        let Some(layout) = layout else {
+            return;
+        };
+        for pane in [Pane::Own, Pane::Other] {
+            let Some(entity) = self.pane(pane).entity else {
+                continue;
+            };
+            let boxes_of_pane = &layout.pane(pane).slot_boxes;
+            for slot in self.pane_mut(pane).slots.iter_mut() {
+                // Only a slot of the pane's top container is drawn in a box.
+                if slot.depth != 0 || slot.container != entity {
+                    continue;
+                }
+                let Some([.., height]) = boxes_of_pane.get(&slot.slot) else {
+                    continue;
+                };
+                let fits = box_rows(*height, layout.text_size, ui_scale);
+                let total = slot.items.len();
+                let most = u32::try_from(scroll_max(total, fits)).unwrap_or(u32::MAX);
+                let asked = boxes
+                    .get(&SlotTarget {
+                        container: slot.container,
+                        slot: slot.slot.clone(),
+                    })
+                    .copied()
+                    .unwrap_or(0);
+                slot.window = Some(SlotWindow {
+                    first: usize::try_from(asked.min(most)).unwrap_or(usize::MAX),
+                    total,
+                    fits,
+                });
+            }
         }
     }
 
@@ -739,8 +886,8 @@ impl ScreenView {
 
 // ------------------------------------------------------------------------------ operations
 
-/// A slot an operation names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A slot an operation names: the key of a box's scroll too.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SlotTarget {
     /// The container.
     pub container: u64,
@@ -790,20 +937,44 @@ pub enum ScreenOp {
         /// The container item.
         item: u64,
     },
-    /// The wheel over a pane, or a scroll key: its list moves `by` rows down (negative: up),
-    /// kept to what the list has. Nothing is sent to the world.
+    /// The wheel over a pane's list, or a scroll key: its list moves `by` rows down (negative:
+    /// up), kept to what the list has. With `slot`, a slot of the pane's top container that
+    /// the layout draws in a box, the box's own list moves instead. Nothing is sent to the
+    /// world.
     Scroll {
         /// The pane.
         pane: Pane,
         /// The rows to move the list by, down; negative to move it up.
         by: i64,
+        /// The slot whose box scrolls; `None` for the pane's list.
+        slot: Option<String>,
     },
+    /// A press asks to split the stack `item`: `count` units off it become a new item in its
+    /// own slot. With `count` the split is made at once; without it the screen opens its
+    /// count entry for the stack (half of it) or, when the entry is open for that stack,
+    /// makes the split with the entry's count. It becomes `inventory.move {who, item, count}`
+    /// (2026-12-08).
+    Split {
+        /// The stack.
+        item: u64,
+        /// The units to take off it; `None` is a press without a count.
+        count: Option<u32>,
+    },
+    /// The plus or the minus of the count entry: the count moves `by` units, kept from 1 to
+    /// one less than the stack's units. Nothing is sent to the world.
+    SplitCount {
+        /// The units to add to the count; negative to take off it.
+        by: i64,
+    },
+    /// The count entry closes without a split. Nothing is sent to the world.
+    SplitCancel,
 }
 
 impl ScreenOp {
     /// Reads an operation of `ui.act`: `{op, item?, to?, pane?}`; errors name the field.
     pub fn from_params(map: &Map<String, Value>) -> Result<ScreenOp, String> {
-        const OPS: &str = "move, to_pane, activate, take, take_all, drop, fold or scroll";
+        const OPS: &str = "move, to_pane, activate, take, take_all, drop, fold, scroll, split, split_count or \
+             split_cancel";
         let op = map
             .get("op")
             .and_then(Value::as_str)
@@ -861,8 +1032,44 @@ impl ScreenOp {
                     .get("by")
                     .and_then(Value::as_i64)
                     .ok_or("`by` (the rows to scroll down by, a whole number; negative to scroll up) is needed for scroll")?;
-                Ok(ScreenOp::Scroll { pane, by })
+                let slot = match map.get("slot") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(slot)) => Some(slot.clone()),
+                    Some(other) => {
+                        return Err(format!(
+                            "`slot` must be a slot's name (a slot of the pane's container that the \
+                             layout draws in a box), got {}",
+                            shown(other)
+                        ));
+                    }
+                };
+                Ok(ScreenOp::Scroll { pane, by, slot })
             }
+            "split" => {
+                let item = item()?;
+                let count = match map.get("count") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                        Some(count) => Some(count),
+                        None => {
+                            return Err(format!(
+                                "`count` must be a whole number of units, from 1 to one less than \
+                                 the stack's, got {}",
+                                shown(v)
+                            ));
+                        }
+                    },
+                };
+                Ok(ScreenOp::Split { item, count })
+            }
+            "split_count" => {
+                let by = map.get("by").and_then(Value::as_i64).ok_or(
+                    "`by` (the units to add to the count of the entry, a whole number; \
+                         negative to take off it) is needed for split_count",
+                )?;
+                Ok(ScreenOp::SplitCount { by })
+            }
+            "split_cancel" => Ok(ScreenOp::SplitCancel),
             other => Err(format!(
                 "`op` is {:?}; it is {OPS}",
                 other.chars().take(40).collect::<String>()
@@ -947,6 +1154,7 @@ mod tests {
             moving: Vec::new(),
             refusal: None,
             time_s: 0.0,
+            split: None,
         };
         let layout = Layout {
             own: PaneLayout {
@@ -1059,6 +1267,173 @@ mod tests {
             view.scroll_kept(Scroll { own: 3, other: 1 }, Some(&layout), 1.0),
             Scroll { own: 3, other: 1 }
         );
+    }
+
+    #[test]
+    fn a_box_shows_the_rows_of_its_height_and_the_text_never_the_picture() {
+        // At the default text a pane's content under its title is 19.26 rows: a box a fifth of
+        // it tall shows 3 item rows, the example layout's armour box.
+        assert_eq!(box_rows(0.20, DEFAULT_TEXT_SIZE, 1.0), 3);
+        assert_eq!(box_rows(0.14, DEFAULT_TEXT_SIZE, 1.0), 2);
+        assert_eq!(box_rows(0.09, DEFAULT_TEXT_SIZE, 1.0), 1);
+        // A tall box: most of the pane.
+        assert_eq!(box_rows(0.98, DEFAULT_TEXT_SIZE, 1.0), 18);
+        // The player's text size and the layout's count, as for a pane's rows (19, 26 and 8).
+        assert_eq!(box_rows(0.20, DEFAULT_TEXT_SIZE, 0.75), 5);
+        assert_eq!(box_rows(0.20, DEFAULT_TEXT_SIZE, 2.0), 1);
+        assert_eq!(box_rows(0.20, 0.009, 1.0), 7);
+        assert_eq!(box_rows(0.20, 0.06, 2.0), 1);
+        // A box lower than a row still shows one item row; a whole pane at the smallest text
+        // and the smallest scale shows 60, under the most any list shows.
+        assert_eq!(box_rows(0.001, DEFAULT_TEXT_SIZE, 1.0), 1);
+        assert_eq!(box_rows(1.0, TEXT_SIZE_RANGE[0], 0.75), 60);
+        assert_eq!(box_rows(1.0, TEXT_SIZE_RANGE[0], 0.75), MAX_ROWS.min(60));
+        // Not a number, zero or below: the default text and scale; a box that is no number
+        // still shows one row.
+        assert_eq!(box_rows(f64::NAN, f64::NAN, f64::NAN), 1);
+        assert_eq!(box_rows(0.2, 0.0, 0.0), 3);
+    }
+
+    /// A screen whose own pane has a `pouches` slot the layout draws in a tall box, holding
+    /// 30 items, beside a `hands` slot; `scrolled` is how far the box is scrolled.
+    fn box_view(scrolled: u32) -> (ScreenView, Layout, BoxScroll) {
+        let mut view = scroll_view().0;
+        view.own.slots = vec![
+            SlotView {
+                container: 7,
+                slot: "pouches".into(),
+                depth: 0,
+                items: (0..30)
+                    .map(|i| ItemView {
+                        id: 300 + i,
+                        ..ItemView::default()
+                    })
+                    .collect(),
+                ..SlotView::default()
+            },
+            SlotView {
+                container: 7,
+                slot: "hands".into(),
+                depth: 0,
+                items: vec![],
+                ..SlotView::default()
+            },
+            // A nested slot named like the box is not in it.
+            SlotView {
+                container: 300,
+                slot: "pouches".into(),
+                depth: 1,
+                items: vec![ItemView::default()],
+                ..SlotView::default()
+            },
+        ];
+        view.own.ground.clear();
+        let layout = Layout {
+            own: PaneLayout {
+                slot_boxes: [("pouches".to_string(), [0.05, 0.02, 0.30, 0.50])].into(),
+                ..PaneLayout::default()
+            },
+            ..Layout::default()
+        };
+        let boxes = BoxScroll::from([(
+            SlotTarget {
+                container: 7,
+                slot: "pouches".into(),
+            },
+            scrolled,
+        )]);
+        (view, layout, boxes)
+    }
+
+    #[test]
+    fn a_slot_in_a_box_says_what_its_box_shows_from_its_scroll() {
+        let (mut view, layout, boxes) = box_view(0);
+        view.show_windows(Some(&layout), &boxes, 1.0);
+        let slots = &view.own.slots;
+        // Half the pane tall: 9 rows of the 30 items, from the first.
+        assert_eq!(
+            slots[0].window,
+            Some(SlotWindow {
+                first: 0,
+                total: 30,
+                fits: 9
+            })
+        );
+        assert_eq!(slots[0].window.unwrap().above(), 0);
+        assert_eq!(slots[0].window.unwrap().below(), 21);
+        assert_eq!(slots[0].window.unwrap().max_scroll(), 21);
+        // A slot without a box, and a nested one named like it, say nothing.
+        assert_eq!(slots[1].window, None);
+        assert_eq!(slots[2].window, None);
+        assert!(view.other.slots.iter().all(|s| s.window.is_none()));
+        // A scroll of the box: the tenth item is the first one drawn, nine are above.
+        let (mut view, layout, boxes) = box_view(9);
+        view.show_windows(Some(&layout), &boxes, 1.0);
+        let window = view.own.slots[0].window.unwrap();
+        assert_eq!((window.first, window.above(), window.below()), (9, 9, 12));
+        // To its end: the last item is in its last row, nothing below; and a scroll past
+        // it (the slot shrank, the text grew) is kept to what the box has: with the player's
+        // text at 2.0 the box has 4 rows.
+        let (mut view, layout, boxes) = box_view(1000);
+        view.show_windows(Some(&layout), &boxes, 1.0);
+        let window = view.own.slots[0].window.unwrap();
+        assert_eq!(
+            (window.first, window.below(), window.max_scroll()),
+            (21, 0, 21)
+        );
+        let (mut view, layout, boxes) = box_view(1000);
+        view.show_windows(Some(&layout), &boxes, 2.0);
+        let window = view.own.slots[0].window.unwrap();
+        assert_eq!((window.fits, window.first, window.below()), (4, 26, 0));
+        // Without a layout, or without the scroll, every box starts at its first item.
+        let (mut view, layout, _) = box_view(9);
+        view.show_windows(Some(&layout), &BoxScroll::new(), 1.0);
+        assert_eq!(view.own.slots[0].window.unwrap().first, 0);
+        let (mut view, _, boxes) = box_view(9);
+        view.show_windows(None, &boxes, 1.0);
+        assert!(view.own.slots.iter().all(|s| s.window.is_none()));
+        // A slot in a box whose scroll was never set is in no map: nothing is asked of it.
+        let (mut view, layout, boxes) = box_view(0);
+        view.own.slots[0].slot = "other".into();
+        view.show_windows(Some(&layout), &boxes, 1.0);
+        assert_eq!(view.own.slots[0].window, None, "no box of that name");
+        // The count entry of a split is kept to the stack it is for.
+        let (mut view, _, _) = box_view(0);
+        let stack = 300;
+        view.own.slots[0].items[0].count = 60;
+        assert_eq!(
+            view.split_kept(stack, 30),
+            Some(SplitView {
+                item: stack,
+                count: 30,
+                of: 60
+            })
+        );
+        assert_eq!(view.split_kept(stack, 0).unwrap().count, 1, "from 1");
+        assert_eq!(
+            view.split_kept(stack, 500).unwrap().count,
+            59,
+            "to one less than the stack"
+        );
+        // A stack that has one unit left, or is gone, ends the entry.
+        view.own.slots[0].items[0].count = 1;
+        assert_eq!(view.split_kept(stack, 30), None);
+        assert_eq!(view.split_kept(999, 30), None);
+        // What `ui.state` says: the window of a slot in a box, the entry, and no field for
+        // the rest.
+        let (mut view, layout, boxes) = box_view(9);
+        view.own.slots[0].items[0].count = 60;
+        view.show_windows(Some(&layout), &boxes, 1.0);
+        view.split = view.split_kept(300, 30);
+        let json = view.to_json();
+        assert_eq!(
+            json["own"]["slots"][0]["window"],
+            json!({"first": 9, "total": 30, "fits": 9})
+        );
+        assert_eq!(json["split"], json!({"item": 300, "count": 30, "of": 60}));
+        assert!(json["own"]["slots"][1].get("window").is_none());
+        view.split = None;
+        assert!(view.to_json().get("split").is_none());
     }
 
     #[test]
@@ -1214,7 +1589,8 @@ mod tests {
             op(json!({"op": "scroll", "pane": "other", "by": -2})),
             Ok(ScreenOp::Scroll {
                 pane: Pane::Other,
-                by: -2
+                by: -2,
+                slot: None
             })
         );
         assert!(
@@ -1227,5 +1603,50 @@ mod tests {
                 .unwrap_err()
                 .contains("`by`")
         );
+        // The box of a slot scrolls by its name; a `slot` that is no name is refused naming it.
+        assert_eq!(
+            op(json!({"op": "scroll", "pane": "own", "slot": "pouches", "by": 3})),
+            Ok(ScreenOp::Scroll {
+                pane: Pane::Own,
+                by: 3,
+                slot: Some("pouches".into())
+            })
+        );
+        assert_eq!(
+            op(json!({"op": "scroll", "pane": "own", "slot": null, "by": 3})).unwrap(),
+            op(json!({"op": "scroll", "pane": "own", "by": 3})).unwrap()
+        );
+        assert!(
+            op(json!({"op": "scroll", "pane": "own", "by": 1, "slot": 7}))
+                .unwrap_err()
+                .contains("`slot`")
+        );
+        // A split: with its count at once, without it the entry; the count a whole number.
+        assert_eq!(
+            op(json!({"op": "split", "item": 12, "count": 30})),
+            Ok(ScreenOp::Split {
+                item: 12,
+                count: Some(30)
+            })
+        );
+        assert_eq!(
+            op(json!({"op": "split", "item": 12})).unwrap(),
+            op(json!({"op": "split", "item": 12, "count": null})).unwrap()
+        );
+        assert!(op(json!({"op": "split"})).unwrap_err().contains("`item`"));
+        for bad in [json!(-1), json!(1.5), json!("30"), json!(u64::MAX)] {
+            let e = op(json!({"op": "split", "item": 12, "count": bad})).unwrap_err();
+            assert!(e.contains("`count`"), "{bad}: {e}");
+        }
+        assert_eq!(
+            op(json!({"op": "split_count", "by": -5})),
+            Ok(ScreenOp::SplitCount { by: -5 })
+        );
+        assert!(
+            op(json!({"op": "split_count"}))
+                .unwrap_err()
+                .contains("`by`")
+        );
+        assert_eq!(op(json!({"op": "split_cancel"})), Ok(ScreenOp::SplitCancel));
     }
 }

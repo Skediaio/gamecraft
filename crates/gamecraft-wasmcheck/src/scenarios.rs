@@ -3935,6 +3935,159 @@ pub fn water_flow(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A river along a line (`docs/design/water.md`, *Rivers*): a brook 8 m wide from (-40, -6)
+/// through (0, 6) to (30, 26), its surface falling from 2 m to 1.9 m to 1.8 m over flat ground,
+/// running at 1 m/s in mid-stream. Two swimmers lie in it halfway along its first piece: one in
+/// mid-stream, carried at the whole of the current, round the bend and on; one 3 m from the
+/// bank, carried at the share the rule names, still before the bend after 30 s. Nobody gives
+/// input: the water does the moving. Hashes: what the ground says at three places, every second
+/// for 30 s, then where the two ended.
+pub fn river_carry(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("river-carry", 49));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({
+            "name": "Brook",
+            "level_m": 2,
+            "river": {
+                "points": [[-40, -6], [0, 6], [30, 26]],
+                "levels_m": [0, -0.1, -0.2],
+                "width_m": 8,
+                "speed_mps": 1,
+            },
+        }),
+    )?;
+    // Halfway along the first piece: its centre line at (-20, 0), its direction (40, 12) over
+    // its length, and the normal that leads 3 m towards the bank from it.
+    let first = (40.0f64 * 40.0 + 12.0 * 12.0).sqrt();
+    let (dir, normal) = ([40.0 / first, 12.0 / first], [-12.0 / first, 40.0 / first]);
+    let (mid, bank) = (
+        [-20.0, 0.0, 0.0],
+        [-20.0 + 3.0 * normal[0], 0.0, 3.0 * normal[1]],
+    );
+    for (name, at) in [("Floater", mid), ("NearBank", bank)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": at,
+                "components": [{"type": "character", "swim": {"enabled": true}}],
+            }),
+        )?;
+    }
+    // What the ground says: in mid-stream the whole of the current along the course; at 3 m
+    // from the centre line the share of the rule (0.578125 of it); 4.1 m from it, nothing.
+    let share = |across: f64| 0.25 + 0.75 * (1.0 - (across / 4.0) * (across / 4.0));
+    let mut said = Vec::new();
+    for (x, z) in [
+        (mid[0], mid[2]),
+        (bank[0], bank[2]),
+        (-20.0 + 4.1 * normal[0], 4.1 * normal[1]),
+    ] {
+        let ground = run(
+            &mut session,
+            "query.ground_height",
+            &json!({"x": x, "z": z}),
+        )?;
+        said.push(json!([
+            ground.get("surface"),
+            ground.get("water_depth_m"),
+            ground.get("water_flow_mps")
+        ]));
+    }
+    let flows = Value::Array(said);
+    let number = |v: Option<&Value>| v.and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+    let mid_flow = [dir[0], dir[1]];
+    let bank_flow = [dir[0] * share(3.0), dir[1] * share(3.0)];
+    let rows = flows.as_array().ok_or("the ground said nothing")?;
+    let said_mid = rows.first().ok_or("no first place")?;
+    let said_bank = rows.get(1).ok_or("no second place")?;
+    let said_dry = rows.get(2).ok_or("no third place")?;
+    if said_mid.get(0) != Some(&json!("water"))
+        || !near(number(said_mid.get(1)), 1.95)
+        || !near(number(said_mid.get(2).and_then(|f| f.get(0))), mid_flow[0])
+        || !near(number(said_mid.get(2).and_then(|f| f.get(1))), mid_flow[1])
+        || said_bank.get(0) != Some(&json!("water"))
+        || !near(number(said_bank.get(1)), 1.95)
+        || !near(
+            number(said_bank.get(2).and_then(|f| f.get(0))),
+            bank_flow[0],
+        )
+        || !near(
+            number(said_bank.get(2).and_then(|f| f.get(1))),
+            bank_flow[1],
+        )
+        || said_dry.get(0) != Some(&json!("ground"))
+        || said_dry.get(1).is_some_and(|v| !v.is_null())
+    {
+        return Err(format!(
+            "the ground does not read the river as designed: {flows}"
+        ));
+    }
+    hashes.push(("the ground".to_owned(), hash_text(&flows.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..30 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // Where they ended after 30 s: both afloat and in the river still. The one in mid-stream
+    // (30 m at 1 m/s, 20.9 m of them to the bend) is 9 m past it; the one near the bank
+    // (17.3 m) has not reached it.
+    let mut ended = Vec::new();
+    for name in ["Floater", "NearBank"] {
+        let e = run(&mut play, "entity.get", &json!({"id": name}))?;
+        let position = e.get("position").cloned().unwrap_or(Value::Null);
+        let ground = run(
+            &mut play,
+            "query.ground_height",
+            &json!({"x": position.get(0), "z": position.get(2)}),
+        )?;
+        ended.push(json!([name, position, ground.get("surface")]));
+    }
+    let x_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {ended:?}"))
+    };
+    let z_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(2))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no z in {ended:?}"))
+    };
+    let [mid_x, mid_z, bank_x] = [x_of(0)?, z_of(0)?, x_of(1)?];
+    let afloat = ended.iter().all(|one| one.get(2) == Some(&json!("water")));
+    if !afloat
+        || !(5.0..9.5).contains(&mid_x)
+        || !(9.0..12.5).contains(&mid_z)
+        || !(-6.0..-2.0).contains(&bank_x)
+    {
+        return Err(format!(
+            "the river did not carry them as designed: {ended:?}"
+        ));
+    }
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&Value::Array(ended).to_string()),
+    ));
+    Ok(())
+}
+
 /// Swimming (`docs/design/water.md`, *Swimming*): a character whose `swim` block is on and one
 /// without it walk east into a 3 m deep pond for 20 s, hashed every second (the frogman
 /// floats, crosses at 1 m/s and climbs out; the walker is refused at the edge); then where
@@ -8589,6 +8742,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         },
         Seat {
@@ -8600,6 +8754,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         },
     ];
@@ -10183,6 +10338,185 @@ pub fn prism_footprint(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A prism with a `body` is a rigid body, and one on the terrain is met down to the ground
+/// (`prism-body`, 2026-12-08): a world on a slope of 12 degrees rising along x; a prism 12 m
+/// along x with its base at the ground of its high end, on the terrain, its low end 2.55 m over
+/// the ground; a character walks uphill and stops a radius from the wall where it goes down
+/// to the ground, and a ray uphill meets that wall under the base; a prism 1 m square and 3 m
+/// high with a body of 1 kg is pushed high up, tips over its bottom edge and comes to lie on
+/// its side face, turned as far as the slope leans and a quarter turn more; then the ground is
+/// made half as steep again under them and the character stands off the wall on the new
+/// ground. The hash every second; where each one ended, checked against what the outlines
+/// say, and hashed.
+pub fn prism_body(hashes: &mut Hashes) -> Result<(), String> {
+    /// The tangent of 12 degrees, to the last bit.
+    const K: f64 = 0.21255656167002213;
+    let ground = |x: f64| x * K;
+    let mut session = Session::new(World::new("prism-body", 44));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "grid", "cols": 2, "rows": 2,
+                "heights": [ground(-32.0), ground(32.0), ground(-32.0), ground(32.0)],
+                "size_m": 64, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ramp",
+            "position": [4, ground(10.0), 0],
+            "components": [{
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 4,
+                "base": "terrain",
+                "outline": [[-6, -3], [6, -3], [6, 3], [-6, 3]],
+            }],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Walker", "position": [-6, ground(-6.0), 0], "components": [{"type": "character"}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Tall",
+            "position": [-20, ground(-20.0), 20],
+            "components": [
+                {"type": "shape", "kind": "prism", "height_m": 3,
+                 "outline": [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]},
+                {"type": "body", "mass_kg": 1},
+            ],
+        }),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Walker", "forward": 1, "yaw_deg": -90}),
+    )?;
+    play.step(10 * CHECKPOINT_TICKS)?;
+    // Where an entity stands and how it is turned, from `entity.get`.
+    let read = |play: &mut Play<'_>, name: &str| -> Result<([f64; 3], f64, f64), String> {
+        let entity = run(play.session_mut(), "entity.get", &json!({"id": name}))?;
+        let number = |field: &str| entity.get(field).and_then(Value::as_f64);
+        let position =
+            entity
+                .get("position")
+                .and_then(Value::as_array)
+                .map_or([f64::NAN; 3], |p| {
+                    [
+                        p.first().and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(2).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                    ]
+                });
+        Ok((
+            position,
+            number("pitch_deg").unwrap_or(f64::NAN),
+            number("roll_deg").unwrap_or(f64::NAN),
+        ))
+    };
+    let (walker, _, _) = read(&mut play, "Walker")?;
+    // A radius (0.3 m) from the wall at x = -2, on the ground there.
+    if walker
+        .iter()
+        .zip([-2.3, ground(-2.3), 0.0])
+        .any(|(a, e)| (a - e).abs() > 1e-6)
+    {
+        return Err(format!(
+            "the walker ended at {walker:?}, not a radius from the wall of the ramp that \
+             goes down to the ground"
+        ));
+    }
+    // A ray uphill, a quarter metre up and beside the walker: under the base of the ramp,
+    // into its wall.
+    let hit = run(
+        &mut play.session,
+        "query.raycast",
+        &json!({"origin": [-5.0, 0.25, 1.5], "direction": [1.0, 0.0, 0.0], "max_m": 20}),
+    )?;
+    let normal: Option<Vec<f64>> = hit
+        .get("normal")
+        .and_then(Value::as_array)
+        .map(|n| n.iter().filter_map(Value::as_f64).collect());
+    let normal_good = normal.as_ref().is_some_and(|n| {
+        n.iter()
+            .zip([-1.0, 0.0, 0.0])
+            .all(|(a, e)| (a - e).abs() <= 1e-9)
+    });
+    if hit.get("name").and_then(Value::as_str) != Some("Ramp")
+        || hit
+            .get("distance_m")
+            .and_then(Value::as_f64)
+            .is_none_or(|d| (d - 3.0).abs() > 1e-9)
+        || !normal_good
+    {
+        return Err(format!(
+            "the ray uphill met {hit}, not the ramp's wall at 3 m facing -x"
+        ));
+    }
+    let ray = json!([
+        hit.get("name").cloned(),
+        hit.get("distance_m").cloned(),
+        normal
+    ]);
+    // The tall prism is pushed at its top edge up the slope: it tips and lies down, its axis
+    // along the slope, 12 degrees off a quarter turn, its origin half a metre over the ground
+    // along the slope's normal.
+    run(
+        &mut play.session,
+        "body.impulse",
+        &json!({"entity": "Tall", "impulse_ns": [2, 0, 0], "at": [-20, ground(-20.0) + 3.0, 20]}),
+    )?;
+    play.step(5 * CHECKPOINT_TICKS)?;
+    let (tall, pitch, roll) = read(&mut play, "Tall")?;
+    let quarter = (70.0..=110.0).contains(&pitch.abs()) || (70.0..=110.0).contains(&roll.abs());
+    let over = tall[1] - ground(tall[0]);
+    if !quarter || !(0.45..=0.52).contains(&over) {
+        return Err(format!(
+            "the tall prism ended at {tall:?} turned {pitch}/{roll}: not on a side face, \
+             half a metre over the ground"
+        ));
+    }
+    let mut ended = vec![
+        json!(["Walker", walker]),
+        json!(["Tall", tall, pitch, roll]),
+    ];
+    // The ground is made half as steep again under them: the walker comes down onto it, still
+    // off the wall, which now goes further down; the tall prism drops with it.
+    run(
+        &mut play.session,
+        "terrain.set",
+        &json!({"kind": "grid", "cols": 2, "rows": 2,
+                "heights": [1.5 * ground(-32.0), 1.5 * ground(32.0), 1.5 * ground(-32.0), 1.5 * ground(32.0)],
+                "size_m": 64, "cell_m": 2}),
+    )?;
+    play.step(3 * CHECKPOINT_TICKS)?;
+    let (walker, _, _) = read(&mut play, "Walker")?;
+    if walker[0] > -2.3 + 1e-6 || (walker[1] - 1.5 * ground(walker[0])).abs() > 1e-3 {
+        return Err(format!(
+            "on the steeper ground the walker ended at {walker:?}: in the wall or off the \
+             ground"
+        ));
+    }
+    let (tall, _, _) = read(&mut play, "Tall")?;
+    ended.push(json!(["Walker", walker]));
+    ended.push(json!(["Tall", tall]));
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&json!(ended).to_string()),
+    ));
+    hashes.push(("the ray".to_owned(), hash_text(&ray.to_string())));
+    Ok(())
+}
+
 /// The corners of the wedge of `convex-hulls`: a triangular prism 1 m tall, a right triangle
 /// in plan with its right angle at (3, 0), its legs 3 m along x and z and its hypotenuse
 /// from (0, 0) to (3, 3). Its inside is where z is below x; the rest of its box, towards +z,
@@ -11200,6 +11534,7 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         },
         Seat {
@@ -11211,6 +11546,7 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: Some(mount),
         },
     ];
@@ -11395,6 +11731,278 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the handbrake-turn scene.
+const HANDBRAKE_TURN_SEED: u64 = 0x4842_5455_524E_3031;
+/// Ticks of the handbrake-turn scene: fourteen seconds.
+const HANDBRAKE_TURN_TICKS: u64 = 840;
+/// The engine's force of the two cars, newtons: the default car's own, which its rear tyres
+/// hold without spinning.
+const HANDBRAKE_TURN_ENGINE_N: f64 = 4000.0;
+/// The drag of the two cars, newtons per (m/s)^2: twenty-four times the default's (0.5), so
+/// that they reach 11 m/s, not 15, in four and a half seconds and stop within the scene.
+const HANDBRAKE_TURN_DRAG: f64 = 12.0;
+/// How much further, degrees, the handbrake car must turn in the second and a half of the
+/// handbrake than the other car does.
+const HANDBRAKE_TURN_LEAD_DEG: f64 = 30.0;
+/// Within how many degrees of straight the plain car's steering must be three seconds after it
+/// was let go. The handbrake car's is read only: it has swung round and slid, and where its
+/// steering stands when it has stopped is where it stays.
+const HANDBRAKE_TURN_HOME_DEG: f64 = 3.0;
+
+/// The handbrake-turn scene (`docs/design/vehicle-dynamics.md`, *Step 8*): two of the
+/// default car, with tyres, brakes with a handbrake on the rear and a `steering` block,
+/// sixty metres apart. Both settle for a second and drive straight at full throttle for
+/// four and a half; both turn left at 0.2 of the lock for a second and a half, the one on
+/// the right with the handbrake: it swings further round than the other. Both then let go of
+/// their steering for three seconds and the tyres bring the plain car's back towards
+/// straight; both brake to a standstill.
+/// The state hash at tick 0, after each command and every second; the readings at the end,
+/// with the problems.
+///
+/// This is the oracle that the steering's own step and the slide of a locked contact give
+/// the same bits on every target: the aligning moment, its inertia and its damping are sums
+/// and portable powers stepped in a fixed order. `cargo xtask wasm-hash` and CI compare
+/// these hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("handbrake-turn", HANDBRAKE_TURN_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    // The cars start with their wheels just touching the ground: the rest length and the
+    // radius above it, so nothing drops.
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = HANDBRAKE_TURN_ENGINE_N;
+    vehicle.drag = HANDBRAKE_TURN_DRAG;
+    vehicle.brakes = Some(gamecraft_world::Brakes::default());
+    vehicle.steering = Some(gamecraft_world::Steering {
+        rate_dps: 120.0,
+        half_rate_mps: gamecraft_world::limits::STEER_HALF_RATE_DEFAULT_MPS,
+        inertia_kg_m2: gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
+        damping_nm_s: gamecraft_world::limits::STEER_DAMPING_DEFAULT_NM_S,
+    });
+    let car = |world: &mut World, name: &str, x: f64| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_owned(),
+                position: [x, 0.65, 100.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size: [1.8, 0.6, 4.0],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(1200.0)),
+                    Component::Vehicle(vehicle.clone()),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("the {name} is not a valid entity: {e}"))
+    };
+    let plain = car(&mut world, "Plain", -60.0)?;
+    let handbrake = car(&mut world, "Handbrake", 60.0)?;
+    world
+        .validate()
+        .map_err(|e| format!("the handbrake-turn scene is not a valid world: {e}"))?;
+    // Everything the scene reads, before its hashes are written: the run owns the hashes
+    // while it plays.
+    struct Readings {
+        speed_mps: f64,
+        plain_turned_deg: f64,
+        handbrake_turned_deg: f64,
+        plain_steer_deg: f64,
+        handbrake_steer_deg: f64,
+        plain_stopped_mps: f64,
+        handbrake_stopped_mps: f64,
+        problems: Vec<String>,
+    }
+    let readings = {
+        let mut play = Play::start(world, hashes)?;
+        // A reading of a car as `vehicle.inspect` gives it.
+        let read = |play: &mut Play<'_>, id: EntityId, field: &str| -> Result<f64, String> {
+            let answer = run(
+                play.session_mut(),
+                "vehicle.inspect",
+                &json!({"entity": id}),
+            )?;
+            number(&answer, field)
+        };
+        // A car's heading, degrees, from the state's bodies.
+        let heading = |play: &mut Play<'_>, id: EntityId| -> Result<f64, String> {
+            let state = run(play.session_mut(), "sim.state", &json!({"hash": false}))?;
+            state
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|bodies| {
+                    bodies
+                        .iter()
+                        .find(|body| body.get("id").and_then(Value::as_u64) == Some(id.0))
+                })
+                .and_then(|body| body.get("rotation_y_deg"))
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("the state does not say where car {id} heads"))
+        };
+        let input = |play: &mut Play<'_>, id: EntityId, input: Value| -> Result<(), String> {
+            let mut params = input;
+            if let Value::Object(fields) = &mut params {
+                fields.insert("entity".to_owned(), json!(id));
+            }
+            run(play.session_mut(), "sim.input", &params).map(|_| ())
+        };
+        play.step(60)?;
+        for id in [plain, handbrake] {
+            input(&mut play, id, json!({"throttle": 1.0}))?;
+        }
+        play.mark("full throttle")?;
+        play.step(270)?;
+        let speed_mps = read(&mut play, plain, "speed_mps")?;
+        // The turn: both steer a fifth of the lock; the handbrake car's rear wheels are
+        // held, for a second and a half.
+        input(&mut play, plain, json!({"throttle": 0.3, "steer": 0.2}))?;
+        input(
+            &mut play,
+            handbrake,
+            json!({"throttle": 0.0, "steer": 0.2, "handbrake": 1.0}),
+        )?;
+        play.mark("turning")?;
+        let mut plain_heading = heading(&mut play, plain)?;
+        let mut handbrake_heading = heading(&mut play, handbrake)?;
+        let (mut plain_turned_deg, mut handbrake_turned_deg) = (0.0, 0.0);
+        for _ in 0..6 {
+            play.step(15)?;
+            let now = heading(&mut play, plain)?;
+            plain_turned_deg += (now - plain_heading + 180.0).rem_euclid(360.0) - 180.0;
+            plain_heading = now;
+            let now = heading(&mut play, handbrake)?;
+            handbrake_turned_deg += (now - handbrake_heading + 180.0).rem_euclid(360.0) - 180.0;
+            handbrake_heading = now;
+        }
+        // Let go: nothing is asked of either steering, and the handbrake is off.
+        input(&mut play, plain, json!({"throttle": 0.3, "steer": 0.0}))?;
+        input(
+            &mut play,
+            handbrake,
+            json!({"throttle": 0.3, "steer": 0.0, "handbrake": 0.0}),
+        )?;
+        play.mark("let go")?;
+        play.step(180)?;
+        let plain_steer_deg = read(&mut play, plain, "steer_deg")?;
+        let handbrake_steer_deg = read(&mut play, handbrake, "steer_deg")?;
+        for id in [plain, handbrake] {
+            input(
+                &mut play,
+                id,
+                json!({"throttle": 0.0, "brake": 1.0, "steer": 0.0, "handbrake": 0.0}),
+            )?;
+        }
+        play.mark("braking")?;
+        play.play_to(HANDBRAKE_TURN_TICKS)?;
+        let plain_stopped_mps = read(&mut play, plain, "speed_mps")?;
+        let handbrake_stopped_mps = read(&mut play, handbrake, "speed_mps")?;
+        let problems: Vec<String> = play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default();
+        Readings {
+            speed_mps,
+            plain_turned_deg,
+            handbrake_turned_deg,
+            plain_steer_deg,
+            handbrake_steer_deg,
+            plain_stopped_mps,
+            handbrake_stopped_mps,
+            problems,
+        }
+    };
+    hashes.push((
+        "speed after four and a half seconds at full throttle, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(readings.speed_mps),
+    ));
+    hashes.push((
+        "heading the plain car turned in the second and a half of the handbrake, thousandths of \
+         a degree"
+            .to_owned(),
+        thousandths(readings.plain_turned_deg),
+    ));
+    hashes.push((
+        "heading the handbrake car turned in its second and a half, thousandths of a degree"
+            .to_owned(),
+        thousandths(readings.handbrake_turned_deg),
+    ));
+    hashes.push((
+        "steer of the plain car three seconds after it was let go, thousandths of a degree"
+            .to_owned(),
+        thousandths(readings.plain_steer_deg),
+    ));
+    hashes.push((
+        "steer of the handbrake car three seconds after it was let go, thousandths of a degree"
+            .to_owned(),
+        thousandths(readings.handbrake_steer_deg),
+    ));
+    hashes.push((
+        "speed of the plain car at the end of the braking, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(readings.plain_stopped_mps),
+    ));
+    hashes.push((
+        "speed of the handbrake car at the end of the braking, thousandths of a metre per \
+         second"
+            .to_owned(),
+        thousandths(readings.handbrake_stopped_mps),
+    ));
+    hashes.push(("problems".to_owned(), readings.problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: both turned left, the handbrake
+    // car further by the lead, the plain car's steering came home, both cars stopped, and
+    // nothing went wrong.
+    if readings.plain_turned_deg <= 0.0 || readings.handbrake_turned_deg <= 0.0 {
+        return Err(format!(
+            "a car turned the wrong way: plain {}, handbrake {}",
+            readings.plain_turned_deg, readings.handbrake_turned_deg
+        ));
+    }
+    if readings.handbrake_turned_deg - readings.plain_turned_deg < HANDBRAKE_TURN_LEAD_DEG {
+        return Err(format!(
+            "the handbrake turn leads the plain turn by {} degrees, not {}",
+            readings.handbrake_turned_deg - readings.plain_turned_deg,
+            HANDBRAKE_TURN_LEAD_DEG
+        ));
+    }
+    if readings.plain_steer_deg.abs() >= HANDBRAKE_TURN_HOME_DEG {
+        return Err(format!(
+            "the plain car's steering did not come home: {} (the handbrake car's: {})",
+            readings.plain_steer_deg, readings.handbrake_steer_deg
+        ));
+    }
+    if readings.plain_stopped_mps.abs() >= 0.05 || readings.handbrake_stopped_mps.abs() >= 0.05 {
+        return Err(format!(
+            "a car did not stop: plain {}, handbrake {}",
+            readings.plain_stopped_mps, readings.handbrake_stopped_mps
+        ));
+    }
+    if !readings.problems.is_empty() {
+        return Err(format!(
+            "the handbrake-turn scene has problems: {:?}",
+            readings.problems
+        ));
+    }
+    Ok(())
+}
+
 /// The seed of the vehicle damage scene.
 const VEHICLE_DAMAGE_SEED: u64 = 0x5645_4844_414D_4731;
 
@@ -11481,6 +12089,7 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
         camera: None,
         eye: None,
         door: true,
+        weapons: true,
         mount: None,
     }];
     let car = world

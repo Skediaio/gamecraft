@@ -157,6 +157,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "orientation", 55),
     gpu("gamecraft-render", "parts", 85),
     gpu("gamecraft-render", "particles", 145),
+    // An estimate until its first gate reports.
+    gpu("gamecraft-render", "prism_slope", 40),
     gpu("gamecraft-render", "weapon_pose", 65),
     gpu("gamecraft-render", "weapon_pose_switch", 290),
     gpu("gamecraft-render", "picture_state_hash", 55),
@@ -191,7 +193,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "top_round", 55),
     gpu("gamecraft-render", "tracers", 85),
     gpu("gamecraft-render", "vault_picture", 50),
-    gpu("gamecraft-render", "water", 68),
+    gpu("gamecraft-render", "water", 95),
     gpu("gamecraft-render", "weapon_states", 445),
     gpu("gamecraft-render", "wheels", 115),
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate

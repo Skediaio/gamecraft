@@ -497,8 +497,22 @@ pub const FLAT_SPAN_M: f64 = 0.02;
 
 /// The solids of one entity: its solid shape and the parts of its solid model (boxes, hulls,
 /// the triangles of a `trimesh` collider), as the simulation collides with them; a
-/// character's are left out. Pushed onto `out`, in that order.
+/// character's are left out. Pushed onto `out`, in that order. Without the ground
+/// ([`solids_on`]): a prism on the terrain stands on its base.
 pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<Solid>) {
+    solids_on(world, entity, None, out);
+}
+
+/// [`solids_of`] over the ground `heights`: a prism on the terrain (`shape.base` `terrain`)
+/// has its walls down to the ground under their corners, so its bottom is the lowest of them
+/// ([`gamecraft_world::Shape::bottoms_on`]), as the characters' solids and the colliders read
+/// them.
+pub fn solids_on(
+    world: &World,
+    entity: &gamecraft_world::Entity,
+    ground: Option<&HeightField>,
+    out: &mut Vec<Solid>,
+) {
     let is_character = entity.character().is_some();
     if let Some(shape) = entity.shape()
         && shape.solid
@@ -512,7 +526,25 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
         // corners turned about the entity's position; the raster has prisms, so it is the
         // upright prism around that box ([`tipped_solid`]).
         let orientation = entity.orientation();
-        if !orientation.is_upright() && matches!(shape.kind, ShapeKind::Box | ShapeKind::Cylinder) {
+        // How far the solid reaches below the base: a prism on the terrain, down to the
+        // lowest ground under its corners; nothing else does.
+        let below = match shape.kind {
+            ShapeKind::Prism if orientation.is_upright() => shape
+                .bottoms_on(entity, ground)
+                .iter()
+                .flatten()
+                .fold(0.0_f64, |low, y| low.min(*y)),
+            _ => 0.0,
+        };
+        if shape.kind == ShapeKind::Prism && !orientation.is_upright() {
+            // A rigid prism that tumbles: the hull of its extrusion, turned with it, as the
+            // simulation meets it ([`tumbled_prism`]).
+            if let Some(solid) = tumbled_prism(entity.position, orientation, shape, s) {
+                out.push(solid);
+            }
+        } else if !orientation.is_upright()
+            && matches!(shape.kind, ShapeKind::Box | ShapeKind::Cylinder)
+        {
             let across = if shape.kind == ShapeKind::Box {
                 [sx, sz]
             } else {
@@ -563,8 +595,8 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
                     round,
                     false,
                 ),
-                // A prism stands upright (the document refuses a tilt): its rings in world
-                // axes, and its flat roof a surface to stand on.
+                // A prism that stands still is upright: its rings in world axes, and its
+                // flat roof a surface to stand on.
                 ShapeKind::Prism => {
                     let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
                     let rings = shape
@@ -588,7 +620,7 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
             };
             out.push(Solid {
                 footprint,
-                bottom: py,
+                bottom: py + below,
                 top: py + height,
                 standable,
                 panel: entity.door().is_some(),
@@ -753,6 +785,45 @@ fn box_solid(b: &ModelBox, out: &mut Vec<Solid>) {
         standable: true,
         panel: false,
     });
+}
+
+/// The solid of a rigid prism that is tilted, for the raster: the upright prism around the
+/// corners of the hull of its extrusion ([`gamecraft_world::Shape::extrusion`]), each turned
+/// by `orientation` about `at` (the entity's position), from its lowest to its highest corner;
+/// nothing stands on its top, as on a tipped box's. `None` for a corner that is not finite or
+/// an outline seen edge-on.
+fn tumbled_prism(
+    at: [f64; 3],
+    orientation: gamecraft_math::Orientation,
+    shape: &gamecraft_world::Shape,
+    scale: gamecraft_world::Scale,
+) -> Option<Solid> {
+    let Ok(hull) = shape.extrusion(scale) else {
+        return None;
+    };
+    let mut placed = Vec::with_capacity(hull.points().len());
+    let (mut bottom, mut top) = (f64::INFINITY, f64::NEG_INFINITY);
+    for point in hull.points() {
+        let turned = orientation.turn(*point);
+        let p = [at[0] + turned[0], at[1] + turned[1], at[2] + turned[2]];
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        bottom = bottom.min(p[1]);
+        top = top.max(p[1]);
+        placed.push(p);
+    }
+    let outline = convex_outline(&placed);
+    if outline.len() < 3 {
+        return None;
+    }
+    Some(Solid {
+        footprint: solid::Footprint::prism(vec![outline]),
+        bottom,
+        top,
+        standable: false,
+        panel: false,
+    })
 }
 
 /// The outline of the corners of a convex hull on the ground plane (their x and z), counter-
@@ -1077,13 +1148,15 @@ pub fn terrain_side(heights: Option<&HeightField>) -> Option<f64> {
     (x1 > x0 && z1 > z0).then_some((x1 - x0).max(z1 - z0))
 }
 
-/// A water area with the box around its outline (everything without one), to skip it for a
-/// column it cannot cover.
+/// A water area with the box around its outline (everything without one; a river: around its
+/// course, half its width beyond it on every side, nothing for one that cannot be read), to skip
+/// it for a column it cannot cover.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaterBox {
     /// The area.
     pub area: WaterArea,
-    /// `min [x, z]`, `max [x, z]` of the outline.
+    /// `min [x, z]`, `max [x, z]` of the outline, or of the river's course grown by half its
+    /// width.
     pub min: [f64; 2],
     pub max: [f64; 2],
 }
@@ -1091,6 +1164,13 @@ pub struct WaterBox {
 impl WaterBox {
     /// The box around `area`.
     pub fn of(area: WaterArea) -> WaterBox {
+        if let Some(river) = &area.river {
+            // A course that cannot be read covers nothing: an empty box.
+            let (min, max) = river
+                .bounds()
+                .unwrap_or(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
+            return WaterBox { area, min, max };
+        }
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
         for &[x, z] in &area.outline {
@@ -1341,6 +1421,7 @@ mod tests {
             level: 1.0,
             outline: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
             flow: [0.0; 2],
+            river: None,
         };
         let b = WaterBox::of(area);
         assert!(b.may_cover(5.0, 5.0) && !b.may_cover(11.0, 5.0));
@@ -1349,7 +1430,32 @@ mod tests {
             level: 0.0,
             outline: Vec::new(),
             flow: [0.0; 2],
+            river: None,
         });
         assert!(sea.may_cover(1e9, -1e9));
+        // A river's box is its course grown by half its width, at its ends too.
+        let river = WaterBox::of(WaterArea {
+            entity: gamecraft_world::EntityId(3),
+            level: 3.0,
+            outline: Vec::new(),
+            flow: [0.0; 2],
+            river: Some(gamecraft_world::RiverCourse::new(
+                vec![[0.0, 3.0, 0.0], [10.0, 2.0, 4.0]],
+                4.0,
+                1.0,
+            )),
+        });
+        assert_eq!(river.min, [-2.0, -2.0]);
+        assert_eq!(river.max, [12.0, 6.0]);
+        assert!(river.may_cover(-1.9, 5.9) && !river.may_cover(-2.1, 0.0));
+        // A course that cannot be read covers nothing.
+        let none = WaterBox::of(WaterArea {
+            entity: gamecraft_world::EntityId(4),
+            level: 0.0,
+            outline: Vec::new(),
+            flow: [0.0; 2],
+            river: Some(gamecraft_world::RiverCourse::new(Vec::new(), 4.0, 1.0)),
+        });
+        assert!(!none.may_cover(0.0, 0.0) && !none.area.covers(0.0, 0.0));
     }
 }

@@ -15,12 +15,12 @@ use gamecraft_nav::path::{Found, PathResult, Place, TileSet, find_path};
 use gamecraft_nav::raster::TileInput;
 use gamecraft_nav::tile::{EAST, TileMesh, opposite};
 use gamecraft_nav::{
-    Agent, DEFAULT_TILE_M, NavCache, Swim, VOXEL_M, WaterBox, solids_of, water_boxes,
+    Agent, DEFAULT_TILE_M, NavCache, Swim, VOXEL_M, WaterBox, solids_of, solids_on, water_boxes,
 };
 use gamecraft_world::LinkKind;
 use gamecraft_world::{
-    Component, EntityDraft, EntityId, GridHeights, HeightField, Shape, ShapeKind, Terrain,
-    TerrainSource, WaterArea, World,
+    Component, EntityDraft, EntityId, GridHeights, HeightField, River, Shape, ShapeKind, Terrain,
+    TerrainSource, Water, WaterArea, World,
 };
 
 /// A flat world of `size_m` with its height field.
@@ -450,6 +450,7 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
         level,
         outline: vec![[-2.0, -20.0], [2.0, -20.0], [2.0, 20.0], [-2.0, 20.0]],
         flow: [0.0; 2],
+        river: None,
     };
     let build_with = |level: f64| {
         let water = vec![WaterBox::of(area(level))];
@@ -485,6 +486,51 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
 }
 
 #[test]
+fn a_river_is_water_at_the_level_of_its_course_there() {
+    // A river 6 m wide along z across the whole terrain, its surface falling from 2 m at
+    // z = -20 to 1 m at z = 20. Where the way at z = -10 crosses it, it is 1.75 m deep: too
+    // deep to wade. A way is found round the south, where the river has fallen below 1.5 m: a
+    // column reads the river's level there, and not the 2 m of its source.
+    let (mut world, field) = flat(40.0);
+    world
+        .add_entity(EntityDraft {
+            name: "River".into(),
+            components: vec![Component::Water(Water::with_river(River::new(
+                vec![[0.0, -20.0], [0.0, 20.0]],
+                vec![2.0, 1.0],
+            )))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, Agent::new());
+    let round = path(
+        &mut set,
+        Agent::new(),
+        place(-10.0, -10.0),
+        place(10.0, -10.0),
+    );
+    assert!(round.length_m > 30.0, "{}", round.length_m);
+    assert_eq!(round.swim_m, 0.0, "it wades where it crosses");
+    // Straight across at z = 10 the river is 1.25 m deep there, and is waded on the way.
+    let straight = path(
+        &mut set,
+        Agent::new(),
+        place(-10.0, 10.0),
+        place(10.0, 10.0),
+    );
+    assert!(near(straight.length_m, 20.0), "{}", straight.length_m);
+    // Its box is its course grown by half its width; its area is its strip, with a disc at
+    // either end.
+    let boxes = water_boxes(&gamecraft_world::water_areas(&world));
+    assert_eq!(boxes.len(), 1);
+    assert!(boxes[0].may_cover(2.9, 0.0) && !boxes[0].may_cover(3.1, 0.0));
+    assert!(!boxes[0].may_cover(0.0, -23.1) && boxes[0].may_cover(0.0, -22.9));
+    assert!(
+        (boxes[0].area.signed_area_m2() - (40.0 * 6.0 + std::f64::consts::PI * 9.0)).abs() < 1e-9
+    );
+}
+
+#[test]
 fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
     // A pond 16 m by 28 m, 2 m deep over flat ground, between the two shores; 6 m of dry
     // ground left on its north and south sides.
@@ -494,6 +540,7 @@ fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
         level: 2.0,
         outline: vec![[-8.0, -14.0], [8.0, -14.0], [8.0, 14.0], [-8.0, 14.0]],
         flow: [0.0; 2],
+        river: None,
     };
     let build_for = |agent: Agent| {
         let key = agent.key().unwrap();
@@ -608,6 +655,7 @@ fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
     // before, and the swum flag stays off there.
     let shallow = WaterArea {
         level: 1.0,
+        river: None,
         ..area.clone()
     };
     let water = vec![WaterBox::of(shallow)];
@@ -660,6 +708,7 @@ fn a_swimmer_gets_out_of_the_water_onto_a_low_bank_and_not_a_high_one() {
         level: 2.0,
         outline: vec![[-10.0, -15.0], [10.0, -15.0], [10.0, 15.0], [-10.0, 15.0]],
         flow: [0.0; 2],
+        river: None,
     };
     let swimmer = Agent {
         swim: Some(Swim::default()),
@@ -1217,4 +1266,150 @@ fn a_trimesh_collider_is_a_panel_a_surface_and_a_block_to_the_mesh() {
     }
     let along = path(&mut set, agent, place(3.0, -4.0), place(3.0, -1.0));
     assert!(along.length_m < 3.5, "{}", along.length_m);
+}
+
+/// A solid prism `outline`, `height_m` high, its base at `at`, turned by `yaw`; on the terrain
+/// with `on_it`, with a body of 1 kg with `body`.
+fn prism_(
+    world: &mut World,
+    outline: Vec<[f64; 2]>,
+    height_m: f64,
+    at: [f64; 3],
+    yaw: f64,
+    on_it: bool,
+    body: bool,
+) -> EntityId {
+    let mut components = vec![Component::Shape(Shape {
+        kind: ShapeKind::Prism,
+        outline,
+        height_m: Some(height_m),
+        base: if on_it {
+            gamecraft_world::prism::Base::Terrain
+        } else {
+            gamecraft_world::prism::Base::Flat
+        },
+        solid: true,
+        ..Shape::default()
+    })];
+    if body {
+        components.push(Component::Body(gamecraft_world::Body::of_mass(1.0)));
+    }
+    world
+        .add_entity(EntityDraft {
+            name: "prism".into(),
+            position: at,
+            rotation_y_deg: yaw,
+            components,
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_rigid_prism_that_is_tilted_is_the_prism_around_its_turned_hull() {
+    let (mut world, _field) = flat(64.0);
+    // A 1 m square 4 m high, pitched 90 degrees: it lies along +Z from its base centre, half
+    // a metre under the ground plane and half a metre over it.
+    let id = prism_(
+        &mut world,
+        vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]],
+        4.0,
+        [10.0, 0.0, 0.0],
+        0.0,
+        false,
+        true,
+    );
+    world.entity_mut(id).unwrap().pitch_deg = 90.0;
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    assert_eq!(solids.len(), 1);
+    let solid = solids.first().unwrap();
+    assert!(!solid.standable, "nothing stands on a tumbled prism's top");
+    assert!(
+        (solid.bottom - -0.5).abs() < 1e-9 && (solid.top - 0.5).abs() < 1e-9,
+        "{solid:?}"
+    );
+    let (lo, hi) = gamecraft_nav::solid_bounds(solid);
+    assert!(
+        (lo[0] - 9.5).abs() < 1e-9 && (hi[0] - 10.5).abs() < 1e-9,
+        "{lo:?} {hi:?}"
+    );
+    assert!(
+        (lo[1] - 0.0).abs() < 1e-9 && (hi[1] - 4.0).abs() < 1e-9,
+        "{lo:?} {hi:?}"
+    );
+    // Upright, it is the prism of its outline as it always was.
+    world.entity_mut(id).unwrap().pitch_deg = 0.0;
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    let solid = solids.first().unwrap();
+    assert!(
+        solid.standable && solid.bottom == 0.0 && solid.top == 4.0,
+        "{solid:?}"
+    );
+}
+
+/// A 12-degree slope rising along x over 64 m, cells of 1 m: the ground at x is `x * tan 12`.
+fn slope() -> (World, HeightField) {
+    let k = 0.21255656167002213_f64;
+    let mut world = World::new("nav", 1);
+    world.terrain = Some(Terrain::new(
+        64.0,
+        1.0,
+        TerrainSource::Grid {
+            cols: 2,
+            rows: 2,
+            heights: GridHeights::from(vec![-32.0 * k, 32.0 * k, -32.0 * k, 32.0 * k]),
+        },
+    ));
+    let field = world.terrain.clone().unwrap().build().unwrap();
+    (world, field)
+}
+
+#[test]
+fn a_prism_on_the_terrain_reaches_down_to_the_ground_under_it() {
+    let (mut world, field) = slope();
+    let k = 0.21255656167002213_f64;
+    // 4 m along x from world x = 3 to 7, its base at the ground of its high end: the low end
+    // stands 0.85 m over the ground.
+    let on = prism_(
+        &mut world,
+        vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]],
+        3.0,
+        [5.0, 7.0 * k, 0.0],
+        0.0,
+        true,
+        false,
+    );
+    let off = prism_(
+        &mut world,
+        vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]],
+        3.0,
+        [-5.0, -3.0 * k, 0.0],
+        0.0,
+        false,
+        false,
+    );
+    for (id, on_it) in [(on, true), (off, false)] {
+        let entity = world.entity(id).unwrap();
+        let base = entity.position[1];
+        let mut solids = Vec::new();
+        solids_on(&world, entity, Some(&field), &mut solids);
+        let solid = solids.first().unwrap();
+        // 0.85 m lower at x = 3 (4 m of 12-degree slope); on its base, not at all.
+        // (The field resamples the plane: to a micrometre.)
+        let low = if on_it { base - 4.0 * k } else { base };
+        assert!((solid.bottom - low).abs() < 1e-6, "{solid:?}");
+        assert!((solid.top - (base + 3.0)).abs() < 1e-9, "{solid:?}");
+        assert!(solid.standable);
+        // Without the ground it stands on its base, whatever its `base` says.
+        let mut solids = Vec::new();
+        solids_on(&world, entity, None, &mut solids);
+        assert_eq!(solids.first().unwrap().bottom, base);
+        let mut same = Vec::new();
+        solids_of(&world, entity, &mut same);
+        assert_eq!(solids, same);
+    }
 }

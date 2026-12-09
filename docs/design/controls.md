@@ -105,6 +105,7 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `inventory_take_all` | button | window (on the inventory screen: everything of the other pane) | Interface | none by default |
 | `inventory_drop` | button | window (on the inventory screen: the item under the pointer onto the ground) | Interface | none by default |
 | `inventory_fold` | button | window (on the inventory screen: the container under the pointer unfolds, or folds again; `ui.act fold`; the right mouse button does the same) | Interface | none by default |
+| `inventory_split` | button | window (on the inventory screen: the stack under the pointer opens the count entry of a split at half of it, and with the entry open the split is made; `ui.act split`; the left mouse button with Shift held opens the entry too; 2026-12-08) | Interface | none by default |
 | `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `ctrl+KeyM` (the plain `KeyM` is the map's; a binding with its modifier wins) |
 | `quick_save` | button | window | Interface | `F5` |
 | `quick_load` | button | window | Interface | `F9` |
