@@ -1246,7 +1246,10 @@ impl Host {
     }
 
     /// What the launchers did in the last second of steps ([`crate::host::ShotState`]), for a
-    /// renderer to play what the window plays of them; nothing when nothing plays.
+    /// renderer to play what the window plays of them; nothing when nothing plays. With what
+    /// the simulation holds that no step reported yet: a shot `sim.fire` fired in the tick the
+    /// world stands on, which the next `sim.step` reports, so a picture taken between the two
+    /// shows it (the window is told it with the step, from the same list).
     fn live_shots(&self) -> Vec<crate::host::ShotState> {
         let Some(sim) = self.session.live() else {
             return Vec::new();
@@ -1254,6 +1257,7 @@ impl Host {
         self.session
             .shots()
             .iter()
+            .chain(sim.shots_pending())
             .flat_map(|shot| crate::host::ShotState::of(shot, |id| sim.launcher_of(id)))
             .collect()
     }

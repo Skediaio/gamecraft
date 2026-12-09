@@ -679,9 +679,13 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     autoplays a clip (`asset.extras.gamecraft.autoplay`), a play starting over another on the
     same node blends in from the pose that showed over 0.15 s (per clip in the file), and a
     host without a window (`view.render`, MCP) is handed the steps' shots by the session
-    (`Session::shots`); no pinned hash moved. Open: a play seen in a cell's far level; a
-    play's own blend time from a host (today the file's or the engine's); skinned characters
-    stay in M6.
+    (`Session::shots`), from the list the window takes them from too (`Session::take_shots`),
+    a shot `sim.fire` fired in the standing tick included; the answer's `stats.shots` says
+    what the picture showed (`decisions.md`); no pinned hash moved. Open: the first-person
+    camera of a picture does not take the picture's spring kick of the player's own shot
+    (`Game::camera_kicked`, with reduced motion); a play seen in a cell's far level; a play's
+    own blend time from a host (today the file's or the engine's); skinned characters stay in
+    M6.
 14. ~~**Attachments as separate models on sockets**~~: done 2026-11-26: a model's mount points
     are glTF nodes `socket_<name>` (position and full rotation), measured by the host as the
     bounds are; an attachment is a model of its own on the `model` component (`attachments`, a
