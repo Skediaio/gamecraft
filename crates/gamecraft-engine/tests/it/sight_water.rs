@@ -137,7 +137,7 @@ fn a_line_of_sight_says_how_far_it_lies_under_water_and_what_the_water_leaves() 
         &json!({"from": [0, 5, 0], "to": [20, 0.5, 0]}),
     );
     assert_eq!(r["clear"], json!(true), "{r}");
-    assert!(near(num(&r["under_water_m"]), 106.0625f64.sqrt()), "{r}");
+    assert!(near(num(&r["under_water_m"]), 10.25), "{r}");
     assert_eq!(r["visibility"], json!(0.0), "{r}");
     // Across the shallow pond of the next one (1.2 m deep): the eyes are above its surface.
     let mut shallow = field();
