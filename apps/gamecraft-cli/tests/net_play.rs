@@ -134,6 +134,17 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         r#"{{"id": 2, "method": "engine.execute", "params": {{"command": "net.state", "params": {{}}}}}}"#
     )
     .unwrap();
+    // The host makes the first seat a game master, and refuses a seat that does not exist.
+    writeln!(
+        stdin,
+        r#"{{"id": 3, "method": "engine.execute", "params": {{"command": "net.role", "params": {{"seat": 1, "role": "game_master"}}}}}}"#
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        r#"{{"id": 4, "method": "engine.execute", "params": {{"command": "net.kick", "params": {{"seat": 99}}}}}}"#
+    )
+    .unwrap();
 
     let report = |child: std::process::Child| -> Value {
         let out = child.wait_with_output().unwrap();
@@ -178,6 +189,17 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
     assert_eq!(added["ok"], true, "{added}");
     let state: Value = serde_json::from_str(&second).unwrap();
     assert_eq!(state["ok"], true, "{state}");
+    let mut third = String::new();
+    replies.read_line(&mut third).unwrap();
+    let role: Value = serde_json::from_str(&third).unwrap();
+    assert_eq!(role["result"]["role"], "game_master", "{role}");
+    let mut fourth = String::new();
+    replies.read_line(&mut fourth).unwrap();
+    let kick: Value = serde_json::from_str(&fourth).unwrap();
+    assert!(
+        kick["error"].as_str().unwrap().contains("no seat 99"),
+        "{kick}"
+    );
     let _ = server.kill();
     let _ = server.wait();
 }

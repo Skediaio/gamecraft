@@ -90,6 +90,9 @@ pub struct SessionConfig {
     pub session_budget_bytes: usize,
     /// The most seats connected at once. 1 to 1024; default 128.
     pub max_seats: usize,
+    /// Whether a client may take a game master's seat by asking in its hello. Default false:
+    /// a game master is made by the host (`net.role`), and a hello that asks is refused.
+    pub open_game_master: bool,
 }
 
 impl Default for SessionConfig {
@@ -105,6 +108,7 @@ impl Default for SessionConfig {
             environment_every_ticks: 60,
             session_budget_bytes: 1200,
             max_seats: 128,
+            open_game_master: false,
         }
     }
 }
@@ -200,6 +204,8 @@ pub struct SeatStats {
     pub inputs_too_far: u64,
     /// Requests received.
     pub requests: u64,
+    /// Requests refused by the command's right (`rights`).
+    pub refused_requests: u64,
     /// Edits of the document sent.
     pub doc_edits: u64,
     /// Records of moving entities sent.
@@ -579,6 +585,15 @@ impl NetServer {
                     "the server is full: {connected} seats of {} are taken; try again later",
                     self.config.max_seats
                 ),
+            );
+            return Ok(());
+        }
+        if hello.token == 0 && hello.role == Role::GameMaster && !self.config.open_game_master {
+            self.refuse(
+                conn,
+                "this server seats no game master who asks: join as a player or a spectator \
+                 and ask the host for `net.role` with role `game_master`"
+                    .to_string(),
             );
             return Ok(());
         }
@@ -1123,6 +1138,144 @@ impl NetServer {
         out
     }
 
+    /// Runs what the seats asked for at tick `now` on the server's `session` and answers
+    /// them, and hands back the other events (joined, absent) in order. The requests run in
+    /// seat order, each seat's in the order it sent them, so commands of several game masters
+    /// in one tick make one journal order. Each is checked against its command's right first
+    /// ([`crate::rights::check`]): a refusal is the reply, and nothing runs. `net.view` is the
+    /// session's own: a game master's or a spectator's view points ([`Server::set_view_points`]).
+    /// What a command changed goes out in journal order ([`NetServer::sync_document`]).
+    pub fn run_requests(
+        &mut self,
+        now: u64,
+        session: &mut gamecraft_engine::Session,
+    ) -> Vec<Event> {
+        let mut others = Vec::new();
+        let mut requests = Vec::new();
+        for event in std::mem::take(&mut self.events) {
+            match event {
+                Event::Request {
+                    seat,
+                    id,
+                    method,
+                    params,
+                    ..
+                } => requests.push((seat, id, method, params)),
+                other => others.push(other),
+            }
+        }
+        // A stable sort: each seat's requests stay in the order they arrived.
+        requests.sort_by_key(|(seat, ..)| *seat);
+        for (seat_id, id, method, params) in requests {
+            let Some(seat) = self.seats.get(&seat_id) else {
+                continue;
+            };
+            let (role, owned) = (seat.role, seat.owned.clone());
+            if crate::rights::SESSION_COMMANDS.contains(&method.as_str()) {
+                let result = self.session_command(seat_id, role, &method, &params);
+                let _ = self.reply(seat_id, id, result);
+                continue;
+            }
+            if let Err(refusal) =
+                crate::rights::check(seat_id, role, &owned, &method, &params, session)
+            {
+                if let Some(seat) = self.seats.get_mut(&seat_id) {
+                    count(&mut seat.stats.refused_requests, 1);
+                }
+                let _ = self.reply(seat_id, id, Err(refusal));
+                continue;
+            }
+            let result = session.run(&method, &params).map_err(|e| e.to_string());
+            let ok = result.is_ok();
+            let _ = self.reply(seat_id, id, result);
+            if ok {
+                let journal = session
+                    .journal()
+                    .map_or(0, |journal| journal.entries.len() as u64);
+                let _ = self.sync_document(now, session.current_world(), Some(&method), journal);
+            }
+        }
+        others
+    }
+
+    /// A command a seat sent to the network session itself.
+    fn session_command(
+        &mut self,
+        seat_id: u32,
+        role: Role,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, String> {
+        // `net.view` is the only one (`rights::SESSION_COMMANDS`).
+        if role == Role::Player {
+            return Err(format!(
+                "{method}: refused for seat {seat_id}: a player sees from its characters; view \
+                 points of a free camera are a game master's or a spectator's"
+            ));
+        }
+        let points = crate::rights::view_points(method, params)?;
+        let conn = self
+            .seats
+            .get(&seat_id)
+            .and_then(|seat| seat.conn)
+            .ok_or_else(|| format!("{method}: seat {seat_id} is not connected"))?;
+        self.replication
+            .set_view_points(conn, &points)
+            .map_err(|e| format!("{method}: {e}"))?;
+        Ok(json!({ "seat": seat_id, "points": points }))
+    }
+
+    /// Gives the seat `seat` the role `role` (the host's `net.role`): what it may send from
+    /// now on. A seat made a player that plays nothing is given the first free character of
+    /// the document, or the change is refused; the characters a seat plays stay with it otherwise.
+    pub fn set_role(&mut self, seat_id: u32, role: Role) -> Result<(), NetError> {
+        let claim = self.claim(&self.shown);
+        let seat = self
+            .seats
+            .get_mut(&seat_id)
+            .ok_or(NetError::UnknownSeat(seat_id))?;
+        if role == Role::Player && seat.owned.is_empty() {
+            let Some(id) = claim else {
+                return Err(NetError::Session(format!(
+                    "seat {seat_id} plays no character and none is free: add a character \
+                     before making it a player"
+                )));
+            };
+            seat.owned.push(id);
+            if let Some(conn) = seat.conn {
+                // The replication takes the character as the client's own view point.
+                let _ = self.replication.remove_client(conn);
+                self.replication.add_client(conn, &seat.owned)?;
+            }
+        }
+        seat.role = role;
+        Ok(())
+    }
+
+    /// Sends the seat `seat` away (the host's `net.kick`): its client is told `reason` as a
+    /// refusal, its connection and seat are dropped and its token no longer returns it. Its
+    /// characters stay in the world, played by nobody.
+    pub fn kick(&mut self, seat_id: u32, reason: &str) -> Result<(), NetError> {
+        let conn = self
+            .seats
+            .get(&seat_id)
+            .ok_or(NetError::UnknownSeat(seat_id))?
+            .conn;
+        if let Some(conn) = conn {
+            let reason: String = reason.chars().take(200).collect();
+            self.direct.push((
+                conn,
+                Refusal {
+                    reason: format!("the host sent this seat away: {reason}"),
+                }
+                .encode(),
+            ));
+        }
+        self.make_absent(seat_id);
+        self.seats.remove(&seat_id);
+        Ok(())
+    }
+
     /// Reads the exact state of every character a seat plays off `sim`, the server's running
     /// simulation after the step of tick `now`: the next session packets carry them to their
     /// seats, for the clients' reconciliation (`predict`). A host calls it after each step.
@@ -1207,6 +1360,7 @@ impl NetServer {
                         "records_held": seat.records.len(),
                     },
                     "requests": s.requests,
+                    "refused_requests": s.refused_requests,
                     "bad_packets": s.bad_packets,
                     "bad_messages": s.bad_messages,
                     "replication": replication,
@@ -1485,7 +1639,8 @@ impl NetClient {
             }
             TYPE_REFUSE => {
                 let refusal = Refusal::decode(bytes)?;
-                if self.state == ClientState::Connecting {
+                // A refusal while seated is the host sending the seat away (`net.kick`).
+                if self.state != ClientState::Refused {
                     self.state = ClientState::Refused;
                     self.refusal = Some(refusal.reason);
                 }

@@ -302,6 +302,43 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "net.role",
+            "Network Role",
+            "Gives a seat of the session this host serves a role: what it may send from now \
+             on (docs/design/networking.md, *Game masters and rights*; each command's `right` \
+             in engine.commands). A `game_master` changes and directs the world with the \
+             world's commands, a `player` acts for its own characters, a `spectator` only \
+             asks. A seat made a player that plays nothing is given the first free character, \
+             or the change is refused. Only the host that serves the session gives roles; the \
+             document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat, as net.state lists it.").required(),
+                param("role", T::String, "The role.")
+                    .allowed(&["player", "spectator", "game_master"])
+                    .required(),
+            ],
+            "{seat, role, entities}",
+            json!({"seat": 1, "role": "game_master"}),
+        ),
+        host_spec(
+            "net.kick",
+            "Send Away",
+            "Sends a seat of the session this host serves away: its client is told why, its \
+             connection and seat are dropped and its token no longer brings it back. The \
+             characters it played stay in the world. Only the host that serves the session \
+             sends seats away; the document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat, as net.state lists it.").required(),
+                param(
+                    "reason",
+                    T::String,
+                    "What the client is told, at most 200 characters. Default: none given.",
+                ),
+            ],
+            "{seat, kicked: true}",
+            json!({"seat": 1, "reason": "the round is over"}),
+        ),
+        host_spec(
             "view.screenshot",
             "Screenshot",
             "The window's latest frame as the person at the window sees it: its camera (first \
@@ -598,6 +635,7 @@ impl Host {
         docs.extend(host_specs().iter().map(|s| {
             let mut d = from_spec(s);
             d.scope = "host".into();
+            d.right = "host".into();
             d
         }));
         docs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -619,7 +657,7 @@ impl Host {
             "attachment.posed" if self.pictures.is_none() => {
                 Err("this host has no renderer, and posing a body needs one".into())
             }
-            "net.state" if self.net.is_none() => Err(
+            "net.state" | "net.role" | "net.kick" if self.net.is_none() => Err(
                 "this host takes part in no network session: it serves no world to clients and \
                  joined none"
                     .into(),
@@ -818,6 +856,23 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "net.role" | "net.kick" => {
+                let seat = p
+                    .raw("seat")
+                    .and_then(Value::as_u64)
+                    .and_then(|seat| u32::try_from(seat).ok())
+                    .ok_or_else(|| {
+                        format!("{command}: `seat` is not a seat number; net.state lists them")
+                    })?;
+                let net = self.net.as_mut().ok_or_else(|| {
+                    format!("{command}: this host takes part in no network session")
+                })?;
+                if command == "net.role" {
+                    net.set_role(seat, p.required_str("role")?)
+                } else {
+                    net.kick(seat, p.str("reason")?.unwrap_or("none given"))
+                }
+            }
             "net.state" => self
                 .net
                 .as_mut()

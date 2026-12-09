@@ -61,6 +61,13 @@ impl Role {
         }
     }
 
+    /// The role of a name as [`Role::name`] writes it; `None` for another.
+    pub fn parse(name: &str) -> Option<Role> {
+        [Role::Player, Role::Spectator, Role::GameMaster]
+            .into_iter()
+            .find(|role| role.name() == name)
+    }
+
     /// The role's name, as `net.state` writes it.
     pub fn name(self) -> &'static str {
         match self {

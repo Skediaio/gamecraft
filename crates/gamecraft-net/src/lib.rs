@@ -51,6 +51,7 @@ pub mod packet;
 pub mod predict;
 pub mod reliable;
 pub mod replica;
+pub mod rights;
 pub mod server;
 pub mod session;
 pub mod view;

@@ -298,7 +298,7 @@ and starts a new journal at each save (`journal.epoch` *(planned)*), so its jour
 short and its saves are its history. That is the server's own recovery; no client depends
 on it.
 
-## Game masters and rights *(planned, step 6)*
+## Game masters and rights (built in step 6, *As built: step 6*)
 
 **Seats and roles.** A seat is `{id, name, roles, characters, state, rtt_ms, client}` with
 the roles `host` (seat 0: the process that runs the server), `game_master`, `player` and
@@ -599,6 +599,44 @@ a proxy in front.
 | `gamecraft-net` `ws` | SHA-1 and base64 give FIPS 180-4's and RFC 4648's values and the accept key RFC 6455's example; frames of every length class come back whole, read in pieces; what is refused is an error, and 2000 random byte strings are frames or errors, never a panic |
 | `apps/gamecraft-cli/tests/net_play.rs` | a server on a port of this machine and two `join` clients: both are seated, each sees the other where it walked (north and south, more than 2 m) and itself; a crate an agent adds on the server's standard input while they play reaches both; a client of another world is refused; a plain HTTP request is answered 400 |
 
+## As built: step 6, rights and game masters (2026-12-09)
+
+- **The right of a command** (`gamecraft-engine`'s `rights`): one function of the command's
+  scope and id. A query is `anyone`'s, a world command `game_master`'s; a play command is
+  `host` (`sim.start`, `sim.stop`, `sim.step`, `sim.undo`, `sim.save`, `sim.load`), `own` (acts
+  for a character: `sim.input`, `sim.fire`, `sim.release`, `vehicle.enter`, `vehicle.exit`,
+  `body.pick_up`, `body.put_down`, `body.throw` by their `entity`, `vehicle.aim` by the
+  `vehicle` one of the player's characters sits in), `anyone` when it only reads
+  (`sim.state`, the inspections, the physics queries) and `game_master` otherwise; what is the
+  player's own (`hud.*`, `ui.*`, `music.*`, `audio.player.set`, `record.*`) is `local`.
+  `engine.commands` gives `right` with every command; the host's own commands are `host`'s.
+- **The server's check** (`gamecraft-net`'s `rights::check`, run by
+  `NetServer::run_requests`): a game master may send `anyone`, `own` and `game_master`
+  commands; a player `anyone`'s and `own` for the characters it plays; a spectator `anyone`'s;
+  nobody over the network `host` or `local`. A refusal is the reply, a sentence that names the
+  command, the seat, the right and the way out, and is counted (`refused_requests`).
+- **One order.** `run_requests` runs the requests of a tick in seat order, each seat's in the
+  order it sent them, so several masters in one tick make one journal order; what a command
+  changed goes out in journal order as before.
+- **A master's eyes**: `net.view {points}`, a request to the session itself, gives a game
+  master's or a spectator's seat up to eight view points of a free camera; a player sees from
+  its characters and is refused.
+- **Roles are the host's to give.** A hello that asks for `game_master` is refused unless the
+  server's `open_game_master` is on; the host's `net.role {seat, role}` gives a role (a seat
+  made a player that plays nothing is given the first free character), `net.kick {seat,
+  reason}` sends a seat away (its client is refused with the reason, its token is dead, its
+  characters stay). `gamecraft-cli serve` answers both on its standard input; the window and
+  MCP come with the rest of step 5.
+- **Open**: a player's queries are answered from the whole world, not only from what is
+  relevant to it (a modified client may ask where everyone is); a seat whose role changes is
+  not told until its next refusal; `mcp --net`.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `session` | two masters and a player in one scenario: the masters' commands of one tick run in seat order though they arrived the other way; the player's world, host and local commands and its act for another's character are refused with sentences naming the command and the seat, its own act and its query run, and the simulation still runs; a master's view point makes the far character relevant to it; the host makes a spectator a master and sends the player away, whose client is told; a hello asking to be a master is refused by a closed server |
+| `gamecraft-engine` `rights` | every command the lists name exists with the scope its list needs; every world command is `game_master`'s |
+| `gamecraft-automation` `protocol` | `net.role` and `net.kick` are disabled without a session, name their parameters, and are refused by a client's session; `engine.commands` gives `right` |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -632,7 +670,7 @@ nothing of a step keeps its file text and its hash.
    `net.join`, `net.leave`, `net.profile`; `gamecraft-cli serve --net` and `mcp --net`; the
    page's `?net=`. **Done when** a native window and a Chromium page join a headless server on
    the example world, walk and see each other (a picture looked at).
-6. **Rights and game masters.** The right of every command, derived and published; the
+6. **Rights and game masters.** Built 2026-12-09, above. The right of every command, derived and published; the
    server's check per seat; the order by seat; view points of a free camera; `net.role`,
    `net.kick`; an agent as game master over MCP. **Done when** two masters and a player direct
    and play one scenario with commands in the same tick, a player's world command is refused

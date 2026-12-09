@@ -847,6 +847,28 @@ pub trait NetBackend {
     /// and the replication's packets, bytes, relevant entities and what the budget deferred;
     /// on a client, its seat, the server's clock, its inputs and what it holds.
     fn state(&mut self) -> Result<Value, String>;
+
+    /// Gives a seat of the server a role (`net.role`): `player`, `spectator` or
+    /// `game_master`. A client's session, and a host that serves none, refuses it.
+    fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
+        let _ = (seat, role);
+        Err(
+            "net.role: this host does not serve the session; the host that serves it gives \
+             roles"
+                .to_string(),
+        )
+    }
+
+    /// Sends a seat of the server away (`net.kick`), telling its client `reason`. A client's
+    /// session, and a host that serves none, refuses it.
+    fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
+        let _ = (seat, reason);
+        Err(
+            "net.kick: this host does not serve the session; the host that serves it sends \
+             seats away"
+                .to_string(),
+        )
+    }
 }
 
 /// The SQL index of an open project (the CLI's is `gamecraft-index`, on Turso): rebuilt from

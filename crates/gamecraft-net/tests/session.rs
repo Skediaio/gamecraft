@@ -12,6 +12,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
+    clippy::unreachable,
     clippy::indexing_slicing,
     clippy::disallowed_methods
 )]
@@ -79,6 +80,7 @@ fn session_config() -> SessionConfig {
     SessionConfig {
         fingerprint: FINGERPRINT,
         engine: ENGINE.to_string(),
+        open_game_master: true,
         ..SessionConfig::default()
     }
 }
@@ -165,39 +167,16 @@ impl Host {
         self.session.live().map(|sim| sim.tick()).unwrap()
     }
 
-    /// Runs what the clients asked: their commands, then the inputs of tick `now`.
+    /// Runs what the clients asked: their commands (in seat order, each checked against its
+    /// right), then the inputs of tick `now`.
     fn handle(&mut self, now: u64) {
-        for event in self.net.take_events() {
+        for event in self.net.run_requests(now, &mut self.session) {
             match event {
                 Event::Joined { seat, role, owned } => {
                     self.joined.insert(seat, (role, owned));
                 }
                 Event::Absent { seat, .. } => self.absent.push(seat),
-                Event::Request {
-                    seat,
-                    id,
-                    method,
-                    params,
-                    ..
-                } => {
-                    let result = self
-                        .session
-                        .run(&method, &params)
-                        .map_err(|error| error.to_string());
-                    let ok = result.is_ok();
-                    self.net.reply(seat, id, result).unwrap();
-                    if ok {
-                        let journal = journal_len(&self.session);
-                        self.net
-                            .sync_document(
-                                now,
-                                self.session.current_world(),
-                                Some(&method),
-                                journal,
-                            )
-                            .unwrap();
-                    }
-                }
+                Event::Request { .. } => unreachable!("run_requests runs the requests"),
             }
         }
         for (seat, entity, input) in self.net.take_inputs(now) {
@@ -1003,4 +982,229 @@ fn a_predictor_refuses_a_tick_it_predicted_and_one_too_far_ahead() {
         .set_character_state(ids[0], &gamecraft_sim::CharacterState::default())
         .unwrap_err();
     assert!(error.contains("sim.start"), "{error}");
+}
+
+/// Whether a reply is the server's refusal by the command's right.
+fn refused_by_right(result: &Result<Value, String>) -> bool {
+    matches!(result, Err(error) if error.contains("refused for seat"))
+}
+
+/// Step 6's oracle: two game masters and a player direct and play one scenario. The masters'
+/// commands of one tick run in seat order whatever order they arrived in; the player's world,
+/// host and local commands, and its acts for a character it does not play, are refused by
+/// sentences that name the command and the seat; its acts for its own character and its
+/// queries run. A master's view point makes what is far relevant to it. The host gives a
+/// role and sends a seat away.
+#[test]
+fn two_masters_and_a_player_direct_and_play_one_scenario_with_rights_checked() {
+    let (world, ids, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    // Ana plays; Gil asks to be a master (this server lets him); Mia joins as a spectator and
+    // is made a master by the host.
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("gil", Role::GameMaster),
+        ("mia", Role::Spectator),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, clean(3), u64::from(conn)));
+    }
+    run(&mut host, &mut peers, 1..=20, |_, _, _| None);
+    let seat_of = |peers: &[Peer], index: usize| peers[index].client.welcome().unwrap().seat;
+    let (ana, gil, mia) = (seat_of(&peers, 0), seat_of(&peers, 1), seat_of(&peers, 2));
+    assert!(ana < gil && gil < mia);
+    host.net.set_role(mia, Role::GameMaster).unwrap();
+    let roles: Vec<Role> = host.net.seats().iter().map(|seat| seat.1).collect();
+    assert_eq!(roles, [Role::Player, Role::GameMaster, Role::GameMaster]);
+    assert!(
+        host.net
+            .set_role(99, Role::Player)
+            .unwrap_err()
+            .to_string()
+            .contains("no seat 99")
+    );
+
+    // Mia's packets reach the server before Gil's in each tick from now on.
+    peers.swap(1, 2);
+    let own = ids[0];
+    // Where the far character stands on the server (the terrain's edge holds it).
+    let far = host
+        .session
+        .current_world()
+        .entity(ids[2])
+        .unwrap()
+        .position;
+    let journal_before = journal_len(&host.session);
+    run(&mut host, &mut peers, 21..=80, |index, now, client| {
+        if now != 30 {
+            return None;
+        }
+        let requests: Vec<(&str, Value)> = match index {
+            // Mia, the second master: her barrel and the evening.
+            1 => vec![
+                (
+                    "entity.add",
+                    json!({"name": "mia barrel", "position": [62, 0, 66]}),
+                ),
+                ("environment.set", json!({"time_of_day_h": 19.0})),
+            ],
+            // Gil, the first master: his crate, and a view over the far character.
+            2 => vec![
+                (
+                    "entity.add",
+                    json!({"name": "gil crate", "position": [66, 0, 58]}),
+                ),
+                ("net.view", json!({ "points": [far] })),
+            ],
+            // Ana, the player.
+            _ => vec![
+                (
+                    "entity.add",
+                    json!({"name": "ana's own", "position": [60, 0, 62]}),
+                ),
+                ("sim.stop", json!({})),
+                ("hud.set", json!({"text": "mine"})),
+                ("sim.release", json!({"entity": ids[1].0})),
+                ("sim.release", json!({"entity": own.0})),
+                ("entity.get", json!({"id": "second"})),
+                ("net.view", json!({"points": [[200.0, 0.0, 200.0]]})),
+            ],
+        };
+        for (method, params) in requests {
+            client.request(method, params).unwrap();
+        }
+        None
+    });
+
+    // The masters' commands ran, in seat order: Gil's before Mia's though hers came first.
+    let journal = host.session.journal().unwrap();
+    let ran: Vec<String> = journal.entries[journal_before as usize..]
+        .iter()
+        .map(|entry| entry.command.clone())
+        .filter(|command| !command.starts_with("sim."))
+        .collect();
+    assert_eq!(
+        ran,
+        ["entity.add", "entity.add", "environment.set"],
+        "{ran:?}"
+    );
+    let current = host.session.current_world();
+    let gil_crate = current.find("gil crate").unwrap();
+    let mia_barrel = current.find("mia barrel").unwrap();
+    assert!(gil_crate < mia_barrel, "seat {gil} runs before seat {mia}");
+    assert_eq!(current.environment.time_of_day_h, 19.0);
+    assert!(current.find("ana's own").is_err());
+    for peer in &peers[1..] {
+        assert!(
+            peer.replies.iter().all(|(_, result)| result.is_ok()),
+            "{:?}",
+            peer.replies
+        );
+    }
+
+    // Ana's refusals name the command and her seat; what is hers ran.
+    let replies: Vec<&Result<Value, String>> = peers[0].replies.iter().map(|(_, r)| r).collect();
+    assert_eq!(replies.len(), 7, "{replies:?}");
+    let seat_words = format!("refused for seat {ana}");
+    for (index, (command, word)) in [
+        ("entity.add", "game_master"),
+        ("sim.stop", "host"),
+        ("hud.set", "local"),
+        ("sim.release", "not a character this seat plays"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let error = replies[index].as_ref().unwrap_err();
+        assert!(
+            error.starts_with(command) && error.contains(&seat_words) && error.contains(word),
+            "{error}"
+        );
+    }
+    assert!(!refused_by_right(replies[4]), "{:?}", replies[4]);
+    assert_eq!(replies[5].as_ref().unwrap()["id"], json!(ids[1].0));
+    assert!(
+        replies[6]
+            .as_ref()
+            .unwrap_err()
+            .contains("a player sees from its characters")
+    );
+    let state = host.net.state_json(80);
+    let ana_state = state["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seat| seat["seat"] == ana)
+        .unwrap();
+    assert_eq!(ana_state["refused_requests"], 4, "{ana_state}");
+    // The simulation still runs: the player could not stop it.
+    assert!(host.session.live().is_some());
+
+    // Gil's view point over the far character made it relevant to him, and not to Ana.
+    let relevant = |peer: &Peer| host.net.replication().relevant(peer.conn).unwrap();
+    assert!(
+        relevant(&peers[2]).contains(&ids[2]),
+        "gil {:?} relevant {:?}, replies {:?}; far at {:?}",
+        peers[2].conn,
+        relevant(&peers[2]),
+        peers[2].replies,
+        host.history
+            .get(&80)
+            .and_then(|h| h.get(&ids[2]))
+            .map(|r| r.position())
+    );
+    assert!(!relevant(&peers[0]).contains(&ids[2]));
+
+    // The host sends Ana away: her client is told, her seat and token are gone, her character
+    // stays in the world.
+    host.net.kick(ana, "the round is over").unwrap();
+    assert!(host.net.seats().iter().all(|seat| seat.0 != ana));
+    let frames = host
+        .net
+        .send(81, host.session.current_world(), &BTreeMap::new());
+    for (conn, frame) in frames {
+        if conn == peers[0].conn {
+            peers[0].client.receive(&frame).unwrap();
+        }
+    }
+    assert_eq!(peers[0].client.state(), ClientState::Refused);
+    assert!(
+        peers[0]
+            .client
+            .refusal()
+            .unwrap()
+            .contains("the round is over")
+    );
+    assert!(host.session.current_world().entity(own).is_some());
+    assert!(host.net.kick(ana, "again").is_err());
+}
+
+/// A server that does not open the master's seat refuses a hello that asks for it, saying
+/// how to become one.
+#[test]
+fn a_hello_that_asks_to_be_a_master_is_refused_unless_the_server_opens_it() {
+    let (world, _, _) = world();
+    let mut host = Host::new(world.clone());
+    let config = SessionConfig {
+        open_game_master: false,
+        ..session_config()
+    };
+    host.net = NetServer::new(config, replication_config(), host.session.document()).unwrap();
+    host.net.connect(ClientId(1)).unwrap();
+    let mut peers = vec![peer(
+        1,
+        NetClient::new(hello("gil", Role::GameMaster), world.clone()).unwrap(),
+        Profile::default(),
+        1,
+    )];
+    run(&mut host, &mut peers, 1..=20, |_, _, _| None);
+    assert_eq!(peers[0].client.state(), ClientState::Refused);
+    assert!(peers[0].client.refusal().unwrap().contains("net.role"));
+    assert!(host.joined.is_empty());
 }

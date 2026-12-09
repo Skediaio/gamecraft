@@ -13,18 +13,18 @@
 //! The bind address is `127.0.0.1` unless another is given: a server is opened to a network
 //! on purpose. `wss://` (TLS) is not spoken here: put the server behind a proxy that ends TLS.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gamecraft_automation::{Host, NetBackend, rpc};
 use gamecraft_net::ws::{self, FrameReader, Incoming};
 use gamecraft_net::{
-    ClientId, ClientState, Event, Hello, NetClient, NetServer, Role, ServerConfig, SessionConfig,
-    capture,
+    ClientId, ClientState, Hello, NetClient, NetServer, Role, ServerConfig, SessionConfig, capture,
 };
 use gamecraft_world::World;
 use serde_json::{Map, Value, json};
@@ -69,15 +69,55 @@ enum Note {
     Line(String),
 }
 
-/// `net.state` on the server: the network session's latest report, kept by the game loop.
-struct Shared(Arc<Mutex<Value>>);
+/// The server's network session as the host's commands see it (`net.state`, `net.role`,
+/// `net.kick`): shared with the game loop, which runs on the same thread and borrows it only
+/// between two of the host's commands.
+struct Shared {
+    net: Rc<RefCell<NetServer>>,
+    now: Rc<Cell<u64>>,
+}
+
+impl Shared {
+    fn with<T>(&self, f: impl FnOnce(&mut NetServer) -> T) -> Result<T, String> {
+        let mut net = self
+            .net
+            .try_borrow_mut()
+            .map_err(|_| "the network session is busy; try again".to_string())?;
+        Ok(f(&mut net))
+    }
+}
 
 impl NetBackend for Shared {
+    fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
+        let Some(parsed) = Role::parse(role) else {
+            return Err(format!(
+                "net.role: `role` is `{role}`; give player, spectator or game_master"
+            ));
+        };
+        self.with(|net| {
+            net.set_role(seat, parsed)?;
+            let entities: Vec<u64> = net
+                .seats()
+                .into_iter()
+                .find(|(id, ..)| *id == seat)
+                .map(|(_, _, _, owned)| owned.iter().map(|id| id.0).collect())
+                .unwrap_or_default();
+            Ok::<Value, gamecraft_net::NetError>(
+                json!({"seat": seat, "role": parsed.name(), "entities": entities}),
+            )
+        })?
+        .map_err(|e| format!("net.role: {e}"))
+    }
+
+    fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
+        self.with(|net| net.kick(seat, reason))?
+            .map_err(|e| format!("net.kick: {e}"))?;
+        Ok(json!({"seat": seat, "kicked": true}))
+    }
+
     fn state(&mut self) -> Result<Value, String> {
-        self.0
-            .lock()
-            .map(|state| state.clone())
-            .map_err(|_| "the network state could not be read".to_string())
+        let now = self.now.get();
+        self.with(|net| net.state_json(now))
     }
 }
 
@@ -208,10 +248,14 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
         engine: engine(),
         ..SessionConfig::default()
     };
-    let mut net = NetServer::new(config, ServerConfig::default(), &document)
+    let net = NetServer::new(config, ServerConfig::default(), &document)
         .map_err(|e| CliError::Failed(e.to_string()))?;
-    let state = Arc::new(Mutex::new(Value::Null));
-    host.set_net(Some(Box::new(Shared(state.clone()))));
+    let net = Rc::new(RefCell::new(net));
+    let clock = Rc::new(Cell::new(0));
+    host.set_net(Some(Box::new(Shared {
+        net: net.clone(),
+        now: clock.clone(),
+    })));
 
     let (notes, inbox) = channel();
     let accepting = notes.clone();
@@ -232,8 +276,13 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
         }
-        take_notes(&inbox, &mut host, &mut net, &mut writers, &mut out, now);
-        run_events(&mut host, &mut net, now);
+        clock.set(now);
+        take_notes(&inbox, &mut host, &net, &mut writers, &mut out, now);
+        let Ok(mut net) = net.try_borrow_mut() else {
+            continue;
+        };
+        // The seats' commands, in seat order, each checked against its right.
+        net.run_requests(now, host.session_mut());
         for (_, entity, input) in net.take_inputs(now) {
             let mut params = input;
             params.insert("entity".to_string(), json!(entity.0));
@@ -258,11 +307,6 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
                 let _ = net.disconnect(conn);
             }
         }
-        if now.is_multiple_of(RATE)
-            && let Ok(mut shared) = state.lock()
-        {
-            *shared = net.state_json(now);
-        }
     }
     Ok(())
 }
@@ -271,12 +315,16 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
 fn take_notes(
     inbox: &Receiver<Note>,
     host: &mut Host,
-    net: &mut NetServer,
+    net_cell: &RefCell<NetServer>,
     writers: &mut BTreeMap<ClientId, TcpStream>,
     out: &mut impl Write,
     now: u64,
 ) {
     while let Ok(note) = inbox.try_recv() {
+        // Nothing else holds the session between two of the host's commands.
+        let Ok(mut net) = net_cell.try_borrow_mut() else {
+            return;
+        };
         match note {
             Note::Opened(id, writer) => {
                 if net.connect(id).is_ok() {
@@ -292,44 +340,21 @@ fn take_notes(
                 let _ = net.disconnect(id);
             }
             Note::Line(line) => {
+                // The host's commands may ask the network session (`net.state`, `net.role`).
+                drop(net);
                 let before = journal_len(host);
                 if let Some(reply) = rpc::handle_line(host, &line) {
                     let _ = writeln!(out, "{reply}");
                     let _ = out.flush();
                 }
                 let after = journal_len(host);
-                if after != before {
+                if after != before
+                    && let Ok(mut net) = net_cell.try_borrow_mut()
+                {
                     let world = host.session().current_world();
                     let _ = net.sync_document(now, world, None, after);
                 }
             }
-        }
-    }
-}
-
-/// Runs what the seats asked for on the host's session and answers them.
-fn run_events(host: &mut Host, net: &mut NetServer, now: u64) {
-    for event in net.take_events() {
-        let Event::Request {
-            seat,
-            id,
-            method,
-            params,
-            ..
-        } = event
-        else {
-            continue;
-        };
-        let result = host
-            .session_mut()
-            .run(&method, &params)
-            .map_err(|e| e.to_string());
-        let ok = result.is_ok();
-        let _ = net.reply(seat, id, result);
-        if ok {
-            let journal = journal_len(host);
-            let world = host.session().current_world();
-            let _ = net.sync_document(now, world, Some(&method), journal);
         }
     }
 }
