@@ -734,7 +734,7 @@ fn a_part_that_is_its_box_is_given_as_that_box() {
             hull.points()
         );
     }
-    // A curve is no box: none of a torus's parts fills its box within an eighth.
+    // A curve is no box: none of a torus's parts fills its box within a sixth.
     let fine = Decompose {
         resolution: Some(64),
         max_parts: Some(32),
@@ -751,7 +751,7 @@ fn a_part_that_is_its_box_is_given_as_that_box() {
         }
         let [wide, tall, deep] = sides;
         assert!(
-            wide * tall * deep > hull.volume_m3() * 1.125,
+            wide * tall * deep > hull.volume_m3() * (1.0 + 1.0 / 6.0),
             "a part of the torus fills its box: {:?}",
             around
         );
@@ -800,40 +800,41 @@ fn a_crate_of_parts_lands_flat_and_stays_flat() {
 
 #[test]
 fn the_cost_of_a_decomposition() {
-    // Measured once, to be written down (`design/physics.md`): a crate on the default grid
-    // and on the finest, an L-shaped beam, and a torus of as many triangles as are split, on
-    // the finest grid with the most parts.
+    // What is counted of a decomposition's work (AGENTS.md rule 18): its yield at the
+    // finest grid, with the most triangles, and at the most parts. The wall-clock time it
+    // took is written down in `design/physics.md`; it is not asserted, as it is nobody's
+    // to keep on every machine. The crate's parts are boxes; the others keep more corners,
+    // each within what a hull may have.
     let torus = torus_mesh(1.0, 0.4, 90, 91);
-    let mut noted = Vec::new();
-    for (what, mesh, settings) in [
-        ("crate, 32", crate_mesh(), DEFAULT),
-        (
-            "crate, 64",
-            crate_mesh(),
-            Decompose {
-                resolution: Some(64),
-                max_parts: None,
-            },
-        ),
-        ("beam, 32", beam_mesh(), DEFAULT),
-        (
-            "torus, 64, 32 parts",
-            torus,
-            Decompose {
-                resolution: Some(64),
-                max_parts: Some(32),
-            },
-        ),
-    ] {
-        let started = std::time::Instant::now();
-        let parts = physics::decompose(&mesh, settings).unwrap();
-        noted.push(format!(
-            "{what}: {:?} for {} parts",
-            started.elapsed(),
-            parts.len()
-        ));
+    assert_eq!(torus.triangle_count(), 16_380);
+    let finest = Decompose {
+        resolution: Some(64),
+        max_parts: Some(32),
+    };
+    assert_eq!(finest.resolved(), (64, 32));
+    let crate_64 = physics::decompose(
+        &crate_mesh(),
+        Decompose {
+            resolution: Some(64),
+            max_parts: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(crate_64.len(), 8, "{}", shown(&crate_64));
+    let beam = physics::decompose(&beam_mesh(), DEFAULT).unwrap();
+    assert_eq!(beam.len(), 3, "{}", shown(&beam));
+    let ring = physics::decompose(&torus, finest).unwrap();
+    assert_eq!(ring.len(), 14, "{}", shown(&ring));
+    for hull in crate_64.iter().chain(&beam).chain(&ring) {
+        assert!(hull.is_valid());
+        assert!(
+            hull.points().len() <= 256,
+            "{} corners",
+            hull.points().len()
+        );
     }
-    assert!(noted.is_empty(), "{}", noted.join("; "));
+    // The most parts are had by a shape with no flat face: several where a box is one.
+    assert!(ring.iter().all(|hull| hull.points().len() > 8));
 }
 
 #[test]

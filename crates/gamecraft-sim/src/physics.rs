@@ -1020,8 +1020,11 @@ const VOXEL_CORNERS: [[f64; 3]; 8] = [
 const MERGE_NEIGHBOURS: usize = 8;
 
 /// How much more volume than a part's hull its box may have for the part to be given as that
-/// box ([`boxed`]): an eighth.
-const BOX_SLACK: f64 = 0.125;
+/// box ([`boxed`]): a sixth. The steps and slopes are a voxel on parts of five voxels and
+/// more, on two sides at once in a crate's corner piece: a seventh of its box there. A
+/// cylinder fills three quarters of its box and an L with a notch a third deep three
+/// quarters too: both keep their hull.
+const BOX_SLACK: f64 = 1.0 / 6.0;
 
 /// The number of hulls the library is asked for, which only sets how deep it cuts: twice the
 /// most parts a model may name, so a tree has at most 128 leaves however few parts are
@@ -1038,7 +1041,7 @@ const TREE_HULLS: u32 = 2 * DECOMPOSE_PARTS_MAX;
 /// the least volume, until there are `max_parts`: two halves of a wall go back together
 /// before a part grows into a hollow. Lastly a part that is a box but for the steps and
 /// slopes of a voxel the split leaves between a floor and the walls on it (its box adds at
-/// most an eighth to its volume, [`BOX_SLACK`]) is given as its box: the library met a crate
+/// most a sixth to its volume, [`BOX_SLACK`]) is given as its box: the library met a crate
 /// of such bevelled hulls with a tilt when it landed, and sank it to one side, where the
 /// same parts as boxes land flat ([`boxed`]). Nearly convex is the library's own measure, the hull
 /// of a part's voxels against the voxels it holds, taken over every corner: exact for what
@@ -1248,7 +1251,7 @@ pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>,
 }
 
 /// The box of `hull` as a hull of its eight corners, when the hull is that box but for steps
-/// and slopes: the box adds at most [`BOX_SLACK`] to the hull's volume. `None` for a part
+/// and slopes: the box adds at most a sixth to the hull's volume. `None` for a part
 /// with a hollow, a notch or a curve worth its name, and for one without a volume.
 fn boxed(hull: &ConvexHull) -> Option<ConvexHull> {
     let around = hull.bounds()?;
