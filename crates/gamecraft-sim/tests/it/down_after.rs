@@ -553,12 +553,14 @@ fn a_fall_that_downs_the_character_drops_the_pending_down() {
     let downs = of_kind(&log, "down");
     assert_eq!(downs.len(), 1, "{:?}", names(&log));
     assert_eq!(downs[0].tick, fall[0].tick);
+    // The body has hit zones (the defaults): a fall from the fatal speed downs it by the
+    // head (`docs/design/falls.md`, *Hit zones*).
     assert_eq!(
         downs[0].kind,
         EventKind::Down {
             who: target,
             target,
-            zone: None,
+            zone: Some("head".into()),
             delayed: false,
             cause: None,
         }

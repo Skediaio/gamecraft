@@ -86,7 +86,7 @@ use crate::ballistics::{
     advance_in_water, air_at,
 };
 use crate::bleed::Bleeding;
-use crate::cells::{Capsule, CharacterCells};
+use crate::cells::CharacterCells;
 use crate::incapacity::{self, Downed};
 use crate::index::SpatialIndex;
 use crate::penetrate;
@@ -849,7 +849,8 @@ pub(crate) fn try_fire(
 /// How the substep of a projectile finds the characters its segment may hit.
 #[derive(Clone, Copy)]
 pub(crate) enum Cast<'a> {
-    /// Through the cells of the tick: the characters near the segment, in id order.
+    /// Through the cells of the tick ([`CharacterCells`]): the characters near the segment,
+    /// in id order.
     Cells(&'a CharacterCells),
     /// Every character of the running world ([`Field::characters`], its posture in
     /// [`Field::bodies`]), in id order: the reference the cells are checked against, at a
@@ -920,7 +921,7 @@ pub(crate) fn impact<'f, 'c>(
     dir: [f64; 3],
     len: f64,
     skip: Option<EntityId>,
-    near: &mut Vec<&'c Capsule>,
+    near: &mut Vec<EntityId>,
     tests: &mut u64,
 ) -> Option<Strike<'f>> {
     let world = field.world;
@@ -934,16 +935,26 @@ pub(crate) fn impact<'f, 'c>(
         len,
         left_out,
     );
-    // The characters' capsules, in id order. The walk over every character of before, and
-    // the same walk over the ones near the segment: the same test, and the same choice, so
-    // the same hit. A capsule never displaces what stands at the same distance (a walk in id
-    // order kept the first it met: the terrain or a shape above, then the lowest id).
-    let mut test = |id: EntityId, capsule: ([f64; 3], [f64; 3], f64)| {
+    // The characters' capsules, in id order, each the capsule of the posture its body has
+    // when this substep tests it: a round that broke a leg earlier in this tick has put the
+    // body on the ground already, and it is hit where it lies. The walk over every character
+    // of before and the walk over the ones near the segment ([`Cast`]) go through this one
+    // test with the same choice, so they give the same hit. A capsule never displaces what
+    // stands at the same distance (a walk in id order kept the first it met: the terrain or a
+    // shape above, then the lowest id).
+    let mut test = |id: EntityId| {
+        let Some(e) = world.entity(id) else {
+            return;
+        };
+        let Some(c) = e.character() else {
+            return;
+        };
         if left_out(id) {
             return;
         }
         *tests = tests.saturating_add(1);
-        let Some(hit) = ray::ray_capsule(from, dir, capsule.0, capsule.1, capsule.2) else {
+        let (a, b, radius) = field.posture(id).capsule(e.position, e.rotation_y_deg, c);
+        let Some(hit) = ray::ray_capsule(from, dir, a, b, radius) else {
             return;
         };
         if hit.distance_m <= len
@@ -961,23 +972,14 @@ pub(crate) fn impact<'f, 'c>(
     match cast {
         Cast::Cells(cells) => {
             cells.near(from, dir, len, near);
-            for capsule in near.iter() {
-                test(capsule.id, (capsule.a, capsule.b, capsule.radius));
+            for &id in near.iter() {
+                test(id);
             }
         }
         Cast::Walk => {
             // The characters: few, and they move every tick.
             for &id in field.characters {
-                let Some(e) = world.entity(id) else {
-                    continue;
-                };
-                let Some(c) = e.character() else {
-                    continue;
-                };
-                test(
-                    e.id,
-                    field.posture(id).capsule(e.position, e.rotation_y_deg, c),
-                );
+                test(id);
             }
         }
     }
@@ -1651,6 +1653,234 @@ fn bleed_wounds(
             ml_per_min: *rate_ul_per_min as f64 / 1000.0,
             down_at_tick: kept.at_tick,
         });
+    }
+}
+
+#[cfg(test)]
+/// The cells of a tick against the walk over every character, through `impact` itself.
+mod cells_tests {
+    use super::{Cast, Field, impact};
+    use crate::cells::CharacterCells;
+    use crate::index::SpatialIndex;
+    use crate::{Body, Posture};
+    use gamecraft_math::{Portable, Rng, deg_to_rad};
+    use gamecraft_world::{
+        Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// The unit direction of a yaw (counter-clockwise from north) and a pitch (up).
+    fn direction(yaw_deg: f64, pitch_deg: f64) -> [f64; 3] {
+        let (s, c) = deg_to_rad(yaw_deg).psin_cos();
+        let (sp, cp) = deg_to_rad(pitch_deg).psin_cos();
+        [-s * cp, sp, -c * cp]
+    }
+
+    /// A world of `count` characters in a 70 m square around the origin: standing, crouching
+    /// or lying as the dice fall, all leaning some way, each a little taller or wider than the
+    /// next, all facing north (so a body dropped where it stands lies along -Z). Their ids in
+    /// id order, and their bodies.
+    fn scene(rng: &mut Rng, count: u64) -> (World, Vec<EntityId>, BTreeMap<EntityId, Body>) {
+        let mut world = World::new("cells of a tick", 5);
+        world.terrain = Some(Terrain {
+            size_m: 16_384.0,
+            cell_m: 8.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let mut characters = Vec::new();
+        let mut bodies = BTreeMap::new();
+        for _ in 0..count {
+            let upright = match rng.below(6) {
+                0 => 1.0,
+                1 => 0.65,
+                2 => 0.45,
+                3 => 0.2,
+                4 => 0.1,
+                _ => rng.range(0.1, 1.0),
+            };
+            let height_m = rng.range(1.5, 2.1);
+            let id = world
+                .add_entity(EntityDraft {
+                    name: "body".into(),
+                    position: [rng.range(-35.0, 35.0), 0.0, rng.range(-35.0, 35.0)],
+                    rotation_y_deg: 0.0,
+                    components: vec![Component::Character(Character {
+                        height_m,
+                        radius_m: rng.range(0.2, 0.4),
+                        // 15 cm under the crown, as the default body's: the document refuses
+                        // eyes above the body.
+                        eye_height_m: height_m - 0.15,
+                        ..Character::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            characters.push(id);
+            bodies.insert(
+                id,
+                Body {
+                    posture: Posture {
+                        upright,
+                        lean: rng.range(-1.0, 1.0),
+                        ..Posture::default()
+                    },
+                    ..Body::default()
+                },
+            );
+        }
+        (world, characters, bodies)
+    }
+
+    /// Over random scenes, every segment gives the same first hit through the cells of the tick
+    /// and by the walk over every character, to the bit: while the bodies keep the posture the
+    /// cells were made from, and after rounds of the same tick dropped some of them where they
+    /// stand, as a wound that breaks a leg does. A character where no cell is (a place that is
+    /// not a number, or beyond any cell) is in one scene in three. The walk tests every
+    /// character but the one left out on every segment; the cells test no more.
+    #[test]
+    fn the_cells_give_the_first_hit_the_walk_gives_over_a_whole_tick() {
+        let mut rng = Rng::new(2026);
+        let index = SpatialIndex::new();
+        let zoned: Vec<EntityId> = Vec::new();
+        let mut near = Vec::new();
+        let (mut segments, mut hits, mut on_the_ground, mut dropped) = (0, 0, 0, 0);
+        let (mut by_walk, mut by_cells) = (0u64, 0u64);
+        for _ in 0..200 {
+            let count = rng.below(36);
+            let (mut world, mut characters, mut bodies) = scene(&mut rng, count);
+            if rng.below(3) == 0 {
+                // A character where no cell is: found in every cell, and it meets nothing.
+                let elsewhere = world
+                    .add_entity(EntityDraft {
+                        name: "elsewhere".into(),
+                        components: vec![Component::Character(Character::default())],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+                let place = if rng.below(2) == 0 {
+                    [f64::NAN, 0.0, 0.0]
+                } else {
+                    [1.0e300, 0.0, -1.0e300]
+                };
+                world.entity_mut(elsewhere).unwrap().position = place;
+                characters.push(elsewhere);
+                bodies.insert(elsewhere, Body::default());
+            }
+            let mut cells = CharacterCells::default();
+            cells.rebuild(&world, &characters, &bodies);
+            let mut on_the_ground_now = BTreeSet::new();
+            for round in 0..3 {
+                // The tick goes on: between one round and the next, some of the bodies are
+                // dropped where they stand.
+                if round > 0 {
+                    for id in &characters {
+                        if rng.below(4) == 0
+                            && let Some(body) = bodies.get_mut(id)
+                        {
+                            body.posture = body.posture.dropped();
+                            dropped += 1;
+                            on_the_ground_now.insert(*id);
+                        }
+                    }
+                }
+                for _ in 0..120 {
+                    let (from, dir, len) = if rng.below(3) == 0 && !characters.is_empty() {
+                        // From a few metres off, at a character: low, at a lying body's height
+                        // or below the middle of a standing one.
+                        let target = characters[rng.below(characters.len() as u64) as usize];
+                        let at = world.entity(target).unwrap().position;
+                        let from = [
+                            at[0] + rng.range(-8.0, 8.0),
+                            rng.range(0.0, 2.2),
+                            at[2] + rng.range(-8.0, 8.0),
+                        ];
+                        let to = [at[0], rng.range(0.0, 1.8), at[2] + rng.range(-1.4, 0.3)];
+                        let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+                        let dir = crate::ray::normalize(delta).unwrap_or([1.0, 0.0, 0.0]);
+                        (from, dir, rng.range(0.0, 6.25))
+                    } else {
+                        (
+                            [
+                                rng.range(-40.0, 40.0),
+                                rng.range(-1.0, 3.0),
+                                rng.range(-40.0, 40.0),
+                            ],
+                            direction(rng.range(0.0, 360.0), rng.range(-30.0, 30.0)),
+                            rng.range(0.0, 6.25),
+                        )
+                    };
+                    // A shooter in its grace is left out of both: one segment in three.
+                    let skip = if characters.is_empty() || rng.below(3) != 0 {
+                        None
+                    } else {
+                        Some(characters[rng.below(characters.len() as u64) as usize])
+                    };
+                    let field = Field {
+                        world: &world,
+                        heights: None,
+                        index: &index,
+                        characters: &characters,
+                        bodies: &bodies,
+                        zoned: &zoned,
+                    };
+                    let (mut cells_tests, mut walk_tests) = (0u64, 0u64);
+                    let hit = impact(
+                        &field,
+                        &Cast::Cells(&cells),
+                        from,
+                        dir,
+                        len,
+                        skip,
+                        &mut near,
+                        &mut cells_tests,
+                    );
+                    let walked = impact(
+                        &field,
+                        &Cast::Walk,
+                        from,
+                        dir,
+                        len,
+                        skip,
+                        &mut near,
+                        &mut walk_tests,
+                    );
+                    assert_eq!(
+                        hit, walked,
+                        "from {from:?} along {dir:?} for {len} m (round {round})"
+                    );
+                    assert_eq!(
+                        walk_tests,
+                        characters.len() as u64 - u64::from(skip.is_some()),
+                        "the walk tests every character but the one left out"
+                    );
+                    assert!(cells_tests <= walk_tests, "{cells_tests} of {walk_tests}");
+                    by_walk += walk_tests;
+                    by_cells += cells_tests;
+                    segments += 1;
+                    if let Some(strike) = &walked {
+                        hits += 1;
+                        if strike
+                            .found
+                            .entity
+                            .is_some_and(|id| on_the_ground_now.contains(&id))
+                        {
+                            on_the_ground += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(segments, 72_000);
+        assert!(hits > 1_000, "{hits} hits");
+        assert!(
+            dropped > 100 && on_the_ground > 50,
+            "{dropped} bodies dropped where they stood, {on_the_ground} hits on one"
+        );
+        assert!(
+            by_cells < by_walk,
+            "the cells test fewer than the walk: {by_cells} of {by_walk}"
+        );
     }
 }
 

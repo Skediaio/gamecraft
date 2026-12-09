@@ -517,13 +517,15 @@ pub enum EventKind {
         /// Why it was interrupted.
         reason: InterruptReason,
     },
-    /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
-    /// and lost `damage` health ([`crate::falls`]). Faster than [`crate::FALL_SAFE_MPS`] only:
-    /// a landing nobody feels gives no event.
+    /// The character `who` landed after a fall that cost it `damage` health
+    /// ([`crate::falls`]). A landing nobody feels gives no event. The event is about `who`
+    /// alone: it has no `target`.
     Fall {
         /// The character that landed (`$who`).
         who: EntityId,
-        /// Its vertical speed at the landing, metres per second downwards.
+        /// What the landing is by, metres per second downwards: its vertical speed when its
+        /// feet reached the ground, or the bed under shallow water; the speed it entered the
+        /// water with when it lands in water deep enough to swim in.
         speed_mps: f64,
         /// The health the landing took.
         damage: f64,
