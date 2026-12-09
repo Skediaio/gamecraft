@@ -19,8 +19,8 @@ use gamecraft_math::Portable;
 use gamecraft_sim::{Sim, physics, ray};
 use gamecraft_world::{
     Body, Component, ConvexHull, Decompose, EntityDraft, EntityId, Model, ModelBounds,
-    ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, Scale, Shape, ShapeKind, TriMesh,
-    World,
+    ModelCollider, ModelDecomposition, ModelHull, ModelHulls, ModelMesh, ModelMeshes, Scale, Shape,
+    ShapeKind, TriMesh, World,
 };
 use std::collections::BTreeMap;
 
@@ -711,31 +711,76 @@ fn a_torus_is_split_and_keeps_its_hole() {
 
 #[test]
 fn zz_diagnostics() {
-    let parts = physics::decompose(&crate_mesh(), DEFAULT).unwrap();
-    let mut text = format!("parts of the crate: {}\n{}\n", parts.len(), shown(&parts));
-    for (what, base, ball_at) in [
-        ("alone, base 0", 0.0, None),
-        ("alone, base 0.05", 0.05, None),
-        ("ball at the middle, base 0", 0.0, Some([1.0, 3.0, 1.0])),
-        ("ball at the middle, base 0.05", 0.05, Some([1.0, 3.0, 1.0])),
-        ("ball off the middle", 0.0, Some([1.07, 3.0, 1.07])),
-    ] {
+    fn box_hull(min: [f64; 3], max: [f64; 3]) -> ConvexHull {
+        let mut corners = Vec::new();
+        for x in [min[0], max[0]] {
+            for y in [min[1], max[1]] {
+                for z in [min[2], max[2]] {
+                    corners.push([x, y, z]);
+                }
+            }
+        }
+        ConvexHull::of_mesh(&corners).unwrap()
+    }
+    fn hand_over(world: &mut World, hulls: Vec<ConvexHull>) {
+        let (resolution, max_parts) = DEFAULT.resolved();
+        world.set_model_decompositions(BTreeMap::from([(
+            CRATE.to_string(),
+            vec![ModelDecomposition {
+                resolution,
+                max_parts,
+                meshes: meshes(&crate_mesh(), &beam_mesh())
+                    .remove(CRATE)
+                    .map(|m| m.meshes)
+                    .unwrap_or_default(),
+                parts: ModelHulls {
+                    hulls: hulls
+                        .into_iter()
+                        .map(|hull| ModelHull {
+                            name: "part".into(),
+                            material: None,
+                            hull,
+                        })
+                        .collect(),
+                    notes: Vec::new(),
+                },
+            }],
+        )]));
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn scene(
+        what: &str,
+        settings: Decompose,
+        crate_at: [f64; 3],
+        ball_at: Option<[f64; 3]>,
+        hulls: Option<Vec<ConvexHull>>,
+        ticks: usize,
+        every: usize,
+    ) -> String {
         let mut world = flat();
         world.set_model_bounds(bounds());
         world.set_model_meshes(meshes(&crate_mesh(), &beam_mesh()));
+        if let Some(hulls) = hulls {
+            hand_over(&mut world, hulls);
+        }
         let crate_id = with_model(
             &mut world,
             CRATE,
-            [0.0, base, 0.0],
-            ModelCollider::Decomposed(DEFAULT),
+            crate_at,
+            ModelCollider::Decomposed(settings),
             vec![Component::Body(Body::of_mass(500.0))],
         );
         let ball = ball_at.map(|at| with_ball(&mut world, at, 0.3, 1.0));
         let mut sim = Sim::new(world).unwrap();
+        let used = sim
+            .world()
+            .model_decomposition(CRATE, settings)
+            .map(|d| d.parts.hulls.len())
+            .unwrap_or(0);
         let mut lines = Vec::new();
-        for tick in 1..=300 {
+        for tick in 1..=ticks {
             sim.step(1);
-            if tick % 30 == 0 {
+            if tick % every == 0 {
                 let c = sim.rigid_body(crate_id).expect("the crate is a body");
                 let b = ball.map(|id| {
                     let b = sim.rigid_body(id).expect("the ball is a body");
@@ -748,7 +793,7 @@ fn zz_diagnostics() {
                     )
                 });
                 lines.push(format!(
-                    "t{tick}: crate {:.3} {:.3} {:.3} p{:.1} r{:.1}{}{}",
+                    "t{tick}: crate {:.3} {:.3} {:.3} p{:.2} r{:.2}{}{}",
                     c.position[0],
                     c.position[1],
                     c.position[2],
@@ -759,8 +804,124 @@ fn zz_diagnostics() {
                 ));
             }
         }
-        text += &format!("{what}:\n  {}\n", lines.join("\n  "));
+        format!("{what} ({used} parts):\n  {}\n", lines.join("\n  "))
     }
+    let wide = Decompose::of(32, 32);
+    let loose = physics::decompose(&crate_mesh(), wide).unwrap();
+    let mut text = format!(
+        "leaves of the crate, cap 32: {}\n{}\n",
+        loose.len(),
+        shown(&loose)
+    );
+    let lid = vec![ConvexHull::of_mesh(&crate_mesh().positions).unwrap()];
+    let slab = vec![box_hull([0.0; 3], [2.0, 0.2, 2.0])];
+    let slab_wide = vec![box_hull([-0.032, -0.032, -0.032], [2.032, 0.29, 2.032])];
+    let five = vec![
+        box_hull([0.0; 3], [2.0, 0.2, 2.0]),
+        box_hull([0.0; 3], [2.0, 2.0, 0.2]),
+        box_hull([0.0, 0.0, 1.8], [2.0, 2.0, 2.0]),
+        box_hull([0.0, 0.0, 0.2], [0.2, 2.0, 1.8]),
+        box_hull([1.8, 0.0, 0.2], [2.0, 2.0, 1.8]),
+    ];
+    text += &scene(
+        "alone, dropped from 0.5",
+        DEFAULT,
+        [0.0, 0.5, 0.0],
+        None,
+        None,
+        300,
+        15,
+    );
+    text += &scene(
+        "cap 8, ball misses",
+        DEFAULT,
+        [0.0; 3],
+        Some([5.0, 3.0, 1.0]),
+        None,
+        300,
+        15,
+    );
+    text += &scene(
+        "cap 8, ball at the middle, fine",
+        DEFAULT,
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        None,
+        120,
+        3,
+    );
+    text += &scene(
+        "cap 8, ball from 0.8",
+        DEFAULT,
+        [0.0; 3],
+        Some([1.0, 0.8, 1.0]),
+        None,
+        300,
+        15,
+    );
+    text += &scene(
+        "cap 8, ball at 1.5",
+        DEFAULT,
+        [0.0; 3],
+        Some([1.5, 3.0, 1.5]),
+        None,
+        300,
+        30,
+    );
+    text += &scene(
+        "cap 32, ball at the middle",
+        wide,
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        None,
+        300,
+        15,
+    );
+    text += &scene(
+        "cap 32, ball misses",
+        wide,
+        [0.0; 3],
+        Some([5.0, 3.0, 1.0]),
+        None,
+        300,
+        15,
+    );
+    text += &scene(
+        "lid handed over",
+        DEFAULT,
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        Some(lid),
+        300,
+        30,
+    );
+    text += &scene(
+        "slab handed over",
+        DEFAULT,
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        Some(slab),
+        300,
+        30,
+    );
+    text += &scene(
+        "wide slab handed over",
+        DEFAULT,
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        Some(slab_wide),
+        300,
+        30,
+    );
+    text += &scene(
+        "five boxes handed over",
+        DEFAULT,
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        Some(five),
+        300,
+        30,
+    );
     assert!(text.is_empty(), "{text}");
 }
 
