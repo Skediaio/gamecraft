@@ -366,8 +366,10 @@ fn objective_list(session: &Session, _p: Params<'_>) -> Result<Value, CommandErr
 
 const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"who\"?}, \
     {\"event\": \"interact\", \"target\"?, \"who\"?}, {\"event\": \"time\", \"at_s\"}, \
-    {\"event\": \"timer\", \"timer\"} (the timer's id), {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, or {\"event\": \"hit\"|\"down\", \
-    \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"heard\", \
+    {\"event\": \"timer\", \"timer\"} (the timer's id), {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, {\"event\": \"hit\"|\"down\", \
+    \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"fall\", \
+    \"who\"? (the character that landed)} (a landing after a fall cost it health, on the \
+    ground or in deep water: design/falls.md), {\"event\": \"heard\", \
     \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"splash\", \"who\"? (the shooter of \
     the round or the one who landed), \"target\"? (the water area), \"min_speed_mps\"?, \
     \"max_speed_mps\"?} (something met the surface of water: by its speed, in metres a second, a \
@@ -404,7 +406,8 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     for hit, down, heard, splash, vault, picked_up, put_down, thrown, door_opened, \
     door_closed, door_unlocked, door_locked_refused, task_started, task_done and lamp the \
     event's `target`; for item_moved, item_picked, \
-    item_dropped, item_thrown, item_landed and inventory_failed the item).";
+    item_dropped, item_thrown, item_landed and inventory_failed the item). A `fall`, `action`, \
+    `weapon` or `clip_ended` event has `$who` only.";
 
 fn trigger_add_spec() -> CommandSpec {
     spec(
@@ -571,7 +574,7 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
             if !has {
                 return Err(bad(format!(
                     "{at}: `{placeholder}` has no value: a `{}` event has no entity for it; \
-                     `{WHO}` and `{TARGET}` belong to enter, leave, interact, hit, down, heard, splash \
+                     `{WHO}` and `{TARGET}` belong to enter, leave, interact, hit, down, heard, splash, fall \
                      and vault, picked_up, put_down and thrown",
                     when.event()
                 )));
