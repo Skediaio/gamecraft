@@ -4942,7 +4942,9 @@ impl Sim {
         let cast = match self.character_lookup {
             CharacterLookup::Walk => combat::Cast::Walk,
             // The characters moved before this, and nothing moves them again until the next
-            // tick: their cells are made once, for every substep of every projectile.
+            // tick; what a round can still change is a body's posture (a broken leg drops
+            // it where it stands), which the list holds a capsule for too: the cells are
+            // made once, for every substep of every projectile.
             CharacterLookup::Cells => {
                 self.character_cells
                     .rebuild(&self.world, &self.characters, &self.bodies);

@@ -1248,7 +1248,10 @@ downs the character is computed where the rate changes and goes through the same
   keeps the walk over every character as the reference the battle oracles compare against), and
   the work is counted (`Sim::character_tests`, `Sim::layers_crossed`). What still walks the
   characters once per tick, not per substep: hearing (once per shot) and a behaviour's search
-  for an enemy.
+  for an enemy. 2026-12-09: the list holds a body's capsule as it lies where a round that
+  breaks its leg drops it in the tick too, and a substep tests the posture of the moment, so
+  the cells give the walk's hit wherever a body falls while rounds fly; the last line of
+  *Open* in `design/ballistics.md` is closed (*As built: the cells cover the whole tick*).
 
 Begun 2026-11-29 out of turn, from the ballistics research: a launcher's sight height and far
 zero (`design/ballistics.md`, *The sight*): the bore below the sight line, raised by the
