@@ -1386,6 +1386,209 @@ fn a_folded_kit_on_the_inventory_screen_is_one_row_until_it_is_unfolded() {
     }
 }
 
+/// A pack lays the screen out with a tall box for a slot that holds more than the box shows
+/// (2026-12-08): the box scrolls by its own list and says what it leaves out, and a stack in
+/// the own pane's box splits from the count entry. The stills: `out/inv-split-evidence/`.
+#[test]
+fn a_slot_in_a_box_scrolls_its_own_list_and_a_stack_splits_from_the_entry() {
+    let dir = Temp::new("inventory-split");
+    let root = dir.0.to_str().unwrap().to_string();
+    let made = run_in(
+        &dir.0,
+        &["project", "new", "game", "--id", "game", "--name", "Game"],
+    );
+    assert_eq!(made.code, 0, "{}", made.err);
+    // The layout: each pane's one slot in a box half the pane tall (nine item rows).
+    std::fs::create_dir_all(dir.path("game/ui")).unwrap();
+    dir.write(
+        "game/ui/inventory.json",
+        r#"{"gamecraft_inventory": 1, "text_size": 0.018, "panes": {
+            "own": {"slot_boxes": {"pouch": [0.05, 0.02, 0.30, 0.50]}},
+            "other": {"slot_boxes": {"bin": [0.05, 0.02, 0.30, 0.50]}}}}"#,
+    );
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    s.ok("project.open", json!({"path": "game"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    for prefab in [
+        json!({"id": "rounds", "name": "Rounds", "components": [
+            {"type": "item", "mass_kg": 0.01, "volume_l": 0.001, "tags": ["ammo"],
+             "stack_max": 60}]}),
+        json!({"id": "bolt", "name": "Bolt", "components": [
+            {"type": "item", "mass_kg": 1.0, "volume_l": 1.0, "tags": ["thing"]}]}),
+        json!({"id": "nut", "name": "Nut", "components": [
+            {"type": "item", "mass_kg": 0.05, "volume_l": 0.01, "tags": ["thing"]}]}),
+    ] {
+        s.ok("prefab.add", prefab);
+    }
+    s.ok(
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [{"type": "character"},
+            {"type": "container", "slots": [
+                {"name": "pouch", "max_count": 200}, {"name": "hands", "max_count": 1}]}]}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Crate", "at": [1, 0], "components": [
+            {"type": "container", "lootable": "always", "slots": [{"name": "bin"}]}]}),
+    );
+    // Fifteen bolts and then fifteen nuts, so that a scrolled box shows other rows.
+    for prefab in ["bolt", "nut"] {
+        for _ in 0..15 {
+            s.ok(
+                "inventory.spawn",
+                json!({"prefab": prefab, "into": {"container": "Crate", "slot": "bin"}}),
+            );
+        }
+    }
+    let rounds = s.ok(
+        "inventory.spawn",
+        json!({"prefab": "rounds", "count": 60,
+               "into": {"container": "Scout", "slot": "pouch"}}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    // A document, not a playing world: the split is the game master's hand and lands at once,
+    // so every still shows the same scene behind the screen.
+    s.ok(
+        "ui.open",
+        json!({"screen": "inventory", "for": "Scout", "other": "Crate"}),
+    );
+    let params = |file: &str| {
+        json!({"width": 1280, "height": 720, "path": file, "ui": "inventory",
+               "follow": {"entity": "Scout", "view": "first_person"}})
+    };
+    let window = |state: &Value, pane: &str| state["panes"][pane]["slots"][0]["window"].clone();
+    // A warm-up picture first: the first picture a renderer drew once differed from every
+    // later one, so it is no reference.
+    let warm = s.reply("view.render", params("warm.png"));
+    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
+        s.finish();
+        return;
+    }
+    // The top of the box: nine bolts of the thirty, a sign below it for the other 21.
+    let top = s.reply("view.render", params("box-top.png"));
+    assert_eq!(top["ok"], json!(true), "{top}");
+    assert_eq!(top["result"]["problems"], json!([]), "{top}");
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["layout"], json!(true), "{state}");
+    assert_eq!(
+        window(&state, "other"),
+        json!({"first": 0, "total": 30, "fits": 9}),
+        "{state}"
+    );
+    assert_eq!(
+        window(&state, "own"),
+        json!({"first": 0, "total": 1, "fits": 9}),
+        "{state}"
+    );
+    // Eleven down: the box's own list moved (four bolts and five nuts), with a sign above
+    // and below; the own pane and the pane's own scroll did not.
+    let acted = s.ok(
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "slot": "bin", "by": 11}),
+    );
+    assert_eq!(
+        acted["window"],
+        json!({"pane": "other", "slot": "bin", "first": 11, "total": 30, "fits": 9}),
+        "{acted}"
+    );
+    let scrolled = s.reply("view.render", params("box-scrolled.png"));
+    assert_eq!(scrolled["ok"], json!(true), "{scrolled}");
+    // The stack in the own pane's box: a press opens the count entry at half of it.
+    let acted = s.ok("ui.act", json!({"op": "split", "item": rounds}));
+    assert_eq!(acted["sent"], json!([]), "{acted}");
+    assert_eq!(
+        acted["split"],
+        json!({"item": rounds, "count": 30, "of": 60}),
+        "{acted}"
+    );
+    s.ok("ui.act", json!({"op": "split_count", "by": 5}));
+    let entry = s.reply("view.render", params("split-entry.png"));
+    assert_eq!(entry["ok"], json!(true), "{entry}");
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["split"]["count"], json!(35), "{state}");
+    // The second press makes the split: the command is sent, and lands at once.
+    let acted = s.ok("ui.act", json!({"op": "split", "item": rounds}));
+    assert_eq!(
+        acted["sent"][0]["command"],
+        json!("inventory.move"),
+        "{acted}"
+    );
+    assert_eq!(acted["sent"][0]["params"]["count"], json!(35), "{acted}");
+    assert_eq!(acted["sent"][0]["ok"], json!(true), "{acted}");
+    let state = s.ok("ui.state", json!({}));
+    let counts: Vec<u64> = state["panes"]["own"]["slots"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, vec![25, 35], "{state}");
+    assert!(state["split"].is_null(), "{state}");
+    let done = s.reply("view.render", params("split-done.png"));
+    assert_eq!(done["ok"], json!(true), "{done}");
+    assert_eq!(done["result"]["problems"], json!([]), "{done}");
+    assert!(s.finish());
+
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (top, scrolled, entry, done) = (
+        pic("box-top.png"),
+        pic("box-scrolled.png"),
+        pic("split-entry.png"),
+        pic("split-done.png"),
+    );
+    // What changed, changed much; what did not, stayed the same picture to within a tenth
+    // of it. The other pane's box and its signs: five rows of nuts where bolts were.
+    let other = differing(&top, &scrolled, (665, 60, 870, 345));
+    assert!(other > 300, "{other} pixels of the box differ");
+    let own = differing(&top, &scrolled, (40, 40, 630, 580));
+    assert!(own * 10 <= other, "the own pane: {own} pixels");
+    let rest = differing(&top, &scrolled, (870, 40, 1240, 580));
+    assert!(rest * 10 <= other, "the rest of the pane: {rest} pixels");
+    // The count entry is a line under the panes: the band changed, the panes did not.
+    let band = differing(&scrolled, &entry, (40, 580, 1240, 660));
+    assert!(band > 200, "{band} pixels of the entry line differ");
+    let panes = differing(&scrolled, &entry, (40, 40, 1240, 578));
+    assert!(panes * 10 <= band, "the panes: {panes} pixels");
+    // After the split the stack is two rows in its box, and the entry is gone.
+    let own = differing(&entry, &done, (40, 60, 250, 345));
+    assert!(own > 100, "{own} pixels of the own box differ");
+    let closed = differing(&entry, &done, (40, 580, 1240, 660));
+    assert!(closed > 100, "the entry closed: {closed} pixels");
+    let list = differing(&entry, &done, (250, 40, 630, 580));
+    assert!(list * 10 <= own, "the rest of the own pane: {list} pixels");
+    let other = differing(&entry, &done, (660, 40, 1240, 580));
+    assert!(other * 10 <= own, "the other pane: {other} pixels");
+    // The stills, for a person to look at: in `GAMECRAFT_OUT_DIR`, else the work's evidence
+    // folder next to the checkout (outside git).
+    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/inv-split-evidence"),
+        PathBuf::from,
+    );
+    if std::fs::create_dir_all(&out).is_ok() {
+        for (from, to) in [
+            ("box-top.png", "inv-split-box-top.png"),
+            ("box-scrolled.png", "inv-split-box-scrolled.png"),
+            ("split-entry.png", "inv-split-entry.png"),
+            ("split-done.png", "inv-split-done.png"),
+        ] {
+            let _ = std::fs::copy(dir.path(from), out.join(to));
+        }
+    }
+}
+
 #[test]
 fn view_render_uses_the_world_camera_and_an_override() {
     let dir = Temp::new("camera-override");

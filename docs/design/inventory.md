@@ -54,7 +54,13 @@ rule (`not_accepted: item 4113 (prefab, tags a, b) does not match slot well of 4
   index as `f64`. Volume is not recursive.
 - Nesting is at most 4 containers from the root (the root counts as 1); a leaf item may sit in
   the fourth.
-- Stacks do not merge; each stack is its own entity, and `count` on a move splits one.
+- Stacks do not merge; each stack is its own entity, and `count` on a move splits one. Without
+  `to`, `count` splits a stack in its own slot (2026-12-08, `World::split_in_place`): the units
+  become a new item beside it, for the game master's hand at once and, with `who`, as the
+  character's timed move. The slot must hold the stack whole, which changes nothing it holds
+  in units, volume and mass. Refused, naming `count` and the nearest valid value: the whole
+  stack, a single unit, an item on the ground, and a stack out of endless stock (a copy would
+  land and grow the stock); `to` moves a whole stack or part of one elsewhere.
 - Removing a container removes what it holds; removing an item leaves its slot.
 
 ## Commands (`gamecraft-engine/src/inventory_cmds.rs`)
@@ -166,7 +172,9 @@ A two-pane screen over these containers, laid out by a pack and driven only by
 `inventory.move`, `inventory.pickup` and `inventory.drop` with `who` = its character:
 `design/ui.md`. A container inside a container is shown folded there, one row with a count of
 what it holds, until a press unfolds it (2026-12-06); `item.starts_folded` says how a kind
-starts, and the fold is the window's state, never the world's.
+starts, and the fold is the window's state, never the world's. A slot the layout draws in a box
+is a list of its own that scrolls, and a stack splits through the screen's count entry into
+`inventory.move {who, item, count}` (2026-12-08).
 
 ## A dropped item falls (slice 6)
 

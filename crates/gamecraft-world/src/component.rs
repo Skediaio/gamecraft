@@ -284,7 +284,8 @@ pub enum ShapeKind {
     /// An upright cylinder; `size` is `[diameter, height, diameter]`.
     Cylinder,
     /// A prism standing upright on the entity's position: its `outline` (and `holes`)
-    /// extruded over `height_m` ([`crate::prism`]). A fixed collider, never a rigid body.
+    /// extruded over `height_m` ([`crate::prism`]). A fixed collider; a rigid body too when
+    /// its outline is convex and has no holes (2026-12-08), met as the hull of its extrusion.
     /// The last kind: the ones before keep their number, as a far level's content hash
     /// writes it.
     Prism,
@@ -364,6 +365,13 @@ pub struct Shape {
     /// on the entity's position. Left out for every other kind, and written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_m: Option<f64>,
+    /// Where the bottom of a prism meets the ground ([`crate::prism::Base`]): `flat`, its
+    /// entity's base, or `terrain`, the ground under each corner of its rings (a building on
+    /// a hillside), its roof where it was. A prism on the terrain stands still (never a
+    /// `body`). Left out for every other kind and for a flat prism, and written only when it
+    /// is `terrain`.
+    #[serde(default, skip_serializing_if = "prism::Base::is_flat")]
+    pub base: prism::Base,
 }
 
 impl Default for Shape {
@@ -378,6 +386,7 @@ impl Default for Shape {
             outline: Vec::new(),
             holes: Vec::new(),
             height_m: None,
+            base: prism::Base::Flat,
         }
     }
 }
@@ -490,7 +499,9 @@ impl ShapeCollider {
 }
 
 impl Shape {
-    fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+    /// The rules of the shape on its own ([`crate::Entity::validate`]): its size, its rings
+    /// when it is a prism, and its colour.
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         for (axis, &v) in self.size.iter().enumerate() {
             ctx.range(
                 || format!("shape.size[{axis}]"),
@@ -524,6 +535,14 @@ impl Shape {
                     height,
                     "only a prism has a height of its own: a box's or a cylinder's is size[1] \
                      and a sphere's its diameter; leave it out",
+                ));
+            }
+            if !self.base.is_flat() {
+                return Err(ctx.invalid(
+                    "shape.base",
+                    format!("\"{}\"", self.base.name()),
+                    "only a prism has a base: give \"kind\": \"prism\" and \"height_m\", or \
+                     leave the base out",
                 ));
             }
         }
@@ -626,6 +645,73 @@ impl Shape {
             ShapeCollider::Prism { rings, .. } => rings,
             _ => Vec::new(),
         }
+    }
+
+    /// The bottom of this prism on `entity` over the ground `field`, as the heights of its
+    /// corners in the entity's own frame ([`crate::prism::bottoms`]): empty for a prism on its
+    /// base, whatever `field` is; for one on the terrain, the ground under each corner of its
+    /// rings (scaled, turned by the entity and moved to it) less the entity's base, and the
+    /// base itself where `field` is `None` or has no ground under a corner. The physics, the
+    /// rays and the renderer ask it here, so they meet and draw the same bottom.
+    pub fn bottoms_on(
+        &self,
+        entity: &crate::Entity,
+        field: Option<&crate::HeightField>,
+    ) -> prism::Bottoms {
+        if self.kind != ShapeKind::Prism || self.base.is_flat() {
+            return Vec::new();
+        }
+        let rings = self.prism_rings(entity.scale);
+        let height = self.height_m.unwrap_or(0.0) * entity.scale.y;
+        let orientation = entity.orientation();
+        let [px, py, pz] = entity.position;
+        let mut ground = |[lx, lz]: prism::Point| -> Option<f64> {
+            let turned = orientation.turn([lx, 0.0, lz]);
+            field?
+                .height_at(px + turned[0], pz + turned[2])
+                .map(|g| g - py)
+        };
+        prism::bottoms(&rings, self.base, height, &mut ground)
+    }
+
+    /// The surface of this prism on `entity` over the ground `field` ([`Self::bottoms_on`]):
+    /// its walls and its roof, and with `floor` its floor ([`crate::prism::PrismMesh`]), in
+    /// the entity's own frame. `Err`, with the sentence, for rings the document should have
+    /// refused.
+    pub fn surface(
+        &self,
+        entity: &crate::Entity,
+        field: Option<&crate::HeightField>,
+        floor: bool,
+    ) -> Result<prism::PrismMesh, String> {
+        let rings = self.prism_rings(entity.scale);
+        let height = self.height_m.unwrap_or(0.0) * entity.scale.y;
+        let bottoms = self.bottoms_on(entity, field);
+        if floor {
+            prism::PrismMesh::build_on(&rings, height, &bottoms)
+        } else {
+            prism::PrismMesh::build_surface_on(&rings, height, &bottoms)
+        }
+    }
+
+    /// The convex hull of this prism's extrusion: its scaled outline at its base and at its
+    /// height, in the entity's own frame ([`crate::ConvexHull::build`]). What a rigid prism's
+    /// body is met as, and what its mass is worked out from. `Err` for an outline with fewer
+    /// than three different corners or without a finite height. The hull of a concave outline
+    /// fills its corners, which is why the document refuses such a one a `body`
+    /// ([`crate::Entity::check_prism_body`]).
+    pub fn extrusion(&self, scale: Scale) -> Result<crate::ConvexHull, crate::HullError> {
+        let rings = self.prism_rings(scale);
+        let height = self.height_m.unwrap_or(0.0) * scale.y;
+        let mut points: Vec<[f64; 3]> = Vec::new();
+        if let Some(outline) = rings.first() {
+            points.reserve(2 * outline.len());
+            for &[x, z] in outline {
+                points.push([x, 0.0, z]);
+                points.push([x, height, z]);
+            }
+        }
+        crate::ConvexHull::build(&points)
     }
 }
 
