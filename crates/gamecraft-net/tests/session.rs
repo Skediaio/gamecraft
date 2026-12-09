@@ -794,7 +794,7 @@ fn a_client_refuses_an_interpolation_delay_past_ten_seconds() {
 /// Links of `latency` ticks each way, nothing lost.
 fn clean(latency_ticks: u64) -> Profile {
     Profile {
-        latency_ticks,
+        latency_ticks: u32::try_from(latency_ticks).unwrap(),
         jitter_ticks: 0,
         loss_per_mille: 0,
         duplicate_per_mille: 0,
@@ -884,7 +884,7 @@ fn a_move_the_client_cannot_foresee_is_corrected_within_a_round_trip() {
     let act = |index: usize, now: u64, client: &mut NetClient| {
         (client.state() == ClientState::Seated && index == 1).then(|| walk(index, now))
     };
-    run(&mut host, &mut peers, 1..MOVED, act);
+    run(&mut host, &mut peers, 1..=MOVED - 1, act);
     let at = host
         .session
         .current_world()
