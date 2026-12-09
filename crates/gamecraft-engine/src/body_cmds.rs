@@ -118,8 +118,9 @@ fn add_spec() -> CommandSpec {
         "Add Body",
         &format!(
             "Makes the entity a rigid body: it gets a `body` component, so from the next tick \
-         the physics moves its `shape` (a box, a cylinder or a sphere) or, without one, its \
-         `model`'s bounding box. It falls, tumbles, lands and sleeps, and every tick its \
+         the physics moves its `shape` (a box, a cylinder, a sphere, or a prism with a convex \
+         outline and no holes: the hull of its extrusion) or, without one, its `model`'s \
+         bounding box. It falls, tumbles, lands and sleeps, and every tick its \
          position and three angles are written back into the entity. A field left out keeps \
          what the component had, else its default: the mass of the shape's volume at 500 \
          kg/m3 (a box of 1 m is 500 kg), friction 0.5, no bounce. While editing, the body \

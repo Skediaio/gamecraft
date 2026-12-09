@@ -904,7 +904,7 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     points together, 0.01 m between points, 0.01 m2 of area; a ring that crosses, touches or
     holds another is refused naming its field), read whichever way round they are written and
     stored the one way round (one given the other way is reversed; `entity.add` says so in
-    `notes`), and a prism stands upright and is never a `body`. Characters are pushed out by its walls and
+    `notes`); a prism without a `body` stands upright. Characters are pushed out by its walls and
     round its inner corners, a ray is cut through its walls, roof and floor (wall by wall, so a
     courtyard measures the wall it is in), a line of sight and a projectile meet it, the
     physics holds its surface as a fixed triangle mesh a body rests on, the navigation raster
@@ -914,8 +914,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     refused. A world without a prism keeps every hash: the kind is the last of the enum, the
     three fields are written only when set, the far levels write a prism's rings only for a
     prism, and the physics inserts its collider only for one (`prism-footprint` is the
-    wasmcheck oracle; no hash moved). Open: a prism that is a rigid body, a prism tilted or
-    swept along a slope.
+    wasmcheck oracle; no hash moved). ~~Open: a prism that is a rigid body, a prism tilted or
+    swept along a slope.~~ Done 2026-12-08 (`decisions.md`, *A prism with a convex outline is a
+    rigid body*): a prism with a `body` is the hull of its extrusion (a convex outline of
+    at most 128 points, no holes: the document refuses the others, naming the corner, the
+    holes, the count or the base), it tilts as it tumbles and a ray, a character, the raster
+    and the index meet it turned; `shape.base` `terrain` takes a standing prism's walls down
+    to the ground under each corner from one function (`Shape::bottoms_on`) for the physics,
+    the rays, the characters' solids, the raster and the renderer, and the collider follows a
+    change of the ground under a running world. `prism-body` is the wasmcheck oracle; a flat
+    prism and a world without one keep every hash.
 
 **Done when:** an agent builds a world of at least 4 km from commands alone (edited terrain,
 forests, roads, a town of prefabs), saves it as a project with a mod layered over it, loads it
