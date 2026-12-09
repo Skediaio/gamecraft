@@ -174,17 +174,25 @@ hurt as it always was, and its `down` names no zone.
   at the sole (`from` 0) is a boot, however many legs wear one; then, and only then, the
   `armor` of the health comes off the loss, once, as it comes off a round. A vest, a helmet or
   a shin guard that starts higher up counts for nothing, and from the fatal speed on nothing
-  does.
+  does. A landing is taken all round the lower end of the zone, from no side in particular: a
+  plate with a band per side (`ballistics.md`, *Bodies*; 2026-12-09) must start there on every
+  side it lies on, by that side's band, and one `all` around on the sole too, by its own band,
+  as a round from below meets it. A boot cut away at the bottom on one side is no boot.
 - **From the fatal speed the head takes it too**: all of it, and the `down` names the zone
   `head`. Under that speed a fall that uses up the health is `down` with the zone of the leg
   that took most (`leg_left` when both took the same).
 
 As built (2026-12-09): `falls::legs` and `falls::is_boot` (`gamecraft-sim/src/falls.rs`), asked
-in `Sim::landed`, the one place a landing hurts. Tests
+in `Sim::landed`, the one place a landing hurts. `is_boot` asks
+`Plate::worn_from_the_lower_end` (`gamecraft-world/src/body.rs`), which reads a band per side
+through `Plate::band`, as the round's way does (`ballistics.md`, *As built: a plate's width and
+a band per side*). Tests
 (`crates/gamecraft-sim/tests/it/falls_zones.rs`): the same loss with and without zones, on the
 legs and not the arms; a 3 to 1 split by `damage`, and the `down` names the right leg; boots
 that take 20 off once, a vest or a shin guard nothing; 20 m is the head's, with a thousand of
-health too; a second landing takes more off the legs.
+health too; a second landing takes more off the legs; boots cut away at the bottom on one side
+or with a bare sole take nothing, boots brought down to the ankle on both of their sides by
+their bands take 20 off, and one without bands is judged as it was.
 
 ## As built (2026-11-29)
 

@@ -144,14 +144,18 @@ pub(crate) fn legs(zones: &[HitZone]) -> Option<Legs> {
 }
 
 /// Whether `plate` is a boot for a landing: armour over a zone that is a leg's ([`Legs`]),
-/// worn from the zone's lower end up, as a boot is from the ankle.
+/// worn from the zone's lower end up, as a boot is from the ankle
+/// ([`Plate::worn_from_the_lower_end`]). A landing is taken all round the lower end of the
+/// zone, from no side in particular: a side cut away at the bottom, by its band
+/// ([`Plate::bands`]), keeps a plate from being a boot.
 pub(crate) fn is_boot(plate: &Plate, legs: &Legs) -> bool {
-    plate.from <= 0.0 && legs.zones.iter().any(|(name, _, _)| name == &plate.zone)
+    plate.worn_from_the_lower_end() && legs.zones.iter().any(|(name, _, _)| name == &plate.zone)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_world::{PlateBand, PlateFacing, PlateSides};
 
     #[test]
     fn nobody_feels_a_landing_at_or_below_the_safe_speed() {
@@ -278,5 +282,94 @@ mod tests {
             ..Plate::default()
         };
         assert!(!is_boot(&vest, &legs), "a vest is not worn over a leg");
+    }
+
+    /// A plate over the right leg, on the sides `facing`, from `from` of the zone up, with a
+    /// band per side: each a side, and the `from` and the `to` it leaves out or sets.
+    fn over_right_leg(
+        facing: impl Into<PlateSides>,
+        from: f64,
+        bands: &[(PlateFacing, Option<f64>, Option<f64>)],
+    ) -> Plate {
+        Plate {
+            zone: "leg_right".into(),
+            facing: facing.into(),
+            from,
+            bands: bands
+                .iter()
+                .map(|(side, from, to)| {
+                    (
+                        *side,
+                        PlateBand {
+                            from: *from,
+                            to: *to,
+                        },
+                    )
+                })
+                .collect(),
+            ..Plate::default()
+        }
+    }
+
+    #[test]
+    fn a_boot_is_worn_from_the_lower_end_on_every_side_it_lies_on() {
+        let legs = legs(&HitZone::defaults()).expect("the defaults have legs");
+        // Without a band per side, as it always was: from the zone's lower end up, on the
+        // front alone or all round, and not from halfway up the zone.
+        assert!(is_boot(
+            &over_right_leg(PlateFacing::Front, 0.0, &[]),
+            &legs
+        ));
+        assert!(is_boot(&over_right_leg(PlateFacing::All, 0.0, &[]), &legs));
+        assert!(!is_boot(
+            &over_right_leg(PlateFacing::Front, 0.5, &[]),
+            &legs
+        ));
+        assert!(!is_boot(&over_right_leg(PlateFacing::All, 0.5, &[]), &legs));
+        // A landing is taken all round the lower end of the zone: a side cut away at the
+        // bottom, here the front over the lower 40 % of the zone, keeps a plate all round from
+        // being a boot; where a side ends, at the top, is nothing to a landing.
+        let cut_away = (PlateFacing::Front, Some(0.4), None);
+        let lower_at_the_top = (PlateFacing::Front, None, Some(0.8));
+        assert!(!is_boot(
+            &over_right_leg(PlateFacing::All, 0.0, &[cut_away]),
+            &legs
+        ));
+        assert!(is_boot(
+            &over_right_leg(PlateFacing::All, 0.0, &[lower_at_the_top]),
+            &legs
+        ));
+        // On the front and the back, from halfway up the zone by its own band: a boot when
+        // both sides are brought down to the lower end by their bands, and one side that
+        // stays halfway up (a shin guard there) keeps it from being one.
+        let front_and_back = [PlateFacing::Front, PlateFacing::Back];
+        let down = |side| (side, Some(0.0), None);
+        assert!(is_boot(
+            &over_right_leg(
+                front_and_back,
+                0.5,
+                &[down(PlateFacing::Front), down(PlateFacing::Back)]
+            ),
+            &legs
+        ));
+        assert!(!is_boot(
+            &over_right_leg(front_and_back, 0.5, &[down(PlateFacing::Front)]),
+            &legs
+        ));
+        assert!(!is_boot(
+            &over_right_leg(front_and_back, 0.0, &[(PlateFacing::Back, Some(0.5), None)]),
+            &legs
+        ));
+        // All round, the sole is landed on too, by the plate's own band: bare while that
+        // starts higher up, though every side is brought down to the lower end by its band.
+        let every_side = PlateFacing::SIDES.map(down);
+        assert!(!is_boot(
+            &over_right_leg(PlateFacing::All, 0.4, &every_side),
+            &legs
+        ));
+        // A plate over a zone that is not a leg's is no boot, whatever its sides say.
+        let mut vest = over_right_leg(PlateFacing::All, 0.0, &[]);
+        vest.zone = "thorax".into();
+        assert!(!is_boot(&vest, &legs));
     }
 }

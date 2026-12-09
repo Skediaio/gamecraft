@@ -550,6 +550,15 @@ impl PlateFacing {
     /// The five facings, as in JSON.
     pub const NAMES: [&'static str; 5] = ["front", "back", "left", "right", "all"];
 
+    /// The four sides of a zone, in their order: what a plate `all` around it lies on, each
+    /// by its own band where [`Plate::bands`] names it.
+    pub const SIDES: [PlateFacing; 4] = [
+        PlateFacing::Front,
+        PlateFacing::Back,
+        PlateFacing::Left,
+        PlateFacing::Right,
+    ];
+
     /// The name as in JSON.
     pub fn name(self) -> &'static str {
         match self {
@@ -801,6 +810,24 @@ impl Plate {
             Some(band) => (band.from.unwrap_or(self.from), band.to.unwrap_or(self.to)),
             None => (self.from, self.to),
         }
+    }
+
+    /// Whether the plate is worn from the lower end of its zone up everywhere it lies, as a
+    /// boot is from the ankle: it starts there on every side it lies on, by that side's band
+    /// ([`Self::band`]: a side cut away at the bottom starts where its own band starts), and
+    /// a plate `all` around on the sole too, which faces no side and is covered by the plate's
+    /// own band, as a round from below meets it. A plate without `bands` is worn so when its
+    /// own `from` is 0, as it always did; one on no side is worn nowhere.
+    pub fn worn_from_the_lower_end(&self) -> bool {
+        let all = self.facing.sides() == [PlateFacing::All];
+        let sides: &[PlateFacing] = if all {
+            &PlateFacing::SIDES
+        } else {
+            self.facing.sides()
+        };
+        !sides.is_empty()
+            && sides.iter().all(|side| self.band(*side).0 <= 0.0)
+            && (!all || self.from <= 0.0)
     }
 }
 

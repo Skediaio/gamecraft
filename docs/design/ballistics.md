@@ -2749,3 +2749,10 @@ The open item closed: `animation.md`, *Down and alive, and getting up*, has the 
   `a_plate_s_width_and_bands_per_side_are_written_only_when_set_and_read_back` and
   `a_bad_width_or_band_per_side_names_the_field`; the wasmcheck scenario `plate-width` (four
   shots at 10 m: on the plate, beside it, on the helmet, under it).
+- Read outside the round's way (2026-12-09, later that day): a reader of a plate's `from` and
+  `to` outside this path takes the band of the side it concerns through the same
+  `Plate::band`. Validation aside there is one: the fall's boot test (`falls.rs`, `falls.md`,
+  *Hit zones*), which read `from` alone. A landing is taken all round the lower end of the
+  zone, so `Plate::worn_from_the_lower_end` asks it of every side the plate lies on, and of
+  the sole of one `all` around, by the plate's own band there. No hash moved: a plate without
+  `bands` is judged as it was, and no example or scenario wears one with.

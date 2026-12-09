@@ -1195,6 +1195,83 @@ fn a_plate_s_width_and_bands_per_side_are_written_only_when_set_and_read_back() 
 }
 
 #[test]
+fn a_boot_is_worn_from_the_lower_end_on_every_side_it_lies_on() {
+    let mut boot = whole_plate("leg_right", PlateFacing::All, 0.005);
+    assert!(boot.worn_from_the_lower_end(), "from 0, as it always was");
+    boot.from = 0.4;
+    assert!(!boot.worn_from_the_lower_end(), "from 0.4 of the zone up");
+    // Every side brought down to the lower end by its band: the sole, by the plate's own
+    // band, is bare.
+    for side in PlateFacing::SIDES {
+        boot.bands.insert(
+            side,
+            crate::PlateBand {
+                from: Some(0.0),
+                to: None,
+            },
+        );
+    }
+    assert!(!boot.worn_from_the_lower_end(), "the sole is bare");
+    // From 0 all round, the front cut away at the bottom: not worn from the lower end on
+    // that side.
+    boot.from = 0.0;
+    boot.bands.clear();
+    boot.bands.insert(
+        PlateFacing::Front,
+        crate::PlateBand {
+            from: Some(0.4),
+            to: None,
+        },
+    );
+    assert!(!boot.worn_from_the_lower_end(), "the front is cut away");
+    // Where a side ends, at the top, is nothing to it.
+    boot.bands.clear();
+    boot.bands.insert(
+        PlateFacing::Front,
+        crate::PlateBand {
+            from: None,
+            to: Some(0.8),
+        },
+    );
+    assert!(boot.worn_from_the_lower_end());
+    // On no side, which validation refuses: worn nowhere, whatever its band.
+    boot.bands.clear();
+    let on_no_side: [PlateFacing; 0] = [];
+    boot.facing = PlateSides::new(on_no_side);
+    assert!(!boot.worn_from_the_lower_end(), "on no side");
+}
+
+#[test]
+fn a_plate_without_a_band_per_side_is_worn_from_the_lower_end_as_it_always_was() {
+    // The fall's boot test read `from <= 0` alone before there were bands: on every list of
+    // sides, and for a `from` that is not a number, the two agree.
+    let sides = [
+        PlateSides::new([PlateFacing::Front]),
+        PlateSides::new([PlateFacing::Back]),
+        PlateSides::new([PlateFacing::Left]),
+        PlateSides::new([PlateFacing::Right]),
+        PlateSides::new([PlateFacing::All]),
+        PlateSides::new([PlateFacing::Front, PlateFacing::Back]),
+        PlateSides::new([PlateFacing::Left, PlateFacing::Right]),
+        PlateSides::new([PlateFacing::Back, PlateFacing::Front]),
+    ];
+    for facing in sides {
+        for from in [-0.5, 0.0, 1e-12, 0.4, 1.0, f64::NAN] {
+            let plate = Plate {
+                from,
+                facing: facing.clone(),
+                ..whole_plate("leg_right", PlateFacing::Front, 0.005)
+            };
+            assert_eq!(
+                plate.worn_from_the_lower_end(),
+                from <= 0.0,
+                "{facing:?} from {from}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_bad_width_or_band_per_side_names_the_field() {
     let msg = |plates: Vec<Plate>| refusing(vec![Component::Plates(Plates { plates })]);
     let front = whole_plate("thorax", PlateFacing::Front, 0.006);
