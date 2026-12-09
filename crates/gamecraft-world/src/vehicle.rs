@@ -1099,6 +1099,14 @@ pub struct Seat {
     #[serde(default = "is_true")]
     #[serde(skip_serializing_if = "is_true")]
     pub door: bool,
+    /// Whether the one seated here may use the weapon it carries of its own (since
+    /// 2026-12-09; `docs/design/physics.md`, *Seats*): `false` keeps that weapon quiet while
+    /// the character sits there, whatever its input's `fire`, `aiming` and `reload` say, and
+    /// the picture draws it lowered. It says nothing of a `mount`: a gunner serves it as ever.
+    /// Left out: true, the weapon is used as it is on foot. Written only when false.
+    #[serde(default = "is_true")]
+    #[serde(skip_serializing_if = "is_true")]
+    pub weapons: bool,
     /// The ring mount a gunner seated here traverses and fires (`docs/design/physics.md`,
     /// *A ring mount*): the nodes of the model that turn, the launcher, the limits and the
     /// rates. Left out: nobody seated here serves a weapon.
@@ -1126,6 +1134,8 @@ struct SeatFields {
     eye: Option<[f64; 3]>,
     #[serde(default = "seat_door_default")]
     door: bool,
+    #[serde(default = "seat_weapons_default", deserialize_with = "seat_weapons")]
+    weapons: bool,
     #[serde(default)]
     mount: Option<crate::RingMount>,
 }
@@ -1133,6 +1143,23 @@ struct SeatFields {
 /// A seat's `door` when a file leaves it out.
 fn seat_door_default() -> bool {
     true
+}
+
+/// A seat's `weapons` when a file leaves it out: the occupant may use its own weapon, as it
+/// always could before the field existed.
+fn seat_weapons_default() -> bool {
+    true
+}
+
+/// A seat's `weapons` as a file gives it: true or false. Anything else is refused naming the
+/// field, with the reason (a plain boolean's message names no field of the seat).
+fn seat_weapons<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool::deserialize(deserializer).map_err(|why| {
+        serde::de::Error::custom(format!("`weapons` of a seat must be true or false: {why}"))
+    })
 }
 
 impl<'de> Deserialize<'de> for Seat {
@@ -1152,6 +1179,7 @@ impl<'de> Deserialize<'de> for Seat {
             camera,
             eye: fields.eye,
             door: fields.door,
+            weapons: fields.weapons,
             mount: fields.mount,
         })
     }
@@ -1169,6 +1197,7 @@ impl Seat {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         }
     }
@@ -1177,6 +1206,20 @@ impl Seat {
     pub fn with_role(mut self, role: &str) -> Seat {
         self.role = role.to_owned();
         self
+    }
+
+    /// The same seat, saying whether the one in it may use the weapon it carries of its own
+    /// ([`Seat::weapons`]).
+    pub fn with_weapons(mut self, weapons: bool) -> Seat {
+        self.weapons = weapons;
+        self
+    }
+
+    /// Whether the one seated here may use the weapon it carries of its own: the seat's
+    /// `weapons`, true unless the document says else. Not simulation state: it is read where
+    /// an input reaches that weapon.
+    pub fn own_weapons(&self) -> bool {
+        self.weapons
     }
 
     /// Whether the seat is entered from outside, through its door.

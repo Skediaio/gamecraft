@@ -1150,12 +1150,14 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
 ### Seats (2026-12-05)
 
 A seat is data of the `vehicle` component: `seats: [{id, role, position, exit, yaw_deg?, door?,
-eye?, camera?}]`, at most 16, in the entity's own frame (the format is `control-protocol.md`,
-`vehicle.add`). `id` names the seat (`driver`), `role` says what it is for (`driver`, `gunner`
-and `passenger` are understood, a pack may name its own; only a `driver` drives), `position` is
-where a seated character's base goes, `exit` where it gets out, `yaw_deg` its facing apart from
-the vehicle's, and `camera` a camera block for the one seated there (`camera.md`, *A camera per
-seat*). Since 2026-12-08 `door` (true) says the seat is reached from beside the vehicle, and
+weapons?, eye?, camera?}]`, at most 16, in the entity's own frame (the format is
+`control-protocol.md`, `vehicle.add`). `id` names the seat (`driver`), `role` says what it is
+for (`driver`, `gunner` and `passenger` are understood, a pack may name its own; only a `driver`
+drives), `position` is where a seated character's base goes, `exit` where it gets out, `yaw_deg`
+its facing apart from the vehicle's, and `camera` a camera block for the one seated there
+(`camera.md`, *A camera per seat*). Since 2026-12-08 `door` (true) says the seat is reached from
+beside the vehicle, and since 2026-12-09 `weapons` (true) whether the one in it may use the
+weapon it carries of its own (*A seat's `weapons`*, below), and
 `eye` is where the seated player's eyes are, in the entity's frame: the first-person camera of
 the window stands there, and so does the simulation have them (`Sim::eye`, `Sim::seat_eye`),
 so every host that asks it for the eyes of the character it follows (`view.render`'s first
@@ -1197,6 +1199,25 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   goes takes its riders off or frees its seat. The state hash carries who sits where, and what a
   driver asks, only while anybody sits (`HASH_MARK_SEATS`), so every world without seats hashes
   as before.
+- **A seat's `weapons` (2026-12-09).** A seat says whether the one in it may use the weapon it
+  carries of its own: `weapons`, true unless the document says else, for a driver, a passenger
+  and a gunner alike. False keeps that weapon quiet from the tick the character sits there:
+  its input's `fire` fires nothing (`Sim::may_use_own_weapon`, read where a shot would leave),
+  `aiming` is no aim (nothing is steadied for a shot that cannot leave, and no breath is held),
+  a `zero_adjust` moves no zero, and `sim.fire` is refused naming the seat. The weapon stays
+  held as it was, and where the character has a pose the picture draws it lowered
+  (`weapon_down` with `by` `seat`: the toggle's pose, up the moment it stands;
+  `held-weapon.md`); a reload, a switch of slot and a fire mode were never a seated character's
+  to begin with. Nothing of it is simulation state or an event, and nothing new is hashed:
+  who sits where is hashed as before, and a seat that says nothing of `weapons` is the text it
+  always was, so every hash of every world written before the field exists is as it was (the
+  still world's hash is taken of the document's text: a seat that says `weapons: false` is
+  another document, as after any edit). It says nothing of
+  the seat's ring mount, which its gunner traverses and fires as ever (*A ring mount*): a
+  gunner's own weapon is simply quiet too. It is read back by `vehicle.enter`,
+  `vehicle.inspect`, `entity.get` (`seated`) and `sim.state` (`seated.weapons`), and
+  `sim.input` notes when the weapon fields it gives act on nothing. Leaving the seat gives the
+  weapon back: a `fire` or an `aiming` still held counts from the next tick.
 - **A driver's input.** In a `driver` seat the character's `sim.input` takes `throttle`, `steer`
   and `brake`, and since vehicle dynamics step 3 the handbrake, the clutch and the gearbox's
   and the differentials' buttons, beside its own fields. Each tick the drivers of a vehicle are summed (in id order,
@@ -1220,7 +1241,13 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   Space the handbrake, S the back pedal, and the seat's eye and the vehicle's orbit as cameras;
   since the follow-up of the same day the seat's eye in the world as the vehicle is turned, on
   foot and in a seat without one a standing body's eyes, and asking for the eye no simulation
-  state.
+  state; since 2026-12-09 the sim's `seat_weapons` tests: the default fires as before and is
+  the same text, so the same hash, as a seat that says nothing of it, a seat with `weapons`
+  false fires nothing, aims nothing and
+  is refused by `sim.fire` naming the seat, its mount is fired as ever, and the weapon is back
+  the tick after `vehicle.exit`; the engine's: the refusals and the fields of `entity.get`,
+  `sim.state`, `vehicle.enter` and `sim.input`'s note; the world's: the field read with its
+  default and written only when false.
   The scene `vehicle-seats` of `gamecraft-wasmcheck` (both
   getting in, three seconds of the driver's throttle at the speed the forces predict, an order
   that brings the car 50 m north within its tolerance, the driver out at its exit point) is the
@@ -1228,8 +1255,10 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
 - **Sitting (2026-12-08).** A seated character is drawn sitting, a pose the engine makes from
   its skeleton (`animation.md`, *Sitting*): the hands towards the wheel in a driver's seat, on
   the thighs in any other.
-- **Open.** A seated character still fires what it holds from where it stands in the seat: the
-  simulation has no sitting body, only the seat's base and its `eye` for a host that asks. No
+- **Open.** A seated character still fires what it holds from where it stands in the seat when
+  its seat lets it (`weapons`): the simulation has no sitting body, only the seat's base and its
+  `eye` for a host that asks. A seat's `weapons` speaks only of the weapon the character
+  carries of its own: a treatment, a throw and the seat's mount are not its business. No
   seat belts, no refusing to get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
   controller again: so it was for part 1).
 
