@@ -22,6 +22,7 @@ mod contact;
 mod convex;
 mod cover;
 mod cover_plants;
+mod decomposed;
 mod determinism;
 mod dive;
 mod doors;

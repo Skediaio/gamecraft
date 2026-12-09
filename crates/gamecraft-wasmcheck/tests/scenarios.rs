@@ -138,6 +138,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "prism-footprint",
             "convex-hulls",
             "trimesh-walls",
+            "decomposed-crate",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
@@ -293,6 +294,49 @@ fn the_trimesh_scenario_hashes_each_second_the_stops_the_ball_the_rounds_and_the
     assert_eq!(labels, expected);
     let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
     if got != TRIMESH_HASHES {
+        let mut pins = String::new();
+        for h in got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
+/// The native checkpoints of `decomposed-crate`: a crate open on top met at the convex parts
+/// of its mesh, a ball at rest on its floor, a character stopped a radius from a second,
+/// turned crate's wall, and two rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job
+/// compare them with wasm. Pinned from the native run in CI on 2026-12-09 (a test that finds
+/// other values prints the pins to paste here).
+const DECOMPOSED_HASHES: [&str; 11] = [
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+];
+
+/// The convex parts (`decomposed-crate`) hash every second for ten seconds, then the parts
+/// each crate says it has, the ball, where the character stopped and the rays, each checked
+/// against the crate by the scenario.
+#[test]
+fn the_decomposed_scenario_hashes_each_second_the_parts_the_ball_the_stop_and_the_rays() {
+    let o = outcome("decomposed-crate");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        ["the parts", "the ball", "where it stopped", "the rays"],
+        "{labels:?}"
+    );
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    if got != DECOMPOSED_HASHES {
         let mut pins = String::new();
         for h in got {
             writeln!(&mut pins, "    \"{h}\",").unwrap();

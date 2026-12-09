@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use gamecraft_math::StateHasher;
-use gamecraft_world::{Component, Entity, EntityId, Model, ModelCollider, Text, World};
+use gamecraft_world::{Component, Decompose, Entity, EntityId, Model, ModelCollider, Text, World};
 
 use crate::SimError;
 
@@ -36,6 +36,9 @@ const HASH_MARK_DEFAULTS: u64 = 0xDEFA_0175_DEFA_0175;
 /// Marks the triangles of the assets that collide as the triangles of their meshes in the
 /// static hash.
 const HASH_MARK_TRIANGLES: u64 = 0x711A_091E_711A_091E;
+/// Marks the convex parts of the assets that collide as the parts of their meshes in the
+/// static hash.
+const HASH_MARK_DECOMPOSED: u64 = 0xDEC0_40ED_DEC0_40ED;
 
 /// The entity as the static hash sees it: a character at the origin (wherever it stands: its
 /// position is hashed per tick), a rigid body at the origin and unturned (its pose is hashed
@@ -91,12 +94,14 @@ fn collider_of<'a>(world: &'a World, e: &'a Entity) -> Option<&'a ModelCollider>
 /// Enters what the model of `e` makes the hash read: the asset it collides by the bounds of
 /// (counted per asset), the entity when it collides as its own geometry, the entity when it
 /// collides as the hulls of its asset (with the mesh its collider names, if any), as the
-/// triangles of its asset, and the entity whose collider follows its asset's file.
+/// triangles of its asset, as the convex parts of its asset (with the settings its collider
+/// names), and the entity whose collider follows its asset's file.
 fn enter(
     world: &World,
     used: &mut BTreeMap<String, usize>,
     meshed: &mut Vec<(EntityId, String)>,
     hulled: &mut Vec<(EntityId, String, Option<String>)>,
+    decomposed: &mut Vec<(EntityId, String, Decompose)>,
     auto: &mut Vec<(EntityId, String)>,
     triangled: &mut Vec<(EntityId, String)>,
     e: &Entity,
@@ -121,6 +126,12 @@ fn enter(
             hulled.insert(at, (e.id, model.asset.clone(), from.clone()));
         }
     }
+    if let Some(ModelCollider::Decomposed(settings)) = collider {
+        let at = decomposed.partition_point(|(id, _, _)| *id < e.id);
+        if decomposed.get(at).is_none_or(|(id, _, _)| *id != e.id) {
+            decomposed.insert(at, (e.id, model.asset.clone(), *settings));
+        }
+    }
     if collider == Some(&ModelCollider::Trimesh) {
         let at = triangled.partition_point(|(id, _)| *id < e.id);
         if triangled.get(at).is_none_or(|(id, _)| *id != e.id) {
@@ -141,6 +152,7 @@ fn leave(
     used: &mut BTreeMap<String, usize>,
     meshed: &mut Vec<(EntityId, String)>,
     hulled: &mut Vec<(EntityId, String, Option<String>)>,
+    decomposed: &mut Vec<(EntityId, String, Decompose)>,
     auto: &mut Vec<(EntityId, String)>,
     triangled: &mut Vec<(EntityId, String)>,
     e: &Entity,
@@ -173,6 +185,10 @@ fn leave(
     if triangled.get(at).is_some_and(|(id, _)| *id == e.id) {
         triangled.remove(at);
     }
+    let at = decomposed.partition_point(|(id, _, _)| *id < e.id);
+    if decomposed.get(at).is_some_and(|(id, _, _)| *id == e.id) {
+        decomposed.remove(at);
+    }
 }
 
 /// What the static hash is taken of: the running world's text in pieces, with its characters
@@ -193,6 +209,9 @@ pub(crate) struct Still {
     /// The entities whose model collides as the hulls of its asset, with the asset of each
     /// and the mesh the collider names (all of them when `None`), in id order.
     hulled: Vec<(EntityId, String, Option<String>)>,
+    /// The entities whose model collides as the convex parts of its asset, with the asset of
+    /// each and the settings its collider names, in id order.
+    decomposed: Vec<(EntityId, String, Decompose)>,
     /// The entities whose model says `auto`, with the asset of each, in id order: what the
     /// file of that asset declares as its collider moves them.
     auto: Vec<(EntityId, String)>,
@@ -210,6 +229,7 @@ impl Still {
         let mut used = BTreeMap::new();
         let mut meshed = Vec::new();
         let mut hulled = Vec::new();
+        let mut decomposed = Vec::new();
         let mut auto = Vec::new();
         let mut triangled = Vec::new();
         for entity in world.entities() {
@@ -218,6 +238,7 @@ impl Still {
                 &mut used,
                 &mut meshed,
                 &mut hulled,
+                &mut decomposed,
                 &mut auto,
                 &mut triangled,
                 entity,
@@ -229,6 +250,7 @@ impl Still {
             used,
             meshed,
             hulled,
+            decomposed,
             auto,
             triangled,
             hash: 0,
@@ -264,6 +286,7 @@ impl Still {
                     &mut self.used,
                     &mut self.meshed,
                     &mut self.hulled,
+                    &mut self.decomposed,
                     &mut self.auto,
                     &mut self.triangled,
                     old,
@@ -275,6 +298,7 @@ impl Still {
                     &mut self.used,
                     &mut self.meshed,
                     &mut self.hulled,
+                    &mut self.decomposed,
                     &mut self.auto,
                     &mut self.triangled,
                     now,
@@ -299,8 +323,8 @@ impl Still {
 
     /// The static hash ([`Sim::state_hash`](crate::Sim::state_hash)): of the text, then of
     /// the bounds of the assets that collide and of the parts of those that collide as their
-    /// own geometry, of the hulls and of the triangles, each written only when there are
-    /// any, so a world without models hashes as before.
+    /// own geometry, of the hulls, of the triangles and of the convex parts, each written
+    /// only when there are any, so a world without models hashes as before.
     pub(crate) fn hash(&self) -> u64 {
         self.hash
     }
@@ -437,6 +461,47 @@ impl Still {
                     }
                     for index in &mesh.mesh.indices {
                         hasher.write_u32(*index);
+                    }
+                }
+            }
+        }
+        // The convex parts the `decomposed` colliders meet, each made with the settings its
+        // model names: written only when an asset has parts, so a world without them, or
+        // one whose models wait for theirs (and collide as their boxes), hashes as before.
+        let decomposed: Vec<(&str, (u32, u32), &[gamecraft_world::ModelHull])> = self
+            .decomposed
+            .iter()
+            .filter_map(|(_, asset, settings)| {
+                let made = world.model_decomposition(asset, *settings)?;
+                (!made.parts.hulls.is_empty()).then_some((
+                    asset.as_str(),
+                    (made.resolution, made.max_parts),
+                    made.parts.hulls.as_slice(),
+                ))
+            })
+            .collect();
+        if !decomposed.is_empty() {
+            hasher.write_u64(HASH_MARK_DECOMPOSED);
+            for (asset, (resolution, max_parts), parts) in decomposed {
+                hasher.write_str(asset);
+                hasher.write_u32(resolution);
+                hasher.write_u32(max_parts);
+                for part in parts {
+                    if let Some(material) = &part.material {
+                        hasher.write_bool(true);
+                        hasher.write_str(material);
+                    } else {
+                        hasher.write_bool(false);
+                    }
+                    for point in part.hull.points() {
+                        for v in point {
+                            hasher.write_f64(*v);
+                        }
+                    }
+                    for face in part.hull.faces() {
+                        for vertex in face {
+                            hasher.write_u32(*vertex);
+                        }
                     }
                 }
             }

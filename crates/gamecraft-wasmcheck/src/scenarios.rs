@@ -10861,6 +10861,287 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The triangles of the crate of `decomposed-crate`: 2 m on a side, open on top, with walls
+/// and a floor a fifth of a metre thick. Every face is drawn once (the outside, the inside
+/// and the rim of the walls), so the material is known from the air around it and from the
+/// hollow. In the asset's own axes, its origin at a bottom corner.
+fn crate_triangles() -> Vec<[[f64; 3]; 3]> {
+    let (t, s) = (0.2, 2.0);
+    [
+        // The outside: the floor and the four walls.
+        ([0.0, 0.0, 0.0], [0.0, 0.0, s], [s, 0.0, s], [s, 0.0, 0.0]),
+        ([0.0, 0.0, 0.0], [s, 0.0, 0.0], [s, s, 0.0], [0.0, s, 0.0]),
+        ([0.0, 0.0, s], [s, 0.0, s], [s, s, s], [0.0, s, s]),
+        ([0.0, 0.0, 0.0], [0.0, 0.0, s], [0.0, s, s], [0.0, s, 0.0]),
+        ([s, 0.0, 0.0], [s, 0.0, s], [s, s, s], [s, s, 0.0]),
+        // The inside: the floor's top and the four walls' inner faces.
+        ([t, t, t], [t, t, s - t], [s - t, t, s - t], [s - t, t, t]),
+        ([t, t, t], [t, t, s - t], [t, s, s - t], [t, s, t]),
+        (
+            [s - t, t, t],
+            [s - t, t, s - t],
+            [s - t, s, s - t],
+            [s - t, s, t],
+        ),
+        ([t, t, t], [s - t, t, t], [s - t, s, t], [t, s, t]),
+        (
+            [t, t, s - t],
+            [s - t, t, s - t],
+            [s - t, s, s - t],
+            [t, s, s - t],
+        ),
+        // The rim: the top of each wall.
+        ([0.0, s, 0.0], [s, s, 0.0], [s, s, t], [0.0, s, t]),
+        ([0.0, s, s - t], [s, s, s - t], [s, s, s], [0.0, s, s]),
+        ([0.0, s, t], [t, s, t], [t, s, s - t], [0.0, s, s - t]),
+        ([s - t, s, t], [s, s, t], [s, s, s - t], [s - t, s, s - t]),
+    ]
+    .iter()
+    .flat_map(|(a, b, c, d)| quad_triangles(*a, *b, *c, *d))
+    .collect()
+}
+
+/// The convex parts of a model's mesh (`decomposed-crate`, 2026-12-09): a crate open on
+/// top with the `decomposed` collider, whose triangles the host hands over from its file;
+/// the simulation makes the convex parts itself when the crate first takes the collider. One
+/// crate is a body: a ball dropped over it comes to rest on its floor, inside, where the
+/// hull of the mesh had its lid. A second is fixed and turned: a character walks at its wall
+/// from outside and stops a radius from it, a ray straight down through the open top meets
+/// the floor and one from the side the wall. The hash every second for ten seconds; then
+/// `entity.get`'s count of the parts of each crate (the same for both: one asset, one
+/// setting), the ball, where the character stopped and the two rays, each checked against
+/// what the crate is, and hashed. So the parts a platform splits a mesh into, and how its
+/// physics meets them, are the same on every target.
+pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("decomposed", 52));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    // What a host reads from the file: its bounds and the triangles of its collision mesh.
+    let asset = "models/crate.glb";
+    session.set_model_bounds(std::collections::BTreeMap::from([(
+        asset.to_owned(),
+        ModelBounds {
+            min: [0.0; 3],
+            max: [2.0; 3],
+        },
+    )]));
+    session.set_model_meshes(std::collections::BTreeMap::from([(
+        asset.to_owned(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "Crate_collider".to_owned(),
+                material: Some("wood".to_owned()),
+                mesh: mesh_of_triangles(&crate_triangles()),
+            }],
+            notes: Vec::new(),
+        },
+    )]));
+    // Two crates with the `decomposed` collider: one a body of 500 kg at the origin, and one
+    // fixed, turned 30 degrees, 8 m east.
+    let turned_yaw = 30.0;
+    let turned_at = [8.0, 0.0, 0.0];
+    for (name, at, yaw, body) in [
+        ("Crate", [0.0, 0.0, 0.0], 0.0, true),
+        ("Turned", turned_at, turned_yaw, false),
+    ] {
+        let mut components = vec![json!({
+            "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
+        })];
+        if body {
+            components.push(json!({"type": "body", "mass_kg": 500}));
+        }
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": at, "rotation_y_deg": yaw, "components": components}),
+        )?;
+    }
+    // A ball 0.6 m across, of 1 kg, its base a metre over the first crate: it falls in.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ball",
+            "position": [1.0, 3.0, 1.0],
+            "components": [
+                {"type": "shape", "kind": "sphere", "size": [0.6, 0.6, 0.6]},
+                {"type": "body", "mass_kg": 1},
+            ],
+        }),
+    )?;
+    // A point of the turned crate's own frame (x, z) in the world.
+    let (s, c) = deg_to_rad(turned_yaw).psin_cos();
+    let turned = |l: [f64; 2]| {
+        [
+            turned_at[0] + l[0] * c + l[1] * s,
+            turned_at[2] - l[0] * s + l[1] * c,
+        ]
+    };
+    // A character 4 m south of the turned crate's south wall, a third of the way along it,
+    // walking straight at it (north in the crate's frame): it stops a radius from the wall's
+    // outer face. A default character's circle has a radius of 0.3 m.
+    let along = 1.07;
+    let walker_from = turned([along, -4.0]);
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Walker",
+            "position": [walker_from[0], 0.0, walker_from[1]],
+            "components": [{"type": "character"}],
+        }),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Walker", "forward": 1, "yaw_deg": turned_yaw + 180.0}),
+    )?;
+    play.step(10 * CHECKPOINT_TICKS)?;
+    let position_of = |play: &mut Play, name: &str| -> Result<Vec<f64>, String> {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        serde_json::from_value(
+            entity
+                .get("position")
+                .cloned()
+                .ok_or_else(|| format!("{name} has no position"))?,
+        )
+        .map_err(|_| format!("{name} has no position"))
+    };
+    // Both crates say how many parts they collide as: more than one, within the cap, and
+    // the same count, being the same asset split with the same settings.
+    let mut parts = Vec::new();
+    let mut counts = Vec::new();
+    for name in ["Crate", "Turned"] {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        let Some(count) = entity.get("collider_parts").and_then(Value::as_u64) else {
+            return Err(format!(
+                "{name} does not say how many parts it collides as: {entity}"
+            ));
+        };
+        if !(2..=8).contains(&count) {
+            return Err(format!(
+                "{name} collides as {count} parts, not the 2 to 8 of a crate"
+            ));
+        }
+        counts.push(count);
+        parts.push(json!([name, count]));
+    }
+    if counts.first() != counts.get(1) {
+        return Err(format!("the two crates have different parts: {parts}"));
+    }
+    // The ball is on the floor of the crate it fell in: a fifth of a metre over where the
+    // crate stands, in the middle of it, inside. The crate stands on the ground, unturned.
+    let ball = position_of(&mut play, "Ball")?;
+    let case = position_of(&mut play, "Crate")?;
+    let (Some(bx), Some(by), Some(bz), Some(cy)) = (
+        ball.first().copied(),
+        ball.get(1).copied(),
+        ball.get(2).copied(),
+        case.get(1).copied(),
+    ) else {
+        return Err(format!("the ball is at {ball:?} and the crate at {case:?}"));
+    };
+    if !(-1e-3..0.05).contains(&cy) {
+        return Err(format!(
+            "the crate came to rest at {case:?}, not on the ground"
+        ));
+    }
+    if (by - cy - 0.2).abs() > 0.04 || (bx - 1.0).abs() > 0.05 || (bz - 1.0).abs() > 0.05 {
+        return Err(format!(
+            "the ball came to rest at {ball:?}, not on the floor of the crate at {case:?}"
+        ));
+    }
+    // The character stopped a radius from the wall: the outer face of the parts reaches
+    // half a voxel (a 31st of the crate's 2 m) past the wall's face at z = 0.
+    let stopped = position_of(&mut play, "Walker")?;
+    let expected = turned([along, -0.3 - 1.0 / 31.0]);
+    let (Some(sx), Some(sy), Some(sz)) = (
+        stopped.first().copied(),
+        stopped.get(1).copied(),
+        stopped.get(2).copied(),
+    ) else {
+        return Err(format!("the character has no place: {stopped:?}"));
+    };
+    if (sx - expected[0]).abs() > 2e-3 || (sz - expected[1]).abs() > 2e-3 || sy.abs() > 1e-6 {
+        return Err(format!(
+            "the character ended at {stopped:?}, not a radius from the wall at {expected:?}"
+        ));
+    }
+    // Two rays at the turned crate, in its own frame: one straight down through the open
+    // top, in the middle, which meets the floor, its top a fifth of a metre up and no more
+    // than two voxels above it; one from the east, under the rim, which meets the wall's
+    // outer face, where the mesh has it or up to half a voxel past it. Each normal is the
+    // face's, turned with the crate. A voxel is a 31st of the crate's 2 m.
+    let voxel = 2.0 / 31.0;
+    let over = turned([along, along]);
+    let east = turned([5.0, along]);
+    let mut rays = Vec::new();
+    for (origin, direction, nearest, farthest, normal) in [
+        (
+            [over[0], 5.0, over[1]],
+            [0.0, -1.0, 0.0],
+            5.0 - 0.2 - 2.0 * voxel,
+            5.0 - 0.2,
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            [east[0], 0.63, east[1]],
+            [-c, 0.0, s],
+            3.0 - voxel,
+            3.0,
+            [c, 0.0, -s],
+        ),
+    ] {
+        let hit = run(
+            &mut play.session,
+            "query.raycast",
+            &json!({"origin": origin, "direction": direction, "max_m": 20}),
+        )?;
+        let found = (
+            hit.get("name").and_then(Value::as_str).map(str::to_owned),
+            hit.get("distance_m").and_then(Value::as_f64),
+            hit.get("normal")
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()),
+        );
+        let good = match (found.0.as_deref(), found.1, found.2.as_deref()) {
+            (Some("Turned"), Some(distance), Some(found_normal)) => {
+                distance >= nearest - 1e-9
+                    && distance <= farthest + 1e-9
+                    && found_normal
+                        .iter()
+                        .zip(normal)
+                        .all(|(a, e)| (a - e).abs() <= 1e-9)
+            }
+            _ => false,
+        };
+        if !good {
+            return Err(format!(
+                "the ray from {origin:?} along {direction:?} met {hit}, not the turned crate \
+                 between {nearest} and {farthest} m"
+            ));
+        }
+        rays.push(json!([found.0, found.1, found.2]));
+    }
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    hashes.push(("the parts".to_owned(), hash_text(&json!(parts).to_string())));
+    hashes.push((
+        "the ball".to_owned(),
+        hash_text(&json!([ball, case]).to_string()),
+    ));
+    hashes.push((
+        "where it stopped".to_owned(),
+        hash_text(&json!(stopped).to_string()),
+    ));
+    hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
+    Ok(())
+}
+
 /// The bounds of the rifle and the car of [`attachment_body`]: 1 m long and 0.1 m high, and
 /// a cube, their base at the origin.
 fn attachment_body_assets() -> (

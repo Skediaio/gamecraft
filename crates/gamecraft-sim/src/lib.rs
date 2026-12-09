@@ -270,6 +270,7 @@ mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+mod decompose;
 mod dive;
 mod doors;
 pub mod drive;
@@ -6692,6 +6693,7 @@ impl Sim {
             && world.all_model_parts() == self.world.all_model_parts()
             && world.all_model_hulls() == self.world.all_model_hulls()
             && world.all_model_meshes() == self.world.all_model_meshes()
+            && world.all_model_decompositions() == self.world.all_model_decompositions()
             && world.all_model_defaults() == self.world.all_model_defaults();
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
@@ -6741,6 +6743,11 @@ impl Sim {
                 (None, _) => Some(None),
             }
         };
+        // The convex parts of every model that takes the `decomposed` collider: made from the
+        // triangles the host handed over, once for an asset and a group of settings, and
+        // handed to the world before anything below reads them (the static hash, the
+        // colliders).
+        self.provide_decompositions(&mut world);
         // The world the simulation derived everything last, at the take-over before (what
         // the static hash's text is as): what the ticks changed since is brought along too.
         let as_of = self.still.as_ref().map(|still| still.as_of().clone());
@@ -7950,8 +7957,12 @@ impl Sim {
             self.written.remove(&id);
             // What it meets: its collision layers, given as soon as it exists.
             let groups = self.groups_of(entity);
-            // A body of a `convex` model whose hull is not there is its box: said once, below.
-            let trouble = self.world.model_hull_trouble(entity);
+            // A body of a `convex` model whose hull is not there is its box, and one of a
+            // `decomposed` model without its parts: said once, below.
+            let trouble = self
+                .world
+                .model_hull_trouble(entity)
+                .or_else(|| self.world.model_decomposition_trouble(entity));
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
                     .add_dynamic_mounted(
@@ -8197,7 +8208,83 @@ impl Sim {
         {
             return false;
         }
+        let decomposed = |w: &World| {
+            matches!(
+                w.model_collider(entity),
+                Some(gamecraft_world::ModelCollider::Decomposed(_))
+            )
+        };
+        if (decomposed(&self.world) || decomposed(before))
+            && before.model_decompositions(asset) != self.world.model_decompositions(asset)
+        {
+            return false;
+        }
         true
+    }
+
+    /// Makes the convex parts of every model of `world` that takes the `decomposed`
+    /// collider, from the triangles the host handed over for the `trimesh` collider: once
+    /// for an asset and a group of settings ([`decompose`]). A decomposition already in
+    /// `world` that was made from the very triangles the asset has now is kept; one the
+    /// running world has, made from those same triangles, is carried over; any other is made
+    /// now and handed to the world ([`World::set_model_decompositions`]) in place of the one
+    /// made with the same settings. A model whose asset has no triangles handed over gets
+    /// none, and [`World::model_decomposition_trouble`] says so.
+    fn provide_decompositions(&self, world: &mut World) {
+        let mut wanted: Vec<(String, gamecraft_world::Decompose)> = Vec::new();
+        for entity in world.entities() {
+            let Some(model) = entity.model() else {
+                continue;
+            };
+            let Some(gamecraft_world::ModelCollider::Decomposed(settings)) =
+                world.model_collider(entity)
+            else {
+                continue;
+            };
+            let key = (model.asset.clone(), *settings);
+            if !wanted.contains(&key) {
+                wanted.push(key);
+            }
+        }
+        let mut fresh: Vec<(String, gamecraft_world::ModelDecomposition)> = Vec::new();
+        for (asset, settings) in wanted {
+            let meshes = world.model_meshes_of(&asset);
+            let same_triangles = |made: &gamecraft_world::ModelDecomposition| {
+                !meshes.is_empty() && made.meshes.as_slice() == meshes
+            };
+            if world
+                .model_decomposition(&asset, settings)
+                .is_some_and(|made| same_triangles(made))
+            {
+                continue;
+            }
+            // The running world's, made from the very same triangles.
+            if let Some(made) = self
+                .world
+                .model_decomposition(&asset, settings)
+                .filter(|made| same_triangles(made))
+            {
+                fresh.push((asset, made.clone()));
+                continue;
+            }
+            // Nothing to make them from: said by `model_decomposition_trouble`.
+            if meshes.is_empty() {
+                continue;
+            }
+            fresh.push((asset, decompose::decompose_meshes(meshes, settings)));
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        let mut all = world.all_model_decompositions().clone();
+        for (asset, made) in fresh {
+            let list = all.entry(asset).or_default();
+            list.retain(|other| {
+                other.resolution != made.resolution || other.max_parts != made.max_parts
+            });
+            list.push(made);
+        }
+        world.set_model_decompositions(all);
     }
 
     /// The terrain collider, made again when the ground is another height field than the one
@@ -8378,11 +8465,19 @@ impl Sim {
             return Ok(());
         }
         // A `convex` collider whose hulls are not there, or a `trimesh` collider whose
-        // meshes are not, meets as the box: said once, naming the entity and the mesh.
+        // meshes are not, meets as the box: said once, naming the entity and the mesh. A
+        // `decomposed` collider whose parts are not made, likewise.
         if let Some(trouble) = self
             .world
             .entity(id)
             .and_then(|entity| self.world.model_hull_trouble(entity))
+        {
+            self.problem(trouble);
+        }
+        if let Some(trouble) = self
+            .world
+            .entity(id)
+            .and_then(|entity| self.world.model_decomposition_trouble(entity))
         {
             self.problem(trouble);
         }
@@ -10120,7 +10215,7 @@ fn walked_through(
         .iter()
         .copied()
         .filter(|id| {
-            solids.moving(*id).is_some()
+            solids.is_moving(*id)
                 && world
                     .entity(*id)
                     .is_some_and(|entity| !loose_item_passed_over(world, entity))
@@ -10136,7 +10231,7 @@ fn loose_passed_over(world: &World, rigids: &[EntityId], solids: &solid::Solids)
         .iter()
         .copied()
         .filter(|id| {
-            solids.moving(*id).is_some()
+            solids.is_moving(*id)
                 && world
                     .entity(*id)
                     .is_some_and(|entity| loose_item_passed_over(world, entity))

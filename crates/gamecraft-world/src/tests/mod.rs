@@ -12,6 +12,7 @@ mod clock;
 mod combat;
 mod cooked;
 mod decals;
+mod decompose;
 mod document;
 mod doors;
 mod drivetrain;

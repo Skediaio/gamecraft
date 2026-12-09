@@ -162,8 +162,8 @@ fn parts_box(
         }
     }
     // The model's collider: its bounding box, each part of its own geometry, or the ground
-    // under the corners of each hull of a `convex` collider and each corner of a mesh of a
-    // `trimesh` collider.
+    // under the corners of each hull of a `convex` collider, of each part of a `decomposed`
+    // collider, and each corner of a mesh of a `trimesh` collider.
     world.model_parts_placed(e, &mut |part, _| match part {
         ModelPart::Box(b) => {
             let [cx, _, cz] = b.center;
@@ -219,6 +219,25 @@ fn parts_box(
                     z0 = z0.min(z);
                     x1 = x1.max(x);
                     z1 = z1.max(z);
+                }
+                (x0, z0, x1, z1)
+            }
+            // A body of a decomposed model: the ground under the corner of every part.
+            Shape::Decomposed { hulls } => {
+                let mut x0 = f64::INFINITY;
+                let mut z0 = f64::INFINITY;
+                let mut x1 = f64::NEG_INFINITY;
+                let mut z1 = f64::NEG_INFINITY;
+                for hull in hulls.iter() {
+                    for point in hull.points() {
+                        let [tx, _, tz] = orientation.turn(*point);
+                        let x = cx + tx;
+                        let z = cz + tz;
+                        x0 = x0.min(x);
+                        z0 = z0.min(z);
+                        x1 = x1.max(x);
+                        z1 = z1.max(z);
+                    }
                 }
                 (x0, z0, x1, z1)
             }

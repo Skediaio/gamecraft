@@ -66,6 +66,10 @@ fn get_spec() -> CommandSpec {
              blocker_on_its_way}} (a character that walks the navigation mesh while something \
              it does not know holds it back: `by` is {{id, name}} or \"unknown\"; \
              design/navigation.md, *Held back by what the mesh does not know*), \
+             collider_parts: number | null (a model with the `decomposed` collider while the \
+             simulation made its parts: how many convex parts its collider is made of; null \
+             for any other model, and for one whose parts are not made: it collides as its \
+             box, and `sim.state`'s `problems` say why), \
              {FACTORS_FIELD_DOC} (a weapon's own: what the mounts on its model declare, \
              combined, whichever hands hold it; of a character, only while playing: those of the \
              weapon it acts with), inside: null | {{container, slot, index}} \
@@ -132,6 +136,11 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             .inside(id)
             .map_or(Value::Null, |inside| crate::inventory_cmds::inside_json(world, inside)),
         "moving": world.is_moving(id),
+        // How many convex parts the model's `decomposed` collider is made of, while playing.
+        "collider_parts": session
+            .live()
+            .and_then(|sim| crate::body_cmds::collider_parts(sim.world(), entity))
+            .map_or(Value::Null, |parts| json!(parts)),
     });
     // Every character reports what it carries and what that does to it.
     if let Some(load) = world.load_report(id)

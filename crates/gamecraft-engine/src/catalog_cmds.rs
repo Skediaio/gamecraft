@@ -566,7 +566,7 @@ const MODEL_FIELDS: &[Field] = &[
     ),
     field(
         "collider",
-        "string | {shape, from?}",
+        "string | {shape, from?, resolution?, max_parts?}",
         None,
         "What the model meets as. `box`: the asset's bounding box (rays hit it, and with \
          `solid` characters are blocked). `mesh`: the asset's own geometry, a box per \
@@ -575,7 +575,14 @@ const MODEL_FIELDS: &[Field] = &[
          {shape: convex, from: mesh}: the convex hull of every collision mesh of the asset, or \
          of the one `from` names (a node's or mesh's name without its `_LOD<n>` suffix), so a \
          ramp is met at its faces and not at the box around it (its bounding box until the \
-         host measured it, and for a mesh with no hull). `trimesh`: the triangles of every \
+         host measured it, and for a mesh with no hull). `decomposed`, or {shape: decomposed, \
+         resolution?: number, max_parts?: number}: every collision mesh split into convex \
+         parts, for a model that moves: a body of a crate with an open top keeps its hollow \
+         where the hull had a lid (resolution: 8 to 64 voxels along the longest side, 32 left \
+         out; max_parts: 1 to 32, 8 left out; made by the simulation from the triangles the \
+         host measured for `trimesh`, the same on every platform; its bounding box until they \
+         are made, and for a mesh that is flat or has no triangle, said in sim.state). \
+         `trimesh`: the triangles of every \
          collision mesh, so a ruin, an arch or an L-shaped wall is met at its own faces and a \
          bridge deck is walked on; fixed only: a model with a body is refused it (its bounding \
          box until the host measured it, and for a mesh over the triangle cap, which asset.list \

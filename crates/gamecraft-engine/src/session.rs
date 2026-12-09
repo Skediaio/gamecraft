@@ -21,8 +21,8 @@ use gamecraft_sim::PlantSpecies;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
-    Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider, ModelHulls, ModelMeshes,
-    Socket, World, WorldError,
+    Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider, ModelDecomposition,
+    ModelHulls, ModelMeshes, Socket, World, WorldError,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -1488,6 +1488,23 @@ impl Session {
     /// revision changes and nothing is undone by it.
     pub fn set_model_meshes(&mut self, meshes: BTreeMap<String, ModelMeshes>) {
         self.hand_over(|world| world.set_model_meshes(meshes.clone()));
+    }
+
+    /// Hands over the convex parts of the collision meshes of the model assets (by asset
+    /// path; each decomposition with the settings it was made with and the meshes it was made
+    /// from), ready-made for the `decomposed` collider
+    /// ([`gamecraft_world::World::set_model_decompositions`]). The simulation makes them
+    /// itself from the triangles handed over for the `trimesh` collider as a model first
+    /// takes that collider, so a host hands them over only when it has them ready-made (a
+    /// cache of its own). They replace those of the document, of every world in the history
+    /// and of the running world, where a model with a `decomposed` collider meets as the
+    /// parts from the next tick. Derived data: neither revision changes and nothing is undone
+    /// by it.
+    pub fn set_model_decompositions(
+        &mut self,
+        decompositions: BTreeMap<String, Vec<ModelDecomposition>>,
+    ) {
+        self.hand_over(|world| world.set_model_decompositions(decompositions.clone()));
     }
 
     /// Hands over the collider each model asset's file declares for a model that says `auto`
