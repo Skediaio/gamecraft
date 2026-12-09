@@ -144,11 +144,13 @@ pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
 }
 
-/// The items impact marks are drawn with: the holes' disc, and for the dust a soft camera-facing
+/// The items impact marks are drawn with: the holes' disc, the scuffs' lighter one (the same
+/// mesh, stretched along the round's way), and for the dust a soft camera-facing
 /// quad in the colour of each surface at each step of the fade ([`marks::FADE_STEPS`]; empty
 /// when the puff's image could not be uploaded: then there is no dust).
 struct MarkItems {
     hole: vc::ItemId,
+    scuff: vc::ItemId,
     dust: Vec<vc::ItemId>,
 }
 
@@ -2928,6 +2930,8 @@ pub struct WorldRenderer {
     mark_items: Option<MarkItems>,
     /// The holes' instances now, so an unchanged frame uploads nothing.
     hole_instances: Vec<Mat4>,
+    /// The scuffs' instances now, as the holes'.
+    scuff_instances: Vec<Mat4>,
     /// The dust's instances now, by item ([`MarkItems::dust_slot`]).
     dust_instances: Vec<Vec<Mat4>>,
     /// The effects' overlay lines now.
@@ -3564,6 +3568,10 @@ impl WorldRenderer {
             // puff darkened the wall under it. A hole is too thin to cast one either.
             let hole = renderer.add_lod_item(&[(u.cylinder, hole_material, f32::INFINITY)], &[]);
             renderer.set_item_shadow_cascades(hole, u8::MAX);
+            // A scuff is the same flat mesh in its own lighter colour, as thin and as shadowless.
+            let scuff_material = renderer.add_material(&matte(marks::SCUFF_RGB));
+            let scuff = renderer.add_lod_item(&[(u.cylinder, scuff_material, f32::INFINITY)], &[]);
+            renderer.set_item_shadow_cascades(scuff, u8::MAX);
             // The dust is blended, which casts no shadow and takes no occlusion; its image
             // is a soft radial falloff, so a puff has no edge. A blended material has one
             // opacity, so the fade is a set of items, one per step.
@@ -3595,7 +3603,7 @@ impl WorldRenderer {
                     }
                 }
             }
-            MarkItems { hole, dust }
+            MarkItems { hole, scuff, dust }
         });
         // A muzzle flash's glowing quad: one in the model's own XY plane, turned to the camera
         // by its instance; it casts no shadow.
@@ -3676,6 +3684,7 @@ impl WorldRenderer {
             puff_instances: Vec::new(),
             mark_items,
             hole_instances: Vec::new(),
+            scuff_instances: Vec::new(),
             dust_instances: vec![Vec::new(); marks::SURFACES * marks::FADE_STEPS],
             tracer_lines: Vec::new(),
             effects: Effects::default(),
@@ -4774,26 +4783,39 @@ impl WorldRenderer {
         )
     }
 
-    /// Lifts the holes of the marks of the last effects off their surfaces by what the depth
-    /// buffer resolves at the camera's distance ([`decals::lift_m`], as the decals are).
-    /// Before every frame and picture.
+    /// How many scuffs, the marks of rounds that glanced off, the last frame or picture drew
+    /// ([`marks::scuff_matrix`]); one too far to draw is not counted.
+    pub fn scuffs_drawn(&self) -> usize {
+        self.scuff_instances.len()
+    }
+
+    /// Lifts the holes and the scuffs of the marks of the last effects off their surfaces by
+    /// what the depth buffer resolves at the camera's distance ([`decals::lift_m`], as the
+    /// decals are). Before every frame and picture.
     fn place_holes(&mut self, eye: DVec3) {
         let Some(items) = &self.mark_items else {
             return;
         };
-        let holes: Vec<Mat4> = self
-            .effects
-            .marks
-            .iter()
-            .filter_map(|mark| {
-                let at = DVec3::from_array(mark.point);
-                let lift = decals::lift_m((at - eye).length(), decals::largest_coordinate(at))?;
-                marks::hole_matrix(mark, lift)
-            })
-            .collect();
+        let (mut holes, mut scuffs) = (Vec::new(), Vec::new());
+        for mark in &self.effects.marks {
+            let at = DVec3::from_array(mark.point);
+            let Some(lift) = decals::lift_m((at - eye).length(), decals::largest_coordinate(at))
+            else {
+                continue;
+            };
+            if mark.is_scuff() {
+                scuffs.extend(marks::scuff_matrix(mark, lift));
+            } else {
+                holes.extend(marks::hole_matrix(mark, lift));
+            }
+        }
         if holes != self.hole_instances {
             self.renderer.set_instances(items.hole, &holes);
             self.hole_instances = holes;
+        }
+        if scuffs != self.scuff_instances {
+            self.renderer.set_instances(items.scuff, &scuffs);
+            self.scuff_instances = scuffs;
         }
     }
 
@@ -8478,7 +8500,7 @@ impl WorldRenderer {
                 + self
                     .mark_items
                     .as_ref()
-                    .map_or(0, |items| 1 + items.dust.len()),
+                    .map_or(0, |items| 2 + items.dust.len()),
         )
     }
 

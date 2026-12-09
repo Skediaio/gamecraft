@@ -1900,8 +1900,10 @@ is the source of what a helmet and a plate cover.
   open in reality, covered here) and a band per side (a high-cut helmet covers less at the
   sides than in front)~~ (done 2026-12-09: a plate's `width_m` and `bands`, *Bodies*; *As
   built: a plate's width and a band per side*).
-- Marks for a ricochet (a scuff), and on characters and rigid bodies: left out of *Impact marks*
-  (a wound is another topic; a mark on a body that moves would stay behind in the air).
+- Marks on characters and rigid bodies: left out of *Impact marks* (a wound is another topic; a
+  mark on a body that moves would stay behind in the air). That holds for the scuff of a
+  ricochet too (*As built: a scuff where a round glanced off*): none off a plate a character
+  wears, none off a rigid body.
 - Animation of aiming and firing (M6).
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
   propagation and who hears, without playback).
@@ -2229,7 +2231,8 @@ hash did not change.
   a character) and rigid bodies (they move): a wound is another topic, and a mark on a moving
   thing would stay behind in the air. A point that is not finite, a normal with no length, and
   a calibre that is not a number draw nothing (`push` drops the first two; the third is the
-  default). Ricochets leave no mark yet (*Open*).
+  default). A ricochet leaves a scuff since 2026-12-09 (*As built: a scuff where a round
+  glanced off*).
 - **Ages from the tick.** The host works out `age_s = (tick now - tick of the hit) / 60` from
   the simulation's tick (`ImpactMark::age_s`), never from a clock: the same tick gives the same
   picture. The window (`Game::effects`) and `view.render` (`RenderRequest::marks` and `tick`)
@@ -2260,7 +2263,8 @@ hash did not change.
   material at all), wood, plaster (drywall, gypsum), concrete (masonry, brick, block, stone),
   metal (steel, iron, plate), other. A pack that wants another look names its material by what
   it is; a colour field in `Material` is the next step if one is ever needed.
-- **Pictures say what they drew.** `view.render`'s `stats.marks` is `{holes, dust_puffs}`.
+- **Pictures say what they drew.** `view.render`'s `stats.marks` is `{holes, scuffs,
+  dust_puffs}` (`scuffs` since 2026-12-09).
 - **Tests.** CPU: the ring (bounded, ordered, entry and exit, none for a character, hostile
   numbers, ages from ticks) and the geometry (`marks::tests`); engine `impact_marks` (a wall,
   a character, the ground; the hash equal with and without anybody asking). GPU
@@ -2270,6 +2274,60 @@ hash did not change.
   strongest change at 95% of its life is at most a quarter of that at 5%), and is gone after
   it (diff 0), a hole stays, an exit hole is wider and hidden behind the wall from the
   front, hostile marks draw nothing, and the same marks give the same picture.
+
+## As built: a scuff where a round glanced off (2026-12-09)
+
+A round that ricochets off a surface that stays where it is leaves a mark of its own kind: a
+scuff, a flat grey smear that is long along the way the round went on, narrower, smaller and
+lighter than a hole. It is one more mark of *Impact marks*: the same ring, the same limit, the
+same order, the same renderer path. The simulation and the state hash did not change.
+
+- **Derived from the `ricochet` event.** `MarkRing::note` (`gamecraft-engine/src/marks.rs`)
+  takes a `ricochet` that names a material and pushes one `ImpactMark` at its `point`, with its
+  `normal` and `material`, whose new field `along` is `Some`: the part of the event's
+  `direction` (the way the round flies on) that lies in the surface, as a unit vector. The way
+  in and the way out of a bounce have the same heading along the surface (the bounce mirrors
+  the part into it; the seeded scatter turns it by at most 30 mrad), so the event needs no
+  field for the way in. `along` is `None` for a hole, and `ImpactMark::is_scuff` says which it
+  is; a `hit` and a `penetrate` leave holes as before, never a scuff, and a ricochet leaves no
+  hole. `note_marks` (`play_cmds.rs`) finds the round's calibre as it does for the others (the
+  round flies on, so it is still among the projectiles).
+- **The same ring.** A scuff is a mark like any other: it counts towards `MARKS_MAX` = 256, is
+  kept in the order of the events, is dropped oldest first with the holes, is forgotten by
+  `sim.start`, `sim.stop` and a new document, is never in the world document and never hashed.
+- **Skipped.** A skip off water (a `ricochet` that names no material: its surface keeps no
+  mark, the `splash` beside it is what shows), a bounce off a plate a character wears and off a
+  rigid body (as the holes: *Open*), and a way that is not finite or has no direction in the
+  surface (straight along the normal: `push` drops it, as it drops a normal with no length).
+- **Drawn** (`gamecraft-render/src/marks.rs`, `scuff_matrix`; `renderer.rs`, `place_holes`):
+  the same `unit_cylinder` as a hole's disc, stretched to an ellipse whose middle is the
+  glancing point: `SCUFF_LENGTH_PER_CALIBRE` = 4 times the round's diameter along the way and
+  `SCUFF_WIDTH_PER_CALIBRE` = 1 across it (30 mm by 7.6 mm for a 7.62 mm round: the round slid
+  along on its side and never went in; two thirds of the area of its 19 mm hole),
+  `SCUFF_THICKNESS_M` = 1 mm thick, `SCUFF_RGB` scraped grey (about seven times a hole's
+  near-black in linear light, still darker than any wall's dust). One more item beside the
+  holes' (the same mesh, its own matte material, no shadow), lifted off the surface by the same
+  `decals::lift_m` in the same pass, and it stays until the ring drops it. The renderer
+  projects the way onto the surface again, so a host may hand over any vector.
+- **No dust of its own.** A ricochet already raises a burst along the new way (`effects.md`:
+  what a hit on the same material raises, made short, unless the material's effect turns it
+  off), so `dust_puffs` is empty for a scuff and a bounce is not drawn twice.
+- **Pictures say what they drew.** `view.render`'s `stats.marks` gained `scuffs`
+  (`WorldRenderer::scuffs_drawn`); `holes` and `dust_puffs` count what they counted.
+- **Tests.** CPU: the ring (`marks::tests`: one scuff at the point along the path's part in
+  the surface, holes for a hit and a penetration, none for water, a body or a way with no
+  direction, the limit and the order shared with the holes), the geometry
+  (`gamecraft-render` `marks::tests`: long along the way, narrow across it, smaller than a
+  hole, no dust, hostile numbers), engine `impact_marks` (a round fired ten degrees down into
+  ground that bounces below twenty leaves exactly one scuff at the event's point, level, on the
+  heading of the event's `direction`, and the hash is the same whether anybody reads the marks;
+  a shot through a wall leaves two holes and no scuff). GPU
+  `gamecraft-render/tests/impact_marks.rs` (still `out/impact-marks-scuff.png`: three scuffs at
+  three headings, a hole of the same round and the scuff of a 12.7 mm round on a plaster wall):
+  the scuff's changed pixels are at least twice as long as wide along x for a way along x and
+  along y for a way up the wall, fewer than a hole's, darker than the wall and lighter than a
+  hole at its middle, the same fresh and old (no dust), and a way with no direction in the
+  wall draws nothing.
 
 ## As built: treatment as data, and an application that takes time (2026-12-05)
 
