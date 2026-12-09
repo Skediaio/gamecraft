@@ -27,7 +27,7 @@ use gamecraft_net::{
 use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
 use serde_json::{Map, Value, json};
 
-const FINGERPRINT: u64 = 0x5eed_0f_9a3e;
+const FINGERPRINT: u64 = 0x005e_ed0f_9a3e;
 const ENGINE: &str = "test-engine";
 /// How far ahead of the server's tick a player stamps its input: the latency and the jitter,
 /// and room for a few packets lost in a row.
