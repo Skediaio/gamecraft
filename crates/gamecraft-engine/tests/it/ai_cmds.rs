@@ -941,7 +941,7 @@ fn query_cover_knows_a_hedge_and_a_fallen_trunk() {
     }
     // The hedge: one place behind every segment, all of the hedge, concealed by the leaves
     // and protected by nothing; none of the segments on its own.
-    let at_hedge = json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 10});
+    let at_hedge = json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 12});
     let v = ok(&mut s, "query.cover", at_hedge.clone());
     let all = v["candidates"].as_array().unwrap();
     let hedge: Vec<&Value> = all.iter().filter(|c| c["source"] == "hedge").collect();

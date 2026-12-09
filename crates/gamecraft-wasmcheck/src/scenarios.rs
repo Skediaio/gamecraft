@@ -11843,7 +11843,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
     let v = run(
         &mut session,
         "query.cover",
-        &json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 10}),
+        &json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 12}),
     )?;
     let (source, _, protection, concealment) = best(&v)?;
     if source != "hedge" || protection != 0.0 || concealment < 0.9 {
