@@ -1,686 +1,541 @@
 # Many players: the network design for M9
 
-A proposal of 2026-12-05 for the open decision *Networking model* (`decisions.md`). Nothing of
-it is built: roadmap M9 says the design comes first. Every fork is written here as options
-with a recommendation; the ones only the developer can settle are under *Open* at the end and
-in `decisions.md`. Everything named here that does not exist yet is *(planned)*: the crate, its
-commands, `journal.epoch`, `Session::restore_live`, `project.fingerprint`, the `right` of a
-command and the `network` rule of the document.
+Decided 2026-12-09 (`decisions.md`, *The network model*). It replaces the proposal of
+2026-12-05, which had every client simulate the whole world from the server's journal. That
+proposal was written before the target was known; what it got right is kept and named below.
+Step 1 of the plan is built (`crates/gamecraft-net`); everything else named here that does not
+exist yet is *(planned)*.
 
-## The recommendation
+## The target
 
-**One authoritative journal, simulated by everyone.** A headless server owns the tick and the
-order of every command, and journals them as a session already does. Every client receives
-that journal and runs the same deterministic simulation itself, so its world is exact and
-whole, not a copy that lags. A client predicts its own character by running ahead on its own
-input and rolling back when the server's entries differ. Every 60 ticks the server's state
-hash is compared with each client's. Whoever joins late, comes back or disagrees receives a
-snapshot (a save) and the entries since. The transport is WebSocket, carrying JSON lines in
-the control protocol's envelope, behind a link trait so that WebTransport can replace it
-later.
+Given by the developer on 2026-12-09: one large open world, tens of kilometres wide, with many
+entities, AI, vehicles, physics props and weather; tens of players on a server, up to about 64
+to 128, and game masters, people or agents, who steer the running world with the same commands
+(AGENTS.md rule 6); players who join late, drop and come back, in sessions of hours; native
+clients and browser clients (WebGPU, wasm) in one session; a server and its clients running the
+same layered project; and a player's own character and vehicle that answer at once at 50 to
+200 ms of latency. It is the scale of the large open-world sandbox games, reached from public
+sources only (rule 14).
 
-In the words of the literature it is *input-authoritative, with prediction, rollback, hash
-checks and snapshot resync*: deterministic lockstep (only inputs travel, everybody simulates,
-the hash is the oracle) with the lockstep's wait taken out of the player's own hands.
+## The model in five lines
 
-## What the engine already has
+1. **One authoritative server simulates the world**: the deterministic simulation, the
+   journal, the saves and the state hash are the server's, as they are a single player's today.
+2. **Clients are told state, not inputs**: for each client the server picks the entities that
+   are *relevant* to it (near what it plays or watches) and sends their quantised state as
+   acknowledged differences, most urgent first, within a byte budget per packet.
+3. **A client predicts only what it plays**: its own character and the vehicle it drives, by
+   running the same simulation code on its own input over its small part of the world, and
+   correcting itself when the server's answer differs. Everything else is shown a little in
+   the past, interpolated.
+4. **The document travels as commands, the motion as state**: what a game master changes is a
+   journaled command sent reliably and in order; what moves 60 times a second is state that
+   may be lost and is simply sent again, newer.
+5. **One link, made of datagrams**: every packet may be lost, repeated or late, and the
+   protocol is built for that. WebSocket carries it first, in every browser; WebTransport's
+   datagrams carry the same packets later without a change above the link.
 
-M9 was left for last because it sits on everything else. What the engine has today, and this
-design only wires together:
+## Why not the proposal of 2026-12-05
 
-- **A deterministic simulation with a state hash**, the same bits natively and as wasm
-  (`cargo xtask wasm-hash`; `architecture.md`, *Determinism*). Rule 3: a replay that ends on
-  another hash is a bug.
-- **Input as data.** `sim.input` stores one record per entity; it stays until replaced, and it
-  is in the state hash from the moment it is set (`architecture.md`, *Play*).
-- **The journal**: every command that reaches a running world, as `{tick, command, params,
-  end_tick?, hash}` (`journal.md`). A replay runs them again and compares the tick and the
-  hash after each.
-- **A save**: the document, the tick, the inputs and the journal through that tick; loading
-  replays the journal and checks the hash (`save.md`).
-- **The game master's hand**: a world command sent while the world plays is taken over between
-  two ticks and journaled (rule 6).
-- **An exact copy of a running simulation.** `Sim` is `Clone`, and the physics adapter's
-  `Clone` copies the rigid-body world field by field, its contact pairs included, "so a copy
-  steps exactly as its original" (`gamecraft-sim/src/physics.rs`). `Session::transaction`
-  relies on it to put a running world back when a trigger or an atomic batch fails.
-- **The fixed step and the window's loop**: 60 ticks a second; the window steps one tick per
-  call with `sim.step {ticks: 1, hash: false}` and interpolates the picture between ticks.
-- **The control protocol**: JSON lines, `{id, method, params}`, on stdin, a socket and MCP; a
-  reader thread that never touches the session; a clock the host hands the session.
+The proposal ("one authoritative journal, simulated by everyone", its model C) has real
+strengths: inputs are all that travels, a feature replicates the day it is a command, and
+every client holds an exact world with a hash. Against the target it fails on four counts:
 
-What it lacks is a second party. There is no seat, no right (who may send which command is open
-since `scenarios.md`), no clock that steps a headless host by itself, no link, and no way to
-say what content a host hands a simulation.
+- **The client's processor grows with the world.** Every client would step every character,
+  behaviour, vehicle and body of a world tens of kilometres wide, in a browser where a tick
+  costs about twice the native time (`design/physics.md`, *Risks*), and step it *again* on
+  every correction. The cost of a correction is the latency in ticks: Cone counts "200 ms
+  ping, 120 Hz = 24 correction frames" for a game of eight cars and a ball, and Fiedler calls
+  25 resimulated steps a frame to hide 250 ms unrealistic. With 128 players somebody's input
+  changes in every tick, so every tick is a correction.
+- **Nobody has shipped it at this scale.** Lockstep and its rollback variants are documented
+  at 2 to 8 players (Bettner and Terrano: 8; Fiedler: "2-4 players at most"). An authoritative
+  server with relevancy is what is documented at 64 to 100 and more (Epic's Replication Graph:
+  100 players and about 50,000 replicated actors). The research found no source that reports
+  the first model at 64 players, and none that proves it impossible: the evidence is the
+  absence of an example and the arithmetic above.
+- **Joining costs the session's length.** A journal replays from its start or from a
+  checkpoint, so a join after three hours pays for minutes of play, and the proposal needed
+  epochs to bound it. With state replication a join costs the document and the entities near
+  the player, whatever the hour.
+- **Everybody knows everything.** Every client would hold the whole world, readable in a
+  browser. The proposal said so itself and ruled itself out for play against strangers.
 
-Three numbers are measured and matter here, all in `design/physics.md`, *Risks*: the wasm
-build takes about twice the native time; 200 rigid bodies step in 1.2 ms a tick in Node, and a
-falling pile of 2000 in 20 ms. What a tick of characters and behaviours costs in a browser is
-not measured, and the plan measures it first.
+Its cross-platform demand is also total: one differing bit on one browser desyncs the
+session, where under a server it is a correction of one character. The engine has that
+determinism today (`cargo xtask wasm-hash`) and keeps it, but no longer stakes the session on
+it.
 
-## The model
+**What is kept from it**: the server's journal as the order of everything that changes the
+document; seats, roles and rights derived from command scopes; the handshake with a project
+fingerprint; the token that returns a player to a seat; the absent rule; the link as a trait
+with a loopback whose latency is data; the virtual clock in tests; the hosts' split (the
+engine has no socket); the `net.*` commands as host commands behind a trait of
+`gamecraft-automation`; rollback over a ring of copies, now over the client's small part of
+the world only; follow mode as the floor for a slow client; and epochs for a persistent
+server's saves.
 
-Three models are on the table.
+## What determinism is still for
 
-**(A) An authoritative server with state snapshots and prediction on the client.** The server
-simulates and sends each client what changed, every so often; the client shows the past,
-interpolated, and predicts only its own character, correcting it when the server's answer
-disagrees. Quake 3 and Source work this way (Sanglard; Valve Developer Community), the talk on
-Halo: Reach describes its prediction and lag compensation (Aldridge), and Gambetta's series is
-the standard introduction.
+The simulation stays deterministic and the state hash stays its oracle (rule 3). It is used
+where it pays:
 
-**(B) Deterministic lockstep on inputs.** Only inputs travel; everybody simulates everything;
-the hash is the oracle without effort. So Age of Empires networked its players on dial-up
-modems (Bettner and Terrano), it is Fiedler's first strategy, and so the battlefield actors of the
-talk by Doll and Guilbeault stay synchronized with no network traffic at all.
+- **On the server**: the journal replays to the same hash, a save resumes to it, and a run is
+  a test.
+- **For prediction**: the client predicts with the same code the server runs, bit for bit on
+  both targets, so a prediction is wrong only when something the client could not know touched
+  its character. Fast games under a server do the same (Ford; Cone): determinism makes
+  corrections rare, it does not carry the session.
+- **In tests**: the whole of a server and its clients over the loopback is a pure function of
+  its seeds, so its counts and bytes are pinned.
 
-**(C) Input-authoritative, with prediction, rollback, hash checks and snapshot resync.** The
-server does not wait for anybody. At each tick it applies the newest input each seat has sent
-(the record stays until replaced, which is what the engine does with a character nobody feeds)
-and the commands of the seats, journals them and steps. A client applies its own input at once,
-marks the ticks it simulated beyond the server's confirmation as predicted, and rolls back
-when the confirmed entries differ. Rollback is GGPO's idea (Cannon) applied to a whole world
-with a server in the middle; the talk by Ford shows prediction by simulating ahead and
-simulating again from the authoritative state. It is (B) with prediction on top: as an engineer
-says in infil's interview, switch the prediction and the rollback off and a delay-based game
-remains.
+What a client can no longer have is the server's state hash: it does not hold the server's
+state. Three smaller oracles replace it, all exact:
 
-| | (A) snapshots and prediction | (B) lockstep | (C) input-authoritative with rollback |
-|---|---|---|---|
-| The player's own input | at once, corrected rarely | a round trip and a buffer late | at once, corrected when a prediction was wrong |
-| What travels | state: every field that moves, for every client | inputs only | inputs only, and a snapshot at join |
-| The client's processor | small: what is visible | the whole world | the whole world, and it again on a rollback |
-| A hash on the client | none of its own | yes, exact | yes, exact at every confirmed tick |
-| Joining late | one snapshot | a snapshot of the whole state | a save, replayed, and the entries since |
-| What a new feature costs | its fields in a second format | nothing | nothing |
-| Hidden information | possible: send less | none: every client knows all | none: every client knows all |
-| Waits for a slow peer | never | yes, unless a server collects | never: the server holds the input instead |
+- **A replica is equal, not close.** State is quantised to integers on the server before it
+  is sent, so a client's replica of an entity is bit for bit the server's quantised state of
+  the tick it is labelled with. The tests of step 1 check exactly that, in every tick.
+- **The interest hash** *(planned, step 7)*: every `check_ticks` the server hashes, per
+  client, the replicas that client has acknowledged, and the client hashes what it holds; a
+  difference is a protocol bug, counted in `net.state` and repaired by sending that client's
+  entities whole.
+- **The predicted character is exact** *(planned, step 4)*: the server sends the owner its
+  own character's state unquantised with the number of the last input it applied; the client
+  compares it with what it predicted for that input, bit for bit.
 
-**Why (C).** Weighed against what the engine is:
+## Who owns what
 
-1. *The journal is already the replication.* What changes a world is a command, and every
-   command is journaled with its tick. Replicating commands needs no new format, and a feature
-   built next month replicates the day it is a command.
-2. *The client's world is the truth, whole.* Rule 4 (nothing is hidden) holds on a client as on
-   a server: `world.inspect`, `sim.state`, the queries and the HUD's bindings read an exact
-   world, and its hash is a hash worth comparing, which is what M9's *Done when* asks for
-   ("agrees with the server's state hash").
-3. *The predictor is the simulation.* A stance, a vault, a reload or a weapon switch cannot be
-   predicted by anything smaller than the simulation itself. (A) would need a second, partial
-   character simulation that disagrees with the first: the rubber-banding prediction exists to
-   hide, and a second way in against rule 1.
-4. *Bandwidth is inputs.* A seat that turns sends under 5 kB/s; in play it is a few hundred
-   bytes a second.
-5. *It degrades to (B), and to a spectator.* A client that cannot afford the resimulation
-   switches prediction off and follows the server's tick with its own input delayed, which is
-   lockstep for one player; an agent or a spectator follows without input at all. One
-   mechanism and a knob.
+| What | Who simulates it | What a client holds |
+|---|---|---|
+| The static document: terrain, roads, plants, buildings, entities nothing moves | nobody; it is data | all of it, from the project both sides open and the server's edits since |
+| The environment: time of day, weather | the server | all of it; it is small and global |
+| A player's own character, and the vehicle it drives | the server, authoritatively; the owner's client predicts it | the exact state, with the input it answers |
+| Other players' characters, AI characters, vehicles, rigid bodies | the server alone | a quantised replica while it is relevant; nothing otherwise |
+| Behaviours, triggers, scripts, timers, damage, inventories | the server alone | their results: state, document edits and events |
+| Projectiles | the server alone | the events of a shot and its hits near the client; the shooter's client draws its own round at once |
+| The interface: HUD, menus, music, the listener | each client | its own; it does not travel |
 
-**What (A) does better**, said plainly: the client's processor does not grow with the world, a
-client can be told less than everything, and joining is one message. The second is the one
-that matters: in (B) and (C) every client holds the whole world in memory, and in a browser
-the player can read it. Rule 4 is the promise, and here it is the price. That rules (C) out
-for ranked competition against strangers. It is the developer's call (*Open*).
+**The server is the only authority.** No client is trusted with a position, a hit or the
+ownership of a body. Fiedler's authority scheme for shared physics and the client-owned
+entities of the OneSync documentation are the alternative, and Fiedler says what it costs: his
+is for "co-operative play only", because it is not secure. With game masters and strangers in
+one world the server decides. "Owner" here means only: the seat whose input moves the entity
+and whose client predicts it.
 
-**Had (A) been chosen**, this is what it would cost, so that the choice is informed: a
-versioned format for everything that moves and decides (what `Sim::state_hash` names: poses,
-velocities, health, wounds, magazines, behaviour state, timers, projectiles, the rigid bodies),
-sent 10 to 20 times a second as the difference from the last snapshot each client
-acknowledged, quantised for the others and exact for the player's own character, ordered by
-distance to the eye; a character simulation on the client for the prediction; lag compensation
-so that what a player hits is what the player saw; and with every feature, a line in that
-format. None of it is built, and none of it is needed for (C).
-
-**Not considered further**: peer-to-peer between browsers (a page cannot listen on a socket
-without a signalling service and relays, every pair needs a link, and several game masters
-would have to agree on an order) and a second authoritative server for failover.
+**Behaviours run on the server only.** A client that ran them would need every input they
+read, which is the whole world again.
 
 ## What travels
 
-**The entries of the server's journal.** With every notification the server sends what its
-journal gained since the previous one, in order, to every seat:
+Three kinds of traffic, after the three channels Aldridge describes (state with eventual
+delivery of the latest value, events, and control), each built on the same datagrams:
 
-- `sim.input`, `sim.fire`, `sim.release`, `launcher.part` and `launcher.charge`: what a player
-  does with a character, or with a vehicle it sits in. An input is recorded when a seat's
-  newest input differs from the record the character has; an unchanged input is not sent
-  again, because the record stays until replaced.
-- Every world command of a game master (`entity.add`, `prefab.spawn`, `gm.order`,
-  `environment.set`, ...) and the other recorded play commands (`message.show`,
-  `timer.start`, `sound.emit`, `body.*`, `plate.*`): the game master's hand, replicated as the
-  commands it is made of.
-- The state hash every `check_ticks` (60).
-- The **frontier**: the server's tick, in every notification and at least every 10 ticks,
-  meaning that no entry with a smaller tick will ever arrive.
+**State, eventually.** For every entity that moves (a character, a rigid body, a vehicle: what
+`gamecraft_net::capture` reads off the simulation) the server holds a *replica*: its position
+in millimetres, its yaw, pitch and roll in 65536ths of a turn, its velocity in centimetres a
+second and its flags, all integers. A millimetre holds over the whole range, so a world tens
+of kilometres wide costs a longer first record and no precision (rule 8). Every
+`send_every_ticks` (3: twenty packets a second, the rate Source defaults to) each client gets
+one packet of at most `packet_budget_bytes` (1200, under the 1400 at which Quake 3 fragments
+and under a common path's MTU): the records of the relevant entities whose state it has not
+yet acknowledged, most urgent first. A record is a *difference* from the newest state of that
+entity the client acknowledged (a byte of what changed, then small integers, a byte each for a
+step of a walk), or the state whole when there is no such baseline. Nothing is resent because
+it was lost: the next packet carries the entity's state of *then*, against the same baseline.
+That is Fiedler's state synchronisation and the Quake 3 delta against an acknowledged
+snapshot, per entity instead of per snapshot, because with a budget not every entity is in
+every packet.
 
-**Entities and components replicate as the commands that change them** (rule 2: the document
-is the source of truth) and once, whole, in the snapshot at join. There are no periodic state
-snapshots.
+**The document, reliably and in order** *(planned, step 2)*. A world command that reaches the
+server's running world is journaled, as today, and the commands that change what every client
+holds (the static document, the environment, the rules) are sent to every seat in journal
+order over a small reliable channel of the protocol: numbered, acknowledged, resent. They are
+rare (a game master's hand, a script's action) and must arrive. An entity that moves is not
+announced to everyone: its document record (its components) travels with its first replica,
+to the clients it is relevant to, and is dropped by them when it leaves. So a client's
+document is the static world plus what is near.
 
-**What is not sent, because it follows**: `sim.step` (a client steps itself, between the
-entries), the events of a step (each client's own simulation raises them), what triggers and
-scripts do (they run inside the step, the same everywhere) and the answer of a query (a
-client's session answers from its own world).
+**Events, once** *(planned, step 8)*. A shot, an impact, a sound, a notice: what the
+simulation raises in a tick and nobody can ask for later. The server sends an event to the
+clients it is relevant to (by its place and its reach: a sound by its audible radius), in the
+next packet and not again. A lost muzzle flash is not worth a resend; an event a game must not
+lose (a message on the HUD, an objective) is a document command instead.
 
-**What is nobody else's**: the player's interface. `music.play`, `hud.set`, `ui.*`, `locale.*`
-and the player's volumes are neither state nor journaled (`decisions.md`, *Music is not
-simulation state*); a client runs them on its own session and they do not travel. What
-everyone must see or hear is a command of the journal or follows from the world.
+**Input, redundantly** *(the packet is built in step 1; its redundancy and the server's input
+buffer are step 2)*. A client sends its input record with the tick it is for, thirty to sixty
+times a second, and with it the acknowledgement of the state packets it received (the newest
+number and a mask of the 64 before it). An input packet repeats the inputs the server has not
+yet acknowledged (the sliding window of Ford's talk), so a lost packet costs nothing. The
+server buffers a few ticks of each client's inputs and, when the buffer runs dry or fills,
+tells the client to run a little faster or slower (Cone's upstream throttle; the time dilation
+of Ford's talk) rather than waiting for anybody.
 
-**On the wire.** Version 1 is JSON lines, the control protocol's envelope, so that whatever
-can talk to `gamecraft-cli serve` can join a game:
+A world command of a game master, a query and every other request go over the reliable
+channel as the control protocol's `{id, method, params}`, and the reply comes back the same
+way.
 
-```
-{"id":1,"method":"net.hello","params":{"protocol":1,"engine":"0.1.0","build":"…","target":"wasm32","name":"Kim"}}
-{"id":2,"method":"net.act","params":{"command":"sim.input","params":{"entity":17,"forward":1},"from_tick":12055,"seq":4712}}
-```
+## Relevancy
 
-```
-{"net":"entries","params":{"entries":[{"tick":12054,"command":"sim.input","params":{"entity":17,"forward":1},"seat":3,"seq":4712}],"frontier":12057}}
-{"net":"hash","params":{"tick":12060,"hash":"0221de111eb7dd5d"}}
-{"id":2,"ok":true,"result":{"applied":12055,"waited":0}}
-```
+**What a client is told** is decided per client, every time a packet is built
+(`gamecraft_net::Server::send`):
 
-- A seat's acting command goes as `net.act {command, params, from_tick, seq}`. The server
-  runs it as that command when its tick reaches `from_tick`, or at once when it arrived late,
-  and never drops it. The entry the other seats receive is the same command at the tick it took
-  effect; `seq` lets its sender find its own entries among them.
-- A game master's request is the usual `engine.execute` or `batch`. The server runs it at a
-  tick boundary, and the reply goes to the sender alone.
-- An input carries only the fields that changed, which is what `sim.input` means ("fields left
-  out keep their value"). A seat sends when its input changes and at least every
-  `keepalive_ticks` (10).
-- Numbers travel as JSON decimals, and `serde_json` reads them back bit for bit
-  (`float_roundtrip`), so an input is the same input everywhere. The per-message compression
-  of WebSocket, which a browser negotiates where it supports it, does the rest in this
-  version. A binary encoding (`postcard`, already a dependency) and quantisation at the source
-  are later bandwidth work, behind the same link.
-- An unknown notification is skipped and counted in `net.state` (a newer server and an older
-  client); an unknown method or key is refused as the control protocol refuses it. A frame
-  over `MAX_NET_MESSAGE_BYTES` (1 MiB, the request limit of the control protocol) closes the
-  link with a sentence. The snapshot has a cap of its own (`MAX_SNAPSHOT_BYTES`, 512 MiB): it
-  is the one large message.
+- Its **view points**: where its own entities are, and any extra points it was given (a game
+  master's free camera, a spectator's). When its character is gone the last points hold.
+- An entity **enters** when it is within `enter_m` (1000) of a view point and **leaves** only
+  beyond `leave_m` (1100): the band between them is hysteresis, so an entity at the edge does
+  not flap, each flap costing a whole record. Classic relevancy is the same distance test
+  (Epic, *Actor Relevancy*). The default is a first number for long sight lines, larger than
+  the 424 units the OneSync documentation gives as its culling radius; a world chooses its own
+  in its `network` rule.
+- Its **own entities are always relevant** and are written first, outside the budget.
+- At most `max_entities` (4096) at once, the nearest first.
+- A client is told an entity **left**, in every packet until it acknowledges one; an entity
+  removed from the world leaves the same way.
 
-An entry is 60 to 350 bytes. Sixteen seats make under 80 kB/s a second downstream at the very
-worst and a few kilobytes in play.
+**What goes first** is a priority accumulator (Fiedler; Aldridge): every relevant entity with
+news gains priority each packet by its closeness (inverse-square beyond `near_m`, 50, so an
+entity twice as far is updated a quarter as often when the budget binds), the highest are
+written until the budget is full, and what was written starts again from zero. Nothing
+starves: what waits keeps gaining. "Never fully reliable" is what allows this (Aldridge).
 
-## Prediction and reconciliation
+**Later, by measurement** *(planned, step 9)*: per-entity radii (a vehicle is seen further
+than a prop), direction and size in the priority, a spatial grid instead of a test of every
+entity for every client (Epic built the Replication Graph because exactly that test saturated
+a server at 100 players and 50,000 actors), dormancy for what sleeps, and a wider, slower ring
+for what is far.
 
-### The ticks of a client
+**Hidden information** follows: a client never receives what is not relevant to it. What is
+relevant it does receive, also behind a wall; sight-based relevancy is not in M9.
 
-A client that predicts runs **ahead** of the server. Its own tick `L` is the server's tick plus
-a **lead** of a few ticks. The **frontier** `F` is the last tick the server has sent everything
-for. Ticks below `F` are confirmed; the ticks from `F` to `L` are predicted.
+## Prediction and reconciliation *(planned, step 4)*
 
-```
-the server   … 12054 ── 12055 ── 12056 ── 12057 ── …   steps when its clock says
-                   │        │        │        │
-entries        sim.input  step     step    frontier ─── sent, arriving half a round trip later
-                   │                           │
-a client      … 12054 ── 12055 ── 12056 ── 12057 ── 12058 ── 12059 ── 12060 ── …  L
-               confirmed ────────────────── F ┴──── predicted ────────────┤
-                                                   about a round trip
-```
+**The client's world is small.** It holds the static document and the entities relevant to it,
+in a `Sim` of its own. Each client tick:
 
-- **The lead** makes the player's own input arrive in time. A client sends `from_tick = L + 1`;
-  the packet reaches the server half a round trip later, when the server's tick is about
-  `L - lead` plus half a round trip's worth of ticks. So the lead is half a round trip in ticks
-  plus a margin: at least `LEAD_MIN_TICKS` (2), at most `LEAD_MAX_TICKS` (30). The replies
-  tune it: an input the server had to apply late (`applied` above `from_tick`) raises it by
-  one, replies that always show the server waiting (`waited`) longer than the margin lower it
-  by one. The fighting games in infil's interview add three frames before any rollback
-  happens; the principle is the same.
-- **The span** is `L - F`: the lead, the one-way delay and the batching of the notifications,
-  together about a round trip plus a few ticks; with a round trip of 60 ms, 7 to 8 ticks, some
-  130 ms. Over the span the other characters are simulated with the input they had: they walk
-  on and keep aiming where they aimed. That is *extrapolation*, not interpolation: they are
-  where they would be now if nothing changed, and the truth arrives a round trip later.
-- **The client steers its own tick** towards the server's tick plus the lead, at most a tenth
-  fast or slow, so that no tick is doubled or skipped, as its picture interpolates between
-  ticks.
+1. the replicas of the others are written into that simulation at the interpolated state of
+   the *render tick*, which is `interp_ticks` (6: two packets, the 100 ms Source defaults to,
+   enough to bridge one lost packet) behind the newest state received; they are proxies:
+   placed, never stepped by a behaviour or an input;
+2. the client's own character, and the vehicle it drives, take the newest local input and the
+   simulation steps, so the player's own input acts in the next tick whatever the latency;
+3. the input is sent with its number and its tick.
 
-### Rollback
+**Reconciliation** is Gambetta's: when the server's exact state of the own character arrives
+with the number of the last input applied, the client compares it with what it predicted for
+that input. Equal, bit for bit, is the usual case. Different, it puts back the copy of its
+simulation at that tick (a ring of `Sim::clone` copies, the proposal's idea, now of a world of
+hundreds of entities instead of all of them), writes the server's state into it, and steps
+again through the inputs sent since. At 100 ms each way and 60 ticks a second that is about 12
+ticks of a small world, and only on a real surprise. A small correction is smoothed on the
+display pose over a tenth of a second and a large one snaps; neither is in any state.
 
-Each frame, before it steps, a client:
+**The client leads the server** by half a round trip plus the server's input buffer, and
+steers its own tick by at most a tenth to keep it there.
 
-1. drains the link; entries with a tick above `L` are kept for when the client reaches their
-   tick, for they need no prediction;
-2. compares the entries between `F` and `L` with what it predicted for those ticks (its own
-   inputs with their `seq`, and nothing else); an entry that is missing from what it predicted,
-   or differs, marks its tick as the first to redo;
-3. **rolls back** if there is one: it puts the newest copy of the simulation at or before that
-   tick back (`Sim::clone` copies kept in a ring, one per tick for the last `RING_MAX_TICKS`,
-   40), runs the confirmed entries again, predicts on to `L`, and the window's buffers drop
-   what they kept for the ticks that were redone;
-4. restores at the frontier instead, if the rollback would be deeper than the client can pay
-   for (below), and lets its own clock catch up: its time slows for a moment rather than the
-   frame hitching;
-5. steps the ticks the frame is due, with the newest input, and sends what changed.
+**What is predicted**: the own character's movement, stance, vault and the like, and the
+vehicle a player drives, with its passengers carried as its children. **What is not**: other
+characters, bodies the player pushes (they are corrected by the server's state a moment
+later), damage, and anything a behaviour decides. A game that is a ball and eight cars
+predicts every body (Cone); an open world of thousands cannot, and Epic's documentation
+offers the same split (resimulation for a physics pawn, interpolation for the rest).
 
-A rollback moves the own character only when something it could not know touched it: another
-player who really stopped in its way, or its own packet that arrived late. A small move is
-smoothed over a tenth of a second and a large one snaps, as a teleport is more honest than a
-slide. The window does that on its display poses, as it interpolates, and nothing of it is in
-the hash.
+**The cost is measured before it is relied on.** `Sim::clone` copies the world it holds, and
+a client's world still holds the whole static document. Step 4 measures a copy of a client's
+simulation, in milliseconds and bytes, natively and in Node; if it is too dear the ring keeps
+the state of the predicted entities alone, which is a narrower `Sim` interface, not another
+model.
 
-**What it costs.** A rollback is the span in ticks, and the span is redone whenever another
-player changed an input, which while somebody aims is every confirmation. So:
+**Follow mode is the floor**: a client that cannot afford to predict, or an agent that does
+not need to, shows its own character as it shows the others, a round trip late and never
+wrong.
 
-```
-a frame's simulation ≈ ticks due + (another input changed ? the span : 0), times the cost of a tick
-```
+## Lag compensation *(planned, step 8)*
 
-With a tick of 0.5 ms and a span of 8 that is 4 or 5 ms a frame; with a tick of 2 ms it is the
-whole frame. The server sends its notifications every `confirm_every_ticks` (2), which trades
-a longer span against fewer rollbacks. The client measures its own tick (an average of its
-steps) and may spend `FRAME_BUDGET_MS` (8) of a frame on simulation: prediction stays on while
-`ticks due + the span` ticks fit in it, and goes off otherwise.
+A player aims at what the client shows, which is the past: the others are `interp_ticks`
+behind the newest packet, which is itself half a round trip old. So that a hit on the screen
+is a hit, the server keeps the poses of every character for the last `rewind_s` (1, as Source
+does) and, when a shot of a client arrives, places the round where the shooter was and tests
+its first flight against the others *as the shooter saw them*: at the server's tick minus the
+client's latency minus its interpolation delay (Bernier's formula), by at most
+`max_rewind_ms` (250; Ford's talk as reported disables it near 220). Rounds here fly as
+projectiles with drop and time of flight, so the rewind covers the stretch the round flew
+while the packet travelled; from there on it is an ordinary round of the server's tick.
 
-**Follow mode is the floor.** The client runs at the frontier and shows the picture two ticks
-behind it (`INTERP_TICKS`, so that there is a tick on either side to interpolate). The other
-characters are then interpolated, half a round trip and those two ticks behind, and never
-corrected; the player's own input takes effect a round trip later. The window may still turn
-the view with the mouse at once, which is presentation. A client that cannot predict is
-slower to play, never wrong.
+The price is Bernier's: a player who has just reached cover can still be hit by one who saw
+them in the open a quarter of a second ago. The cap bounds it, and it favours the one who
+aimed well. A game changes the cap, or turns it off, in its `network` rule.
 
-### What the hash check catches
+## Joining late, dropping, coming back *(planned, steps 2 and 7)*
 
-Every `check_ticks` the server sends its state hash at that tick. When a client's frontier
-passes the tick, it takes its own hash there, from the copy of the ring, and compares. Equal:
-nothing to do, and more is proven than a replay ever could, because this state was reached
-through prediction and rollbacks. Not equal: the client is **desynced**, and it:
+**The handshake.** A client states its protocol version, its engine version and build, its
+target and the **fingerprint** of its project (the packs' files and what the host hands the
+simulation beyond the document). Another protocol or engine version is refused with a sentence
+naming both, another fingerprint with "open the same game".
 
-1. stops predicting and asks for a snapshot;
-2. loads it (`sim.load`: the server's save, checked by its own hash), applies the entries after
-   it and follows again, with prediction off for a while;
-3. reports it: `net.state` counts the `desyncs` with their ticks, the server shows the seat as
-   `unstable`, and the sentence names what to look at: another build (the handshake should have
-   refused it), a browser whose arithmetic differs (the first on an engine other than V8), a
-   world changed by hand, or a bug. A journal that replays differently is a bug (rule 3), and a
-   desync is how it is found from a distance.
+**A join costs the document and the neighbourhood.** The server sends what its document
+differs by from the project both opened (the edits of the session, as one compacted
+document rather than the commands that made it), over the reliable channel in chunks, then the
+environment, and gives the client a seat and a character. From the first state packet on the
+client is like any other: it has no baselines, so what is relevant comes whole, nearest first.
+Nothing is replayed, and the cost does not grow with the hours played.
 
-A client that desyncs again within a minute stays in follow mode and says so. What happens to a
-seat that keeps desyncing is the host's (`net.host {unstable: "follow"}` is the default;
-`"kick"` is the other).
+**A seat and its token.** The server gives each seat a random token; `net.join {token}`
+returns a player to its seat and its character.
 
-What the check does not catch: anything outside the hash (the interface, music) and a client
-that lies about its hash. It is an oracle for honest clients, not an anti-cheat.
+**A player who drops.** No packet for `timeout_s` (10) makes the seat `absent`, and its
+character follows the document's `absent` rule: `neutral` (the default: a neutral input once,
+standing where it stood), `hold` (the input stays), `release` (its behaviour takes it) or
+`remove`. The seat is kept for `absent_keep_s` (300).
 
-### Events of predicted ticks
+**How a player gets a character**: the `network` rule of the server's document, `join`:
+`claim` (the first character tagged `player` nobody plays) or `spawn` (a prefab at named
+entities, in turn).
 
-A shot fired in a predicted tick sounds at once and its round flies. If the tick is redone and
-the shot did not happen, it is reported as retracted (`net.state` lists the ticks, and the
-window drops the marks and the notices it kept from them), but a sound is never unplayed. The
-rule is simple and honest: **the picture follows the state; transient effects stay**. A game
-that cannot live with a hit shown and then taken back holds its irreversible presentation until
-the tick is confirmed, a round trip later: that is a game's choice and a later option of the
-HUD, not of M9.
+**A persistent server** saves as a single player does (`sim.save`), every `epoch_s` (600),
+and starts a new journal at each save (`journal.epoch` *(planned)*), so its journal stays
+short and its saves are its history. That is the server's own recovery; no client depends
+on it.
 
-## Joining late and coming back
+## Game masters and rights *(planned, step 6)*
 
-**The handshake.** The client says which protocol, engine version, build and target it is, and
-who it is; the server answers with its own, the seat, the tick and the snapshot. A client of
-another protocol or engine version is refused with a sentence naming both. The same version
-with another build is let in and marked, for a developer's own builds: the hash check is the
-real gate. The server also states a **fingerprint** of what it hands the simulation beyond the
-document: the measured models, the ammunition catalog, the heightmap samples and the files of
-the packs. A client with another fingerprint is refused at once ("open the same game") instead
-of desyncing at the first check. The fingerprint does not exist yet; `project.fingerprint`
-*(planned)* is a small host command of step 3 (the export already walks the files a world
-uses). A page that cannot compute it from its bundle trusts the bundle's marker, and the hash
-check decides.
+**Seats and roles.** A seat is `{id, name, roles, characters, state, rtt_ms, client}` with
+the roles `host` (seat 0: the process that runs the server), `game_master`, `player` and
+`spectator`. Roles are a list without repeats: a game master may play.
 
-**The snapshot is a save.** Version 1 of `sim.save` is the document, the tick and the journal
-through it; loading replays the journal and checks the hash (`save.md`; `decisions.md`,
-2026-12-04: the checkpoint reconstructs the state from the journal, and load cost grows with
-play time). It is exact, it exists, and it needs no second description of the simulation's
-state. The server sends it, then the entries after its tick, and the client predicts from
-there. The cost is the replay, so the server keeps its journal short: **epochs**. Every
-`epoch_s` (600) it saves to disk and begins a new journal at that tick whose `started_from`
-names the save. That is one small engine command, `journal.epoch` *(planned)*: a journal
-already records `started_from` after a load, and `gamecraft-cli replay --from SAVE --check`
-already checks the entries after a checkpoint, but a loaded journal keeps its prefix, and a
-server stepping 60 times a second fills the journal's 1,000,000 entries in four hours and a
-half and could then save no more. With epochs a snapshot holds at most ten minutes of entries,
-and the saves on disk are a persistent server's history (`decisions.md`, 2026-11-18:
-operational data, not the game's source). Step 5 measures the join: the replay of ten minutes
-of the example must take seconds, not minutes. If it does not, the epochs shorten, and only
-then is a binary state snapshot worth its price (every field of `Sim` in a versioned format,
-the solver's contact state included), which the decision of 2026-12-04 chose to avoid.
+**Rights come from the scopes.** Every command has a scope (`control-protocol.md`), and a
+right is derived from it in one place and published with the command (`engine.commands` gains
+a `right`), so an agent can ask who may run what (rule 4):
 
-**A seat and its token.** The server gives each seat a random token; the client keeps it with
-its settings. `net.join {token}` returns to the same seat and the same character.
-
-**A player who drops.** No packet for `TIMEOUT_S` (10), or a closed link, makes the seat
-`absent`, and its character follows the document's `absent` rule:
-
-- `neutral` (the default): the server gives it a neutral input once, standing and facing where
-  it faced;
-- `hold`: the input stays, as it does for a character nobody feeds, so it walks on and keeps
-  firing;
-- `release`: `sim.release` hands it to its behaviour, if it has one, and is neutral otherwise.
-
-The rule is journaled like any input, so every client does the same. On return the seat gets
-its character back if it still exists, and a new one by the join rule if not.
-
-**How a player gets a character.** The `network` rule *(planned)* of the server's document
-says:
-
-| Field | Meaning | Default |
+| Scope | Who may send it | Examples |
 |---|---|---|
-| `join` | `claim`: the first character tagged `player` that no seat plays; `spawn`: `prefab.spawn` of `spawn_prefab` at the entities named by `spawn_at`, in turn | `claim` |
-| `spawn_prefab`, `spawn_at` | for `spawn` | none |
-| `max_players` | seats with a character | 16 |
-| `absent` | what becomes of an absent seat's character: `neutral`, `hold` or `release` | `neutral` |
-| `check_ticks` | the interval of the hash check | 60 |
-| `epoch_s` | the server's checkpoint interval | 600 |
+| `query` | every seat, answered by the server from the whole world for a game master and from the seat's own relevant entities for a player | `world.inspect`, `gm.overview`, `query.raycast` |
+| `world` | `game_master`, `host` | `entity.add`, `prefab.spawn`, `gm.order`, `environment.set` |
+| `play`, acting | the character's player, for its own characters and the vehicle one of them drives; a `game_master` for any | `sim.input`, `sim.fire`, `sim.release` |
+| `play`, directing | `game_master`, `host` | `body.impulse`, `timer.start`, `message.show`, `sound.emit` |
+| `play`, session | `host` | `sim.start`, `sim.stop`, `sim.save`, `sim.load` |
+| the player's own | nobody: it stays on the client | `hud.set`, `ui.open`, `music.play` |
 
-`net.host` takes the same names as parameters and overrides the document. A seat without a
-character is a spectator.
+A refusal names the command, the seat and the way out.
 
-**A host who leaves** stops the server. Its last save is the handover: another host loads it
-and calls `net.host`, and the seats rejoin. Electing a peer to take over is not in M9.
+**A game master sees more.** Its view points are its camera's, wherever it flies, and it may
+have several (`MAX_VIEW_POINTS`, 8); `gm.overview` and the queries are answered by the server,
+which has the whole world, so a game master directs places it is not looking at.
+
+**Rule 6 holds unchanged.** A master's command runs on the server's session between two
+ticks, through the same `Session::run`, journaled; several masters are ordered by seat within
+a tick, so the journal is one order. Nobody predicts a master's command: its result arrives
+as state and as document edits a round trip later.
 
 ## Transport
 
-**A link is a trait.** `gamecraft-net` speaks to a `Link`: frames out, frames in, closed with a
-reason, and nothing else. Three implementations: a **loopback** in one process (queues and a
-scripted profile of latency, jitter and stalls; the tests and the window's preview use it),
-the **native WebSocket** (a thread per connection, as the control socket is: the reader never
-touches the session and hands each frame to the owner between two ticks), and the **browser's
-WebSocket** (`web-sys`; the page's event loop pumps it, as a line of the control socket wakes
-the window).
+**A link carries datagrams** (`gamecraft_net::Link`): a frame goes out, a frame may come in,
+and it may have been lost, repeated or overtaken. Everything above is built for that: state
+is acknowledged and sent newer, inputs are repeated, and the reliable channel numbers and
+resends. So one protocol runs on every transport, and the transport is chosen per client.
 
-**WebSocket first.** It is in every browser (RFC 6455, 2011) with one API call, over one TCP
-connection that is reliable and ordered, which is what a journal needs: an entry must arrive
-once, in order, and nothing sent supersedes anything. It needs no signalling and no NAT
-traversal (a dedicated server is reachable by construction), it is encrypted and proxied by
-any web server (`wss://`), so the game server sits behind the same infrastructure as the page,
-and any WebSocket client can join to test. Its weakness is TCP's head-of-line blocking: a lost
-segment delays everything behind it until it is retransmitted. Prediction absorbs a stall of
-the span; a longer one puts the client in follow mode until the burst arrives. Nothing is sent
-that could be dropped instead, so nothing needs an unreliable datagram in this version.
+- **The loopback** (built): a queue in one process whose latency, jitter, loss and
+  duplication are data and whose time is the tick it is handed. The tests and a window's local
+  preview use it.
+- **WebSocket, first** *(planned, step 5)*: binary frames over `wss://`. It is in every
+  browser, needs no signalling, and sits behind the same web server as the page. On it a
+  frame is never lost, only late: TCP's head-of-line blocking delays everything behind a lost
+  segment, which a client sees as a stall and bridges with its interpolation delay.
+- **WebTransport, second** *(planned, step 9)*: datagrams over HTTP/3. A lost datagram is
+  simply lost, which is what this protocol wants. It is in Chrome 97, Firefox 114 and Safari
+  26.4 and later (MDN: Baseline since March 2026; W3C Candidate Recommendation of 2026-07-30),
+  so it is no longer a bet, but a browser before those and a network that blocks UDP still
+  need the WebSocket; a client tries WebTransport and falls back. A native client uses the
+  same two.
+- **WebRTC data channels: no.** They offer unreliable delivery too, at the price of ICE, STUN,
+  TURN, DTLS and a signalling channel, which Fiedler calls heavy for a client and a server.
 
-**WebTransport later**, behind the same trait: HTTP/3 over QUIC (RFC 9297 for its datagrams;
-the API of the W3C Working Group), which gives unreliable datagrams for inputs (the latest
-wins), streams that do not block one another and faster loss recovery than TCP. MDN notes that
-parts of it have varying support across browsers, it needs an HTTP/3 server (a large native
-dependency) and certificates. It is the upgrade when a measured profile shows stalls the
-window cannot absorb.
+**What the engine owns and what a host owns.** L0 to L3 keep their invariant: no socket, no
+thread, no clock. `gamecraft-net` (L4) owns the protocol and its state machines, pure, with
+time and links as data, and later the sockets behind `cfg`. The hosts (L5) own the clock, the
+threads, TLS and the bind address: `gamecraft-cli serve --net PORT` *(planned)*, the window
+(`net.host`, and a page that joins with `?net=wss://…`) and `gamecraft-cli mcp --net URL`
+*(planned)*. **The bind address is `127.0.0.1` by default** and is opened on purpose.
 
-**WebRTC data channels: no** for a client-server game. They are for peers (ICE, STUN and TURN,
-DTLS, and a signalling channel, which would be the WebSocket anyway), and their server side is
-the heaviest stack of the three (RFC 8825 for the overview).
+**The commands are host commands** *(planned)*: `net.host`, `net.join`, `net.leave`,
+`net.state`, `net.role`, `net.kick`, `net.profile` and `net.save`, their specs owned by
+`gamecraft-automation` behind a trait as `Pictures` is, so every door reaches them (rule 1)
+and a host without a network lists them disabled with the reason. `net.state` reports
+everything the link knows as JSON: per seat the round trip, the packets and bytes each way,
+the relevant entities, what was deferred by the budget, and the bad packets (rule 4).
 
-**What the engine owns and what a host owns.** Layers L0 to L3 keep their invariant (no
-socket, no thread, no clock) and gain three small things: `journal.epoch`, a way to put a copy
-back as the running simulation (`Session::restore_live` *(planned)*: a rewind drops the journal
-entries from that tick on, as a failed transaction does), and the right of each command
-(below). `gamecraft-net` (L4) owns the protocol: the wire types (serde, versioned), the server
-and the client state machines, which are pure (time and links are data), the loopback link, and
-the sockets behind `cfg`, native and wasm, as `gamecraft-automation` keeps its socket native
-and Unix only. The hosts (L5) own the clock, the threads, TLS and the bind address:
-`gamecraft-cli serve --net PORT` *(planned)* (the headless server; an agent on its stdin is
-seat 0), the window (`net.host` from its start menu; a page joins with `?net=wss://…` as it
-opens `?world=`), and `gamecraft-cli mcp --net URL` *(planned)* (an agent's tools on the
-joined session).
+## The budget
 
-**The server's clock.** Sixty ticks a second of the host's time, an accumulator as the window
-has, with at most `MAX_CATCHUP_TICKS` (8) after a wake: after a stall the world runs slow for a
-moment rather than spiralling, and the stall is in `net.state`. Each tick, in this order:
-drain the seats' inboxes in seat order, run the acting commands that are due and the game
-masters' requests, journal them, send the entries, take the hash at a check tick, step. A
-window that hosts steps between its frames as it does for a person; a window the system
-throttles is a poor server for others, and the headless one is the server.
+What the defaults come to, per client, at the worst (a packet full every time):
+1200 bytes x 20 a second = **24 kB/s, 192 kbit/s** down, and a few kB/s up. A server of 128
+clients sends at most 3.1 MB/s. For comparison, from the sources: Source's defaults were 4.5
+to 10 kB/s; Fiedler's demos budget 256 kbit/s a player; Aldridge reports 45 kbit/s to a
+client, about 1 kbit/s for each character at the quality of combat. Step 1 measures what the
+protocol really uses (*As built*).
 
-## Game masters and rights
+## As built: step 1 (2026-12-09)
 
-**Seats and roles.** A seat is `{id, name, roles, characters, state, since_tick, rtt_ms,
-client}` with the roles `host` (seat 0: the process that runs the server; every right),
-`game_master`, `player` and `spectator`. Roles are a set: a game master may play.
+`crates/gamecraft-net`, layer 4, depending on `gamecraft-sim`, `gamecraft-world` and
+`gamecraft-math` only, with no socket, clock or thread:
 
-**Rights come from the scopes.** Every command has a scope (`control-protocol.md`), and a
-right is derived from it in one place of the engine, published with the command
-(`engine.commands` gains a `right` *(planned)*), so that an agent can ask who may run what
-(rule 4). The `play` scope splits four ways, by a list in the spec:
+- `wire`: bytes and variable-length integers; a reader that never indexes.
+- `replica`: the quantised replica, its difference (`Delta`), and `capture`, which reads the
+  replicas of every character and rigid body off a running `Sim`.
+- `packet`: the two packets of version 1, a state packet and an input packet, with their
+  caps.
+- `server`: relevancy with hysteresis, the priority accumulator, the byte budget, the
+  per-entity baselines moved by acknowledgements, leaves, and the counters of its work.
+- `client`: the replicas a client holds, each with the tick it is of, a short history to
+  apply differences to, and the acknowledgement it sends.
+- `link`: the `Link` trait and the loopback.
 
-| Scope | Who sends it to the server | Examples |
-|---|---|---|
-| `query` | every seat | `world.inspect`, `gm.overview`, `query.raycast` |
-| `world` | `game_master`, `host` | `entity.add`, `prefab.spawn`, `gm.order`, `ai.set`, `inventory.move` |
-| `play`, acting | the character's player, for its own characters and a vehicle one of them sits in; a `game_master` for any | `sim.input`, `sim.fire`, `sim.release`, `launcher.part`, `launcher.charge` |
-| `play`, directing | `game_master`, `host` | `body.impulse`, `plate.set_wear`, `timer.start`, `message.show`, `sound.emit` |
-| `play`, session | `host` | `sim.start`, `sim.stop`, `sim.step`, `sim.save`, `sim.load` |
-| `play`, the player's own | nobody: it stays on the client | `sim.listen`, `hud.set`, `ui.open`, `music.play`, `audio.player.set` |
-
-A refusal names the command, the seat and the way out: `entity.add: this seat is a player
-(seat 3, "Kim"); a world command needs the game_master role: ask the host (net.role {seat: 3,
-add: ["game_master"]})`.
-
-**What stays local.** A joined session answers from its own world what it can answer truly:
-queries (in prediction, marked `predicted` with how many ticks are unconfirmed), pictures, the
-interface, the settings. What changes the shared world, or steps it, it forwards. An agent on
-a client's control socket or MCP needs nothing new: its `entity.add` travels to the server and
-the reply comes back; its `sim.step` is refused ("this session follows a server, tick 12,400
-confirmed; leave with net.leave to step it yourself").
-
-**Several masters, one order.** At a tick boundary the server drains the inboxes in seat order
-and runs each seat's requests in the order they came. So the journal is one total order, every
-client replays it the same, and two masters who move the same entity in the same tick see each
-other's result: the second command runs on the world the first left. A game master's command is
-not predicted: its id is the server's to give, and its echo arrives with the entries a round
-trip later. A master in the server's own process (seat 0) waits only for the next tick. An
-atomic batch stays atomic on the server.
-
-**Rule 6 holds unchanged.** A master's command is the same command through the same
-`Session::run`, journaled and replayed between the same ticks. The server is the session;
-every client is a replay that predicts.
-
-## Crates, layers and commands
-
-**`gamecraft-net`, layer 4** *(planned)*, registered in `xtask/src/layers.rs`. It follows the
-extension pattern (`architecture.md`, *Extensions*): its own crate, a cargo feature of the
-window (`net`, on by default, checked both ways by `cargo xtask wasm`), and a rule of the
-document (the server's `network` block). It depends only downwards: `gamecraft-engine`,
-`gamecraft-sim`, `gamecraft-world`, `gamecraft-math` and serde; natively a WebSocket crate
-(chosen in step 3: small, blocking, a thread per connection, as the control socket is); for
-wasm `web-sys` behind `cfg`, which no layer rule forbids (`gamecraft-wasmcheck`, also at L4,
-depends on `wasm-bindgen`). It depends on neither `gamecraft-render` nor
-`gamecraft-automation`.
-
-**The commands are host commands.** They open sockets and read links, which the engine (L3)
-must not, and every door must reach them (rule 1). `gamecraft-automation` owns the specs of
-the host's commands, so it owns the `net.*` specs and a trait, `NetBackend` *(planned)*, as it
-owns `Pictures` and `Frame`. `gamecraft-net` depends on neither it nor the renderer (peers
-do not depend on each other) and offers its server and client with plain methods; the hosts
-implement the trait over them, as the CLI implements `Pictures` over `gamecraft-render` and
-the window implements `Frame`. A host without a network lists the commands disabled with the
-reason "this host has no network", as `view.render` is disabled without a renderer. The
-alternative, a same-layer dependency of `gamecraft-net` on `gamecraft-automation` (an entry
-in `layers::SAME_LAYER_ALLOWED`), would spare the two hosts their adapter; it was not chosen:
-the layer table stays as it is.
-
-All of these are *(planned)*:
-
-| Command | Params | Result |
-|---|---|---|
-| `net.host` | `{address? = "127.0.0.1", port? = 0, max_players?, join?, spawn_prefab?, spawn_at?, absent?, check_ticks?, epoch_s?, unstable? = "follow", profile?}` | `{address, port, tick, seats: [{id: 0, roles: ["host"]}]}`; publishes the running world and starts the server's clock; the document's `network` rule gives the defaults; refused while nothing plays ("start one with sim.start") and in a browser (a page cannot listen on a socket) |
-| `net.join` | `{url, name?, token?, character?}` | `{seat, tick, hash, snapshot: {kind, tick, bytes}, seats}`; connects, checks the handshake, loads the snapshot and follows; prediction comes on by itself once the lead is measured |
-| `net.leave` | `{}` | `{left: true, was}`; a host stops the server and its seats are told; a client lets go of its seat |
-| `net.state` | `{}` | `{mode: "off" \| "host" \| "client", address?, url?, tick, frontier_tick?, lead_ticks?, span_ticks?, rollbacks, rolled_back_ticks, retracted: [{tick}], desyncs: [{tick, at_s}], unstable, prediction: {mode: "predict" \| "follow", tick_ms?, budget_ms}, snapshot: {kind, tick, bytes, progress?}, profile, stalled_s, skipped, sent: {messages, bytes}, received: {messages, bytes}, seats: [{id, name, roles, characters, state, since_tick, rtt_ms, client: {engine, build, target}, rollbacks, desyncs}]}`; everything the link knows, as JSON |
-| `net.role` | `{seat, add?: [roles], remove?: [roles]}` | `{seats}`; the host only |
-| `net.kick` | `{seat, reason?}` | `{seats}`; the seat is told why; the host only |
-| `net.profile` | `{latency_ms?, jitter_ms?, stall_ms?}` | `{profile}`; the simulated network of the loopback and of a native host's own links (tests, previews); what a browser's link really does is in `net.state` |
-| `net.save` | `{path?, overwrite? = false}` | `{path, tick, hash, epoch}`; saves now and begins a new epoch; the host only |
-
-Each comes with its example, its tests and a line in `docs/control-protocol.md` (*Network*),
-as every command does.
-
-**How an agent uses it.** An agent plays as it plays alone: `sim.input` for its character,
-`sim.state` for what it sees. An agent directs with the world commands, if the host gave it
-the role. An agent hosts: `net.host`, then the loop of the game master's guide. An agent joins
-from outside with `gamecraft-cli mcp --net`, which puts the tools on the joined session, or a
-script speaks the JSON lines over the socket itself.
-
-## Tests and oracles
-
-The oracle is the hash, as everywhere. Two or more clients and a server in one process over
-the loopback, with latency, jitter and stalls as data and a virtual clock instead of wall
-time: the whole run is a pure function, so it is a scenario of `gamecraft-wasmcheck`, pinned
-natively and compared in Node. That proves two things at once: the clients agree with the
-server, and the network logic itself (the order of the inboxes, the rule for a late input, a
-rollback) gives the same bits on both targets.
+Its oracles, all over the loopback with time as data:
 
 | Test | Oracle |
 |---|---|
-| `net-loopback` (a scenario of `gamecraft-wasmcheck`): a server, two predicting players and a game master over 80 ms ± 20 ms; both walk, turn and fire; a prefab spawns midway | every client's hash at each check tick and at the end equals the server's; the rolled-back ticks, the entries and the bytes are counted and equal on both targets |
-| `clone_mid_run_steps_as_the_original` | a copy taken at ticks 120, 300 and 450 of each scenario family (characters, rigid bodies, a vehicle, behaviours) continues to the same hashes at 600; and the cost: the milliseconds and the bytes of a copy, for N characters and bodies, in Node and natively |
-| `prediction_applies_own_input_at_once` | with 100 ms one way, the own character has moved in the tick after the press while the server has nothing yet |
-| `rollback_corrects_a_remote_character` | the other player stops; the span is redone; the hash equals the server's; the own character's path is unchanged |
-| `a_hash_mismatch_resyncs_from_a_snapshot` | a test hook moves one entity of a client a little; the next check reports it, the snapshot repairs it, `desyncs` counts it |
-| `a_player_joins_late_and_agrees` | joins at tick 3000 and at tick 100,000, after epochs; its hash equals the server's at the next check; the time is reported |
-| `a_dropped_player_comes_back` | the link dies at tick 600: the character goes neutral, journaled; the same token returns at tick 2400 to the same character and an equal hash |
-| `two_masters_are_ordered_by_seat` | both send in the same tick; the journal's order is the seats'; every client's hash is equal |
-| `a_player_cannot_run_a_world_command` | the sentence names the command, the seat and `net.role` |
-| `a_bad_frame_never_panics` | random bytes, a frame too long, a save that is not one, an unknown notification: errors and a closed link, counted in `net.state` |
-| the socket | `gamecraft-cli serve --net` and a client window agree on the hash over a real socket, as the control socket's test does |
-| `panic_hunt` | every `net.*` command with adversarial parameters |
+| a server and two clients, no loss | in every tick, every replica a client holds equals the server's replica of the tick it is labelled with; an entity that was never within `leave_m` was never sent |
+| the same with loss, jitter and duplicates | the same equality in every tick; when the world stops, each client holds exactly the server's relevant entities, in their final state |
+| a crowd larger than the budget | no packet above the budget; every entity is updated; everything converges when the world stops |
+| an entity at the edge | enters once and does not leave within the band |
+| a running `Sim`, two characters walking on inputs sent as packets, a third far away | each client's replica of the other equals the quantised state of the server's simulation at its tick; the far one is never sent |
+| bad packets | random bytes, every truncation of a valid packet and wild counts are errors, never panics |
+| the measurement | bytes a tick per client for 128 players, spread over 8 km and crowded, pinned |
 
-The browser check of M9's *Done when* (two pages in Chromium and a master) is a smoke script
-beside the page's own, over a local server.
+It does not yet apply a replica to a client's world, send a document, order inputs by tick,
+or open a socket.
 
 ## The step plan
 
-Six steps, each small enough for one worker, each with its tests first and the tree
-releasable. A world that uses nothing of a step keeps its file text and its hash.
+Each step is for one worker, test first, the tree releasable after it. A world that uses
+nothing of a step keeps its file text and its hash.
 
-1. **The oracle and the core, without a socket.** `gamecraft-net` at L4, in the layer table;
-   the wire types of version 1; the server and the client over `Link`, with time as data; the
-   loopback and its profile; follow mode only; the feed of new journal entries; the
-   `NetBackend` trait in `gamecraft-automation` and the hosts' adapters over it, with the
-   shape of `net.state`; the scenario `net-loopback` in follow mode; the copy oracle and its
-   costs; the replay speed of a save. **Done when** `cargo xtask wasm-hash` shows
-   `net-loopback` with the same hashes natively and in Node, the copy oracle is green on every
-   scenario family, and the two measurements (a copy's time and bytes, a save's replay in ticks
-   a second) are in the report.
-2. **Prediction and rollback.** The lead and its tuning; the ring of copies; the comparison of
-   predicted entries; the resimulation; `Session::restore_live`; the frontier in every
-   notification; the replies that name the tick of an input; the budget and the follow floor;
-   retracted events; the smoothing of display poses. **Done when** both players predict over
-   the 80 ms profile (their own input acts in the tick after the press), every hash equals the
-   server's, the rolled-back ticks a second are reported and within the budget, and a client
-   made slow by a heavy world or a throttled clock falls to follow mode by itself and comes
-   back.
-3. **Sockets, seats and the handshake.** The native WebSocket listener and its threads; the
-   browser's link; the handshake; seats, the join rule, the absent rule, tokens, kicks and
-   timeouts; `net.host`, `net.join`, `net.leave`, `net.profile`; `project.fingerprint`;
-   `gamecraft-cli serve --net` and `mcp --net`; the page's `?net=` and the start menu's item.
-   **Done when** a native window and a Chromium page join a headless server on the example
-   world, walk, see each other (a picture looked at) and show equal hashes in `net.state`; a
-   closed tab leaves a neutral character; the same token returns to the same seat; another
-   fingerprint is refused with the sentence.
-4. **Rights and several game masters.** The right of every command, derived from its scope and
-   published; the server's check for each seat; the order by seat; the reply to the sender; an
-   agent's game master over MCP; `net.role`, `net.kick`; the game master's guide. **Done when**
-   two masters and a player direct and play one scenario in the loopback with commands in the
-   same tick, every client's hash is equal, a player's world command is refused by its
-   sentence, `engine.commands` shows the `right`, and `panic_hunt` is green.
-5. **Late join, return and epochs.** `journal.epoch`; the server's epochs and `net.save`; the
-   snapshot with the entries since; the join measured; the `network` rule of the document.
-   **Done when** a client joins at tick 100,000 in a bounded time (the number is in the
-   report) with an equal hash, a dropped client returns to its character, and a server run
-   past the old cap of the journal saves and its saves replay whole.
-6. **The networked example and the desync path.** Relay (the roadmap's fifth example) played by
-   two pages and a master to the end over a local server, with pinned hashes; the injected
-   desync reported, repaired and counted; a sweep of latency profiles (50, 100 and 200 ms) as
-   data, with the rolled-back ticks of each recorded; the ticks a second of the example in
-   Chromium. **Done when** M9's *Done when* holds.
-
-How that *Done when* is met, clause by clause:
-
-| M9's *Done when* | Where |
-|---|---|
-| a headless server runs a world for two players in browsers and a game master | steps 3 and 4 (`gamecraft-cli serve --net`) |
-| entities and components replicate | *What travels*: as the commands that change them, and once in the snapshot |
-| each client predicts its own character and agrees with the server's state hash | step 2 (prediction and rollback), the hash check every `check_ticks` |
-| a player joins late and one who dropped comes back | step 5 (a save and the entries since; the token) |
-| the networked example plays to the end | step 6 (Relay) |
+1. **The replication core, without a socket.** Built 2026-12-09, above. **Done when** the
+   oracles of the table hold in CI and the bytes a tick are in the report.
+2. **The session over the core.** Seats and the handshake with `project.fingerprint`; the
+   reliable channel (numbered, acknowledged, resent) over the same datagrams; the document
+   stream and the entity record that travels with a first replica; the binary input record,
+   repeated until acknowledged, the server's input buffer by tick and its throttle; the
+   server's clock as data; the `NetBackend` trait in `gamecraft-automation` with `net.state`.
+   **Done when**, over the loopback with loss, a game master's `entity.add` and
+   `environment.set` reach both clients in journal order, each client's document of its
+   relevant entities equals the server's, an input lost once still acts in its tick, and
+   `net.state` reports it all.
+3. **A client's world.** The client session: the static document and the proxies in a `Sim`
+   of its own; replicas written into it at the render tick, interpolated; proxies that no
+   behaviour or input steps; `world.inspect`, `entity.get` and `view.render` on a client.
+   **Done when** a client's `entity.get` of a remote character is the server's of
+   `interp_ticks` ago within the quantisation, across a lost packet, and a picture of a
+   client's world shows the other player (looked at).
+4. **Prediction and reconciliation.** The exact owner state with the last input applied; the
+   client's lead and its steering; the ring of copies and the resimulation; the smoothing of
+   display poses; follow mode; the cost of a copy measured natively and in Node. **Done when**
+   at 100 ms each way the own character moves in the tick after the press, its predicted state
+   equals the server's bit for bit at every acknowledged input on open ground, a shove by
+   another character is corrected within a round trip, and the sweep of 50, 100 and 200 ms
+   reports the resimulated ticks a second.
+5. **Sockets.** The native WebSocket listener and its threads; the browser's link; `net.host`,
+   `net.join`, `net.leave`, `net.profile`; `gamecraft-cli serve --net` and `mcp --net`; the
+   page's `?net=`. **Done when** a native window and a Chromium page join a headless server on
+   the example world, walk and see each other (a picture looked at).
+6. **Rights and game masters.** The right of every command, derived and published; the
+   server's check per seat; the order by seat; view points of a free camera; `net.role`,
+   `net.kick`; an agent as game master over MCP. **Done when** two masters and a player direct
+   and play one scenario with commands in the same tick, a player's world command is refused
+   by its sentence, `engine.commands` shows the `right` and `panic_hunt` is green.
+7. **Late join, return and the long run.** The compacted document at join; tokens; the absent
+   rule; `journal.epoch`, epochs and `net.save`; the interest hash. **Done when** a client
+   joins at tick 100,000 in a time that does not depend on the tick (both numbers in the
+   report), a dropped client returns to its character, an injected difference is found by the
+   interest hash and repaired, and a server run past the journal's old cap saves and replays.
+8. **Events and lag compensation.** Events by place and reach; the shooter's own shot drawn at
+   once; the pose history and the rewind with its cap. **Done when** a shot aimed at a walking
+   character as a client at 100 ms sees it hits on the server, the same shot without the
+   rewind misses, a shot beyond the cap is not rewound, and a sound reaches only the clients
+   within its radius.
+9. **Scale.** 128 scripted clients and 5000 moving entities in one process; the spatial grid;
+   per-entity radii and the far ring; dormancy; the server's work per tick counted; the
+   WebTransport link. **Done when** the server's relevancy tests per tick are a tenth of the
+   all-pairs count, the bytes a client stay within the budget, and the tick's work is in the
+   report.
+10. **The networked example.** Relay (the roadmap's fifth example) played by two pages and a
+    game master to the end over a local server. **Done when** M9's *Done when* holds.
 
 ## Risks
 
-- **The client's processor.** Every client simulates the world and simulates it again on a
-  rollback. Only the physics numbers are measured; what characters and behaviours cost in a
-  browser is not. Step 1 measures it, and follow mode is the floor.
-- **The copy oracle is as good as its coverage.** A rollback is exact while `Clone` copies
-  everything a step reads. A field added later and left out of a copy would make a copy step
-  differently from its original, and the ring oracle must run on every scenario family to
-  catch it.
-- **Everyone knows everything.** In a browser the player can read the whole world. Not for
-  ranked competition against strangers (*Open*).
-- **Stalls on TCP.** A stall longer than the span puts a client in follow mode until the burst
-  arrives; WebTransport is the upgrade if profiles show it matters.
-- **Effects that were retracted.** A sound is never unplayed; the rule keeps it to transient
-  effects.
-- **The journal's growth** on a server that steps 60 times a second: epochs.
-- **The snapshot's size**: the save of a large world as JSON is megabytes; the join is measured
-  in step 5, and a binary state snapshot is the answer only if the measurement demands it.
-- **The hash is self-reported.** A modified client can lie. This design is for cooperative and
-  directed play.
-- **Never crash.** Every frame is hostile input: lengths, counts, UTF-8 and nesting within the
-  control protocol's limits, and a snapshot within its cap.
-
-## Open
-
-For `decisions.md`, *Open*. Each is the developer's.
-
-1. **The model**: (C), input-authoritative with prediction and rollback (recommended); (A),
-   state snapshots and prediction, if clients must not hold the whole world or must stay light;
-   (B), lockstep, if a round trip of input delay is acceptable for the games built first.
-2. **The whole world on every client** (a browser can read it all): accepted for M9
-   (recommended: cooperative and directed play), or (A) for games with hidden information.
-3. **Who simulates the behaviours**: everybody, as part of the world (recommended; no traffic
-   for them, as in the talk by Doll and Guilbeault), or the server alone, with its decisions
-   sent as commands, for worlds too heavy for a browser.
-4. **The transport for browsers**: WebSocket first, WebTransport later behind the same trait
-   (recommended); WebRTC data channels for peers only.
-5. **The snapshot**: a save, replayed, with epochs (recommended; the decision of 2026-12-04),
-   or a binary state snapshot now, at the price of a third description of the simulation's
-   state.
-6. **An absent player's character**: neutral (recommended), or its last input held.
-7. **The bind address**: `127.0.0.1` by default, opened on purpose by the host (recommended).
+- **A second description of state.** Whatever a client must see needs a field in a replica or
+  an event; a feature no longer replicates by being a command. The replica is kept small on
+  purpose, and step 3 decides what joins it (stance, the held weapon) by what a picture needs.
+- **The cost of a copy** for prediction, on a client whose world holds a large static
+  document: measured in step 4 before it is relied on.
+- **The server's relevancy work** grows as clients times entities until step 9's grid.
+- **Stalls on TCP** until WebTransport: a stall longer than the interpolation delay freezes
+  the others for its length.
+- **The server is one process**: a host that leaves stops the game; its last save is the
+  handover. No migration, no second server.
+- **A modified client** can still aim perfectly and see through walls among what is relevant
+  to it. The server decides every outcome; it does not detect a cheat.
+- **Never crash.** Every packet is hostile input: step 1's reader takes counts by the bytes
+  that are left, never by the sender's word.
 
 ## Sources
 
-Public talks, papers, specifications and articles, read for the models and nothing else; no
-code of any of them was consulted (AGENTS.md rule 14).
+Public talks, papers, specifications, documentation and articles, read for the models and the
+numbers; no code or data of any game was consulted (AGENTS.md rule 14). Where a source could
+not be opened directly, the route is named.
 
+- Glenn Fiedler, *Snapshot Interpolation* (2014), *Snapshot Compression* (2015), *State
+  Synchronization* (2015), *Deterministic Lockstep* (2014), *Networked Physics in Virtual
+  Reality* (2018), *Why can't I send UDP packets from a browser?* (2017).
+  <https://gafferongames.com/post/snapshot_interpolation/>,
+  <https://gafferongames.com/post/snapshot_compression/>,
+  <https://gafferongames.com/post/state_synchronization/>,
+  <https://gafferongames.com/post/deterministic_lockstep/>,
+  <https://gafferongames.com/post/networked_physics_in_virtual_reality/>,
+  <https://gafferongames.com/post/why_cant_i_send_udp_packets_from_a_browser/>
+- Fabien Sanglard, *Quake 3 Source Code Review: Network Model* (2012), a description of
+  released source. <https://fabiensanglard.net/quake3/network.php>
+- Valve Developer Community, *Source Multiplayer Networking*.
+  <https://developer.valvesoftware.com/wiki/Source_Multiplayer_Networking> (the wiki refused
+  the fetch; its text was read from a mirror, <https://www.cnblogs.com/sun-shadow/p/18813656>)
+- Yahn Bernier, *Latency Compensating Methods in Client/Server In-game Protocol Design and
+  Optimization*, Valve, 2001.
+  <https://web.cs.wpi.edu/~claypool/courses/4513-B03/papers/games/bernier.pdf>
+- Gabriel Gambetta, *Fast-Paced Multiplayer*: *Client-Side Prediction and Server
+  Reconciliation* and *Lag Compensation*.
+  <https://www.gabrielgambetta.com/client-side-prediction-server-reconciliation.html>,
+  <https://www.gabrielgambetta.com/lag-compensation.html>
+- Epic Games, Unreal Engine documentation: *Replication Graph*, *Actor Relevancy*,
+  *Introduction to Iris*, *Networked Physics Overview*.
+  <https://dev.epicgames.com/documentation/en-us/unreal-engine/replication-graph-in-unreal-engine>,
+  <https://dev.epicgames.com/documentation/en-us/unreal-engine/actor-relevancy-in-unreal-engine>,
+  <https://dev.epicgames.com/documentation/en-us/unreal-engine/introduction-to-iris-in-unreal-engine>,
+  <https://dev.epicgames.com/documentation/en-us/unreal-engine/networked-physics-overview>
+- David Aldridge, *I Shot You First: Networking the Gameplay of Halo: Reach*, GDC 2011.
+  <https://www.gdcvault.com/play/1014345/I-Shot-You-First-Networking> (read from a transcript
+  of its slides, <https://slidetodoc.com/i-shot-you-first-gameplay-networking-in-halo/>)
+- Timothy Ford, *Overwatch Gameplay Architecture and Netcode*, GDC 2017.
+  <https://www.gdcvault.com/play/1024001/-Overwatch-Gameplay-Architecture-and> (the talk was
+  not watched; its numbers are from a write-up of it,
+  <https://edgegap.com/blog/game-backend-deep-dive-overwatch-2016-netcode-architecture-rollback>)
+- Jared Cone, *It IS Rocket Science! The Physics of Rocket League Detailed*, GDC 2018, slides.
+  <https://media.gdcvault.com/gdc2018/presentations/Cone_Jared_It_Is_Rocket.pdf>
+- Riot Games, *Peeking into Valorant's Netcode* (2020).
+  <https://www.riotgames.com/en/news/peeking-valorants-netcode>
 - Paul Bettner and Mark Terrano, *1500 Archers on a 28.8: Network Programming in Age of
   Empires and Beyond*, GDC 2001.
   <https://www.gamedeveloper.com/programming/1500-archers-on-a-28-8-network-programming-in-age-of-empires-and-beyond>
-- Glenn Fiedler, *Networked Physics* (2014): *Deterministic Lockstep*, *Snapshot
-  Interpolation*, *Snapshot Compression* and *State Synchronization*.
-  <https://gafferongames.com/post/deterministic_lockstep/>,
-  <https://gafferongames.com/post/state_synchronization/>
-- Gabriel Gambetta, *Fast-Paced Multiplayer*: *Client-Server Game Architecture*, *Client-Side
-  Prediction and Server Reconciliation*, *Entity Interpolation* and *Lag Compensation*.
-  <https://www.gabrielgambetta.com/client-side-prediction-server-reconciliation.html>
-- Valve Developer Community, *Source Multiplayer Networking*.
-  <https://developer.valvesoftware.com/wiki/Source_Multiplayer_Networking>
-- Fabien Sanglard, *Quake 3 Source Code Review: Network Model* (2012), a description of
-  released source. <https://fabiensanglard.net/quake3/network.php>
-- David Aldridge, *I Shot You First: Networking the Gameplay of Halo: Reach*, GDC 2011.
-  <https://www.gdcvault.com/play/1014345/i-shot-you-first-networking>
-- Timothy Ford, *Overwatch Gameplay Architecture and Netcode*, GDC 2017.
-  <https://www.gdcvault.com/play/1024001/-Overwatch-Gameplay-Architecture-and>
-- Frederic Doll and Xavier Guilbeault, *Deterministic vs. Replicated AI: Building the
-  Battlefield of 'For Honor'*, GDC 2017.
-  <https://www.gdcvault.com/play/1024035/Deterministic-vs-Replicated-AI-Building>
-- Tony Cannon, GGPO, the rollback networking middleware.
-  <https://en.wikipedia.org/wiki/GGPO>
-- infil, *Netcode, part 6: Fightin' Words* (2019), an interview on delay-based and rollback
-  networking. <https://words.infil.net/w02-netcode-p6.html>
-- IETF: RFC 6455, *The WebSocket Protocol* (2011); RFC 8825, *Overview: Real-Time Protocols
-  for Browser-Based Applications*; RFC 9297, *HTTP Datagrams and the Capsule Protocol*.
-  <https://www.rfc-editor.org/info/rfc6455>, <https://www.rfc-editor.org/info/rfc8825>
-- W3C WebTransport Working Group, *WebTransport API* (work in progress), and MDN's
-  *WebTransport API*. <https://www.w3.org/TR/webtransport/>,
-  <https://developer.mozilla.org/en-US/docs/Web/API/WebTransport_API>
+- Tony Cannon, GGPO, the rollback networking middleware. <https://www.ggpo.net/>
+- Cfx.re, *OneSync*, the public scripting reference.
+  <https://docs.fivem.net/docs/scripting-reference/onesync/>
+- MDN, *WebTransport API* and *RTCDataChannel*; caniuse, *WebTransport*; W3C, *WebTransport*,
+  Candidate Recommendation Snapshot of 2026-07-30.
+  <https://developer.mozilla.org/en-US/docs/Web/API/WebTransport_API>,
+  <https://developer.mozilla.org/en-US/docs/Web/API/RTCDataChannel>,
+  <https://caniuse.com/webtransport>, <https://www.w3.org/TR/webtransport/>
+- IETF: RFC 6455, *The WebSocket Protocol* (2011). <https://www.rfc-editor.org/info/rfc6455>
+- Variable-length integers and the zigzag folding of signed ones, as the Protocol Buffers
+  encoding guide describes them. <https://protobuf.dev/programming-guides/encoding/>
+
+Not read, and so not relied on: the public wiki of a large military sandbox engine on its
+replication (the site refused the fetch; only search snippets were seen, which describe one
+server with authority, proxy and owner roles and entities that stream in), and Epic's article
+on its engine's changes for a hundred players (refused likewise).
