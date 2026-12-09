@@ -19,6 +19,13 @@
 //!   ([`crate::EventKind::Surfaced`]) the breath comes back, the whole of it in
 //!   [`BREATH_RECOVER_S`]. A character that is down spends none and drowns not: it rises as
 //!   any body without an input and lives on its clock.
+//! - **A body that is down floats at the surface** ([`DROWNED_FLOAT_DEPTH_M`], built
+//!   2026-12-09). In deep water the water is ground to it at the surface less that depth,
+//!   block or none: it lies there with its chest at the surface, where a body hanging at its
+//!   `float_depth_m` kept its head a metre and a half under. It rises to that level at
+//!   [`DIVE_BUOYANCY_MPS`] from wherever it went down, never in one tick, and a flow carries
+//!   it along as it carries a swimmer. Only a body that is down: every other character in
+//!   the water moves as it did, and a world without one keeps its hashes.
 //! - **It shows, and it hashes only where it is.** `sim.state` and `entity.get` say of a
 //!   diver how deep its eye is and how much breath it has left ([`Sim::diving`]), the HUD
 //!   reads `breath.share` and `breath.under`, and the state hash writes the record only
@@ -46,6 +53,24 @@ pub const BREATH_RECOVER_S: f64 = 6.0;
 /// every wound goes by: a default character (100) goes down after ten seconds. An
 /// **estimate**.
 pub const DROWN_DAMAGE_PER_S: f64 = 10.0;
+/// How deep under the surface a body that is down lies in deep water, metres: a named depth,
+/// not the `float_depth_m` a living body hangs at. A body that is down is drawn lying on its
+/// side with the middle of it a `radius_m` over its base, so at this depth its chest is at
+/// the surface: it floats, a body in the water and not under it. An **estimate** (a default
+/// character's `radius_m`).
+pub const DROWNED_FLOAT_DEPTH_M: f64 = 0.3;
+
+/// What keeps a character that finds itself below the level it floats at from floating up to
+/// it in the tick ([`crate::motion::Surroundings::step`]): it is a diver, or it is down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Under {
+    /// Its eye was under water at the end of the last tick: a diver, which goes where its
+    /// input asks.
+    pub diver: bool,
+    /// It is down: it rises at [`DIVE_BUOYANCY_MPS`] from wherever it went down, never in a
+    /// tick, and floats where a body lying in the water does.
+    pub down: bool,
+}
 
 /// The mark of the divers in the state hash: written only where there is any.
 pub(crate) const HASH_MARK_DIVER: u64 = 0xD17E_D17E_B0EA_7001;

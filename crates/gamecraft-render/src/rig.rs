@@ -33,8 +33,9 @@ pub const LEGS: [[&str; 3]; 2] = [
 /// What the simulation has of a character's body, as the host hands it over for a picture
 /// ([`crate::WorldRenderer::set_bodies`]): the posture, the velocity over the ground, how far
 /// the simulation puts the head end of a lying body ahead of its feet, how fast the facing
-/// turns, and whether the body is on the ground and its input asks to run. Plain numbers, for
-/// the picture only: never hashed, never fed back. With the character's measures and its
+/// turns, whether the body is on the ground and its input asks to run, and whether it is in
+/// deep water (`crate::swim`). Plain numbers, for the picture only: never hashed, never fed
+/// back. With the character's measures and its
 /// facing from the world it is the [`Motion`] a pose is taken on ([`BodyMotion::motion`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyMotion {
@@ -65,6 +66,11 @@ pub struct BodyMotion {
     /// Where the character sits: in no seat, in the driver's seat or in another
     /// ([`crate::seated`]).
     pub seat: crate::seated::Seat,
+    /// The character floats in deep water: the water is its ground ([`crate::swim`]).
+    pub swimming: bool,
+    /// Its eye is under the surface: a diver, or a body that went under. Where it floats at
+    /// the surface with its eye out, this is false.
+    pub under_water: bool,
 }
 
 impl Default for BodyMotion {
@@ -83,6 +89,8 @@ impl Default for BodyMotion {
             run: false,
             aiming: false,
             seat: crate::seated::Seat::None,
+            swimming: false,
+            under_water: false,
         }
     }
 }

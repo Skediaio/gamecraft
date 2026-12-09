@@ -45,6 +45,47 @@ Why: the walk is the reference by design, so the cells must give its hit whereve
 meet (`CharacterLookup`), and the state hash is the oracle of that (AGENTS.md rules 3 and 11);
 and the engine keeps counting what it does (rule 18).
 
+### 2026-12-09: The pose in the water is the picture's, from what the host hands over; a drowned body floats with its chest at the surface, and no hash moved
+
+Roadmap M3, water: the two open items of `design/water.md` (*The pose in the water*). Decisions:
+
+- **The pose is the picture's.** A swimmer stood upright in the water and a diver went down
+  feet first because the simulation knows a character in the water by its base, the level it
+  floats at and its velocity, and nothing of a pose. The host now says of a body that it swims
+  and whether its eye is under water (`BodyMotion::swimming`, `under_water`, from
+  `Sim::swimming` and `Sim::diving`), and the renderer reads the way up or down off the
+  velocity the simulation reports. Chosen over new state in the simulation or a `pose` field
+  in the document: a pose is derived, the same inputs give the same picture, and nothing is
+  hashed (rule 2). No new command or parameter was needed.
+- **The whole body is turned by named angles about the level it floats at**: a swimmer 75
+  degrees forward (`SWIM_TILT_DEG`: its chest at the surface, the top of its head out of the
+  water), a diver going down 135 (`DIVE_TILT_DEG`: head down, the angle a default body's head
+  clears the bed with), one rising 25 (`RISE_TILT_DEG`). The point it turns about is
+  `float_depth_m` over the base, which stays where it was: the point the simulation keeps at
+  the surface. Chosen over a pose made limb by limb, as sitting is: a body in the water has no
+  ground to plant anything on, and a stroke is a capture's.
+- **Clips first, a turn after.** A model whose file holds a clip named `swim`, `dive_down` or
+  `dive_up` (or `surface`, `dive`, `rise`) plays it looped, its chest kept at the level the body
+  floats at; one without, the engine's mannequin among them, is turned whole, its limbs the
+  idle's (it plays no locomotion clip in the water and no foot of it is put on ground). The
+  names are the locomotion clips' own style, lower case with an underscore, and what a capture
+  is called is the retargeting's business (`mocap.md`): the names are looked up after it.
+- **Every change is eased**, and the first picture is whole: a clip comes in over 0.2 s while
+  the one before plays on under it, the turn at 270 degrees a second.
+- **A body that is down floats with its chest at the surface.** The water is ground to it in
+  deep water at the surface less `DROWNED_FLOAT_DEPTH_M` (0.3 m, a default character's
+  `radius_m`: an estimate), block or none: the dead do not swim, they are buoyant. It rises
+  there from wherever it went down at the buoyancy speed, never in a tick, and a flow carries
+  it along. It is drawn lying on its side as it always was: at that depth the middle of it is
+  at the surface and its face in the air. Chosen over a deeper lying depth for every floating
+  body or a new document field: only a body that is down changes, so every world without one
+  keeps its hashes, and nothing is stored. `gamecraft-wasmcheck`'s `drowned-float` scenario
+  plays it natively and as wasm.
+
+Open after this: a stroke and a dive on the models, and where a diver's eye is in the picture
+(the simulation has a diver standing in the water; a first-person camera is not in the drawn
+head while it dives).
+
 ### 2026-12-09: A model with a `body` takes the `decomposed` collider: its meshes split into convex parts by the library's V-HACD, behind the physics adapter
 
 Item 11's open point: a crate, an L-shaped beam or a chair that moves is a body whose hollow

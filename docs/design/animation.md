@@ -453,6 +453,15 @@ down by the pelvis' drop, to 1.39 m); on the engine's mannequin a drop between 0
 the head's top under a cab's roof with room to spare, the hands over the knees and on the rim,
 no leg or arm longer than its bones, and nothing moved for a body that does not sit.
 
+### In the water (2026-12-09)
+
+A body in deep water is drawn as a body in the water: a swimmer lies forward about the level it
+floats at, a diver going down is head down and one rising is head up, by named turns of the
+whole body (`swim.rs`), or by clips of the model's where it holds them (`swim`, `dive_down`,
+`dive_up`); a body that is down lies as it always did, where the simulation rests it. The host
+says of a body that it swims and whether its eye is under water with the rest of it
+(`BodyMotion::swimming`, `under_water`). `water.md`, *The pose in the water*.
+
 ### Not yet
 
 - Captures under a licence the engine may ship, with directional variants, turns in place,
