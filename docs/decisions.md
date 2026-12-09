@@ -63,6 +63,33 @@ Why: data names the thing as its maker measures it (AGENTS.md rule 8, units are 
 the document keeps a stable, diffable text (rule 2), and the state hash of every world without
 the new fields stands (rule 3).
 
+### 2026-12-09: a body's centre of mass is moved by an offset added to the derived centre, not set as an absolute centre
+
+A pack tuning a vehicle asked for a way to lower its body's centre of mass, to tune the pitch
+under braking. The `body` component takes `centre_of_mass_offset_m: [x, y, z]`, metres along
+the body's own axes, added to the centre the physics library derives from the body's
+colliders (`docs/design/physics.md`, *The centre of mass*).
+
+- **An offset** because the derived centre is not fixed: an attachment with a mass moves it,
+  and it is taken on and off while a world runs. An offset says the same thing before and
+  after ("this body is heavy low down"), composes with what the body carries, and its zero is
+  exactly the body every world had, so no hash of a world without the field moves. An
+  absolute centre would silently undo the attachments' weight, or have to be given again at
+  every change.
+- **The mass and the inertia about the centre stay.** The offset says where the body weighs,
+  not how it is spread; this is what the centre-of-mass setting of the common engines does,
+  and it keeps the field to one meaning. Each collider that weighs gets its own mass
+  properties back with its centre moved, so the library's own sum is the body's and nothing
+  of ours keeps a second centre.
+- **Two limits, by who can know.** The document checks what it can see: finite, at most 100 m
+  either way. The simulation knows the colliders and refuses a centre more than 1 m outside
+  the box around them, naming the field and the nearest offset; the body is left out and
+  `problems` say so, as for any body that cannot be built. A metre leaves room for ballast
+  under a floor; more makes every contact a lever.
+- **Changed with `body.add`** on the document and on a running world, where the body is made
+  again at rest, as for its mass. A change that keeps the body's motion can come when a game
+  needs it.
+
 ### 2026-12-09: The network model: an authoritative server that replicates relevant state, clients that predict what they play, and the seven forks closed
 
 M9. The developer gave the target on 2026-12-09 and left the model to whoever builds it: one

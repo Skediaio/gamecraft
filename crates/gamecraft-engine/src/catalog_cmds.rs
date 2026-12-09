@@ -1765,6 +1765,18 @@ const BODY_FIELDS: &[Field] = &[
          0 to 1e9. Left out: 50 (heavier than the touch of a resting body, lighter than a box of \
          10 kg falling from a metre). Written only when set.",
     ),
+    field(
+        "centre_of_mass_offset_m",
+        "[x, y, z]",
+        Some("m"),
+        "How far the body's centre of mass lies from where its shape and what is mounted on it \
+         put it: an offset along the body's own axes (x right, y up, z back), each -100 to 100. \
+         The mass and the inertia about the centre stay the same. A vehicle's body with its \
+         centre lowered (`[0, -0.3, 0]`) pitches less under braking. The simulation leaves out \
+         a body whose centre would lie more than 1 m outside the box around its colliders \
+         (`problems` say so). Left out: `[0, 0, 0]`, the centre the physics derives. Written \
+         only when it is not zero.",
+    ),
 ];
 
 const VEHICLE_FIELDS: &[Field] = &[
@@ -2404,7 +2416,7 @@ const KINDS: &[Kind] = &[
                   of them may hold a collider or be a character.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
-        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80, "centre_of_mass_offset_m": [0, -0.1, 0]}),
     },
     Kind {
         kind: "audio_zone",

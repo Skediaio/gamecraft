@@ -12,6 +12,7 @@ mod bleed_walk;
 mod bodies;
 mod body_walk;
 mod carry;
+mod centre_of_mass;
 mod clock;
 mod colliders;
 mod combat;

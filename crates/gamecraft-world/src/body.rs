@@ -36,9 +36,10 @@ use crate::WorldError;
 use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
-    BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES, MAX_ZONE_NAME_CHARS,
-    MAX_ZONES, PLATE_THICKNESS_MAX_M, PLATE_WIDTH_MAX_M, ZONE_BLEED_MAX_ML_PER_MIN,
-    ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
+    BODY_CENTRE_OFFSET_MAX_M, BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES,
+    MAX_ZONE_NAME_CHARS, MAX_ZONES, PLATE_THICKNESS_MAX_M, PLATE_WIDTH_MAX_M,
+    ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S,
+    ZONE_FRACTURE_MAX_J,
 };
 use crate::treatment::TreatSite;
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
@@ -48,6 +49,11 @@ use std::fmt;
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// Only an offset that moves something is written.
+fn is_no_offset(v: &[f64; 3]) -> bool {
+    *v == [0.0; 3]
 }
 
 /// Only a zone that is junctional says so.
@@ -1004,6 +1010,7 @@ pub const EVENT_IMPULSE_MAX_NS: f64 = 1.0e9;
 ///
 /// The body is homogeneous: with `mass_kg` it has that mass at the one density its shape
 /// needs; without it, it has the mass of its shape's volume at [`DEFAULT_DENSITY_KG_M3`].
+/// Its centre of mass is where that puts it, moved by `centre_of_mass_offset_m` when given.
 /// What it collides with says a `collision` component ([`crate::Collision`]); with `events`
 /// its contacts raise `hit` events.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1034,6 +1041,19 @@ pub struct Body {
     /// [`DEFAULT_EVENT_IMPULSE_NS`]. Written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events_above_impulse_ns: Option<f64>,
+    /// How far the body's centre of mass lies from where its colliders put it, metres along
+    /// the body's own axes (x right, y up, z back, as the entity's): **an offset**, added to
+    /// the centre the physics derives from the body's shape and from what is mounted on it,
+    /// so it keeps its meaning when an attachment is added or taken off. The mass and the
+    /// inertia about the centre stay what they were: the same body, weighing somewhere else.
+    /// A vehicle's body with its centre lowered pitches less under braking and rolls less in
+    /// a bend. Each number is finite and at most [`BODY_CENTRE_OFFSET_MAX_M`] either way; the
+    /// simulation refuses a body whose centre would lie more than
+    /// [`crate::limits::BODY_CENTRE_BEYOND_BOUNDS_MAX_M`] outside the box around its
+    /// colliders. Left out (`[0, 0, 0]`): the centre the physics derives. Written only when
+    /// it is not zero.
+    #[serde(skip_serializing_if = "is_no_offset")]
+    pub centre_of_mass_offset_m: [f64; 3],
 }
 
 impl Body {
@@ -1098,6 +1118,15 @@ impl Body {
                 0.0,
                 EVENT_IMPULSE_MAX_NS,
                 " newton-seconds",
+            )?;
+        }
+        for (axis, offset) in self.centre_of_mass_offset_m.into_iter().enumerate() {
+            ctx.range(
+                || format!("body.centre_of_mass_offset_m[{axis}]"),
+                offset,
+                -BODY_CENTRE_OFFSET_MAX_M,
+                BODY_CENTRE_OFFSET_MAX_M,
+                " metres",
             )?;
         }
         Ok(())

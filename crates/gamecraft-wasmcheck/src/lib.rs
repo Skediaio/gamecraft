@@ -540,6 +540,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "plate-width",
         run: scenarios::plate_width,
     },
+    Scenario {
+        name: "centre-of-mass",
+        run: scenarios::centre_of_mass,
+    },
 ];
 
 /// Plays one scenario.

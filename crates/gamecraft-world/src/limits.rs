@@ -874,6 +874,14 @@ pub const BODY_MASS_MIN_KG: f64 = 0.001;
 pub const BODY_MASS_MAX_KG: f64 = 1.0e9;
 /// Most friction a rigid body's component names (rubber on dry concrete is about 1.2).
 pub const BODY_FRICTION_MAX: f64 = 2.0;
+/// Farthest a rigid body's `centre_of_mass_offset_m` moves its centre of mass along one of
+/// its own axes, metres: half the length of the largest ship.
+pub const BODY_CENTRE_OFFSET_MAX_M: f64 = 100.0;
+/// Farthest the centre of mass a `centre_of_mass_offset_m` asks for may lie outside the box
+/// around the body's colliders, metres, along each of the body's own axes: room for a keel or
+/// a ballast below the floor, and no more. Beyond it the simulation refuses the body: a
+/// centre of mass far outside what collides turns every contact into a lever.
+pub const BODY_CENTRE_BEYOND_BOUNDS_MAX_M: f64 = 1.0;
 
 /// Fewest voxels along the longest side of a mesh that a `decomposed` collider finds the
 /// convex parts of a body on ([`crate::decompose`]).

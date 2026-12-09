@@ -46,6 +46,9 @@ pub(crate) struct BodySpec {
     /// order the file lists the attachments: mounted on the body. Nothing for a `shape`, and
     /// for a model without such an attachment.
     pub mounted: Vec<Mounted>,
+    /// How far its centre of mass lies from where its colliders put it, metres along the
+    /// body's own axes: the component's `centre_of_mass_offset_m`.
+    pub centre_of_mass_offset_m: [f64; 3],
 }
 
 /// What a solid entity is as fixed colliders.
@@ -187,6 +190,7 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
             restitution: body.restitution_or_default(),
         },
         mounted,
+        centre_of_mass_offset_m: body.centre_of_mass_offset_m,
     })
 }
 

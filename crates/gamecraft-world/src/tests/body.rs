@@ -58,6 +58,7 @@ fn a_body_is_read_and_written_like_every_component() {
         Component::Body(Body {
             events: false,
             events_above_impulse_ns: None,
+            centre_of_mass_offset_m: [0.0; 3],
             mass_kg: Some(20.0),
             friction: Some(0.7),
             restitution: Some(0.25),
@@ -160,6 +161,7 @@ fn bad_values_name_the_field_and_the_range() {
                     Component::Body(Body {
                         events: false,
                         events_above_impulse_ns: None,
+                        centre_of_mass_offset_m: [0.0; 3],
                         mass_kg: mass,
                         friction,
                         restitution,
@@ -296,6 +298,7 @@ fn a_body_round_trips_through_the_file_and_belongs_to_its_entity() {
                 Component::Body(Body {
                     events: false,
                     events_above_impulse_ns: None,
+                    centre_of_mass_offset_m: [0.0; 3],
                     mass_kg: Some(120.0),
                     friction: Some(0.8),
                     restitution: None,
@@ -320,6 +323,7 @@ fn a_body_round_trips_through_the_file_and_belongs_to_its_entity() {
         Some(&Body {
             events: false,
             events_above_impulse_ns: None,
+            centre_of_mass_offset_m: [0.0; 3],
             mass_kg: Some(120.0),
             friction: Some(0.8),
             restitution: None,
@@ -602,4 +606,67 @@ fn the_volume_of_a_body_is_its_colliders_volume_one_way() {
         })
         .unwrap();
     assert_eq!(w.entity(id).unwrap().body_volume_m3(), None);
+}
+
+#[test]
+fn a_centre_of_mass_offset_is_written_only_when_it_moves_something_and_is_checked_by_name() {
+    use crate::limits::BODY_CENTRE_OFFSET_MAX_M;
+    // Left out and zero are the same body, and neither is written.
+    let zero: Component =
+        serde_json::from_str(r#"{"type":"body","centre_of_mass_offset_m":[0.0,0.0,0.0]}"#).unwrap();
+    assert_eq!(zero, Component::Body(Body::default()));
+    assert_eq!(serde_json::to_string(&zero).unwrap(), r#"{"type":"body"}"#);
+    // An offset round-trips, after the fields a body already had.
+    let text = r#"{"type":"body","mass_kg":1200.0,"centre_of_mass_offset_m":[0.0,-0.3,0.25]}"#;
+    let lowered: Component = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        lowered,
+        Component::Body(Body {
+            centre_of_mass_offset_m: [0.0, -0.3, 0.25],
+            ..Body::of_mass(1200.0)
+        })
+    );
+    assert_eq!(serde_json::to_string(&lowered).unwrap(), text);
+    crate_world(vec![shape(ShapeKind::Box), lowered]).unwrap();
+    // Two numbers, or words, are not an offset.
+    for bad in [
+        r#"{"type":"body","centre_of_mass_offset_m":[0.0,1.0]}"#,
+        r#"{"type":"body","centre_of_mass_offset_m":"low"}"#,
+    ] {
+        assert!(serde_json::from_str::<Component>(bad).is_err(), "{bad}");
+    }
+    // Each number is finite and within the most an offset is, and the error names it.
+    for (axis, bad) in [
+        (0, f64::NAN),
+        (1, f64::INFINITY),
+        (2, f64::NEG_INFINITY),
+        (0, BODY_CENTRE_OFFSET_MAX_M + 0.5),
+        (1, -BODY_CENTRE_OFFSET_MAX_M - 0.5),
+        (2, 1.0e300),
+    ] {
+        let mut offset = [0.0; 3];
+        offset[axis] = bad;
+        let e = refused(vec![
+            shape(ShapeKind::Box),
+            Component::Body(Body {
+                centre_of_mass_offset_m: offset,
+                ..Body::default()
+            }),
+        ]);
+        assert!(
+            e.contains(&format!("body.centre_of_mass_offset_m[{axis}]"))
+                && e.contains("-100 to 100"),
+            "{offset:?}: {e}"
+        );
+    }
+    for edge in [-BODY_CENTRE_OFFSET_MAX_M, BODY_CENTRE_OFFSET_MAX_M] {
+        crate_world(vec![
+            shape(ShapeKind::Box),
+            Component::Body(Body {
+                centre_of_mass_offset_m: [edge, 0.0, edge],
+                ..Body::default()
+            }),
+        ])
+        .unwrap();
+    }
 }
